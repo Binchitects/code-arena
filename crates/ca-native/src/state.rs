@@ -439,6 +439,7 @@ impl Ui {
     /// A file opened in an editor: its tab shown, or asked of the session when it is not open yet.
     pub fn open(&self, path: &str, send: &Send) {
         self.selected.set(path.to_string());
+        self.show_editor();
         // A picture, a sound or a video opens in a tab of its own, not as text.
         if crate::media::open(*self, path, send) {
             return;
@@ -667,7 +668,8 @@ impl Ui {
             .into_iter()
             .flatten()
             .filter_map(|x| x.as_u64().map(|x| x as u32))
-            .filter(|g| groups.contains(g))
+            // The editor's area may be hidden too (1.6 shows it all the same).
+            .filter(|g| groups.contains(g) || *g == crate::dock::EDITOR)
             .collect();
         crate::layout_commands::set_kept_hidden(*self, &dock, hidden);
         self.close_floating();

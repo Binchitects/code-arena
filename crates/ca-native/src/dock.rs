@@ -103,6 +103,11 @@ impl Node {
         fresh
     }
 
+    /// Whether the part numbered `id` is this one or in it.
+    pub fn contains(&self, id: u32) -> bool {
+        self.find(id).is_some()
+    }
+
     /// The groups in it, by number.
     pub fn groups(&self, out: &mut Vec<u32>) {
         match self {
@@ -164,6 +169,19 @@ pub struct Dock {
     pub next: u32,
     /// The views in windows of their own (Visual Studio's floating tool windows), out of the tree.
     pub floating: Vec<View>,
+    /// The part in the window's centre, which takes the room the others leave: the editor's area (`EDITOR`), or a
+    /// group moved there (Move Pane to Centre), the editor then in its place. Kept as `centre` only when it is not
+    /// the editor, a key 1.6 does not read (it reads the tree, the editor in it, as it is).
+    pub centre: u32,
+}
+
+/// The fixed places a whole pane (a group, or the editor's area) is moved to: beside the centre or in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    Left,
+    Right,
+    Bottom,
+    Centre,
 }
 
 /// The parts' first sizes (by number): the default tree's side bar, panel and secondary side bar, as VS Code's.
@@ -254,7 +272,7 @@ impl Dock {
         let kids = if workflow { vec![secondary, side, editor] } else { vec![side, editor, secondary] };
         let root = Node::Split { id: 1, dir: Dir::Row, kids };
         // A place with no view is taken out (and the split left with one part folded), nothing put back.
-        Dock { root, next: 6, floating: Vec::new() }.tidied_for(views, false)
+        Dock { root, next: 6, floating: Vec::new(), centre: EDITOR }.tidied_for(views, false)
     }
 
     pub fn find(&self, id: u32) -> Option<&Node> {
@@ -494,6 +512,103 @@ impl Dock {
         d.normalized()
     }
 
+    /// The part beside the centre on `side` (Left, Right, Bottom): in the nearest split of that direction round the
+    /// centre, the part just before it or after it.
+    pub fn beside_centre(&self, side: Place) -> Option<u32> {
+        let (dir, after) = match side {
+            Place::Left => (Dir::Row, false),
+            Place::Right => (Dir::Row, true),
+            Place::Bottom => (Dir::Column, true),
+            Place::Centre => return Some(self.centre),
+        };
+        // The nearest split round the centre with a part on that side of it (deeper first).
+        fn walk(n: &Node, centre: u32, dir: Dir, after: bool) -> Option<u32> {
+            let Node::Split { dir: d, kids, .. } = n else { return None };
+            let at = kids.iter().position(|k| k.contains(centre))?;
+            if let Some(found) = walk(&kids[at], centre, dir, after) {
+                return Some(found);
+            }
+            if *d != dir {
+                return None;
+            }
+            let next = if after { kids.get(at + 1) } else { at.checked_sub(1).and_then(|i| kids.get(i)) };
+            next.map(Node::id)
+        }
+        walk(&self.root, self.centre, dir, after)
+    }
+
+    /// Where a part is: the centre, or beside it (none when it is elsewhere, as above it or two parts away).
+    pub fn place_of(&self, part: u32) -> Option<Place> {
+        [Place::Centre, Place::Left, Place::Right, Place::Bottom]
+            .into_iter()
+            .find(|p| self.beside_centre(*p) == Some(part))
+    }
+
+    /// Two parts that do not hold each other trade places (each keeps its number, so its size and whether it is
+    /// hidden go with it).
+    fn swapped(&self, a: u32, b: u32) -> Option<Dock> {
+        let (na, nb) = (self.find(a)?.clone(), self.find(b)?.clone());
+        if a == b || na.find(b).is_some() || nb.find(a).is_some() {
+            return None;
+        }
+        let mut d = self.clone();
+        // A stand-in while the first is taken out: a number no part has.
+        let hold = Node::Tabs { id: ROOT - 1, views: Vec::new(), active: View::Files };
+        *d.root.find_mut(a)? = hold;
+        *d.root.find_mut(b)? = na;
+        *d.root.find_mut(ROOT - 1)? = nb;
+        Some(d)
+    }
+
+    /// A whole pane (a group, or the editor's area `EDITOR`) moved to a fixed place: VS Code's Move Panel Left,
+    /// Right, to the Bottom, and Code Arena's Move Pane to Centre. A place another part holds is traded with it,
+    /// never merged into: the part moved there takes its place, it takes the moved one's (the editor's area too,
+    /// which moved out of the centre gives the centre to the part now there). A place no part holds is made beside
+    /// the centre. The centre itself is never left empty.
+    pub fn pane_moved(&self, part: u32, to: Place) -> Dock {
+        if self.find(part).is_none() || self.place_of(part) == Some(to) {
+            return self.clone();
+        }
+        let there = self.beside_centre(to);
+        let mut d = match there {
+            Some(other) => match self.swapped(part, other) {
+                Some(d) => d,
+                // One holds the other (the pane under the centre in the centre's own split): moved out first.
+                None if part != self.centre && to != Place::Centre => self.beside(part, to),
+                None => return self.clone(),
+            },
+            None if part == self.centre => return self.clone(),
+            None => self.beside(part, to),
+        };
+        // The centre goes with what is in the middle now.
+        if to == Place::Centre {
+            d.centre = part;
+        } else if part == self.centre
+            && let Some(other) = there
+        {
+            d.centre = other;
+        }
+        d.normalized()
+    }
+
+    /// `part` taken out and put against the centre on `to`'s side, keeping its number.
+    fn beside(&self, part: u32, to: Place) -> Dock {
+        let side = match to {
+            Place::Left => Side::Left,
+            Place::Right => Side::Right,
+            _ => Side::Bottom,
+        };
+        let mut d = self.clone();
+        let Some((Node::Split { kids, .. }, at)) = d.root.parent_of_mut(part) else { return self.clone() };
+        let node = kids.remove(at);
+        let mut d = d.tidied(false);
+        let split = d.next.max(d.most() + 1);
+        d.next = split + 1;
+        let centre = if d.find(d.centre).is_some() { d.centre } else { EDITOR };
+        d.insert(node, centre, side, split);
+        d
+    }
+
     /// Kept whole: no empty group, no split of one part, same-direction splits folded, each view that is in the
     /// window once (one that is missing put in its first place), no other view, the editor once.
     pub fn normalized(&self) -> Dock {
@@ -625,7 +740,9 @@ impl Dock {
             root = Node::Split { id: next, dir: Dir::Row, kids: vec![root, Node::Editor] };
             next += 1;
         }
-        let mut d = Dock { root, next, floating };
+        // The centre stays where it is while it is in the tree; else the editor's area takes it back.
+        let centre = if self.centre != EDITOR && root.find(self.centre).is_some() { self.centre } else { EDITOR };
+        let mut d = Dock { root, next, floating, centre };
         // The ids above every part's before a part is made for a missing view.
         d.next = d.next.max(d.most() + 1);
         // Each missing view is put in its place (all of them: not only until the first that was missing).
@@ -670,7 +787,11 @@ impl Dock {
                 }),
             }
         }
-        json!({"root": node(&self.root), "next": self.next, "floating": self.floating.iter().map(|v| v.id()).collect::<Vec<_>>()})
+        let mut out = json!({"root": node(&self.root), "next": self.next, "floating": self.floating.iter().map(|v| v.id()).collect::<Vec<_>>()});
+        if self.centre != EDITOR {
+            out["centre"] = json!(self.centre);
+        }
+        out
     }
 
     /// [`Dock::read`], or the default (the tests' shorthand: the window falls back to the mode's own first layout).
@@ -703,7 +824,9 @@ impl Dock {
             v["floating"].as_array().into_iter().flatten().filter_map(|x| x.as_str().and_then(View::from_id)).collect();
         // A next number too great for one is past `MOST_ID` too (and so not kept), not cut to a small one.
         let next = v["next"].as_u64().map_or(0, |n| u32::try_from(n).unwrap_or(ROOT));
-        Some(Dock { root, next, floating }.normalized())
+        // The centre, when it is a group (an older file has none: the editor's area).
+        let centre = v["centre"].as_u64().and_then(|c| u32::try_from(c).ok()).unwrap_or(EDITOR);
+        Some(Dock { root, next, floating, centre }.normalized())
     }
 }
 
@@ -827,6 +950,70 @@ mod tests {
         ok(&d);
         assert_eq!(side(&d), [Files, Agent, Search, Changes, Outline]);
         assert!(matches!(d.find(2), Some(Node::Tabs { active: Agent, .. })));
+    }
+
+    #[test]
+    fn a_pane_moved_to_a_place_held_trades_places_with_it_never_merged() {
+        let d = Dock::default();
+        assert_eq!(
+            [Place::Left, Place::Right, Place::Bottom, Place::Centre].map(|p| d.beside_centre(p)),
+            [Some(2), Some(5), Some(4), Some(EDITOR)]
+        );
+        // The panel to the left: the side bar goes where the panel was, each with all its tabs.
+        let left = d.pane_moved(4, Place::Left);
+        ok(&left);
+        assert_eq!((left.place_of(4), left.place_of(2)), (Some(Place::Left), Some(Place::Bottom)));
+        assert_eq!(left.find(4), d.find(4));
+        assert_eq!(left.find(2), d.find(2));
+        // Moved to where it is: as it was.
+        assert_eq!(left.pane_moved(4, Place::Left), left);
+        // The chat to the centre: the editor's area goes where the chat was, and the chat takes the room.
+        let centre = d.pane_moved(5, Place::Centre);
+        ok(&centre);
+        assert_eq!(centre.centre, 5);
+        assert_eq!((centre.place_of(5), centre.place_of(EDITOR)), (Some(Place::Centre), Some(Place::Right)));
+        // And back: the editor's area to the centre again is the first layout.
+        assert_eq!(centre.pane_moved(EDITOR, Place::Centre), d);
+        // The editor's area moved out of the centre trades with the part there, which takes the centre.
+        let out = d.pane_moved(EDITOR, Place::Left);
+        ok(&out);
+        assert_eq!((out.centre, out.place_of(EDITOR)), (2, Some(Place::Left)));
+        // A place no part holds (the secondary side bar's views floated) is made beside the centre.
+        let mut bare = Dock::default();
+        for v in crate::layout::ready().into_iter().filter(|v| home_of(*v).0 == Home::Secondary) {
+            bare = bare.floated(v);
+        }
+        ok(&bare);
+        assert_eq!(bare.beside_centre(Place::Right), None);
+        let right = bare.pane_moved(4, Place::Right);
+        ok(&right);
+        assert_eq!((right.place_of(4), right.beside_centre(Place::Bottom)), (Some(Place::Right), None));
+        assert_eq!(right.find(4), bare.find(4));
+        let back = right.pane_moved(4, Place::Bottom);
+        assert_eq!((back.place_of(4), back.beside_centre(Place::Right)), (Some(Place::Bottom), None));
+        // The editor's area has no place of its own to leave empty: moved to one no part holds, it stays.
+        assert_eq!(right.pane_moved(EDITOR, Place::Bottom), right);
+    }
+
+    #[test]
+    fn a_layout_with_a_centre_is_read_back_and_one_without_it_is_the_editors() {
+        let d = Dock::default().pane_moved(5, Place::Centre);
+        let json = d.to_json();
+        assert_eq!(json["centre"], 5);
+        assert_eq!(Dock::read(&json), Some(d));
+        // An older file (no centre): the editor's area in the centre; and the editor's own has no key.
+        let mut old = json.clone();
+        old.as_object_mut().expect("an object").remove("centre");
+        assert_eq!(Dock::read(&old).map(|d| d.centre), Some(EDITOR));
+        assert!(Dock::default().to_json().get("centre").is_none());
+        // 1.6 reads the root, the next number and the floating views only: those are as they were.
+        for key in ["root", "next", "floating"] {
+            assert!(json.get(key).is_some(), "{key}");
+        }
+        // A centre that is no part of the tree is the editor's.
+        let mut gone = json;
+        gone["centre"] = serde_json::json!(77);
+        assert_eq!(Dock::read(&gone).map(|d| d.centre), Some(EDITOR));
     }
 
     #[test]

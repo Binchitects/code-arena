@@ -17,6 +17,16 @@ Sections used:
 
 ## Unreleased
 
+### :sparkles: New features & Enhancements
+
+- **A whole pane moved, with all its tabs.** Move Pane Left, Right, To Bottom and To Center (the palette, and a
+  group's menu under Move Pane) move the part with the keys to one of four fixed places. A place another pane
+  holds is traded with it, never merged into. The editor's area is one such pane: a group moved to the centre takes
+  the room the others leave, the editor's area going where that group was. Toggle Editor Area Visibility hides the
+  editor's area with its tabs and unsaved changes kept; a file or a diff opened shows it again. Reset Layout puts
+  the mode's first layout back. Each mode keeps its own layout; the centre is saved as a key 1.6 does not read, so
+  1.6 still opens a layout saved by this version.
+
 ### :bug: Bugs fixed
 
 - **No icon for Code Arena's window in the Linux taskbar.** GNOME on Wayland shows a window's icon only from the applications menu's entry named by the window's id (`code-arena`), which only `code-arena install` wrote, and the install script does not run it. An entry an older `code-arena install` wrote stayed as it was, with `Icon=utilities-terminal` and no icon files. The IDE now makes them right as it starts: it writes the entry and the icons again when the entry is an older install's, and adds them (`~/.local/share/applications/code-arena.desktop` and the `hicolor` icons) when there is none and `install` was never run, once, so `code-arena uninstall` stays undone. An entry of your own is left as it is, and a build's program (in a cargo `target` folder) writes nothing. No desktop shortcut or file manager menu is added; `code-arena install` still adds those.

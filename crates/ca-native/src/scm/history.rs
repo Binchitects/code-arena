@@ -269,6 +269,7 @@ fn toggle(ui: Ui, send: &Send, hash: &str) {
 
 /// Two sides compared, a revision's text asked of the driver first (the compare opens once all have come).
 pub fn open_revs(ui: Ui, send: &Send, left: Source, right: Source) {
+    ui.show_editor();
     let me = state(ui);
     if ui.tab(&compare::path_of(&left, &right)).is_some() {
         compare::open(ui, send, left, right);

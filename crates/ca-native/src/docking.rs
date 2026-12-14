@@ -214,6 +214,14 @@ impl Ui {
         }
     }
 
+    /// The editor's area shown again, as a file or a diff is opened (`Ui::open`, `compare::open_with`): one hidden
+    /// kept its tabs and what is not saved. The files opened again at a start do not show it.
+    pub fn show_editor(&self) {
+        if self.hidden.with_untracked(|h| h.contains(&EDITOR)) {
+            self.unhide(EDITOR);
+        }
+    }
+
     /// A part's size as the layout keeps it: the one it is drawn with, or the one it had before it was drawn
     /// smaller for want of room (and is given back).
     pub fn kept_size(&self, id: u32) -> f64 {
@@ -394,7 +402,7 @@ impl Ui {
             else {
                 return;
             };
-            let flex = kids.iter().position(Node::has_editor).unwrap_or(kids.len().saturating_sub(1));
+            let flex = flex_of(*self, kids);
             let shown: Vec<bool> = kids.iter().map(|k| drawn(*self, k)()).collect();
             let target = if at != flex {
                 Some(at)
@@ -758,7 +766,8 @@ pub fn next_part(order: &[u32], from: Option<u32>, back: bool) -> Option<u32> {
 /// a part resized or hidden.
 pub fn tree(ui: Ui, send: Send) -> impl IntoView {
     let drawn = ui.drawn();
-    let shape = create_memo(move |_| drawn.with(|d| shape_of(&d.root)));
+    // The centre with it: the part that takes the room is chosen as the tree is drawn.
+    let shape = create_memo(move |_| drawn.with(|d| format!("{} C{}", shape_of(&d.root), d.centre)));
     let area = dyn_container(
         move || shape.get(),
         move |_| {
@@ -787,12 +796,20 @@ fn shape_of(n: &Node) -> String {
     }
 }
 
-/// Whether a part is drawn: a group not hidden, a split with any part drawn, the editor always.
+/// Whether a part is drawn: a group not hidden, a split with any part drawn, the editor's area unless it was hidden
+/// (it keeps its tabs and what is not saved; a file opened shows it again).
 fn drawn(ui: Ui, n: &Node) -> impl Fn() -> bool + Clone + 'static {
     let mut groups = Vec::new();
     n.groups(&mut groups);
     let editor = n.has_editor();
-    move || editor || groups.iter().any(|g| !ui.hidden(*g))
+    move || (editor && !ui.hidden(EDITOR)) || groups.iter().any(|g| !ui.hidden(*g))
+}
+
+/// The part of a split that takes the room the others leave: the one holding the centre (the editor's area, or a
+/// group moved there), else the last.
+fn flex_of(ui: Ui, kids: &[Node]) -> usize {
+    let centre = ui.drawn().with_untracked(|d| d.centre);
+    kids.iter().position(|k| k.contains(centre)).unwrap_or(kids.len().saturating_sub(1))
 }
 
 /// Where a part is against the part that takes the room (the editor's side): before it or after it, across or down;
@@ -818,8 +835,8 @@ fn node_view(ui: Ui, send: Send, n: Node, place: Place) -> impl IntoView {
 
 fn split_view(ui: Ui, send: Send, id: u32, dir: Dir, kids: Vec<Node>) -> impl IntoView {
     let t = ui.colors;
-    // The part that takes the room left: the one holding the editor, else the last.
-    let flex = kids.iter().position(Node::has_editor).unwrap_or(kids.len().saturating_sub(1));
+    // The part that takes the room left: the one holding the centre, else the last.
+    let flex = flex_of(ui, &kids);
     let flex_has_editor = kids.get(flex).is_some_and(Node::has_editor);
     let shown: Vec<_> = kids.iter().map(|k| drawn(ui, k)).collect();
     let ids: Vec<u32> = kids.iter().map(Node::id).collect();
@@ -848,10 +865,21 @@ fn split_view(ui: Ui, send: Send, id: u32, dir: Dir, kids: Vec<Node>) -> impl In
         let here = shown[i].clone();
         let size = (i != flex).then(|| ui.size(ids[i]));
         let place = if i < flex { Place::Before(dir) } else { Place::After(dir) };
+        // With the part that takes the room hidden (the editor's area hidden), the nearest shown after it takes
+        // the room, else the nearest before it: no room is kept empty.
+        let all = shown.clone();
+        let takes = move || {
+            if all[flex]() {
+                return false;
+            }
+            let after = (flex + 1..all.len()).find(|j| all[*j]());
+            after.or_else(|| (0..flex).rev().find(|j| all[*j]())) == Some(i)
+        };
         let part = container(node_view(ui, send.clone(), k, place)).style(move |s| {
             let s = s.apply_if(!here(), |s| s.hide()).min_width(0.0).min_height(0.0);
             match (size, dir) {
                 (None, _) => s.flex_grow(1.0_f32).flex_basis(0.0).size_full(),
+                (Some(_), _) if takes() => s.flex_grow(1.0_f32).flex_basis(0.0).size_full(),
                 (Some(z), Dir::Row) => s.width(z.get()).height_full().flex_shrink(0.0_f32),
                 (Some(z), Dir::Column) => s.height(z.get()).width_full().flex_shrink(0.0_f32),
             }
@@ -975,7 +1003,8 @@ fn fit_in(ui: Ui, rect: &dyn Fn(u32) -> Option<Rect>) -> bool {
 fn kept_shown(ui: Ui, n: &Node) -> bool {
     let mut groups = Vec::new();
     n.groups(&mut groups);
-    n.has_editor() || ui.hidden.with_untracked(|h| groups.iter().any(|g| !h.contains(g)))
+    let editor = n.has_editor() && ui.hidden.with_untracked(|h| !h.contains(&EDITOR));
+    editor || ui.hidden.with_untracked(|h| groups.iter().any(|g| !h.contains(g)))
 }
 
 /// The groups whose turn it is to be hidden for want of room, first to last, and the one shown as asked.
@@ -1000,7 +1029,7 @@ impl Turns<'_> {
 /// hidden comes back once there is room again).
 fn walk_narrow(ui: Ui, n: &Node, rect: &dyn Fn(u32) -> Option<Rect>, turns: &Turns, out: &mut HashSet<u32>) {
     let Node::Split { id, dir, kids } = n else { return };
-    let flex = kids.iter().position(Node::has_editor).unwrap_or(kids.len().saturating_sub(1));
+    let flex = flex_of(ui, kids);
     let room = if kids[flex].has_editor() { editor_least(*dir) } else { least(*dir) };
     let fixed: Vec<&Node> =
         kids.iter().enumerate().filter(|(i, k)| *i != flex && kept_shown(ui, k)).map(|(_, k)| k).collect();
@@ -1033,7 +1062,7 @@ fn walk_narrow(ui: Ui, n: &Node, rect: &dyn Fn(u32) -> Option<Rect>, turns: &Tur
 /// drawn smaller, their kept sizes remembered ([`Narrowed::squeezed`]) and given back once there is the room.
 fn walk_fit(ui: Ui, n: &Node, rect: &dyn Fn(u32) -> Option<Rect>) {
     let Node::Split { id, dir, kids } = n else { return };
-    let flex = kids.iter().position(Node::has_editor).unwrap_or(kids.len().saturating_sub(1));
+    let flex = flex_of(ui, kids);
     // No room is kept for a part that takes it and is not drawn: the others are not made smaller for nothing.
     let room = match &kids[flex] {
         k if !drawn(ui, k)() => 0.0,
