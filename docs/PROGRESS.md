@@ -20,12 +20,12 @@ A new, modern and robust look and feel for Code Arena: the web IDE, the native w
 - The manual (`docs/code-arena.md`) does not say which sizes changed; docs/plan.md does (item 2 of the native window).
 
 ## Next step
-See the 'Next' line of the 1.5.0 section. Still to do: run the web IDE against a backend and look at its chat and workbench pages in both themes.
+See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a backend and look at its chat and workbench pages in both themes.
 
-## 1.5.0 (branch v15, prepared, not tagged)
-- Memory of the native window's chat: the draw window caps views inside one answer by block weight ("N earlier blocks · Show"); removed views free their storage (vendored floem); a thread scrolled away from stops building new steps past some 96 blocks ("N newer steps · Show"). CODE_ARENA_MEMDIAG prints the window's memory counts. scripts/ui/memory.sh holds the budgets; all its cases pass on the final tree, 1.4.0 fails three.
-- Chat: one 720 px column, quiet rows, footer on hover/focus, thinking folded, one permission card, an 'Allowed' row for a risky call allowed, Always says "for this session". scripts/ui/chat-checks.sh walks it; perf.sh follows the 1.4 layout.
-- Open: one huge table, code fence or paragraph is built whole (a 40 KB table about 300 MB). The web IDE chat and the composer toolbar are unchanged. Shift+Tab in the chat box inserts an indent. Memory measured only on Linux, software renderer, fake model.
+## 1.6.0 (branch v16-chat)
+- Install: scripts/install.sh and install.ps1 are release assets; when the Arena serves no builds the latest GitHub release is offered (`update.github`, on by default).
+- Chat: one row under the box with a "+" menu; quieter thread; the web page's permission card shows everything the question carries.
+- Open: no real GitHub download, Windows or macOS replacement, or SSH window has been run. The programs are not signed. The Tools popover opens in the main window when the chat is floated. The web page has no code block header or "+" menu. Shift+Tab in the chat box inserts an indent. Against 1.5.0, the first scroll move and the key after an edit may be 2-3 ms slower (within run-to-run noise).
+- Next: what users need to move from other agents (window size of unlisted models, own-provider setup, reasoning on follow-up calls).
 - Still open from 1.4.0: Windows resource, Windows taskbar code and everything macOS are only checked by CI; the router's thinking=off not run against a live model; GPU shots, HiDPI and a full keyboard walk not done; the Linux window icon under Wayland not tried.
-- Next: CI on main, then a release if asked.
 - Review findings of the 1.4.0 lanes left unfixed (all minor): the IDE's Run Doctor accepts session-only tools (task, plan) in a sub-agent's `tools`; a `followup` route that only names a model leaves the turn route's thinking to a sub-agent with its own model; a fallback that answers still feeds the session's token ratio; "not listed" is an exact id match; an accidentally indented front-matter key is glued to the previous value; a wrapup or summary route's model still replaces a sub-agent's own; activity bar: a view under "..." shows no badge, modified Enter/Space is swallowed on an icon; the commit placeholder drops the branch for names longer than 4 characters; macOS install leaves emptied folders, uninstall can leave `Contents` if Finder added files; the save question's wording differs from the other save questions. Foundation lane had no separate review.

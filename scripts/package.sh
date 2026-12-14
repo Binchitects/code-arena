@@ -86,6 +86,8 @@ Source and licence (MIT): https://github.com/Binchitects/code-arena
 TXT
 
 cd "$root/dist"
+# macOS's tar adds a ._ file for a file's attributes, which an update refuses as not the package's own.
+export COPYFILE_DISABLE=1
 # The same bytes for the same inputs: no owner, the last commit's time on every file.
 stamp=$(git -C "$root" log -1 --format=%ct 2>/dev/null || date +%s)
 case $rid in

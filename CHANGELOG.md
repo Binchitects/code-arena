@@ -15,16 +15,39 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## Unreleased
+## v1.6.0 (2026-12-14)
+
+Code Arena can be installed with one line and can update from GitHub when the Arena serves no builds, and the chat box is down to one row of controls.
+
+### :rocket: Epics and highlights
+
+- **Install and update without an Arena that serves builds.** `scripts/install.sh` (Linux, macOS) and `scripts/install.ps1` (Windows) are on each release from this one on and install it for one user, checked against its `SHA256SUMS`; the README gives the one-line commands. When the Arena serves no builds, Code Arena offers the latest GitHub release instead. If you have an older Code Arena, install this one once by hand.
+- **The web page's permission card shows what you are allowing.** Up to 1.5.0 the card in the IDE's web page left out what the question came with, and showed "Always, this session" even where there was nothing to remember, when it then acted as a plain Yes.
 
 ### :sparkles: New features & Enhancements
 
 - **Updates from GitHub when the Arena serves none.** An Arena from 8.2 on serves no Code Arena builds, and before, Check for Updates could only say so. Now, when the Arena answers that it serves none, or no Arena is signed in, Code Arena may contact github.com once a day: it reads the latest release's version from where `releases/latest` points (not GitHub's API), with a client of its own that sends no key, no Arena address and no version, over https, following redirects only to GitHub's own hosts. A newer release is offered as coming from GitHub and not signed by your Arena (`update_checked` says `source: "github"`); nothing installs until Update Now, which checks the archive against the release's `SHA256SUMS` (refused when its line is missing or does not match), takes only the files the package holds (no absolute path, no `..`, no link) and replaces `code-arena`, `code-arena-ide` and, on macOS, `Code Arena.app` together, putting the old ones back when any step fails. An Arena that answers with its builds stays the only source, and any other answer (a refused key, 403, 5xx, no answer in time, no network) is never a reason to ask GitHub. GitHub is never asked when the Arena's signing CA (`code-arena-signing-ca.pem`) is beside the program; whoever asks is told why, and where the releases are. Two settings turn it off: the new `update.github` (on by default) keeps Code Arena from contacting github.com, and `update.check` off asks no one unless you click Check for Updates or Update Now (then only the Arena, never github.com). The host of a window on another computer (`ide --stdio`) asks no one: the computer the window runs on is the one updated. `code-arena doctor` says which source applies. A failed look is kept for the day and said only to whoever asked.
+- **One row under the chat box (native window).** A "+" button opens a menu with Attach Files, Tools, Other Providers and Thinking. The tools button and the thinking control stay in the row only when something is not at its default; the context ring shows its percentage from above 70% or at a warning level; the hint line shows only before the first message.
+- **Quieter thread.** A failed turn is a tinted row, the plan bar goes once every step is done, bubbles are rounder, a code block's actions show under the pointer or the keys, and an edit's diffs are quiet rows.
+- **The web page follows.** The column, the answer's footer, the permission card, the rows left by an answered question, the plan bar and the tool line now match the native window. Markdown and reasoning display, the code block header and the "+" menu are not changed on the web.
+- An Arena that serves no Code Arena builds is said plainly, with where the releases are, and `code-arena doctor` has an `updates` line.
 
 ### :bug: Bugs fixed
 
+- **The web page's permission card.** It shows the question's title, the call's other arguments, Laya's reading and risk, and "Always for this session" only when there is something to remember, with the sentence that says what that is.
+- A Deny is said once, by its call's "Not allowed" line. A risky call's, a sub-agent's and a task's keep their own row.
+- A followed thread stays at its end when the chat box grows, instead of leaving its last lines under the plan bar.
 - **An Arena before 8.2 no longer offers its own, older Code Arena.** Arena 4.1 to 8.1 list their own version with the builds they serve, which are of the Code Arena it shipped then, and 8.1.0 compares as newer than 1.x. Those versions are no longer offered or installed; whoever asks is told why and where the releases are.
 - **The `-static` build is the one a static (musl) program updates to,** as well as one built without the native window.
+
+### Known limits at release
+
+- The programs are not signed.
+- The update from GitHub and the install scripts were tested against a server on the same computer with a stand-in release. No real download from GitHub was made before release, the Windows and macOS replacement steps were not run on those systems, and no SSH window was run.
+- With the chat floated in its own window, the Tools popover opens in the main window, as in 1.4.0.
+- In a narrow chat with both the tools button and the thinking control showing, the row under the box wraps to two.
+- Shift+Tab in the chat box inserts an indent instead of moving the keys back.
+- The screen and memory checks ran on Linux with the software renderer and a fake model only.
 
 ## v1.5.0 (2026-12-13)
 
