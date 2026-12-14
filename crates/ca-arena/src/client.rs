@@ -96,7 +96,16 @@ impl ArenaClient {
             r = r.json(b);
         }
         let since = std::time::Instant::now();
-        let res = r.send().await.map_err(|e| {
+        let mut sending = std::pin::pin!(r.send());
+        let res = tokio::select! {
+            res = &mut sending => res,
+            () = tokio::time::sleep(crate::reach::SLOW) => {
+                // The others need not wait for it as long again.
+                self.unanswered(since);
+                sending.await
+            }
+        };
+        let res = res.map_err(|e| {
             if e.is_timeout() {
                 self.unanswered(since);
             }

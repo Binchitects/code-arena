@@ -380,8 +380,31 @@ async fn no_message_goes_to_ones_own_provider_before_arena_has_said_whether_it_m
     let page = &mut page;
     until(page, |v| v["type"] == "state").await;
     say(page, json!({"type": "send", "text": "hello"})).await;
+    let told = until(page, |v| v["type"] == "notice").await;
+    assert!(told["text"].as_str().is_some_and(|t| t.contains("providers")), "Arena's no is said: {told}");
     until(page, |v| v["type"] == "turn_end").await;
     assert_eq!(chats(&provider).await, 0);
+}
+
+#[tokio::test]
+async fn ones_own_providers_are_given_back_when_neither_arena_nor_the_gateway_answers() {
+    let (home, folder) = home_and_folder();
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/models")).respond_with(ResponseTemplate::new(400)).mount(&server).await;
+    let provider = gateway_with_qwen().await;
+    let credentials = json!({"providers": {"gpu": {"url": provider.uri(), "models": ["m1"]}}});
+    std::fs::write(home.path().join("config/credentials.json"), credentials.to_string()).expect("credentials");
+    let arena = MockServer::start().await;
+    Mock::given(path("/api/code-arena/config"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+        .mount(&arena)
+        .await;
+    let (_child, mut page) = ide_on(home.path(), folder.path(), &arena.uri(), &server.uri(), Some("gpu:m1")).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+    say(page, json!({"type": "send", "text": "hello"})).await;
+    until(page, |v| v["type"] == "turn_end").await;
+    assert!(chats(&provider).await > 0, "the message reached the provider");
 }
 
 #[tokio::test]

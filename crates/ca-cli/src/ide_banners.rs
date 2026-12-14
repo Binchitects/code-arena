@@ -116,8 +116,7 @@ pub fn answered(ctx: &mut Ctx<'_>, told: crate::session::Told) {
 /// faces' list (when the models were answered), then the model, the window and the banner.
 fn took(ctx: &mut Ctx<'_>, told: crate::session::Told) {
     // The compaction point alone, come after the models: only the window's moves, not the tools or the notes' room.
-    if told.listed.is_none() && told.providers.is_none() {
-        let Some(said) = told.compact_at else { return };
+    if let (None, None, Some(said)) = (&told.listed, told.providers, told.compact_at) {
         told.keep(&ctx.app.paths.data);
         let was = crate::ide::status(ctx.p, ctx.sh);
         crate::session::take_compact_at(ctx.app, ctx.p, said);
@@ -128,14 +127,11 @@ fn took(ctx: &mut Ctx<'_>, told: crate::session::Told) {
         return;
     }
     let fresh = told.listed.is_some();
-    let account = told.keep(&ctx.app.paths.data);
+    // Held off while Arena had not said, they are still the person's: a no is said.
     let had = ctx.p.agent.gateway.providers().next().is_some() || unsaid(ctx.app);
+    let account = told.keep(&ctx.app.paths.data);
     let was = crate::ide::status(ctx.p, ctx.sh);
     crate::session::take_account(ctx.app, ctx.p, &account);
-    // Arena did not answer and nothing was kept: the providers held off meanwhile may be used.
-    if fresh && account.providers.is_none() && ctx.p.agent.gateway.providers().next().is_none() {
-        ctx.p.agent.gateway.set_providers(ctx.app.providers());
-    }
     if had && ctx.p.agent.gateway.providers().next().is_none() {
         ctx.sh.say(crate::session::NO_PROVIDERS);
     }
@@ -173,16 +169,21 @@ fn must_wait(ctx: &Ctx<'_>) -> bool {
 
 /// The messages that waited, sent now that they need not: those of a session since left are not.
 fn release(ctx: &mut Ctx<'_>) {
+    // The ask is over, Arena did not say and nothing was kept: the providers held off meanwhile may be used.
+    let over = !ctx.sh.kept.of::<Kept>().listing.load(Ordering::Acquire);
+    if over && unsaid(ctx.app) && ctx.p.agent.gateway.providers().next().is_none() {
+        ctx.p.agent.gateway.set_providers(ctx.app.providers());
+    }
     if must_wait(ctx) {
         return;
     }
     let held = std::mem::take(&mut *lock(&ctx.sh.kept.of::<Kept>().held));
     for (session, m) in held {
-        if session == ctx.p.session {
-            ctx.drv.later.keep(m, false);
+        if session == ctx.p.session && ctx.drv.later.keep(m.clone(), false) {
         } else if crate::ide_chat::queue::due(ctx.sh, &m).is_some() {
             crate::ide_chat::queue::said(ctx.sh, None);
-            ctx.sh.say("A message that waited for the models was not sent: another session was opened.");
+            let text = m["text"].as_str().unwrap_or("");
+            ctx.sh.say(&format!("A message that waited for the models was not sent; send it again: {text}"));
         }
     }
 }
@@ -359,7 +360,8 @@ impl Area for Here {
             kept["queued"] = sent.fields["id"].clone();
             lock(&ctx.sh.kept.of::<Kept>().held).push((ctx.p.session.clone(), kept));
             send(&ctx.sh.out, sent.with_fields(json!({"type": "queued", "text": sent.shown, "later": true})));
-            sent.done = true;
+            // Told as queued, not as taken: it is when its turn begins.
+            (sent.done, sent.took) = (true, true);
         } else if modelless(&ctx.p.agent.model, ctx.sh.edition) {
             ctx.sh.say(no_model_text(signed_out(ctx.sh)));
             sent.done = true;

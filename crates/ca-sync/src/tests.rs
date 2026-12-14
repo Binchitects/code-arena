@@ -1280,4 +1280,7 @@ async fn an_arena_another_part_found_silent_is_not_waited_for_again() {
     let asked = server.received_requests().await.unwrap_or_default().len();
     sync.begin_turn(None, "").await;
     assert_eq!(server.received_requests().await.unwrap_or_default().len(), asked);
+    // Answered again: a later test may be given this address.
+    server.reset().await;
+    let _ = sync.arena().config().await;
 }

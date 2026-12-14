@@ -856,8 +856,11 @@ async fn an_arena_found_silent_does_not_hold_the_start() {
     let dir = tempfile::tempdir().expect("dir");
     let arena = ArenaClient::new(&server.uri(), None, None).expect("client");
     arena.within(Duration::from_millis(1), std::future::pending::<()>()).await;
-    let memory = Memory::new(Some(arena), dir.path(), dir.path(), dir.path(), None);
+    let memory = Memory::new(Some(arena.clone()), dir.path(), dir.path(), dir.path(), None);
     let began = std::time::Instant::now();
     memory.start(&|_| {}).await;
     assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+    // Answered again: a later test may be given this address.
+    server.reset().await;
+    let _ = arena.config().await;
 }

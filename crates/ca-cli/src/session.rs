@@ -2091,8 +2091,20 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         }
     }
     if prepared.resumed.is_some() {
-        crate::checklist::remind(&mut prepared).await;
-        crate::projects::take_up(&mut prepared, false).await;
+        // What Arena keeps of the chat, not waited for once it is found silent.
+        let arena = prepared.sync.as_ref().map(|s| s.arena().clone());
+        let kept_there = async {
+            crate::checklist::remind(&mut prepared).await;
+            crate::projects::take_up(&mut prepared, false).await;
+        };
+        match arena {
+            Some(arena) => tokio::select! {
+                biased;
+                () = kept_there => {}
+                () = arena.went_silent() => {}
+            },
+            None => kept_there.await,
+        }
     }
     if o.carry_plan {
         match resume_plan(&mut prepared) {

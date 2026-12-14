@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 
 use crate::ArenaClient;
 
+/// How long a request waits before Arena is taken to be silent, though it goes on waiting for its answer.
+pub(crate) const SLOW: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(8) };
+
 /// How long an Arena that did not answer is taken to be silent. Past it, it is asked again as ever.
 const SILENT_FOR: Duration = Duration::from_secs(30);
 
@@ -78,6 +81,24 @@ mod tests {
         assert!(b.silent());
         assert!(!client("http://reach-other.test").silent());
         b.answered_now();
+        assert!(!a.silent());
+    }
+
+    #[tokio::test]
+    async fn a_request_waiting_long_marks_it_silent_and_its_answer_clears_that() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(200).set_delay(Duration::from_millis(400)))
+            .mount(&server)
+            .await;
+        let a = client(&server.uri());
+        let watched = async {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            a.silent()
+        };
+        let (answer, silent) = tokio::join!(a.raw(reqwest::Method::GET, "/x", None), watched);
+        assert!(silent);
+        assert!(answer.is_ok(), "the request is not given up");
         assert!(!a.silent());
     }
 
