@@ -170,8 +170,8 @@ pub struct Dock {
     /// The views in windows of their own (Visual Studio's floating tool windows), out of the tree.
     pub floating: Vec<View>,
     /// The part in the window's centre, which takes the room the others leave: the editor's area (`EDITOR`), or a
-    /// group moved there (Move Pane to Centre), the editor then in its place. Kept as `centre` only when it is not
-    /// the editor, a key 1.6 does not read (it reads the tree, the editor in it, as it is).
+    /// group moved there (Move Pane to Centre), the editor then in its place. Kept as `centre`, a key 1.6 does not
+    /// read (it reads the tree, the editor in it, as it is).
     pub centre: u32,
 }
 
@@ -184,8 +184,9 @@ pub enum Place {
     Centre,
 }
 
-/// The parts' first sizes (by number): the default tree's side bar, panel and secondary side bar, as VS Code's.
-pub const FIRST_SIZES: [(u32, f64); 3] = [(2, 260.0), (4, 230.0), (5, 380.0)];
+/// The parts' first sizes (by number): the default tree's side bar, panel and secondary side bar, as VS Code's;
+/// the editor's area and its column with the panel when they are beside the centre (Workflow mode's).
+pub const FIRST_SIZES: [(u32, f64); 5] = [(2, 260.0), (4, 230.0), (5, 380.0), (EDITOR, 480.0), (3, 480.0)];
 /// A new group's first size.
 pub const NEW_SIZE: f64 = 280.0;
 
@@ -246,7 +247,8 @@ impl Dock {
     }
 
     /// Workflow mode's first layout of these views: the chat first, at the window's left, then the side bar with
-    /// the Automation view first and shown, then the editor over the panel. The parts keep the numbers (and so the
+    /// the Automation view first and shown, then the editor over the panel. The chat is the centre: it takes the
+    /// room the others leave, and the editor's area, beside it, is drawn only while it has a tab. The parts keep the numbers (and so the
     /// first sizes) they have in [`Dock::of`].
     pub fn workflow(views: &[View]) -> Dock {
         Dock::first(views, true)
@@ -271,8 +273,16 @@ impl Dock {
         let editor = Node::Split { id: 3, dir: Dir::Column, kids: vec![Node::Editor, group(4, Home::Panel)] };
         let kids = if workflow { vec![secondary, side, editor] } else { vec![side, editor, secondary] };
         let root = Node::Split { id: 1, dir: Dir::Row, kids };
-        // A place with no view is taken out (and the split left with one part folded), nothing put back.
-        Dock { root, next: 6, floating: Vec::new(), centre: EDITOR }.tidied_for(views, false)
+        // A place with no view is taken out (and the split left with one part folded), nothing put back. In
+        // Workflow mode the chat is the centre: it takes the room, the editor's area beside it (`Dock::workflow`).
+        let d = Dock { root, next: 6, floating: Vec::new(), centre: EDITOR }.tidied_for(views, false);
+        if workflow { d.with_chat_centre() } else { d }
+    }
+
+    /// The same with the chat's part (the secondary side bar's group) as the centre, when it is in the tree.
+    pub fn with_chat_centre(mut self) -> Dock {
+        self.centre = self.home_group(Home::Secondary).unwrap_or(EDITOR);
+        self
     }
 
     pub fn find(&self, id: u32) -> Option<&Node> {
@@ -787,11 +797,8 @@ impl Dock {
                 }),
             }
         }
-        let mut out = json!({"root": node(&self.root), "next": self.next, "floating": self.floating.iter().map(|v| v.id()).collect::<Vec<_>>()});
-        if self.centre != EDITOR {
-            out["centre"] = json!(self.centre);
-        }
-        out
+        // The centre always written: a layout without it is one kept before there was one (`Ui::restore_layout`).
+        json!({"root": node(&self.root), "next": self.next, "floating": self.floating.iter().map(|v| v.id()).collect::<Vec<_>>(), "centre": self.centre})
     }
 
     /// [`Dock::read`], or the default (the tests' shorthand: the window falls back to the mode's own first layout).
@@ -1001,11 +1008,11 @@ mod tests {
         let json = d.to_json();
         assert_eq!(json["centre"], 5);
         assert_eq!(Dock::read(&json), Some(d));
-        // An older file (no centre): the editor's area in the centre; and the editor's own has no key.
+        // An older file (no centre): the editor's area in the centre.
         let mut old = json.clone();
         old.as_object_mut().expect("an object").remove("centre");
         assert_eq!(Dock::read(&old).map(|d| d.centre), Some(EDITOR));
-        assert!(Dock::default().to_json().get("centre").is_none());
+        assert_eq!(Dock::default().to_json()["centre"], EDITOR);
         // 1.6 reads the root, the next number and the floating views only: those are as they were.
         for key in ["root", "next", "floating"] {
             assert!(json.get(key).is_some(), "{key}");

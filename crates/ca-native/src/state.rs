@@ -659,7 +659,18 @@ impl Ui {
     /// containers) is the mode's first layout. Every part's size is the one kept, or its first: no size is carried
     /// over from the layout before.
     pub fn restore_layout(&self, v: &Value) {
-        let dock = Dock::read(&v["dock"]).unwrap_or_else(|| crate::workbench_mode::first_dock(*self));
+        let dock = match Dock::read(&v["dock"]) {
+            // One kept before the centre was (1.6): in Workflow mode the chat is the centre, as its first layout
+            // has it; the editor's area beside it then keeps no room while it has no tab.
+            Some(d)
+                if v["dock"].get("centre").is_none()
+                    && crate::workbench_mode::now(*self) == crate::workbench_mode::Mode::Workflow =>
+            {
+                d.with_chat_centre()
+            }
+            Some(d) => d,
+            None => crate::workbench_mode::first_dock(*self),
+        };
         let mut groups = Vec::new();
         dock.root.groups(&mut groups);
         let parts = dock.parts();

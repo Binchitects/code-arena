@@ -78,6 +78,11 @@ fn least(dir: Dir) -> f64 {
 fn editor_least(dir: Dir) -> f64 {
     if dir == Dir::Row { 220.0 } else { 70.0 }
 }
+/// The room kept for a part that takes it and is not the editor's area (the chat in Workflow mode): across, the
+/// chat's own first width, so the parts beside it give back before it is made narrower than that.
+fn centre_least(dir: Dir) -> f64 {
+    if dir == Dir::Row { crate::dock::first_size(5) } else { least(dir) }
+}
 
 /// The views withheld while the window runs, and the dock as it is drawn: the kept one without them.
 #[derive(Clone, Copy)]
@@ -113,6 +118,8 @@ struct Narrowed {
     /// A fit is to come on the window's next turn, with the passes it may chain: the triggers before it are one, and
     /// it may chain as many passes as the one that may chain the most.
     pending: RwSignal<Option<usize>>,
+    /// The editor's area aside with no tab ([`Ui::editor_idle`]).
+    idle: Memo<bool>,
 }
 
 impl crate::ext::State for Narrowed {
@@ -120,13 +127,17 @@ impl crate::ext::State for Narrowed {
         // A group hidden or shown by the person (a key, its cross, Zen mode, a layout put in place): the others are
         // fitted again, so one hidden for want of room comes back in the room it left.
         let hidden = ui.hidden;
+        let (tabs, drawn) = (ui.tabs, ui.drawn());
+        let idle = ui.scope.create_memo(move |_| tabs.with(Vec::is_empty) && drawn.with(|d| d.centre != EDITOR));
         ui.scope.create_effect(move |first: Option<()>| {
             hidden.with(|_| ());
+            idle.track();
             if first.is_some() {
                 fit_soon(ui);
             }
         });
         Narrowed {
+            idle,
             groups: ui.scope.create_rw_signal(HashSet::new()),
             squeezed: ui.scope.create_rw_signal(HashMap::new()),
             asked: ui.scope.create_rw_signal(None),
@@ -185,9 +196,19 @@ impl Ui {
         s
     }
 
-    /// Whether a group is hidden: by the person (kept with the layout), or for want of room for the while.
+    /// Whether a group is hidden: by the person (kept with the layout), or for want of room for the while; the
+    /// editor's area also while it is [`Ui::editor_idle`].
     pub fn hidden(&self, group: u32) -> bool {
-        self.hidden.with(|h| h.contains(&group)) || self.state::<Narrowed>().groups.with(|n| n.contains(&group))
+        self.hidden.with(|h| h.contains(&group))
+            || self.state::<Narrowed>().groups.with(|n| n.contains(&group))
+            || (group == EDITOR && self.editor_idle())
+    }
+
+    /// Whether the editor's area is beside the centre with no tab (Workflow mode's, or one moved out of the
+    /// centre): then it is not drawn, and keeps no room. It is drawn again as a file or a diff opens, and goes with
+    /// the last tab; where it is stays as it was.
+    pub fn editor_idle(&self) -> bool {
+        self.state::<Narrowed>().idle.get()
     }
 
     /// A group shown as asked: out of the groups hidden, and out of those hidden for want of room. Then it is the
@@ -802,7 +823,10 @@ fn drawn(ui: Ui, n: &Node) -> impl Fn() -> bool + Clone + 'static {
     let mut groups = Vec::new();
     n.groups(&mut groups);
     let editor = n.has_editor();
-    move || (editor && !ui.hidden(EDITOR)) || groups.iter().any(|g| !ui.hidden(*g))
+    move || {
+        (editor && !ui.hidden.with(|h| h.contains(&EDITOR)) && !ui.editor_idle())
+            || groups.iter().any(|g| !ui.hidden(*g))
+    }
 }
 
 /// The part of a split that takes the room the others leave: the one holding the centre (the editor's area, or a
@@ -1003,7 +1027,9 @@ fn fit_in(ui: Ui, rect: &dyn Fn(u32) -> Option<Rect>) -> bool {
 fn kept_shown(ui: Ui, n: &Node) -> bool {
     let mut groups = Vec::new();
     n.groups(&mut groups);
-    let editor = n.has_editor() && ui.hidden.with_untracked(|h| !h.contains(&EDITOR));
+    let editor = n.has_editor()
+        && ui.hidden.with_untracked(|h| !h.contains(&EDITOR))
+        && !floem::reactive::untrack(|| ui.editor_idle());
     editor || ui.hidden.with_untracked(|h| groups.iter().any(|g| !h.contains(g)))
 }
 
@@ -1030,7 +1056,7 @@ impl Turns<'_> {
 fn walk_narrow(ui: Ui, n: &Node, rect: &dyn Fn(u32) -> Option<Rect>, turns: &Turns, out: &mut HashSet<u32>) {
     let Node::Split { id, dir, kids } = n else { return };
     let flex = flex_of(ui, kids);
-    let room = if kids[flex].has_editor() { editor_least(*dir) } else { least(*dir) };
+    let room = if kids[flex].has_editor() { editor_least(*dir) } else { centre_least(*dir) };
     let fixed: Vec<&Node> =
         kids.iter().enumerate().filter(|(i, k)| *i != flex && kept_shown(ui, k)).map(|(_, k)| k).collect();
     let mut gone = Vec::new();
@@ -1067,7 +1093,7 @@ fn walk_fit(ui: Ui, n: &Node, rect: &dyn Fn(u32) -> Option<Rect>) {
     let room = match &kids[flex] {
         k if !drawn(ui, k)() => 0.0,
         k if k.has_editor() => editor_least(*dir),
-        _ => least(*dir),
+        _ => centre_least(*dir),
     };
     if let Some(r) = rect(*id) {
         let extent = if *dir == Dir::Row { r.width() } else { r.height() };
@@ -2104,10 +2130,10 @@ mod tests {
         let workflow = Dock::workflow(&crate::layout::ready());
         ui.restore_layout(&serde_json::json!({"dock": workflow.to_json()}));
         assert_eq!(floem::action::timers_armed(), armed + 1, "fitted on the window's next turn, once");
-        // Workflow's row: the chat first, its turn first too.
+        // Workflow's row: the chat first, and the centre: it takes the room, the others go for want of it, the panel first.
         assert!(!ui.hidden(5) && !ui.hidden(2));
         assert!(settle(ui, &window(500.0)));
-        assert!(ui.hidden(5) && ui.hidden(2), "{:?}", ui.dock.get_untracked());
+        assert!(!ui.hidden(5) && ui.hidden(2) && ui.hidden(4), "{:?}", ui.dock.get_untracked());
         assert_eq!(ui.layout_state()["hidden"], serde_json::json!([]));
     }
 

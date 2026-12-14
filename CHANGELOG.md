@@ -29,6 +29,11 @@ Sections used:
 
 ### :bug: Bugs fixed
 
+- **Workflow mode kept room for an empty editor.** The chat stood at 380 px while the editor's area, with no
+  file open, kept the rest of the window. In Workflow mode the chat now takes the room the others leave, at any
+  width (the parts beside it give back first). The editor's area is drawn beside it only while it has a tab: it
+  comes with the first file or diff opened and goes with the last tab closed. A Workflow layout kept by 1.6 gets
+  this too; a layout chosen with the Move Pane commands is kept as chosen, and Coding mode is as it was.
 - **No icon for Code Arena's window in the Linux taskbar.** GNOME on Wayland shows a window's icon only from the applications menu's entry named by the window's id (`code-arena`), which only `code-arena install` wrote, and the install script does not run it. An entry an older `code-arena install` wrote stayed as it was, with `Icon=utilities-terminal` and no icon files. The IDE now makes them right as it starts: it writes the entry and the icons again when the entry is an older install's, and adds them (`~/.local/share/applications/code-arena.desktop` and the `hicolor` icons) when there is none and `install` was never run, once, so `code-arena uninstall` stays undone. An entry of your own is left as it is, and a build's program (in a cargo `target` folder) writes nothing. No desktop shortcut or file manager menu is added; `code-arena install` still adds those.
 
 ## v1.6.1 (2026-12-14)

@@ -219,6 +219,43 @@ mod tests {
     }
 
     #[test]
+    fn in_workflow_mode_the_chat_takes_the_room_and_the_editors_area_is_there_only_with_a_tab() {
+        use crate::dock::{EDITOR, Place};
+        let (ui, send, _) = window();
+        let state = json!({"type": "state", "workbench_mode": "coding", "view_state": {}, "view_layouts": {}});
+        ui.take(&state, &send);
+        // Coding: the editor's area is the centre, drawn with no tab (its welcome).
+        assert!(!ui.editor_idle() && !ui.hidden(EDITOR));
+        assert!(commands::run(ui, &send, TOGGLE));
+        let chat = ui.dock.with_untracked(|d| d.group_of(View::Agent)).expect("the chat");
+        assert_eq!(ui.dock.with_untracked(|d| d.centre), chat);
+        // No tab: the editor's area keeps no room; a file opened shows it, its last tab closed hides it again.
+        assert!(ui.editor_idle() && ui.hidden(EDITOR));
+        ui.take(&json!({"type": "file", "path": "a.rs", "text": "a", "modified": 1}), &send);
+        assert!(!ui.editor_idle() && !ui.hidden(EDITOR));
+        ui.close_now("a.rs");
+        assert!(ui.editor_idle() && ui.hidden(EDITOR));
+        // Nothing of it is kept: the person's own hiding is what the layout keeps.
+        assert_eq!(ui.layout_state()["hidden"], json!([]));
+        // A layout the person chose is kept as chosen: the editor's area moved to the centre is drawn there, empty.
+        crate::layout_commands::move_pane(ui, EDITOR, Place::Centre);
+        assert!(!ui.editor_idle() && !ui.hidden(EDITOR));
+        let chosen = ui.layout_state();
+        assert!(commands::run(ui, &send, TOGGLE));
+        assert!(commands::run(ui, &send, TOGGLE));
+        assert_eq!(ui.dock.with_untracked(|d| d.centre), EDITOR, "{chosen}");
+        // A Workflow layout kept by 1.6 (no centre): the chat is its centre.
+        let mut old = chosen.clone();
+        old["dock"].as_object_mut().expect("a dock").remove("centre");
+        ui.restore_layout(&old);
+        assert_eq!(ui.dock.with_untracked(|d| d.centre), chat);
+        // Back in Coding mode: as it was, the editor's area the centre.
+        assert!(commands::run(ui, &send, TOGGLE));
+        assert_eq!(ui.dock.with_untracked(|d| d.centre), EDITOR);
+        assert!(!ui.editor_idle());
+    }
+
+    #[test]
     fn a_switch_swaps_only_the_layout_and_back_gives_each_modes_own() {
         crate::layout::also_ready(&[View::Automation]);
         let (ui, send, said) = window();
