@@ -663,32 +663,36 @@ fn backgrounds(
     .style(|s| s.position(Position::Absolute).inset(0.0))
 }
 
-/// The lines through a text's struck runs (`~~…~~`), over its letters, in a layer of their own.
-fn strikes(ui: Ui, laid: RwSignal<Laid>) -> impl IntoView {
+/// A text's code spans' backgrounds and the lines through its struck runs (`~~…~~`), in one layer under its
+/// letters: a struck run's letters are the line's colour, so the line shows as drawn through them.
+fn marks_layer(ui: Ui, laid: RwSignal<Laid>) -> impl IntoView {
     let t = ui.colors;
     dyn_stack(
         move || {
-            let rects = laid.with(|l| match l.struck.is_empty() {
-                true => Vec::new(),
-                false => rects(&l.layout, &l.struck, 0.0),
-            });
-            rects.into_iter().enumerate().collect::<Vec<_>>()
+            laid.with(|l| {
+                let mut out: Vec<(Rect, bool)> = Vec::new();
+                if !l.marks.is_empty() {
+                    out.extend(rects(&l.layout, &l.marks, 0.0).into_iter().map(|r| (r, false)));
+                }
+                if !l.struck.is_empty() {
+                    out.extend(rects(&l.layout, &l.struck, 0.0).into_iter().map(|r| (r, true)));
+                }
+                out.into_iter().enumerate().collect::<Vec<_>>()
+            })
         },
-        |(n, r): &(usize, Rect)| (*n, [r.x0, r.y0, r.x1, r.y1].map(f64::to_bits)),
-        move |(_, r): (usize, Rect)| {
+        |(n, (r, struck)): &(usize, (Rect, bool))| (*n, *struck, [r.x0, r.y0, r.x1, r.y1].map(f64::to_bits)),
+        move |(_, (r, struck)): (usize, (Rect, bool))| {
             empty().style(move |s| {
-                s.position(Position::Absolute)
-                    .inset_left(r.x0)
-                    .inset_top((r.y0 + r.height() / 2.0).round())
-                    .width(r.width())
-                    .height(1.0)
-                    .background(t.get().desc)
+                let s = s.position(Position::Absolute).inset_left(r.x0).width(r.width());
+                if struck {
+                    s.inset_top((r.y0 + r.height() / 2.0).round()).height(1.0).background(t.get().desc)
+                } else {
+                    s.inset_top(r.y0).height(r.height()).border_radius(3.0).background(t.get().preformat_bg)
+                }
             })
         },
     )
     .style(|s| s.position(Position::Absolute).inset(0.0))
-    // Clicks and the pointer go through it to the text and its links.
-    .pointer_events(|| false)
 }
 
 /// CODE_ARENA_MEMDIAG: a text laid out as a paragraph is, wrapped to `width`.
@@ -794,13 +798,12 @@ fn prose(
     let selected = create_rw_signal(None::<(usize, usize)>);
     let pressed = create_rw_signal(None::<usize>);
     let over_link = create_rw_signal(false);
-    let marks = backgrounds(ui, move || laid.with(|l| l.marks.clone()), laid, |c| c.preformat_bg, 3.0);
+    let marks = marks_layer(ui, laid);
     let chosen = move || match selected.get() {
         Some((a, b)) if a != b => std::iter::once(a.min(b)..a.max(b)).collect(),
         _ => Vec::new(),
     };
     let selection = backgrounds(ui, chosen, laid, |c| c.selection, 0.0);
-    let struck = strikes(ui, laid);
     let text = rich_text(move || laid.with(|l| l.layout.clone()))
         .on_resize(move |r| {
             if width.get_untracked() != r.width() {
@@ -808,7 +811,7 @@ fn prose(
             }
         })
         .style(|s| s.width_full().min_width(0.0));
-    let view = stack((marks, selection, text, struck));
+    let view = stack((marks, selection, text));
     let id = view.id();
     // A selection told to the answer it is in (none: it is gone).
     let held = q.as_ref().map(|q| q.held.clone());
