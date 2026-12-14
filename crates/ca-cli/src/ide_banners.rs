@@ -167,13 +167,18 @@ fn must_wait(ctx: &Ctx<'_>) -> bool {
     model.is_empty() || unsaid(ctx.app) && ctx.app.providers().iter().any(|(p, _)| provider(&p.name))
 }
 
-/// The messages that waited, sent now that they need not: those of a session since left are not.
-fn release(ctx: &mut Ctx<'_>) {
-    // The ask is over, Arena did not say and nothing was kept: the providers held off meanwhile may be used.
+/// The ask is over, Arena did not say and nothing was kept: the providers held off meanwhile (and by a session
+/// prepared since) may be used.
+pub fn give_back(ctx: &mut Ctx<'_>) {
     let over = !ctx.sh.kept.of::<Kept>().listing.load(Ordering::Acquire);
     if over && unsaid(ctx.app) && ctx.p.agent.gateway.providers().next().is_none() {
         ctx.p.agent.gateway.set_providers(ctx.app.providers());
     }
+}
+
+/// The messages that waited, sent now that they need not: those of a session since left are not.
+fn release(ctx: &mut Ctx<'_>) {
+    give_back(ctx);
     if must_wait(ctx) {
         return;
     }

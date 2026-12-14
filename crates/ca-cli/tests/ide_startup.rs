@@ -425,3 +425,34 @@ async fn the_models_are_listed_without_waiting_for_the_accounts_compaction_point
     }
     assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
 }
+
+#[tokio::test]
+async fn a_new_session_keeps_the_persons_providers_when_arena_never_said() {
+    let (home, folder) = home_and_folder();
+    let server = gateway_with_qwen().await;
+    let provider = gateway_with_qwen().await;
+    let (_child, mut page) = ide(home.path(), folder.path(), &server.uri(), Some("qwen")).await;
+    let page = &mut page;
+    let state = until(page, |v| v["type"] == "state").await;
+    if state["context"]["size"] != 65536 {
+        until(page, |v| v["type"] == "status" && v["context"]["size"] == 65536).await;
+    }
+    let add = json!({"type": "provider_add", "name": "local", "kind": "openai", "url": provider.uri(),
+                     "api_key": "sk-local-test"});
+    say(page, add).await;
+    let added = until(page, |v| v["type"] == "provider_added").await;
+    assert_eq!(added["ok"], true, "{added}");
+    say(page, json!({"type": "session_new"})).await;
+    until(page, |v| v["type"] == "state").await;
+    say(page, json!({"type": "model", "model": "local:qwen"})).await;
+    say(page, json!({"type": "send", "text": "hello"})).await;
+    let began = Instant::now();
+    loop {
+        let reqs = provider.received_requests().await.expect("recorded");
+        if reqs.iter().any(|r| r.url.path() == "/v1/chat/completions") {
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(15), "the provider was not asked");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
