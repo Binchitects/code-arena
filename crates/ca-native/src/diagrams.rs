@@ -1,7 +1,7 @@
 //! Diagrams in an answer: a fenced `mermaid` (or `mmd`) block drawn as a picture where it is written, as the old
 //! Code Arena's chat draws one. While the block is still being written it is code; once its fence is closed the
-//! driver is asked to draw it (`diagram{id, kind, source, dark}`, by mermaid-cli or a headless Chrome) and its SVG
-//! is drawn off the window's thread, fitted to the answer's width. Its bar's Show Code and Show Diagram change which
+//! driver is asked to draw it (`diagram{id, kind, source, dark, theme}`, by mermaid-cli, a headless Chrome, or itself
+//! in the theme's colours) and its SVG is drawn off the window's thread, fitted to the answer's width. Its bar's Show Code and Show Diagram change which
 //! is shown, and Open in Browser opens a page that draws it. One that does not parse shows its code under Mermaid's
 //! error; where nothing draws diagrams, the code says so, and Open in Browser still shows it.
 //!
@@ -93,23 +93,55 @@ fn ask(m: Value) {
 }
 
 /// The key a diagram's drawing is asked and kept by: its kind, its source, and the theme it is drawn for (dark or
-/// light, and the background it is laid on).
-fn key_of(kind: &str, source: &str, dark: bool, background: [u8; 3]) -> String {
+/// light, the background it is laid on, and the colours told).
+fn key_of(kind: &str, source: &str, theme: &Theme) -> String {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (kind, source, dark, background).hash(&mut h);
+    (kind, source, theme.dark, theme.background, theme.told.to_string()).hash(&mut h);
     format!("{kind}-{:016x}", h.finish())
 }
 
-/// The theme a diagram is drawn for now (not tracked): dark or not, and the background it is laid on.
-fn theme(ui: Ui) -> (bool, [u8; 3]) {
-    ui.colors.with_untracked(|c| (c.dark, [c.editor_bg.r, c.editor_bg.g, c.editor_bg.b]))
+/// The theme a diagram is drawn for: dark or not, the background it is laid on, and its colours as the driver's own
+/// drawer is told them (`{kind, bg, fg, border, accent}`, each `#rrggbb`, a colour with alpha as it looks on the
+/// background).
+struct Theme {
+    dark: bool,
+    background: [u8; 3],
+    told: Value,
+}
+
+/// A colour as it looks laid on `under`, as `#rrggbb`.
+fn flat(c: floem::peniko::Color, under: floem::peniko::Color) -> String {
+    let a = f64::from(c.a) / 255.0;
+    let m = |x: u8, y: u8| (f64::from(x) * a + f64::from(y) * (1.0 - a)).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", m(c.r, under.r), m(c.g, under.g), m(c.b, under.b))
+}
+
+fn theme_of(c: &crate::colors::Colors, kind: &str) -> Theme {
+    let bg = c.editor_bg;
+    Theme {
+        dark: c.dark,
+        background: [bg.r, bg.g, bg.b],
+        told: json!({
+            "kind": kind,
+            "bg": flat(bg, bg),
+            "fg": flat(c.editor_fg, bg),
+            "border": flat(c.quick_border, bg),
+            "accent": flat(c.focus, bg),
+        }),
+    }
+}
+
+/// The theme a diagram is drawn for now (not tracked).
+fn theme(ui: Ui) -> Theme {
+    let kind = crate::theme_menu::theme(ui).kind().to_string();
+    ui.colors.with_untracked(|c| theme_of(c, &kind))
 }
 
 /// A diagram's drawing, asked of the driver the first time it is wanted.
 fn drawing(ui: Ui, kind: &'static str, source: &str) -> RwSignal<Shown> {
     let st = ui.state::<State>();
-    let (dark, background) = theme(ui);
-    let key = key_of(kind, source, dark, background);
+    let theme = theme(ui);
+    let key = key_of(kind, source, &theme);
     if let Some(found) = st.drawings.with_untracked(|d| d.get(&key).copied()) {
         return found;
     }
@@ -117,7 +149,7 @@ fn drawing(ui: Ui, kind: &'static str, source: &str) -> RwSignal<Shown> {
     st.drawings.update(|d| {
         d.insert(key.clone(), shown);
     });
-    ask(json!({"type": "diagram", "id": key, "kind": kind, "source": source, "dark": dark}));
+    ask(json!({"type": "diagram", "id": key, "kind": kind, "source": source, "dark": theme.dark, "theme": theme.told}));
     shown
 }
 
@@ -161,9 +193,11 @@ pub fn block(ui: Ui, lang: &str, name: &str, text: impl Fn() -> String + 'static
     let drawn = create_memo(move |_| over.with(|o| matches!(o, Over::Drawing | Over::Picture(_))));
     let has_picture = create_memo(move |_| shown.with(|s| matches!(s, Some(Shown::Picture(_)))));
     let open = move || {
-        let dark = theme(ui).0;
-        let id = source.with_untracked(|s| key_of(kind, s, dark, theme(ui).1));
-        ask(json!({"type": "diagram_open", "id": id, "kind": kind, "source": source.get_untracked(), "dark": dark}));
+        let theme = theme(ui);
+        let id = source.with_untracked(|s| key_of(kind, s, &theme));
+        ask(
+            json!({"type": "diagram_open", "id": id, "kind": kind, "source": source.get_untracked(), "dark": theme.dark}),
+        );
     };
     let actions = h_stack((
         container(bar_action(ui, "code", || "Show Code".into(), move || showing_code.set(true)))
@@ -246,7 +280,7 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
         shown.set(if m["missing"] == true { Shown::Missing(error) } else { Shown::Failed(error) });
         return true;
     };
-    let under = theme(ui).1;
+    let under = ui.colors.with_untracked(|c| [c.editor_bg.r, c.editor_bg.g, c.editor_bg.b]);
     let done = floem::ext_event::create_ext_action(ui.scope, move |made: Result<media::Decoded, String>| {
         shown.set(match made {
             Ok(d) => Shown::Picture(Drawn(Rc::new(Picture::of(d, 0, key.into_bytes())))),
@@ -269,11 +303,29 @@ mod tests {
 
     #[test]
     fn a_diagram_is_kept_by_its_source_and_its_theme() {
-        let k = |s: &str, dark: bool| key_of("mermaid", s, dark, [30, 30, 30]);
-        assert_eq!(k("graph TD; A-->B", true), k("graph TD; A-->B", true));
-        assert_ne!(k("graph TD; A-->B", true), k("graph TD; A-->C", true));
-        assert_ne!(k("graph TD; A-->B", true), k("graph TD; A-->B", false));
-        assert_ne!(k("a", true), key_of("mermaid", "a", true, [0, 0, 0]));
+        let of = |id: &str, kind: &str| {
+            let theme = ca_themes::named(&ca_themes::built_in(), id).expect("a theme");
+            theme_of(&crate::colors::Colors::of(&theme), kind)
+        };
+        let (dark, light) = (of("dark-modern", "dark"), of("light-modern", "light"));
+        let k = |s: &str, t: &Theme| key_of("mermaid", s, t);
+        assert_eq!(k("graph TD; A-->B", &dark), k("graph TD; A-->B", &of("dark-modern", "dark")));
+        assert_ne!(k("graph TD; A-->B", &dark), k("graph TD; A-->C", &dark));
+        assert_ne!(k("graph TD; A-->B", &dark), k("graph TD; A-->B", &light));
+        // High contrast has the same background as a dark theme may, and other colours: drawn anew.
+        let hc = of("hc-black", "hc");
+        assert_ne!(k("a", &hc), k("a", &Theme { told: json!({}), ..of("hc-black", "hc") }));
+        assert_ne!(k("a", &hc), k("a", &Theme { told: json!({"kind": "dark"}), ..of("hc-black", "hc") }));
+        // The colours told are plain `#rrggbb`, a border with alpha as it looks on the background.
+        assert_eq!(hc.told["kind"], "hc");
+        for key in ["bg", "fg", "border", "accent"] {
+            let c = hc.told[key].as_str().expect(key);
+            assert!(c.len() == 7 && c.starts_with('#'), "{key}: {c}");
+        }
+        assert_eq!(
+            flat(floem::peniko::Color::rgba8(255, 255, 255, 51), floem::peniko::Color::rgb8(0, 0, 0)),
+            "#333333"
+        );
     }
 
     #[test]

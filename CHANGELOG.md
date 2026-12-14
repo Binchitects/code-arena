@@ -15,6 +15,16 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :sparkles: New features & Enhancements
+
+- **Mermaid diagrams draw with nothing installed.** Where neither mermaid-cli nor a Chrome with a local mermaid.js is found, Code Arena draws the diagram itself (mermaid-rs-renderer), in the window's theme: dark, light and high contrast, pie charts included. mermaid-cli and Chrome still come first when they are there, as their drawings are closer to Mermaid's own (sequence and ER diagrams especially). The drawing runs in a process of its own that is stopped after 10 seconds, with a memory and processor limit on Linux; a link or a picture in a diagram is taken out of the drawing. Its text is measured in the font the window draws it in; the copy of that font it keeps is in Code Arena's data folder (`diagrams/`). Without any of those fonts installed, the diagram's code is shown with what to install.
+
+### :arrow_up: Deps updates
+
+- mermaid-rs-renderer 0.3.1 (MIT), with fontdb 0.23.0, json5 1.3.8 and ucd-trie 0.1.8. About 4 MB more in the binary.
+
 ## v1.6.1 (2026-12-14)
 
 Fixes to hooks and to what a project's files can make run. Two behaviour changes: a project's `compat.agents` no longer turns on the hooks or status line in your home folder, and trusting a project's hooks needs them to have been listed to you.
