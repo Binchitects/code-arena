@@ -1291,7 +1291,7 @@ async fn a_hold_that_lands_after_its_turn_stopped_waiting_leaves_a_later_turns_h
     // The first hold is slow (longer than its turn's end waits for it); the next ones answer at once.
     Mock::given(method("POST"))
         .and(path("/api/code-arena/chats/chat-1/turn"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})).set_delay(Duration::from_secs(2)))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})).set_delay(Duration::from_secs(4)))
         .up_to_n_times(1)
         .with_priority(1)
         .mount(&server)
@@ -1315,8 +1315,20 @@ async fn a_hold_that_lands_after_its_turn_stopped_waiting_leaves_a_later_turns_h
     sync.begin_turn(None, "hello").await;
     sync.end_turn().await;
     sync.begin_turn(None, "again").await;
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
     assert_eq!(holds(&server).await, ["POST", "POST"], "the running turn keeps its hold");
     sync.end_turn().await;
     assert_eq!(holds(&server).await, ["POST", "POST", "DELETE"]);
+}
+
+#[tokio::test]
+async fn a_hold_that_lands_after_its_turn_was_ended_twice_is_still_let_go() {
+    let server = slow_arena(Duration::ZERO, Duration::from_secs(5)).await;
+    let sync = new_session(&server);
+    sync.begin_turn(None, "hello").await;
+    // As a chat that is left does: the turn's end, then another on the way out.
+    sync.end_turn().await;
+    sync.end_turn().await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(holds(&server).await, ["POST", "DELETE"]);
 }

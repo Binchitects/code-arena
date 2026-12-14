@@ -114,6 +114,8 @@ pub struct ChatSync {
     drafting: std::sync::atomic::AtomicBool,
     /// Which turn it is: a chat still being made for one that has ended is not held for it.
     turns: std::sync::atomic::AtomicU64,
+    /// The count at the last turn's beginning (a turn may be ended more than once).
+    begun: std::sync::atomic::AtomicU64,
     /// Held while a new chat's hold is asked for: a turn's end lets go after it, not before.
     opening: tokio::sync::Mutex<()>,
     /// The turn whose end stopped waiting for such a hold: it lets itself go when it comes.
@@ -169,6 +171,7 @@ impl ChatSync {
             draft_next: Mutex::new(None),
             drafting: std::sync::atomic::AtomicBool::new(false),
             turns: std::sync::atomic::AtomicU64::new(0),
+            begun: std::sync::atomic::AtomicU64::new(0),
             opening: tokio::sync::Mutex::new(()),
             abandoned: std::sync::atomic::AtomicU64::new(0),
             ending: Mutex::new(None),

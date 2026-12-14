@@ -27,7 +27,7 @@ const END_WAIT: Duration = Duration::from_secs(20);
 /// then; a slower one is done with behind the turn.
 const OPEN_WAIT: Duration = Duration::from_millis(250);
 /// How long a turn's end waits for a new chat's hold still on its way (past it, that hold lets itself go).
-const OPENING_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+const OPENING_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
 
 /// What came in from the web chat before a turn.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -217,6 +217,7 @@ impl ChatSync {
             let _ = e.await;
         }
         let turn = self.turns.fetch_add(1, Ordering::AcqRel) + 1;
+        self.begun.store(turn, Ordering::SeqCst);
         // Out of reach (a try got no answer a moment ago): the turn does not wait for Arena, and its messages go when
         // it answers. A turn begun later asks it again.
         if self.out_of_reach() {
@@ -295,7 +296,7 @@ impl ChatSync {
         self.answered();
         let abandoned = || self.abandoned.load(Ordering::SeqCst) == turn;
         // Its end stopped waiting and a later turn has begun since: the chat's hold is that one's now.
-        if abandoned() && self.turns.load(Ordering::Acquire) != turn + 1 {
+        if abandoned() && self.begun.load(Ordering::SeqCst) != turn {
             return;
         }
         // A turn that ended meanwhile waits for this and lets go after its messages, unless it stopped waiting.
@@ -357,10 +358,11 @@ impl ChatSync {
 
     /// The turn ended: the chat is let go once Arena has its messages (or after 20 s without).
     pub async fn end_turn(&self) {
-        let ended = self.turns.fetch_add(1, Ordering::AcqRel);
+        self.turns.fetch_add(1, Ordering::AcqRel);
+        let begun = self.begun.load(Ordering::SeqCst);
         // A new chat's hold on its way lands first, so that it is let go here.
         if tokio::time::timeout(OPENING_WAIT, self.opening.lock()).await.is_err() {
-            self.abandoned.store(ended, Ordering::SeqCst);
+            self.abandoned.store(begun, Ordering::SeqCst);
         }
         self.drop_hold();
         if !self.holding.swap(false, Ordering::SeqCst) {
