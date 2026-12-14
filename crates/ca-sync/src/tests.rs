@@ -1167,3 +1167,117 @@ async fn a_flush_does_not_wait_for_a_refused_rating_but_sends_the_rest() {
     assert_eq!(sync.pending(), 1, "only the rating is left");
     assert!(store.lock().expect("store").unsent(&id, BATCH).expect("unsent").is_empty(), "the message went");
 }
+
+/// An Arena that makes chats and holds turns, each after its delay.
+async fn slow_arena(make: Duration, hold: Duration) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"id": "chat-1", "created": true})).set_delay(make),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/turn"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})).set_delay(hold))
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/code-arena/chats/chat-1/turn"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/chats/chat-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"unchanged": true, "stamp": "s"})))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The holds and the lettings go Arena got, in order.
+async fn holds(server: &MockServer) -> Vec<String> {
+    let reqs = server.received_requests().await.unwrap_or_default();
+    reqs.iter().filter(|r| r.url.path() == "/api/code-arena/chats/chat-1/turn").map(|r| r.method.to_string()).collect()
+}
+
+fn new_session(server: &MockServer) -> Arc<ChatSync> {
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = store.lock().expect("store").create("/w", "qwen", "ask").expect("create");
+    sync(server, &store, &id).0
+}
+
+#[tokio::test]
+async fn a_new_sessions_first_turn_does_not_wait_for_a_slow_arena_to_make_its_chat() {
+    let server = slow_arena(Duration::from_secs(2), Duration::ZERO).await;
+    let sync = new_session(&server);
+    let began = std::time::Instant::now();
+    sync.begin_turn(None, "hello").await;
+    assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+    // The turn is over before the chat is made: it is not held after its end.
+    sync.end_turn().await;
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(sync.chat_id().as_deref(), Some("chat-1"));
+    assert_eq!(holds(&server).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_first_turn_that_goes_on_is_held_once_its_chat_is_made() {
+    let server = slow_arena(Duration::from_millis(600), Duration::ZERO).await;
+    let sync = new_session(&server);
+    sync.begin_turn(None, "hello").await;
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    sync.end_turn().await;
+    assert_eq!(holds(&server).await, ["POST", "DELETE"]);
+}
+
+#[tokio::test]
+async fn a_turn_ended_while_its_hold_is_on_the_way_lets_the_chat_go_after_it() {
+    let server = slow_arena(Duration::ZERO, Duration::from_millis(800)).await;
+    let sync = new_session(&server);
+    let began = std::time::Instant::now();
+    sync.begin_turn(None, "hello").await;
+    assert!(began.elapsed() < Duration::from_millis(700), "{:?}", began.elapsed());
+    sync.end_turn().await;
+    assert_eq!(holds(&server).await, ["POST", "DELETE"]);
+}
+
+#[tokio::test]
+async fn a_chat_that_is_there_already_is_held_before_its_turn_starts() {
+    let server = slow_arena(Duration::ZERO, Duration::from_millis(600)).await;
+    let sync = new_session(&server);
+    sync.begin_turn(None, "hello").await;
+    sync.end_turn().await;
+    let began = std::time::Instant::now();
+    sync.begin_turn(None, "again").await;
+    assert!(began.elapsed() >= Duration::from_millis(600), "{:?}", began.elapsed());
+    sync.end_turn().await;
+}
+
+#[tokio::test]
+async fn an_arena_another_part_found_silent_is_not_waited_for_again() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/chats/chat-1"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(20)))
+        .mount(&server)
+        .await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    store.lock().expect("store").link_chat(&id, "chat-1").expect("link");
+    let (sync, _) = sync(&server, &store, &id);
+    // Found out while the turn's start waits: its wait ends with that one.
+    let began = std::time::Instant::now();
+    let other = sync.arena().clone();
+    let found = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        other.within(Duration::from_millis(1), std::future::pending::<()>()).await;
+    };
+    tokio::join!(sync.begin_turn(None, ""), found);
+    assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+    // And a later start does not ask it at all.
+    let asked = server.received_requests().await.unwrap_or_default().len();
+    sync.begin_turn(None, "").await;
+    assert_eq!(server.received_requests().await.unwrap_or_default().len(), asked);
+}
