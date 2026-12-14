@@ -214,6 +214,7 @@ impl Rgb {
     }
 
     /// Its relative luminance (WCAG).
+    #[cfg(test)]
     pub fn luminance(self) -> f32 {
         let c = |v: u8| {
             let s = f32::from(v) / 255.0;
@@ -223,6 +224,7 @@ impl Rgb {
     }
 
     /// The contrast of two colours (WCAG), 1 to 21.
+    #[cfg(test)]
     pub fn contrast(self, other: Rgb) -> f32 {
         let (a, b) = (self.luminance(), other.luminance());
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
@@ -396,7 +398,7 @@ mod tests {
     fn a_drawing_of_nothing_but_its_background_is_an_error() {
         // What the library draws of brackets not closed: its background, and its markers in `<defs>`.
         let empty = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><rect x="0" y="0" width="16" height="16" fill="#FFFFFF"/><defs><marker id="arrow-0"><path d="M 0 0 L 10 5 z"/></marker></defs></svg>"##;
-        assert!(safe(empty).unwrap_err().contains("drew nothing"));
+        assert!(safe(empty).expect_err("an empty drawing").contains("drew nothing"));
         let one = empty.replace("</svg>", r#"<g><rect x="2" width="4" height="4"/></g></svg>"#);
         assert!(safe(&one).is_ok());
     }

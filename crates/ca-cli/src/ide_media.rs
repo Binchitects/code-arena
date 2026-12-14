@@ -903,7 +903,7 @@ cp '{}' out.svg"#,
         );
         let own = own(d.path(), &script);
         let got = asked("graph TD\r\n  A[\u{0}x]-->B").drawn(d.path(), None, false, None, Some(&own), DRAW_TIMEOUT);
-        let svg = got["svg"].as_str().expect(&got.to_string());
+        let svg = got["svg"].as_str().unwrap_or_else(|| panic!("{got}"));
         assert!(svg.contains("<rect x=\"1\"/><text>A</text>") && !svg.contains("href"), "{svg}");
         let said = std::fs::read_to_string(&args).expect("args");
         let said: Vec<&str> = said.lines().collect();
