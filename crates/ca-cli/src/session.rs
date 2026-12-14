@@ -95,6 +95,8 @@ pub struct Prepared {
     _hold: Hold,
     /// The window the gateway says, and where the one the engine holds is kept: the gateway and the model.
     pub window_said: (u64, String),
+    /// Arena's compaction point, still to be taken into the window.
+    pub late_compact: Option<LateCompact>,
     /// The models the session was prepared with: the gateway's, or as they were kept (`Opts::kept_account`).
     pub listed: Vec<ca_llm::ModelInfo>,
     /// The model is the first of the models kept, not one named (`--model`, the settings, the session, the picker):
@@ -179,8 +181,36 @@ impl Told {
 /// Arena's word on the person's own providers: its chat config's `codeArenaProviders` (not said there: they may be
 /// used), within 8 s. None: it did not answer.
 pub async fn arena_allows(arena: &ca_arena::ArenaClient) -> Option<bool> {
-    let c = tokio::time::timeout(Duration::from_secs(8), arena.config()).await.ok()?.ok()?;
+    let c = arena.within(Duration::from_secs(8), arena.config()).await?.ok()?;
     Some(c.get("codeArenaProviders").and_then(serde_json::Value::as_bool).unwrap_or(true))
+}
+
+/// When the person's Arena account says their chats compact, within 8 s. None: it did not answer.
+pub async fn ask_compact_at(arena: &ca_arena::ArenaClient) -> Option<Option<i64>> {
+    arena.within(Duration::from_secs(8), arena.compact_at()).await?.ok()
+}
+
+/// A compaction point asked beside the session's start (the kept one is used at once), taken at a turn's start: it
+/// moves only where the history is compacted, never the tools or the notes' room.
+pub struct LateCompact {
+    said: Arc<Mutex<Option<i64>>>,
+    /// The window's point as the session began: one the person has since set stays.
+    began: Option<u64>,
+}
+
+impl LateCompact {
+    fn take_into(self, window: &mut ca_agent::Window) -> Option<LateCompact> {
+        let Some(said) = self.said.lock().ok().and_then(|s| *s) else { return Some(self) };
+        if window.compact_at == self.began {
+            window.compact_at = percent(said);
+        }
+        None
+    }
+}
+
+/// A compaction point as the window takes it: none for never.
+fn percent(p: i64) -> Option<u64> {
+    (p != 0).then(|| p.clamp(20, 95) as u64)
 }
 
 /// The account asked of the gateway and Arena (`arena` in the Managed edition only): Arena's word on the person's
@@ -207,10 +237,7 @@ pub async fn ask_account(
         }
         (allowed, gateway.models().await.ok())
     };
-    let compact_at = async {
-        let a = arena.as_ref().filter(|_| compact)?;
-        tokio::time::timeout(Duration::from_secs(8), a.compact_at()).await.ok()?.ok()
-    };
+    let compact_at = async { ask_compact_at(arena.as_ref().filter(|_| compact)?).await };
     let ((providers, listed), compact_at) = tokio::join!(listed, compact_at);
     Told { of, listed, providers, compact_at }
 }
@@ -332,10 +359,7 @@ fn window_for(
         Some(a) if !app.settings.given(&schema::COMPACT_AT) && app.edition() == ca_settings::Edition::Managed => a,
         _ => app.settings.integer(&schema::COMPACT_AT),
     };
-    let compact_at = match compact_at_setting {
-        0 => None,
-        p => Some(p.clamp(20, 95) as u64),
-    };
+    let compact_at = percent(compact_at_setting);
     let mut window = ca_agent::Window::new(
         size,
         info.and_then(|m| m.max_output),
@@ -722,6 +746,7 @@ fn tell_plan_kept(agent: &mut Agent) {
 
 /// Before a turn: what the web added comes in (said, and read again by the model), and the chat is held.
 pub async fn begin_turn(p: &mut Prepared, ui: crate::ui::Ui, words: &str) {
+    p.late_compact = p.late_compact.take().and_then(|late| late.take_into(&mut p.agent.window));
     fit_tool_set(&mut p.agent, &mut p.held);
     tell_plan_kept(&mut p.agent);
     refresh_crew(p, ui);
@@ -1662,6 +1687,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // codeArenaProviders; not said: they are), and the account when it compacts. The IDE takes them as they were
     // kept and asks again in the background.
     let of = Account::of(&app.connection);
+    let mut compact_asked = None;
     let asked = async {
         if o.kept_account {
             Account::kept(&app.paths.data, &of)
@@ -1670,10 +1696,31 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
             // start.
             let managed = app.edition() == ca_settings::Edition::Managed;
             let arena = if managed { app.arena().ok() } else { None };
+            let kept = Account::kept(&app.paths.data, &of);
+            // The compaction point is not waited for: the kept one serves, and the answer comes to the session late.
             let compact = !app.settings.given(&schema::COMPACT_AT);
-            let told = ask_account(of, arena, gateway.clone(), compact, None, |_| {}).await;
+            let asking =
+                arena.clone().filter(|_| compact).map(|a| tokio::spawn(async move { ask_compact_at(&a).await }));
+            let told = ask_account(of.clone(), arena, gateway.clone(), false, kept.providers, |_| {}).await;
             told.clone().keep(&app.paths.data);
-            told.fresh()
+            if let Some(asking) = asking {
+                let (said, data) = (Arc::new(Mutex::new(None)), app.paths.data.clone());
+                compact_asked = Some(said.clone());
+                let own = app.settings.integer(&schema::COMPACT_AT);
+                tokio::spawn(async move {
+                    if let Ok(Some(c)) = asking.await {
+                        if let Ok(mut s) = said.lock() {
+                            *s = Some(c.unwrap_or(own));
+                        }
+                        Told { of, compact_at: Some(c), ..Default::default() }.keep(&data);
+                    }
+                });
+            }
+            let mut now = told.fresh();
+            // Arena not answering, its kept word on the person's providers holds.
+            now.providers = now.providers.or(kept.providers);
+            now.compact_at = kept.compact_at;
+            now
         }
     };
     // What the agent remembers: Arena's (else this machine's files), and the project's .remember/. Asked of Arena
@@ -1971,8 +2018,10 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
             ui.say(&ui.dim(&line));
         }
     }
+    let late_compact = compact_asked.map(|said| LateCompact { said, began: agent.window.compact_at });
     let mut prepared = Prepared {
         hooks_shown: None,
+        late_compact,
         // Open in this process: another session of the folder does not offer its plan as one left (first: the
         // store and the session go into the fields after it).
         _hold: Hold::take(&store, &session),
@@ -2165,6 +2214,19 @@ pub fn rewind_to(p: &mut Prepared, n: usize, code: bool, chat: bool) -> anyhow::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_compaction_point_moves_only_the_windows_and_not_one_the_person_has_since_set() {
+        let mut window = ca_agent::Window::new(Some(16_000), None, Some(70), 25);
+        let late = |said: Option<i64>| LateCompact { said: Arc::new(Mutex::new(said)), began: Some(70) };
+        let waiting = late(None).take_into(&mut window).expect("not answered yet");
+        *waiting.said.lock().expect("said") = Some(55);
+        assert!(waiting.take_into(&mut window).is_none());
+        assert_eq!((window.size, window.compact_at), (16_000, Some(55)));
+        window.compact_at = Some(80);
+        assert!(late(Some(40)).take_into(&mut window).is_none());
+        assert_eq!(window.compact_at, Some(80));
+    }
 
     #[test]
     fn a_small_window_holds_back_all_but_the_core_tools_and_a_large_one_gives_them_back() {

@@ -845,3 +845,19 @@ fn the_topic_files_are_listed_without_a_memory_md_and_the_text_is_pinned() {
         "\n# Project memory (.remember/)\n\nThis project has no long memory yet. When you learn what a later session should know (how it builds and tests, a decision and why, where the work stands), keep it with remember_project: it starts .remember/MEMORY.md, in the repository.\n\n## Its topic files (read_file one when it matters)\n- .remember/commands.md: commands\n"
     );
 }
+
+#[tokio::test]
+async fn an_arena_found_silent_does_not_hold_the_start() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(200).set_delay(Duration::from_secs(20)))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().expect("dir");
+    let arena = ArenaClient::new(&server.uri(), None, None).expect("client");
+    arena.within(Duration::from_millis(1), std::future::pending::<()>()).await;
+    let memory = Memory::new(Some(arena), dir.path(), dir.path(), dir.path(), None);
+    let began = std::time::Instant::now();
+    memory.start(&|_| {}).await;
+    assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+}

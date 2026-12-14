@@ -65,6 +65,8 @@ pub struct Server {
     pub state: Arc<Mutex<State>>,
     /// When it is tried again by itself, while it is not connected and will be.
     pub next_try: Arc<Mutex<Option<std::time::SystemTime>>>,
+    /// The Arena it is on: the start does not wait for it while that one is silent.
+    on_arena: Option<ca_arena::ArenaClient>,
     /// Wakes its connecting to try again now (the IDE's Try again).
     pub wake: Arc<Notify>,
     /// Its tools that only read, whatever it says of them (a preset's own, by name): they never ask.
@@ -100,6 +102,7 @@ impl Server {
             trusted,
             state: Arc::new(Mutex::new(State::Connecting)),
             next_try: Arc::new(Mutex::new(None)),
+            on_arena: None,
             wake: Arc::new(Notify::new()),
             reads: &[],
             hint: None,
@@ -410,7 +413,8 @@ pub fn configured(
         && app.settings.bool(&schema::ARENA_TOOLS)
         && let Some(url) = c.mcp_url()
     {
-        out.push(Server::new(
+        let on_arena = app.arena().ok().filter(|a| url.starts_with(a.base()));
+        let mut server = Server::new(
             "arena",
             "Arena's tools",
             Spec::Http {
@@ -422,7 +426,9 @@ pub fn configured(
             },
             false,
             false,
-        ));
+        );
+        server.on_arena = on_arena;
+        out.push(server);
     }
     if c.signed_in()
         && app.settings.bool(&schema::CORE_INTEL_TOOLS)
@@ -720,6 +726,14 @@ impl Joining {
     }
 }
 
+/// Returns when `arena` is found silent: never where there is none.
+async fn silent(arena: Option<&ca_arena::ArenaClient>) {
+    match arena {
+        Some(a) => a.went_silent().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Connects every server in the background. Those that answer within `wait` are in the first list, in the order they
 /// are configured, and claim their tools' names in that order (so that the request starts the same from run to run);
 /// the rest join the agent through the channel when they connect, as do the tools a server adds later.
@@ -746,7 +760,19 @@ pub async fn start(
             let mut delay = Duration::from_secs(5);
             let mut first_try = true;
             loop {
-                match s.open().await {
+                let mut opening = std::pin::pin!(s.open());
+                let opened = loop {
+                    tokio::select! {
+                        biased;
+                        r = &mut opening => break r,
+                        // It goes on connecting, to join when it does.
+                        () = silent(s.on_arena.as_ref()), if first_try => {
+                            first_try = false;
+                            let _ = settled_tx.send(());
+                        }
+                    }
+                };
+                match opened {
                     Ok(opened) => {
                         s.set(State::Connected { tools: opened.tools.len(), protocol: opened.protocol.clone() });
                         if let Ok(mut held) = held.lock() {
