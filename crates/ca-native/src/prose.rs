@@ -490,6 +490,8 @@ fn block_of(
                 .into_any();
             for deep in (0..quote).rev() {
                 let outer = deep == 0;
+                // The space over a quote opened here is inside the bars of those it is in.
+                let first = opens && deep == before;
                 view = container(view)
                     .style(move |s| {
                         let c = t.get();
@@ -501,7 +503,7 @@ fn block_of(
                             .width_full()
                             .min_width(0.0)
                             .border_color(bar)
-                            .apply_if(outer && opens, |s| s.margin_top(over(8.0)));
+                            .apply_if(first, |s| s.margin_top(over(8.0)));
                         if rtl.get() {
                             s.padding_right(10.0).border_right(4.0)
                         } else {
@@ -685,6 +687,8 @@ fn strikes(ui: Ui, laid: RwSignal<Laid>) -> impl IntoView {
         },
     )
     .style(|s| s.position(Position::Absolute).inset(0.0))
+    // Clicks and the pointer go through it to the text and its links.
+    .pointer_events(|| false)
 }
 
 /// CODE_ARENA_MEMDIAG: a text laid out as a paragraph is, wrapped to `width`.
