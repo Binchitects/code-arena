@@ -2543,6 +2543,21 @@ impl Agent {
         self.notes.extend(rest_notes);
     }
 
+    /// A resumed session is given the notes of its start after its history: they go where they stood in the runs
+    /// before (its start, or after its summary), so that the requests begin as they did and the engine's cache holds.
+    pub fn opening_first(&mut self) {
+        self.sync_notes();
+        let (mut opening, mut rest) = (Vec::new(), Vec::new());
+        for (i, m) in std::mem::take(&mut self.history).into_iter().enumerate() {
+            let note = self.notes[i];
+            if note && self.opening.contains(&m.content) { opening.push((m, note)) } else { rest.push((m, note)) }
+        }
+        let summary = rest.first().is_some_and(|(m, note)| *note && m.content.starts_with(EARLIER_PART));
+        let at = usize::from(summary);
+        rest.splice(at..at, opening);
+        (self.history, self.notes) = rest.into_iter().unzip();
+    }
+
     /// History given whole (a resumed session) has no flags yet: its entries are the session's.
     fn sync_notes(&mut self) {
         if self.notes.len() < self.history.len() {

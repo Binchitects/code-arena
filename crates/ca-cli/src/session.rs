@@ -1551,9 +1551,8 @@ pub fn model_history(store: &Store, id: &str) -> anyhow::Result<(Vec<Message>, S
     let said = match (&view.summary, view.through) {
         (Some(s), Some(t)) => {
             history.push(Message::user(format!(
-                "{}, messages 1 to {}, is summarized here; every message is kept.)\n\n{s}",
-                ca_agent::EARLIER_PART,
-                t + 1
+                "{} is summarized here; every message is kept.)\n\n{s}",
+                ca_agent::EARLIER_PART
             )));
             format!("{total} messages (compacted: the model reads a summary of the first {})", t + 1)
         }
@@ -1955,6 +1954,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         }
     }
     agent.joins = Some(later);
+    if resumed.is_some() {
+        agent.opening_first();
+    }
     // Goal mode: the session's goals, kept and sent to Arena; goal_check for the agent.
     let goals = crate::goals::book(&store, &session, sync.clone());
     agent.tools.push(Arc::new(ca_agent::goal::GoalCheckTool { book: goals.clone() }));
@@ -2859,6 +2861,43 @@ mod tests {
         let kept: Vec<Message> = page.messages.into_iter().map(|m| m.message).collect();
         assert_eq!(read(&kept), ["c1-2"], "the last turn's");
         assert_eq!(kept.iter().filter_map(|m| m.tool_call_id.as_deref()).collect::<Vec<_>>(), ["c1-2"]);
+    }
+
+    /// Answers a request for a summary, and any other, with the same words.
+    struct Sums;
+    impl wiremock::Respond for Sums {
+        fn respond(&self, _r: &wiremock::Request) -> wiremock::ResponseTemplate {
+            let ev = json!({"choices": [{"delta": {"content": "## Goal\nread the notes"}, "finish_reason": "stop"}]});
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("data: {ev}\n\ndata: [DONE]\n\n"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_compacted_session_read_again_says_what_it_said() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions")).respond_with(Sums).mount(&server).await;
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/f", "m", "ask").expect("session");
+        let dir = tempfile::tempdir().expect("temp");
+        let window = || ca_agent::Window::new(Some(32_768), Some(1_000), Some(80), 25);
+        let mut live = kept_agent(&server.uri(), &store, &id, dir.path(), window());
+        live.opening_note("(Code Arena: stock joined.)".into());
+        live.turn("what do the notes say?", &mut Quiet).await.expect("turn");
+        live.turn("and now?", &mut Quiet).await.expect("turn");
+        live.compact(&mut Quiet, true).await.expect("compact").expect("a summary");
+
+        // Taken up as `prepare` does: the history from the store, then the notes of the start.
+        let mut again = kept_agent(&server.uri(), &store, &id, dir.path(), window());
+        again.history = model_history(&store.lock().expect("lock"), &id).expect("history").0;
+        again.notes = vec![true];
+        again.notes.resize(again.history.len(), false);
+        again.opening_note("(Code Arena: stock joined.)".into());
+        again.opening_first();
+        let said = |a: &Agent| a.history.iter().map(|m| m.content.clone()).collect::<Vec<_>>();
+        assert_eq!(said(&again), said(&live));
+        assert_eq!(again.notes, live.notes);
     }
 
     #[tokio::test]
