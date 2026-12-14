@@ -24,7 +24,7 @@ Sections used:
 
 ### :arrow_up: Deps updates
 
-- mermaid-rs-renderer 0.3.1 (MIT), with fontdb 0.23.0, json5 1.3.8 and ucd-trie 0.1.8. About 4 MB more in the binary.
+- mermaid-rs-renderer 0.3.1 (MIT), with fontdb 0.23.0, json5 1.3.8 and ucd-trie 0.1.8. The Linux release binary grows from 59.5 to 68.0 MB.
 
 ## v1.6.1 (2026-12-14)
 
