@@ -59,11 +59,17 @@ pub fn slug(text: &str) -> String {
         .collect()
 }
 
-/// Each heading of a document, by its block's place: its name in a link, `-1`, `-2` after one already taken.
+/// Each heading of a document, by its block's place: its name in a link, `-1`, `-2` after one already taken; and each
+/// note, as `fn-` and its label.
 pub fn slugs(blocks: &[Rc<Block>]) -> Vec<(usize, String)> {
     let mut taken: HashMap<String, usize> = HashMap::new();
     let mut out = Vec::new();
     for (n, b) in blocks.iter().enumerate() {
+        // A note by its label (`#fn-label`, where its references lead).
+        if let Block::Note { label, .. } = &**b {
+            out.push((n, format!("fn-{}", &label[1..])));
+            continue;
+        }
         let Block::Heading(_, t) = &**b else { continue };
         let base = slug(&t.text);
         let mut name = base.clone();
