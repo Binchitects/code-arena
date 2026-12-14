@@ -22,6 +22,11 @@ A new, modern and robust look and feel for Code Arena: the web IDE, the native w
 ## Next step
 See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a backend and look at its chat and workbench pages in both themes.
 
+## 1.6.1
+- Hooks: several answers take the most restrictive; exit 2 always blocks; a hook's input is written within its time limit; `args` run without a shell and are listed.
+- Trust: a project's `compat.agents` no longer turns on the home folder's hooks or status line; `/hooks trust` takes only what was listed.
+- Open: a project's `plugins.enabled` turns on an installed plugin's hooks and servers with no trust step; a hook that times out, is killed or cannot start does not block; a hook's output is read with no size limit; a project's `compat.agents` still decides a plugin's `${NAME_PLUGIN_ROOT}`; the window says a project cannot set `hooks` while offering to trust them.
+
 ## 1.6.0 (branch v16-chat)
 - Install: scripts/install.sh and install.ps1 are release assets; when the Arena serves no builds the latest GitHub release is offered (`update.github`, on by default).
 - Chat: one row under the box with a "+" menu; quieter thread; the web page's permission card shows everything the question carries.

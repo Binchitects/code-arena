@@ -15,6 +15,34 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v1.6.1 (2026-12-14)
+
+Fixes to hooks and to what a project's files can make run. Two behaviour changes: a project's `compat.agents` no longer turns on the hooks or status line in your home folder, and trusting a project's hooks needs them to have been listed to you.
+
+### :bug: Bugs fixed
+
+- **A project could turn on hooks and a status line of your home folder.** A project's `compat.agents` made `~/.NAME/settings.json` run its hooks and its status line with no trust asked. They now run only for the agents your own settings name; a session says when the project names one of yours that stays off.
+- **`/hooks trust` could trust hooks you never saw.** It trusted whatever the files held at that moment. In the terminal, the IDE's chat, the Harness view and Trust Project Hooks it now trusts only what was listed: if nothing was, or the hooks changed since, nothing is trusted and they are listed again. The native window's question shows the commands. Trust already given is kept, except for hooks with `args`, which are asked again: before, they were neither run nor listed.
+- **A later hook's `allow` took away an earlier `ask`.** Of several hooks' answers, deny now wins over ask, and ask over allow; an unknown value is ignored.
+- **Exit code 2 did not block when the hook printed JSON.** It now always blocks. A hook that fails is no longer taken at its word when it allows a call or rewrites its input.
+- **A hook's time limit did not cover a hook that never read its input.** A large call could hold the turn until the program ended.
+- **A hook's `args` were ignored.** With `args` (an array of strings) the command is now run as a program with them and no shell (an empty list leaves the shell line as before); `args` of another kind adds no hook and is said.
+- **Installing over an enabled plugin said it still had to be enabled.** It now says that it replaced an enabled plugin of the same name, and that the new version is used from the next session.
+
+### :boom: Breaking changes & Deprecations
+
+- **A project's `compat.agents` no longer turns on your home folder's hooks or status line.** Name the agent in your own `settings.json` to have them.
+- **Trusting a project's hooks requires having seen them listed.** A script that sends `/hooks trust` alone is first given the list; send `/hooks` before it, or `/hooks trust` twice.
+- **A project's hooks with `args` are asked about again**, even where they were trusted before.
+
+### Known limits
+
+- A hook that runs past its time limit, is killed or cannot start (a program with `args` that is not found, too) does not block.
+- A child a hook leaves behind that holds its output open loses the hook's exit code 2.
+- Hooks with `args` have not been run on Windows.
+- A project's `plugins.enabled` still turns on an installed plugin's hooks and MCP servers with no trust asked.
+- The window's trust question was not seen with a list too long for it, or in a light theme.
+
 ## v1.6.0 (2026-12-14)
 
 Code Arena can be installed with one line and can update from GitHub when the Arena serves no builds, and the chat box is down to one row of controls.
