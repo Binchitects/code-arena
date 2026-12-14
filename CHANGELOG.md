@@ -15,6 +15,12 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :bug: Bugs fixed
+
+- **No icon for Code Arena's window in the Linux taskbar.** GNOME on Wayland shows a window's icon only from the applications menu's entry named by the window's id (`code-arena`), which only `code-arena install` wrote, and the install script does not run it. An entry an older `code-arena install` wrote stayed as it was, with `Icon=utilities-terminal` and no icon files. The IDE now makes them right as it starts: it writes the entry and the icons again when the entry is an older install's, and adds them (`~/.local/share/applications/code-arena.desktop` and the `hicolor` icons) when there is none and `install` was never run, once, so `code-arena uninstall` stays undone. An entry of your own is left as it is, and a build's program (in a cargo `target` folder) writes nothing. No desktop shortcut or file manager menu is added; `code-arena install` still adds those.
+
 ## v1.6.1 (2026-12-14)
 
 Fixes to hooks and to what a project's files can make run. Two behaviour changes: a project's `compat.agents` no longer turns on the hooks or status line in your home folder, and trusting a project's hooks needs them to have been listed to you.

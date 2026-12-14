@@ -146,7 +146,7 @@ pub fn app_entry(ide: &Path) -> String {
     format!(
         "[Desktop Entry]\n# {MADE_BY}\nType=Application\nName=Code Arena\nComment={COMMENT}\nExec={}\n\
          Icon={ICON_NAME}\nTerminal=false\nCategories=Development;IDE;\nMimeType=inode/directory;\n\
-         StartupWMClass=code-arena\nKeywords=code;agent;ide;arena;\n",
+         StartupWMClass={APP_ID}\nKeywords=code;agent;ide;arena;\n",
         exec_line(ide, &["%F"]),
     )
 }
@@ -242,7 +242,7 @@ pub fn linux_files(ide: &Path, p: &Places) -> Vec<DesktopFile> {
         file(icons.join("48x48/apps").join(format!("{ICON_NAME}.png")), marked_png(ICON_48), false),
         file(icons.join("256x256/apps").join(format!("{ICON_NAME}.png")), marked_png(ICON_256), false),
         text(icons.join("scalable/apps").join(format!("{ICON_NAME}.svg")), marked_svg(), false),
-        text(p.data.join("applications/code-arena.desktop"), app_entry(ide), false),
+        text(p.data.join("applications").join(format!("{APP_ID}.desktop")), app_entry(ide), false),
         text(p.data.join("nautilus/scripts").join(&script), folder_script(ide), true),
         text(p.config.join("caja/scripts").join(&script), folder_script(ide), true),
         text(p.data.join("kio/servicemenus/code-arena.desktop"), dolphin_menu(ide), true),
@@ -284,6 +284,83 @@ fn touch(dir: &Path) {
 
 fn thunar_file(p: &Places) -> PathBuf {
     p.config.join("Thunar/uca.xml")
+}
+
+/// The application id the window gives the desktop (Wayland's app_id, X11's WM_CLASS): the entry's file name and its
+/// `StartupWMClass`, by which GNOME on Wayland, which shows no icon a window sets itself, finds the window's icon.
+pub const APP_ID: &str = "code-arena";
+
+/// Whether a program is a build's (in a cargo `target` folder beside a `Cargo.toml`), not an installed one.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+fn in_build_folder(program: &Path) -> bool {
+    program.ancestors().any(|a| {
+        a.file_name().is_some_and(|n| n == "target") && a.parent().is_some_and(|p| p.join("Cargo.toml").is_file())
+    })
+}
+
+/// The applications menu's entry and the icon, made right at the IDE's start on Linux: without them the desktop
+/// (GNOME on Wayland, which shows no icon a window sets itself) shows a window of Code Arena's with no icon. Added
+/// when there is no entry and `install` was never run (the install script does not run it), once only (`once`, a
+/// file in the app's data folder, says it was looked at, so that `uninstall` stays undone); written again when the
+/// entry is one an older `install` made that no longer says what this one would (an older Code Arena's
+/// `Icon=utilities-terminal`, another program's path). An entry of the person's own is left as it is, a build's
+/// program (in a cargo `target` folder) never written in, and only those files are made (no shortcut on the
+/// desktop, no file manager's menu); `uninstall` takes them away. What was written.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+pub fn first_start(ide: &Path, p: &Places, once: &Path) -> Vec<PathBuf> {
+    let entry = p.data.join("applications").join(format!("{APP_ID}.desktop"));
+    if !ide.is_file() || in_build_folder(ide) {
+        return Vec::new();
+    }
+    let mark = || {
+        if let Some(dir) = once.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(once, "The desktop's entry and icon were looked at; code-arena install adds them.\n");
+    };
+    match std::fs::read_to_string(&entry) {
+        // As this program would write it: nothing to do.
+        Ok(text) if text == app_entry(ide) => return Vec::new(),
+        // The person's own.
+        Ok(text) if !text.contains(MADE_BY) => {
+            mark();
+            return Vec::new();
+        }
+        // An older install's: written again below.
+        Ok(_) => {}
+        Err(_) if once.exists() => return Vec::new(),
+        Err(_) => {}
+    }
+    let files: Vec<DesktopFile> = linux_files(ide, p)
+        .into_iter()
+        .filter(|f| f.path == entry || f.path.starts_with(hicolor(p)))
+        // An icon of the person's own where ours would go is theirs.
+        .filter(|f| f.path == entry || !f.path.exists() || ours(&f.path))
+        .collect();
+    let written: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
+    if write_files(files).is_err() {
+        return Vec::new();
+    }
+    mark();
+    touch(&hicolor(p));
+    touch(&p.data.join("applications"));
+    written
+}
+
+/// [`first_start`] for this user and the `code-arena-ide` beside this program, its once-file in `data` (the app's
+/// data folder); said in the log, never stopping the window.
+#[cfg(feature = "native")]
+pub fn register_at_first_start(data: &Path) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let (Some(p), Ok(ide)) = (Places::here(), ide_program()) else { return };
+    for path in first_start(&ide, &p, &data.join("desktop-entry-looked-at")) {
+        crate::log::line(&format!(
+            "added {} for the desktop's icon (code-arena uninstall takes it away)",
+            path.display()
+        ));
+    }
 }
 
 /// Writes them all; what was written, a line each.
@@ -579,6 +656,72 @@ mod tests {
         assert!(nemo.is_file());
         assert!(!script.exists() && !p.data.join("applications/code-arena.desktop").exists());
         assert!(linux_uninstall(&ide, &p).expect("again").is_empty());
+    }
+
+    #[test]
+    fn the_first_start_adds_the_entry_and_icon_once_and_uninstall_takes_them() {
+        let d = tempfile::tempdir().expect("temp");
+        let ide = d.path().join("bin/code-arena-ide");
+        let p = Places {
+            data: d.path().join("share"),
+            config: d.path().join("config"),
+            desktop: Some(d.path().join("Desktop")),
+            apps: d.path().join("Applications"),
+        };
+        let once = d.path().join("data/desktop-entry-looked-at");
+        assert!(first_start(&ide, &p, &once).is_empty(), "no launcher beside it");
+        assert!(!once.exists(), "looked at again once there is one");
+        std::fs::create_dir_all(ide.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&ide, "").expect("w");
+        let added = first_start(&ide, &p, &once);
+        assert_eq!(added.len(), 4, "the entry and three icons: {added:?}");
+        let entry = std::fs::read_to_string(p.data.join("applications/code-arena.desktop")).expect("entry");
+        assert!(entry.contains("\nIcon=code-arena\n") && entry.contains("\nStartupWMClass=code-arena\n"), "{entry}");
+        assert!(p.data.join("icons/hicolor/256x256/apps/code-arena.png").is_file());
+        assert!(!d.path().join("Desktop/code-arena.desktop").exists() && !p.data.join("nautilus").exists());
+        // Uninstall takes them away, and the next start does not put them back.
+        assert_eq!(linux_uninstall(&ide, &p).expect("uninstall").len(), 4);
+        assert!(first_start(&ide, &p, &once).is_empty());
+        assert!(!p.data.join("applications/code-arena.desktop").exists());
+        // An entry as install writes it is left as it is.
+        let again = d.path().join("data2/desktop-entry-looked-at");
+        linux_install(&ide, &p).expect("install");
+        assert!(first_start(&ide, &p, &again).is_empty());
+        // An older install's, with no icon of Code Arena's, is made right, its icons added.
+        let entry_path = p.data.join("applications/code-arena.desktop");
+        let old = app_entry(&ide).replace("Icon=code-arena", "Icon=utilities-terminal");
+        std::fs::write(&entry_path, &old).expect("w");
+        std::fs::remove_file(p.data.join("icons/hicolor/256x256/apps/code-arena.png")).expect("rm");
+        assert_eq!(first_start(&ide, &p, &again).len(), 4);
+        assert_eq!(std::fs::read_to_string(&entry_path).expect("r"), app_entry(&ide));
+        assert!(p.data.join("icons/hicolor/256x256/apps/code-arena.png").is_file());
+        // The person's own entry is theirs.
+        std::fs::write(&entry_path, "[Desktop Entry]\nName=Mine\n").expect("w");
+        assert!(first_start(&ide, &p, &again).is_empty());
+        assert_eq!(std::fs::read_to_string(&entry_path).expect("r"), "[Desktop Entry]\nName=Mine\n");
+        // A build's program is never written into the desktop.
+        let build = d.path().join("checkout");
+        std::fs::create_dir_all(build.join("target/release")).expect("mkdir");
+        std::fs::write(build.join("Cargo.toml"), "").expect("w");
+        let built = build.join("target/release/code-arena-ide");
+        std::fs::write(&built, "").expect("w");
+        assert!(in_build_folder(&built) && !in_build_folder(&ide));
+        assert!(first_start(&built, &p, &d.path().join("data3/x")).is_empty());
+    }
+
+    #[test]
+    fn the_entry_is_named_by_the_windows_application_id() {
+        let entry = app_entry(Path::new("/opt/code-arena/code-arena-ide"));
+        assert!(entry.contains(&format!("\nStartupWMClass={APP_ID}\n")), "{entry}");
+        let p = Places { data: "/d".into(), config: "/c".into(), desktop: None, apps: "/a".into() };
+        let ide = Path::new("/opt/code-arena/code-arena-ide");
+        assert!(
+            linux_files(ide, &p)
+                .iter()
+                .any(|f| f.path == Path::new("/d/applications").join(format!("{APP_ID}.desktop")))
+        );
+        #[cfg(feature = "native")]
+        assert_eq!(ca_native::APP_ID, APP_ID, "the window's id is the entry's name");
     }
 
     #[test]

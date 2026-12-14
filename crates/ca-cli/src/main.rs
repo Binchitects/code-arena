@@ -478,6 +478,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 };
                 // What is this computer's to do (the SSH hosts) is done beside the driver, not by it.
                 let send = remote_window::local(remote_window::Ctx::of(&app), to_driver.clone(), to_ui.clone());
+                // The desktop's entry and icon, which give the window its icon, when `install` was never run.
+                desktop::register_at_first_start(&app.paths.data);
                 let args = ide::IdeArgs { opts, resume, face: ide::Face::Native { from_ui, to_ui } };
                 let (ended, driver_ended) = std::sync::mpsc::channel::<()>();
                 std::thread::spawn(move || {
