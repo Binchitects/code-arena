@@ -83,6 +83,8 @@ pub const HIDDEN_VARS: &[&str] = &[
     "MISTRAL_API_KEY",
     "OLLAMA_API_KEY",
     "CONTEXT7_API_KEY",
+    // A desktop's password helper would pop up for a command's `sudo -A`: sudo's password is asked by Code Arena.
+    "SUDO_ASKPASS",
 ];
 
 /// The shell and the flag that hands it a command line.
@@ -177,19 +179,44 @@ impl Tool for RunShell {
             Err(o) => return o,
         };
         let background = arg_bool(&args, "background");
+        if (background || arg_bool(&args, "no_time_limit")) && ctx.as_root {
+            return Output::error(
+                "A command that runs as root runs here only with a time limit (at most 600 s), not in the background or with no time limit: run it so, or ask the person to run it themselves.",
+            );
+        }
         if background || arg_bool(&args, "no_time_limit") {
             return start_job(&command, background, ctx).await;
         }
         let limit = arg_u64(&args, "timeout")
             .map(|s| Duration::from_secs(s.clamp(1, MOST_SECONDS)))
             .unwrap_or(ctx.shell_timeout);
+        if ctx.as_root {
+            return crate::root::run(&command, ctx, limit, crate::root::sudo().as_deref()).await;
+        }
         let (shell, mut flags) = shell_for(ctx.shell.as_deref());
         flags.push(command.clone());
         let (program, args) = ctx.command(&shell, &flags);
         let mut cmd = tokio::process::Command::new(&program);
-        cmd.args(&args)
-            .current_dir(ctx.workspace.cwd())
-            .stdin(Stdio::null())
+        cmd.args(&args);
+        finish(cmd, &shell, &command, limit, ctx, None).await
+    }
+}
+
+/// A command made ready to run (its program and arguments), run to its end or its time limit in the working
+/// directory, as run_shell runs it: in its own process group, without the hidden variables, its output read and cut
+/// as the model reads it. `feed`, when given, is written to its stdin, which is then closed (else it reads nothing),
+/// and taken out of its output wherever it appears.
+pub(crate) async fn finish(
+    mut cmd: tokio::process::Command,
+    shell: &str,
+    command: &str,
+    limit: Duration,
+    ctx: &Context,
+    feed: Option<&[u8]>,
+) -> Output {
+    {
+        cmd.current_dir(ctx.workspace.cwd())
+            .stdin(if feed.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -203,6 +230,12 @@ impl Tool for RunShell {
             Err(e) => return Output::error(format!("{shell} could not start: {e}")),
         };
         let group = Group(child.id());
+        if let (Some(bytes), Some(mut stdin)) = (feed, child.stdin.take()) {
+            use tokio::io::AsyncWriteExt;
+            // A program that never reads it does not hold the run: what does not go in at once is let go.
+            let _ = tokio::time::timeout(Duration::from_secs(5), stdin.write_all(bytes)).await;
+            drop(stdin);
+        }
         let mut out = child.stdout.take();
         let mut err = child.stderr.take();
         // stdout and stderr together, in the order they come (as a terminal shows them, near enough). Kept outside
@@ -237,7 +270,14 @@ impl Tool for RunShell {
                 (None, true)
             }
         };
-        let text = captured.text();
+        let mut text = captured.text();
+        // What was fed in never reaches the model, whatever the command made of it (a line break past it aside).
+        if let Some(fed) = feed.map(String::from_utf8_lossy) {
+            let fed = fed.trim_end_matches(['\r', '\n']);
+            if fed.chars().count() >= 4 && text.contains(fed) {
+                text = text.replace(fed, "********");
+            }
+        }
         let text = text.trim_end();
         let shown = cut_command(text, SHOWN);
         // Cut here (by its count, as `cut_command` decides, never by a length the cut text may have by chance), or
@@ -260,7 +300,7 @@ impl Tool for RunShell {
         let head = exit_head(code);
         let body = if shown.is_empty() { "(no output)".to_string() } else { shown };
         // A step's check, when it is one: the plan records how it went.
-        ctx.plan.ran(&command, code == Some(0), &body);
+        ctx.plan.ran(command, code == Some(0), &body);
         let o = format!("{head}\n{body}");
         let mut o = if code == Some(0) { Output::ok(o) } else { Output::error(o) };
         o.whole = whole(&head);

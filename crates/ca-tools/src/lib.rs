@@ -11,6 +11,7 @@ pub mod formatters;
 pub mod git;
 pub mod jobs;
 pub mod plan;
+pub mod root;
 pub mod sandbox;
 mod search;
 mod shell;
@@ -136,6 +137,11 @@ pub struct Context {
     pub allowed_as: Option<Kind>,
     /// Who asks the person for a virtual machine's guest sign-in; `None` where nobody can be asked.
     pub vm_login: Option<vm::Asker>,
+    /// The call this run answers was allowed as one that runs as root (every time, by the person): a command runs
+    /// outside the sandbox, sudo's password asked of the person ([`root`]).
+    pub as_root: bool,
+    /// Who asks the person for sudo's password; `None` where nobody can be asked.
+    pub root_password: Option<root::Asker>,
     /// The folder's code index the code tools read; `None` makes one in memory for the workspace's root.
     pub index: Option<Arc<code_index::CodeIndex>>,
     /// Whose work its calls are: the commands they start and the files they write are kept as that owner's.
@@ -187,6 +193,8 @@ impl Context {
             call: None,
             allowed_as: None,
             vm_login: None,
+            as_root: false,
+            root_password: None,
             index: None,
             owner: Owner::default(),
             browser: Arc::default(),

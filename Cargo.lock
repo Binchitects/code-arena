@@ -494,6 +494,7 @@ dependencies = [
  "url",
  "walkdir",
  "wiremock",
+ "zeroize",
  "zip",
 ]
 
@@ -696,6 +697,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "url",
+ "zeroize",
 ]
 
 [[package]]

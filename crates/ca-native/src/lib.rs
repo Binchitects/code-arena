@@ -101,6 +101,7 @@ mod providers;
 mod quick_modes;
 mod remote;
 mod review;
+mod root_password;
 mod run_debug;
 mod run_plain;
 mod save;

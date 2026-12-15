@@ -767,6 +767,7 @@ macro_rules! listed {
             ide_plan,
             ide_problems,
             ide_review,
+            ide_root,
             ide_sessions,
             ide_settings,
             ide_skills,

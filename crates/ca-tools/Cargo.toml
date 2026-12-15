@@ -32,6 +32,8 @@ url.workspace = true
 regex.workspace = true
 # The code index's file.
 bincode.workspace = true
+# sudo's password, wiped once given (already in the tree, by rustls).
+zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true

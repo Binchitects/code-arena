@@ -43,6 +43,8 @@ clap.workspace = true
 crossterm.workspace = true
 dirs.workspace = true
 rpassword.workspace = true
+# sudo's password, wiped once given (already in the tree, by rustls).
+zeroize = "1"
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -41,6 +41,7 @@ mod ide_plan;
 mod ide_probe;
 mod ide_problems;
 mod ide_review;
+mod ide_root;
 mod ide_sessions;
 mod ide_settings;
 mod ide_skills;

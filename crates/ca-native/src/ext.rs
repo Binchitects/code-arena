@@ -213,6 +213,7 @@ pub const MODULES: &[Module] = &[
     module!(providers),
     module!(quick_modes),
     module!(review),
+    module!(root_password),
     module!(run_debug),
     module!(run_plain),
     module!(scm),

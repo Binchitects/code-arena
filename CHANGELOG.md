@@ -19,6 +19,15 @@ Sections used:
 
 ### :sparkles: New features & Enhancements
 
+- **sudo with your password, which the agent never sees.** A command you allow to run as root runs outside the
+  sandbox (which lets nothing gain root), and when sudo needs a password the window asks you for it in a box of its
+  own, drawn as dots (`code-arena chat` asks at the terminal, showing nothing as you type). It goes to one sudo
+  only, through its stdin, before the command itself runs, which then finds sudo's record of it (ended after); it is
+  never in the command's arguments, variables, input or output, the session, the logs, the history, a hook's input or
+  what the model reads, and its bytes are wiped once given. Where nobody can be asked (`-p`, a loop, a schedule, the
+  web page alone) the command fails with words that tell the model to ask you to run it yourself. `su`, `doas`,
+  `pkexec` and `run0` ask through a terminal or the desktop's dialog: they say to run them in a terminal when they
+  need one. No command ever gets a terminal. A command run as root runs with a time limit only.
 - **Mermaid diagrams draw with nothing installed.** Where neither mermaid-cli nor a Chrome with a local mermaid.js is found, Code Arena draws the diagram itself (mermaid-rs-renderer), in the window's theme: dark, light and high contrast, pie charts included. mermaid-cli and Chrome still come first when they are there, as their drawings are closer to Mermaid's own (sequence and ER diagrams especially). The drawing runs in a process of its own that is stopped after 10 seconds, with a memory and processor limit on Linux; a link or a picture in a diagram is taken out of the drawing. Its text is measured in the font the window draws it in; the copy of that font it keeps is in Code Arena's data folder (`diagrams/`). Without any of those fonts installed, the diagram's code is shown with what to install.
 - **Markdown, more of it.** Markdown in the chat and the preview reads task lists (`- [ ]`, `- [x]`), struck words (`~~gone~~`), GitHub's callouts (`> [!NOTE]`, tip, important, warning, caution) with their icon and colour, reference links (`[words][label]`, `[label]` and their `[label]: url` lines, wherever in the text those are), notes (`[^1]`, numbered as written; in the preview the number leads to its note), and quotes and lists holding tables and code. A reference whose label is not defined yet stays as written while the answer streams. Not read: math, raw HTML, pictures from the web.
 - **A whole pane moved, with all its tabs.** Move Pane Left, Right, To Bottom and To Center (the palette, and a

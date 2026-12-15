@@ -13,6 +13,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifier
 use crossterm::{cursor, execute, queue, terminal};
 use tokio::sync::{mpsc, oneshot};
 use unicode_width::UnicodeWidthChar;
+use zeroize::Zeroizing;
 
 use crate::app::App;
 use crate::run::{Progress, usage_line};
@@ -131,6 +132,75 @@ fn clear_prompt(drawn: &mut Drawn) {
 
 /// A question the turn waits on, answered by the next key.
 type Pending = Arc<Mutex<Option<oneshot::Sender<Answer>>>>;
+
+/// sudo's password while it is asked for: what is typed so far (never shown), and where it goes once Enter is
+/// pressed (none: cancelled).
+type Secret = Arc<Mutex<Option<(Zeroizing<String>, oneshot::Sender<Option<Zeroizing<String>>>)>>>;
+
+/// Asks for sudo's password in this terminal: the keys typed go to it, drawn as nothing, until Enter (Esc or Ctrl+C
+/// cancels). It is given to sudo alone and wiped; never kept in the history or shown.
+struct KeyPassword {
+    ui: Ui,
+    secret: Secret,
+    /// Held while one is asked: two commands ask one after another.
+    asking: tokio::sync::Mutex<()>,
+}
+
+#[async_trait::async_trait]
+impl ca_tools::root::Password for KeyPassword {
+    async fn ask(&self, command: &str) -> Option<Zeroizing<String>> {
+        let _one = self.asking.lock().await;
+        let (tx, rx) = oneshot::channel();
+        if let Ok(mut s) = self.secret.lock() {
+            *s = Some((Zeroizing::new(String::new()), tx));
+        }
+        ui::out(&format!(
+            "\x07{} {}\n  {}  ",
+            self.ui.accent("sudo asks for your password to run:"),
+            self.ui.dim(&shown_subject(command)),
+            self.ui.bold("Password (not shown; it goes to sudo only; Esc cancels):")
+        ));
+        rx.await.ok().flatten()
+    }
+}
+
+/// A key while sudo's password is asked for: typed into it, Enter gives it, Esc or Ctrl+C cancels. `false` when
+/// none is asked for (the key is the rest's).
+fn password_key(secret: &Secret, ev: &Event) -> bool {
+    let Ok(mut slot) = secret.lock() else { return false };
+    let Some((typed, _)) = slot.as_mut() else { return false };
+    let Event::Key(k) = ev else { return true };
+    if k.kind != KeyEventKind::Press {
+        return true;
+    }
+    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    match k.code {
+        KeyCode::Enter => {
+            if let Some((typed, tx)) = slot.take() {
+                ui::out("\n");
+                let _ = tx.send(Some(typed));
+            }
+        }
+        KeyCode::Esc => {
+            if let Some((_, tx)) = slot.take() {
+                ui::out("cancelled\n");
+                let _ = tx.send(None);
+            }
+        }
+        KeyCode::Char('c') if ctrl => {
+            if let Some((_, tx)) = slot.take() {
+                ui::out("cancelled\n");
+                let _ = tx.send(None);
+            }
+        }
+        KeyCode::Backspace => {
+            typed.pop();
+        }
+        KeyCode::Char(c) if !ctrl => typed.push(c),
+        _ => {}
+    }
+    true
+}
 
 struct KeyApprover {
     ui: Ui,
@@ -280,6 +350,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     let ui = app.ui;
     let pending: Pending = Arc::new(Mutex::new(None));
     let approver = Arc::new(KeyApprover { ui, pending: pending.clone(), asking: Default::default() });
+    let secret: Secret = Arc::default();
+    let password =
+        ca_tools::root::Asker(Arc::new(KeyPassword { ui, secret: secret.clone(), asking: Default::default() }));
     let mut resume = args.resume.clone();
     if args.choose {
         let chosen = choose_session(app, &args.opts)?;
@@ -445,6 +518,13 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         // A plan's review, a goal's next turn, a job's end: the session's own turn begins with what the plan has open.
         p.agent.by_itself = carry_on;
         p.agent.persons_part = session::persons_part(&mut p.said_words, &p.goals.get(), &line, carry_on);
+        // sudo's password is asked here, of the person at this terminal (the session may be another since the last).
+        p.agent.ctx.root_password = Some(password.clone());
+        if let Ok(mut c) = p.crew.lock()
+            && let Some(crew) = c.as_mut()
+        {
+            crew.ctx.root_password = Some(password.clone());
+        }
         let result = {
             let turn = p.agent.turn(&message, &mut progress);
             tokio::pin!(turn);
@@ -452,6 +532,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 tokio::select! {
                     r = &mut turn => break Some(r),
                     Some(ev) = keys.recv() => {
+                        if password_key(&secret, &ev) {
+                            continue;
+                        }
                         let mut working = Working { ui, pending: &pending, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn, mode: live.as_deref() };
                         if working.key(ev) {
                             // The turn stops, and the commands it started with no time limit; those in the background run on.
@@ -547,6 +630,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                     tokio::select! {
                         said = &mut running => break Some(said),
                         Some(ev) = keys.recv() => {
+                            if password_key(&secret, &ev) {
+                                continue;
+                            }
                             let mut working = Working { ui, pending: &pending, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn, mode: live.as_deref() };
                             if working.key(ev) {
                                 break None;
@@ -1823,6 +1909,26 @@ mod tests {
         assert_eq!(answer_of(k(KeyCode::Char('a'))), Answer::Always);
         assert_eq!(answer_of(k(KeyCode::Char('x'))), Answer::No);
         assert_eq!(answer_of(k(KeyCode::Esc)), Answer::No);
+    }
+
+    #[test]
+    fn sudos_password_takes_the_keys_while_it_is_asked_for_and_only_then() {
+        let secret: Secret = Arc::default();
+        let press = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        assert!(!password_key(&secret, &press(KeyCode::Char('a'))), "none asked for: the key is the rest's");
+        let (tx, mut rx) = oneshot::channel();
+        *secret.lock().expect("lock") = Some((Zeroizing::new(String::new()), tx));
+        for c in "canary-77x".chars() {
+            assert!(password_key(&secret, &press(KeyCode::Char(c))));
+        }
+        assert!(password_key(&secret, &press(KeyCode::Backspace)));
+        assert!(password_key(&secret, &press(KeyCode::Enter)));
+        assert_eq!(rx.try_recv().expect("given").as_deref().map(String::as_str), Some("canary-77"));
+        assert!(secret.lock().expect("lock").is_none());
+        let (tx, mut rx) = oneshot::channel();
+        *secret.lock().expect("lock") = Some((Zeroizing::new("half".into()), tx));
+        assert!(password_key(&secret, &press(KeyCode::Esc)));
+        assert_eq!(rx.try_recv().expect("said"), None, "Esc cancels");
     }
 
     #[test]

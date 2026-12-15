@@ -2130,6 +2130,9 @@ impl Agent {
                             let mut ctx = self.ctx.clone();
                             ctx.call = Some(call.id.clone());
                             ctx.allowed_as = Some(kind);
+                            // Allowed by the person as a command run as root: outside the sandbox, sudo's password
+                            // asked of them.
+                            ctx.as_root = policy::elevated(&m.name, &subject);
                             let (checks, changes) = (self.ctx.plan.checks(), self.ctx.plan.changes());
                             let o = if m.name == crate::code_mode::RUN_CODE {
                                 self.run_code(&call.id, &m.args, events).await
@@ -2208,6 +2211,11 @@ impl Agent {
                     .filter(|_| !forced && !root && !risk.is_some_and(|r| r.asks()));
                 let title = if self.policy.secret_read(said.name, said.subject) {
                     format!("Allow read_file to read {}? It may hold secrets.", said.subject)
+                } else if root && said.name == "run_shell" {
+                    let outside = if self.ctx.sandbox.is_some() { " It runs outside the sandbox." } else { "" };
+                    format!("Run this command as root?{outside}")
+                } else if root {
+                    format!("Allow {} to run this as root?", said.name)
                 } else {
                     policy::title(said.name, kind)
                 };
@@ -5380,6 +5388,58 @@ mod tests {
         assert!(!d.path().join("made.txt").exists());
         let r = last_result(&seen, 1);
         assert!(r.contains("runs as root") && r.contains("ask the person to run it themselves"), "{r}");
+    }
+
+    /// A stand-in for run_shell that keeps, for each command, whether it was allowed as one run as root.
+    struct RootProbe(Arc<std::sync::Mutex<Vec<(String, bool)>>>);
+    #[async_trait::async_trait]
+    impl Tool for RootProbe {
+        fn def(&self) -> ToolDef {
+            ToolDef {
+                name: "run_shell".into(),
+                description: "probe".into(),
+                parameters: serde_json::json!({"type": "object"}),
+            }
+        }
+        fn kind(&self) -> Kind {
+            Kind::Shell
+        }
+        fn subject(&self, a: &Value) -> String {
+            a["command"].as_str().unwrap_or("").to_string()
+        }
+        async fn run(&self, a: Value, ctx: &Context) -> Output {
+            if let Ok(mut l) = self.0.lock() {
+                l.push((a["command"].as_str().unwrap_or("").to_string(), ctx.as_root));
+            }
+            Output::ok("ok")
+        }
+    }
+
+    /// The person's yes to a command run as root reaches it as such (outside the sandbox, sudo's password asked of
+    /// them); any other command runs as before.
+    #[tokio::test]
+    async fn a_command_the_person_allowed_as_root_runs_as_one() {
+        let (_s, mut a, _d, _seen) = agent(
+            vec![
+                call("run_shell", r#"{"command": "sudo apt update"}"#),
+                call("run_shell", r#"{"command": "ls"}"#),
+                say("ok", "stop"),
+            ],
+            Mode::Ask,
+        )
+        .await;
+        let ran = Arc::new(std::sync::Mutex::new(Vec::new()));
+        a.tools.insert(0, Arc::new(RootProbe(ran.clone())));
+        struct SaysYes;
+        #[async_trait::async_trait]
+        impl Approver for SaysYes {
+            async fn ask(&self, _q: &Question<'_>) -> Option<Answer> {
+                Some(Answer::Yes)
+            }
+        }
+        a.approver = Arc::new(SaysYes);
+        a.turn("update", &mut Quiet).await.expect("turn");
+        assert_eq!(ran.lock().expect("held").clone(), [("sudo apt update".into(), true), ("ls".into(), false)]);
     }
 
     /// Each call of a probe, by its tool: the kind it was allowed as.
