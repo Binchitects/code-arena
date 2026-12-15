@@ -34,7 +34,7 @@ See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a
   (read_file, grep, read_result ceilings raised on purpose in `first_request.rs`, `surface_budget.rs` and
   `prefix_stability.rs`; the first request's tool block grew by 643 B, within its ceiling).
 - Gate (Docker, CARGO_BUILD_JOBS=4, CARGO_INCREMENTAL=0): fmt --check, clippy -D warnings, test --workspace --locked:
-  all exit 0, 3,197 passed, 0 failed, 23 ignored. Web tests, release build and UI pictures not run.
+  all exit 0, 3,199 passed, 0 failed, 23 ignored. Web tests, release build and UI pictures not run.
 - Open (decided out of this pass): SQL or table ops over CSV/JSON (bundled SQLite only, no DuckDB), PDF, `.gz`/`.zst`,
   `summarize_file` map-reduce, the IDE's large-file viewer; also open: grep `since`/`until` and multi-line, byte
   offsets and `from_byte` to go on past the time limit, test-failure names in a command's error lines, the web
