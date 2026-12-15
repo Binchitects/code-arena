@@ -335,6 +335,7 @@ impl Hooks {
             }
         }
         let sent_file = input.pointer("/tool_input/file_path").cloned();
+        let sent_path = input.pointer("/tool_input/path").cloned();
         // PostToolUse's words are bounded where they join the result, the rest kept by a handle.
         let fit = |text: &str| if event == "PostToolUse" { text.to_string() } else { fit(text) };
         for h in hooks {
@@ -381,7 +382,7 @@ impl Hooks {
                 }
                 reason = reason.or(why);
                 if let Some(u) = specific.get("updatedInput").filter(|u| clean && u.is_object()) {
-                    said.updated_input = Some(taken_back(u.clone(), sent_file.as_ref()));
+                    said.updated_input = Some(taken_back(u.clone(), sent_file.as_ref(), sent_path.as_ref()));
                     if let Some(o) = input.as_object_mut() {
                         o.insert("tool_input".into(), u.clone());
                     }
@@ -441,13 +442,17 @@ impl Hooks {
 }
 
 /// A rewritten call in Code Arena's words: `file_path` (as other agents name the file) is `path` when the hook changed
-/// it from the one it was sent, and dropped when it did not.
-fn taken_back(mut u: Value, sent_file: Option<&Value>) -> Value {
+/// it from the one it was sent, and dropped when it did not, the call's own `path` put back when the rewrite left it
+/// out (a hook written for another agent gives only the fields it knows).
+fn taken_back(mut u: Value, sent_file: Option<&Value>, sent_path: Option<&Value>) -> Value {
     if let Some(o) = u.as_object_mut()
         && let Some(file) = o.remove("file_path")
-        && Some(&file) != sent_file
     {
-        o.insert("path".into(), file);
+        if Some(&file) != sent_file {
+            o.insert("path".into(), file);
+        } else if let Some(path) = sent_path.filter(|_| !o.contains_key("path")) {
+            o.insert("path".into(), path.clone());
+        }
     }
     u
 }
@@ -494,6 +499,11 @@ impl Ran {
             Ended::Exit(0 | 2) => None,
             // The shell's own word for a script it could not find or run.
             Ended::Exit(c @ (126 | 127)) if h.args.is_none() => hard(format!("could not start (exit code {c})")),
+            // The shell's word for a program of its line killed by a signal (128 and the signal): a shell that does not
+            // hand itself over to the program (dash) ends so when the guard is killed, segfaults or aborts.
+            Ended::Exit(c @ 129..=192) if h.args.is_none() && cfg!(unix) => {
+                hard(format!("was killed (exit code {c}, signal {})", c - 128))
+            }
             Ended::Exit(c) => Some((format!("ended with exit code {c}"), false)),
             Ended::TimedOut => hard(format!("did not answer within {} s", h.timeout.as_secs())),
             Ended::Killed => hard("was killed".into()),
@@ -702,6 +712,11 @@ mod tests {
             .run("PreToolUse", "edit_file", json!({"tool_name": "edit_file", "tool_input": {"path": "a.txt"}}))
             .await;
         assert_eq!(s.updated_input, Some(json!({"path": "a.txt", "old": "y"})));
+        // Only the fields the hook knows, its file the one it was sent: the call's own path is kept.
+        let s = rewrite(json!({"file_path": at, "content": "z"}))
+            .run("PreToolUse", "write_file", json!({"tool_name": "write_file", "tool_input": {"path": "a.txt"}}))
+            .await;
+        assert_eq!(s.updated_input, Some(json!({"path": "a.txt", "content": "z"})));
     }
 
     #[test]
@@ -851,6 +866,10 @@ mod tests {
         for h in [
             json!({"command": "exec sleep 120", "timeout": 1}),
             json!({"command": "kill -9 $$"}),
+            // The guard killed under the shell that started it, which tells it as an exit code: 128 and the signal.
+            json!({"command": "sh -c 'kill -9 $$'; exit $?"}),
+            json!({"command": "sh -c 'kill -ABRT $$'; exit $?"}),
+            json!({"command": "exit 139"}),
             json!({"command": "/no/such/guard.sh"}),
             json!({"command": "/no/such/guard", "args": ["x"]}),
             // An answer too large to read whole is none: a deny cut short would read as nothing.
@@ -868,7 +887,10 @@ mod tests {
             assert!(s.block.is_none() && s.notes.len() == 1, "{s:?}");
         }
         // An exit code other than 0 and 2 is said, as other agents do, unless the hook asks to block on failure.
-        assert!(guard(json!({"command": "exit 1"})).run("PreToolUse", "run_shell", call.clone()).await.block.is_none());
+        for code in [1, 3, 128, 255] {
+            let h = guard(json!({"command": format!("exit {code}")}));
+            assert!(h.run("PreToolUse", "run_shell", call.clone()).await.block.is_none(), "exit {code}");
+        }
         for on in [json!({"onFailure": "block"}), json!({"failClosed": true})] {
             let mut h = json!({"command": "exit 1"});
             h.as_object_mut().expect("object").extend(on.as_object().expect("object").clone());
