@@ -33,7 +33,8 @@ Sections used:
 - **Run in Terminal on a chat's shell blocks.** A block of `sh`, `bash`, `zsh` or `shell` in an answer (and
   `console` when no line starts with a prompt) has Run in Terminal on its bar, beside Copy, once the block is
   written: it opens a new terminal in the working folder and types the block's lines into it, only when you press
-  it. Nothing runs by itself, and the agent is not told.
+  it, never into a terminal that may be running a program. Control characters in the block (an escape, Ctrl+C, a
+  bell) are not typed, only its text, tabs and one Enter per line. Nothing runs by itself, and the agent is not told.
 - **`!command` runs as root too.** A command you type with a leading `!` (IDE and `code-arena chat`) is yours: it
   runs in the working folder, never asked about, its output shown in the chat and read by the model with your next
   message as your own. One with `sudo`, `su`, `doas`, `pkexec` or `run0` now runs outside the sandbox (inside it

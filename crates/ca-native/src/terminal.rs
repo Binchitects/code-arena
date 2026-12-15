@@ -1482,7 +1482,8 @@ pub fn new_terminal(ui: Ui, send: &Send) {
 }
 
 /// A shell block of the chat run (Run on its bar): a new terminal in the working folder, shown and given the keys,
-/// its lines typed into it with Enter after each. Only ever on the person's press.
+/// its lines typed into it with Enter after each. Always a new one, whose shell is at its prompt: never a terminal
+/// that may be running a program, which would read the lines as its input. Only ever on the person's press.
 pub fn run_text(ui: Ui, send: &Send, text: &str) {
     open(ui, send, None);
     ui.reveal(Part::Terminal);
@@ -1493,9 +1494,16 @@ pub fn run_text(ui: Ui, send: &Send, text: &str) {
 }
 
 /// A block's lines as typed into a shell: each ended with Enter (a carriage return), trailing blank lines left out.
+/// A line break of any kind is one Enter; no other control character is typed (an escape, a bell, a delete, Ctrl+C
+/// or Ctrl+D, C1's), as those would be keys to the shell or to a program it ran, not text. Tabs stay.
 pub fn typed_lines(text: &str) -> String {
-    let lines = text.replace("\r\n", "\n");
-    format!("{}\r", lines.trim_end_matches(['\n', '\r']).replace('\n', "\r"))
+    let lines: Vec<String> = text
+        .replace("\r\n", "\n")
+        .split(['\n', '\r'])
+        .map(|l| l.chars().filter(|c| *c == '\t' || !c.is_control()).collect())
+        .collect();
+    let end = lines.iter().rposition(|l| !l.is_empty()).map_or(0, |i| i + 1);
+    format!("{}\r", lines[..end].join("\r"))
 }
 
 /// A terminal of the list shown in the panel, and given the keys.
@@ -2643,6 +2651,26 @@ mod window_tests {
         assert!(s[0].get("cwd").is_none(), "the working folder: the session's own");
         assert_eq!(s[1], json!({"type": "term_in", "id": s[0]["id"], "data": "cd web\rnpm test\r"}));
         assert_eq!(ui.term.get_untracked(), State::Running(s[0]["id"].as_u64().expect("id")));
+    }
+
+    /// What Run types is the block's text alone: no control byte (an escape, a bell, a delete, C1's) reaches the
+    /// shell, tabs stay, and every line break is one Enter. It is typed into a new terminal, never one that runs
+    /// something already.
+    #[test]
+    fn a_chat_blocks_run_types_no_control_bytes_and_never_into_a_running_terminal() {
+        let ui = Ui::new();
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let send: Send = {
+            let sent = sent.clone();
+            Rc::new(move |v: serde_json::Value| sent.borrow_mut().push(v))
+        };
+        new_terminal(ui, &send);
+        let running = ui.term.get_untracked();
+        run_text(ui, &send, "ls\x1b[31m\x07\r\n\techo\x7f hi\u{9b}x\rnext\x03\n\x04");
+        let s = sent.borrow();
+        let typed = s.iter().find(|m| m["type"] == "term_in").expect("typed");
+        assert_eq!(typed["data"], "ls[31m\r\techo hix\rnext\r");
+        assert_ne!(State::Running(typed["id"].as_u64().expect("id")), running, "a new terminal");
     }
 
     #[test]
