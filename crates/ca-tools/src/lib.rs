@@ -130,6 +130,10 @@ pub struct Context {
     pub planning: bool,
     /// The id of the call this run answers, when the turn says it (a sub-agent's progress is told by it).
     pub call: Option<String>,
+    /// How the call this run answers was allowed: as a call of this kind, when the turn decided it. A tool that is
+    /// now of a stricter kind than that (an MCP server's, listed as only reading until its server said otherwise)
+    /// does not send it.
+    pub allowed_as: Option<Kind>,
     /// Who asks the person for a virtual machine's guest sign-in; `None` where nobody can be asked.
     pub vm_login: Option<vm::Asker>,
     /// The folder's code index the code tools read; `None` makes one in memory for the workspace's root.
@@ -181,6 +185,7 @@ impl Context {
             plan: Arc::new(plan::PlanBook::default()),
             planning: false,
             call: None,
+            allowed_as: None,
             vm_login: None,
             index: None,
             owner: Owner::default(),

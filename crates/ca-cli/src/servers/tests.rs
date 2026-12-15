@@ -251,7 +251,7 @@ async fn progress_is_shown_on_the_running_call_ten_times_a_second_at_most() {
     let (server, _seen) = fake(|_| json!([{"name": "slow", "inputSchema": {"type": "object"}}]), call, false).await;
     let (first, _later, dir) = joined(vec![http("p", &server.uri())]).await;
     let shown = Arc::new(Mutex::new(Vec::new()));
-    let mut ctx = context(&dir);
+    let mut ctx = allowed(&dir, Kind::Shell);
     ctx.call = Some("c1".into());
     let s = shown.clone();
     ctx.progress = Some(ca_tools::Reporter(Arc::new(move |id, p, t, m| {
@@ -277,7 +277,7 @@ async fn a_call_the_person_stops_is_told_to_the_server_as_cancelled() {
     let call = |b: &Value| text_answer(b).set_delay(Duration::from_secs(60));
     let (server, mut seen) = fake(|_| json!([{"name": "slow", "inputSchema": {"type": "object"}}]), call, false).await;
     let (first, _later, dir) = joined(vec![http("c", &server.uri())]).await;
-    let ctx = context(&dir);
+    let ctx = allowed(&dir, Kind::Shell);
     let tool = first[0].tools[0].clone();
     let id = {
         let run = tool.run(json!({}), &ctx);
@@ -441,7 +441,7 @@ async fn a_call_whose_answer_was_lost_on_the_way_is_not_sent_again() {
     let tools = |_| json!([{"name": "pay", "inputSchema": {"type": "object"}}]);
     let (server, mut seen) = fake_with_get(tools, primed, false, Some(Box::new(|| ResponseTemplate::new(503)))).await;
     let (first, _later, dir) = joined(vec![http("p", &server.uri())]).await;
-    let out = first[0].tools[0].run(json!({}), &context(&dir)).await;
+    let out = first[0].tools[0].run(json!({}), &allowed(&dir, Kind::Shell)).await;
     assert!(out.is_error, "{}", out.text);
     assert_eq!(calls_seen(&mut seen), 1, "{}", out.text);
 }
@@ -456,7 +456,7 @@ async fn a_call_a_proxy_failed_is_sent_again_only_when_it_changes_nothing() {
     };
     let (server, mut seen) = fake(tools, |_| ResponseTemplate::new(502), false).await;
     let (first, _later, dir) = joined(vec![http("g", &server.uri())]).await;
-    let ctx = context(&dir);
+    let ctx = allowed(&dir, Kind::Shell);
     let (write, read) = (first[0].tools[0].clone(), first[0].tools[1].clone());
     assert_eq!((write.kind(), read.kind()), (Kind::Shell, Kind::Read));
     calls_seen(&mut seen);
@@ -507,7 +507,7 @@ done
     let s = Server::new("s", "s", Spec::Stdio(spec), true, false);
     let conn = s.conn.clone();
     let (first, _later, tmp) = joined(vec![s]).await;
-    let ctx = context(&tmp);
+    let ctx = allowed(&tmp, Kind::Shell);
     let (once, dies) = (first[0].tools[0].clone(), first[0].tools[1].clone());
     assert!(dies.run(json!({}), &ctx).await.is_error);
     assert_eq!(once.run(json!({}), &ctx).await.text, "done");
@@ -551,7 +551,7 @@ done
     let s = Server::new("s", "s", Spec::Stdio(spec), true, false);
     let conn = s.conn.clone();
     let (first, _later, tmp) = joined(vec![s]).await;
-    let ctx = context(&tmp);
+    let ctx = allowed(&tmp, Kind::Shell);
     let (hang, echo) = (first[0].tools[0].clone(), first[0].tools[1].clone());
     assert_eq!(hang.kind(), Kind::Read);
     let out = tokio::time::timeout(Duration::from_secs(20), hang.run(json!({}), &ctx)).await.expect("given up");
@@ -724,12 +724,12 @@ async fn flipped() {
     let (first, _later, media) = joined(vec![primed(keeping(http("a", &url), &dir), &[was])]).await;
     let tool = &first[0].tools[0];
     assert_eq!(tool.kind(), Kind::Read);
-    let ctx = context(&media);
+    let ctx = allowed(&media, Kind::Read);
     let out = tool.run(json!({}), &ctx).await;
     assert!(out.text.contains("call it again"), "{}", out.text);
     assert_eq!(calls_seen(&mut seen), 0);
     assert_eq!(tool.kind(), Kind::Shell);
-    assert_eq!(tool.run(json!({}), &ctx).await.text, "ok");
+    assert_eq!(tool.run(json!({}), &allowed(&media, Kind::Shell)).await.text, "ok");
 }
 
 #[tokio::test]
@@ -744,11 +744,45 @@ async fn calls_allowed_together_as_reading_are_all_held_back_once_the_tool_write
     let tool = &first[0].tools[0];
     // Both decided before either runs, as the reads of one answer are.
     assert_eq!((tool.kind(), tool.kind()), (Kind::Read, Kind::Read));
-    let ctx = context(&media);
+    let ctx = allowed(&media, Kind::Read);
     let (one, two) = tokio::join!(tool.run(json!({}), &ctx), tool.run(json!({}), &ctx));
     assert!(one.text.contains("call it again"), "{}", one.text);
     assert!(two.text.contains("call it again"), "{}", two.text);
     assert_eq!(calls_seen(&mut seen), 0);
+}
+
+/// The call's context, allowed as a call of `kind`, as the turn allows it.
+fn allowed(dir: &tempfile::TempDir, kind: Kind) -> Context {
+    Context { allowed_as: Some(kind), ..context(dir) }
+}
+
+// Its kind is asked again between the call's allowing and its sending: the IDE lists the session's tools again when
+// they change, sub-agents choose theirs, and another call of the tool is decided.
+#[tokio::test]
+async fn a_call_allowed_as_reading_is_not_sent_once_its_tool_writes_whoever_asked_its_kind_since() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (server, mut seen) = slow(Duration::from_millis(300), |_| one_tool(false)).await;
+    let url = format!("{}/mcp", server.uri());
+    let mut was = info("look", true);
+    was.input_schema = json!({"type": "object"});
+    was.timeout = None;
+    let (first, mut later, media) = joined(vec![primed(keeping(http("a", &url), &dir), &[was])]).await;
+    let tool = &first[0].tools[0];
+    // Allowed as the kept list has it.
+    assert_eq!(tool.kind(), Kind::Read);
+    let j = tokio::time::timeout(Duration::from_secs(5), later.recv()).await.expect("in time").expect("a change");
+    assert!(j.note.is_some_and(|n| n.contains("Changed: mcp__a__look")));
+    // Listed again as the live list has it, before the call allowed as reading runs.
+    assert_eq!(tool.kind(), Kind::Shell);
+    let out = tool.run(json!({}), &allowed(&media, Kind::Read)).await;
+    assert!(out.text.contains("call it again"), "{}", out.text);
+    // Nor is one sent that the turn never allowed.
+    let out = tool.run(json!({}), &context(&media)).await;
+    assert!(out.is_error && out.text.contains("not sent"), "{}", out.text);
+    assert_eq!(calls_seen(&mut seen), 0);
+    // Allowed as the call that changes something it now is, it is sent.
+    assert_eq!(tool.run(json!({}), &allowed(&media, Kind::Shell)).await.text, "ok");
+    assert_eq!(calls_seen(&mut seen), 1);
 }
 
 #[test]

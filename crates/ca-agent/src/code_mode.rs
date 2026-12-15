@@ -2262,12 +2262,14 @@ impl Agent {
         args = tool.given(args);
         let subject = tool.subject(&args);
         let said = Call { id: call_id, name, subject: &subject, arguments: &args };
-        if let Err(why) = self.allow(tool.kind(), &said, pre.permission.as_deref(), events).await {
+        let kind = tool.kind();
+        if let Err(why) = self.allow(kind, &said, pre.permission.as_deref(), events).await {
             return refused(why);
         }
         let line: String = subject.lines().next().unwrap_or("").chars().take(70).collect();
         events.tool_progress(call_id, (made + 1) as f64, None, &format!("↳ {name} {line}"));
-        let ctx = for_code(&self.ctx, call_id);
+        let mut ctx = for_code(&self.ctx, call_id);
+        ctx.allowed_as = Some(kind);
         let mut o = tool.run(args.clone(), &ctx).await;
         let words = self.post_tool(name, &args, &o, events).await;
         o.text.push_str(&words);

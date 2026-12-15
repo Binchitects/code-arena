@@ -656,8 +656,6 @@ pub struct McpTool {
     def: ToolDef,
     media_dir: PathBuf,
     arena_tool: Option<String>,
-    /// How the call being decided was last taken: as one that only reads.
-    decided_reading: AtomicBool,
 }
 
 /// How often a call's progress is shown at most: a chatty server costs the window no more than this.
@@ -669,9 +667,7 @@ impl Tool for McpTool {
         self.def.clone()
     }
     fn kind(&self) -> Kind {
-        let kind = self.server.listed_as(&self.remote).0;
-        self.decided_reading.store(kind == Kind::Read, Ordering::SeqCst);
-        kind
+        self.server.listed_as(&self.remote).0
     }
     fn subject(&self, args: &Value) -> String {
         let s = args.to_string();
@@ -701,15 +697,23 @@ impl Tool for McpTool {
         if let Err(why) = self.server.connected().await {
             return Output::error(format!("{} is not connected: {why}. The call was not sent.", self.server.title));
         }
-        // Allowed as one that only reads, it no longer is (or is gone): none of the calls allowed so is sent.
-        if self.decided_reading.load(Ordering::SeqCst) && self.server.listed_as(&self.remote).0 != Kind::Read {
-            return Output::error(format!(
-                "{}'s tools changed since this call was allowed: {} is no longer one that only reads. The call was not sent; call it again to be asked.",
-                self.server.title, self.def.name
-            ));
+        // As the server lists it now, whatever was kept: a call allowed as a lesser kind (as one that only reads, before
+        // its server said it writes, or it is gone), or by no decision of the turn, is not sent. How each call was
+        // allowed goes with it, so another asking the tool's kind meanwhile (the IDE's list) changes nothing.
+        let (kind, idle) = self.server.listed_as(&self.remote);
+        if kind != Kind::Read && ctx.allowed_as != Some(kind) {
+            return Output::error(match ctx.allowed_as {
+                Some(_) => format!(
+                    "{}'s tools changed since this call was allowed: {} is no longer one that only reads. The call was not sent; call it again to be asked.",
+                    self.server.title, self.def.name
+                ),
+                None => format!(
+                    "{} changes something and this call was not allowed as one that does: it was not sent.",
+                    self.def.name
+                ),
+            });
         }
         // Dropped before its answer (the person stopped it), the call is told to the server as given up.
-        let (kind, idle) = self.server.listed_as(&self.remote);
         match self.server.call(&self.remote, args, idle, kind == Kind::Read, &mut report).await {
             Err(McpError::Timeout(s)) => Output::error(format!(
                 "{} did not answer for {s} s: the call was given up, and the server told.",
@@ -1316,7 +1320,6 @@ fn make_tools(
                 remote: t.name,
                 def: ToolDef { name, description, parameters: t.input_schema },
                 media_dir: media_dir.to_path_buf(),
-                decided_reading: AtomicBool::new(false),
             }),
         ));
     }

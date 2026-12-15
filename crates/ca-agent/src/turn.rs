@@ -948,7 +948,11 @@ impl Agent {
                 let mut said = Vec::new();
                 for symbol in step.symbols.iter().take(MOST_GROUNDED - looked) {
                     looked += 1;
-                    let o = tool.run(serde_json::json!({"repo": repo, "symbol": symbol, "depth": 2}), &self.ctx).await;
+                    // Not asked, as before: allowed as the kind it is listed as now, so that one listed as only
+                    // reading that its server says writes by the time it runs is not sent.
+                    let mut ctx = self.ctx.clone();
+                    ctx.allowed_as = Some(tool.kind());
+                    let o = tool.run(serde_json::json!({"repo": repo, "symbol": symbol, "depth": 2}), &ctx).await;
                     if !o.is_error
                         && let Ok(found) = serde_json::from_str::<Value>(&o.text)
                     {
@@ -2045,6 +2049,7 @@ impl Agent {
                 let runs = ready.iter().map(|(idx, m, t)| {
                     let mut ctx = ctx.clone();
                     ctx.call = Some(calls[*idx].id.clone());
+                    ctx.allowed_as = Some(Kind::Read);
                     let t = t.clone();
                     let args = m.args.clone();
                     async move {
@@ -2124,6 +2129,7 @@ impl Agent {
                             let began = std::time::Instant::now();
                             let mut ctx = self.ctx.clone();
                             ctx.call = Some(call.id.clone());
+                            ctx.allowed_as = Some(kind);
                             let (checks, changes) = (self.ctx.plan.checks(), self.ctx.plan.changes());
                             let o = if m.name == crate::code_mode::RUN_CODE {
                                 self.run_code(&call.id, &m.args, events).await
@@ -5338,6 +5344,55 @@ mod tests {
             assert_eq!(out.refused.len(), usize::from(asked), "{answers:?}");
             assert_eq!(d.path().join("made.txt").exists(), !asked, "{answers:?}");
         }
+    }
+
+    /// Each call of a probe, by its tool: the kind it was allowed as.
+    type Allowed = Arc<std::sync::Mutex<Vec<(&'static str, Option<Kind>)>>>;
+
+    /// A tool that keeps how each of its calls was allowed.
+    struct Probe {
+        name: &'static str,
+        kind: Kind,
+        allowed: Allowed,
+    }
+    #[async_trait::async_trait]
+    impl Tool for Probe {
+        fn def(&self) -> ToolDef {
+            ToolDef {
+                name: self.name.into(),
+                description: "probe".into(),
+                parameters: serde_json::json!({"type": "object"}),
+            }
+        }
+        fn kind(&self) -> Kind {
+            self.kind
+        }
+        fn subject(&self, _a: &Value) -> String {
+            String::new()
+        }
+        async fn run(&self, _args: Value, ctx: &Context) -> Output {
+            if let Ok(mut a) = self.allowed.lock() {
+                a.push((self.name, ctx.allowed_as));
+            }
+            Output::ok("ok")
+        }
+    }
+
+    /// Each call runs with the kind it was allowed as, a read among reads as one alone: a tool that is stricter by
+    /// then (an MCP server's) holds it back.
+    #[tokio::test]
+    async fn each_call_runs_with_the_kind_it_was_allowed_as() {
+        let (_s, mut a, _d, _seen) =
+            agent(vec![call("look", "{}"), call("change", "{}"), say("ok", "stop")], Mode::Yolo).await;
+        let allowed: Allowed = Arc::default();
+        for (name, kind) in [("look", Kind::Read), ("change", Kind::Shell)] {
+            a.tools.push(Arc::new(Probe { name, kind, allowed: allowed.clone() }));
+        }
+        a.turn("look, then change", &mut Quiet).await.expect("turn");
+        let got = allowed.lock().map(|v| v.clone()).unwrap_or_default();
+        assert_eq!(got, vec![("look", Some(Kind::Read)), ("change", Some(Kind::Shell))]);
+        // The session's own context says nothing of any call.
+        assert_eq!(a.ctx.allowed_as, None);
     }
 
     /// `@files` go with a sub-agent's task only when the person wrote it.
