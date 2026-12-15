@@ -304,7 +304,9 @@ output and **Stop**; the turn waits for it. **Stop** under the box ends a turn. 
 without asking: **Ask**, **Auto-edit**, **Plan** or **Yolo**. A command that runs as root (sudo, su, doas, pkexec, \
 run0) asks every time, in every mode: no kept rule, **Always** or hook lets it run unasked. Allowed, it runs outside \
 the sandbox; when sudo needs your password, a box at the top asks for it, drawn as dots: it goes to sudo alone, never \
-to the agent, the session or a log (Escape cancels, and the command does not run). The folder mark at the top is the project in Arena the \
+to the agent, the session or a log (Escape cancels, and the command does not run). A shell block in an answer \
+(sh, bash, zsh, shell, or console with no prompts) has **Run in Terminal** on its bar: it runs in a new terminal in \
+this folder, only when you press it. The folder mark at the top is the project in Arena the \
 session counts to (what it uses goes to the project's accounting): choose one there or with **/project NAME**, and \
 the folder's next sessions start in it. **/** at the start of the box lists /compact, /context, /clear, /project, \
 your commands and the skills: **/name** and your words uses one (Esc lets it go, your words kept), and Enter on a \

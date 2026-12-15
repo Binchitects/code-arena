@@ -1481,6 +1481,23 @@ pub fn new_terminal(ui: Ui, send: &Send) {
     ui.term_focus.update(|n| *n += 1);
 }
 
+/// A shell block of the chat run (Run on its bar): a new terminal in the working folder, shown and given the keys,
+/// its lines typed into it with Enter after each. Only ever on the person's press.
+pub fn run_text(ui: Ui, send: &Send, text: &str) {
+    open(ui, send, None);
+    ui.reveal(Part::Terminal);
+    ui.term_focus.update(|n| *n += 1);
+    if let State::Running(id) = ui.term.get_untracked() {
+        send(json!({"type": "term_in", "id": id, "data": typed_lines(text)}));
+    }
+}
+
+/// A block's lines as typed into a shell: each ended with Enter (a carriage return), trailing blank lines left out.
+pub fn typed_lines(text: &str) -> String {
+    let lines = text.replace("\r\n", "\n");
+    format!("{}\r", lines.trim_end_matches(['\n', '\r']).replace('\n', "\r"))
+}
+
 /// A terminal of the list shown in the panel, and given the keys.
 fn show(ui: Ui, id: u64) {
     let Some(state) = ui.terms.with_untracked(|l| l.iter().find(|s| s.id == id).map(Shell::state)) else { return };
@@ -2609,6 +2626,23 @@ mod window_tests {
         take(ui, &json!({"type": "behind"}), &send);
         take(ui, &json!({"type": "terms", "terms": [{"id": task, "screen": ""}]}), &send);
         assert_eq!(ui.term.get_untracked(), State::Ended(b, None));
+    }
+
+    #[test]
+    fn a_chat_blocks_run_opens_a_terminal_in_the_folder_and_types_its_lines() {
+        let ui = Ui::new();
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let send: Send = {
+            let sent = sent.clone();
+            Rc::new(move |v: serde_json::Value| sent.borrow_mut().push(v))
+        };
+        run_text(ui, &send, "cd web\r\nnpm test\n\n");
+        let s = sent.borrow();
+        assert_eq!(s.len(), 2, "{s:?}");
+        assert_eq!(s[0]["type"], "term_open");
+        assert!(s[0].get("cwd").is_none(), "the working folder: the session's own");
+        assert_eq!(s[1], json!({"type": "term_in", "id": s[0]["id"], "data": "cd web\rnpm test\r"}));
+        assert_eq!(ui.term.get_untracked(), State::Running(s[0]["id"].as_u64().expect("id")));
     }
 
     #[test]

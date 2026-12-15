@@ -246,7 +246,14 @@ pub fn block(ui: Ui, lang: &str, name: &str, text: impl Fn() -> String + 'static
     )
     .style(|s| s.width_full().min_width(0.0))
     .into_any();
-    code_with(ui, lang, name, move || source.get(), Some(Drawing { actions: actions.into_any(), over: under, drawn }))
+    code_with(
+        ui,
+        lang,
+        name,
+        move || source.get(),
+        Some(Drawing { actions: actions.into_any(), over: under, drawn }),
+        None,
+    )
 }
 
 /// The tallest a diagram is drawn in an answer; a taller one is made smaller to fit.

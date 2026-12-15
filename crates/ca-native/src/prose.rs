@@ -571,7 +571,12 @@ fn block_of(
                     .style(move |s| s.margin_top(over(8.0)))
                     .into_any();
             }
-            code(ui, lang, name, text).style(move |s| s.margin_top(over(8.0))).into_any()
+            // A shell block may be run by the person (Run on its bar), once its fence is closed.
+            let closed =
+                create_memo(move |_| now.with(|b| matches!(b.as_deref(), Some(Block::Code { closed: true, .. }))));
+            let lang_of = lang.clone();
+            let runs = create_memo(move |_| closed.get() && runnable(&lang_of, &text()));
+            code_with(ui, lang, name, text, None, Some(runs)).style(move |s| s.margin_top(over(8.0))).into_any()
         }
         Block::Table { .. } => table(ui, now, q, doc, defs).style(move |s| s.margin_top(over(8.0))).into_any(),
         Block::Rule => empty()
@@ -1510,13 +1515,29 @@ fn numbers_of(wrapped: bool, count: usize, colour: floem::peniko::Color) -> Vec<
 
 /// A fenced block as VS Code's chat draws it: the editor's font at 13 px on the editor's background, in a bordered
 /// box, coloured by its language's grammar and the theme's token colours. Its bar names it (the file its fence
-/// names, or its language) and holds its actions: Open in the editor (for a file of the project), Wrap Lines (on;
+/// names, or its language) and holds its actions: Open in the editor (for a file of the project), Run in Terminal (a
+/// chat's shell block, once written: see [`runnable`]), Wrap Lines (on;
 /// off, it scrolls across with its line numbers), Save as a file (a path asked for under the bar), Copy (which says
 /// Copied a moment). The actions' glyphs are drawn only under the pointer or the keys (they keep their places and their
 /// tab stops), and while Copied or the path is asked. Its lines and their numbers are painted, each laid out once, so a block being written lays out
 /// its last line only.
 pub(crate) fn code(ui: Ui, lang: &str, name: &str, text: impl Fn() -> String + 'static) -> impl IntoView {
-    code_with(ui, lang, name, text, None)
+    code_with(ui, lang, name, text, None, None)
+}
+
+/// Whether a chat's fenced block is shell the person may run in a terminal: `sh`, `bash`, `zsh` and `shell`, and
+/// `console` when no line of it starts with a prompt (`$ `, `# `, `% `, `> `), whose lines are a session's output.
+pub(crate) fn runnable(lang: &str, text: &str) -> bool {
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "sh" | "bash" | "zsh" | "shell" => !text.trim().is_empty(),
+        "console" => {
+            !text.trim().is_empty()
+                && !text.lines().map(str::trim_start).any(|l| {
+                    ["$ ", "# ", "% ", "> "].iter().any(|p| l.starts_with(p)) || matches!(l, "$" | "#" | "%" | ">")
+                })
+        }
+        _ => false,
+    }
 }
 
 /// What a block drawn as a picture (a diagram) adds to its code's box: its actions on the bar (before Copy), the
@@ -1534,6 +1555,7 @@ pub(crate) fn code_with(
     name: &str,
     text: impl Fn() -> String + 'static,
     drawing: Option<Drawing>,
+    runs: Option<Memo<bool>>,
 ) -> impl IntoView {
     let t = ui.colors;
     let drawn = drawing.as_ref().map(|d| d.drawn);
@@ -1631,6 +1653,22 @@ pub(crate) fn code_with(
                 .color(t.get().desc)
         }),
         open,
+        // Run: a shell block of the chat run in a new terminal in the working folder, only on the person's press.
+        container(revealed_action(
+            ui,
+            "play",
+            || "Run in Terminal".into(),
+            move || {
+                if runs.is_some_and(|r| r.get_untracked())
+                    && let Some(send) = ui.out.get_untracked()
+                {
+                    crate::terminal::run_text(ui, &send, &text.get_untracked());
+                }
+            },
+            shown,
+            keys,
+        ))
+        .style(move |s| s.apply_if(!runs.is_some_and(|r| r.get()), |s| s.hide())),
         actions,
         container(revealed_action(
             ui,
@@ -1814,9 +1852,10 @@ mod tests {
         fn reached(id: ViewId) -> usize {
             usize::from(id.asked_tab_focus()) + id.children().into_iter().map(reached).sum::<usize>()
         }
-        let block = code_with(Ui::new(), "rust", "", || "fn main() {}".into(), None).into_view();
-        // Open in the editor, Wrap Lines, Save and Copy: each stays in the tab order with its glyph not drawn.
-        assert_eq!(reached(block.id()), 4);
+        let block = code_with(Ui::new(), "rust", "", || "fn main() {}".into(), None, None).into_view();
+        // Open in the editor, Run in Terminal, Wrap Lines, Save and Copy: each stays in the tab order with its glyph
+        // not drawn.
+        assert_eq!(reached(block.id()), 5);
     }
 
     #[test]
@@ -2012,6 +2051,25 @@ mod tests {
         let two = rects(&layout, std::slice::from_ref(&mark), whole / 2.0 + 1.0);
         assert_eq!(two.len(), 2);
         assert!(two[1].y0 > two[0].y0);
+    }
+
+    #[test]
+    fn only_a_shell_block_with_no_prompts_may_be_run() {
+        for (lang, text) in
+            [("bash", "npm test"), ("sh", "ls"), ("ZSH", "a\nb"), ("shell", "x"), ("console", "make\nmake install")]
+        {
+            assert!(runnable(lang, text), "{lang}");
+        }
+        for (lang, text) in [
+            ("console", "$ make\nbuilt"),
+            ("console", "# apt install x"),
+            ("python", "print(1)"),
+            ("", "ls"),
+            ("powershell", "dir"),
+            ("bash", "  \n"),
+        ] {
+            assert!(!runnable(lang, text), "{lang}: {text}");
+        }
     }
 
     #[test]
