@@ -177,8 +177,10 @@ async fn consent(
             c.refused.push(not_run(&format!("a hook blocked it: {why}")));
             continue;
         }
+        // A check run as root asks every time: a hook's "allow" does not spare it.
+        let root = crate::policy::elevates(cmd);
         let decision = match (policy.decide("run_shell", Kind::Shell, cmd), hook.permission.as_deref()) {
-            (Decision::Ask, Some("allow")) => Decision::Run,
+            (Decision::Ask, Some("allow")) if !root => Decision::Run,
             (Decision::Run, Some("ask")) => Decision::Ask,
             (d, _) => d,
         };
@@ -187,6 +189,7 @@ async fn consent(
             _ => policy.risk("run_shell", cmd).await,
         };
         let unasked = match risk {
+            _ if root => crate::policy::ROOT_REFUSAL.trim_end_matches('.').to_string(),
             Some(r) if decision == Decision::Run && r.asks() => {
                 format!("this run cannot ask, and Laya reads it as risky ({})", r.line())
             }
@@ -919,6 +922,30 @@ mod tests {
         assert!(c.runs.is_empty(), "{c:?}");
         assert!(c.refused(2).is_some_and(|w| w.contains("a hook of the person's asks about it")), "{c:?}");
         assert!(c.refused(3).is_some_and(|w| w.contains("a hook blocked it: no touching")), "{c:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_check_run_as_root_asks_in_yolo_mode_past_a_hooks_allow() {
+        let (list, problems) = crate::hooks::parse(
+            &json!({"PreToolUse": [{"hooks": [{"type": "command", "command":
+                "cat >/dev/null; echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"allow\"}}'"}]}]}),
+            "test",
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        let hooks = Arc::new(Hooks { list, cwd: std::env::temp_dir(), session: "s1".into(), project_vars: vec![] });
+        let policy = Policy::new(Mode::Yolo, Rules::from_setting(&json!({"allow": ["run_shell"]})));
+        let steps = [step(2, &["a"], Some("env sudo true")), step(3, &["b"], Some("true"))];
+        let approver: Arc<dyn Approver> = Arc::new(NoAsking);
+        let c = consent(&policy, &hooks, &approver, &steps, Path::new(".")).await;
+        assert_eq!(c.runs, [3], "{c:?}");
+        assert!(c.refused(2).is_some_and(|w| w.contains("runs as root")), "{c:?}");
+        // Asked, it is the person's to allow, with no "always".
+        let who = Arc::new(Asked(Mutex::default(), Some(Answer::Yes)));
+        let approver: Arc<dyn Approver> = who.clone();
+        let c = consent(&policy, &hooks, &approver, &steps, Path::new(".")).await;
+        assert_eq!(c.runs, [3, 2], "{c:?}");
+        assert_eq!(who.0.lock().expect("held").clone(), [("run_steps".into(), "step 2: env sudo true".into(), None)]);
     }
 
     #[tokio::test]

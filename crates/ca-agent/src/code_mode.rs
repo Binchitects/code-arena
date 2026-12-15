@@ -158,7 +158,7 @@ pub const MOST_CALLS: usize = 100;
 pub const MOST_CHARS: usize = 30_000;
 
 /// Code Arena's own tools' group, as [`Tool::group`] names it.
-const OWN: &str = "Code Arena's own";
+pub(crate) const OWN: &str = "Code Arena's own";
 
 /// The tools a program may not call: those that run code themselves, wait on or stop commands, hand work on to a
 /// sub-agent, or load tools into the requests.

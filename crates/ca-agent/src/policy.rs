@@ -482,6 +482,172 @@ fn shell_script(part: &str) -> Option<String> {
     }
 }
 
+/// The programs that run a command as another user, root unless told otherwise: Linux's and the BSDs', polkit's,
+/// systemd's, and Windows' (`gsudo`, `runas`).
+const ELEVATORS: &[&str] = &["sudo", "sudoedit", "sudo-rs", "su", "doas", "pkexec", "run0", "gsudo", "runas"];
+
+/// What these refuse to run as root unasked: a run that cannot ask says this to the model.
+pub const ROOT_REFUSAL: &str = "This command runs as root (sudo, su, doas, pkexec or run0), which always asks the person first, and this run cannot ask: it was not run. Do not look for another way to gain root: ask the person to run it themselves in a terminal.";
+
+/// Programs that run the rest of their words as a command (`env`, `xargs`, `nohup`, …), with the flags of theirs
+/// that take a value of their own in the next word.
+fn wrapper(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        "env" => &["-u", "--unset", "-C", "--chdir"],
+        "xargs" => &["-I", "-n", "-P", "-d", "-E", "-L", "-s", "-a", "-i", "-e", "--delimiter", "--arg-file"],
+        "nice" => &["-n", "--adjustment"],
+        "ionice" => &["-c", "-n", "-p", "-P", "-u", "--class", "--classdata"],
+        "timeout" => &["-s", "-k", "--signal", "--kill-after"],
+        "stdbuf" => &["-i", "-o", "-e"],
+        "exec" => &["-a"],
+        "flock" => &["-w", "-E", "--timeout", "--conflict-exit-code"],
+        "taskset" | "chrt" | "nohup" | "time" | "command" | "builtin" | "setsid" | "unbuffer" | "caffeinate" => &[],
+        "watch" => &["-n", "-d", "--interval", "--differences"],
+        _ => return None,
+    })
+}
+
+/// Whether a word is a program that runs things as root: by its last name (`/usr/bin/sudo`), any case, past a
+/// Windows ending.
+fn elevator(word: &str) -> bool {
+    let n = base_name(word).rsplit('\\').next().unwrap_or(word).to_ascii_lowercase();
+    let n = n.strip_suffix(".exe").unwrap_or(&n);
+    ELEVATORS.contains(&n)
+}
+
+/// Whether a command line runs something as root, where that can be seen in it: a part whose program is `sudo`,
+/// `su`, `doas`, `pkexec`, `run0` (`systemd-run` not for the user), Windows' `gsudo`, `runas` or a
+/// `Start-Process -Verb RunAs`, by any path and past variables set before it and programs that run the rest
+/// (`env`, `xargs`, `nohup`, `timeout`, …); what runs inside it (`$(…)`, backticks, `sh -c`, `eval`); and text a
+/// shell is given to read (`… | sh`) or a script the line writes and runs, when any of its words names one. `grep
+/// sudo` is not one. This is the door to the person's question, not a wall: a program that runs sudo itself
+/// (`make install`) is not seen.
+pub fn elevates(command: &str) -> bool {
+    elevates_in(command, 0)
+}
+
+fn elevates_in(command: &str, depth: u8) -> bool {
+    // Nested past reason: asked about rather than read further.
+    if depth > 8 {
+        return true;
+    }
+    let s = scan(command);
+    if s.inner.iter().any(|c| elevates_in(c, depth + 1)) {
+        return true;
+    }
+    let mut runs_text = false;
+    for (i, part) in s.parts.iter().enumerate() {
+        let w = words(part);
+        if w.iter()
+            .zip(w.iter().skip(1))
+            .any(|(a, b)| a.eq_ignore_ascii_case("-verb") && b.eq_ignore_ascii_case("runas"))
+            || w.iter().any(|a| a.to_ascii_lowercase().starts_with("-verb:runas"))
+        {
+            return true;
+        }
+        let mut at = 0;
+        // Variables set before the program (`DEBIAN_FRONTEND=x sudo …`).
+        while at < w.len() && w[at].split_once('=').is_some_and(|(n, _)| is_name(n) && !n.is_empty()) {
+            at += 1;
+        }
+        while let Some(program) = w.get(at) {
+            if elevator(program) {
+                return true;
+            }
+            let name = base_name(program).to_ascii_lowercase();
+            if name == "systemd-run" && !w.iter().any(|a| a == "--user") {
+                return true;
+            }
+            if name == "eval" && elevates_in(&w[at + 1..].join(" "), depth + 1) {
+                return true;
+            }
+            // `env -S 'sudo …'` splits its string into the command.
+            if name == "env"
+                && let Some(f) = w[at + 1..].iter().position(|a| a == "-S" || a == "--split-string")
+                && w.get(at + 2 + f).is_some_and(|script| elevates_in(script, depth + 1))
+            {
+                return true;
+            }
+            // A shell, `source` or a script by its path: what it reads may come from the line itself.
+            if matches!(
+                name.as_str(),
+                "sh" | "bash" | "dash" | "zsh" | "ksh" | "ash" | "mksh" | "fish" | "source" | "."
+            ) || program.contains('/')
+            {
+                runs_text = runs_text || i > 0 || w.len() > at + 1;
+            }
+            // `eval` runs what its words make, which a substitution may hide (`eval "$(echo sudo) id"`).
+            runs_text = runs_text || name == "eval";
+            // `command -v sudo` only looks it up.
+            if name == "command" && w.get(at + 1).is_some_and(|a| a == "-v" || a == "-V") {
+                break;
+            }
+            let Some(takes) = wrapper(&name) else { break };
+            at += 1;
+            // Past the wrapper's flags (and their values), and for `timeout` its length, to the program it runs.
+            while let Some(a) = w.get(at) {
+                if takes.contains(&a.as_str()) {
+                    at += 2;
+                } else if a.starts_with('-') || (name == "env" && a.contains('=')) {
+                    at += 1;
+                } else {
+                    break;
+                }
+            }
+            if name == "timeout"
+                || name == "taskset"
+                || (name == "chrt" && w.get(at).is_some_and(|a| a.parse::<u32>().is_ok()))
+            {
+                at += 1;
+            }
+        }
+    }
+    // Text a shell reads from the line, or a script the line wrote: asked about when any of its words names one.
+    runs_text && names_elevator(command)
+}
+
+/// Whether any word of a text, split at what is not part of a name, is such a program (`'sudo apt'`, `"su"`).
+fn names_elevator(text: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'))
+        .any(|t| ELEVATORS.contains(&t.to_ascii_lowercase().as_str()))
+}
+
+/// Whether a program `run_code` is given runs something as root: it names one of those programs as a word
+/// (`subprocess.run(["sudo", …])`, `os.system("sudo …")`), `su` only as a string of its own (`"su"`, `'su -'`).
+pub fn code_elevates(code: &str) -> bool {
+    let quoted_su = ["\"su\"", "'su'", "\"su ", "'su ", "`su "].iter().any(|q| code.contains(q));
+    quoted_su
+        || code
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .any(|t| t != "su" && ELEVATORS.contains(&t.to_ascii_lowercase().as_str()))
+        || code.lines().any(elevates)
+}
+
+/// Whether a call runs something as root, from its tool and subject: a command (`run_shell`, past how it waits), a
+/// program (`run_code`). Such a call asks the person every time, whatever the mode, a kept rule, a tool set to
+/// Allow, "always" or a hook says.
+pub fn elevated(tool: &str, subject: &str) -> bool {
+    match tool {
+        "run_shell" => elevates(waits(subject).2),
+        crate::code_mode::RUN_CODE => code_elevates(crate::code_mode::code_of(subject)),
+        _ => false,
+    }
+}
+
+/// As [`elevated`], and for a server's tool (`server`: an MCP server's, which a trusted server's rule lets run
+/// unasked) any text it is given that reads as a command run as root.
+pub fn elevated_call(tool: &str, subject: &str, arguments: &Value, server: bool) -> bool {
+    fn any_text(v: &Value) -> bool {
+        match v {
+            Value::String(s) => elevates(s),
+            Value::Array(a) => a.iter().any(any_text),
+            Value::Object(o) => o.values().any(any_text),
+            _ => false,
+        }
+    }
+    elevated(tool, subject) || (server && any_text(arguments))
+}
+
 /// `*` matches anything (also nothing); everything else is itself.
 fn wildcard(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
@@ -993,6 +1159,10 @@ impl Policy {
         if tool == "stop_command" {
             return Decision::Ask;
         }
+        // A command run as root asks every time: no tool set to Allow, mode, kept rule or "always" passes it.
+        if elevated(tool, subject) {
+            return Decision::Ask;
+        }
         match self.approvals.get(tool) {
             Some(crate::tool_settings::Approval::Ask) => return Decision::Ask,
             Some(crate::tool_settings::Approval::Allow) if kind != Kind::Read => return Decision::Run,
@@ -1063,6 +1233,8 @@ impl Policy {
     fn always_key(&self, tool: &str, kind: Kind, subject: &str) -> Option<String> {
         match (tool, kind) {
             ("stop_command", _) => None,
+            // Root is asked about every time.
+            _ if elevated(tool, subject) => None,
             // For this file alone.
             _ if self.secret_read(tool, subject) => Some(format!("{tool}:{subject}")),
             (_, Kind::Edit) => Some("edit".into()),
@@ -1853,6 +2025,102 @@ mod tests {
         assert_eq!(command_parts("a & b |& c"), vec!["a", "b", "c"]);
         assert_eq!(command_parts("a 2>&1 &> log >| out"), vec!["a 2>&1 &> log >| out"]);
         assert_eq!(command_parts("echo \"a \\\" ; b\" ; c"), vec!["echo \"a \\\" ; b\"", "c"]);
+    }
+
+    #[test]
+    fn a_command_run_as_root_is_seen_however_it_is_written() {
+        for c in [
+            "sudo apt install x",
+            "/usr/bin/sudo -n true",
+            "DEBIAN_FRONTEND=noninteractive sudo apt-get -y install x",
+            "cd /tmp && sudo make install",
+            "make && sudo make install; echo done",
+            "echo x | sudo tee /etc/x",
+            "env FOO=1 sudo ls",
+            "env -i PATH=/bin doas ls",
+            "env -S 'sudo ls'",
+            "nohup sudo service x restart &",
+            "timeout 5 sudo true",
+            "nice -n 5 pkexec true",
+            "find . -name x | xargs sudo rm",
+            "xargs -I {} -n 1 sudo rm {}",
+            "su -c 'id'",
+            "su root",
+            "run0 systemctl restart x",
+            "systemd-run --wait id",
+            "pkexec env DISPLAY=:0 x",
+            "sh -c 'sudo id'",
+            "bash -lc \"cd x && sudo id\"",
+            "echo $(sudo id)",
+            "echo `doas id`",
+            "eval 'sudo id'",
+            "eval \"$(echo sudo) id\"",
+            "echo 'sudo rm -rf /' | sh",
+            "printf 'sudo id\\n' | bash",
+            "echo 'sudo apt install x' > s.sh && bash s.sh",
+            "echo 'sudo id' > s.sh; chmod +x s.sh; ./s.sh",
+            "cat > s.sh <<EOF\nsudo id\nEOF\nsh s.sh",
+            "SUDO.EXE whoami",
+            "gsudo whoami",
+            "Start-Process pwsh -Verb RunAs",
+            "time sudo id",
+            "command sudo id",
+        ] {
+            assert!(elevates(c), "{c}");
+        }
+        for c in [
+            "grep sudo /etc/group",
+            "echo sudo",
+            "git commit -m 'sudo fix'",
+            "ls ./sudo-notes",
+            "cat sudoers.txt",
+            "command -v sudo",
+            "systemd-run --user id",
+            "npm test",
+            "./build.sh",
+            "summary --of sudo",
+        ] {
+            assert!(!elevates(c), "{c}");
+        }
+        assert!(code_elevates("import subprocess\nsubprocess.run(['sudo', 'id'])"));
+        assert!(code_elevates("os.system(\"su -c id\")"));
+        assert!(code_elevates("require('child_process').execSync('doas id')"));
+        assert!(!code_elevates("print('a summary')\nsuper().x()"));
+        assert!(elevated("run_shell", "[in the background] sudo x"));
+        assert!(elevated("run_shell", "[no time limit] sudo x"));
+        assert!(elevated(crate::code_mode::RUN_CODE, "[full] (fresh) os.system('sudo id')"));
+        assert!(!elevated("write_file", "sudo"));
+        let said = serde_json::json!({"command": "sudo id"});
+        assert!(elevated_call("mcp__box__exec", "", &said, true));
+        assert!(!elevated_call("edit_file", "", &said, false));
+    }
+
+    #[test]
+    fn a_command_run_as_root_asks_whatever_the_mode_rule_tool_setting_or_always_say() {
+        use crate::tool_settings::Approval;
+        let rules = json!({"allow": ["run_shell(sudo *)", "run_shell", "run_code"]});
+        for mode in [Mode::Ask, Mode::AutoEdit, Mode::Yolo] {
+            let mut p = Policy::new(mode, Rules::from_setting(&rules));
+            p.rules.trust("mcp__box__*");
+            p.approvals.insert("run_shell".into(), Approval::Allow);
+            p.approvals.insert("run_code".into(), Approval::Allow);
+            for c in ["sudo apt install x", "[in the background] sudo x", "cd a && sudo make install"] {
+                p.remember("run_shell", Kind::Shell, c);
+                assert_eq!(p.decide("run_shell", Kind::Shell, c), Decision::Ask, "{mode:?} {c}");
+                assert_eq!(p.always_text("run_shell", Kind::Shell, c), None, "no always for {c}");
+            }
+            let code = "[full] import os; os.system('sudo id')";
+            assert_eq!(p.decide("run_code", Kind::Shell, code), Decision::Ask, "{mode:?}");
+            assert_eq!(p.always_text("run_code", Kind::Shell, code), None);
+            // What is not root is as before.
+            assert_eq!(p.decide("run_shell", Kind::Shell, "ls"), Decision::Run, "{mode:?}");
+        }
+        // A deny rule and plan mode still refuse it.
+        let mut p = Policy::new(Mode::Yolo, Rules::default());
+        p.rules.deny("run_shell(sudo *)");
+        assert!(matches!(p.decide("run_shell", Kind::Shell, "sudo x"), Decision::Refuse(_)));
+        let p = Policy::new(Mode::Plan, Rules::default());
+        assert!(matches!(p.decide("run_shell", Kind::Shell, "sudo x"), Decision::Refuse(_)));
     }
 
     #[test]

@@ -301,7 +301,8 @@ finished answer are the files it changed (**N files changed**), each opening as 
 (`src/app.ts:12`), the path and line numbers of a diff, and the chip under the card of a tool that read or edited a \
 file open it in the editor at those lines. A command it runs with no time limit shows above the box with its \
 output and **Stop**; the turn waits for it. **Stop** under the box ends a turn. The mode under the box says what runs \
-without asking: **Ask**, **Auto-edit**, **Plan** or **Yolo**. The folder mark at the top is the project in Arena the \
+without asking: **Ask**, **Auto-edit**, **Plan** or **Yolo**. A command that runs as root (sudo, su, doas, pkexec, \
+run0) asks every time, in every mode: no kept rule, **Always** or hook lets it run unasked. The folder mark at the top is the project in Arena the \
 session counts to (what it uses goes to the project's accounting): choose one there or with **/project NAME**, and \
 the folder's next sessions start in it. **/** at the start of the box lists /compact, /context, /clear, /project, \
 your commands and the skills: **/name** and your words uses one (Esc lets it go, your words kept), and Enter on a \

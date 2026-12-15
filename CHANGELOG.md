@@ -31,6 +31,15 @@ Sections used:
 
 ### :bug: Bugs fixed
 
+- **A command run as root could run unasked.** In yolo mode, under an allow rule, with run_shell set to Allow in
+  Configure Tools, after an "Always", for a trusted server's tool or on a hook's `allow`, a command with `sudo`,
+  `su`, `doas`, `pkexec` or `run0` ran without a question (with the sandbox off, or a NOPASSWD sudo, that was root).
+  Such a command now asks every time, in every mode, with no "Always" offered; a hook may still refuse it but no
+  longer spare the question, and a run that cannot ask (`-p`, a loop, a schedule) refuses it and tells the model to
+  ask the person to run it. It is seen by any path, past variables and programs that run the rest (`env`, `xargs`,
+  `nohup`, `timeout`), inside `sh -c`, `eval` and `$(…)`, in text piped to a shell, in a script the same line writes
+  and runs, in a program `run_code` runs, in a step's check and in what a server's tool is given. A program that
+  runs sudo itself (`make install`) is not seen.
 - **Workflow mode kept room for an empty editor.** The chat stood at 380 px while the editor's area, with no
   file open, kept the rest of the window. In Workflow mode the chat now takes the room the others leave, at any
   width (the parts beside it give back first). The editor's area is drawn beside it only while it has a tab: it

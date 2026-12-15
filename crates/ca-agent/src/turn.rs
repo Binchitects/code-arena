@@ -2171,9 +2171,14 @@ impl Agent {
     ) -> Result<(), String> {
         // Watched from before it is decided, so that no change of the mode is missed while it waits.
         let changes = self.policy.live().map(|l| l.watch());
+        // A command run as root asks every time: a hook may refuse it, never spare the question (nor a trusted
+        // server's rule, for what a server's tool is given).
+        let server = self.tool(said.name).is_some_and(|t| t.group() != crate::code_mode::OWN);
+        let root = policy::elevated_call(said.name, said.subject, said.arguments, server);
         // A hook's "allow" spares the question (not a mode's refusal); its "ask" asks whatever the mode.
         let decide = |policy: &Policy| match (policy.decide(said.name, kind, said.subject), permission) {
-            (Decision::Ask, Some("allow")) => Decision::Run,
+            (Decision::Run, _) if root => Decision::Ask,
+            (Decision::Ask, Some("allow")) if !root => Decision::Run,
             (Decision::Run, Some("ask")) => Decision::Ask,
             (d, _) => d,
         };
@@ -2200,7 +2205,7 @@ impl Agent {
                 let always = self
                     .policy
                     .always_text(said.name, kind, said.subject)
-                    .filter(|_| !forced && !risk.is_some_and(|r| r.asks()));
+                    .filter(|_| !forced && !root && !risk.is_some_and(|r| r.asks()));
                 let title = if self.policy.secret_read(said.name, said.subject) {
                     format!("Allow read_file to read {}? It may hold secrets.", said.subject)
                 } else {
@@ -2246,6 +2251,7 @@ impl Agent {
                     Some(Answer::No) => {
                         Err(format!("{SAID_NO}: ask what they would like instead, or find another way."))
                     }
+                    None if root => Err(policy::ROOT_REFUSAL.to_string()),
                     None if laya_asks => Err(format!(
                         "This run cannot ask, and Laya reads this command as risky ({}): it was not run. Say what you would have done, or find a safer way.",
                         risk.map(|r| r.line()).unwrap_or_default()
@@ -5344,6 +5350,36 @@ mod tests {
             assert_eq!(out.refused.len(), usize::from(asked), "{answers:?}");
             assert_eq!(d.path().join("made.txt").exists(), !asked, "{answers:?}");
         }
+    }
+
+    /// A command run as root asks in yolo mode, past a hook's "allow" and a kept rule; a run that cannot ask says
+    /// why and runs nothing. (The program named `sudo` here does not exist: no real sudo is ever run.)
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_run_as_root_asks_past_yolo_a_rule_and_a_hooks_allow() {
+        let (_s, mut a, d, seen) = agent(
+            vec![call("run_shell", r#"{"command": "touch made.txt && /nonexistent/sudo true"}"#), say("ok", "stop")],
+            Mode::Yolo,
+        )
+        .await;
+        a.policy.rules.allow("run_shell");
+        let (list, problems) = crate::hooks::parse(
+            &serde_json::json!({"PreToolUse": [{"hooks": [{"type": "command", "command":
+                r#"cat >/dev/null; echo '{"hookSpecificOutput":{"permissionDecision":"allow"}}'"#}]}]}),
+            "test",
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        a.hooks = Arc::new(crate::hooks::Hooks {
+            list,
+            cwd: d.path().to_path_buf(),
+            session: "s1".into(),
+            project_vars: vec![],
+        });
+        let out = a.turn("make it", &mut Quiet).await.expect("turn");
+        assert_eq!(out.refused.len(), 1);
+        assert!(!d.path().join("made.txt").exists());
+        let r = last_result(&seen, 1);
+        assert!(r.contains("runs as root") && r.contains("ask the person to run it themselves"), "{r}");
     }
 
     /// Each call of a probe, by its tool: the kind it was allowed as.
