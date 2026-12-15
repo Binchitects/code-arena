@@ -749,13 +749,15 @@ fn spans_read(arguments: &str, result: Option<&str>) -> Option<Vec<(usize, usize
     if let Some(span) = result.filter(|r| !r.starts_with(CLEARED)).and_then(read_span) {
         return Some(vec![span]);
     }
+    // The end of a file, or the lines about one, with a result that shows none of its lines (the read failed), or
+    // the end with none known: no lines to list (the call is left out).
+    if tail.is_some() || (around.is_some() && result.is_some_and(|r| !r.starts_with(CLEARED))) {
+        return Some(vec![]);
+    }
     if let Some(at) = around {
-        let n = limit.unwrap_or(40).max(1) as usize;
+        let n = limit.unwrap_or(40).clamp(1, 2000) as usize;
         let first = (at as usize).saturating_sub(n / 2).max(1);
         return Some(vec![(first, first + n - 1)]);
-    }
-    if tail.is_some() {
-        return Some(vec![]);
     }
     let first = offset.unwrap_or(1).max(1) as usize;
     Some(vec![(first, first.saturating_add((limit? as usize).saturating_sub(1)))])
@@ -774,7 +776,11 @@ fn files_of(messages: &[Message]) -> (Vec<Worked>, Vec<Worked>) {
             {
                 continue;
             }
-            "read_file" => (&mut read, spans_read(&c.arguments, results.get(c.id.as_str()).copied())),
+            "read_file" => match spans_read(&c.arguments, results.get(c.id.as_str()).copied()) {
+                // A part of the file whose lines are not known: nothing to say of it.
+                Some(s) if s.is_empty() => continue,
+                spans => (&mut read, spans),
+            },
             "edit_file" | "write_file" => (&mut modified, None),
             _ => continue,
         };
@@ -1250,6 +1256,22 @@ mod tests {
             file_lists(&older, None),
             "\n\n<read-files>\nmid.log (lines 95-104)\nend.log (lines 2999-3000)\n</read-files>"
         );
+    }
+
+    #[test]
+    fn an_end_or_lines_about_one_that_read_nothing_or_are_not_known_are_not_listed() {
+        let call = |id: &str, args: &str| {
+            let mut m = Message::assistant("");
+            m.tool_calls = vec![ca_llm::ToolCall { id: id.into(), name: "read_file".into(), arguments: args.into() }];
+            m
+        };
+        let older = vec![
+            call("1", r#"{"path":"short.log","around":900,"limit":10}"#),
+            Message::tool("1", "short.log has 40 lines: line 900 is past its end"),
+            call("2", r#"{"path":"end.log","tail":20}"#),
+            call("3", r#"{"path":"mid.log","around":5000,"limit":9000}"#),
+        ];
+        assert_eq!(file_lists(&older, None), "\n\n<read-files>\nmid.log (lines 4000-5999)\n</read-files>");
     }
 
     #[test]
