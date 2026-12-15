@@ -273,8 +273,18 @@ pub async fn ask_account(
     };
     let beside = async { arena_config(arena.as_ref().filter(|_| !theirs)?).await };
     let compact_at = async { ask_compact_at(arena.as_ref().filter(|_| compact)?).await };
-    let ((providers, config, listed), beside, compact_at) = tokio::join!(listed, beside, compact_at);
-    let thinking = config.or(beside).as_ref().and_then(ca_llm::thinking::Arena::from_config);
+    // The config asked beside is taken only while the rest is still asked: a slow Arena never makes the account
+    // wait for it (its levels kept from before serve until it answers in time).
+    let main = async { tokio::join!(listed, compact_at) };
+    tokio::pin!(main, beside);
+    let mut said = None;
+    let ((providers, config, listed), compact_at) = loop {
+        tokio::select! {
+            out = &mut main => break out,
+            b = &mut beside, if said.is_none() => said = Some(b),
+        }
+    };
+    let thinking = config.or(said.flatten()).as_ref().and_then(ca_llm::thinking::Arena::from_config);
     Told { of, listed, providers, compact_at, thinking }
 }
 

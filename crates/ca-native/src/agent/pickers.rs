@@ -516,6 +516,11 @@ pub fn shown(ui: Ui, which: Picker) -> String {
     named(which, &current(ui, which))
 }
 
+/// The rows a quick pick of a picker offers: its own that can be chosen (not the levels under the models).
+fn quick_rows(ui: Ui, which: Picker) -> Vec<Opt> {
+    options(ui, which).into_iter().filter(|o| o.enabled && o.of.is_none()).collect()
+}
+
 /// A picker's choices as a quick pick (the status bar's mode and model open it): the one in force lit, what each
 /// is said of dimmed beside it, and the ones that cannot be chosen left out. Taking one is choosing it in the pill.
 pub fn quick(ui: Ui, send: &Send, which: Picker) {
@@ -524,9 +529,8 @@ pub fn quick(ui: Ui, send: &Send, which: Picker) {
         Picker::Model => ("Agent Model", "Select the agent's model"),
         Picker::Thinking => ("Thinking", "Select how much the model thinks"),
     };
-    let items: Vec<crate::widgets::quick::Item> = options(ui, which)
+    let items: Vec<crate::widgets::quick::Item> = quick_rows(ui, which)
         .into_iter()
-        .filter(|o| o.enabled)
         .map(|o| crate::widgets::quick::item(&o.value, &o.name).description(&o.detail))
         .collect();
     let send = send.clone();
@@ -1061,6 +1065,9 @@ mod tests {
             ]
         );
         assert_eq!(rows[3].detail, "Arena's default: Deep think");
+        // The status bar's quick pick of the model offers the models alone.
+        let quick: Vec<String> = quick_rows(ui, Picker::Model).into_iter().map(|o| o.value).collect();
+        assert_eq!(quick, ["qwen", "small"]);
         // The arrows pass over the heading.
         assert_eq!(stepped(&rows, 1, 1), Some(3));
         ui.model.set("small".into());
