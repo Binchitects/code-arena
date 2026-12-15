@@ -301,7 +301,10 @@ impl Vsix {
             if f.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
                 return Err(format!("The .vsix holds a link ({}): links are not taken.", one_line(&raw)));
             }
-            if name.len() > 10 && name[..10].eq_ignore_ascii_case("extension/") && !name.ends_with('/') {
+            if name.len() > 10
+                && name.get(..10).is_some_and(|p| p.eq_ignore_ascii_case("extension/"))
+                && !name.ends_with('/')
+            {
                 entries.entry(name[10..].to_lowercase()).or_insert(i);
             }
         }
@@ -1585,6 +1588,14 @@ mod tests {
         let missing = vsix(d.path(), &[("package.json", pkg)]);
         assert!(install(&root, &missing).expect_err("missing").text.contains("nothing Code Arena can use"));
         assert!(std::fs::read_dir(&root).expect("root").next().is_none(), "no folder is left behind");
+    }
+
+    #[test]
+    fn a_name_with_a_wide_letter_where_extension_ends_is_read_and_not_a_panic() {
+        let d = tempfile::tempdir().expect("temp");
+        let odd = vsix(d.path(), &[("package.json", THEMED), ("!extensionñ/x.json", "{}"), ("!ñ", "{}")]);
+        let src = Vsix::new(std::fs::read(&odd).expect("read")).unwrap_or_else(|e| panic!("{e}"));
+        assert!(src.entries.contains_key("package.json") && !src.entries.keys().any(|k| k.contains('x')));
     }
 
     /// VS Code's extensions folder in `home` with this extension at this version: snippets for Rust.
