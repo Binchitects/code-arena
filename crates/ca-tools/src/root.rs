@@ -2,10 +2,11 @@
 //! nothing gain root, and with sudo's password asked of the person when sudo needs one.
 //!
 //! The password goes to one sudo only: Code Arena's run starts with `sudo -S -v` reading it from its stdin, which
-//! is then closed before the command itself runs, so the command finds sudo's record of it (`sudo -k` ends it after)
-//! and never reads the password. It is never in an argument, a variable, a file, the output (taken out should it be
-//! there), a log or what the model or a hook is given, and its bytes are wiped once given. No command gets a
-//! terminal: where nobody can be asked for it (`-p`, a schedule, the web page alone) the command fails with words
+//! is then closed before the command itself runs, so the command finds sudo's record of it and never reads the
+//! password. The run has a session of its own with no terminal, so the record is the run's alone (never the person's
+//! terminal's); `sudo -k` ends it as the run's shell exits, and again once the run is over, however it ended. The
+//! password is never in an argument, a variable, a file, the output (taken out should it be there), a log or what
+//! the model or a hook is given, and its bytes are wiped once given. No command gets a terminal: where nobody can be asked for it (`-p`, a schedule, the web page alone) the command fails with words
 //! that tell the model to ask the person to run it themselves. `su`, `doas`, `pkexec` and `run0` ask through a
 //! terminal or the desktop's own dialog: they run as they are, and fail with the same words when they need a
 //! terminal.
@@ -72,16 +73,56 @@ fn posix_shell(ctx: &Context) -> String {
     }
 }
 
-/// The run's own script: sudo's password read by sudo alone, stdin closed, the command, and sudo's record ended,
-/// with the command's exit code. `$1` sudo, `$2` the command, `$3` what is said should sudo refuse the password.
+/// The run's own script: sudo's password read by sudo alone, stdin closed, the command, and sudo's record ended as
+/// the shell exits (by the command's `exit` or `set -e` too), with the command's exit code. `$1` sudo, `$2` the
+/// command, `$3` what is said should sudo refuse the password. It runs in a session of its own with no terminal, so
+/// sudo keeps its record for this shell alone, which ends with it; Code Arena ends the record again once the run
+/// is over, however it ended ([`Forget`]).
 const SCRIPT: &str = r#"s=$1; m=$3; readonly s
 "$s" -S -v -p '' || { printf '%s\n' "$m" >&2; exit 1; }
 unset m
+trap '"$s" -k' EXIT
 exec 0</dev/null
-eval "$2"
-r=$?
-"$s" -k
-exit $r"#;
+eval "$2""#;
+
+/// sudo's record of a password ended (`sudo -k`) once a run that gave one is over, however it ended (an `exec`, a
+/// kill at its limit, the turn stopped), from a session of its own (never the person's terminal's record): where
+/// sudo keeps one record for every session (its `global` kind), the run's ends here.
+struct Forget(Option<PathBuf>);
+
+impl Forget {
+    fn command(sudo: &Path) -> std::process::Command {
+        let mut k = std::process::Command::new(sudo);
+        k.arg("-k")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        for v in crate::shell::HIDDEN_VARS {
+            k.env_remove(v);
+        }
+        ca_pty::new_session(&mut k);
+        k
+    }
+
+    /// The run is over: the record is ended now, waited for (10 s at most).
+    async fn now(mut self) {
+        let Some(sudo) = self.0.take() else { return };
+        let mut k = tokio::process::Command::from(Self::command(&sudo));
+        k.kill_on_drop(true);
+        let _ = tokio::time::timeout(Duration::from_secs(10), k.status()).await;
+    }
+}
+
+impl Drop for Forget {
+    /// The run was dropped while it ran (the turn stopped): the record is ended apart, without waiting for it.
+    fn drop(&mut self) {
+        if let Some(sudo) = self.0.take() {
+            std::thread::spawn(move || {
+                let _ = Self::command(&sudo).status();
+            });
+        }
+    }
+}
 
 /// A command the person allowed to run as root, with a time limit (`limit`, from after the password is given):
 /// `sudo` is the system's, when there is one.
@@ -112,8 +153,10 @@ pub async fn run(command: &str, ctx: &Context, limit: Duration, sudo: Option<&Pa
     let shell = posix_shell(ctx);
     let mut cmd = tokio::process::Command::new(&shell);
     cmd.arg("-c").arg(SCRIPT).arg("code-arena").arg(sudo).arg(command).arg(&refused);
+    let forget = Forget(Some(sudo.to_path_buf()));
     let mut o = crate::shell::finish(cmd, &shell, command, limit, ctx, Some(&fed)).await;
     drop(fed);
+    forget.now().await;
     if o.text.contains(&refused) {
         return Output::error(
             "sudo did not take the password: the command was not run. Tell the person; they may try again, or run it themselves in a terminal.",
@@ -227,8 +270,45 @@ esac
         let l = log(d.path());
         assert!(!l.contains("right-pass"), "{l}");
         let calls: Vec<&str> = l.lines().collect();
-        assert_eq!(calls, ["-n true", "-S -v -p ", "echo ran-as-root", "-k"], "{l}");
+        assert_eq!(calls, ["-n true", "-S -v -p ", "echo ran-as-root", "-k", "-k"], "{l}");
         assert!(!d.path().join("ticket").exists(), "sudo's record is ended after");
+    }
+
+    /// sudo's record of the password ends with the run, however the command ends: by `exit`, `exec`, `set -e`, or
+    /// stopped at its limit. (The stand-in keeps one record for every session, as sudo's `global` kind does.)
+    #[tokio::test]
+    async fn sudos_record_ends_with_the_run_however_the_command_ends() {
+        let d = tempfile::tempdir().expect("temp");
+        let sudo = stub(d.path(), false);
+        let c = ctx(d.path(), Some(Arc::new(Gives(Some("right-pass"), Mutex::default()))));
+        let s = sudo.display();
+        for (command, limit) in [
+            (format!("{s} true; exit 3"), 20),
+            (format!("{s} true; exec true"), 20),
+            (format!("set -e; {s} true; false; echo not-here"), 20),
+            (format!("{s} true; sleep 30"), 2),
+        ] {
+            let o = run(&command, &c, Duration::from_secs(limit), Some(&sudo)).await;
+            assert!(o.is_error != command.contains("exec"), "{command}: {}", o.text);
+            assert!(!d.path().join("ticket").exists(), "{command}: sudo's record outlived it\n{}", log(d.path()));
+        }
+    }
+
+    /// A command run as root has a session of its own, with no terminal: sudo's record is never the person's
+    /// terminal's.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_command_run_as_root_has_a_session_of_its_own() {
+        let d = tempfile::tempdir().expect("temp");
+        let c = ctx(d.path(), None);
+        let o = run(
+            r#"[ "$(awk '{print $6}' /proc/$$/stat)" = "$$" ] && echo own-session"#,
+            &c,
+            Duration::from_secs(20),
+            None,
+        )
+        .await;
+        assert!(o.text.contains("own-session"), "{}", o.text);
     }
 
     #[tokio::test]
