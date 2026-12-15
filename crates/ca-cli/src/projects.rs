@@ -50,10 +50,6 @@ pub struct Choice {
     pub made: Arc<std::sync::atomic::AtomicU64>,
 }
 
-/// Said while Arena is asked whether the session's project is one of the person's.
-const CHECKING: &str =
-    "Arena is asked whether this session's Farzan project is still one of yours: send it again in a moment.";
-
 /// How long the check of a project kept (or set) waits for Arena, as each of its calls at a session's start does.
 const CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 
@@ -170,26 +166,25 @@ pub fn kept_or_set(app: &crate::app::App, session: &str, folder: &str) -> Option
 }
 
 /// A project kept for the session, or set, may be gone (deleted on the web), mistyped or named instead of given by its
-/// id: Arena is asked for the person's projects, Arena's models held meanwhile, and they stay held, with what is
-/// wrong said, when it lists none of that id. An Arena that does not answer (or that was silent a moment ago) leaves
-/// the project as it is, as before: a message waits for the check at most [`CHECK_WAIT`] ([`settled`]).
+/// id: Arena is asked for the person's projects at the start, and Arena's models are held, with what is wrong said,
+/// when it lists some and none of that id. A message waits for the answer [`CHECK_WAIT`] at most ([`settled`]); an
+/// Arena that does not answer, was silent a moment ago or lists none leaves the project as it is, as before.
 fn check(p: &mut Prepared, c: Chosen) {
     let (Some(arena), Ok(rt)) = (p.project.arena.clone(), tokio::runtime::Handle::try_current()) else { return };
     if arena.silent() {
         return;
     }
     let gateway = p.agent.gateway.clone();
-    gateway.hold(Some(CHECKING.into()));
     let (made, now) = (p.project.made.clone(), p.project.made.load(std::sync::atomic::Ordering::SeqCst));
     let (done, checked) = tokio::sync::watch::channel(false);
     p.project.checked = Some(checked);
     rt.spawn(async move {
         let said = arena.within(CHECK_WAIT, arena.projects(None)).await;
-        if made.load(std::sync::atomic::Ordering::SeqCst) == now {
-            gateway.hold(match said {
-                Some(Ok(listed)) => not_listed(&c, &listed.projects),
-                _ => None,
-            });
+        if made.load(std::sync::atomic::Ordering::SeqCst) == now
+            && let Some(Ok(listed)) = said
+            && let Some(why) = not_listed(&c, &listed.projects)
+        {
+            gateway.hold(Some(why));
         }
         let _ = done.send(true);
     });
@@ -197,7 +192,7 @@ fn check(p: &mut Prepared, c: Chosen) {
 
 /// Why a project is none of these (the person's, as Arena lists them), or none when it is one.
 fn not_listed(c: &Chosen, listed: &[ca_arena::projects::Project]) -> Option<String> {
-    if listed.iter().any(|x| x.id == c.id) {
+    if listed.is_empty() || listed.iter().any(|x| x.id == c.id) {
         return None;
     }
     let named = listed
@@ -212,11 +207,7 @@ fn not_listed(c: &Chosen, listed: &[ca_arena::projects::Project]) -> Option<Stri
 /// which the project stands as it is.
 pub async fn settled(p: &Prepared) {
     let Some(mut checked) = p.project.checked.clone() else { return };
-    if tokio::time::timeout(CHECK_WAIT, checked.wait_for(|done| *done)).await.is_err()
-        && p.agent.gateway.held_for(&p.agent.model).as_deref() == Some(CHECKING)
-    {
-        p.agent.gateway.hold(None);
-    }
+    let _ = tokio::time::timeout(CHECK_WAIT, checked.wait_for(|done| *done)).await;
 }
 
 /// Whether a session on `model` is on Arena's models (not one of the person's own providers').
