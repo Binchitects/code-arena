@@ -16,6 +16,8 @@ pub enum SessionError {
     Json(#[from] serde_json::Error),
     #[error("no session {0}")]
     NotFound(String),
+    #[error("a kept result's file, {0}")]
+    File(String),
 }
 
 pub type Result<T> = std::result::Result<T, SessionError>;
@@ -158,6 +160,37 @@ pub const SPILL_BYTES: usize = 8 * 1024 * 1024;
 
 /// What `add_missing` adds beside the columns: their index.
 const ADDED_INDEXES: &str = "CREATE INDEX IF NOT EXISTS results_by_text ON results(session, len, hash);";
+
+/// Writes `text` to a file only its owner reads (it is a tool's output, which may hold secrets).
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    f.write_all(text.as_bytes())
+}
+
+/// Makes the folder results are kept in, only its owner's.
+fn private_folder(dir: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(dir)
+}
 
 /// Whether the file holds exactly `text`, read a chunk at a time.
 fn same_text(path: &Path, text: &str) -> bool {
@@ -802,7 +835,9 @@ impl Store {
     fn keep_result_past(&self, id: &str, text: &str, spill: usize) -> Result<String> {
         let (len, hash) = (text.len() as i64, text_hash(text));
         let folder = self.results_folder();
-        self.write(|db| {
+        // The files written, by every try of the write (it is tried again when the store is busy, and may not end).
+        let written = std::cell::RefCell::new(Vec::<String>::new());
+        let kept = self.write(|db| {
             let mut same = db
                 .prepare_cached("SELECT id, text, file FROM results WHERE session = ?1 AND len = ?2 AND hash = ?3")?;
             let mut rows = same.query(params![id, len, hash])?;
@@ -821,8 +856,9 @@ impl Store {
             let rid = format!("r{}", n + 1);
             let spilled = folder.as_ref().filter(|_| text.len() > spill).and_then(|dir| {
                 let name = format!("{id}-{rid}.txt");
-                std::fs::create_dir_all(dir).ok()?;
-                std::fs::write(dir.join(&name), text).ok()?;
+                private_folder(dir).ok()?;
+                written.borrow_mut().push(name.clone());
+                write_private(&dir.join(&name), text).ok()?;
                 Some(name)
             });
             let row_text = match &spilled {
@@ -837,7 +873,20 @@ impl Store {
                 params![id, rid, row_text, len, hash, spilled],
             )?;
             Ok(rid)
-        })
+        });
+        // A file no row names (a try that did not end in the store) is let go.
+        if let Some(dir) = &folder {
+            for name in written.into_inner() {
+                let named: Result<bool> = self
+                    .db
+                    .query_row("SELECT EXISTS (SELECT 1 FROM results WHERE file = ?1)", [&name], |r| r.get(0))
+                    .map_err(Into::into);
+                if !named.unwrap_or(true) {
+                    let _ = std::fs::remove_file(dir.join(&name));
+                }
+            }
+        }
+        kept
     }
 
     /// Where results past [`SPILL_BYTES`] are kept: `results/` beside the store's file (none for a store in memory).
@@ -871,10 +920,10 @@ impl Store {
 
     /// The text of the result kept as `rid`, whole (from its file, when it was past [`SPILL_BYTES`]).
     pub fn result(&self, id: &str, rid: &str) -> Result<Option<String>> {
-        if let Some(f) = self.result_file(id, rid)?
-            && let Ok(text) = std::fs::read_to_string(&f)
-        {
-            return Ok(Some(text));
+        if let Some(f) = self.result_file(id, rid)? {
+            return std::fs::read_to_string(&f)
+                .map(Some)
+                .map_err(|e| SessionError::File(format!("{}: {e}", f.display())));
         }
         Ok(self
             .db
@@ -1947,6 +1996,26 @@ mod tests {
         assert_eq!(m.keep_result_past(&id, &big, 10).expect("keep"), "r1");
         assert_eq!(m.result_file(&id, "r1").expect("read"), None);
         assert_eq!(m.result(&id, "r1").expect("read"), Some(big));
+    }
+
+    #[test]
+    fn a_kept_result_s_file_is_the_owner_s_alone_and_a_missing_one_is_an_error() {
+        let d = tempfile::tempdir().expect("temp");
+        let s = Store::open(&d.path().join("sessions.db")).expect("store");
+        let id = s.create("/w", "m", "ask").expect("session");
+        let big = "a line of the output\n".repeat(10);
+        assert_eq!(s.keep_result_past(&id, &big, 10).expect("keep"), "r1");
+        let file = s.result_file(&id, "r1").expect("read").expect("a file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+            assert_eq!(mode(&file), 0o600);
+            assert_eq!(mode(file.parent().expect("folder")), 0o700);
+        }
+        std::fs::remove_file(&file).expect("remove");
+        let e = s.result(&id, "r1").expect_err("its file is gone");
+        assert!(e.to_string().contains(&format!("{id}-r1.txt")), "{e}");
     }
 
     #[test]

@@ -79,8 +79,13 @@ impl Tool for ReadResult {
         if from > lines.len() {
             return Output::error(format!("{id} has {} lines.", lines.len()));
         }
-        let more = (end < lines.len()).then(|| format!("… {} more lines: from {}.", lines.len() - end, end + 1));
-        Output::ok(ca_tools::lines_within(&lines, (from, end), ctx.result_chars, more, "from", ca_tools::numbered_line))
+        Output::ok(shown(
+            lines[from - 1..end].to_vec(),
+            (from, from, end),
+            lines.len(),
+            from_end(&args),
+            ctx.result_chars,
+        ))
     }
 }
 
@@ -103,6 +108,34 @@ impl Find {
             Find::Regex(r) => r.as_str(),
         }
     }
+}
+
+/// Whether a read asks for the result's end (`from` below 0).
+fn from_end(args: &Value) -> bool {
+    args.get("from").and_then(Value::as_i64).is_some_and(|f| f < 0)
+}
+
+/// Room a read of a result's end leaves for its line on the lines before it.
+const END_ROOM: usize = 160;
+
+/// Lines of a result of `total` lines asked from line `from` to `end`, numbered, within `most` characters: `window`,
+/// whose first is line `first`, from it, or when the result's end was asked for, the last of them that fit.
+fn shown<S: AsRef<str>>(
+    mut window: Vec<S>,
+    (first, from, end): (usize, usize, usize),
+    total: usize,
+    at_end: bool,
+    most: usize,
+) -> String {
+    let first =
+        if at_end { first + ca_tools::drop_to_fit(&mut window, first, most.saturating_sub(END_ROOM)) } else { first };
+    let end = end.min(first + window.len() - 1);
+    let more = if first > from {
+        Some(format!("… lines {first}-{end} of {total} shown, the last that fit: from {from} reads the ones before."))
+    } else {
+        (end < total).then(|| format!("… {} more lines: from {}.", total - end, end + 1))
+    };
+    ca_tools::window_within(&window, first, total, most, more, "from", ca_tools::numbered_line)
 }
 
 /// The first line a read gives and how many, of a result of `total` lines: `from` counts from the end when negative
@@ -144,36 +177,50 @@ fn from_file(id: &str, path: &std::path::Path, args: &Value, find: Option<&Find>
     };
     let total = idx.lines;
     let (from, n) = asked(args, total);
+    let changed = || Output::error(format!("{id} could not be read: its file is not as it was kept"));
     if let Some(find) = find {
+        // From the note nearest the line looked from, each line whole (as a result kept in its row is), up to the
+        // size past which a result is kept in a file.
+        let mut lines = match ca_tools::bigfile::Lines::from(path, &idx, from, ca_session::SPILL_BYTES) {
+            Ok(Some(l)) => l,
+            Ok(None) => return changed(),
+            Err(e) => return unread(e),
+        };
         let (mut hits, mut count) = (Vec::new(), 0);
-        let read = ca_tools::bigfile::each_line(path, |k, l| {
-            if k >= from && find.is_match(l) {
+        loop {
+            match lines.next(&mut |_| false) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(e) => return unread(e),
+            }
+            let l = lines.text();
+            if lines.n >= from && find.is_match(&l) {
                 count += 1;
                 if hits.len() <= FOUND {
-                    hits.push((k, l.to_string()));
+                    hits.push((lines.n, l.into_owned()));
                 }
             }
-            true
-        });
-        return match read {
-            Ok(_) => Output::ok(found(id, &hits, count, find, most)),
-            Err(e) => unread(e),
-        };
+        }
+        return Output::ok(found(id, &hits, count, find, most));
     }
     if from > total {
         return Output::error(format!("{id} has {total} lines."));
     }
     let end = (from - 1 + n).min(total);
-    let page = match ca_tools::bigfile::page(path, &idx, (from, end), most) {
+    let at_end = from_end(args);
+    let read = if at_end {
+        ca_tools::bigfile::page_end(path, &idx, (from, end), most)
+    } else {
+        ca_tools::bigfile::page(path, &idx, (from, end), most)
+    };
+    let page = match read {
         Ok(p) => p,
         Err(e) => return unread(e),
     };
     if page.lines.is_empty() {
-        return Output::error(format!("{id} could not be read: its file is shorter than it was"));
+        return changed();
     }
-    let end = end.min(from + page.lines.len() - 1);
-    let more = (end < total).then(|| format!("… {} more lines: from {}.", total - end, end + 1));
-    Output::ok(ca_tools::window_within(&page.lines, from, total, most, more, "from", ca_tools::numbered_line))
+    Output::ok(shown(page.lines, (page.first, from, end), total, at_end, most))
 }
 
 /// The lines of a kept result that hold `find` (`hits`, numbered as a read gives them, of `total` in all), within
@@ -458,5 +505,33 @@ mod tests {
         // Kept again, it keeps its name and its one file.
         assert_eq!(store.lock().expect("lock").keep_result(&id, &text).expect("keep"), r);
         assert_eq!(std::fs::read_dir(file.parent().expect("folder")).expect("list").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_kept_result_s_end_shows_its_last_lines_and_a_find_sees_all_of_a_long_line() {
+        let home = tempfile::tempdir().expect("temp");
+        let store = Arc::new(Mutex::new(Store::open(&home.path().join("sessions.db")).expect("store")));
+        let id = store.lock().expect("lock").create("/f", "m", "ask").expect("session");
+        let small: String = (1..=3000).map(|i| format!("{i:>5} {}\n", "y".repeat(194))).collect();
+        let mut big: String = (1..=50_000).map(|i| format!("{i:>5} {}\n", "y".repeat(194))).collect();
+        big.push_str(&format!("{} needle\n", "z".repeat(40_000)));
+        assert!(big.len() > ca_session::SPILL_BYTES);
+        let ws = ca_workspace::Workspace::open(home.path(), &[]).expect("ws");
+        let ctx = Context::new(Arc::new(ws), None, std::time::Duration::from_secs(30));
+        let read = ReadResult { store: store.clone(), session: id.clone() };
+        for (text, total) in [(small, 3000), (big, 50_001)] {
+            let r = store.lock().expect("lock").keep_result(&id, &text).expect("keep");
+            let o = read.run(json!({"id": r, "from": -500}), &ctx).await;
+            let last = o.text.lines().filter_map(|l| l.trim_start().split_once('\t')).last().expect("lines").0;
+            assert_eq!(last, total.to_string(), "the end is shown: {}", &o.text[o.text.len() - 300..]);
+            assert!(o.text.chars().count() <= ctx.result_chars);
+        }
+        assert!(store.lock().expect("lock").result_file(&id, "r2").expect("read").is_some(), "kept in a file");
+        let o = read.run(json!({"id": "r2", "find": "needle"}), &ctx).await;
+        assert!(
+            o.text.starts_with(" 50001\t") && !o.text.starts_with("No line"),
+            "{}",
+            &o.text[..100.min(o.text.len())]
+        );
     }
 }
