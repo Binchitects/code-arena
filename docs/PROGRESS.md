@@ -35,10 +35,22 @@ See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a
   `prefix_stability.rs`; the first request's tool block grew by 643 B, within its ceiling).
 - Gate (Docker, CARGO_BUILD_JOBS=4, CARGO_INCREMENTAL=0): fmt --check, clippy -D warnings, test --workspace --locked:
   all exit 0, 3,199 passed, 0 failed, 23 ignored. Web tests, release build and UI pictures not run.
+- Review fixes (two reviews of the branch): the line reader keeps a cut line on a character's boundary, gives JSON
+  in pieces (a minified file is read whole), counts true bytes and stops inside a long line; notes every 4,096 lines
+  and every 8 MB so a page passes over at most about 8 MB; the index is keyed by length, mtime, ctime and inode, a
+  note checked to fall at a line's start, a log added to counted on from where it was, counting stopped at 60 s, a
+  NUL anywhere refused; JSON depth capped at 256; CSV rows and JSON lines past 1 MB counted and said; `tail` and
+  `read_result from: -N` show the last lines that fit; `around` moves back from the end; `outline` goes alone;
+  edit_file and write_file refuse files over 64 MB; spill files 0600 in a 0700 folder, removed when their write did
+  not end in the store, and a missing one is an error; grep's line limit matched by grep-searcher's own words and
+  tested with a small heap, its stop inside a file tested by bytes; the IDE chip and the read-files list use a
+  read's shown lines, clamp `limit` and list nothing for a failed `around` or an unknown `tail`.
 - Open (decided out of this pass): SQL or table ops over CSV/JSON (bundled SQLite only, no DuckDB), PDF, `.gz`/`.zst`,
   `summarize_file` map-reduce, the IDE's large-file viewer; also open: grep `since`/`until` and multi-line, byte
   offsets and `from_byte` to go on past the time limit, test-failure names in a command's error lines, the web
   page's big attachments, a `large_files.*` setting. No producer keeps a result over 8 MB yet (shell keeps 512 KB).
+  Spill files are never deleted (nothing deletes a session); a same-length rewrite within one clock tick can still
+  be read by stale notes; non-UTF-8 bytes in a paged file show as � (a small file is refused), by design.
 
 ## 1.7.0 (branch v17, unreleased)
 - Plugins: a project's files turn on no plugin and no longer decide which manifests name one (read with the person's own `compat.agents`).
