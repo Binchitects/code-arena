@@ -417,6 +417,8 @@ pub struct Was {
     pub model: String,
     pub mode: String,
     pub thinking: String,
+    /// Team mode is on.
+    pub team: bool,
     /// The window: `{used, size, compact_at}`.
     pub context: Value,
     /// The hooks that run: (event, command, where it was declared).
@@ -474,6 +476,7 @@ impl Shared {
                 model: p.agent.model.clone(),
                 mode: p.agent.policy.mode().name().to_string(),
                 thinking: crate::ide::thinking_name(&p.agent.thinking),
+                team: p.team.is_some(),
                 context: json!({"used": p.agent.context_used(), "size": w.size, "compact_at": w.compact_at}),
                 hooks: p
                     .agent

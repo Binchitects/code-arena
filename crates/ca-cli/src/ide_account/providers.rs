@@ -87,7 +87,7 @@ pub async fn allowed(edition: ca_settings::Edition, arena: Option<ca_arena::Aren
     if edition != ca_settings::Edition::Managed {
         return None;
     }
-    crate::session::arena_allows(&arena?).await
+    crate::session::arena_config(&arena?).await.as_ref().map(crate::session::allows_in)
 }
 
 /// What is asked for a provider, as `provider_add` gives it.
@@ -297,7 +297,7 @@ async fn refresh(ctx: &mut Ctx<'_>, allowed: Option<bool>) {
     let of = crate::session::Account::of(&ctx.app.connection);
     match tokio::time::timeout(Duration::from_secs(15), ctx.p.agent.gateway.models()).await {
         Ok(Ok(listed)) => {
-            let told = crate::session::Told { of, listed: Some(listed), providers: allowed, compact_at: None };
+            let told = crate::session::Told { of, listed: Some(listed), providers: allowed, ..Default::default() };
             crate::ide_banners::answered(ctx, told);
         }
         // Not answered now: asked in the background, and taken between turns.

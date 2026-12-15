@@ -208,6 +208,7 @@ pub async fn switch_in(ctx: &mut Ctx<'_>, resume: Resume, folder: Option<std::pa
     };
     if new {
         p.agent.thinking = ctx.p.agent.thinking.clone();
+        p.team = ctx.p.team;
     }
     p.agent.inbox = Some(ctx.drv.inbox.clone());
     let (root, cwd) = (p.agent.ctx.workspace.root().to_path_buf(), p.agent.ctx.workspace.cwd().to_path_buf());

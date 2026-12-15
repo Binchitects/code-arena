@@ -47,6 +47,7 @@ pub const MESSAGES: &[(&str, Rule)] = &[
     ("context", Rule::Latest),
     ("model", Rule::Queue),
     ("thinking", Rule::Queue),
+    ("team", Rule::Queue),
     ("mode", Rule::Turn),
     ("set_setting", Rule::Queue),
     ("compact", Rule::Refuse("compact the conversation")),
@@ -926,6 +927,7 @@ pub(crate) fn state(p: &Prepared, app: &App, sh: &Shared, running: bool) -> Valu
         "mode": p.agent.policy.mode().name(),
         "task_modes": crate::ide_agents::modes(p.agent.policy.mode()),
         "thinking": thinking_name(&p.agent.thinking),
+        "team": p.team.is_some(),
         "models": sh.models.as_slice(),
         "context": context(p),
         "edition": app.edition().name(),
@@ -1063,7 +1065,7 @@ fn theme(app: &App) -> String {
 pub(crate) fn status(p: &Prepared, sh: &Shared) -> Value {
     let mut v = json!({"type": "status", "model": p.agent.model, "mode": p.agent.policy.mode().name(),
            "task_modes": crate::ide_agents::modes(p.agent.policy.mode()),
-           "thinking": thinking_name(&p.agent.thinking), "context": context(p), "running": false,
+           "thinking": thinking_name(&p.agent.thinking), "team": p.team.is_some(), "context": context(p), "running": false,
            "branch": ca_agent::instructions::git_branch(p.agent.ctx.workspace.root())});
     ide_ext::status(sh, Some(p), &mut v);
     v
@@ -1119,9 +1121,10 @@ fn mode_now(sh: &Shared, out: &broadcast::Sender<String>, mode: ca_agent::Mode, 
     let model = later.latest("model").and_then(|m| m["model"].as_str()).filter(|n| !n.is_empty());
     let thinking =
         later.latest("thinking").map(|m| thinking_name(&ca_llm::Thinking::parse(m["level"].as_str().unwrap_or(""))));
+    let team = later.latest("team").map(|m| m["on"] == true).unwrap_or(sh.was.team);
     let mut v = json!({"type": "status", "model": model.unwrap_or(&sh.was.model), "mode": mode.name(),
            "task_modes": crate::ide_agents::modes(mode), "thinking": thinking.unwrap_or_else(|| sh.was.thinking.clone()),
-           "running": true});
+           "team": team, "running": true});
     ide_ext::status(sh, None, &mut v);
     send(out, v);
 }
@@ -1400,11 +1403,19 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
                 if let Some(s) = &p.sync {
                     s.set_model(name);
                 }
+                // A level the new model does not offer: the nearest lower one it does.
+                session::fit_thinking(p);
                 send(out, status(p, sh));
             }
         }
         "thinking" => {
             p.agent.thinking = ca_llm::Thinking::parse(m["level"].as_str().unwrap_or(""));
+            send(out, status(p, sh));
+        }
+        // Team mode on or off for this session (`agent.teamMode` is where it starts).
+        "team" => {
+            let on = m["on"].as_bool().unwrap_or(p.team.is_none());
+            p.team = on.then(|| app.settings.integer(&ca_settings::schema::TEAM_AGENTS).clamp(1, 16) as usize);
             send(out, status(p, sh));
         }
         "mode" => {

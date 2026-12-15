@@ -50,6 +50,13 @@ pub struct ModelInfo {
     pub tools: bool,
     pub thinking: bool,
     pub vision: bool,
+    /// The levels of thinking it offers beside "default" (see [`crate::thinking`]); none: not said (a list kept by an
+    /// older version), and an empty list: no level reaches it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_levels: Option<Vec<crate::thinking::Level>>,
+    /// The level "default" sends, when it sends one (Arena's default level); none: the model's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_thinking: Option<String>,
 }
 
 #[derive(Clone)]
@@ -86,6 +93,8 @@ pub struct Gateway {
     pub agent: Option<String>,
     /// Which model answers a kind of request, how much it thinks, and what is asked when it fails (see [`crate::route`]).
     pub router: crate::route::Router,
+    /// What Arena's chat config says of thinking (its presets and default level), when it said it.
+    arena_thinking: Option<std::sync::Arc<crate::thinking::Arena>>,
 }
 
 impl std::fmt::Debug for Gateway {
@@ -114,6 +123,52 @@ impl Gateway {
             session: None,
             agent: None,
             router: Default::default(),
+            arena_thinking: None,
+        })
+    }
+
+    /// What Arena's chat config says of thinking: its presets are the levels its models that think offer, and its
+    /// default level is what "default" sends them (as Arena's web chat does).
+    pub fn set_arena_thinking(&mut self, said: Option<crate::thinking::Arena>) {
+        self.arena_thinking = said.map(std::sync::Arc::new);
+    }
+
+    /// The models with the levels each offers: Arena's that think take Arena's presets (else the levels Code Arena
+    /// has always offered), a provider's keep those its listing found.
+    pub fn with_levels(&self, mut models: Vec<ModelInfo>) -> Vec<ModelInfo> {
+        for m in &mut models {
+            if self.route(&m.id).is_none() {
+                self.arena_levels(m);
+            }
+        }
+        models
+    }
+
+    fn arena_levels(&self, m: &mut ModelInfo) {
+        if !m.thinking {
+            m.thinking_levels = Some(Vec::new());
+            m.default_thinking = None;
+            return;
+        }
+        match &self.arena_thinking {
+            Some(a) => {
+                m.thinking_levels = Some(a.presets.clone());
+                m.default_thinking = a.default_level().map(str::to_string);
+            }
+            None => {
+                let fallback = crate::thinking::ARENA_FALLBACK.iter().map(|l| crate::thinking::Level::new(l));
+                m.thinking_levels = Some(fallback.collect());
+                m.default_thinking = None;
+            }
+        }
+    }
+
+    /// The template's switches "default" sends to a model on Arena's gateway: Arena's default level, when it says one.
+    fn arena_default(&self) -> Option<Value> {
+        let level = self.arena_thinking.as_ref()?.default_level()?;
+        Some(match level {
+            "off" | "none" => serde_json::json!({"enable_thinking": false}),
+            l => serde_json::json!({"reasoning_effort": l}),
         })
     }
 
@@ -175,6 +230,8 @@ impl Gateway {
 
     /// A provider's models, as its API lists them (or as its settings name them).
     async fn provider_models(&self, p: &Provider, key: &Secret) -> Result<Vec<ModelInfo>, LlmError> {
+        // The levels its list reports for a model (Anthropic's), by its id.
+        let mut reported: std::collections::HashMap<String, Vec<crate::thinking::Level>> = Default::default();
         let ids: Vec<String> = if !p.models.is_empty() {
             p.models.clone()
         } else {
@@ -190,7 +247,17 @@ impl Gateway {
                 return Err(provider_failure(p, failure(status, &text, &format!("{}/v1/models", p.url))));
             }
             let v: Value = serde_json::from_str(&text).map_err(|e| LlmError::Parse(format!("{}: {e}", p.name)))?;
-            v["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(str::to_string)).collect()
+            let data = v["data"].as_array().into_iter().flatten();
+            data.filter_map(|m| {
+                let id = m["id"].as_str()?.to_string();
+                if p.kind == Kind::Anthropic
+                    && let Some(l) = crate::thinking::anthropic_reported(&id, m)
+                {
+                    reported.insert(id.clone(), l);
+                }
+                Some(id)
+            })
+            .collect()
         };
         Ok(ids
             .into_iter()
@@ -198,12 +265,19 @@ impl Gateway {
                 // The window the person gave for the provider, else the one the model is known to have (not for
                 // a local engine, whose window is whatever it was started with).
                 let known = if p.context.is_some() || local_engine(p) { None } else { crate::limits::known(&id) };
+                let levels = match p.kind {
+                    Kind::Anthropic => {
+                        reported.get(&id).cloned().unwrap_or_else(|| crate::thinking::anthropic_levels(&id))
+                    }
+                    Kind::OpenAi => p.thinking.levels(),
+                };
                 ModelInfo {
                     id: format!("{}:{id}", p.name),
                     context: p.context.or(known.map(|l| l.context)),
                     max_output: known.and_then(|l| l.max_output),
                     tools: true,
                     thinking: true,
+                    thinking_levels: Some(levels),
                     ..Default::default()
                 }
             })
@@ -291,7 +365,12 @@ impl Gateway {
                     thinking: flag("supports_reasoning", true),
                     vision: flag("supports_vision", false),
                     id,
+                    ..Default::default()
                 })
+            })
+            .map(|mut m| {
+                self.arena_levels(&mut m);
+                m
             })
             .collect())
     }
@@ -410,7 +489,14 @@ impl Gateway {
                 return Err(Failed { error, another: Another::Yes });
             }
             None => {
-                (format!("{}/v1/chat/completions", self.base), Auth::Bearer(self.key.clone(), &[]), request.to_wire())
+                let mut body = request.to_wire();
+                // "default" is Arena's default level, as its web chat sends it.
+                if request.thinking == Thinking::Default
+                    && let Some(k) = self.arena_default()
+                {
+                    body["chat_template_kwargs"] = k;
+                }
+                (format!("{}/v1/chat/completions", self.base), Auth::Bearer(self.key.clone(), &[]), body)
             }
         };
         let provider = self.route(&request.model).map(|(p, _, _)| p);
@@ -1271,10 +1357,70 @@ mod tests {
                 max_output: Some(16384),
                 tools: true,
                 thinking: true,
-                vision: true
+                vision: true,
+                thinking_levels: Some(
+                    crate::thinking::ARENA_FALLBACK.iter().map(|l| crate::thinking::Level::new(l)).collect()
+                ),
+                default_thinking: None,
             }
         );
         assert_eq!(models[1].id, "bare");
+    }
+
+    #[tokio::test]
+    async fn arenas_presets_are_its_models_levels_and_default_sends_its_default_level() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/models"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"data": [{"id": "qwen"}, {"id": "plain"}]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/model/info"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": [
+                {"model_name": "plain", "model_info": {"supports_reasoning": false}}
+            ]})))
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(sse(&[
+                    r#"{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#,
+                    "[DONE]",
+                ])),
+            )
+            .mount(&server)
+            .await;
+        let mut g = gateway(&server);
+        let config = serde_json::json!({"presets": [{"level": "xhigh", "label": "Deep think"},
+            {"level": "medium", "label": "Balanced"}, {"level": "off", "label": "No thinking"}],
+            "defaultThinking": "medium"});
+        g.set_arena_thinking(crate::thinking::Arena::from_config(&config));
+        let models = g.models().await.expect("models");
+        let levels = models[0].thinking_levels.as_ref().expect("said");
+        assert_eq!(crate::thinking::words(levels), ["xhigh", "medium", "off"]);
+        assert_eq!(levels[1].label, "Balanced");
+        assert_eq!(models[0].default_thinking.as_deref(), Some("medium"));
+        assert_eq!(models[1].thinking_levels, Some(vec![]), "a model that does not think has none");
+        let mut req = Request { model: "qwen".into(), messages: vec![Message::user("hi")], ..Default::default() };
+        g.complete(&req, &mut Quiet).await.expect("completes");
+        req.thinking = Thinking::Level("xhigh".into());
+        g.complete(&req, &mut Quiet).await.expect("completes");
+        g.set_arena_thinking(None);
+        req.thinking = Thinking::Default;
+        g.complete(&req, &mut Quiet).await.expect("completes");
+        let sent: Vec<Value> = server
+            .received_requests()
+            .await
+            .expect("kept")
+            .into_iter()
+            .filter(|r| r.url.path() == "/v1/chat/completions")
+            .map(|r| serde_json::from_slice(&r.body).expect("json"))
+            .collect();
+        assert_eq!(sent[0]["chat_template_kwargs"], serde_json::json!({"reasoning_effort": "medium"}));
+        assert_eq!(sent[1]["chat_template_kwargs"], serde_json::json!({"reasoning_effort": "xhigh"}));
+        assert!(sent[2].get("chat_template_kwargs").is_none(), "no default said: the model's own");
     }
 
     /// A gateway that answers its first request only once the other has one too; each later one at once.
@@ -1326,6 +1472,8 @@ mod tests {
             .expect("models");
         let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["qwen", "local:m1"]);
+        // A server of one's own that does not say how it takes a level is offered none (it would drop it).
+        assert_eq!(models[1].thinking_levels, Some(vec![]));
     }
 
     #[tokio::test]
@@ -1966,7 +2114,7 @@ mod tests {
             models: vec![],
             context,
             usage_option: true,
-            effort: false,
+            thinking: crate::thinking::Wire::None,
             cache: providers::Cache::None,
         };
         (p, Secret::new("sk-p"))

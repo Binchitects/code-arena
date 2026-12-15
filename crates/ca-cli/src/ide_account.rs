@@ -342,6 +342,7 @@ async fn taken_up_again(ctx: &mut Ctx<'_>) {
     match session::prepare(ctx.app, &opts, ctx.drv.approver.clone(), resume).await {
         Ok(mut p) => {
             p.agent.thinking = ctx.p.agent.thinking.clone();
+            p.team = ctx.p.team;
             p.agent.inbox = Some(ctx.drv.inbox.clone());
             *ctx.p = p;
         }

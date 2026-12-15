@@ -379,6 +379,9 @@ pub struct Agent {
     pub safe_code: crate::code_mode::SafeCode,
     /// The turn's calls that could not ask (nobody to answer), each once; the turn's outcome takes them.
     pub refused: Vec<Refused>,
+    /// Team mode, when it is on for the turns to come (see [`crate::team`]): the session sets it as each message
+    /// begins.
+    pub team: Option<crate::team::Team>,
 }
 
 /// Files that go with a person's message: what the model reads of them after the words (the `<uploaded>` block,
@@ -568,6 +571,8 @@ impl Agent {
         self.close_open_calls();
         // A mode changed since the last turn is told before the person's message, so that their words come last.
         self.tell_mode();
+        // So is team mode turned on or off.
+        self.tell_team();
         self.policy.look_in(self.ctx.workspace.clone());
         // What a result and a message's files may take is a share of the model's window, from this turn on.
         self.ctx.result_chars = self.window.result_chars();
@@ -1037,7 +1042,8 @@ impl Agent {
             model: self.model.clone(),
             messages,
             tools,
-            thinking: self.thinking.clone(),
+            // Team mode thinks at the model's highest level; the session's own level stays as chosen.
+            thinking: self.team.as_ref().and_then(|t| t.thinking.clone()).unwrap_or_else(|| self.thinking.clone()),
             max_tokens: self.max_tokens,
             tags: self.tags.clone(),
             tool_choice: tool_choice.map(str::to_string),
@@ -2504,6 +2510,29 @@ impl Agent {
         }
     }
 
+    /// Team mode told when the model last read of it otherwise: its plan and checks when it comes on (or its cap
+    /// changes), that it is off when it goes. Nothing while it was never on.
+    fn tell_team(&mut self) {
+        let last = self
+            .history
+            .iter()
+            .zip(&self.notes)
+            .rev()
+            .filter(|(_, note)| **note)
+            .find(|(m, _)| m.content.starts_with(crate::team::TEAM_SAID))
+            .map(|(m, _)| m.content.clone());
+        let now = match &self.team {
+            Some(t) => Some(t.on_note()),
+            None if last.as_deref().is_some_and(|l| *l != crate::team::off_note()) => Some(crate::team::off_note()),
+            None => None,
+        };
+        if let Some(now) = now
+            && last.as_deref() != Some(now.as_str())
+        {
+            self.note(now);
+        }
+    }
+
     /// The mode the model reads of last: the newest note of a change that it still reads (one a compaction summed
     /// up, or a history read again from the store, is gone), else the system prompt's.
     fn mode_told(&self) -> crate::policy::Mode {
@@ -2869,6 +2898,7 @@ mod tests {
             kernel: None,
             safe_code: Default::default(),
             refused: vec![],
+            team: None,
         };
         (server, a, dir, seen)
     }
@@ -4927,6 +4957,7 @@ mod tests {
             say: Arc::new(|_| {}),
             watch: None,
             refused: Arc::default(),
+            team: None,
         }
     }
 

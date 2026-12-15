@@ -574,6 +574,7 @@ mod tests {
             say: Arc::new(|_| {}),
             watch: None,
             refused: Arc::default(),
+            team: None,
         };
         assert!(crew.deferred.iter().any(|t| t.kind() != Kind::Read), "the session lists tools that act");
         let r = reviewer(&crew, "Review it.").expect("reviewer");

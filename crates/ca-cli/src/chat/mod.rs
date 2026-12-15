@@ -286,12 +286,39 @@ fn shown_subject(subject: &str) -> String {
     shown.join("\n  ")
 }
 
+/// `/thinking` alone: the level in force, and the ones the model offers.
+fn thinking_said(p: &session::Prepared) -> String {
+    let now = crate::ide::thinking_name(&p.agent.thinking);
+    match session::levels_of(p, &p.agent.model) {
+        Some([]) => format!("Thinking: {now}. {} offers no level: it thinks as it does by itself.", p.agent.model),
+        Some(levels) => {
+            let all: Vec<String> = levels
+                .iter()
+                .map(|l| if l.label.is_empty() { l.level.clone() } else { format!("{} ({})", l.level, l.label) })
+                .collect();
+            format!("Thinking: {now}. {} offers default, {}.", p.agent.model, all.join(", "))
+        }
+        None => format!("Thinking: {now} (default, off, low, medium, high, xhigh, max)."),
+    }
+}
+
+/// What `/team` says: whether team mode is on, and what it costs.
+pub fn team_said(p: &session::Prepared) -> String {
+    match p.team {
+        Some(n) => format!(
+            "Team mode is on: for a larger task the agent thinks at its highest level, plans, hands independent parts to up to {n} sub-agents per message and has a checker look for what is wrong before it answers. Takes longer and uses many more tokens. /team off turns it off."
+        ),
+        None => "Team mode is off. /team on: for larger tasks, plan, split the work among helpers and check the result (takes longer, uses many more tokens).".into(),
+    }
+}
+
 /// The chat's own commands; anything else starting with `/` goes to the model as typed.
 fn help() -> &'static str {
     "/help                 these commands\n\
 /model [name]         show the models, or switch\n\
 /mode [mode]          show the mode, or switch: ask, auto-edit, plan, yolo\n\
-/thinking [level]     default, off, low, medium, high, xhigh\n\
+/thinking [level]     show the model's levels, or set one: default, off, low, medium, high, xhigh, max\n\
+/team [on|off]        team mode: plan, helpers at once, a checker; much more tokens\n\
 /route [KIND ...]     which model and thinking a kind of request takes: /route summary model=small thinking=off\n\
 /cost                 tokens spent in this session\n\
 /context              what fills the model's window, piece by piece\n\
@@ -1124,6 +1151,11 @@ pub(crate) async fn command(
                 s.set_model(rest);
             }
             ui.say(&format!("The model is {rest}."));
+            let was = p.agent.thinking.clone();
+            session::fit_thinking(p);
+            if p.agent.thinking != was {
+                ui.say(&format!("Thinking: {} (the nearest it offers).", crate::ide::thinking_name(&p.agent.thinking)));
+            }
         }
         "/mode" if rest.is_empty() => {
             ui.say(&format!("The mode is {} (ask, auto-edit, plan, yolo).", p.agent.policy.mode().name()))
@@ -1135,10 +1167,26 @@ pub(crate) async fn command(
             }
             None => ui.say(&ui.red("The modes are ask, auto-edit, plan and yolo.")),
         },
-        "/thinking" => {
-            p.agent.thinking = ca_llm::Thinking::parse(rest);
-            ui.say(&format!("Thinking: {}.", if rest.is_empty() { "default" } else { rest }));
-        }
+        "/thinking" if rest.is_empty() => ui.say(&thinking_said(p)),
+        "/thinking" => match session::thinking_for(p, rest) {
+            Ok(t) => {
+                p.agent.thinking = t;
+                ui.say(&format!("Thinking: {}.", crate::ide::thinking_name(&p.agent.thinking)));
+            }
+            Err(why) => ui.say(&ui.red(&why)),
+        },
+        "/team" => match rest {
+            "" => ui.say(&team_said(p)),
+            "on" => {
+                p.team = Some(app.settings.integer(&ca_settings::schema::TEAM_AGENTS).clamp(1, 16) as usize);
+                ui.say(&team_said(p));
+            }
+            "off" => {
+                p.team = None;
+                ui.say(&team_said(p));
+            }
+            _ => ui.say(&ui.red("/team on or /team off.")),
+        },
         "/route" => match ca_llm::route::command(rest) {
             Ok(ca_llm::route::Change::Show) => ui.say(&ca_llm::route::show(&p.agent.gateway.router, &p.agent.thinking)),
             Ok(ca_llm::route::Change::Set(kind, route)) => {

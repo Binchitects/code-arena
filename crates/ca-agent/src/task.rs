@@ -53,6 +53,9 @@ pub struct Crew {
     /// The sub-agents' calls that would have asked the person and could not (nobody to answer), each once, until
     /// the run takes them ([`Crew::take_refused`]): a sub-agent's turn is not the session's, so they are kept here.
     pub refused: Arc<Mutex<Vec<Refused>>>,
+    /// Team mode, when the session's message runs in it: its cap on the sub-agents the message starts (a clone
+    /// counts with the session's), and the built-in `verify` listed.
+    pub team: Option<crate::team::Team>,
 }
 
 impl Crew {
@@ -324,17 +327,35 @@ const BUILT_IN: &str = "built in";
 
 const EXPLORE_DESCRIPTION: &str = "reads only, short report";
 
-/// The built-in explorer: no file to write, no tools to name (it has the read ones, whatever they are).
-fn explore_def() -> crate::library::SubAgent {
+/// The name of the built-in sub-agent that checks a result (team mode's): read-only, it tries to find what is wrong.
+pub const VERIFY: &str = "verify";
+
+const VERIFY_DESCRIPTION: &str = "reads only, tries to find what is wrong with a result";
+
+/// A built-in sub-agent: no file to write, no tools to name (it has the read ones, whatever they are).
+fn built_in(name: &str, description: &str) -> crate::library::SubAgent {
     crate::library::SubAgent {
-        name: EXPLORE.into(),
-        description: EXPLORE_DESCRIPTION.into(),
+        name: name.into(),
+        description: description.into(),
         tools: vec![],
         model: None,
         instructions: String::new(),
         path: PathBuf::new(),
         source: BUILT_IN.into(),
     }
+}
+
+/// The built-in explorer.
+fn explore_def() -> crate::library::SubAgent {
+    built_in(EXPLORE, EXPLORE_DESCRIPTION)
+}
+
+/// The checker's whole system prompt: a fresh reading, not the session's.
+fn verify_system(root: &std::path::Path) -> String {
+    format!(
+        "You are a read-only checker for a coding agent. You are given what was asked and what was done; your job is to find what is wrong with it, not to praise it. Read the changed files and what they touch (read_file, grep, glob); you cannot edit files or run commands. Look for: what was asked and not done, wrong logic, cases not handled, broken callers, missing or weak tests, and claims the work does not back. Report in under 300 words: each problem with path:line and why it is one, most serious first; then what you checked and found sound. If you find nothing wrong, say so plainly and say what you checked. Your report is all the caller sees.\n\nWorking folder: {}",
+        root.display()
+    )
 }
 
 /// The explorer's whole system prompt: it does not start from the session's.
@@ -357,7 +378,7 @@ const SUB_TOOLS_LEFT_OUT: &[&str] = &["task", "plan", "run_steps", "goal_check",
 /// The tools of a list a sub-agent is given (sent whole, or listed for it to load): the crew's, but those only the
 /// session's agent has, and only those its definition names when it names some.
 fn sub_tools(list: &[Arc<dyn Tool>], def: Option<&crate::library::SubAgent>) -> Vec<Arc<dyn Tool>> {
-    let reads_only = def.is_some_and(is_explore);
+    let reads_only = def.is_some_and(|d| is_explore(d) || is_verify(d));
     list.iter()
         .filter(|t| !SUB_TOOLS_LEFT_OUT.contains(&t.def().name.as_str()))
         .filter(|t| !reads_only || t.kind() == Kind::Read)
@@ -371,13 +392,23 @@ fn is_explore(d: &crate::library::SubAgent) -> bool {
     d.name == EXPLORE && d.source == BUILT_IN
 }
 
+/// The built-in checker (not a definition of the person's that has its name).
+fn is_verify(d: &crate::library::SubAgent) -> bool {
+    d.name == VERIFY && d.source == BUILT_IN
+}
+
 #[async_trait::async_trait]
 impl Tool for TaskTool {
     fn def(&self) -> ToolDef {
-        let lib = self.crew.lock().ok().and_then(|c| c.as_ref().map(|c| c.library.clone()));
+        let (lib, team) =
+            self.crew.lock().ok().and_then(|c| c.as_ref().map(|c| (c.library.clone(), c.team.is_some()))).unzip();
         let mut agents: Vec<String> = lib
             .map(|l| l.agents.iter().map(|a| format!("{}: {}", a.name, a.description)).collect())
             .unwrap_or_default();
+        // The checker is listed in team mode alone: the tool reads as it did for a session without it.
+        if team == Some(true) && !agents.iter().any(|a| a.starts_with("verify: ")) {
+            agents.insert(0, format!("{VERIFY}: {VERIFY_DESCRIPTION}"));
+        }
         if !agents.iter().any(|a| a.starts_with("explore: ")) {
             agents.insert(0, format!("{EXPLORE}: {EXPLORE_DESCRIPTION}"));
         }
@@ -426,9 +457,13 @@ impl Tool for TaskTool {
             Some(n) => match lib.agents.iter().find(|a| a.name == n) {
                 Some(a) => Some(a.clone()),
                 None if n == EXPLORE => Some(explore_def()),
+                None if n == VERIFY => Some(built_in(VERIFY, VERIFY_DESCRIPTION)),
                 None => {
                     let mut names: Vec<&str> = lib.agents.iter().map(|a| a.name.as_str()).collect();
                     names.insert(0, EXPLORE);
+                    if crew.team.is_some() {
+                        names.insert(1, VERIFY);
+                    }
                     return Output::error(format!(
                         "There is no sub-agent {n}{}. Leave out agent for a general one.",
                         if names.is_empty() { String::new() } else { format!(" (there are: {})", names.join(", ")) }
@@ -440,9 +475,18 @@ impl Tool for TaskTool {
         let name = def.as_ref().map(|d| d.name.clone()).unwrap_or_else(|| "sub-agent".into());
         let (tools, deferred) = (sub_tools(&crew.tools, def.as_ref()), sub_tools(&crew.deferred, def.as_ref()));
         let edits = tools.iter().chain(deferred.iter()).any(|t| t.kind() != Kind::Read);
+        // Team mode starts no more than its cap for the message.
+        if let Some(team) = &crew.team
+            && !team.take()
+        {
+            return Output::error(team.full());
+        }
         let explorer = def.as_ref().is_some_and(is_explore);
+        let checker = def.as_ref().is_some_and(is_verify);
         let system = if explorer {
             explore_system(crew.ctx.workspace.root())
+        } else if checker {
+            verify_system(crew.ctx.workspace.root())
         } else {
             format!(
                 "{}\n\n# You are a sub-agent\n\nThe session's agent handed you one task; you work on it in a context of your own and report back. Do the task, then end with your report: what you found or did, with paths and lines, and what is left. Your report is all the session's agent sees of your work.{}",
@@ -452,7 +496,7 @@ impl Tool for TaskTool {
                     .unwrap_or_default()
             )
         };
-        let step_limit = if explorer { EXPLORE_STEPS } else { SUB_STEPS };
+        let step_limit = if explorer || checker { EXPLORE_STEPS } else { SUB_STEPS };
         let owner = ctx.owner.within();
         let mut ctx = crew.ctx.clone();
         // Its own plan: never the session's.
@@ -462,7 +506,14 @@ impl Tool for TaskTool {
         // The usage log's name for it: its sort, this process's mark and a number, never the name the person gave an
         // agent. A session resumed appends to the same log, so the number alone would name two sub-agents the same.
         let mut gateway = crew.gateway.clone();
-        let kind = gateway.agent.take().unwrap_or_else(|| if explorer { "explore" } else { "sub" }.into());
+        let kind = gateway.agent.take().unwrap_or_else(|| {
+            match (explorer, checker) {
+                (true, _) => "explore",
+                (_, true) => "verify",
+                _ => "sub",
+            }
+            .into()
+        });
         static NUMBER: AtomicU32 = AtomicU32::new(1);
         static RUN: LazyLock<u32> = LazyLock::new(|| {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos());
@@ -514,6 +565,7 @@ impl Tool for TaskTool {
             kernel: None,
             safe_code: Default::default(),
             refused: vec![],
+            team: None,
         };
         (crew.say)(format!("  ↳ {name} starts: {description}"));
         let watch = crew.watch.clone().zip(answers);
@@ -758,6 +810,46 @@ mod tests {
         assert_eq!(ends, [("c1", "done"), ("c2", "stopped")]);
     }
 
+    #[tokio::test]
+    async fn team_mode_lists_the_checker_and_starts_no_more_sub_agents_than_its_cap() {
+        let d = tempfile::tempdir().expect("temp");
+        let ws = ca_workspace::Workspace::open(d.path(), &[]).expect("ws");
+        let ctx = Context::new(Arc::new(ws), None, Duration::from_secs(30));
+        let crew = |team: Option<crate::team::Team>| Crew {
+            gateway: Gateway::new("http://127.0.0.1:9", ca_core::Secret::new("sk-test"), None).expect("gateway"),
+            model: "m".into(),
+            thinking: Thinking::Default,
+            ctx: ctx.clone(),
+            policy: Policy::new(crate::Mode::Ask, crate::Rules::default()),
+            approver: Arc::new(crate::NoAsking),
+            system: "sys".into(),
+            tools: vec![],
+            deferred: vec![],
+            library: Arc::default(),
+            sources: vec![],
+            hooks: Arc::default(),
+            window: Window::default(),
+            say: Arc::new(|_| {}),
+            watch: None,
+            refused: Arc::default(),
+            team,
+        };
+        let plain = TaskTool::new(Arc::new(Mutex::new(Some(crew(None)))));
+        assert!(!plain.def().description.contains("verify"), "{}", plain.def().description);
+        let team = crate::team::Team::new(None, 1);
+        let tool = TaskTool::new(Arc::new(Mutex::new(Some(crew(Some(team.clone()))))));
+        assert!(
+            tool.def().description.ends_with(
+                " Agents (none: a general one): explore: reads only, short report; verify: reads only, tries to find what is wrong with a result."
+            ),
+            "{}",
+            tool.def().description
+        );
+        assert!(team.take(), "the message's one sub-agent");
+        let out = tool.run(json!({"description": "d", "prompt": "check it", "agent": "verify"}), &ctx).await;
+        assert!(out.is_error && out.text.contains("start 1 sub-agents"), "{}", out.text);
+    }
+
     #[test]
     fn the_task_tool_lists_the_sub_agents_the_crew_read_without_reading_them_again() {
         let d = tempfile::tempdir().expect("temp");
@@ -784,6 +876,7 @@ mod tests {
             say: Arc::new(|_| {}),
             watch: None,
             refused: Arc::default(),
+            team: None,
         };
         // The files go: the list is the crew's, as it was read when the crew was made.
         std::fs::remove_dir_all(&src).expect("remove");

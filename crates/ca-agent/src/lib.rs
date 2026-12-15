@@ -19,6 +19,7 @@ pub mod review;
 pub mod skill_transfer;
 pub mod steps;
 pub mod task;
+pub mod team;
 pub mod tool_settings;
 mod turn;
 pub mod validate;

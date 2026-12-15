@@ -69,6 +69,7 @@ async fn a_sub_agents_requests_carry_its_sort_and_number() {
         say: Arc::new(|_| {}),
         watch: None,
         refused: Arc::default(),
+        team: None,
     };
     let task = TaskTool::new(Arc::new(Mutex::new(Some(crew))));
     for _ in 0..2 {

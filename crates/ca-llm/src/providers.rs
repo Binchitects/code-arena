@@ -159,7 +159,8 @@ pub struct Provider {
     /// Its models' window when its API does not say (tokens).
     pub context: Option<u64>,
     pub usage_option: bool,
-    pub effort: bool,
+    /// How a level of thinking is sent (a provider of OpenAI's kind): a level it would drop is not offered.
+    pub thinking: crate::thinking::Wire,
     /// The cache hint its requests carry (only a provider of OpenAI's kind takes one).
     pub cache: Cache,
 }
@@ -210,6 +211,14 @@ impl Provider {
             ))?),
             None => None,
         };
+        // How it is sent a level of thinking, as its settings say, else as a known provider takes it; a server of
+        // one's own is sent none unless its settings say how (one that would drop it is not offered levels).
+        let thinking = match o.get("thinking").and_then(Value::as_str) {
+            Some(w) => crate::thinking::Wire::parse(w)
+                .ok_or(format!("{name}'s \"thinking\" is effort, kwargs or none, not {w}"))?,
+            None if k.is_some_and(|k| k.effort) => crate::thinking::Wire::Effort,
+            None => crate::thinking::Wire::None,
+        };
         // Anthropic's own route marks its system block itself.
         let cache = match kind {
             Kind::Anthropic => Cache::None,
@@ -226,15 +235,15 @@ impl Provider {
                 Some(k) if !custom => k.usage_option,
                 _ => true,
             }),
-            effort: k.map(|k| k.effort).unwrap_or(false),
+            thinking,
             cache,
         })
     }
 }
 
 /// The body a provider of OpenAI's kind takes: Arena's own fields left out (its template switches, its thinking budget,
-/// its usage tags), the
-/// thinking level as `reasoning_effort` where the provider takes it, and its cache hint. `session` is the session the
+/// its usage tags), the thinking level as the provider takes it (`reasoning_effort`, or the template's switches for a
+/// server of one's own that says so), and its cache hint. `session` is the session the
 /// request is for, which OpenAI's cache key is made from (else the chat's, from its tag).
 pub fn openai_body(
     mut body: Value,
@@ -274,10 +283,17 @@ pub fn openai_body(
             o.remove("stream_options");
         }
         o.insert("model".into(), json!(model));
-        if p.effort
-            && let crate::Thinking::Level(l) = thinking
-        {
-            o.insert("reasoning_effort".into(), json!(l));
+        match (p.thinking, thinking) {
+            (crate::thinking::Wire::Effort, crate::Thinking::Level(l)) => {
+                o.insert("reasoning_effort".into(), json!(l));
+            }
+            (crate::thinking::Wire::Kwargs, crate::Thinking::Level(l)) => {
+                o.insert("chat_template_kwargs".into(), json!({"reasoning_effort": l}));
+            }
+            (crate::thinking::Wire::Kwargs, crate::Thinking::Off) => {
+                o.insert("chat_template_kwargs".into(), json!({"enable_thinking": false}));
+            }
+            _ => {}
         }
     }
     body
@@ -343,7 +359,8 @@ fn text_of(content: &Value) -> String {
 }
 
 /// The chat-completions body as Anthropic's Messages API takes it: the system apart (cached), turns that alternate,
-/// tool calls and results as blocks, thinking as a budget below the answer's room.
+/// tool calls and results as blocks, thinking as the model's family takes it: adaptive with an effort (4.6 and later),
+/// else a budget below the answer's room.
 pub fn anthropic_body(body: &Value, model: &str, thinking: &crate::Thinking) -> Value {
     let mut system = String::new();
     let mut messages: Vec<Map<String, Value>> = Vec::new();
@@ -457,19 +474,39 @@ pub fn anthropic_body(body: &Value, model: &str, thinking: &crate::Thinking) -> 
             req["tool_choice"] = json!({"type": "none"});
         }
     }
-    if let crate::Thinking::Level(l) = thinking {
-        let budget = match l.as_str() {
-            "low" => 2048,
-            "medium" => 8192,
-            "high" => 16384,
-            _ => 32768,
-        };
-        if max <= budget + 1024 {
-            req["max_tokens"] = json!(budget + 8192);
+    match (thinking, crate::thinking::anthropic(model)) {
+        (crate::Thinking::Level(l), crate::thinking::Anthropic::Adaptive { display, .. }) => {
+            // Claude 4.6 and later: the budget form is refused (4.7 on), the effort is the level, clamped to one the
+            // family takes.
+            let offered = crate::thinking::words(&crate::thinking::anthropic_levels(model));
+            let offered: Vec<&str> = offered.iter().map(String::as_str).collect();
+            let effort = crate::thinking::nearest(l, &offered).unwrap_or_else(|| "high".into());
+            req["thinking"] = if display {
+                json!({"type": "adaptive", "display": "summarized"})
+            } else {
+                json!({"type": "adaptive"})
+            };
+            req["output_config"] = json!({"effort": effort});
         }
-        req["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
+        (crate::Thinking::Level(l), crate::thinking::Anthropic::Budget) => budget(&mut req, l, max),
+        // Off is left out: the models that take `disabled` think only when asked; the later ones always think.
+        _ => {}
     }
     req
+}
+
+/// Thinking as a budget below the answer's room (the models before 4.6).
+fn budget(req: &mut Value, l: &str, max: u64) {
+    let budget = match l {
+        "minimal" | "low" => 2048,
+        "medium" => 8192,
+        "high" => 16384,
+        _ => 32768,
+    };
+    if max <= budget + 1024 {
+        req["max_tokens"] = json!(budget + 8192);
+    }
+    req["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
 }
 
 /// Anthropic's stream, event by event, into what chat completions would have said.
@@ -591,6 +628,50 @@ mod tests {
         let b = openai_body(body, "gpt-x", &Thinking::Level("high".into()), &openai, None);
         assert_eq!(b["reasoning_effort"], "high");
         assert_eq!(b["stream_options"]["include_usage"], true);
+    }
+
+    #[test]
+    fn claude_4_6_and_later_think_adaptively_with_an_effort_they_take() {
+        let body = json!({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000});
+        let a = anthropic_body(&body, "claude-opus-4-8", &Thinking::Level("xhigh".into()));
+        assert_eq!(a["thinking"], json!({"type": "adaptive", "display": "summarized"}));
+        assert_eq!(a["output_config"], json!({"effort": "xhigh"}));
+        assert_eq!(a["max_tokens"], 1000, "no budget to make room for");
+        let a = anthropic_body(&body, "claude-opus-4-6", &Thinking::Level("xhigh".into()));
+        assert_eq!(a["thinking"], json!({"type": "adaptive"}));
+        assert_eq!(a["output_config"]["effort"], "high", "4.6 has no xhigh: the nearest lower");
+        let a = anthropic_body(&body, "claude-opus-5-5", &Thinking::Off);
+        assert!(a.get("thinking").is_none() && a.get("output_config").is_none());
+        let a = anthropic_body(&body, "claude-opus-5-5", &Thinking::Default);
+        assert!(a.get("thinking").is_none() && a.get("output_config").is_none());
+        let a = anthropic_body(&body, "claude-haiku-4-5", &Thinking::Level("medium".into()));
+        assert_eq!(a["thinking"], json!({"type": "enabled", "budget_tokens": 8192}));
+        assert!(a.get("output_config").is_none());
+    }
+
+    #[test]
+    fn a_server_of_ones_own_is_sent_a_level_only_as_its_settings_say() {
+        use crate::thinking::Wire;
+        let body = json!({"model": "x", "messages": [], "stream": true});
+        let high = Thinking::Level("high".into());
+        let gpu = Provider::parse("gpu", &json!({"url": "http://gpu:8000"})).expect("own");
+        assert_eq!(gpu.thinking, Wire::None);
+        let b = openai_body(body.clone(), "qwen3", &high, &gpu, None);
+        assert!(b.get("chat_template_kwargs").is_none() && b.get("reasoning_effort").is_none());
+        let gpu = Provider::parse("gpu", &json!({"url": "http://gpu:8000", "thinking": "kwargs"})).expect("own");
+        let b = openai_body(body.clone(), "qwen3", &high, &gpu, None);
+        assert_eq!(b["chat_template_kwargs"], json!({"reasoning_effort": "high"}));
+        assert!(b.get("reasoning_effort").is_none());
+        let b = openai_body(body.clone(), "qwen3", &Thinking::Off, &gpu, None);
+        assert_eq!(b["chat_template_kwargs"], json!({"enable_thinking": false}));
+        assert!(
+            openai_body(body.clone(), "qwen3", &Thinking::Default, &gpu, None).get("chat_template_kwargs").is_none()
+        );
+        let lite = Provider::parse("lite", &json!({"url": "http://lite:4000", "thinking": "effort"})).expect("own");
+        assert_eq!(openai_body(body, "m", &high, &lite, None)["reasoning_effort"], "high");
+        assert!(Provider::parse("gpu", &json!({"url": "http://gpu:8000", "thinking": "loud"})).is_err());
+        assert_eq!(Provider::parse("openai", &json!({})).expect("known").thinking, Wire::Effort);
+        assert_eq!(Provider::parse("deepseek", &json!({})).expect("known").thinking, Wire::None);
     }
 
     fn conversation() -> Value {

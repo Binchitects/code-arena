@@ -1,9 +1,13 @@
 //! What the chat's pickers offer, in the driver's `state`: each model as the gateway describes it, the levels of
 //! thinking, and the modes with what each lets run.
 //!
-//! - `model_info: [{id, context?, max_output?, tools, thinking, vision}]`: one row for each of `models` the
-//!   gateway described when the driver began (a model it did not describe has no row; `models` is still the list).
-//! - `thinking_levels: [name]`: the presets Arena's web chat sends, `default` (the model's own) and `off` first.
+//! - `model_info: [{id, context?, max_output?, tools, thinking, vision, levels?, default_thinking?}]`: one row for
+//!   each of `models` the gateway described when the driver began (a model it did not describe has no row; `models`
+//!   is still the list). `levels: [{level, label?}]` are the levels of thinking the model offers beside `default`
+//!   (from its provider's report, Arena's presets, or its family; empty: none reaches it), `default_thinking` the
+//!   level `default` sends it (Arena's default level).
+//! - `thinking_levels: [name]`: the levels for a model with no `levels` of its own, `default` (the model's own) and
+//!   `off` first.
 //! - `modes: [{name, description}]`: the four of `ca_agent::Mode`, in the order a picker shows them.
 
 use std::sync::Mutex;
@@ -68,6 +72,12 @@ fn row(m: &ModelInfo) -> Value {
     if let Some(o) = m.max_output {
         v["max_output"] = json!(o);
     }
+    if let Some(l) = &m.thinking_levels {
+        v["levels"] = json!(l);
+    }
+    if let Some(d) = &m.default_thinking {
+        v["default_thinking"] = json!(d);
+    }
     v
 }
 
@@ -92,6 +102,7 @@ mod tests {
             tools: true,
             thinking: false,
             vision: true,
+            ..Default::default()
         };
         assert_eq!(
             row(&full),
@@ -99,6 +110,15 @@ mod tests {
         );
         let bare = ModelInfo { id: "n".into(), tools: true, thinking: true, ..Default::default() };
         assert_eq!(row(&bare), json!({"id": "n", "tools": true, "thinking": true, "vision": false}));
+        let levels = vec![
+            ca_llm::thinking::Level { level: "xhigh".into(), label: "Deep think".into() },
+            ca_llm::thinking::Level::new("off"),
+        ];
+        let arena = ModelInfo { thinking_levels: Some(levels), default_thinking: Some("xhigh".into()), ..bare.clone() };
+        assert_eq!(row(&arena)["levels"], json!([{"level": "xhigh", "label": "Deep think"}, {"level": "off"}]));
+        assert_eq!(row(&arena)["default_thinking"], "xhigh");
+        let none = ModelInfo { thinking_levels: Some(vec![]), ..bare };
+        assert_eq!(row(&none)["levels"], json!([]), "none reaches it: said, so the face offers only default");
     }
 
     #[test]

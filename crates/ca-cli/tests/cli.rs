@@ -1998,7 +1998,13 @@ async fn the_ide_streams_a_turn_to_its_page_and_refuses_others() {
     page.send(Message::text(json!({"type": "model", "model": "qwen-large"}).to_string())).await.expect("send");
     assert_eq!(until(&mut page, "status").await["model"], "qwen-large");
     page.send(Message::text(json!({"type": "thinking", "level": "high"}).to_string())).await.expect("send");
-    assert_eq!(until(&mut page, "status").await["thinking"], "high");
+    let st = until(&mut page, "status").await;
+    assert_eq!((&st["thinking"], &st["team"]), (&json!("high"), &json!(false)), "team mode is off by default");
+    // Team mode on and off for the session, as the "+" menu turns it.
+    page.send(Message::text(json!({"type": "team", "on": true}).to_string())).await.expect("send");
+    assert_eq!(until(&mut page, "status").await["team"], true);
+    page.send(Message::text(json!({"type": "team", "on": false}).to_string())).await.expect("send");
+    assert_eq!(until(&mut page, "status").await["team"], false);
     // Back to before the first question: the thread is empty again.
     page.send(Message::text(json!({"type": "rewind", "q": 1, "what": "chat"}).to_string())).await.expect("send");
     let st = until(&mut page, "state").await;
@@ -2149,8 +2155,10 @@ async fn what_the_ide_is_asked_while_it_answers_is_answered_kept_for_the_turns_e
     assert_eq!(listed["models"], json!(["qwen", "small"]), "{listed}");
     assert_eq!(
         listed["model_info"],
-        json!([{"id": "qwen", "tools": true, "thinking": true, "vision": false},
-            {"id": "small", "context": 32768, "max_output": 4096, "tools": true, "thinking": false, "vision": false}])
+        json!([{"id": "qwen", "tools": true, "thinking": true, "vision": false, "levels": [{"level": "off"},
+                {"level": "low"}, {"level": "medium"}, {"level": "high"}, {"level": "xhigh"}]},
+            {"id": "small", "context": 32768, "max_output": 4096, "tools": true, "thinking": false, "vision": false,
+                "levels": []}])
     );
     assert_eq!(first["thinking_levels"][0], "default");
     let modes: Vec<&str> =

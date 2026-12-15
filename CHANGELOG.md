@@ -53,6 +53,22 @@ Sections used:
   editor's area with its tabs and unsaved changes kept; a file or a diff opened shows it again. Reset Layout puts
   the mode's first layout back. Each mode keeps its own layout; the centre is saved as a key 1.6 does not read, so
   1.6 still opens a layout saved by this version.
+- **Each model offers its own levels of thinking.** A model's levels come from its provider's own list where it
+  gives one (Anthropic's model list), from Arena's chat config for Arena's models that think (its presets, with their
+  names: Deep think, Balanced, Quick, No thinking), else from a safe default for its family; a model that does not
+  think offers none. `/thinking` alone lists them, `/thinking LEVEL` refuses one the model does not offer (and says
+  which it does), and a model switched to that lacks the level in force takes the nearest lower one it has. The
+  setting `agent.thinking` and `--thinking` take the words they took, and `max`.
+- **Team mode** (`agent.teamMode`, off by default; `/team on|off`; the "+" menu's Team Mode): for a task larger
+  than a quick answer the agent thinks at its model's highest level, plans, hands independent parts to sub-agents
+  that work at once, has a fresh read-only `verify` sub-agent look for what is wrong with the result, fixes what
+  holds and answers only then. It uses the sub-agents as they are (four at once, their own step limits, none of
+  their own), at most `agent.teamAgents` (6; 1 to 16) a message, and is told to the model as a note when it comes on
+  or goes off, so the prompt read again each turn stays the same. **It takes longer and uses many more tokens**: each
+  sub-agent reads its own prompt and files. It is set aside, with a word, for a model whose window is under 40,000
+  tokens (or not said), where helpers cost more of the window than they save. It writes no script, keeps no run of
+  its own and does not decide by itself what is large: the model does, and answers a small question as before.
+  Sub-agents keep the session's level of thinking.
 
 ### :bug: Bugs fixed
 
@@ -88,6 +104,20 @@ Sections used:
   comes with the first file or diff opened and goes with the last tab closed. A Workflow layout kept by 1.6 gets
   this too; a layout chosen with the Move Pane commands is kept as chosen, and Coding mode is as it was.
 - **No icon for Code Arena's window in the Linux taskbar.** GNOME on Wayland shows a window's icon only from the applications menu's entry named by the window's id (`code-arena`), which only `code-arena install` wrote, and the install script does not run it. An entry an older `code-arena install` wrote stayed as it was, with `Icon=utilities-terminal` and no icon files. The IDE now makes them right as it starts: it writes the entry and the icons again when the entry is an older install's, and adds them (`~/.local/share/applications/code-arena.desktop` and the `hicolor` icons) when there is none and `install` was never run, once, so `code-arena uninstall` stays undone. An entry of your own is left as it is, and a build's program (in a cargo `target` folder) writes nothing. No desktop shortcut or file manager menu is added; `code-arena install` still adds those.
+- **Claude 4.6 and later asked to think were refused.** Any level of thinking on such a model through your own
+  Anthropic key was sent as a token budget, which Claude 4.7 and later refuse (400). They are now sent adaptive
+  thinking with the level as its effort (`xhigh` and `max` where the model takes them, the nearest lower one where
+  it does not), and 4.7 and later show their thinking summarized. Off sends nothing: on Claude 5 models that think
+  by themselves, it does not stop them. Older models keep the budget.
+- **A level chosen for some providers was dropped without a word.** A server of your own (vLLM, llama.cpp,
+  LiteLLM), DeepSeek, OpenRouter, Mistral and Ollama were sent no level whatever was chosen. Their models now offer
+  no level, only Default, unless the provider says how it takes one: `"thinking": "kwargs"` in its entry in
+  credentials.json sends the level as Arena's gateway does (`chat_template_kwargs`, for a server that renders the
+  model's template), `"effort"` as `reasoning_effort`.
+- **Default did not mean Arena's default.** On Arena's models Default sent nothing, so the model's template chose,
+  not the level Arena's web chat uses. It now sends Arena's default level (its chat config's `defaultThinking`, when
+  it is one of its presets), to the session's sub-agents and summaries too. **This changes what Default does** on
+  Arena's models: choose a level to have another.
 
 ### :arrow_up: Deps updates
 

@@ -135,10 +135,12 @@ fn took(ctx: &mut Ctx<'_>, told: crate::session::Told) {
     if had && ctx.p.agent.gateway.providers().next().is_none() {
         ctx.sh.say(crate::session::NO_PROVIDERS);
     }
-    let ids: Vec<String> = account.listed.iter().map(|m| m.id.clone()).collect();
+    // As the session has them: each with the levels of thinking it offers.
+    let listed = ctx.p.listed.clone();
+    let ids: Vec<String> = listed.iter().map(|m| m.id.clone()).collect();
     let infos = ctx.sh.kept.of::<crate::ide_chat::pickers::Infos>().all();
-    if fresh && (ids != ctx.drv.models || account.listed != infos) {
-        tell_models(ctx, account.listed);
+    if fresh && (ids != ctx.drv.models || listed != infos) {
+        tell_models(ctx, listed);
     }
     let now = crate::ide::status(ctx.p, ctx.sh);
     if now != was {

@@ -8,6 +8,7 @@ pub mod providers;
 pub mod route;
 mod sse;
 mod textcalls;
+pub mod thinking;
 pub mod types;
 
 pub use gateway::{Gateway, LlmError, ModelInfo};

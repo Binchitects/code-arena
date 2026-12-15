@@ -174,9 +174,29 @@ pub static MODE: Setting = Setting {
 
 pub static THINKING: Setting = Setting {
     key: "agent.thinking",
-    kind: Kind::Enum(&["default", "off", "low", "medium", "high", "xhigh"]),
+    kind: Kind::Enum(&["default", "off", "low", "medium", "high", "xhigh", "max"]),
     default: r#""default""#,
-    description: "How much the model thinks: default is the Arena's default level, else the model's own.",
+    description: "How much the model thinks: default is the Arena's default level (on its models), else the model's own. A level the model does not offer is sent as the nearest lower one it does; the model menu lists each model's levels.",
+    scope: Scope::User,
+    env: None,
+    section: "Agent",
+};
+
+pub static TEAM_MODE: Setting = Setting {
+    key: "agent.teamMode",
+    kind: Kind::Bool,
+    default: "false",
+    description: "Team mode: for a larger task the agent thinks at its model's highest level, plans, hands independent parts to sub-agents that work at once, and has a fresh read-only checker look for what is wrong before it answers. Takes longer and uses many more tokens (each sub-agent reads its own prompt and files). Not used for a model whose window is under 40,000 tokens.",
+    scope: Scope::User,
+    env: None,
+    section: "Agent",
+};
+
+pub static TEAM_AGENTS: Setting = Setting {
+    key: "agent.teamAgents",
+    kind: Kind::Integer { min: 1, max: 16 },
+    default: "6",
+    description: "In team mode, how many sub-agents one message may start (four work at once at most).",
     scope: Scope::User,
     env: None,
     section: "Agent",
@@ -674,6 +694,8 @@ pub static ALL: &[&Setting] = &[
     &MODEL,
     &MODE,
     &THINKING,
+    &TEAM_MODE,
+    &TEAM_AGENTS,
     &CONTEXT,
     &COMPACT_AT,
     &COMPACT_TARGET,

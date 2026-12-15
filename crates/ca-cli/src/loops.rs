@@ -388,6 +388,7 @@ mod tests {
             say: Arc::new(|_| {}),
             watch: None,
             refused: Arc::default(),
+            team: None,
         };
         Rig {
             _model: model,

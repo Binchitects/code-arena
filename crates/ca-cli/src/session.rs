@@ -99,6 +99,10 @@ pub struct Prepared {
     pub late_compact: Option<LateCompact>,
     /// The models the session was prepared with: the gateway's, or as they were kept (`Opts::kept_account`).
     pub listed: Vec<ca_llm::ModelInfo>,
+    /// Team mode (`agent.teamMode`, the "+" menu, `/team`): the sub-agents one message may start; none: off.
+    pub team: Option<usize>,
+    /// Said that team mode is set aside for the model's small window (once, until the model changes).
+    pub team_small_said: Option<String>,
     /// The model is the first of the models kept, not one named (`--model`, the settings, the session, the picker):
     /// another is chosen when the gateway no longer lists it (`take_account`).
     pub defaulted: bool,
@@ -119,6 +123,9 @@ pub struct Account {
     pub providers: Option<bool>,
     /// The Arena account's compaction point, in percent (0: never).
     pub compact_at: Option<i64>,
+    /// What Arena's chat config says of thinking: its presets and its default level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ca_llm::thinking::Arena>,
 }
 
 impl Account {
@@ -153,6 +160,8 @@ pub struct Told {
     pub providers: Option<bool>,
     /// The account's compaction point; `Some(None)`: the account says none.
     pub compact_at: Option<Option<i64>>,
+    /// What Arena's chat config says of thinking (its presets and default level), when it said it.
+    pub thinking: Option<ca_llm::thinking::Arena>,
 }
 
 impl Told {
@@ -166,6 +175,9 @@ impl Told {
         if let Some(c) = self.compact_at {
             all.compact_at = c;
         }
+        if self.thinking.is_some() {
+            all.thinking = self.thinking;
+        }
         let _ = std::fs::create_dir_all(data);
         let _ = std::fs::write(Account::file(data), serde_json::to_string_pretty(&all).unwrap_or_default());
         all
@@ -177,20 +189,31 @@ impl Told {
         self.listed = newer.listed.or(self.listed.take());
         self.providers = newer.providers.or(self.providers);
         self.compact_at = newer.compact_at.or(self.compact_at);
+        self.thinking = newer.thinking.or(self.thinking.take());
     }
 
     /// As answered, a part not answered as if never kept (the command line's, which waits for the answer).
     pub fn fresh(self) -> Account {
         let compact_at = self.compact_at.flatten();
-        Account { of: self.of, listed: self.listed.unwrap_or_default(), providers: self.providers, compact_at }
+        Account {
+            of: self.of,
+            listed: self.listed.unwrap_or_default(),
+            providers: self.providers,
+            compact_at,
+            thinking: self.thinking,
+        }
     }
 }
 
-/// Arena's word on the person's own providers: its chat config's `codeArenaProviders` (not said there: they may be
-/// used), within 8 s. None: it did not answer.
-pub async fn arena_allows(arena: &ca_arena::ArenaClient) -> Option<bool> {
-    let c = arena.within(Duration::from_secs(8), arena.config()).await?.ok()?;
-    Some(c.get("codeArenaProviders").and_then(serde_json::Value::as_bool).unwrap_or(true))
+/// Arena's chat config, within 8 s. None: it did not answer.
+pub async fn arena_config(arena: &ca_arena::ArenaClient) -> Option<serde_json::Value> {
+    arena.within(Duration::from_secs(8), arena.config()).await?.ok()
+}
+
+/// Arena's word on the person's own providers in its chat config: `codeArenaProviders` (not said there: they may be
+/// used).
+pub fn allows_in(config: &serde_json::Value) -> bool {
+    config.get("codeArenaProviders").and_then(serde_json::Value::as_bool).unwrap_or(true)
 }
 
 /// When the person's Arena account says their chats compact, within 8 s. None: it did not answer.
@@ -234,20 +257,25 @@ pub async fn ask_account(
     allows: impl FnOnce(bool),
 ) -> Told {
     let theirs = gateway.providers().next().is_some();
-    let allowed = async { arena_allows(arena.as_ref().filter(|_| theirs)?).await };
+    // Arena's chat config says whether the person's providers may be used (the models listed wait for it only when
+    // there are some) and its levels of thinking (never waited for: asked beside the models).
+    let config = async { arena_config(arena.as_ref().filter(|_| theirs)?).await };
     let listed = async {
-        let allowed = allowed.await;
+        let config = config.await;
+        let allowed = config.as_ref().map(allows_in);
         if let Some(a) = allowed {
             allows(a);
         }
         if allowed.or(providers) == Some(false) {
             gateway.set_providers(vec![]);
         }
-        (allowed, gateway.models().await.ok())
+        (allowed, config, gateway.models().await.ok())
     };
+    let beside = async { arena_config(arena.as_ref().filter(|_| !theirs)?).await };
     let compact_at = async { ask_compact_at(arena.as_ref().filter(|_| compact)?).await };
-    let ((providers, listed), compact_at) = tokio::join!(listed, compact_at);
-    Told { of, listed, providers, compact_at }
+    let ((providers, config, listed), beside, compact_at) = tokio::join!(listed, beside, compact_at);
+    let thinking = config.or(beside).as_ref().and_then(ca_llm::thinking::Arena::from_config);
+    Told { of, listed, providers, compact_at, thinking }
 }
 
 /// The VM tools, which are sent where a hypervisor is installed whether or not the task touches a VM: listed in
@@ -410,6 +438,10 @@ pub fn take_account(app: &App, p: &mut Prepared, account: &Account) -> bool {
     if app.edition() == ca_settings::Edition::Managed {
         gate(&mut p.agent.gateway, account.providers, || app.providers());
     }
+    // Arena's levels of thinking: its models' levels, and what "default" sends them.
+    if account.thinking.is_some() {
+        p.agent.gateway.set_arena_thinking(account.thinking.clone());
+    }
     let gone = p.defaulted && !account.listed.iter().any(|m| m.id == p.agent.model);
     let chosen = (p.agent.model.is_empty() || gone) && !account.listed.is_empty();
     if chosen {
@@ -422,7 +454,7 @@ pub fn take_account(app: &App, p: &mut Prepared, account: &Account) -> bool {
         }
         p.agent.model = model;
     }
-    p.listed.clone_from(&account.listed);
+    p.listed = p.agent.gateway.with_levels(account.listed.clone());
     let learned = p.agent.window.chars_per_token;
     let (window, said) = window_for(app, &p.agent.gateway, &p.agent.model, &p.listed, account.compact_at);
     p.agent.window = window;
@@ -494,6 +526,8 @@ pub fn refresh_crew(p: &mut Prepared, ui: crate::ui::Ui) {
         say: Arc::new(move |line| ui.say(&ui.dim(&line))),
         watch,
         refused,
+        // The message's team mode, its count of sub-agents carried over (a crew made again mid-turn keeps it).
+        team: a.team.clone(),
     };
     if let Ok(mut c) = p.crew.lock() {
         *c = Some(crew);
@@ -763,6 +797,7 @@ fn tell_plan_kept(agent: &mut Agent) {
 /// Before a turn: what the web added comes in (said, and read again by the model), and the chat is held.
 pub async fn begin_turn(p: &mut Prepared, ui: crate::ui::Ui, words: &str) {
     p.late_compact = p.late_compact.take().and_then(|late| late.take_into(&mut p.agent.window));
+    p.agent.team = team_for(p);
     fit_tool_set(&mut p.agent, &mut p.held);
     tell_plan_kept(&mut p.agent);
     refresh_crew(p, ui);
@@ -780,6 +815,76 @@ pub async fn begin_turn(p: &mut Prepared, ui: crate::ui::Ui, words: &str) {
     if taken.any() {
         reload_history(p);
     }
+}
+
+/// The levels of thinking the model in force offers, as the session knows them (none: not known).
+pub fn levels_of<'a>(p: &'a Prepared, model: &str) -> Option<&'a [ca_llm::thinking::Level]> {
+    p.listed.iter().find(|m| m.id == model).and_then(|m| m.thinking_levels.as_deref())
+}
+
+/// The message's team mode: off, or set aside for a model whose window is too small for helpers to help (said
+/// once), else on with the model's highest level and the cap on sub-agents.
+fn team_for(p: &mut Prepared) -> Option<ca_agent::team::Team> {
+    let agents = p.team?;
+    let size = p.agent.window.size;
+    if size < ca_agent::team::LEAST_WINDOW {
+        if p.team_small_said.as_deref() != Some(p.agent.model.as_str()) {
+            p.team_small_said = Some(p.agent.model.clone());
+            p.ui.say(&p.ui.yellow(&format!(
+                "Team mode is set aside for {}: its window ({size} tokens, or not said) is too small for helpers to help.",
+                p.agent.model
+            )));
+        }
+        return None;
+    }
+    let top = levels_of(p, &p.agent.model).and_then(ca_llm::thinking::top).map(ca_llm::Thinking::Level);
+    Some(ca_agent::team::Team::new(top, agents))
+}
+
+/// The level of thinking fitted to the model in force, once it changed (see [`fitted`]).
+pub fn fit_thinking(p: &mut Prepared) {
+    p.agent.thinking = fitted(&p.agent.thinking, levels_of(p, &p.agent.model));
+}
+
+/// A level fitted to a model that offers `levels`: one it does not offer is the nearest lower one it does (Off, or a
+/// level of a model that offers none: the model's own). A model whose levels are not known keeps it.
+pub fn fitted(t: &ca_llm::Thinking, levels: Option<&[ca_llm::thinking::Level]>) -> ca_llm::Thinking {
+    let Some(levels) = levels else { return t.clone() };
+    let words = ca_llm::thinking::words(levels);
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match t {
+        ca_llm::Thinking::Off if !words.contains(&"off") => ca_llm::Thinking::Default,
+        ca_llm::Thinking::Level(l) => {
+            ca_llm::thinking::nearest(l, &words).map(ca_llm::Thinking::Level).unwrap_or_default()
+        }
+        t => t.clone(),
+    }
+}
+
+/// What `/thinking LEVEL` takes for the model in force (see [`level_for`]).
+pub fn thinking_for(p: &Prepared, word: &str) -> Result<ca_llm::Thinking, String> {
+    level_for(word, &p.agent.model, levels_of(p, &p.agent.model))
+}
+
+/// A level typed for `model`, which offers `levels`: the level, or why not (the levels it offers). Default and Off
+/// are always taken; any other word must be one of its levels (of the usual ones, where they are not known).
+pub fn level_for(
+    word: &str,
+    model: &str,
+    levels: Option<&[ca_llm::thinking::Level]>,
+) -> Result<ca_llm::Thinking, String> {
+    let t = ca_llm::Thinking::parse(word.trim());
+    let ca_llm::Thinking::Level(l) = &t else { return Ok(t) };
+    let offered: Vec<String> = match levels {
+        Some(levels) => ca_llm::thinking::words(levels),
+        None => ["off", "low", "medium", "high", "xhigh", "max"].iter().map(|w| w.to_string()).collect(),
+    };
+    if offered.contains(l) {
+        return Ok(t);
+    }
+    let mut all = vec!["default".to_string()];
+    all.extend(offered);
+    Err(format!("{model} offers no thinking level {l}: {}.", all.join(", ")))
 }
 
 /// A settings file's `hooks`, read as JSONC; none when it has none (or is not there).
@@ -1733,8 +1838,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
                 });
             }
             let mut now = told.fresh();
-            // Arena not answering, its kept word on the person's providers holds.
+            // Arena not answering, its kept word on the person's providers holds, and its levels of thinking.
             now.providers = now.providers.or(kept.providers);
+            now.thinking = now.thinking.or(kept.thinking);
             now.compact_at = kept.compact_at;
             now
         }
@@ -1770,7 +1876,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     if o.kept_account && app.edition() == ca_settings::Edition::Managed && account.providers.is_none() {
         gateway.set_providers(vec![]);
     }
-    let listed = account.listed.clone();
+    gateway.set_arena_thinking(account.thinking.clone());
+    let listed = gateway.with_levels(account.listed.clone());
     let stored_model =
         if session.is_empty() { None } else { store.summary(&session).ok().map(|s| s.model).filter(|m| !m.is_empty()) };
     let named = o.model.clone().or(stored_model).or_else(|| app.settings.string(&schema::MODEL));
@@ -1908,6 +2015,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         kernel: None,
         safe_code: Default::default(),
         refused: vec![],
+        team: None,
     };
     // The session's mode is live: changed while a turn runs (the IDE's pill, the terminal's /mode and Shift+Tab), it
     // holds from the turn's next call, in its copies too.
@@ -2058,6 +2166,11 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         held: Held { keep_all, unsaid, ..Held::default() },
         window_said,
         listed,
+        team: app
+            .settings
+            .bool(&schema::TEAM_MODE)
+            .then(|| app.settings.integer(&schema::TEAM_AGENTS).clamp(1, 16) as usize),
+        team_small_said: None,
         defaulted,
         agent,
         store,
@@ -2660,15 +2773,49 @@ mod tests {
     }
 
     #[test]
+    fn a_level_is_fitted_to_the_models_levels_and_checked_when_typed() {
+        use ca_llm::Thinking;
+        use ca_llm::thinking::Level;
+        let of = |w: &[&str]| w.iter().map(|l| Level::new(l)).collect::<Vec<_>>();
+        let claude46 = of(&["off", "low", "medium", "high", "max"]);
+        let level = |l: &str| Thinking::Level(l.into());
+        assert_eq!(fitted(&level("xhigh"), Some(&claude46)), level("high"));
+        assert_eq!(fitted(&level("max"), Some(&claude46)), level("max"));
+        assert_eq!(fitted(&Thinking::Off, Some(&of(&["low", "high"]))), Thinking::Default, "no off: the model's own");
+        assert_eq!(fitted(&level("high"), Some(&[])), Thinking::Default, "no level reaches it");
+        assert_eq!(fitted(&level("xhigh"), None), level("xhigh"), "levels not known: kept");
+        assert_eq!(fitted(&Thinking::Default, Some(&claude46)), Thinking::Default);
+        assert_eq!(level_for("high", "m", Some(&claude46)), Ok(level("high")));
+        assert_eq!(level_for("default", "m", Some(&[])), Ok(Thinking::Default));
+        assert_eq!(level_for("off", "m", Some(&[])), Ok(Thinking::Off));
+        assert_eq!(
+            level_for("xhigh", "claude", Some(&claude46)),
+            Err("claude offers no thinking level xhigh: default, off, low, medium, high, max.".into())
+        );
+        assert!(level_for("loud", "m", None).is_err());
+        assert_eq!(level_for("max", "m", None), Ok(level("max")));
+    }
+
+    #[test]
     fn an_account_keeps_each_part_it_was_last_told_and_is_only_its_own() {
         let data = tempfile::tempdir().expect("data");
         let model = |id: &str| ca_llm::ModelInfo { id: id.into(), context: Some(8192), ..Default::default() };
-        let all = Account { of: "a".into(), listed: vec![model("qwen")], providers: Some(false), compact_at: Some(70) };
+        let levels = ca_llm::thinking::Arena::from_config(&serde_json::json!({
+            "presets": [{"level": "xhigh", "label": "Deep think"}, {"level": "medium", "label": "Balanced"}],
+            "defaultThinking": "medium"}));
+        let all = Account {
+            of: "a".into(),
+            listed: vec![model("qwen")],
+            providers: Some(false),
+            compact_at: Some(70),
+            thinking: levels.clone(),
+        };
         let told = Told {
             of: "a".into(),
             listed: Some(vec![model("qwen")]),
             providers: Some(false),
             compact_at: Some(Some(70)),
+            thinking: levels,
         };
         assert_eq!(told.clone().keep(data.path()), all);
         assert_eq!(told.fresh(), all);
@@ -2841,6 +2988,7 @@ mod tests {
             kernel: None,
             safe_code: Default::default(),
             refused: vec![],
+            team: None,
         }
     }
 

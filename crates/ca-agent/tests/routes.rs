@@ -38,6 +38,7 @@ async fn a_definitions_model_wins_over_a_turn_route() {
         say: Arc::new(|_| {}),
         watch: None,
         refused: Arc::default(),
+        team: None,
     };
     let task = TaskTool::new(Arc::new(Mutex::new(Some(crew))));
     for args in
