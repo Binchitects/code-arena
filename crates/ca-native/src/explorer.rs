@@ -24,7 +24,10 @@ use floem::kurbo::{Point, Rect};
 use floem::peniko::{Brush, Color};
 use floem::reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal};
 use floem::style::{CursorStyle, TextOverflow};
-use floem::views::{Decorators, container, dyn_stack, empty, h_stack, label, scroll, text_input, v_stack};
+use floem::views::{
+    Decorators, VirtualDirection, VirtualItemSize, container, empty, h_stack, label, scroll, text_input, v_stack,
+    virtual_stack,
+};
 use floem::{AnyView, IntoView, View};
 use serde_json::{Value, json};
 
@@ -1231,8 +1234,14 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
             });
     let list = {
         let (send, menu) = (send.clone(), menu.clone());
-        dyn_stack(
-            move || rows(ui),
+        // Only the rows in sight are views: a folder of thousands of entries costs a frame no more than a short one.
+        // Every row is ROW high (what a drop's place is reckoned by, too); the rows are made again only when the
+        // tree changes, not as it scrolls.
+        let shown = create_memo(move |_| rows(ui).into_iter().collect::<im::Vector<Row>>());
+        virtual_stack(
+            VirtualDirection::Vertical,
+            VirtualItemSize::Fixed(Box::new(|| ROW)),
+            move || shown.get(),
             |r: &Row| (r.path.clone(), r.open, r.input, r.link, r.root, r.note.clone()),
             move |r: Row| row_view(ui, send.clone(), r, focused, menu.clone()),
         )

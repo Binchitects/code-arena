@@ -89,6 +89,12 @@ Sections used:
   `context_length` as OpenRouter and others list it) has that window used where you set none, before the windows
   known for a model's name: a 16K or 32K model there is now sent the small set of tools and compacts at its real size
   (**what the model is sent changes** for such servers; `providers.NAME.context` still wins).
+- **A folder of thousands of files no longer slows the window.** The Explorer made a row for every entry of an open
+  folder (up to 5,000), and each was laid out and drawn on every frame, wherever you typed. Only the rows in sight
+  are made now, and a listing no longer looks up every file. With 3,000 entries at a project's top (25,000 files in
+  all, `scripts/ui/perf.sh manyfiles`, one run each on a busy machine): the window's first picture 880 ms to 163 ms,
+  the chat box usable 1,074 ms to 325 ms, a key in the chat box at rest 40 ms to 11 ms, a wheel notch over the
+  Explorer 41 ms to 22 ms, and the window's memory 830 MB to 196 MB.
 
 ### :bug: Bugs fixed
 
