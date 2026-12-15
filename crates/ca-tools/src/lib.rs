@@ -30,7 +30,7 @@ use ca_llm::ToolDef;
 use ca_workspace::Workspace;
 use serde_json::Value;
 
-pub use files::{EditFile, ListDir, ReadFile, WriteFile, lines_within, numbered_line, window_within};
+pub use files::{EditFile, ListDir, ReadFile, WriteFile, drop_to_fit, lines_within, numbered_line, window_within};
 pub use git::Git;
 pub use search::{Glob, Grep};
 pub use shell::{

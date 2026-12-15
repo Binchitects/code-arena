@@ -18,11 +18,11 @@ async-trait.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
 globset.workspace = true
-# Lines counted fast in a big file (already in the tree, by regex).
-memchr = "2"
 grep-regex.workspace = true
 grep-searcher.workspace = true
 ignore.workspace = true
+# Lines counted fast in a big file (already in the tree, by regex).
+memchr = "2"
 serde.workspace = true
 serde_json.workspace = true
 similar.workspace = true

@@ -56,6 +56,10 @@ async fn a_file_of_150_mb_is_read_searched_and_outlined_holding_a_few_mb() {
     assert_eq!(o.text, "huge.log: 1599");
     let o = Grep.run(json!({"pattern": "ERROR", "path": "huge.log", "output": "shapes"}), &ctx).await;
     assert!(o.text.starts_with("1,599 matching lines, of 1 kinds"), "{}", o.text);
+    // JSON that only opens containers, 8 MB of them over 500 lines: the outline holds 256 levels, not millions.
+    std::fs::write(d.path().join("deep.json"), format!("{}\n", "[".repeat(16_000)).repeat(500)).expect("write");
+    let o = ReadFile.run(json!({"path": "deep.json", "outline": true}), &ctx).await;
+    assert!(o.text.contains("nests deeper than 256 containers"), "{}", o.text);
 
     let grew = peak_kib().saturating_sub(before);
     println!("the file is {} MB; the peak grew by {} MB", size / (1024 * 1024), grew / 1024);

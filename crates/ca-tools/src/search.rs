@@ -139,17 +139,28 @@ struct Kinds {
     others: u64,
 }
 
-/// A file read until a time: past it, it reads as ended, and says how far it got.
+/// What a search may take: its time, the most one line may hold, and the bytes of one file it reads (all of them,
+/// but for a test that stops it inside a file).
+struct Limits {
+    time: Duration,
+    heap: usize,
+    bytes: u64,
+}
+
+const LIMITS: Limits = Limits { time: TIME, heap: HEAP, bytes: u64::MAX };
+
+/// A file read until a time (or a number of bytes): past it, it reads as ended, and says how far it got.
 struct Timed<R> {
     inner: R,
     until: Instant,
+    most: u64,
     read: u64,
     stopped: bool,
 }
 
 impl<R: std::io::Read> std::io::Read for Timed<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if Instant::now() >= self.until {
+        if Instant::now() >= self.until || self.read >= self.most {
             self.stopped = true;
             return Ok(0);
         }
@@ -196,13 +207,14 @@ impl Tool for Grep {
         args.get("pattern").and_then(Value::as_str).unwrap_or_default().to_string()
     }
     async fn run(&self, args: Value, ctx: &Context) -> Output {
-        self.within(args, ctx, TIME).await
+        self.within(args, ctx, LIMITS).await
     }
 }
 
 impl Grep {
-    /// A search that stops after `time`.
-    async fn within(&self, args: Value, ctx: &Context, time: Duration) -> Output {
+    /// A search within `limits`.
+    async fn within(&self, args: Value, ctx: &Context, limits: Limits) -> Output {
+        let Limits { time, heap, bytes } = limits;
         let pattern = match arg_str(&args, "pattern") {
             Ok(p) => p.to_string(),
             Err(o) => return o,
@@ -252,7 +264,7 @@ impl Grep {
                 .before_context(context)
                 .after_context(context)
                 .invert_match(invert)
-                .heap_limit(Some(HEAP))
+                .heap_limit(Some(heap))
                 .build();
             let mut hits: Vec<Hit> = Vec::new();
             let mut kinds = Kinds::default();
@@ -303,10 +315,11 @@ impl Grep {
                         continue;
                     }
                 };
-                let mut timed = Timed { inner: file, until: started + time, read: 0, stopped: false };
+                let mut timed = Timed { inner: file, until: started + time, most: bytes, read: 0, stopped: false };
                 if let Err(e) = searcher.search_reader(&matcher, &mut timed, &mut sink) {
-                    let why = if e.to_string().contains("limit") {
-                        "a line over 64 MB stopped its search".to_string()
+                    // grep-searcher's words when a line would take more than the heap it is given.
+                    let why = if e.to_string().contains("configured allocation limit") {
+                        format!("a line over {} MB stopped its search", heap / (1024 * 1024))
                     } else {
                         e.to_string()
                     };
@@ -642,13 +655,34 @@ mod tests {
         let (d, ctx) = context();
         let text: String = (1..=100_000).map(|i| format!("row {i}\n")).collect();
         std::fs::write(d.path().join("big.txt"), &text).expect("write");
-        let o = Grep.within(json!({"pattern": "absent", "path": "big.txt"}), &ctx, Duration::ZERO).await;
+        let zero = Limits { time: Duration::ZERO, ..LIMITS };
+        let o = Grep.within(json!({"pattern": "absent", "path": "big.txt"}), &ctx, zero).await;
         assert_eq!(
             o.text,
             "No match for absent in 1 files searched.\n(The search stopped after 0 s in big.txt, 0 of its 1 MB searched, with 0 files left: narrow the path or the pattern.)"
         );
         let o = Grep.run(json!({"pattern": "^row 99999$", "path": "big.txt"}), &ctx).await;
         assert_eq!(o.text, "big.txt\n 99999: row 99999");
+        // Stopped inside the file, after 1 of its 4 MB: what it had searched by then is given.
+        let text: String = (1..=300_000).map(|i| format!("row {i}\n")).collect();
+        std::fs::write(d.path().join("big.txt"), &text).expect("write");
+        let mb = Limits { bytes: 1024 * 1024, ..LIMITS };
+        let o = Grep.within(json!({"pattern": "^row (1|299999)$", "path": "big.txt"}), &ctx, mb).await;
+        assert!(
+            o.text.starts_with("big.txt\n") && o.text.contains(": row 1\n") && !o.text.contains("299999"),
+            "{}",
+            o.text
+        );
+        assert!(o.text.contains("in big.txt, 1 of its 4 MB searched, with 0 files left"), "{}", o.text);
+    }
+
+    #[tokio::test]
+    async fn a_line_past_the_heap_stops_its_file_s_search_and_is_said() {
+        let (d, ctx) = context();
+        std::fs::write(d.path().join("one.txt"), format!("a\n{}\nb\n", "z".repeat(3 * 1024 * 1024))).expect("write");
+        let small = Limits { heap: 1024 * 1024, ..LIMITS };
+        let o = Grep.within(json!({"pattern": "b", "path": "one.txt"}), &ctx, small).await;
+        assert!(o.text.contains("one.txt: a line over 1 MB stopped its search"), "{}", o.text);
     }
 
     #[tokio::test]

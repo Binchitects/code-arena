@@ -13,6 +13,11 @@ use regex::Regex;
 use crate::Output;
 use crate::bigfile::{self, Sniff};
 
+/// What of one line the outline reads (JSON is read whole, in pieces of [`JSON_PIECE`]).
+const OUTLINE_LINE: usize = 1024 * 1024;
+const JSON_PIECE: usize = 64 * 1024;
+/// Containers a JSON document may nest, at most: past them the outline reads no further into it.
+const MOST_DEPTH: usize = 256;
 /// Lines shown from its start and its end.
 const ENDS: usize = 5;
 /// A line shown is cut past this.
@@ -296,8 +301,12 @@ struct Csv {
     rows: u64,
     ragged: u64,
     first_ragged: Option<usize>,
-    /// A record whose quoted field goes on past its line: its text so far, where it began and its lines.
-    open: Option<(String, usize, usize)>,
+    /// A record whose quoted field goes on past its line: its text so far, where it began, its lines, its quotes
+    /// and whether a line of it was longer than the outline reads.
+    open: Option<(String, usize, usize, usize, bool)>,
+    /// Rows with a line past [`OUTLINE_LINE`]: counted, their fields not.
+    long_rows: u64,
+    first_long: Option<usize>,
     /// Where a quote opened that no line within [`RECORD_LINES`] closed (read as a row of its own up to there).
     unclosed: Option<usize>,
 }
@@ -306,30 +315,40 @@ struct Csv {
 const RECORD_LINES: usize = 100;
 
 impl Csv {
-    fn line(&mut self, n: usize, line: &str) {
-        let (record, at, spans) = match self.open.take() {
-            Some((_, at, spans)) if spans >= RECORD_LINES => {
+    /// Line `n`, and when it was cut (longer than the outline reads), the quotes in the part not read.
+    fn line(&mut self, n: usize, line: &str, passed: Option<usize>) {
+        let (record, at, spans, quotes, long) = match self.open.take() {
+            Some((_, at, spans, _, _)) if spans >= RECORD_LINES => {
                 // A stray quote: what it held is one row with its fields wrong, and this line starts afresh.
                 self.rows += 1;
                 self.ragged += 1;
                 self.first_ragged.get_or_insert(at);
                 self.unclosed.get_or_insert(at);
-                (line.to_string(), n, 1)
+                (line.to_string(), n, 1, 0, false)
             }
-            Some((mut so_far, at, spans)) => {
-                if so_far.len() < bigfile::LINE_BYTES * 4 {
+            Some((mut so_far, at, spans, quotes, long)) => {
+                if so_far.len() < OUTLINE_LINE {
                     so_far.push('\n');
                     so_far.push_str(line);
                 }
-                (so_far, at, spans + 1)
+                (so_far, at, spans + 1, quotes, long)
             }
-            None => (line.to_string(), n, 1),
+            None => (line.to_string(), n, 1, 0, false),
         };
-        if record.matches('"').count() % 2 == 1 {
-            self.open = Some((record, at, spans));
+        // Its quotes counted as they come, all of them: the record ends where they pair up, even past what is read.
+        let quotes = quotes + line.matches('"').count() + passed.unwrap_or(0);
+        let long = long || passed.is_some();
+        if quotes % 2 == 1 {
+            self.open = Some((record, at, spans, quotes, long));
             return;
         }
         if record.trim().is_empty() {
+            return;
+        }
+        if long && self.header.is_some() {
+            self.rows += 1;
+            self.long_rows += 1;
+            self.first_long.get_or_insert(at);
             return;
         }
         let f = fields(&record, self.d);
@@ -387,6 +406,13 @@ impl Csv {
             ));
         }
         out.push_str(".\n");
+        if self.long_rows > 0 {
+            out.push_str(&format!(
+                "{} rows longer than 1 MB, their fields not counted (first at line {}).\n",
+                grouped(self.long_rows),
+                grouped(self.first_long.unwrap_or(0) as u64)
+            ));
+        }
         if let Some(at) = self.unclosed.or(self.open.as_ref().map(|o| o.1)) {
             out.push_str(&format!(
                 "A quote opened at line {} is not closed within {RECORD_LINES} lines: the rows there are counted wrong.\n",
@@ -450,6 +476,8 @@ struct Json {
     first_item: Option<&'static str>,
     first_keys: Vec<String>,
     broken: Option<usize>,
+    /// Where it nested past [`MOST_DEPTH`]: read no further.
+    deep: Option<usize>,
 }
 
 impl Json {
@@ -476,8 +504,9 @@ impl Json {
         }
     }
 
+    /// Line `n`, or a piece of it (a long line is given in pieces, one after the other).
     fn line(&mut self, n: usize, line: &str) {
-        if self.broken.is_some() {
+        if self.broken.is_some() || self.deep.is_some() {
             return;
         }
         for c in line.chars() {
@@ -533,6 +562,10 @@ impl Json {
                         f.expect = if f.object { Expect::Key } else { Expect::Value };
                     }
                     true
+                }
+                '{' | '[' if self.stack.len() >= MOST_DEPTH => {
+                    self.deep = Some(n);
+                    return;
                 }
                 '{' | '[' if expect == Some(Expect::Value) || self.top.is_none() => {
                     let object = c == '{';
@@ -630,6 +663,11 @@ impl Json {
         }
         if let Some(n) = self.broken {
             out.push_str(&format!("It is not well-formed JSON from line {}: read around it.\n", grouped(n as u64)));
+        } else if let Some(n) = self.deep {
+            out.push_str(&format!(
+                "It nests deeper than {MOST_DEPTH} containers at line {}: the outline reads no further.\n",
+                grouped(n as u64)
+            ));
         } else if !self.stack.is_empty() {
             out.push_str(&format!("It ends with {} containers still open: cut short?\n", self.stack.len()));
         }
@@ -643,10 +681,18 @@ struct JsonLines {
     keys: HashMap<String, u64>,
     not_json: u64,
     first_not: Option<usize>,
+    /// Lines past [`OUTLINE_LINE`], not read as records.
+    too_long: u64,
+    first_long: Option<usize>,
 }
 
 impl JsonLines {
-    fn line(&mut self, n: usize, line: &str) {
+    fn line(&mut self, n: usize, line: &str, cut: bool) {
+        if cut {
+            self.too_long += 1;
+            self.first_long.get_or_insert(n);
+            return;
+        }
         if line.trim().is_empty() {
             return;
         }
@@ -672,9 +718,16 @@ impl JsonLines {
         out.push_str(&format!("JSON lines: {} records", grouped(self.records)));
         if self.not_json > 0 {
             out.push_str(&format!(
-                ", {} lines not JSON or too long to read (first at line {})",
+                ", {} lines not JSON (first at line {})",
                 grouped(self.not_json),
                 grouped(self.first_not.unwrap_or(0) as u64)
+            ));
+        }
+        if self.too_long > 0 {
+            out.push_str(&format!(
+                ", {} lines over 1 MB not read (first at line {})",
+                grouped(self.too_long),
+                grouped(self.first_long.unwrap_or(0) as u64)
             ));
         }
         let mut keys: Vec<(&String, &u64)> = self.keys.iter().collect();
@@ -924,6 +977,17 @@ impl Tests {
     }
 }
 
+/// A line, or a piece of one, as the pass is given it.
+struct Piece<'a> {
+    n: usize,
+    text: &'a str,
+    /// Longer than the outline reads (the rest passed over, its quotes counted in `rest_quotes`).
+    cut: bool,
+    rest_quotes: usize,
+    /// It starts its line (JSON's long lines come in pieces).
+    starts: bool,
+}
+
 /// All that one pass counts.
 struct Pass {
     kind: Kind,
@@ -932,6 +996,9 @@ struct Pass {
     last: VecDeque<(usize, String)>,
     crlf: bool,
     not_utf8: u64,
+    /// Lines with a NUL byte, and lines longer than the outline reads.
+    nul: u64,
+    cut: u64,
     times: Option<((usize, String), (usize, String))>,
     levels: HashMap<&'static str, u64>,
     shapes: Shapes,
@@ -952,6 +1019,8 @@ impl Pass {
             last: VecDeque::new(),
             crlf: false,
             not_utf8: 0,
+            nul: 0,
+            cut: 0,
             times: None,
             levels: HashMap::new(),
             shapes: Shapes::new(),
@@ -966,6 +1035,8 @@ impl Pass {
                     first_ragged: None,
                     open: None,
                     unclosed: None,
+                    long_rows: 0,
+                    first_long: None,
                 }),
                 _ => None,
             },
@@ -976,8 +1047,18 @@ impl Pass {
         }
     }
 
-    fn line(&mut self, n: usize, line: &str) {
+    fn line(&mut self, l: &Piece) {
+        // JSON takes every piece of a line; the rest takes a line once, by its first piece.
+        if self.kind == Kind::Json {
+            self.json.line(l.n, l.text);
+        }
+        if !l.starts {
+            return;
+        }
+        let (n, line) = (l.n, l.text);
         self.lines = n;
+        self.cut += u64::from(l.cut);
+        self.nul += u64::from(line.contains('\0'));
         if n == 1 {
             self.crlf = line.ends_with('\r');
         }
@@ -1014,15 +1095,15 @@ impl Pass {
                         self.trouble.add(line, n);
                     }
                 } else if self.kind == Kind::JsonLines {
-                    self.jsonl.line(n, line);
+                    self.jsonl.line(n, line, l.cut);
                 }
             }
             Kind::Csv(_) => {
                 if let Some(c) = &mut self.csv {
-                    c.line(n, line);
+                    c.line(n, line, l.cut.then_some(l.rest_quotes));
                 }
             }
-            Kind::Json => self.json.line(n, line),
+            Kind::Json => {}
             Kind::Diff => self.diff.line(n, line),
             Kind::Xml => {}
         }
@@ -1041,6 +1122,15 @@ impl Pass {
         );
         if self.not_utf8 > 0 {
             out.push_str(&format!("{} lines hold bytes that are not UTF-8 (shown as �).\n", grouped(self.not_utf8)));
+        }
+        if self.nul > 0 {
+            out.push_str(&format!("{} lines hold a NUL byte: it may not be text.\n", grouped(self.nul)));
+        }
+        if self.cut > 0 {
+            out.push_str(&format!(
+                "{} lines are longer than 1 MB: only their first 1 MB is read.\n",
+                grouped(self.cut)
+            ));
         }
         if let Some(((a, from), (b, to))) = &self.times {
             out.push_str(&format!(
@@ -1089,6 +1179,17 @@ impl Pass {
 /// outline is of the lines read by then, and says so. It has no size limit of its own.
 pub fn outline(path: &Path, shown: &str, most: usize, time: std::time::Duration) -> Result<String, Output> {
     let started = std::time::Instant::now();
+    outline_with(path, shown, most, time, &mut |_| started.elapsed() >= time)
+}
+
+/// [`outline`], its pass stopped when `stop` says so (asked with how far the pass has read, before each read).
+fn outline_with(
+    path: &Path,
+    shown: &str,
+    most: usize,
+    time: std::time::Duration,
+    stop: &mut dyn FnMut(u64) -> bool,
+) -> Result<String, Output> {
     let fail = |e: std::io::Error| Output::error(format!("{shown}: {}", crate::files::io_words(&e)));
     let size = std::fs::metadata(path).map_err(fail)?.len();
     let sniff = bigfile::sniff(path).map_err(fail)?;
@@ -1132,20 +1233,25 @@ pub fn outline(path: &Path, shown: &str, most: usize, time: std::time::Duration)
     match &text {
         Some(t) => {
             for (i, l) in t.split_inclusive('\n').enumerate() {
-                pass.line(i + 1, l.strip_suffix('\n').unwrap_or(l));
+                let text = l.strip_suffix('\n').unwrap_or(l);
+                pass.line(&Piece { n: i + 1, text, cut: false, rest_quotes: 0, starts: true });
             }
         }
         None => {
-            bigfile::each_line(path, |n, l| {
-                if n % 1024 == 1 && started.elapsed() >= time {
-                    stopped = true;
-                    return false;
-                }
-                read += l.len() as u64 + 1;
-                pass.line(n, l);
-                true
-            })
-            .map_err(fail)?;
+            let json = pass.kind == Kind::Json;
+            let mut lines =
+                bigfile::Lines::open(path, if json { JSON_PIECE } else { OUTLINE_LINE }, json).map_err(fail)?;
+            while lines.next(stop).map_err(fail)? {
+                let text = lines.text();
+                pass.line(&Piece {
+                    n: lines.n,
+                    text: &text,
+                    cut: lines.cut,
+                    rest_quotes: lines.rest_quotes,
+                    starts: lines.starts,
+                });
+            }
+            (stopped, read) = (lines.stopped, lines.at);
         }
     }
     let mut told = pass.told(shown, size, &encoding);
@@ -1256,6 +1362,28 @@ mod tests {
     }
 
     #[test]
+    fn an_outline_stopped_inside_the_file_counts_what_it_read_even_inside_one_long_line() {
+        let d = tempfile::tempdir().expect("temp");
+        let p = d.path().join("a.log");
+        std::fs::write(&p, "INFO a line of the log\n".repeat(150_000)).expect("write");
+        let mb = 1024 * 1024;
+        let o = outline_with(&p, "a.log", 16_000, std::time::Duration::from_secs(30), &mut |at| at >= mb).expect("o");
+        assert!(o.starts_with("(The outline stopped after 30 s, 1 of 4 MB read: "), "{o}");
+        let lines: u64 = o
+            .lines()
+            .nth(1)
+            .and_then(|l| l.split(", ").nth(1))
+            .and_then(|l| l.split(' ').next())
+            .map(|n| n.replace(',', "").parse().expect("n"))
+            .expect("lines");
+        assert!((45_000..46_000).contains(&lines), "about 1 MB of 23-byte lines: {lines}");
+        // One line of 3 MB: the stop comes inside it.
+        std::fs::write(&p, format!("{}\n", "z".repeat(3 * mb as usize))).expect("write");
+        let o = outline_with(&p, "a.log", 16_000, std::time::Duration::from_secs(30), &mut |at| at >= mb).expect("o");
+        assert!(o.starts_with("(The outline stopped after 30 s, 1 of 4 MB read: "), "{o}");
+    }
+
+    #[test]
     fn json_gives_its_top_keys_and_sizes_or_its_items() {
         let o = outline_of(
             "d.json",
@@ -1279,7 +1407,7 @@ mod tests {
             "{\"level\":\"info\",\"msg\":\"a\"}\n{\"level\":\"error\",\"msg\":\"b\",\"code\":3}\nnot json\n",
         );
         assert!(o.contains("JSON lines."), "{o}");
-        assert!(o.contains("JSON lines: 2 records, 1 lines not JSON or too long to read (first at line 3)."), "{o}");
+        assert!(o.contains("JSON lines: 2 records, 1 lines not JSON (first at line 3)."), "{o}");
         assert!(o.contains("Keys (records holding each): level 2, msg 2, code 1."), "{o}");
         assert!(o.contains("Levels: ERROR 1, INFO 1."), "{o}");
     }
@@ -1325,6 +1453,62 @@ mod tests {
         assert!(o.starts_with("w.txt: 14 B, 2 lines, UTF-16 LE with CRLF line ends, text."), "{o}");
         std::fs::write(&p, b"\x00\x01").expect("write");
         assert!(outline(&p, "w.txt", 16_000, std::time::Duration::from_secs(30)).is_err());
+    }
+
+    #[test]
+    fn a_minified_json_past_a_line_s_limit_is_read_whole() {
+        let items: Vec<String> = (0..20_000).map(|i| i.to_string()).collect();
+        let json = format!("{{\"items\": [{}], \"name\": \"é\", \"last\": {{\"k\": 1}}}}", items.join(","));
+        assert!(json.len() > 100_000);
+        let o = outline_of("min.json", &json);
+        assert!(
+            o.contains(
+                "JSON: an object of 3 keys:\n  \"items\": array of 20,000 items\n  \"name\": string\n  \"last\": object of 1 keys\n"
+            ),
+            "{o}"
+        );
+        assert!(!o.contains("still open") && !o.contains("not well-formed"), "{o}");
+    }
+
+    #[test]
+    fn json_nested_past_its_depth_is_said_and_held_no_deeper() {
+        let o = outline_of("deep.json", &"[".repeat(100_000));
+        assert!(o.contains("It nests deeper than 256 containers at line 1: the outline reads no further."), "{o}");
+    }
+
+    #[test]
+    fn a_csv_row_past_a_line_s_limit_is_counted_and_ends_where_it_ends() {
+        let mut csv = "id,note,n\n".to_string();
+        csv.push_str(&format!("1,\"{}, and more\",5\n", "x".repeat(3 * 1024 * 1024)));
+        for i in 2..=4 {
+            csv.push_str(&format!("{i},plain,{i}\n"));
+        }
+        let o = outline_of("long.csv", &csv);
+        assert!(o.contains("Table: delimiter ',', 3 columns, 4 rows after the header (line 1)."), "{o}");
+        assert!(o.contains("1 rows longer than 1 MB, their fields not counted (first at line 2)."), "{o}");
+        assert!(!o.contains("A quote opened"), "{o}");
+        assert!(o.contains("1 lines are longer than 1 MB: only their first 1 MB is read."), "{o}");
+    }
+
+    #[test]
+    fn json_lines_past_a_line_s_limit_are_records_and_cut_ones_are_said() {
+        let long = format!("{{\"level\":\"info\",\"msg\":\"{}\"}}", "m".repeat(64 * 1024));
+        let huge = format!("{{\"level\":\"info\",\"msg\":\"{}\"}}", "m".repeat(2 * 1024 * 1024));
+        let o = outline_of("events.jsonl", &format!("{{\"level\":\"error\"}}\n{long}\n{huge}\n"));
+        assert!(
+            o.contains("JSON lines: 2 records, 1 lines over 1 MB not read (first at line 3).\nKeys (records holding each): level 2, msg 1."),
+            "{o}"
+        );
+    }
+
+    #[test]
+    fn a_long_line_cut_through_a_character_is_still_utf8_and_a_nul_is_said() {
+        let mut log = format!("INFO {}\n", "€".repeat(1024 * 1024));
+        log.push_str(&"INFO fine\n".repeat(1000));
+        log.push_str("INFO a\0b\n");
+        let o = outline_of("wide.log", &log);
+        assert!(!o.contains("not UTF-8"), "{o}");
+        assert!(o.contains("1 lines hold a NUL byte: it may not be text."), "{o}");
     }
 
     #[test]
