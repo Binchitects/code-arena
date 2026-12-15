@@ -47,6 +47,9 @@ pub type Notice = Arc<dyn Fn(bool, String) + Send + Sync>;
 /// known yet). Read at each request to Arena's and Core Intel's tools.
 pub type ChatScope = Arc<std::sync::RwLock<Option<String>>>;
 
+/// Why no chat may be made now for a model (a Farzan project is still to be chosen), or none.
+pub type Held = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 #[derive(Debug, Default)]
 struct State {
     /// Arena has messages this session has not taken in: sending waits for the next turn's start.
@@ -129,6 +132,10 @@ pub struct ChatSync {
     io: tokio::sync::Mutex<()>,
     /// The scope the chat is locked to.
     scope: ChatScope,
+    /// While it says why for the session's model, no chat is made (nothing is sent to one there is not).
+    held: Mutex<Option<Held>>,
+    /// The project a chat made from now on is put in, before anything is sent to it.
+    project_on_make: Mutex<Option<String>>,
 }
 
 /// How a push ended.
@@ -178,7 +185,31 @@ impl ChatSync {
             streaming: std::sync::atomic::AtomicBool::new(false),
             io: tokio::sync::Mutex::new(()),
             scope: Arc::new(std::sync::RwLock::new(None)),
+            held: Mutex::new(None),
+            project_on_make: Mutex::new(None),
         })
+    }
+
+    /// No chat is made while `held` says why for the session's model (none: made as ever).
+    pub fn hold_while(&self, held: Option<Held>) {
+        if let Ok(mut h) = self.held.lock() {
+            *h = held;
+        }
+        self.poke();
+    }
+
+    /// The project (its id) a chat made from now on is put in, before its first message; none: in none.
+    pub fn put_in_on_make(&self, project: Option<String>) {
+        if let Ok(mut p) = self.project_on_make.lock() {
+            *p = project;
+        }
+        self.poke();
+    }
+
+    /// Why no chat may be made now, or none.
+    fn held_now(&self) -> Option<String> {
+        let model = self.model.lock().map(|m| m.clone()).unwrap_or_default();
+        self.held.lock().ok().and_then(|h| h.as_ref().and_then(|h| h(&model)))
     }
 
     /// The scope the session's chat is locked to, kept current as Arena says it.
@@ -514,6 +545,9 @@ impl ChatSync {
             (None, Some(w)) if !w.trim().is_empty() => w.to_string(),
             _ => return Ok(None),
         };
+        if self.held_now().is_some() {
+            return Ok(None);
+        }
         let title = text.lines().find(|l| !l.trim().is_empty()).map(|l| l.chars().take(80).collect());
         let new = NewChat {
             reference: self.session.clone(),
@@ -528,6 +562,12 @@ impl ChatSync {
                 self.scoped(made.scope_id.as_deref());
                 if let Ok(s) = self.store.lock() {
                     let _ = s.link_chat(&self.session, &made.id);
+                }
+                let project = self.project_on_make.lock().ok().and_then(|p| p.clone());
+                if let Some(project) = project
+                    && let Err(e) = self.arena.move_chat(&made.id, Some(&project)).await
+                {
+                    (self.notice)(true, format!("Arena did not put the chat in its project: {e}"));
                 }
                 Ok(Some(made.id))
             }

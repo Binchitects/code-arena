@@ -100,6 +100,45 @@ async fn the_chat_is_made_and_each_message_goes_after_the_last_arena_has() {
 }
 
 #[tokio::test]
+async fn a_held_session_makes_no_chat_and_once_a_project_is_chosen_its_chat_is_put_in_it_first() {
+    let (server, _seen) = arena().await;
+    Mock::given(method("PUT"))
+        .and(path("/api/code-arena/chats/chat-1/project"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    let (sync, _) = sync(&server, &store, &id);
+    let held = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let h = Arc::clone(&held);
+    sync.hold_while(Some(Arc::new(move |model: &str| {
+        (h.load(std::sync::atomic::Ordering::SeqCst) && model == "qwen").then(|| "Pick a project.".to_string())
+    })));
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(sync.chat_for("read the parser").await, None);
+    assert!(server.received_requests().await.unwrap_or_default().is_empty(), "nothing went to Arena");
+    held.store(false, std::sync::atomic::Ordering::SeqCst);
+    sync.put_in_on_make(Some("p-1".into()));
+    assert_eq!(sync.push().await, Pushed::Done);
+    let got: Vec<(String, String)> = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| (r.method.to_string(), r.url.path().to_string()))
+        .collect();
+    let at = |m: &str, p: &str| got.iter().position(|g| g.0 == m && g.1 == p);
+    let (made, put, sent) = (
+        at("POST", "/api/code-arena/chats"),
+        at("PUT", "/api/code-arena/chats/chat-1/project"),
+        at("POST", "/api/code-arena/chats/chat-1/messages"),
+    );
+    assert!(made < put && put < sent && made.is_some(), "{got:?}");
+}
+
+#[tokio::test]
 async fn the_summary_goes_once_arena_has_what_it_covers() {
     let (server, seen) = arena().await;
     let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));

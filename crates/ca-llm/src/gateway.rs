@@ -95,6 +95,8 @@ pub struct Gateway {
     pub router: crate::route::Router,
     /// What Arena's chat config says of thinking (its presets and default level), when it said it.
     arena_thinking: Option<std::sync::Arc<crate::thinking::Arena>>,
+    /// Arena's models held, and why (a Farzan project still to be chosen): shared by every clone, a sub-agent's too.
+    held: std::sync::Arc<std::sync::RwLock<Option<String>>>,
 }
 
 impl std::fmt::Debug for Gateway {
@@ -124,6 +126,7 @@ impl Gateway {
             agent: None,
             router: Default::default(),
             arena_thinking: None,
+            held: Default::default(),
         })
     }
 
@@ -208,6 +211,21 @@ impl Gateway {
 
     pub fn providers(&self) -> impl Iterator<Item = &Provider> {
         self.providers.iter().map(|(p, _)| p)
+    }
+
+    /// Arena's models held, with why (none: asked as ever): every clone of this gateway, a sub-agent's too, is.
+    pub fn hold(&self, why: Option<String>) {
+        if let Ok(mut h) = self.held.write() {
+            *h = why;
+        }
+    }
+
+    /// Why a request for this model is not sent: Arena's models are held and it is one of them.
+    pub fn held_for(&self, model: &str) -> Option<String> {
+        if !self.primary || self.route(model).is_some() {
+            return None;
+        }
+        self.held.read().ok().and_then(|h| h.clone())
     }
 
     /// Whether Arena's gateway is there.
@@ -462,6 +480,9 @@ impl Gateway {
 
     /// One request to one model, with its tries (see [`Gateway::complete`]).
     async fn complete_one(&self, request: &Request, sink: &mut dyn Sink) -> Result<Completion, Failed> {
+        if let Some(why) = self.held_for(&request.model) {
+            return Err(Failed { error: LlmError::Refused(why), another: Another::No });
+        }
         let (url, auth, body) = match self.route(&request.model) {
             Some((p, key, model)) => match p.kind {
                 Kind::OpenAi => (
@@ -618,6 +639,9 @@ impl Gateway {
         suffix: &str,
         tags: &[String],
     ) -> Result<(String, Usage), LlmError> {
+        if let Some(why) = self.held_for(model) {
+            return Err(LlmError::Refused(why));
+        }
         let (url, key, name) = match self.route(model) {
             Some((p, _, _)) if p.kind == Kind::Anthropic => {
                 return Err(LlmError::Refused(format!("{} has no code completion (/v1/completions)", p.name)));
@@ -1509,6 +1533,31 @@ mod tests {
             vec![ToolCall { id: "c1".into(), name: "read_file".into(), arguments: r#"{"path":"a.rs"}"#.into() }]
         );
         assert_eq!(c.usage, Usage { prompt: 100, cached: 80, completion: 20, reasoning: 0 });
+    }
+
+    #[tokio::test]
+    async fn a_held_gateway_asks_none_of_arenas_models_and_its_clones_are_held_too() {
+        let server = MockServer::start().await;
+        let mine = MockServer::start().await;
+        let g = {
+            let mut g = gateway(&server);
+            let local =
+                Provider::parse("local", &serde_json::json!({"kind": "openai", "url": mine.uri()})).expect("provider");
+            g.set_providers(vec![(local, Secret::new("sk-local"))]);
+            g
+        };
+        let clone = g.clone();
+        g.hold(Some("Pick a project first.".into()));
+        assert_eq!(clone.held_for("qwen").as_deref(), Some("Pick a project first."));
+        assert_eq!(clone.held_for("local:m1"), None, "the person's own providers are not held");
+        let req = Request { model: "qwen".into(), messages: vec![Message::user("hi")], ..Default::default() };
+        let err = clone.complete(&req, &mut Collect::default()).await.expect_err("held");
+        assert_eq!(err.to_string(), "Pick a project first.");
+        let err = clone.fill("qwen", "a.rs", "fn ", "", &[]).await.expect_err("held");
+        assert_eq!(err.to_string(), "Pick a project first.");
+        assert!(server.received_requests().await.unwrap_or_default().is_empty(), "nothing went to Arena");
+        g.hold(None);
+        assert_eq!(clone.held_for("qwen"), None);
     }
 
     #[tokio::test]
