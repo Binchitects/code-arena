@@ -5,18 +5,22 @@
 //! alone, a headless run), nobody is asked, and the command fails with words that say to run it in a terminal.
 //!
 //! Messages:
-//! - `root_password_here{}` [T]: a face that asks for a password in a field of its own (the window) is here.
+//! - `root_password_here{}` [T]: a face that asks for a password in a field of its own (the window) is here; it
+//!   says so again with every `state` it is sent. Its `bye` (it left) takes that back: with no such face left, the
+//!   questions waiting are answered as cancelled, and nobody is asked until one says it again.
 //! - Event `root_password{id, command}`: a command waits for sudo's password.
 //! - `root_password_answer{id, password}` or `root_password_answer{id, cancel: true}` [T]: the first face to answer
-//!   decides; every face is told `root_password_done{id}`, which a stopped turn also sends.
+//!   decides; every face is told `root_password_done{id}`, which a stopped turn also sends, and so does a question
+//!   nobody answered within [`WAIT`] (taken as cancelled: the command is not run).
 //! - `state` gains `root_passwords`: the questions still waiting, for a face that comes while one does.
 //!
 //! The password goes to sudo only: it is never said to the faces, kept, written to the log, the session or the
 //! history, given to a hook or the model, and the copy held here is wiped once given.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ca_tools::root::{Asker, Password};
 use serde_json::{Value, json};
@@ -34,11 +38,11 @@ impl Area for Here {
         &[("root_password_answer", Rule::Turn), ("root_password_here", Rule::Turn)];
 
     fn shared(sh: &Shared, m: &Value) -> bool {
-        let waiting = sh.kept.of::<Waiting>();
-        if crate::ide_ext::kind(m) == "root_password_here" {
-            waiting.here.store(true, Ordering::SeqCst);
-        } else if let Some(id) = m["id"].as_u64() {
-            answer(&waiting, &sh.out, id, m);
+        // `root_password_here` is taken with the face that said it ([`seen`]).
+        if crate::ide_ext::kind(m) == "root_password_answer"
+            && let Some(id) = m["id"].as_u64()
+        {
+            answer(&sh.kept.of::<Waiting>(), &sh.out, id, m);
         }
         true
     }
@@ -58,24 +62,36 @@ impl Area for Here {
     }
 }
 
+/// How long a question waits for its answer: as long as sudo itself waits for a password typed at a terminal. Past
+/// it the question is taken back and the command is not run.
+pub const WAIT: Duration = Duration::from_secs(5 * 60);
+
 /// Who asks for sudo's password here: the faces, when one that can ask in private is here.
 pub fn asker(sh: &Shared) -> Option<Asker> {
     let waiting = sh.kept.of::<Waiting>();
-    waiting
-        .here
-        .load(Ordering::SeqCst)
-        .then(|| Asker(Arc::new(Faces { waiting: waiting.clone(), out: sh.out.clone() })))
+    waiting.is_here().then(|| Asker(Arc::new(Faces { waiting: waiting.clone(), out: sh.out.clone(), within: WAIT })))
+}
+
+/// A face's message, with the face that sent it (none: the driver's own), as the driver reads it: one that can ask
+/// in private says so, and one that leaves (`bye`) is no longer asked.
+pub fn seen(sh: &Shared, face: Option<u64>, m: &Value) {
+    let Some(face) = face else { return };
+    match crate::ide_ext::kind(m) {
+        "root_password_here" => sh.kept.of::<Waiting>().came(face),
+        "bye" => sh.kept.of::<Waiting>().left(face, &sh.out),
+        _ => {}
+    }
 }
 
 /// A question waiting: who is told the answer, and the question as the faces were sent it.
 type Asked = HashMap<u64, (oneshot::Sender<Option<Zeroizing<String>>>, Value)>;
 
-/// The questions waiting for an answer, by id, and whether a face that can answer one is here.
+/// The questions waiting for an answer, by id, and the faces here that can answer one.
 #[derive(Default)]
 pub struct Waiting {
     next: AtomicU64,
     asked: Mutex<Asked>,
-    here: AtomicBool,
+    here: Mutex<HashSet<u64>>,
 }
 
 impl Waiting {
@@ -83,6 +99,31 @@ impl Waiting {
         match self.asked.lock() {
             Ok(mut g) => f(&mut g),
             Err(e) => f(&mut e.into_inner()),
+        }
+    }
+
+    fn is_here(&self) -> bool {
+        self.here.lock().map(|h| !h.is_empty()).unwrap_or(false)
+    }
+
+    fn came(&self, face: u64) {
+        if let Ok(mut h) = self.here.lock() {
+            h.insert(face);
+        }
+    }
+
+    /// A face left: with none that can answer left, the questions waiting are answered as cancelled (the faces told
+    /// each is done), so no command waits for a window that is gone.
+    fn left(&self, face: u64, out: &broadcast::Sender<String>) {
+        let none = self.here.lock().map(|mut h| h.remove(&face) && h.is_empty()).unwrap_or(false);
+        if !none {
+            return;
+        }
+        let gone: Vec<(u64, oneshot::Sender<Option<Zeroizing<String>>>)> =
+            self.with(|a| a.drain().map(|(id, (tell, _))| (id, tell)).collect());
+        for (id, tell) in gone {
+            let _ = tell.send(None);
+            send(out, json!({"type": "root_password_done", "id": id}));
         }
     }
 
@@ -116,10 +157,11 @@ fn answer(waiting: &Waiting, out: &broadcast::Sender<String>, id: u64, m: &Value
     }
 }
 
-/// Who asks: every face, the first to answer decides.
+/// Who asks: every face, the first to answer decides, within `within`.
 struct Faces {
     waiting: Arc<Waiting>,
     out: broadcast::Sender<String>,
+    within: Duration,
 }
 
 /// Takes a question away when its command stops waiting for it (the turn was stopped), and tells the faces.
@@ -145,7 +187,8 @@ impl Password for Faces {
         self.waiting.with(|w| w.insert(id, (tx, q.clone())));
         let _gone = Gone { faces: self, id };
         send(&self.out, q);
-        rx.await.ok().flatten()
+        // Unanswered in time (the window gone, or the person away): taken back, as if cancelled.
+        tokio::time::timeout(self.within, rx).await.ok().and_then(Result::ok).flatten()
     }
 }
 
@@ -161,11 +204,50 @@ mod tests {
         assert!(answer_of(&json!({"id": 1})).is_none());
     }
 
+    /// A question nobody answers in time is taken back, and the command is not run: the faces are told it is done.
+    #[tokio::test]
+    async fn a_question_nobody_answers_in_time_is_taken_back() {
+        let (out, mut heard) = broadcast::channel(16);
+        let waiting = Arc::new(Waiting::default());
+        let faces = Faces { waiting: waiting.clone(), out, within: Duration::from_millis(50) };
+        assert!(faces.ask("sudo apt update").await.is_none());
+        assert!(waiting.asked().is_empty());
+        let said: Vec<Value> =
+            std::iter::from_fn(|| heard.try_recv().ok()).map(|t| serde_json::from_str(&t).expect("json")).collect();
+        assert_eq!(said.last(), Some(&json!({"type": "root_password_done", "id": 1})), "{said:?}");
+    }
+
+    /// Once the last face that can ask has left, nobody is asked, and a question waiting is answered as cancelled.
+    #[tokio::test]
+    async fn with_the_window_gone_nobody_is_asked_and_a_waiting_question_ends() {
+        let (out, mut heard) = broadcast::channel(16);
+        let waiting = Arc::new(Waiting::default());
+        assert!(!waiting.is_here());
+        waiting.came(1);
+        waiting.came(2);
+        waiting.left(1, &out);
+        assert!(waiting.is_here(), "another window still asks");
+        let faces = Faces { waiting: waiting.clone(), out: out.clone(), within: WAIT };
+        let asking = faces.ask("sudo apt update");
+        tokio::pin!(asking);
+        tokio::select! {
+            _ = &mut asking => panic!("answered with nobody answering"),
+            said = heard.recv() => assert!(said.expect("asked").contains("\"root_password\"")),
+        }
+        waiting.left(2, &out);
+        assert!(!waiting.is_here());
+        assert!(asking.await.is_none(), "the command is not run");
+        let done: Value = serde_json::from_str(&heard.recv().await.expect("done")).expect("json");
+        assert_eq!(done, json!({"type": "root_password_done", "id": 1}));
+        waiting.came(3);
+        assert!(waiting.is_here(), "a window that comes back asks again");
+    }
+
     #[tokio::test]
     async fn the_question_says_the_command_and_the_answer_goes_to_the_command_alone() {
         let (out, mut heard) = broadcast::channel(16);
         let waiting = Arc::new(Waiting::default());
-        let faces = Faces { waiting: waiting.clone(), out: out.clone() };
+        let faces = Faces { waiting: waiting.clone(), out: out.clone(), within: WAIT };
         let asking = faces.ask("sudo apt update");
         tokio::pin!(asking);
         tokio::select! {

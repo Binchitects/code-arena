@@ -1683,6 +1683,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                 }
             }
         };
+        crate::ide_root::seen(&sh, face, &msg);
         if side.handle(&msg) {
             continue;
         }
@@ -2019,6 +2020,7 @@ async fn turn(
                     continue;
                 }
             };
+            crate::ide_root::seen(sh, face, &m);
             // `state{running: true}` with the thread before the turn, then the turn so far, in one go: the face that
             // asked (every face, at the driver's own ask) draws its thread again from them (one that saw the turn as
             // well, so none shows it twice); the others go on with the thread they have.

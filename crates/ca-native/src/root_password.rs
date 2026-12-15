@@ -3,7 +3,7 @@
 //! open wait their turn; one answered from another face or taken back (`root_password_done`) closes the box. Escape
 //! answers it cancelled, and the command is not run.
 //!
-//! Messages: `root_password_here{}` out once at start (this window can ask in private); `root_password{id,
+//! Messages: `root_password_here{}` out at start and with every `state` (this window can ask in private); `root_password{id,
 //! command}` and `root_password_done{id}` in, the waiting ones in `state.root_passwords`; `root_password_answer{id,
 //! password}` or `root_password_answer{id, cancel: true}` out. The password goes in that one message to the session,
 //! which gives it to sudo alone.
@@ -118,6 +118,8 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             true
         }
         "state" => {
+            // Said again with every state: a session that lost this window (it came back) asks it again.
+            send(json!({"type": "root_password_here"}));
             let asked: Vec<Question> =
                 m["root_passwords"].as_array().into_iter().flatten().filter_map(Question::of).collect();
             if !asked.is_empty() {
@@ -146,5 +148,17 @@ mod tests {
         let mut w = vec![q.clone()];
         arrived(&mut w, q);
         assert_eq!(w.len(), 1, "a question asked again by state waits once");
+    }
+
+    #[test]
+    fn the_window_says_it_asks_with_every_state_so_a_session_that_lost_it_asks_it_again() {
+        let ui = Ui::new();
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let send: Send = {
+            let sent = sent.clone();
+            std::rc::Rc::new(move |v: Value| sent.borrow_mut().push(v))
+        };
+        assert!(!take(ui, &json!({"type": "state", "root_passwords": []}), &send), "state is the others' too");
+        assert_eq!(sent.borrow().as_slice(), [json!({"type": "root_password_here"})]);
     }
 }
