@@ -346,10 +346,11 @@ async fn shell(ctx: &mut Ctx<'_>, cmd: &str) {
     }
     let run = own_line(&ctx.p.agent.ctx, cmd, crate::ide_root::asker(ctx.sh));
     if run.as_root {
-        let (sh, cmd) = (ctx.sh.clone(), cmd.to_string());
+        let (sh, cmd, session) = (ctx.sh.clone(), cmd.to_string(), ctx.sh.session.clone());
         tokio::spawn(async move {
             let o = ca_tools::RunShell::run_line(&cmd, &run).await;
-            sh.post(json!({"type": "_own_line", "command": cmd, "output": o.text}));
+            // With the session it was run in: another may be open by the time it ends.
+            sh.post(json!({"type": "_own_line", "command": cmd, "output": o.text, "session": session}));
         });
         return;
     }
@@ -366,10 +367,20 @@ pub(crate) fn own_line(base: &ca_tools::Context, cmd: &str, asker: Option<ca_too
     c
 }
 
-/// A `!command` run as root ended: said, and read by the model with the next message.
+/// A `!command` run as root ended: said, and read by the model with the next message, when the session it was run
+/// in is still the one open; else only shown, as that session's.
 pub(crate) fn own_line_ended(ctx: &mut Ctx<'_>, m: &Value) {
-    let cmd = m["command"].as_str().unwrap_or("");
-    said_own_line(ctx, cmd, m["output"].as_str().unwrap_or(""));
+    let (cmd, output) = (m["command"].as_str().unwrap_or(""), m["output"].as_str().unwrap_or(""));
+    if ran_in(m, &ctx.sh.session) {
+        said_own_line(ctx, cmd, output);
+    } else {
+        say(&ctx.sh.out, &format!("$ {cmd} (run in another session, which keeps nothing of it)\n{}", shown(output)));
+    }
+}
+
+/// Whether a `!command` that ended (`_own_line`) was run in this session.
+fn ran_in(m: &Value, session: &str) -> bool {
+    m["session"].as_str() == Some(session)
 }
 
 fn said_own_line(ctx: &mut Ctx<'_>, cmd: &str, output: &str) {
@@ -519,6 +530,14 @@ mod tests {
         async fn ask(&self, _command: &str) -> Option<zeroize::Zeroizing<String>> {
             None
         }
+    }
+
+    #[test]
+    fn a_root_lines_output_is_the_sessions_it_was_run_in() {
+        let ended = json!({"type": "_own_line", "command": "sudo id", "output": "uid=0", "session": "s1"});
+        assert!(ran_in(&ended, "s1"));
+        assert!(!ran_in(&ended, "s2"), "a new or resumed session is not noted it");
+        assert!(!ran_in(&json!({"type": "_own_line", "command": "sudo id"}), "s1"));
     }
 
     #[test]
