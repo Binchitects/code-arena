@@ -335,6 +335,10 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         Some(said) => format!("{said}\n\n{prompt}"),
         None => prompt,
     };
+    // With Farzan: no run on Arena's models, nothing sent to Arena, until the folder or the session has a project.
+    if let Some(why) = crate::projects::refusal(&p) {
+        anyhow::bail!("{why} {}", crate::projects::UNATTENDED);
+    }
     let mut progress = Progress::new(ui, args.output == OutputFormat::Text);
     progress.plan = vec![p.agent.ctx.plan.clone()];
     session::begin_turn(&mut p, ui, &prompt).await;

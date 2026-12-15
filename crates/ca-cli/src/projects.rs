@@ -1,7 +1,15 @@
 //! Projects and assistants, from Arena (the managed edition): `/projects` and `/project` put the session's chat in
 //! one of the person's projects (its goals and tasks then the model's to keep true to the work, with `project_plan`,
 //! `project_goal` and `project_task`, on an Arena that has project work); `/assistant` works as one of theirs.
+//!
+//! Signed in to Farzan (Arena) on an Arena that has projects, a session on Arena's models needs a project before
+//! anything is asked of them or sent to Arena ([`start`]): the one picked for the session, else the one last picked
+//! in its folder (both kept in the data folder's `arena-projects.json`, never in a project's files), else
+//! `arena.project`. Until then the gateway asks none of Arena's models, the chat sync makes no chat, and each face
+//! refuses the message with [`NEEDED`] and asks for one ([`refusal`]). The person's own providers' models need none.
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ca_arena::projects::Work;
@@ -11,6 +19,157 @@ use ca_tools::{Context, Kind, Output, Tool};
 use serde_json::{Value, json};
 
 use crate::session::Prepared;
+
+/// Said while a session on Arena's models has no Farzan project.
+pub const NEEDED: &str = "Pick a Farzan project for this session first: nothing is asked of Arena's models or sent to Arena until it is in one. /projects lists yours, /project N puts it in one (remembered for this folder), /project new NAME makes one. A session on one of your own providers' models needs none.";
+
+/// Said too to a run nobody watches (`-p`, a schedule's).
+pub const UNATTENDED: &str = "A run nobody watches takes the project last picked in its folder (code-arena chat there, then /project N), else arena.project (ARENA_PROJECT), by its id.";
+
+/// A Farzan project picked for sessions: its id and name.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Chosen {
+    pub id: String,
+    pub name: String,
+}
+
+/// The session's Farzan project, and whether it needs one.
+#[derive(Debug, Clone, Default)]
+pub struct Choice {
+    /// Signed in to Farzan, on an Arena that has projects (or not known not to): a session on its models needs one.
+    pub needed: bool,
+    pub chosen: Option<Chosen>,
+    /// Where the choices are kept: the data folder.
+    pub data: PathBuf,
+    /// Arena, to list and make projects with when the session has no chat sync (kept here only).
+    pub arena: Option<ca_arena::ArenaClient>,
+}
+
+/// The choices kept: by session, and the last one picked in each folder.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct Kept {
+    #[serde(default)]
+    sessions: BTreeMap<String, Chosen>,
+    #[serde(default)]
+    folders: BTreeMap<String, Chosen>,
+}
+
+fn kept_file(data: &Path) -> PathBuf {
+    data.join("arena-projects.json")
+}
+
+fn read_kept(data: &Path) -> Kept {
+    std::fs::read_to_string(kept_file(data)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// The session's project, else its folder's last.
+pub fn remembered(data: &Path, session: &str, folder: &str) -> Option<Chosen> {
+    let mut k = read_kept(data);
+    k.sessions.remove(session).or_else(|| k.folders.remove(folder))
+}
+
+/// The session's project as kept (none: it was never put in one here).
+pub fn of_session(data: &Path, session: &str) -> Option<Chosen> {
+    read_kept(data).sessions.remove(session)
+}
+
+/// The session put in a project, which its folder's next sessions take too; none: neither is in one.
+pub fn remember(data: &Path, session: &str, folder: &str, chosen: Option<&Chosen>) {
+    let mut k = read_kept(data);
+    match chosen {
+        Some(c) => {
+            k.sessions.insert(session.to_string(), c.clone());
+            k.folders.insert(folder.to_string(), c.clone());
+        }
+        None => {
+            k.sessions.remove(session);
+            k.folders.remove(folder);
+        }
+    }
+    let file = kept_file(data);
+    let _ = std::fs::create_dir_all(data);
+    let part = file.with_extension("json.part");
+    if std::fs::write(&part, serde_json::to_string_pretty(&k).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(&part, &file);
+    }
+}
+
+/// Whether a session here on Arena's models needs a Farzan project: signed in to Farzan, on an Arena not known to
+/// lack projects (or to keep them from the person).
+pub fn needed(app: &crate::app::App) -> bool {
+    if app.edition() != ca_settings::Edition::Managed {
+        return false;
+    }
+    let Ok(arena) = app.arena() else { return false };
+    let kept = ca_arena::Kept::read(&ca_arena::Kept::file(&app.paths.servers_dir(), arena.base()));
+    !kept.is_some_and(|k| {
+        matches!(
+            k.capabilities.state(ca_arena::Feature::Projects),
+            ca_arena::State::Absent | ca_arena::State::Off(_) | ca_arena::State::Denied(_)
+        )
+    })
+}
+
+/// At a session's start: its project (its own, else its folder's last, else `arena.project`), or, when it needs one
+/// and has none, Arena's models and its chat held until one is picked.
+pub fn start(p: &mut Prepared, app: &crate::app::App) {
+    let needed = needed(app);
+    p.project = Choice {
+        needed,
+        chosen: None,
+        data: app.paths.data.clone(),
+        arena: if needed { app.arena().ok() } else { None },
+    };
+    if !needed {
+        return;
+    }
+    let chosen = remembered(&app.paths.data, &p.session, &p.folder).or_else(|| {
+        let id = app.settings.string(&ca_settings::schema::ARENA_PROJECT)?.trim().to_string();
+        (!id.is_empty()).then(|| Chosen { name: id.clone(), id })
+    });
+    if let Some(sync) = &p.sync {
+        let gateway = p.agent.gateway.clone();
+        sync.hold_while(Some(Arc::new(move |model: &str| gateway.held_for(model))));
+    }
+    // An Arena whose projects are not known yet is asked in the background (as the chat sync asks it): one without
+    // them, or that keeps them from the person, lets the session go on without one.
+    if chosen.is_none()
+        && let (Some(arena), Ok(rt)) = (p.project.arena.clone(), tokio::runtime::Handle::try_current())
+    {
+        let (gateway, file) = (p.agent.gateway.clone(), ca_arena::Kept::file(&app.paths.servers_dir(), arena.base()));
+        rt.spawn(async move {
+            if let Ok(caps) = arena.capabilities_kept(&file).await
+                && !matches!(caps.state(ca_arena::Feature::Projects), ca_arena::State::On | ca_arena::State::Unknown(_))
+            {
+                gateway.hold(None);
+            }
+        });
+    }
+    set(p, chosen);
+}
+
+/// The session's project from now on: Arena's models held while it needs one and has none, its chat made in it.
+fn set(p: &mut Prepared, chosen: Option<Chosen>) {
+    p.agent.gateway.hold((p.project.needed && chosen.is_none()).then(|| NEEDED.to_string()));
+    if let Some(sync) = &p.sync {
+        sync.put_in_on_make(chosen.as_ref().map(|c| c.id.clone()));
+    }
+    p.agent.tags.retain(|t| !t.starts_with("project:"));
+    if let Some(c) = &chosen {
+        p.agent.tags.push(format!("project:{}", c.id));
+    }
+    p.project.chosen = chosen;
+}
+
+/// Why the session's next message is not sent: it is on Arena's models and needs a project it has not.
+pub fn refusal(p: &Prepared) -> Option<String> {
+    p.agent.gateway.held_for(&p.agent.model)
+}
+
+/// Arena, to list and make projects with: the chat sync's, else the session's own.
+fn arena_of(p: &Prepared) -> Option<ca_arena::ArenaClient> {
+    p.sync.as_ref().map(|s| s.arena().clone()).or_else(|| p.project.arena.clone())
+}
 
 /// One of the project's functions, called in Arena.
 pub struct ProjectTool {
@@ -115,29 +274,29 @@ pub async fn take_up(p: &mut Prepared, said: bool) -> Option<Work> {
             p.agent.note(format!("(Code Arena: {})", w.instructions));
         }
         p.agent.tags = vec![format!("chat:{chat}"), format!("project:{}", w.project.id)];
+        // A chat Arena keeps in a project: the session is in it here too.
+        if p.project.chosen.as_ref().is_none_or(|c| c.id != w.project.id) {
+            let chosen = Chosen { id: w.project.id.clone(), name: w.project.name.clone() };
+            remember(&p.project.data.clone(), &p.session.clone(), &p.folder.clone(), Some(&chosen));
+            set(p, Some(chosen));
+        }
     } else {
         p.agent.tags = vec![format!("chat:{chat}")];
+        p.agent.tags.extend(p.project.chosen.as_ref().map(|c| format!("project:{}", c.id)));
     }
     work
 }
 
 /// `/project new NAME [: DESCRIPTION]`: a project of the person's in Arena with this repository in it, and this session
 /// in it.
-async fn make(
-    p: &mut Prepared,
-    arena: &ca_arena::ArenaClient,
-    sync: &Arc<ca_sync::ChatSync>,
-    key: &str,
-    words: &str,
-) -> String {
-    make_global(p, arena, sync, key, words, false).await.unwrap_or_else(|e| e)
+async fn make(p: &mut Prepared, arena: &ca_arena::ArenaClient, key: &str, words: &str) -> String {
+    make_global(p, arena, key, words, false).await.unwrap_or_else(|e| e)
 }
 
 /// As `/project new`, and global when asked: what is said of it, or (as an error) why Arena did not make it.
 pub async fn make_global(
     p: &mut Prepared,
     arena: &ca_arena::ArenaClient,
-    sync: &ca_sync::ChatSync,
     key: &str,
     words: &str,
     global: bool,
@@ -154,21 +313,14 @@ pub async fn make_global(
         Ok(id) => id,
         Err(e) => return Err(format!("Arena did not make it: {e}")),
     };
-    let mut said = vec![format!(
+    let made = format!(
         "Made the project {name}{} in Arena.",
         repo.as_ref().map(|(path, _)| format!(" with {path} in it")).unwrap_or_default()
-    )];
-    match sync.ensure_chat().await {
-        Some(chat) => match arena.move_chat(&chat, Some(&id)).await {
-            Ok(()) => {
-                take_up(p, true).await;
-                said.push("This session is in it now: /project show shows it.".into());
-            }
-            Err(e) => said.push(format!("This session could not go in it: {e}")),
-        },
-        None => said.push("Say something first, then /project N puts this session in it.".into()),
-    }
-    Ok(said.join(" "))
+    );
+    Ok(match put_in(p, Some((&id, name))).await {
+        Ok(said) => format!("{made} {said}"),
+        Err(e) => format!("{made} This session could not go in it: {e}"),
+    })
 }
 
 /// A project as its page has it, in lines.
@@ -217,25 +369,28 @@ fn task_line(t: &ca_arena::projects::ViewTask) -> String {
 
 /// `/projects`, `/project`, `/project N|NAME`, `/project off`.
 pub async fn command(name: &str, rest: &str, p: &mut Prepared) -> String {
-    let Some(sync) = p.sync.clone() else { return "Projects are Arena's: sign in to it first.".into() };
-    let arena = sync.arena().clone();
+    let Some(arena) = arena_of(p) else { return "Projects are Arena's: sign in to it first.".into() };
     let key = ca_memory::keys::project_key(p.agent.ctx.workspace.root());
     if name == "/project"
         && let Some(words) = rest.strip_prefix("new ").map(str::trim).filter(|w| !w.is_empty())
     {
-        return make(p, &arena, &sync, &key, words).await;
+        return make(p, &arena, &key, words).await;
     }
+    let chat = p.sync.as_ref().and_then(|s| s.chat_id());
     if name == "/project" && rest == "show" {
-        let Some(chat) = sync.chat_id() else {
-            return "This session is in no project (it has no chat in Arena yet).".into();
+        let id = match &chat {
+            Some(chat) => match arena.project_work(chat).await {
+                Ok(w) => w.map(|w| w.project.id),
+                Err(e) => return e.to_string(),
+            },
+            None => p.project.chosen.as_ref().map(|c| c.id.clone()),
         };
-        return match arena.project_work(&chat).await {
-            Ok(Some(w)) => match arena.project_view(&w.project.id).await {
+        return match id {
+            Some(id) => match arena.project_view(&id).await {
                 Ok(v) => shown(&v),
                 Err(e) => e.to_string(),
             },
-            Ok(None) => "This session is in no project: /projects lists them, /project new NAME makes one.".into(),
-            Err(e) => e.to_string(),
+            None => "This session is in no project: /projects lists them, /project new NAME makes one.".into(),
         };
     }
     let list = match arena.projects(Some(&key)).await {
@@ -243,10 +398,11 @@ pub async fn command(name: &str, rest: &str, p: &mut Prepared) -> String {
         Err(e) => return e.to_string(),
     };
     if name == "/projects" || (name == "/project" && rest.is_empty()) {
-        let current = match sync.chat_id() {
-            Some(c) => arena.project_work(&c).await.ok().flatten().map(|w| w.project.name),
+        let current = match &chat {
+            Some(c) => arena.project_work(c).await.ok().flatten().map(|w| w.project.name),
             None => None,
-        };
+        }
+        .or_else(|| p.project.chosen.as_ref().map(|c| c.name.clone()));
         let mut out = vec![match &current {
             Some(n) => format!("This session is in the project {n}."),
             None => "This session is in no project.".into(),
@@ -273,26 +429,36 @@ pub async fn command(name: &str, rest: &str, p: &mut Prepared) -> String {
             },
         }
     };
-    put_in(p, &sync, chosen.as_ref().map(|c| (c.id.as_str(), c.name.as_str()))).await.unwrap_or_else(|e| e)
+    put_in(p, chosen.as_ref().map(|c| (c.id.as_str(), c.name.as_str()))).await.unwrap_or_else(|e| e)
 }
 
-/// The session's chat put in this project (its id and name), or in none: what is said of it, or why it could not.
-pub async fn put_in(
-    p: &mut Prepared,
-    sync: &ca_sync::ChatSync,
-    chosen: Option<(&str, &str)>,
-) -> Result<String, String> {
-    let Some(chat) = sync.ensure_chat().await else {
-        return Err("This session has no chat in Arena yet: say something first.".into());
-    };
-    sync.arena().move_chat(&chat, chosen.map(|c| c.0)).await.map_err(|e| e.to_string())?;
-    let work = take_up(p, true).await;
+/// The session put in this project (its id and name), or in none, and its folder's next sessions with it: its chat
+/// in Arena now, or made in it with its first message. What is said of it, or why it could not.
+pub async fn put_in(p: &mut Prepared, chosen: Option<(&str, &str)>) -> Result<String, String> {
+    let chosen = chosen.map(|(id, name)| Chosen { id: id.to_string(), name: name.to_string() });
+    let chat = p.sync.as_ref().and_then(|s| s.chat_id());
+    if let (Some(sync), Some(chat)) = (&p.sync, &chat) {
+        sync.arena().move_chat(chat, chosen.as_ref().map(|c| c.id.as_str())).await.map_err(|e| e.to_string())?;
+    }
+    remember(&p.project.data.clone(), &p.session.clone(), &p.folder.clone(), chosen.as_ref());
+    set(p, chosen.clone());
+    let work = if chat.is_some() { take_up(p, true).await } else { None };
     Ok(match (chosen, work) {
-        (None, _) => "This session is in no project now.".into(),
-        (Some((_, name)), Some(w)) if !w.functions.is_empty() => {
-            format!("This session is in {name} now: the model keeps its goals and tasks ({}).", w.functions.join(", "))
+        (None, _) if p.project.needed => {
+            "This session is in no project now: Arena's models are asked nothing until it is in one (/projects).".into()
         }
-        (Some((_, name)), _) => format!("This session is in {name} now."),
+        (None, _) => "This session is in no project now.".into(),
+        (Some(c), Some(w)) if !w.functions.is_empty() => {
+            format!(
+                "This session is in {} now: the model keeps its goals and tasks ({}).",
+                c.name,
+                w.functions.join(", ")
+            )
+        }
+        (Some(c), _) if chat.is_none() && p.sync.is_some() => {
+            format!("This session is in {} now: its chat in Arena is made in it with the first message.", c.name)
+        }
+        (Some(c), _) => format!("This session is in {} now.", c.name),
     })
 }
 
@@ -429,6 +595,23 @@ pub fn work_as(p: &mut Prepared, sync: &ca_sync::ChatSync, chosen: &ca_arena::pr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_picked_is_the_sessions_and_its_folders_next_and_none_forgets_both() {
+        let d = tempfile::tempdir().expect("temp");
+        let pay = Chosen { id: "p-1".into(), name: "Payments".into() };
+        assert_eq!(remembered(d.path(), "s1", "/w"), None);
+        remember(d.path(), "s1", "/w", Some(&pay));
+        assert_eq!(remembered(d.path(), "s1", "/w"), Some(pay.clone()));
+        assert_eq!(remembered(d.path(), "s2", "/w"), Some(pay.clone()), "the folder's next session");
+        assert_eq!(remembered(d.path(), "s2", "/other"), None);
+        let docs = Chosen { id: "p-2".into(), name: "Docs".into() };
+        remember(d.path(), "s2", "/w", Some(&docs));
+        assert_eq!(remembered(d.path(), "s1", "/w"), Some(pay), "a session keeps its own");
+        assert_eq!(of_session(d.path(), "s3"), None);
+        remember(d.path(), "s2", "/w", None);
+        assert_eq!(remembered(d.path(), "s2", "/w"), None);
+    }
 
     struct Fake(&'static str, Option<&'static str>);
     #[async_trait::async_trait]

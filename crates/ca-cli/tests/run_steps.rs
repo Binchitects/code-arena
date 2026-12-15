@@ -92,6 +92,7 @@ async fn run(project: &Path, mode: &str, check: &str, permissions: Value) -> (St
         .arg(project)
         .env("ARENA_URL", "https://arena.example")
         .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_PROJECT", "p-test")
         .env("ARENA_GATEWAY_URL", gateway.uri())
         .env("ARENA_MODEL", "qwen")
         .output()

@@ -107,6 +107,7 @@ async fn session(
     c.args(["-p", prompt, "--mode", "yolo", "-C"])
         .arg(project)
         .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_PROJECT", "p-test")
         .env("ARENA_GATEWAY_URL", gateway.uri())
         .env("ARENA_MODEL", "qwen");
     match arena {

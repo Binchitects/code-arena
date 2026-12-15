@@ -37,6 +37,7 @@ async fn ide(home: &Path, folder: &Path, gateway: &str, args: &[&str]) -> (Kill,
         .arg(folder)
         .env("ARENA_URL", "https://arena.example")
         .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_PROJECT", "p-test")
         .env("ARENA_GATEWAY_URL", gateway)
         .env("ARENA_MODEL", "qwen")
         .stderr(std::process::Stdio::piped())

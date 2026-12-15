@@ -73,6 +73,7 @@ async fn cat(person: &Path, hide: Option<&std::ffi::OsStr>) -> (String, String, 
         .arg(project.path())
         .env("ARENA_URL", "https://arena.example")
         .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_PROJECT", "p-test")
         .env("ARENA_GATEWAY_URL", gateway.uri())
         .env("ARENA_MODEL", "qwen")
         .output()

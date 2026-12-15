@@ -24,6 +24,7 @@ fn code_arena(home: &std::path::Path) -> Command {
 fn signed_in(c: &mut Command, gateway: &str) {
     c.env("ARENA_URL", "https://arena.example")
         .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_PROJECT", "p-test")
         .env("ARENA_GATEWAY_URL", gateway)
         .env("ARENA_MODEL", "qwen");
 }

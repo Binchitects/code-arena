@@ -24,6 +24,7 @@ fn with_gateway(home: &Path, gateway: &str) -> Command {
     let mut c = code_arena(home);
     c.env("ARENA_URL", "http://127.0.0.1:1")
         .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_PROJECT", "p-test")
         .env("ARENA_GATEWAY_URL", gateway)
         .env("ARENA_MODEL", "qwen");
     c

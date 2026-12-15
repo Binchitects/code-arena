@@ -22,6 +22,12 @@ A new, modern and robust look and feel for Code Arena: the web IDE, the native w
 ## Next step
 See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a backend and look at its chat and workbench pages in both themes.
 
+## 1.7.0 (branch v17, unreleased)
+- Plugins: a project's files turn on no plugin and no longer decide which manifests name one (read with the person's own `compat.agents`).
+- Hooks: a guard that does not answer blocks; output bounded. Hooks written for Claude Code or Codex get `tool_input.file_path` and `last_assistant_message`, comma-listed matchers; other handler types are said (and block with `onFailure: "block"`); `if` and `async` are said as not read.
+- Farzan projects: a session on Arena's models needs one before anything is sent (gateway and chat sync hold; IDE, terminal, `-p` and schedules refuse and ask). Kept per session and folder in the data folder; `arena.project` / `ARENA_PROJECT` for unattended runs.
+- Open: hook dialect translation of `tool_name` and argument keys, Codex `hooks.json`, the six missing hook events; the web face shows the refusal's words but has no project picker of its own; a session with no Farzan project still asks Arena for its account, models, memory and skills at start.
+
 ## 1.6.1
 - Hooks: several answers take the most restrictive; exit 2 always blocks; a hook's input is written within its time limit; `args` run without a shell and are listed.
 - Trust: a project's `compat.agents` no longer turns on the home folder's hooks or status line; `/hooks trust` takes only what was listed.

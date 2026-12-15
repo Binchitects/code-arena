@@ -59,6 +59,7 @@ async fn ide_on(home: &Path, folder: &Path, arena: &str, gateway: &str, model: O
         .arg(folder)
         .env("ARENA_URL", arena)
         .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_PROJECT", "p-test")
         .env("ARENA_GATEWAY_URL", gateway)
         .stderr(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())

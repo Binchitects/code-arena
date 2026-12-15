@@ -43,17 +43,17 @@ pub struct Here;
 /// Said when nothing is signed in to Arena.
 const SIGNED_OUT_ASSISTANTS: &str = "Sign in to Arena to work as one of your assistants.";
 const SIGNED_OUT_PROJECTS: &str = "Sign in to Arena to see your projects and put this session in one.";
-/// Said when Arena is signed in to but the session's chat is not kept there, so no project can hold it.
-const NOT_SYNCED: &str = "This session's chat is not kept in Arena (arena.syncChats is off), so it cannot be put in a \
-                          project.";
 
-/// The session's chat in Arena, else why there is none: not signed in, or chats not kept there.
-fn sync_of(ctx: &Ctx<'_>) -> Result<Arc<ChatSync>, String> {
-    match (&ctx.p.sync, &ctx.sh.arena) {
-        (Some(sync), _) => Ok(sync.clone()),
-        (None, Some(_)) => Err(NOT_SYNCED.into()),
-        (None, None) => Err(SIGNED_OUT_PROJECTS.into()),
-    }
+/// Arena, to list and make projects with: the chat sync's, else the session's or the window's own (a session kept
+/// here only is put in a project all the same).
+fn arena_of(ctx: &Ctx<'_>) -> Result<ArenaClient, String> {
+    ctx.p
+        .sync
+        .as_ref()
+        .map(|s| s.arena().clone())
+        .or_else(|| ctx.p.project.arena.clone())
+        .or_else(|| ctx.sh.arena.clone())
+        .ok_or_else(|| SIGNED_OUT_PROJECTS.to_string())
 }
 
 /// The assistant a session works as: the session's id, the assistant's id and name.
@@ -84,6 +84,8 @@ struct Asked {
     session: String,
     /// This folder's repository, as Arena keys it.
     key: String,
+    /// The Farzan project the session was put in here (its chat may not be made yet).
+    chosen: Option<crate::projects::Chosen>,
 }
 
 impl Asked {
@@ -95,6 +97,7 @@ impl Asked {
             kept: sh.kept.clone(),
             session: sh.session.clone(),
             key: ca_memory::keys::project_key(sh.workspace.root()),
+            chosen: crate::projects::of_session(&sh.paths.data, &sh.session),
         }
     }
 }
@@ -348,37 +351,36 @@ async fn chosen_project(ctx: &mut Ctx<'_>, words: &str) -> Result<Option<String>
 
 /// The session's chat put in this project (by its id), or in none: what is said of it.
 async fn set_project(ctx: &mut Ctx<'_>, id: Option<&str>) -> Result<String, String> {
-    let sync = sync_of(ctx)?;
-    let Some(id) = id else { return crate::projects::put_in(ctx.p, &sync, None).await };
+    let arena = arena_of(ctx)?;
+    let Some(id) = id else { return crate::projects::put_in(ctx.p, None).await };
     let key = ca_memory::keys::project_key(ctx.p.agent.ctx.workspace.root());
-    let list = sync.arena().projects(Some(&key)).await.map_err(|e| e.to_string())?.projects;
+    let list = arena.projects(Some(&key)).await.map_err(|e| e.to_string())?.projects;
     let name = list
         .iter()
         .find(|p| p.id == id)
         .map(|p| p.name.clone())
         .ok_or("That project is not one you may put a session in (it may be archived, or you only see it).")?;
-    crate::projects::put_in(ctx.p, &sync, Some((id, &name))).await
+    crate::projects::put_in(ctx.p, Some((id, &name))).await
 }
 
 /// The session's chat taken out of this project: only when it is in it (another project's tab takes nothing out).
 async fn take_out(ctx: &mut Ctx<'_>, id: &str) -> Result<String, String> {
-    let sync = sync_of(ctx)?;
-    let work = match sync.chat_id() {
-        Some(chat) => sync.arena().project_work(&chat).await.map_err(|e| e.to_string())?,
-        None => None,
+    let arena = arena_of(ctx)?;
+    let work = match ctx.p.sync.as_ref().and_then(|s| s.chat_id()) {
+        Some(chat) => arena.project_work(&chat).await.map_err(|e| e.to_string())?.map(|w| w.project.id),
+        None => ctx.p.project.chosen.as_ref().map(|c| c.id.clone()),
     };
-    if work.is_none_or(|w| w.project.id != id) {
+    if work.is_none_or(|w| w != id) {
         return Err("This session is not in that project.".into());
     }
-    crate::projects::put_in(ctx.p, &sync, None).await
+    crate::projects::put_in(ctx.p, None).await
 }
 
 /// A project of the person's made, with this folder's repository and this session in it.
 async fn new_project(ctx: &mut Ctx<'_>, words: &str, global: bool) -> Result<String, String> {
-    let sync = sync_of(ctx)?;
+    let arena = arena_of(ctx)?;
     let key = ca_memory::keys::project_key(ctx.p.agent.ctx.workspace.root());
-    let arena = sync.arena().clone();
-    crate::projects::make_global(ctx.p, &arena, &sync, &key, words, global).await
+    crate::projects::make_global(ctx.p, &arena, &key, words, global).await
 }
 
 /// A project as the view lists it.
@@ -452,6 +454,8 @@ async fn projects_reply(asked: &Asked, scope: &str, query: &str) -> Value {
     v["can_global"] = json!(may.create && may.global);
     if let Some(w) = work {
         v["current"] = json!({"id": w.project.id, "name": w.project.name});
+    } else if let Some(c) = &asked.chosen {
+        v["current"] = json!({"id": c.id, "name": c.name});
     }
     v
 }

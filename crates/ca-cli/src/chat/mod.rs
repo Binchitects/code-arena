@@ -345,7 +345,8 @@ fn help() -> &'static str {
 /checklist [N|NAME|off]  your checklists; turn one on (the model ticks each item), tick N, new NAME: a; b, edit N: a; b, delete N\n\
 /memory [forget N]    what is remembered (Arena's, else this machine's); forget N forgets one\n\
 /remember [--person] TEXT  keep a memory for this project (or, with --person, for every project)\n\
-/projects             your projects in Arena; /project N puts this session in one (off: none)\n\
+/projects             your projects in Arena; /project N puts this session in one (off: none), and the folder's\n\
+                      next sessions; on Arena's models a session needs one before anything is sent\n\
 /project new NAME[: WHAT]  makes a project in Arena with this repository, and puts this session in it\n\
 /project show         the session's project: its repositories, goals and tasks\n\
 /assistant [N|off]    your assistants in Arena; work as one\n\
@@ -554,6 +555,13 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             Some(s) => format!("{s}\n\n{line}"),
             None => line.clone(),
         };
+        // With Farzan: nothing goes to Arena's models or to Arena until the session is in a project; its list is
+        // shown to pick from.
+        if let Some(why) = crate::projects::refusal(&p) {
+            ui.say(&ui.yellow(&why));
+            ui.say(&crate::projects::command("/projects", "", &mut p).await);
+            continue;
+        }
         let auto_commit = app.settings.bool(&ca_settings::schema::AUTO_COMMIT);
         let dirty_before = if auto_commit { crate::commit::dirty(&p).await } else { vec![] };
         session::begin_turn(&mut p, ui, &message).await;

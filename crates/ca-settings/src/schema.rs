@@ -402,6 +402,16 @@ pub static SYNC_CHATS: Setting = Setting {
     section: "Arena",
 };
 
+pub static ARENA_PROJECT: Setting = Setting {
+    key: "arena.project",
+    kind: Kind::String,
+    default: "null",
+    description: "With a Farzan (Arena) account, a session on Arena's models needs a Farzan project before anything is asked of the model or sent to Arena: the one picked for the session, else the one last picked in its folder (/projects, or the Project picker the window opens), else this one, by its id. For runs nobody watches (-p, schedules) in a folder where none was picked.",
+    scope: Scope::User,
+    env: Some("ARENA_PROJECT"),
+    section: "Arena",
+};
+
 pub static PROJECT_MEMORY: Setting = Setting {
     key: "memory.project",
     kind: Kind::Bool,
@@ -721,6 +731,7 @@ pub static ALL: &[&Setting] = &[
     &TOOL_MODE,
     &SERVER_WAIT,
     &SYNC_CHATS,
+    &ARENA_PROJECT,
     &PROJECT_MEMORY,
     &BUILTIN_SKILLS,
     &PLAN_SECOND_READING,

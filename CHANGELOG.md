@@ -79,6 +79,18 @@ Sections used:
   as "has no command"); one that says `"onFailure": "block"` blocks the calls, prompts or commits it guards. A
   hook's `if` and `async` are said as not read: the hook runs for every call it matches, and is waited for.
 
+- **With a Farzan account, a session works in a Farzan project.** On Arena's models nothing is asked of the model,
+  and no chat is made in Arena, until the session is in one of your Farzan projects: the window gives the message
+  back and opens the Project picker, `code-arena chat` lists your projects (`/project N` picks one, `/project new
+  NAME` makes one), and `-p` and schedules end with an error that says how, having sent nothing. A project picked is
+  kept for the session and taken by the folder's next sessions (in Code Arena's data folder, never in a project's
+  files), a chat in a project counts there when taken up, and `arena.project` (`ARENA_PROJECT`) names one, by its
+  id, for a folder where none was picked. A session's chat in Arena is made in its project before anything is sent
+  to it, and its requests are tagged with it. Sessions on your own providers' models, and an Arena without
+  projects, are as before. A session kept here only (`arena.syncChats` off) can now be put in a project too. Still
+  asked of Arena while none is picked: the account, the models, your projects to pick from, and what a session start
+  asks as before (memory, skills, a resumed chat's project).
+
 ### :bug: Bugs fixed
 
 - **A command run as root could run unasked.** In yolo mode, under an allow rule, with run_shell set to Allow in

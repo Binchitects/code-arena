@@ -1935,6 +1935,14 @@ async fn turn(
 ) {
     let ui = p.ui;
     let out = drv.out.clone();
+    // With Farzan: nothing goes to Arena's models or to Arena until the session is in a project. The words go back to
+    // the box, and the faces open the project picker.
+    if let Some(why) = crate::projects::refusal(p) {
+        send(&out, json!({"type": "refused", "of": "send", "key": sent.msg["key"], "reason": why}));
+        send(&out, json!({"type": "project_needed", "text": why}));
+        ide_ext::say(&out, &why);
+        return;
+    }
     // `/NAME words`: a command or a skill of the project's or yours (`/one /two words`: each of them).
     let message = if how == How::Typed && sent.model.starts_with('/') {
         match crate::ide_chat::library::expand(&ca_agent::library::load(&p.sources), &sent.model) {

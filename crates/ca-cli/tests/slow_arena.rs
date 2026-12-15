@@ -15,7 +15,10 @@ fn code_arena(home: &std::path::Path, arena: &str, gateway: &str) -> Command {
     for v in ["ARENA_MCP_URL", "CODE_ARENA_MODE", "ARENA_MODEL"] {
         c.env_remove(v);
     }
-    c.env("ARENA_URL", arena).env("ARENA_API_KEY", "sk-test-only").env("ARENA_GATEWAY_URL", gateway);
+    c.env("ARENA_URL", arena)
+        .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_PROJECT", "p-test")
+        .env("ARENA_GATEWAY_URL", gateway);
     c
 }
 

@@ -88,7 +88,8 @@ fn start(home: &Path, folder: &Path, gateway: &str, more: &[&str]) -> Host {
     for v in ["ARENA_MCP_URL", "CODE_ARENA_MODE", "ARENA_URL", "ARENA_API_KEY", "ARENA_GATEWAY_URL"] {
         c.env_remove(v);
     }
-    c.env("ARENA_MODEL", "qwen");
+    // Signed in on the host or with the key the window forwards, a session works in a Farzan project.
+    c.env("ARENA_MODEL", "qwen").env("ARENA_PROJECT", "p-test");
     // No gateway: a host with no Code Arena login of its own.
     if !gateway.is_empty() {
         c.env("ARENA_URL", "https://arena.example")

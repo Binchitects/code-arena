@@ -470,6 +470,11 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             }
             false
         }
+        // A message refused for want of a Farzan project: the picker opens (on this message only, nothing polled).
+        "project_needed" => {
+            pick_project(ui, send);
+            true
+        }
         "assistants" => {
             let got = assistants_of(m);
             if st.assistants.with_untracked(|a| a.as_ref() != Some(&got)) {
@@ -511,6 +516,18 @@ mod tests {
 
     fn labels(c: &[Choice]) -> Vec<(&str, &str, bool)> {
         c.iter().map(|c| (c.label.as_str(), c.note.as_str(), c.on)).collect()
+    }
+
+    #[test]
+    fn a_message_refused_for_want_of_a_project_opens_the_project_picker() {
+        let ui = Ui::new();
+        let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let to = said.clone();
+        let send: Send = std::rc::Rc::new(move |v| to.borrow_mut().push(v));
+        assert!(take(ui, &json!({"type": "project_needed", "text": "Pick a Farzan project."}), &send));
+        // Before Arena has listed them: they are asked for, and the picker opens when they come.
+        assert_eq!(state(ui).waiting.get_untracked(), Some(PROJECT));
+        assert_eq!(said.borrow().last().map(|m| m["type"].clone()), Some(json!("projects")));
     }
 
     #[test]

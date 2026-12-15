@@ -33,6 +33,7 @@ fn code_arena(home: &Path, gateway: &str) -> Command {
     }
     c.env("ARENA_URL", "http://127.0.0.1:1")
         .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_PROJECT", "p-test")
         .env("ARENA_GATEWAY_URL", gateway)
         .env("ARENA_MODEL", "qwen");
     c

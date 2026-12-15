@@ -106,6 +106,8 @@ pub struct Prepared {
     /// The model is the first of the models kept, not one named (`--model`, the settings, the session, the picker):
     /// another is chosen when the gateway no longer lists it (`take_account`).
     pub defaulted: bool,
+    /// The session's Farzan project, and whether it needs one before Arena's models are asked (`projects::start`).
+    pub project: crate::projects::Choice,
 }
 
 /// Said when Arena's admins turn the person's own providers off.
@@ -814,10 +816,11 @@ pub async fn begin_turn(p: &mut Prepared, ui: crate::ui::Ui, words: &str) {
     refresh_crew(p, ui);
     let Some(sync) = p.sync.clone() else { return };
     let taken = sync.begin_turn(p.agent.inbox.clone(), words).await;
-    if p.agent.tags.is_empty()
+    // The chat first, then the project the session is in (`projects::start`).
+    if !p.agent.tags.iter().any(|t| t.starts_with("chat:"))
         && let Some(chat) = sync.chat_id()
     {
-        p.agent.tags = vec![format!("chat:{chat}")];
+        p.agent.tags.insert(0, format!("chat:{chat}"));
     }
     say_notices(&p.notices, ui);
     for line in &taken.said {
@@ -2218,7 +2221,10 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         pending_commits: None,
         loops: vec![],
         loop_reports: Arc::new(Mutex::new(Vec::new())),
+        project: Default::default(),
     };
+    // With Farzan: the session's project, else Arena's models held until one is picked.
+    crate::projects::start(&mut prepared, app);
     // Each tool's own settings (Configure Tools): off, how it asks, what the model is told of it.
     crate::ide_tools::settings::first(&mut prepared, &app.paths, &ws_root);
     fit_tool_set(&mut prepared.agent, &mut prepared.held);
