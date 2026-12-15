@@ -321,7 +321,7 @@ impl Grep {
                     ));
                     left = files.len() - i - 1;
                 }
-                if mode != Shape::Lines && hit.count > 0 && hits.len() >= limit {
+                if matches!(mode, Shape::Files | Shape::Count) && hit.count > 0 && hits.len() >= limit {
                     more = true;
                 }
                 if hit.count > 0 && !(mode != Shape::Lines && more) {
@@ -628,6 +628,10 @@ mod tests {
         assert_eq!(o.text, "a.log\n 1: INFO start\n 4: INFO tick 7");
         let o = Grep.run(json!({"pattern": "ERROR", "invert": true, "output": "count"}), &ctx).await;
         assert_eq!(o.text, "a.log: 2");
+        // Every file counts, whatever the limit on kinds shown.
+        std::fs::write(d.path().join("b.log"), "ERROR disk full\n").expect("write");
+        let o = Grep.run(json!({"pattern": "ERROR", "output": "shapes", "limit": 1}), &ctx).await;
+        assert!(o.text.starts_with("5 matching lines, of 2 kinds"), "{}", o.text);
     }
 
     #[tokio::test]
