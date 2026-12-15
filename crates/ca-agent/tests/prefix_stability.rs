@@ -143,8 +143,9 @@ fn changes(a: &Rendered, b: &Rendered, b_body: &Value) -> Vec<(usize, &'static s
 }
 
 /// The bytes of the system message and the tools in the first request of the long-turn test below, as they were
-/// before this lane (`fd51dead`): the lane does not touch them.
-const PREFIX_BYTES: usize = 3_704;
+/// before this lane (`fd51dead`): the lane does not touch them. 1.8 raised it on purpose (3,704 to 4,271): read_file
+/// takes tail, around and outline, grep shapes and invert, for big files, in place of new tools.
+const PREFIX_BYTES: usize = 4_271;
 
 /// The rewrites and the summaries of `forty_steps_at_32k` before the window set what is condensed and cleared.
 const HEAD_REWRITES_32K: usize = 38;
