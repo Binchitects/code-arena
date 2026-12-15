@@ -42,6 +42,12 @@ pub const FOCUS_PREVIOUS_PART: &str = "workbench.action.focusPreviousPart";
 pub const GROW: &str = "workbench.action.increaseViewSize";
 pub const SHRINK: &str = "workbench.action.decreaseViewSize";
 pub const MOVE_VIEW: &str = "workbench.action.moveView";
+pub const PANE_LEFT: &str = "codeArena.view.movePaneLeft";
+pub const PANE_RIGHT: &str = "codeArena.view.movePaneRight";
+pub const PANE_BOTTOM: &str = "codeArena.view.movePaneToBottom";
+pub const PANE_CENTRE: &str = "codeArena.view.movePaneToCenter";
+pub const RESET_LAYOUT: &str = "codeArena.view.resetLayout";
+pub const TOGGLE_EDITOR: &str = "workbench.action.toggleEditorVisibility";
 /// How much Increase/Decrease Current View Size change a part by, as VS Code's.
 pub const SIZE_STEP: f64 = 60.0;
 
@@ -300,6 +306,31 @@ fn move_panel(ui: Ui, place: Place) {
     ui.unhide(group);
 }
 
+/// Move Pane Left, Right, to the Bottom, to the Center: the part with the keys (else the editor's area) moved whole,
+/// with all its tabs, to that place ([`Dock::pane_moved`]); the part there trades places with it. The views keep
+/// what they made (a terminal its program, the chat its scroll): only where they are drawn changes.
+pub fn move_pane(ui: Ui, part: u32, to: crate::dock::Place) {
+    let next = ui.dock.with_untracked(|d| d.pane_moved(part, to));
+    if ui.dock.with_untracked(|d| *d == next) {
+        return;
+    }
+    ui.dock.set(next);
+    // The part moved is shown where it went, at the size it had.
+    ui.unhide(part);
+}
+
+/// Toggle Editor Area Visibility: the editor's area hidden, its tabs and what is not saved kept (a file or a diff
+/// opened shows it again), or shown.
+fn toggle_editor(ui: Ui) {
+    if ui.hidden.with_untracked(|h| h.contains(&crate::dock::EDITOR)) {
+        ui.unhide(crate::dock::EDITOR);
+    } else {
+        ui.hidden.update(|h| {
+            h.insert(crate::dock::EDITOR);
+        });
+    }
+}
+
 /// Ctrl+0: the primary side bar shown, with the view it shows, and the keys in it.
 fn focus_side_bar(ui: Ui) {
     let shown = ui.drawn().with_untracked(|d| match d.side_bar().and_then(|g| d.find(g)) {
@@ -465,6 +496,17 @@ pub fn register(ui: Ui, _send: &Send) {
     add(command(GROW, "View", "Increase Current View Size", |ui, _| resize_current(ui, SIZE_STEP)));
     add(command(SHRINK, "View", "Decrease Current View Size", |ui, _| resize_current(ui, -SIZE_STEP)));
     add(command(MOVE_VIEW, "View", "Move View", |ui, _| crate::docking::move_view_pick(ui)));
+    use crate::dock::Place as To;
+    let pane = |id: &str, title: &str, to: To| {
+        command(id, "View", title, move |ui, _| move_pane(ui, current_part(ui), to))
+            .enabled(move |ui| ui.dock.with(|d| d.place_of(current_part(ui)) != Some(to)))
+    };
+    add(pane(PANE_LEFT, "Move Pane Left", To::Left));
+    add(pane(PANE_RIGHT, "Move Pane Right", To::Right));
+    add(pane(PANE_BOTTOM, "Move Pane To Bottom", To::Bottom));
+    add(pane(PANE_CENTRE, "Move Pane To Center", To::Centre));
+    add(command(RESET_LAYOUT, "View", "Reset Layout", |ui, _| ui.reset_dock()));
+    add(command(TOGGLE_EDITOR, "View", "Toggle Editor Area Visibility", |ui, _| toggle_editor(ui)));
 
     let open = |n: usize| {
         move |ui: Ui, _: &Send| {
@@ -698,6 +740,35 @@ mod tests {
         // A window on an SSH host says which, as VS Code's.
         assert_eq!(window_title("/srv/app", Some("dev@box")), "app [SSH: dev@box] \u{b7} Code Arena");
         assert_eq!(window_title("", Some("dev@box")), "[SSH: dev@box] \u{b7} Code Arena");
+    }
+
+    #[test]
+    fn the_editor_hidden_keeps_its_tabs_is_kept_so_and_comes_back_for_a_file_opened() {
+        use crate::dock::{EDITOR, Place as To};
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        ui.take(&serde_json::json!({"type": "file", "path": "a.rs", "text": "a", "modified": 1}), &send);
+        toggle_editor(ui);
+        // A file's answer (the files opened again at a start come so) does not show it.
+        ui.take(&serde_json::json!({"type": "file", "path": "b.rs", "text": "b", "modified": 1}), &send);
+        assert!(ui.hidden(EDITOR));
+        // Kept with the layout, and put back as it was; the tabs are there all the while.
+        let kept = ui.layout_state();
+        assert_eq!(kept["hidden"], serde_json::json!([EDITOR]));
+        ui.restore_layout(&kept);
+        assert!(ui.hidden(EDITOR));
+        assert_eq!(ui.tabs.with_untracked(Vec::len), 2);
+        // A tab chosen otherwise (closing one, a start's files) does not show it; a file opened does.
+        ui.active.set(None);
+        assert!(ui.hidden(EDITOR));
+        ui.open("a.rs", &send);
+        assert!(!ui.hidden(EDITOR));
+        // A whole pane moved to the centre, and back: each keeps its number, and the chat's part takes the room.
+        let chat = ui.dock.with_untracked(|d| d.beside_centre(To::Right)).expect("the secondary side bar");
+        move_pane(ui, chat, To::Centre);
+        assert_eq!(ui.dock.with_untracked(|d| (d.centre, d.place_of(EDITOR))), (chat, Some(To::Right)));
+        move_pane(ui, EDITOR, To::Centre);
+        assert_eq!(ui.dock.get_untracked(), Dock::default());
     }
 
     #[test]

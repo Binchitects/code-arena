@@ -131,6 +131,8 @@ mod workspaces;
 
 pub use model::summary;
 use state::{Send, Ui};
+/// The application id every window gives the desktop: the name of the entry `code-arena install` writes.
+pub use window_icon::APP_ID;
 
 /// What joins the native window to the session's driver: what the person does goes out on `send` (as the page's
 /// messages), and what the session does comes in on `recv` (as the page receives it).

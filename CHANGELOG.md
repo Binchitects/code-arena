@@ -15,12 +15,28 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## Unreleased
+## v1.7.0 (unreleased)
 
 ### :sparkles: New features & Enhancements
 
 - **Mermaid diagrams draw with nothing installed.** Where neither mermaid-cli nor a Chrome with a local mermaid.js is found, Code Arena draws the diagram itself (mermaid-rs-renderer), in the window's theme: dark, light and high contrast, pie charts included. mermaid-cli and Chrome still come first when they are there, as their drawings are closer to Mermaid's own (sequence and ER diagrams especially). The drawing runs in a process of its own that is stopped after 10 seconds, with a memory and processor limit on Linux; a link or a picture in a diagram is taken out of the drawing. Its text is measured in the font the window draws it in; the copy of that font it keeps is in Code Arena's data folder (`diagrams/`). Without any of those fonts installed, the diagram's code is shown with what to install.
 - **Markdown, more of it.** Markdown in the chat and the preview reads task lists (`- [ ]`, `- [x]`), struck words (`~~gone~~`), GitHub's callouts (`> [!NOTE]`, tip, important, warning, caution) with their icon and colour, reference links (`[words][label]`, `[label]` and their `[label]: url` lines, wherever in the text those are), notes (`[^1]`, numbered as written; in the preview the number leads to its note), and quotes and lists holding tables and code. A reference whose label is not defined yet stays as written while the answer streams. Not read: math, raw HTML, pictures from the web.
+- **A whole pane moved, with all its tabs.** Move Pane Left, Right, To Bottom and To Center (the palette, and a
+  group's menu under Move Pane) move the part with the keys to one of four fixed places. A place another pane
+  holds is traded with it, never merged into. The editor's area is one such pane: a group moved to the centre takes
+  the room the others leave, the editor's area going where that group was. Toggle Editor Area Visibility hides the
+  editor's area with its tabs and unsaved changes kept; a file or a diff opened shows it again. Reset Layout puts
+  the mode's first layout back. Each mode keeps its own layout; the centre is saved as a key 1.6 does not read, so
+  1.6 still opens a layout saved by this version.
+
+### :bug: Bugs fixed
+
+- **Workflow mode kept room for an empty editor.** The chat stood at 380 px while the editor's area, with no
+  file open, kept the rest of the window. In Workflow mode the chat now takes the room the others leave, at any
+  width (the parts beside it give back first). The editor's area is drawn beside it only while it has a tab: it
+  comes with the first file or diff opened and goes with the last tab closed. A Workflow layout kept by 1.6 gets
+  this too; a layout chosen with the Move Pane commands is kept as chosen, and Coding mode is as it was.
+- **No icon for Code Arena's window in the Linux taskbar.** GNOME on Wayland shows a window's icon only from the applications menu's entry named by the window's id (`code-arena`), which only `code-arena install` wrote, and the install script does not run it. An entry an older `code-arena install` wrote stayed as it was, with `Icon=utilities-terminal` and no icon files. The IDE now makes them right as it starts: it writes the entry and the icons again when the entry is an older install's, and adds them (`~/.local/share/applications/code-arena.desktop` and the `hicolor` icons) when there is none and `install` was never run, once, so `code-arena uninstall` stays undone. An entry of your own is left as it is, and a build's program (in a cargo `target` folder) writes nothing. No desktop shortcut or file manager menu is added; `code-arena install` still adds those.
 
 ### :arrow_up: Deps updates
 

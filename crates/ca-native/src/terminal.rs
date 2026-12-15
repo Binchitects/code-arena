@@ -1795,6 +1795,7 @@ fn tabs(ui: Ui, send: Send) -> impl IntoView {
             let id = shell.id;
             let name = shell.title();
             let over = create_rw_signal(false);
+            let lit = move || matches!(ui.term.get(), State::Running(n) | State::Ended(n, _) if n == id);
             let (send, middle, menu) = (send.clone(), send.clone(), send.clone());
             let trash = container(icon("trash", 16.0)).on_click_stop(move |_| close(ui, &send, id)).style(move |s| {
                 let c = t.get();
@@ -1806,7 +1807,8 @@ fn tabs(ui: Ui, send: Send) -> impl IntoView {
                     .border_radius(crate::widgets::look::R_MD)
                     .color(c.icon)
                     .hover(|s| s.background(c.toolbar_hover))
-                    .apply_if(!over.get(), |s| s.hide())
+                    // On the row pointed at and on the one shown, as an editor tab's close button.
+                    .apply_if(!over.get() && !lit(), |s| s.hide())
             });
             let text = label(move || name.clone())
                 .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0).text_ellipsis().selectable(false));
@@ -1829,7 +1831,7 @@ fn tabs(ui: Ui, send: Send) -> impl IntoView {
                 .on_event_cont(EventListener::PointerLeave, move |_| over.set(false))
                 .style(move |s| {
                     let c = t.get();
-                    let lit = matches!(ui.term.get(), State::Running(n) | State::Ended(n, _) if n == id);
+                    let lit = lit();
                     s.height(TAB)
                         .width_full()
                         .items_center()

@@ -203,23 +203,13 @@ fn tabs(ui: Ui, send: Send) -> impl IntoView {
             let n = p.n;
             let name = if p.title.is_empty() { p.url.clone() } else { p.title.clone() };
             let name: String = name.chars().take(40).collect();
-            label(move || format!("{n}. {name}"))
-                .on_click_stop(move |_| send(json!({"type": "browser_select", "page": n})))
-                .style(move |s| {
-                    let c = t.get();
-                    let on = st.current.get() == Some(n);
-                    s.font_size(12.0)
-                        .padding_horiz(8.0)
-                        .padding_vert(2.0)
-                        .border_radius(crate::widgets::look::R_MD)
-                        .cursor(CursorStyle::Pointer)
-                        .color(if on { c.fg } else { c.desc })
-                        .apply_if(on, |s| s.background(c.toolbar_hover))
-                        .hover(|s| s.background(c.toolbar_hover))
-                })
+            let words = label(move || format!("{n}. {name}")).style(|s| s.font_size(12.0));
+            let tab = crate::widgets::pane_tab(t, words, move || st.current.get() == Some(n), |c| c.panel_bg, false);
+            crate::widgets::pressable(tab, move || send(json!({"type": "browser_select", "page": n})))
+                .style(|s| s.height(28.0))
         },
     )
-    .style(|s| s.width_full().gap(4.0).padding_horiz(8.0).flex_wrap(floem::style::FlexWrap::Wrap))
+    .style(|s| s.width_full().flex_wrap(floem::style::FlexWrap::Wrap))
 }
 
 /// What went wrong, the last time the person went somewhere.

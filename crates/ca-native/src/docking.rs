@@ -14,7 +14,7 @@ use floem::event::{Event, EventListener, EventPropagation};
 use floem::kurbo::{Point, Rect};
 use floem::peniko::Color;
 use floem::reactive::{Memo, RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith, create_memo};
-use floem::style::{CursorStyle, Position};
+use floem::style::Position;
 use floem::views::{
     Decorators, container, dyn_container, empty, h_stack, h_stack_from_iter, label, v_stack, v_stack_from_iter,
 };
@@ -78,6 +78,11 @@ fn least(dir: Dir) -> f64 {
 fn editor_least(dir: Dir) -> f64 {
     if dir == Dir::Row { 220.0 } else { 70.0 }
 }
+/// The room kept for a part that takes it and is not the editor's area (the chat in Workflow mode): across, the
+/// chat's own first width, so the parts beside it give back before it is made narrower than that.
+fn centre_least(dir: Dir) -> f64 {
+    if dir == Dir::Row { crate::dock::first_size(5) } else { least(dir) }
+}
 
 /// The views withheld while the window runs, and the dock as it is drawn: the kept one without them.
 #[derive(Clone, Copy)]
@@ -113,6 +118,8 @@ struct Narrowed {
     /// A fit is to come on the window's next turn, with the passes it may chain: the triggers before it are one, and
     /// it may chain as many passes as the one that may chain the most.
     pending: RwSignal<Option<usize>>,
+    /// The editor's area aside with no tab ([`Ui::editor_idle`]).
+    idle: Memo<bool>,
 }
 
 impl crate::ext::State for Narrowed {
@@ -120,13 +127,17 @@ impl crate::ext::State for Narrowed {
         // A group hidden or shown by the person (a key, its cross, Zen mode, a layout put in place): the others are
         // fitted again, so one hidden for want of room comes back in the room it left.
         let hidden = ui.hidden;
+        let (tabs, drawn) = (ui.tabs, ui.drawn());
+        let idle = ui.scope.create_memo(move |_| tabs.with(Vec::is_empty) && drawn.with(|d| d.centre != EDITOR));
         ui.scope.create_effect(move |first: Option<()>| {
             hidden.with(|_| ());
+            idle.track();
             if first.is_some() {
                 fit_soon(ui);
             }
         });
         Narrowed {
+            idle,
             groups: ui.scope.create_rw_signal(HashSet::new()),
             squeezed: ui.scope.create_rw_signal(HashMap::new()),
             asked: ui.scope.create_rw_signal(None),
@@ -185,9 +196,19 @@ impl Ui {
         s
     }
 
-    /// Whether a group is hidden: by the person (kept with the layout), or for want of room for the while.
+    /// Whether a group is hidden: by the person (kept with the layout), or for want of room for the while; the
+    /// editor's area also while it is [`Ui::editor_idle`].
     pub fn hidden(&self, group: u32) -> bool {
-        self.hidden.with(|h| h.contains(&group)) || self.state::<Narrowed>().groups.with(|n| n.contains(&group))
+        self.hidden.with(|h| h.contains(&group))
+            || self.state::<Narrowed>().groups.with(|n| n.contains(&group))
+            || (group == EDITOR && self.editor_idle())
+    }
+
+    /// Whether the editor's area is beside the centre with no tab (Workflow mode's, or one moved out of the
+    /// centre): then it is not drawn, and keeps no room. It is drawn again as a file or a diff opens, and goes with
+    /// the last tab; where it is stays as it was.
+    pub fn editor_idle(&self) -> bool {
+        self.state::<Narrowed>().idle.get()
     }
 
     /// A group shown as asked: out of the groups hidden, and out of those hidden for want of room. Then it is the
@@ -211,6 +232,14 @@ impl Ui {
         if shown {
             st.asked.set(Some(group));
             fit_soon(*self);
+        }
+    }
+
+    /// The editor's area shown again, as a file or a diff is opened (`Ui::open`, `compare::open_with`): one hidden
+    /// kept its tabs and what is not saved. The files opened again at a start do not show it.
+    pub fn show_editor(&self) {
+        if self.hidden.with_untracked(|h| h.contains(&EDITOR)) {
+            self.unhide(EDITOR);
         }
     }
 
@@ -394,7 +423,7 @@ impl Ui {
             else {
                 return;
             };
-            let flex = kids.iter().position(Node::has_editor).unwrap_or(kids.len().saturating_sub(1));
+            let flex = flex_of(*self, kids);
             let shown: Vec<bool> = kids.iter().map(|k| drawn(*self, k)()).collect();
             let target = if at != flex {
                 Some(at)
@@ -758,7 +787,8 @@ pub fn next_part(order: &[u32], from: Option<u32>, back: bool) -> Option<u32> {
 /// a part resized or hidden.
 pub fn tree(ui: Ui, send: Send) -> impl IntoView {
     let drawn = ui.drawn();
-    let shape = create_memo(move |_| drawn.with(|d| shape_of(&d.root)));
+    // The centre with it: the part that takes the room is chosen as the tree is drawn.
+    let shape = create_memo(move |_| drawn.with(|d| format!("{} C{}", shape_of(&d.root), d.centre)));
     let area = dyn_container(
         move || shape.get(),
         move |_| {
@@ -787,12 +817,23 @@ fn shape_of(n: &Node) -> String {
     }
 }
 
-/// Whether a part is drawn: a group not hidden, a split with any part drawn, the editor always.
+/// Whether a part is drawn: a group not hidden, a split with any part drawn, the editor's area unless it was hidden
+/// (it keeps its tabs and what is not saved; a file opened shows it again).
 fn drawn(ui: Ui, n: &Node) -> impl Fn() -> bool + Clone + 'static {
     let mut groups = Vec::new();
     n.groups(&mut groups);
     let editor = n.has_editor();
-    move || editor || groups.iter().any(|g| !ui.hidden(*g))
+    move || {
+        (editor && !ui.hidden.with(|h| h.contains(&EDITOR)) && !ui.editor_idle())
+            || groups.iter().any(|g| !ui.hidden(*g))
+    }
+}
+
+/// The part of a split that takes the room the others leave: the one holding the centre (the editor's area, or a
+/// group moved there), else the last.
+fn flex_of(ui: Ui, kids: &[Node]) -> usize {
+    let centre = ui.drawn().with_untracked(|d| d.centre);
+    kids.iter().position(|k| k.contains(centre)).unwrap_or(kids.len().saturating_sub(1))
 }
 
 /// Where a part is against the part that takes the room (the editor's side): before it or after it, across or down;
@@ -818,8 +859,8 @@ fn node_view(ui: Ui, send: Send, n: Node, place: Place) -> impl IntoView {
 
 fn split_view(ui: Ui, send: Send, id: u32, dir: Dir, kids: Vec<Node>) -> impl IntoView {
     let t = ui.colors;
-    // The part that takes the room left: the one holding the editor, else the last.
-    let flex = kids.iter().position(Node::has_editor).unwrap_or(kids.len().saturating_sub(1));
+    // The part that takes the room left: the one holding the centre, else the last.
+    let flex = flex_of(ui, &kids);
     let flex_has_editor = kids.get(flex).is_some_and(Node::has_editor);
     let shown: Vec<_> = kids.iter().map(|k| drawn(ui, k)).collect();
     let ids: Vec<u32> = kids.iter().map(Node::id).collect();
@@ -848,10 +889,21 @@ fn split_view(ui: Ui, send: Send, id: u32, dir: Dir, kids: Vec<Node>) -> impl In
         let here = shown[i].clone();
         let size = (i != flex).then(|| ui.size(ids[i]));
         let place = if i < flex { Place::Before(dir) } else { Place::After(dir) };
+        // With the part that takes the room hidden (the editor's area hidden), the nearest shown after it takes
+        // the room, else the nearest before it: no room is kept empty.
+        let all = shown.clone();
+        let takes = move || {
+            if all[flex]() {
+                return false;
+            }
+            let after = (flex + 1..all.len()).find(|j| all[*j]());
+            after.or_else(|| (0..flex).rev().find(|j| all[*j]())) == Some(i)
+        };
         let part = container(node_view(ui, send.clone(), k, place)).style(move |s| {
             let s = s.apply_if(!here(), |s| s.hide()).min_width(0.0).min_height(0.0);
             match (size, dir) {
                 (None, _) => s.flex_grow(1.0_f32).flex_basis(0.0).size_full(),
+                (Some(_), _) if takes() => s.flex_grow(1.0_f32).flex_basis(0.0).size_full(),
                 (Some(z), Dir::Row) => s.width(z.get()).height_full().flex_shrink(0.0_f32),
                 (Some(z), Dir::Column) => s.height(z.get()).width_full().flex_shrink(0.0_f32),
             }
@@ -975,7 +1027,10 @@ fn fit_in(ui: Ui, rect: &dyn Fn(u32) -> Option<Rect>) -> bool {
 fn kept_shown(ui: Ui, n: &Node) -> bool {
     let mut groups = Vec::new();
     n.groups(&mut groups);
-    n.has_editor() || ui.hidden.with_untracked(|h| groups.iter().any(|g| !h.contains(g)))
+    let editor = n.has_editor()
+        && ui.hidden.with_untracked(|h| !h.contains(&EDITOR))
+        && !floem::reactive::untrack(|| ui.editor_idle());
+    editor || ui.hidden.with_untracked(|h| groups.iter().any(|g| !h.contains(g)))
 }
 
 /// The groups whose turn it is to be hidden for want of room, first to last, and the one shown as asked.
@@ -1000,8 +1055,8 @@ impl Turns<'_> {
 /// hidden comes back once there is room again).
 fn walk_narrow(ui: Ui, n: &Node, rect: &dyn Fn(u32) -> Option<Rect>, turns: &Turns, out: &mut HashSet<u32>) {
     let Node::Split { id, dir, kids } = n else { return };
-    let flex = kids.iter().position(Node::has_editor).unwrap_or(kids.len().saturating_sub(1));
-    let room = if kids[flex].has_editor() { editor_least(*dir) } else { least(*dir) };
+    let flex = flex_of(ui, kids);
+    let room = if kids[flex].has_editor() { editor_least(*dir) } else { centre_least(*dir) };
     let fixed: Vec<&Node> =
         kids.iter().enumerate().filter(|(i, k)| *i != flex && kept_shown(ui, k)).map(|(_, k)| k).collect();
     let mut gone = Vec::new();
@@ -1033,12 +1088,12 @@ fn walk_narrow(ui: Ui, n: &Node, rect: &dyn Fn(u32) -> Option<Rect>, turns: &Tur
 /// drawn smaller, their kept sizes remembered ([`Narrowed::squeezed`]) and given back once there is the room.
 fn walk_fit(ui: Ui, n: &Node, rect: &dyn Fn(u32) -> Option<Rect>) {
     let Node::Split { id, dir, kids } = n else { return };
-    let flex = kids.iter().position(Node::has_editor).unwrap_or(kids.len().saturating_sub(1));
+    let flex = flex_of(ui, kids);
     // No room is kept for a part that takes it and is not drawn: the others are not made smaller for nothing.
     let room = match &kids[flex] {
         k if !drawn(ui, k)() => 0.0,
         k if k.has_editor() => editor_least(*dir),
-        _ => least(*dir),
+        _ => centre_least(*dir),
     };
     if let Some(r) = rect(*id) {
         let extent = if *dir == Dir::Row { r.width() } else { r.height() };
@@ -1163,41 +1218,27 @@ fn group_view(ui: Ui, send: Send, id: u32, place: Place) -> impl IntoView {
                     }
                 });
                 let count = views.len();
-                let more =
-                    more.style(move |s| s.margin_top(4.0).apply_if(fit.with(|f| f.len()) == count, |s| s.hide()));
+                let more = more.style(move |s| s.apply_if(fit.with(|f| f.len()) == count, |s| s.hide()));
                 more_id.set(Some(more.id()));
                 let mut tabs: Vec<floem::AnyView> = views
                     .into_iter()
                     .enumerate()
                     .map(|(i, v)| {
                         let on = active == Some(v);
-                        let tab = v_stack((
-                            label(move || v.title().to_uppercase()).style(caps),
-                            empty().style(move |s| {
-                                let c = t.get();
-                                s.height(1.0).width_full().background(if on {
-                                    c.panel_title_border
-                                } else {
-                                    Color::TRANSPARENT
-                                })
-                            }),
-                        ))
-                        .style(move |s| {
-                            let c = t.get();
-                            s.gap(5.0)
-                                .padding_top(6.0)
-                                .margin_horiz(10.0)
-                                .cursor(CursorStyle::Pointer)
-                                .color(if on { c.panel_title } else { c.panel_title_inactive })
-                                .hover(|s| s.color(c.panel_title))
-                        });
+                        let ground: fn(&crate::colors::Colors) -> Color =
+                            if panel { |c| c.panel_bg } else { |c| c.side_bg };
+                        let words = label(move || v.title().to_uppercase()).style(caps);
+                        let tab = crate::widgets::pressed_by_keys(
+                            crate::widgets::pane_tab(t, words, move || on, ground, false).into_view(),
+                            move || ui.reveal(v),
+                        );
                         handle(ui, v, tab, move || ui.reveal(v))
                             .style(move |s| s.apply_if(!fit.with(|f| f.contains(&i)), |s| s.hide()))
                             .into_any()
                     })
                     .collect();
                 tabs.push(more.into_any());
-                h_stack_from_iter(tabs).style(|s| s.height_full()).into_any()
+                h_stack_from_iter(tabs).style(|s| s.height_full().items_center()).into_any()
             }
         },
     );
@@ -2089,10 +2130,10 @@ mod tests {
         let workflow = Dock::workflow(&crate::layout::ready());
         ui.restore_layout(&serde_json::json!({"dock": workflow.to_json()}));
         assert_eq!(floem::action::timers_armed(), armed + 1, "fitted on the window's next turn, once");
-        // Workflow's row: the chat first, its turn first too.
+        // Workflow's row: the chat first, and the centre: it takes the room, the others go for want of it, the panel first.
         assert!(!ui.hidden(5) && !ui.hidden(2));
         assert!(settle(ui, &window(500.0)));
-        assert!(ui.hidden(5) && ui.hidden(2), "{:?}", ui.dock.get_untracked());
+        assert!(!ui.hidden(5) && ui.hidden(2) && ui.hidden(4), "{:?}", ui.dock.get_untracked());
         assert_eq!(ui.layout_state()["hidden"], serde_json::json!([]));
     }
 

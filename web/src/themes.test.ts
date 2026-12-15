@@ -18,6 +18,14 @@ test("a theme of one's own with few colours takes the rest from its type", () =>
   assert.equal(v["--panel"], "#F8F8F8", "light's own default");
 });
 
+test("a high contrast theme's pane tabs are in its text colour, the shown one lined in its border", () => {
+  const hc: Theme = { id: "hc", name: "HC", type: "hcLight", colors: { foreground: "#292929", contrastBorder: "#0F4A85" }, tokenColors: [] };
+  const v = cssVars(hc);
+  assert.deepEqual([v["--pane-tab"], v["--pane-tab-muted"], v["--pane-tab-line"]], ["#292929", "#292929", "#0F4A85"]);
+  const dark: Theme = { id: "d", name: "D", type: "dark", colors: {}, tokenColors: [] };
+  assert.equal(cssVars(dark)["--pane-tab-muted"], "#E7E7E799");
+});
+
 test("TextMate scopes become Monaco's tokens", () => {
   assert.deepEqual(monacoTokens("comment.line.double-slash"), ["comment"]);
   assert.deepEqual(monacoTokens("keyword.control.flow"), ["keyword.flow", "keyword.control"]);

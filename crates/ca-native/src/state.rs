@@ -439,6 +439,7 @@ impl Ui {
     /// A file opened in an editor: its tab shown, or asked of the session when it is not open yet.
     pub fn open(&self, path: &str, send: &Send) {
         self.selected.set(path.to_string());
+        self.show_editor();
         // A picture, a sound or a video opens in a tab of its own, not as text.
         if crate::media::open(*self, path, send) {
             return;
@@ -658,7 +659,18 @@ impl Ui {
     /// containers) is the mode's first layout. Every part's size is the one kept, or its first: no size is carried
     /// over from the layout before.
     pub fn restore_layout(&self, v: &Value) {
-        let dock = Dock::read(&v["dock"]).unwrap_or_else(|| crate::workbench_mode::first_dock(*self));
+        let dock = match Dock::read(&v["dock"]) {
+            // One kept before the centre was (1.6): in Workflow mode the chat is the centre, as its first layout
+            // has it; the editor's area beside it then keeps no room while it has no tab.
+            Some(d)
+                if v["dock"].get("centre").is_none()
+                    && crate::workbench_mode::now(*self) == crate::workbench_mode::Mode::Workflow =>
+            {
+                d.with_chat_centre()
+            }
+            Some(d) => d,
+            None => crate::workbench_mode::first_dock(*self),
+        };
         let mut groups = Vec::new();
         dock.root.groups(&mut groups);
         let parts = dock.parts();
@@ -667,7 +679,8 @@ impl Ui {
             .into_iter()
             .flatten()
             .filter_map(|x| x.as_u64().map(|x| x as u32))
-            .filter(|g| groups.contains(g))
+            // The editor's area may be hidden too (1.6 shows it all the same).
+            .filter(|g| groups.contains(g) || *g == crate::dock::EDITOR)
             .collect();
         crate::layout_commands::set_kept_hidden(*self, &dock, hidden);
         self.close_floating();

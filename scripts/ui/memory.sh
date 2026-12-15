@@ -33,6 +33,9 @@
 #   turns      TURNS turns (plain answers, a table, a command, an edit, right-to-left text; or TURNS_PROMPTS, as
 #              'wstream 8' for 8 KB answers), each sent when the one before ended
 #   tabs       TABS files opened from Quick Open (a tab each), keys tried, then all closed (ctrl+w)
+#   moves      MOVES rounds of whole panes moved from the palette (the panel left and back to the bottom, the chat's
+#              pane to the centre, Reset Layout), a terminal open: each round must move the chat (the window differs),
+#              the RSS stays and keys stay drawn; the shell's history after them shows it is the same shell
 #
 # Budgets (override any by environment). Chosen from the 1.4.0 numbers of the memory study
 # (the 1.4.0 memory study: start 173-177 MB; a 100 KB answer +470 MB and kept after
@@ -66,12 +69,15 @@ TURNS_LIMIT_S=${TURNS_LIMIT_S:-1500}
 TABS=${TABS:-100}
 TABS_GROWTH_MB=${TABS_GROWTH_MB:-250}                # after the tabs are closed; 1.4.0: about +130 open, +270 closed at 200
 TABS_LIMIT_S=${TABS_LIMIT_S:-600}
+MOVES=${MOVES:-50}
+MOVES_GROWTH_MB=${MOVES_GROWTH_MB:-60}               # the same views drawn elsewhere: no more of them
+MOVES_LIMIT_S=${MOVES_LIMIT_S:-600}
 CLEAR_SETTLE_S=${CLEAR_SETTLE_S:-60}                 # how long the RSS after /clear is waited to settle, at most
 
 set -eu
 u=scripts/ui-test.sh
 part=${1:-all}
-case $part in all | stream100 | stream1m | dense | longturn | longheld | turns | tabs) ;; *) sed -n '2,12p' "$0"; exit 2 ;; esac
+case $part in all | stream100 | stream1m | dense | longturn | longheld | turns | tabs | moves) ;; *) sed -n '2,12p' "$0"; exit 2 ;; esac
 mkdir -p target/ui/perf-memory
 out=target/ui/memory.jsonl
 [ "$part" = all ] && : >"$out"
@@ -628,6 +634,79 @@ def tabs_case():
                                         "key_open_ms": rnd(open_keys), "key_closed_ms": rnd(closed_keys)}, wl)
 
 
+def palette(title):
+    """A command run from the palette by its title."""
+    key("ctrl+shift+p")
+    time.sleep(0.3)
+    type_text(title, gap=0.01)
+    time.sleep(0.35)
+    key("Return")
+    time.sleep(0.4)
+
+
+TERM_AT = (600, 690)  # in the panel under the editor, in the first layout: the terminal's own lines
+
+
+def moves_case():
+    case, n = "moves", int(os.environ["MOVES"])
+    limit_s = env_f("MOVES_LIMIT_S")
+    wl = (f"{n} rounds of whole panes moved from the palette (Move Panel Left, Move Panel To Bottom, the chat's pane "
+          f"Move Pane To Center, Reset Layout), a terminal open with output, the RSS settled")
+    start = start_chat(case, wl)
+    # A terminal with scrollback (shown from the palette, the keys given by a click in it), then the keys back in
+    # the chat box.
+    palette("Focus Terminal")
+    time.sleep(1.5)
+    click(*TERM_AT)
+    time.sleep(0.3)
+    type_text("seq 1 400", gap=0.01)
+    key("Return")
+    time.sleep(1)
+    whole = (0, 0, 1280, 800)
+    png(whole, f"{case}-before")
+    click(*box()[0])
+    time.sleep(0.3)
+    before = grab(whole)
+    t0 = time.perf_counter()
+    rounds, moved = 0, 0
+    for i in range(n):
+        if time.perf_counter() - t0 > limit_s:
+            break
+        palette("Move Panel Left")
+        palette("Move Panel To Bottom")
+        click(*box()[0])
+        time.sleep(0.2)
+        palette("Move Pane To Center")
+        # The chat's pane in the centre: the window is not as it was.
+        moved += bits(before, grab(whole)) > 50000
+        if i == 0:
+            png(whole, f"{case}-chat-centre")
+        palette("Reset Layout")
+        rounds += 1
+    time.sleep(2)
+    png(whole, f"{case}-after")
+    after = settle(60)
+    keys_after = [keylat() for _ in range(3)]
+    # The same shell all the while: its history still has the command typed before the moves.
+    palette("Focus Terminal")
+    time.sleep(0.5)
+    click(*TERM_AT)
+    time.sleep(0.3)
+    type_text("history 3", gap=0.01)
+    key("Return")
+    time.sleep(1)
+    png(whole, f"{case}-same-shell")
+    took_s = round(time.perf_counter() - t0, 1)
+    kw = worst(keys_after)
+    checks = [
+        ("rounds", rounds, n, "", rounds >= n),
+        ("moved", moved, rounds, "", moved >= rounds),
+        ("time_s", took_s, limit_s, " s", took_s <= limit_s),
+        ("growth_mb", diff_mb(after, start), env_f("MOVES_GROWTH_MB"), " MB", grew(after, start, env_f("MOVES_GROWTH_MB"))),
+        ("key_worst_ms", round(kw), KEY_BUDGET, " ms", kw <= KEY_BUDGET),
+    ]
+    finish(case, start, after, checks, {"rounds": rounds, "total_s": took_s, "key_ms": rnd(keys_after)}, wl)
+
 if mode == "stream100":
     stream_case(mode, env_f("STREAM100_KB"), env_f("STREAM100_GROWTH_MB"), env_f("STREAM100_LIMIT_S"))
 elif mode == "stream1m":
@@ -644,6 +723,8 @@ elif mode == "turns":
     turns_case()
 elif mode == "tabs":
     tabs_case()
+elif mode == "moves":
+    moves_case()
 else:
     sys.exit(f"no case {mode}")
 PY
@@ -668,7 +749,8 @@ LONG_STEPS=$LONG_STEPS LONG_GROWTH_MB=$LONG_GROWTH_MB LONG_LIMIT_S=$LONG_LIMIT_S
 HELD_STEPS=$HELD_STEPS HELD_GROWTH_MB=$HELD_GROWTH_MB HELD_SLOPE_MB=$HELD_SLOPE_MB HELD_JUMP_MB=$HELD_JUMP_MB \
 HELD_LIMIT_S=$HELD_LIMIT_S \
 TURNS=$TURNS TURNS_PROMPTS='${TURNS_PROMPTS:-hello|table|run|edit|persian}' DENSE_WORD=${DENSE_WORD:-wdense} TURNS_GROWTH_MB=$TURNS_GROWTH_MB TURNS_LIMIT_S=$TURNS_LIMIT_S TABS=$TABS TABS_GROWTH_MB=$TABS_GROWTH_MB \
-TABS_LIMIT_S=$TABS_LIMIT_S CLEAR_SETTLE_S=$CLEAR_SETTLE_S"
+TABS_LIMIT_S=$TABS_LIMIT_S CLEAR_SETTLE_S=$CLEAR_SETTLE_S MOVES=$MOVES MOVES_GROWTH_MB=$MOVES_GROWTH_MB \
+MOVES_LIMIT_S=$MOVES_LIMIT_S"
 
 # The places given (UI_AT_..., as perf.sh names them), passed on to the python in the container.
 if env | grep '^UI_AT_' | grep -qv '^UI_AT_[A-Z_]*=[0-9][0-9 ]*$'; then
@@ -707,6 +789,7 @@ case $part in all | longturn) case_run longturn ;; esac
 case $part in all | longheld) case_run longheld ;; esac
 case $part in all | turns) case_run turns ;; esac
 case $part in all | tabs) case_run tabs "python3 /src/target/ui/tabfiles.py $TABS" ;; esac
+case $part in all | moves) case_run moves ;; esac
 
 status=0
 python3 - "$out" <<'PY' || status=$?

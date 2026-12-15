@@ -933,25 +933,13 @@ fn targets(ui: Ui, send: Send) -> impl IntoView {
     let t = ui.colors;
     let s = ui.state::<Editor>();
     let tab = move |target: Target, name: &'static str| {
-        label(move || name)
-            .on_click_stop(move |_| {
-                if s.target.get_untracked() != target {
-                    s.target.set(target);
-                }
-            })
-            .style(move |st| {
-                let c = t.get();
-                let on = s.target.get() == target;
-                st.padding_horiz(2.0)
-                    .padding_vert(6.0)
-                    .margin_right(16.0)
-                    .font_size(13.0)
-                    .selectable(false)
-                    .cursor(CursorStyle::Pointer)
-                    .border_bottom(1.0)
-                    .border_color(if on { c.panel_title_border } else { Color::TRANSPARENT })
-                    .color(if on { c.panel_title } else { c.panel_title_inactive })
-            })
+        let words = label(move || name).style(|s| s.font_size(13.0));
+        let tab = crate::widgets::pane_tab(t, words, move || s.target.get() == target, |c| c.editor_bg, true);
+        crate::widgets::pressable(tab, move || {
+            if s.target.get_untracked() != target {
+                s.target.set(target);
+            }
+        })
     };
     let from_send = send.clone();
     let open_json = container(icon("go-to-file", 16.0))
@@ -971,13 +959,16 @@ fn targets(ui: Ui, send: Send) -> impl IntoView {
     let from = link(ui, "From VS Code", move || from_send(json!({"type": "vscode_settings"})))
         .style(move |st| st.margin_right(8.0).font_size(12.0).apply_if(s.target.get() != Target::User, |s| s.hide()));
     h_stack((
-        tab(Target::User, "User"),
-        tab(Target::Workspace, "Workspace"),
+        // The first tab's words under the search box's edge (a tab has 10 px at either side).
+        h_stack((tab(Target::User, "User"), tab(Target::Workspace, "Workspace")))
+            .style(|s| s.height_full().margin_left(-8.0)),
         empty().style(|s| s.flex_grow(1.0_f32)),
         from,
         open_json,
     ))
-    .style(move |s| s.width_full().items_center().margin_top(8.0).border_bottom(1.0).border_color(t.get().panel_border))
+    .style(move |s| {
+        s.width_full().height(32.0).items_center().margin_top(4.0).border_bottom(1.0).border_color(t.get().panel_border)
+    })
 }
 
 /// What the tab's file holds that is no setting, and what could not be read of it, above the rows.

@@ -307,6 +307,7 @@ pub fn open(ui: Ui, send: &Send, left: Source, right: Source) {
 
 /// The same, with the texts of sides known already (the agent's change says both).
 pub fn open_with(ui: Ui, send: &Send, left: Source, right: Source, texts: (Option<String>, Option<String>)) {
+    ui.show_editor();
     // A file not open in an editor is compared as it is on disk.
     let settle = |s: Source| match s {
         Source::Live(p) if ui.tab(&p).is_none_or(|t| !t.is_file()) => Source::File(p),

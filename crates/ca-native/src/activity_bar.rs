@@ -394,6 +394,19 @@ fn dock_items(ui: Ui, v: View) -> Vec<Item> {
     items
 }
 
+/// Move Pane: the group, with all its tabs, to a fixed place (the one there trades places with it).
+fn pane_items(ui: Ui, g: u32) -> popup::Entry {
+    use crate::dock::Place;
+    let now = ui.dock.with_untracked(|d| d.place_of(g));
+    let rows = [(Place::Left, "Left"), (Place::Right, "Right"), (Place::Bottom, "Bottom"), (Place::Centre, "Center")]
+        .into_iter()
+        .map(|(to, name)| {
+            entry(name, move || crate::layout_commands::move_pane(ui, g, to)).enabled(now != Some(to)).into()
+        })
+        .collect();
+    submenu("Move Pane", rows)
+}
+
 /// A view's own menu: an activity bar icon's (hide it, move it to the panel, up or down, then the bar's rows), a
 /// panel tab's (move it to the side bar, the panel elsewhere), any other view's (hide its group); then the
 /// docking rows.
@@ -429,6 +442,9 @@ pub fn view_items(ui: Ui, v: View) -> Vec<Item> {
     }
     items.push(popup::line());
     items.extend(dock_items(ui, v));
+    if let Some(g) = group {
+        items.push(pane_items(ui, g).into());
+    }
     items.push(popup::line());
     if in_bar {
         items.extend(bar_items(ui));

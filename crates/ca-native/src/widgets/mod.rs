@@ -264,6 +264,74 @@ pub fn caps(s: Style) -> Style {
     s.font_size(11.0).selectable(false)
 }
 
+/// A tab of a pane, as VS Code's workbench draws the panel's (TERMINAL, OUTPUT), a view's and an editor's scopes
+/// (the settings editor's User and Workspace): no box, its `words` in `panelTitle.inactiveForeground` laid on
+/// `ground` (a text's own transparency is not drawn by every renderer) and brighter under the pointer, the shown one
+/// (`on`) in `panelTitle.activeForeground` over a 1 px `panelTitle.activeBorder` line as wide as its words. Its words
+/// are centred on the header's middle, where its title and actions are, the line under them; it is as tall as its
+/// header (35 px in a pane's), with 10 px at either side, all of it the target, and takes the keys with the focus
+/// ring. A strip with a line of its own under it (the settings editor's) has its tabs at its `edge`: their line on
+/// it. What a click or a key does is the caller's (`pressable`, or a drag handle and `pressed_by_keys`).
+pub fn pane_tab(
+    t: Theme,
+    words: impl IntoView + 'static,
+    on: impl Fn() -> bool + 'static,
+    ground: fn(&Colors) -> Color,
+    edge: bool,
+) -> impl IntoView {
+    let on = Rc::new(on);
+    let lit = on.clone();
+    let words = words.into_view();
+    let underline = empty().style(move |s| {
+        let c = t.get();
+        s.height(1.0).width_full().background(if lit() { c.panel_title_border } else { Color::TRANSPARENT })
+    });
+    // The line's room (gap and line) is given above the words as well, so that the words sit on the middle; at the
+    // `edge`, the line is the tab's foot, on the strip's own line.
+    let inner =
+        floem::views::v_stack((words, underline)).style(move |s| s.gap(4.0).padding_top(if edge { 0.0 } else { 5.0 }));
+    let view = container(inner);
+    view.id().tab_focusable();
+    view.style(move |s| {
+        let c = t.get();
+        let active = c.panel_title;
+        let s = s
+            .height_full()
+            .flex_shrink(0.0_f32)
+            .flex_col()
+            .items_center()
+            .apply_if(!edge, |s| s.justify_center())
+            .apply_if(edge, |s| s.justify_end())
+            .padding_horiz(10.0)
+            .border_radius(look::R_SM)
+            .cursor(CursorStyle::Pointer)
+            .selectable(false);
+        let s = if on() {
+            s.color(active)
+        } else {
+            s.color(laid(c.panel_title_inactive, ground(&c))).hover(move |s| s.color(active))
+        };
+        look::focus_ring(s, &c)
+    })
+}
+
+/// A colour with an alpha of its own as it looks laid on `ground`, opaque.
+pub fn laid(c: Color, ground: Color) -> Color {
+    let solid = |c: Color| Color::rgb8(c.r, c.g, c.b);
+    mix(solid(c), solid(ground), 1.0 - f64::from(c.a) / 255.0)
+}
+
+/// Enter or Space on a view that takes the keys does `on` (for a tab whose click is a drag handle's).
+pub fn pressed_by_keys<V: View + 'static>(view: V, on: impl Fn() + 'static) -> V {
+    view.on_event(EventListener::KeyDown, move |e| match e {
+        Event::KeyDown(k) if presses(&k.key.logical_key) && k.modifiers.is_empty() => {
+            on();
+            EventPropagation::Stop
+        }
+        _ => EventPropagation::Continue,
+    })
+}
+
 /// A text input's own background and border kept while it is pointed at or has the keys: floem's theme turns a
 /// hovered input near white (its light grey text then hard to read) and a focused one's border purple. `border` is
 /// the border's colour while it has the keys, as the input has none of its own when it is None.

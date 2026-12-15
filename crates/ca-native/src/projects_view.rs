@@ -12,7 +12,7 @@
 use floem::IntoView;
 use floem::event::EventListener;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal};
-use floem::style::{CursorStyle, TextOverflow};
+use floem::style::TextOverflow;
 use floem::views::{
     Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, scroll, text_input, v_stack,
 };
@@ -194,7 +194,7 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
         scope_tab(t, st.scope, Scope::Global),
         scope_tab(t, st.scope, Scope::All),
     ))
-    .style(|s| s.gap(14.0).padding_horiz(12.0).padding_top(4.0));
+    .style(|s| s.height(30.0).padding_horiz(2.0));
     let find = find_box(t, st.find);
     let shown =
         create_memo(move |_| got.with(|g| st.scope.with(|s| st.find.with(|f| g.as_ref().map(|g| rows(g, *s, f))))));
@@ -241,23 +241,13 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
 
 /// One of the scopes, drawn as a panel's tab: lit and underlined while it is the one listed.
 fn scope_tab(t: Theme, scope: RwSignal<Scope>, me: Scope) -> impl IntoView {
-    let on = create_memo(move |_| scope.get() == me);
-    label(move || me.title().to_uppercase())
-        .on_click_stop(move |_| {
-            if scope.get_untracked() != me {
-                scope.set(me);
-            }
-        })
-        .style(move |s| {
-            let c = t.get();
-            let s =
-                s.font_size(11.0).padding_vert(4.0).border_bottom(1.0).cursor(CursorStyle::Pointer).selectable(false);
-            if on.get() {
-                s.color(c.fg).border_color(c.panel_title_border)
-            } else {
-                s.color(c.panel_title_inactive).border_color(floem::peniko::Color::TRANSPARENT).hover(|s| s.color(c.fg))
-            }
-        })
+    let words = label(move || me.title().to_uppercase()).style(crate::widgets::caps);
+    let tab = crate::widgets::pane_tab(t, words, move || scope.get() == me, |c| c.side_bg, false);
+    crate::widgets::pressable(tab, move || {
+        if scope.get_untracked() != me {
+            scope.set(me);
+        }
+    })
 }
 
 /// The box that finds a project by its words.
