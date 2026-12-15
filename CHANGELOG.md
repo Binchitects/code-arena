@@ -56,7 +56,9 @@ Sections used:
 - **Each model offers its own levels of thinking.** A model's levels come from its provider's own list where it
   gives one (Anthropic's model list), from Arena's chat config for Arena's models that think (its presets, with their
   names: Deep think, Balanced, Quick, No thinking), else from a safe default for its family; a model that does not
-  think offers none. `/thinking` alone lists them, `/thinking LEVEL` refuses one the model does not offer (and says
+  think offers none. In the IDE the model's menu lists the levels of the model in force under the models (and the
+  "+" menu's Thinking), and the model's pill says the level beside its name (`qwen · Balanced`), in place of the
+  thinking pill shown only off Default. `/thinking` alone lists them, `/thinking LEVEL` refuses one the model does not offer (and says
   which it does), and a model switched to that lacks the level in force takes the nearest lower one it has. The
   setting `agent.thinking` and `--thinking` take the words they took, and `max`.
 - **Team mode** (`agent.teamMode`, off by default; `/team on|off`; the "+" menu's Team Mode): for a task larger

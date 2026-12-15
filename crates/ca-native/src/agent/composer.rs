@@ -957,7 +957,8 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
     // the buttons, and they. Where one row has no room for all of it, the pickers keep a row and the rest goes under.
     let plus = plus(ui, &send, back);
     let pickers =
-        h_stack((pill(ui, Picker::Mode, anchor), pill(ui, Picker::Model, anchor), pill(ui, Picker::Thinking, anchor)))
+        // The level of thinking is said in the model's pill, and chosen in its menu.
+        h_stack((pill(ui, Picker::Mode, anchor), pill(ui, Picker::Model, anchor)))
             .style(|s| s.flex_wrap(FlexWrap::Wrap).gap(2.0).items_center().min_width(0.0).max_width_pct(100.0));
     // The buttons keep their size.
     let whole = |v: AnyView| v.style(|s| s.flex_shrink(0.0_f32)).into_any();

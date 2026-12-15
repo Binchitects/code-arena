@@ -428,9 +428,9 @@ fn again_menu(ui: Ui, send: Send, id: u64, q: u64, at: ViewId) {
         .map(|m| popup::entry(&m, go(Again::Model(m.clone()))).radio(m == ui.model.get_untracked()).into())
         .collect();
     let now = ui.thinking.get_untracked();
-    let levels: Vec<popup::Item> = super::pickers::THINKING
-        .iter()
-        .map(|l| popup::entry(&super::pickers::capital(l), go(Again::Thinking(l.to_string()))).radio(*l == now).into())
+    let levels: Vec<popup::Item> = super::pickers::levels_offered(ui)
+        .into_iter()
+        .map(|(l, name)| popup::entry(&name, go(Again::Thinking(l.clone()))).radio(l == now).into())
         .collect();
     let changed = ui.items.with_untracked(|l| turn_changed_files(l, id));
     let mut items: Vec<popup::Item> = vec![
