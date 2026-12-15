@@ -585,6 +585,7 @@ dependencies = [
  "syntect",
  "tokio",
  "unicode-bidi",
+ "zeroize",
 ]
 
 [[package]]

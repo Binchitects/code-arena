@@ -643,6 +643,10 @@ fn finish(ui: Ui, item: Option<Item>) {
         (None, Some(field)) => field.clear_focus(),
         _ => {}
     }
+    // A secret typed is not kept once taken or cancelled: its bytes are wiped.
+    if asked.password {
+        host.text.update(zeroize::Zeroize::zeroize);
+    }
     let done = asked.done.borrow_mut().take();
     if let Some(done) = done {
         done(item);
@@ -1307,6 +1311,11 @@ mod tests {
         type_in(ui, " p w ");
         press(ui, Press::Take);
         assert_eq!(taken.borrow().as_deref(), Some(" p w "), "with its spaces");
+        assert_eq!(ui.state::<Host>().text.get_untracked(), "", "not kept once taken");
+        input("Password for guest").password().open(ui, |_| {});
+        type_in(ui, "secret");
+        press(ui, Press::Leave);
+        assert_eq!(ui.state::<Host>().text.get_untracked(), "", "nor once cancelled");
         let none = Modifiers::empty();
         let key = |text: &str, key: Key, m: Modifiers| typed_key(text, &key, m, || Some("pa\nsted".into()));
         assert_eq!(key("ab", Key::Character("c".into()), none).as_deref(), Some("abc"));

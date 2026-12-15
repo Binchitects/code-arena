@@ -24,12 +24,14 @@ Sections used:
   own, drawn as dots (`code-arena chat` asks at the terminal, showing nothing as you type). It goes to one sudo
   only, through its stdin, before the command itself runs, which then finds sudo's record of it. The command runs in
   a session of its own with no terminal, so that record is its alone, never your terminal's, and it is ended once the
-  run is over, however it ends (`exit`, `exec`, `set -e`, stopped at its limit or by Stop). The password is never in the command's arguments, variables, input or output, the session, the logs, the history, a hook's input or
-  what the model reads, and its bytes are wiped once given. Where nobody can be asked (`-p`, a loop, a schedule, the
-  web page alone) the command fails with words that tell the model to ask you to run it yourself, as it does when
-  nobody answers the box within 5 minutes or the window that would ask has gone. `su`, `doas`,
-  `pkexec` and `run0` ask through a terminal or the desktop's dialog: they say to run them in a terminal when they
-  need one. No command ever gets a terminal. A command run as root runs with a time limit only.
+  run is over, however it ends (`exit`, `exec`, `set -e`, stopped at its limit or by Stop). The password is never in
+  the command's arguments, variables, input or output, the session, the logs, the history, a hook's input or what
+  the model reads, and its bytes are wiped once given, as are the box's text and the message that carried it. Where
+  nobody can be asked (`-p`, a loop, a schedule, the web page alone) the command fails with words that tell the
+  model to ask you to run it yourself, as it does when nobody answers the box within 5 minutes or the window that
+  would ask has gone. `su`, `doas`, `pkexec` and `run0` ask through a terminal or the desktop's dialog: they say to
+  run them in a terminal when they need one. No command ever gets a terminal. A command run as root runs with a time
+  limit only.
 - **Run in Terminal on a chat's shell blocks.** A block of `sh`, `bash`, `zsh` or `shell` in an answer (and
   `console` when no line starts with a prompt) has Run in Terminal on its bar, beside Copy, once the block is
   written: it opens a new terminal in the working folder and types the block's lines into it, only when you press

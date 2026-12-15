@@ -40,6 +40,8 @@ tokio.workspace = true
 floem_vger_renderer = "0.2"
 # A text's direction from its first strong letter (`bidi.rs`), as the shaper finds it (cosmic-text locks it).
 unicode-bidi = "0.3"
+# A secret typed into a quick input (sudo's password), wiped once taken (already in the tree, by rustls).
+zeroize = "1"
 
 [lints]
 workspace = true

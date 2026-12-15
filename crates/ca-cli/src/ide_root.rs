@@ -37,13 +37,9 @@ impl Area for Here {
     const MESSAGES: &'static [(&'static str, Rule)] =
         &[("root_password_answer", Rule::Turn), ("root_password_here", Rule::Turn)];
 
-    fn shared(sh: &Shared, m: &Value) -> bool {
-        // `root_password_here` is taken with the face that said it ([`seen`]).
-        if crate::ide_ext::kind(m) == "root_password_answer"
-            && let Some(id) = m["id"].as_u64()
-        {
-            answer(&sh.kept.of::<Waiting>(), &sh.out, id, m);
-        }
+    fn shared(_sh: &Shared, _m: &Value) -> bool {
+        // Both are taken as the driver reads them ([`seen`]): `root_password_here` with the face that said it, and an
+        // answer before anything else reads it, its password wiped from the message once given.
         true
     }
 
@@ -72,14 +68,30 @@ pub fn asker(sh: &Shared) -> Option<Asker> {
     waiting.is_here().then(|| Asker(Arc::new(Faces { waiting: waiting.clone(), out: sh.out.clone(), within: WAIT })))
 }
 
-/// A face's message, with the face that sent it (none: the driver's own), as the driver reads it: one that can ask
-/// in private says so, and one that leaves (`bye`) is no longer asked.
-pub fn seen(sh: &Shared, face: Option<u64>, m: &Value) {
-    let Some(face) = face else { return };
-    match crate::ide_ext::kind(m) {
-        "root_password_here" => sh.kept.of::<Waiting>().came(face),
-        "bye" => sh.kept.of::<Waiting>().left(face, &sh.out),
+/// A face's message, with the face that sent it (none: the driver's own), as the driver reads it, first: one that
+/// can ask in private says so, one that leaves (`bye`) is no longer asked, and an answer is given to its command,
+/// its password then wiped from the message (no later reader of it sees one).
+pub fn seen(sh: &Shared, face: Option<u64>, m: &mut Value) {
+    match (crate::ide_ext::kind(m), face) {
+        ("root_password_here", Some(face)) => sh.kept.of::<Waiting>().came(face),
+        ("bye", Some(face)) => sh.kept.of::<Waiting>().left(face, &sh.out),
+        ("root_password_answer", _) => {
+            if let Some(id) = m["id"].as_u64() {
+                answer(&sh.kept.of::<Waiting>(), &sh.out, id, m);
+            }
+            wipe(m);
+        }
         _ => {}
+    }
+}
+
+/// The password an answer carried, wiped: its bytes zeroed, and the message left with none.
+fn wipe(m: &mut Value) {
+    if let Some(Value::String(p)) = m.get_mut("password") {
+        zeroize::Zeroize::zeroize(p);
+    }
+    if let Some(o) = m.as_object_mut() {
+        o.remove("password");
     }
 }
 
@@ -195,6 +207,13 @@ impl Password for Faces {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answers_password_is_wiped_from_its_message() {
+        let mut m = json!({"type": "root_password_answer", "id": 1, "password": "canary-7731"});
+        wipe(&mut m);
+        assert_eq!(m, json!({"type": "root_password_answer", "id": 1}));
+    }
 
     #[test]
     fn an_answer_is_read_and_a_cancel_is_none() {
