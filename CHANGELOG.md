@@ -15,7 +15,7 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## v1.7.0 (unreleased)
+## v1.7.0 (2026-12-16)
 
 ### :sparkles: New features & Enhancements
 
@@ -135,6 +135,11 @@ Sections used:
   all, `scripts/ui/perf.sh manyfiles`, one run each on a busy machine): the window's first picture 880 ms to 163 ms,
   the chat box usable 1,074 ms to 325 ms, a key in the chat box at rest 40 ms to 11 ms, a wheel notch over the
   Explorer 41 ms to 22 ms, and the window's memory 830 MB to 196 MB.
+- **Not in this release (open, planned for 1.8 or later).** From the rivals list: translating other agents' tool
+  names and argument keys in hooks, reading Codex's `hooks.json`, and six hook events. VS Code extensions go as far
+  as themes, icon themes, snippets and language configuration; later levels are open. A pane is moved by command
+  and menu, not by dragging. The Linux taskbar icon was fixed but not seen on a real taskbar. Speed was measured
+  against a mock server; the real gateway and model were not measured.
 
 ### :bug: Bugs fixed
 
