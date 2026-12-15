@@ -148,6 +148,17 @@ fn main() {
 
 Tell me what to change next."""
 
+# Asked with "shell block" in the message: the same answer, its block a shell's (Run in Terminal on its bar).
+SHELL = ANSWER.replace("""```rust
+fn main() {
+    println!("hello");
+}
+```""", """```sh
+cd src
+cargo build --release
+cargo test
+```""")
+
 # Asked with "table" in the message: a table, a code block named for a file, citations and links.
 TABLES = """| File | Lines | Kind |
 |:--|--:|:-:|
@@ -559,7 +570,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             call("run_shell", {"command": "ls -la"})
         else:
             answer = (
-                TABLES if "table" in text else CHECKLIST if "checklist" in text else DIAGRAM if "diagram" in text else PERSIAN if "persian" in text else ANSWER
+                SHELL if "shell block" in text else TABLES if "table" in text else CHECKLIST if "checklist" in text else DIAGRAM if "diagram" in text else PERSIAN if "persian" in text else ANSWER
             )
             for word in answer.split(" "):
                 ev({"content": word + " "})
