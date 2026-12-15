@@ -16,6 +16,27 @@ fn code_arena(home: &std::path::Path) -> Command {
     c
 }
 
+/// Windows gives a program's main thread 1 MiB of stack where Linux and macOS give 8, and the session runs on the
+/// main thread: a turn with a sub-agent in it, or the IDE's driver starting a new session, overflowed it in a debug
+/// build. The program asks for 8 MiB there (build.rs), as its header says.
+#[test]
+fn the_programs_main_thread_has_on_windows_the_stack_it_has_elsewhere() {
+    if !cfg!(windows) {
+        // Elsewhere the system gives the main thread 8 MiB itself.
+        return;
+    }
+    let exe = env!("CARGO_BIN_EXE_code-arena");
+    let b = std::fs::read(exe).expect("the program");
+    let at = |o: usize, n: usize| b[o..o + n].iter().rev().fold(0u64, |v, x| (v << 8) | u64::from(*x));
+    let pe = at(0x3c, 4) as usize;
+    assert_eq!(&b[pe..pe + 4], b"PE\0\0", "{exe}");
+    // The optional header, after the signature and the COFF header: its SizeOfStackReserve is at 72 in both PE32+
+    // (magic 0x20b, 8 bytes) and PE32 (4 bytes).
+    let optional = pe + 24;
+    let width = if at(optional, 2) == 0x20b { 8 } else { 4 };
+    assert_eq!(at(optional + 72, width), 8 * 1024 * 1024, "{exe}");
+}
+
 /// A model that answers one scripted event stream per request.
 struct Script(Vec<String>, AtomicUsize);
 

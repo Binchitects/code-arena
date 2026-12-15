@@ -503,7 +503,10 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 desktop::register_at_first_start(&app.paths.data);
                 let args = ide::IdeArgs { opts, resume, face: ide::Face::Native { from_ui, to_ui } };
                 let (ended, driver_ended) = std::sync::mpsc::channel::<()>();
-                std::thread::spawn(move || {
+                // The driver's stack is the one it has served to a browser, on the main thread (8 MiB), not a
+                // spawned thread's 2 MiB: a turn with a sub-agent in it needs more than 1 MiB in a debug build.
+                let driver = std::thread::Builder::new().name("ide-driver".into()).stack_size(8 * 1024 * 1024);
+                let spawned = driver.spawn(move || {
                     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build();
                     match rt {
                         Ok(rt) => {
@@ -518,6 +521,9 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                         Err(e) => eprintln!("code-arena could not start the session: {e}"),
                     }
                 });
+                if let Err(e) = spawned {
+                    anyhow::bail!("code-arena could not start the session: {e}");
+                }
                 let quit = to_driver;
                 tokio::task::block_in_place(|| ca_native::launch(ca_native::Hub { send, recv, pet }));
                 // No window is left to show: the next launch holds the guard itself (the driver let it go at Exit).
