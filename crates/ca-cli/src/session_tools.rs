@@ -522,7 +522,7 @@ mod tests {
         for (text, total) in [(small, 3000), (big, 50_001)] {
             let r = store.lock().expect("lock").keep_result(&id, &text).expect("keep");
             let o = read.run(json!({"id": r, "from": -500}), &ctx).await;
-            let last = o.text.lines().filter_map(|l| l.trim_start().split_once('\t')).last().expect("lines").0;
+            let last = o.text.lines().filter_map(|l| l.trim_start().split_once('\t')).next_back().expect("lines").0;
             assert_eq!(last, total.to_string(), "the end is shown: {}", &o.text[o.text.len() - 300..]);
             assert!(o.text.chars().count() <= ctx.result_chars);
         }
