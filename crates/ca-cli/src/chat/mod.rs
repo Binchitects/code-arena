@@ -330,7 +330,7 @@ fn help() -> &'static str {
 /sync [on|off|all]    where this session stands with its chat in Arena; off keeps it here only; all sends every session here\n\
 /web [N]              your chats in Arena; /web N continues one here\n\
 /exit                 leave (also Ctrl+D)\n\
-!command              run a command yourself; its output goes with your next message\n\
+!command              run a command yourself, never asked about; its output goes with your next message\n\
 \n\
 Keys: Tab while the model thinks skips its thinking for that turn; Shift+Tab while it works changes the mode (ask, auto-edit, plan) from its next call, as /mode does; Enter sends; Alt+Enter (or a line ending in \\) starts a new line; ↑ ↓ bring back what you sent;\n\
 Ctrl+C stops a turn (at the prompt it clears the line; twice on an empty one leaves); Ctrl+Z stops code-arena."
@@ -471,7 +471,30 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             break;
         }
         if let Some(cmd) = trimmed.strip_prefix('!') {
-            let o = ca_tools::RunShell::run_line(cmd, &p.agent.ctx).await;
+            // The person's own: never asked about. One that runs as root runs as such, sudo's password asked here.
+            let cmd = cmd.trim();
+            if cmd.is_empty() {
+                ui.say("Type a command after the !, as in !git status.");
+                continue;
+            }
+            let run = crate::ide_chat::builtins::own_line(&p.agent.ctx, cmd, Some(password.clone()));
+            let o = if run.as_root {
+                let running = ca_tools::RunShell::run_line(cmd, &run);
+                tokio::pin!(running);
+                loop {
+                    tokio::select! {
+                        o = &mut running => break o,
+                        // Keys reach the password while it is asked (looked at again every moment); the rest wait
+                        // for the prompt, as for any command.
+                        Some(ev) = keys.recv(), if secret.lock().is_ok_and(|s| s.is_some()) => {
+                            password_key(&secret, &ev);
+                        }
+                        () = tokio::time::sleep(Duration::from_millis(50)) => {}
+                    }
+                }
+            } else {
+                ca_tools::RunShell::run_line(cmd, &run).await
+            };
             ui::out(&format!("{}\n", o.text));
             shell_output = Some(format!("I ran `{cmd}` myself:\n{}", o.text));
             continue;

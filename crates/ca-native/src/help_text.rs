@@ -306,7 +306,9 @@ run0) asks every time, in every mode: no kept rule, **Always** or hook lets it r
 the sandbox; when sudo needs your password, a box at the top asks for it, drawn as dots: it goes to sudo alone, never \
 to the agent, the session or a log (Escape cancels, and the command does not run). A shell block in an answer \
 (sh, bash, zsh, shell, or console with no prompts) has **Run in Terminal** on its bar: it runs in a new terminal in \
-this folder, only when you press it. The folder mark at the top is the project in Arena the \
+this folder, only when you press it. **!command** in the box (as in !git status) runs a command yourself, in this \
+folder, never asked about: its output shows in the chat and goes with your next message as yours (one with sudo \
+asks for your password as above). The folder mark at the top is the project in Arena the \
 session counts to (what it uses goes to the project's accounting): choose one there or with **/project NAME**, and \
 the folder's next sessions start in it. **/** at the start of the box lists /compact, /context, /clear, /project, \
 your commands and the skills: **/name** and your words uses one (Esc lets it go, your words kept), and Enter on a \

@@ -111,7 +111,9 @@ fn help(edition: ca_settings::Edition) -> String {
     let mut lines: Vec<String> =
         BUILTINS.iter().filter(|c| c.listed).map(|c| format!("{} — {}", c.name, c.description)).collect();
     lines.push("/NAME [words] — a command or a skill of yours or the project's, with your words".into());
-    lines.push("!command — run a command yourself; its output goes with your next message".into());
+    lines.push(
+        "!command — run a command yourself, in this folder, never asked about; its output goes with your next message (sudo asks for your password here)".into(),
+    );
     crate::edition::help(edition, &lines.join("\n"))
 }
 
@@ -333,15 +335,47 @@ fn sentence(e: &str) -> String {
 /// What a `!command`'s output shows in the thread at most (the model reads all of it).
 const SHOWN: usize = 4000;
 
-/// `!command`: run now, its output said, and read by the model with the next message.
+/// `!command`: the person's own, never asked about; run now in the working folder, its output said, and read by
+/// the model with the next message as theirs. One that runs as root runs as such (outside the sandbox, sudo's
+/// password asked of them in the window), apart from the driver so that the window's answer can reach it; its
+/// output comes when it ends (`_own_line`).
 async fn shell(ctx: &mut Ctx<'_>, cmd: &str) {
     if cmd.is_empty() {
         say(&ctx.sh.out, "Type a command after the !, as in !git status.");
         return;
     }
-    let o = ca_tools::RunShell::run_line(cmd, &ctx.p.agent.ctx).await;
-    say(&ctx.sh.out, &format!("$ {cmd}\n{}", shown(&o.text)));
-    ctx.p.agent.note(format!("I ran `{cmd}` myself:\n{}", o.text));
+    let run = own_line(&ctx.p.agent.ctx, cmd, crate::ide_root::asker(ctx.sh));
+    if run.as_root {
+        let (sh, cmd) = (ctx.sh.clone(), cmd.to_string());
+        tokio::spawn(async move {
+            let o = ca_tools::RunShell::run_line(&cmd, &run).await;
+            sh.post(json!({"type": "_own_line", "command": cmd, "output": o.text}));
+        });
+        return;
+    }
+    let o = ca_tools::RunShell::run_line(cmd, &run).await;
+    said_own_line(ctx, cmd, &o.text);
+}
+
+/// What a `!command` runs with: the session's context, as root (by the person's own word) when the line runs
+/// something as root, with who asks for sudo's password.
+pub(crate) fn own_line(base: &ca_tools::Context, cmd: &str, asker: Option<ca_tools::root::Asker>) -> ca_tools::Context {
+    let mut c = base.clone();
+    c.as_root = ca_agent::policy::elevates(cmd);
+    c.root_password = asker;
+    c
+}
+
+/// A `!command` run as root ended: said, and read by the model with the next message.
+pub(crate) fn own_line_ended(ctx: &mut Ctx<'_>, m: &Value) {
+    let cmd = m["command"].as_str().unwrap_or("");
+    said_own_line(ctx, cmd, m["output"].as_str().unwrap_or(""));
+}
+
+fn said_own_line(ctx: &mut Ctx<'_>, cmd: &str, output: &str) {
+    // The model's first, then the thread: a message sent once the output shows goes with it.
+    ctx.p.agent.note(format!("I ran `{cmd}` myself:\n{output}"));
+    say(&ctx.sh.out, &format!("$ {cmd}\n{}", shown(output)));
 }
 
 /// A command's output as the thread shows it: its last part when it is long.
@@ -478,6 +512,29 @@ fn taken(notices: &Arc<Mutex<Vec<(bool, String)>>>) -> Vec<(bool, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Nobody;
+    #[async_trait::async_trait]
+    impl ca_tools::root::Password for Nobody {
+        async fn ask(&self, _command: &str) -> Option<zeroize::Zeroizing<String>> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_line_the_person_types_runs_as_root_when_it_does_with_who_asks_for_sudos_password() {
+        let d = tempfile::tempdir().expect("temp");
+        let ws = ca_workspace::Workspace::open(d.path(), &[]).expect("ws");
+        let base = ca_tools::Context::new(Arc::new(ws), None, Duration::from_secs(5));
+        let asker = ca_tools::root::Asker(Arc::new(Nobody));
+        let c = own_line(&base, "sudo apt update", Some(asker.clone()));
+        assert!(c.as_root && c.root_password.is_some());
+        let c = own_line(&base, "cd web && doas make install", None);
+        assert!(c.as_root && c.root_password.is_none());
+        let c = own_line(&base, "git status", Some(asker));
+        assert!(!c.as_root, "the rest runs as before");
+        assert_eq!(c.workspace.cwd(), base.workspace.cwd(), "in the working folder");
+    }
 
     #[test]
     fn every_command_of_the_terminals_help_is_answered_here_or_by_its_own_area() {

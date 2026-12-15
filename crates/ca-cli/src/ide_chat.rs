@@ -64,6 +64,8 @@ impl Area for Here {
         ("rewind_preview", Rule::Turn),
         ("compact_at", Rule::Queue),
         ("rate", Rule::Turn),
+        // A `!command` run as root ended (it ran apart, so that sudo's password could be asked meanwhile).
+        ("_own_line", Rule::Queue),
     ];
 
     fn shared(sh: &Shared, m: &Value) -> bool {
@@ -98,6 +100,7 @@ impl Area for Here {
     async fn idle(ctx: &mut Ctx<'_>, m: &Value) -> bool {
         match kind(m) {
             "compact_at" => context::set(ctx, m),
+            "_own_line" => builtins::own_line_ended(ctx, m),
             _ => return false,
         }
         true
