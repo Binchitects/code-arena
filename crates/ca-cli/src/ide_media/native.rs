@@ -8,8 +8,9 @@
 //! the driver end first), and on Unix it may use [`MOST_MEMORY`] and as many seconds of the processor. Whatever stops
 //! it, the reply is the same as for mermaid-cli: an error under the code.
 //!
-//! What it draws is read again before it is sent: a link (`click … href`) or a picture is taken out, and anything
-//! that could run or fetch (a script, `href` left, `foreignObject`, `javascript:`) refuses the whole drawing. A
+//! What it draws is read again before it is sent: a link (`click … href`) or a picture is taken out, and anything in
+//! its markup that could run or fetch (a script, an `on…` attribute, `href` left, `foreignObject`, an address in a
+//! style) refuses the whole drawing; its words (a label that says `href`) are words. A
 //! drawing with no shape (what it makes of brackets not closed) is an error, not an empty picture.
 //!
 //! Its text is measured in the first font of [`ca_core::SANS`] installed, the one the window draws an SVG's text in.
@@ -33,10 +34,85 @@ const MOST_SVG: u64 = 8 * 1024 * 1024;
 #[cfg(unix)]
 const MOST_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
 
-/// This program, to be run again to draw, and the folder it draws in.
+/// This program, to be run again to draw, the folder it draws in, and the queue its drawings wait in.
 pub struct Native {
     pub program: PathBuf,
     pub folder: PathBuf,
+    pub queue: &'static Queue,
+}
+
+/// The queue of this program's drawings: [`AT_ONCE`] are drawn at once, so that one that takes all its time holds
+/// back no other; at most [`MOST_WAITING`] wait (each a thread), the others are told so; and a source that took all
+/// its time is not drawn again (its error at once, as a session opened again asks for all its diagrams again).
+pub struct Queue {
+    at_once: usize,
+    most_waiting: usize,
+    /// How many are drawn, and how many wait.
+    now: std::sync::Mutex<(usize, usize)>,
+    freed: std::sync::Condvar,
+    /// The sources that took all their time (their hashes, the last [`MOST_SLOW`]).
+    slow: std::sync::Mutex<std::collections::VecDeque<u64>>,
+}
+
+/// How many drawings are drawn at once (each a process of one thread, up to [`MOST_MEMORY`]).
+pub const AT_ONCE: usize = 2;
+/// How many drawings may wait for their turn.
+pub const MOST_WAITING: usize = 64;
+/// How many sources that took all their time are kept.
+const MOST_SLOW: usize = 256;
+
+/// The program's own queue.
+pub static QUEUE: Queue = Queue::new(AT_ONCE, MOST_WAITING);
+
+impl Queue {
+    pub const fn new(at_once: usize, most_waiting: usize) -> Queue {
+        Queue {
+            at_once,
+            most_waiting,
+            now: std::sync::Mutex::new((0, 0)),
+            freed: std::sync::Condvar::new(),
+            slow: std::sync::Mutex::new(std::collections::VecDeque::new()),
+        }
+    }
+
+    /// A turn to draw, once one is free (none: too many wait); it ends when dropped.
+    fn turn(&self) -> Option<Turn<'_>> {
+        let mut now = self.now.lock().unwrap_or_else(|e| e.into_inner());
+        if now.0 >= self.at_once && now.1 >= self.most_waiting {
+            return None;
+        }
+        now.1 += 1;
+        while now.0 >= self.at_once {
+            now = self.freed.wait(now).unwrap_or_else(|e| e.into_inner());
+        }
+        now.1 -= 1;
+        now.0 += 1;
+        Some(Turn(self))
+    }
+
+    fn was_slow(&self, key: u64) -> bool {
+        self.slow.lock().unwrap_or_else(|e| e.into_inner()).contains(&key)
+    }
+
+    fn slow(&self, key: u64) {
+        let mut slow = self.slow.lock().unwrap_or_else(|e| e.into_inner());
+        if !slow.contains(&key) {
+            if slow.len() >= MOST_SLOW {
+                slow.pop_front();
+            }
+            slow.push_back(key);
+        }
+    }
+}
+
+/// A drawing's turn in the queue.
+struct Turn<'a>(&'a Queue);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.0.now.lock().unwrap_or_else(|e| e.into_inner()).0 -= 1;
+        self.0.freed.notify_one();
+    }
 }
 
 impl Native {
@@ -46,11 +122,41 @@ impl Native {
         if cfg!(test) {
             return None;
         }
-        Some(Native { program: own_program()?, folder: data.join("diagrams") })
+        Some(Native { program: own_program()?, folder: data.join("diagrams"), queue: &QUEUE })
     }
 
-    /// The diagram drawn, as a reply's `svg`, or why not.
+    /// The diagram drawn, as a reply's `svg`, or why not: once its turn in the queue came.
     pub fn draw(&self, source: &str, theme: &mermaid_rs_renderer::Theme, timeout: Duration) -> Drawn {
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::hash::DefaultHasher::new();
+            source.hash(&mut h);
+            h.finish()
+        };
+        let slow =
+            || Drawn::Failed(format!("It took longer than {} seconds when it was drawn before.", timeout.as_secs()));
+        if self.queue.was_slow(key) {
+            return slow();
+        }
+        let Some(_turn) = self.queue.turn() else {
+            return Drawn::Failed(format!(
+                "More than {} diagrams wait to be drawn: it was not.",
+                self.queue.most_waiting
+            ));
+        };
+        // Another drawing of it may have taken all its time while this one waited.
+        if self.queue.was_slow(key) {
+            return slow();
+        }
+        let start = std::time::Instant::now();
+        let drawn = self.draw_now(source, theme, timeout);
+        if matches!(drawn, Drawn::Failed(_)) && start.elapsed() >= timeout {
+            self.queue.slow(key);
+        }
+        drawn
+    }
+
+    fn draw_now(&self, source: &str, theme: &mermaid_rs_renderer::Theme, timeout: Duration) -> Drawn {
         let dir = match super::Scratch::new_in(&self.folder.join("work")) {
             Ok(d) => d,
             Err(_) => return Drawn::Absent(None),
@@ -136,12 +242,8 @@ pub fn safe(svg: &str) -> Result<String, String> {
     let mut out = without(svg, "<a ", "<a>", ">", false);
     out = out.replace("</a>", "");
     out = without(&out, "<image", "<image", ">", true);
+    refused(&out).map_err(|bad| format!("Its drawing was refused: it holds {bad}."))?;
     let lower = out.to_ascii_lowercase();
-    for bad in ["href", "<script", "foreignobject", "javascript:", "<iframe", "<use", "url(data:", "url(http"] {
-        if lower.contains(bad) {
-            return Err(format!("Its drawing was refused: it holds {bad}."));
-        }
-    }
     // Its background is a rectangle of its own; the markers are in `<defs>`, drawn only where a line uses them.
     let mut body = lower.clone();
     while let (Some(a), Some(b)) = (body.find("<defs"), body.find("</defs>")) {
@@ -162,6 +264,143 @@ pub fn safe(svg: &str) -> Result<String, String> {
         return Err("It drew nothing: the diagram has no shape it could read (a bracket not closed?).".into());
     }
     Ok(out)
+}
+
+/// Elements that run, show another document or another part of this one, or change an attribute as time goes.
+const REFUSED: &[&str] = &[
+    "script",
+    "foreignobject",
+    "iframe",
+    "embed",
+    "object",
+    "use",
+    "image",
+    "feimage",
+    "a",
+    "animate",
+    "animatemotion",
+    "animatetransform",
+    "set",
+    "handler",
+    "listener",
+    "link",
+    "audio",
+    "video",
+    "base",
+    "meta",
+];
+
+/// Whether an SVG holds what could run or fetch, read as its markup and not as its words (a label may say `href`): an
+/// element of [`REFUSED`], an attribute that runs (`on…`, as a style the library writes unescaped can make one) or
+/// links (`…href`), an address in an attribute's value or in a style sheet (`url(…)` but to a part of the drawing's
+/// own, `url(#…)`), a declaration (`<!DOCTYPE`, `<!ENTITY`), or markup not closed. The error says which.
+fn refused(svg: &str) -> Result<(), String> {
+    let unclosed = || "markup not closed".to_string();
+    let b = svg.as_bytes();
+    let blank = |j: &mut usize| {
+        while b.get(*j).is_some_and(u8::is_ascii_whitespace) {
+            *j += 1;
+        }
+    };
+    let (mut i, mut style) = (0, false);
+    while let Some(lt) = svg[i..].find('<').map(|n| i + n) {
+        // Words: read only in a style sheet.
+        if style {
+            sheet(&svg[i..lt])?;
+        }
+        let rest = &svg[lt..];
+        if let Some(r) = rest.strip_prefix("<!--") {
+            i = lt + 4 + r.find("-->").ok_or_else(unclosed)? + 3;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix("<![CDATA[") {
+            let end = r.find("]]>").ok_or_else(unclosed)?;
+            if style {
+                sheet(&r[..end])?;
+            }
+            i = lt + 9 + end + 3;
+            continue;
+        }
+        if rest.starts_with("<!") || rest.starts_with("<?") {
+            return Err("a declaration".into());
+        }
+        let closing = rest.starts_with("</");
+        let at = lt + if closing { 2 } else { 1 };
+        let name_end =
+            svg[at..].find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>').ok_or_else(unclosed)?;
+        let name = svg[at..at + name_end].to_ascii_lowercase();
+        let local = name.rsplit(':').next().unwrap_or("");
+        if REFUSED.contains(&local) {
+            return Err(format!("<{local}>"));
+        }
+        // Its attributes, to its `>`.
+        let mut j = at + name_end;
+        let mut empty = false;
+        loop {
+            blank(&mut j);
+            match *b.get(j).ok_or_else(unclosed)? {
+                b'>' => break,
+                b'/' => {
+                    empty = true;
+                    j += 1;
+                    continue;
+                }
+                _ => empty = false,
+            }
+            let key_end = svg[j..].find(|c: char| c.is_ascii_whitespace() || c == '=' || c == '>' || c == '/');
+            let key = svg[j..j + key_end.ok_or_else(unclosed)?].to_ascii_lowercase();
+            j += key.len();
+            let attribute = key.rsplit(':').next().unwrap_or("");
+            if attribute.starts_with("on") || attribute.contains("href") {
+                return Err(format!("an attribute {key}"));
+            }
+            blank(&mut j);
+            if b.get(j) != Some(&b'=') {
+                continue;
+            }
+            j += 1;
+            blank(&mut j);
+            let value = match *b.get(j).ok_or_else(unclosed)? {
+                q @ (b'"' | b'\'') => {
+                    let end = j + 1 + svg[j + 1..].find(q as char).ok_or_else(unclosed)?;
+                    let value = &svg[j + 1..end];
+                    j = end + 1;
+                    value
+                }
+                _ => {
+                    let end = svg[j..].find(|c: char| c.is_ascii_whitespace() || c == '>').ok_or_else(unclosed)?;
+                    let value = &svg[j..j + end];
+                    j += end;
+                    value
+                }
+            };
+            sheet(value)?;
+        }
+        if local == "style" {
+            style = !closing && !empty;
+        }
+        i = j + 1;
+    }
+    if style { Err("a style sheet not closed".into()) } else { Ok(()) }
+}
+
+/// What in a style sheet (or an attribute's value, which a style may be) could fetch or run, as the error.
+fn sheet(css: &str) -> Result<(), String> {
+    let lower = css.to_ascii_lowercase();
+    for bad in ["javascript:", "@import", "expression(", "behavior:", "-moz-binding"] {
+        if lower.contains(bad) {
+            return Err(bad.to_string());
+        }
+    }
+    // `url(` but to a part of the drawing's own (`url(#arrow)`, quoted or not).
+    let mut rest = lower.as_str();
+    while let Some(at) = rest.find("url(") {
+        rest = &rest[at + 4..];
+        if !rest.trim_start().trim_start_matches(['"', '\'']).starts_with('#') {
+            return Err("an address, url(".into());
+        }
+    }
+    Ok(())
 }
 
 /// The text with every element that begins with `open` (or is `bare`) taken out up to its first `close`, with what
@@ -387,10 +626,63 @@ mod tests {
             r#"<svg><rect/><rect style="fill:url(http://x/y)"/></svg>"#,
             r#"<svg><rect/><use href="\#a"/><rect/></svg>"#,
             r#"<svg><rect/><rect onclick="javascript:x"/></svg>"#,
+            // What `style A fill:red" onload="alert(1)` makes: the library writes a style's values unescaped.
+            r##"<svg><rect/><rect fill="red" onload="alert(1)" stroke="#000"/></svg>"##,
+            r#"<svg><rect/><rect fill='red' ONCLICK = x/></svg>"#,
+            r#"<svg><rect/><rect/><svg:script>x()</svg:script></svg>"#,
+            r#"<svg><rect/><rect/><style>rect { fill: url(https://x/y) }</style></svg>"#,
+            r#"<svg><rect/><rect/><style><![CDATA[@import "x.css";]]></style></svg>"#,
+            r#"<svg><rect/><rect/><animate attributeName="fill"/></svg>"#,
+            r#"<svg><rect/><rect fill="url( 'http://x' )"/></svg>"#,
+            r#"<svg><!DOCTYPE svg [<!ENTITY x "y">]><rect/><rect/></svg>"#,
+            r#"<svg><rect/><rect fill="red/></svg>"#,
             "<html><svg></svg></html>",
             "",
         ] {
             assert!(safe(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_drawings_words_are_words_and_its_own_parts_are_kept() {
+        // What the library draws of `A[href and javascript: and url(http://x)]-->B`: the label in its text.
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="9"><rect width="9" fill="#fff"/><defs><marker id="arrow-0"><path d="M 0 0 L 10 5 z"/></marker></defs><path d="M 1 1" marker-end="url(#arrow-0)" style="fill: url('#g')"/><text font-family="Inter, &quot;Segoe UI&quot;" fill="#0F172A"><tspan x="1" dy="0.00">href and javascript: and</tspan><tspan x="1">url(http://x) onload="x" &lt;script&gt;</tspan></text><!-- a note --></svg>"##;
+        assert_eq!(safe(svg).as_deref(), Ok(svg));
+    }
+
+    #[test]
+    fn what_the_library_draws_is_kept_but_a_style_that_would_run_and_its_words_never_refuse_it() {
+        let draw = |src: &str| {
+            let parsed = mermaid_rs_renderer::parse_mermaid(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+            let (t, config) = (theme(&json!({"kind": "dark"}), true), mermaid_rs_renderer::LayoutConfig::default());
+            mermaid_rs_renderer::render_svg(
+                &mermaid_rs_renderer::compute_layout(&parsed.graph, &t, &config),
+                &t,
+                &config,
+            )
+        };
+        for src in [
+            "graph TD\nA[href and javascript: and url(http://x)]-->B",
+            "sequenceDiagram\nA->>B: hi\nB-->>A: url(http://x) onload=\"x\"",
+            "pie title P\n\"a\": 1\n\"b\": 2",
+            "classDiagram\nclass A{\n+href()\n}\nA <|-- B",
+            "stateDiagram-v2\n[*] --> S\nS --> [*]",
+            "graph LR\nA-->B\nclick A href \"https://x\"",
+            "erDiagram\nA ||--o{ B : has",
+            "gantt\ntitle G\nsection S\nT :a1, 2024-01-01, 3d",
+            "graph TD\nsubgraph one\nA-->B\nend\nB-.->C((c))\nC==>D{d}",
+        ] {
+            let svg = draw(src);
+            let kept = safe(&svg).unwrap_or_else(|e| panic!("{src}: {e}\n{svg}"));
+            assert!(!kept.contains("href="), "{src}: {kept}");
+        }
+        for src in [
+            "graph TD\nA-->B\nstyle A fill:red\" onload=\"alert(1)",
+            "graph TD\nA-->B\nclassDef c fill:blue\" onclick=\"x\nclass B c",
+        ] {
+            let svg = draw(src);
+            assert!(svg.contains(" onload=") || svg.contains(" onclick="), "{svg}");
+            assert!(safe(&svg).is_err_and(|e| e.contains("refused")), "{src}");
         }
     }
 

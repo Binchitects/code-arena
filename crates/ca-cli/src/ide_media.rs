@@ -421,10 +421,9 @@ impl Asked {
         // One at a time: a session opened again asks for all its diagrams at once, each a browser of its own.
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let Some(drawer) = drawer(root, path, trusted, chosen) else {
-            // This program's own drawing; where it cannot draw, the reply is as if it were not here.
+            // This program's own drawing (in its own queue); where it cannot draw, the reply is as if it were not here.
             let mut absent = None;
             if let Some(own) = own {
-                let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
                 match own.draw(&self.source, &native::theme(&self.theme, self.dark), timeout.min(native::TIMEOUT)) {
                     native::Drawn::Svg(svg) => return reply("svg", json!(svg)),
                     native::Drawn::Failed(e) => return reply("error", json!(e)),
@@ -876,7 +875,8 @@ printf '<html><head></head><body>SVG:PHN2Zy8+</body></html>'"#,
     fn own(d: &Path, script: &str) -> native::Native {
         let bin = d.join("own");
         std::fs::create_dir_all(&bin).expect("dir");
-        native::Native { program: program(&bin, "code-arena", script), folder: d.join("data/diagrams") }
+        let queue = Box::leak(Box::new(native::Queue::new(native::AT_ONCE, native::MOST_WAITING)));
+        native::Native { program: program(&bin, "code-arena", script), folder: d.join("data/diagrams"), queue }
     }
 
     /// A drawing of a box and its label, as the library writes one, with a link around it: in a file of the test's.
@@ -951,10 +951,64 @@ cp '{}' out.svg"#,
         assert_eq!(got["missing"], true, "{got}");
         assert!(got["error"].as_str().is_some_and(|e| e.contains("DejaVu Sans") && e.contains("mermaid-cli")), "{got}");
         // It could not be run at all: as if it were not here.
-        let gone = native::Native { program: d.path().join("nowhere"), folder: d.path().join("data/diagrams") };
+        let gone = native::Native { program: d.path().join("nowhere"), ..own(d.path(), "") };
         let got = asked("graph TD; A-->B").drawn(d.path(), None, false, None, Some(&gone), DRAW_TIMEOUT);
         assert_eq!(got["missing"], true, "{got}");
         assert!(got["error"].as_str().is_some_and(|e| e.starts_with("Nothing here draws diagrams")), "{got}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn this_programs_drawings_wait_for_no_slow_one_nor_in_a_queue_too_long_and_one_too_slow_is_not_drawn_again() {
+        use std::time::Instant;
+        let d = tempfile::tempdir().expect("temp");
+        let runs = d.path().join("runs");
+        // A source that says "slow" takes 3 s to draw; each drawing is counted.
+        let script = format!(
+            r#"echo x >> '{}'
+mkdir -p "$XDG_CACHE_HOME/mmdr/font-cache" && : > "$XDG_CACHE_HOME/mmdr/font-cache/1.font"
+if grep -q slow in.mmd; then sleep 3; fi
+cp '{}' out.svg"#,
+            runs.display(),
+            boxed(d.path()).display()
+        );
+        let own = own(d.path(), &script);
+        let draw = |own: &native::Native, src: &str, timeout| {
+            asked(src).drawn(d.path(), None, false, None, Some(own), timeout)
+        };
+        std::thread::scope(|s| {
+            let slow = s.spawn(|| draw(&own, "graph TD; slow-->B", DRAW_TIMEOUT));
+            std::thread::sleep(Duration::from_millis(300));
+            let start = Instant::now();
+            let fast = draw(&own, "graph TD; A-->B", DRAW_TIMEOUT);
+            assert!(fast["svg"].is_string(), "{fast}");
+            assert!(start.elapsed() < Duration::from_secs(2), "the other waited {:?}", start.elapsed());
+            assert!(slow.join().expect("slow")["svg"].is_string());
+        });
+        // Too slow once: said at once the next time, not drawn again.
+        let count = || std::fs::read_to_string(&runs).map(|r| r.lines().count()).unwrap_or(0);
+        let before = count();
+        let got = draw(&own, "graph TD; slow-->C", Duration::from_millis(500));
+        assert!(got["error"].as_str().is_some_and(|e| e.contains("longer than")), "{got}");
+        let start = Instant::now();
+        let again = draw(&own, "graph TD; slow-->C", Duration::from_millis(500));
+        assert!(again["error"].as_str().is_some_and(|e| e.contains("drawn before")), "{again}");
+        assert!(start.elapsed() < Duration::from_millis(400), "{:?}", start.elapsed());
+        assert_eq!(count(), before + 1);
+        // So many waiting: one more is told so at once.
+        let narrow = native::Native { queue: Box::leak(Box::new(native::Queue::new(1, 1))), ..own };
+        std::thread::scope(|s| {
+            let first = s.spawn(|| draw(&narrow, "graph TD; slow-->D", DRAW_TIMEOUT));
+            std::thread::sleep(Duration::from_millis(300));
+            let second = s.spawn(|| draw(&narrow, "graph TD; A-->D", DRAW_TIMEOUT));
+            std::thread::sleep(Duration::from_millis(300));
+            let start = Instant::now();
+            let third = draw(&narrow, "graph TD; A-->E", DRAW_TIMEOUT);
+            assert!(third["error"].as_str().is_some_and(|e| e.contains("wait to be drawn")), "{third}");
+            assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+            assert!(first.join().expect("first")["svg"].is_string());
+            assert!(second.join().expect("second")["svg"].is_string());
+        });
     }
 
     #[cfg(unix)]
