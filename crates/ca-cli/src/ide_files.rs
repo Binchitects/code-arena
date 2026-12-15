@@ -864,8 +864,14 @@ impl Side {
                 if name == ".git" {
                     return None;
                 }
-                let link = e.file_type().ok().is_some_and(|t| t.is_symlink());
-                let dir = std::fs::metadata(e.path()).map(|m| m.is_dir()).unwrap_or(false);
+                // The listing says each entry's type: only a link (or an entry it could not type) is looked up, for
+                // what it leads to, so a folder of thousands of files costs no call per file.
+                let kind = e.file_type().ok();
+                let link = kind.is_some_and(|t| t.is_symlink());
+                let dir = match kind {
+                    Some(t) if !t.is_symlink() => t.is_dir(),
+                    _ => std::fs::metadata(e.path()).map(|m| m.is_dir()).unwrap_or(false),
+                };
                 Some((dir, name, link))
             })
             .take(MOST_ENTRIES)

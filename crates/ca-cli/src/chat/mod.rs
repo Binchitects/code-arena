@@ -323,6 +323,8 @@ fn help() -> &'static str {
 /cost                 tokens spent in this session\n\
 /context              what fills the model's window, piece by piece\n\
 /compact              summarize the older part of the conversation now\n\
+/btw QUESTION         ask on the side: answered from the conversation, not kept in it\n\
+/recap                a few lines on where this session stands, not kept in the conversation\n\
 /clear                a new session (the last stays saved)\n\
 /resume [id]          the folder's sessions, or switch to one\n\
 /output-style [NAME]  how the agent talks: default, explanatory, learning, or one of yours\n\
@@ -556,12 +558,11 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         };
         let auto_commit = app.settings.bool(&ca_settings::schema::AUTO_COMMIT);
         let dirty_before = if auto_commit { crate::commit::dirty(&p).await } else { vec![] };
-        session::begin_turn(&mut p, ui, &message).await;
-        // A turn while a goal is worked on takes no more steps than its budget left; any other runs until it ends.
-        crate::goals::budget_turn(&mut p);
         p.memory.end_capture();
         p.memory.set_project_memory(app.settings.bool(&ca_settings::schema::PROJECT_MEMORY));
-        session::before_message(&mut p, &message).await;
+        session::begin_message_turn(&mut p, ui, &message).await;
+        // A turn while a goal is worked on takes no more steps than its budget left; any other runs until it ends.
+        crate::goals::budget_turn(&mut p);
         let started = Instant::now();
         let mut progress = Progress::new(ui, true);
         progress.show_thinking = true;
@@ -1353,6 +1354,19 @@ pub(crate) async fn command(
             }
             if p.servers.is_empty() {
                 ui.say("No MCP server: sign in for Arena's tools, or add yours under mcpServers in settings.json.");
+            }
+        }
+        "/btw" | "/recap" => {
+            let question = match (name, rest) {
+                ("/recap", _) => session::RECAP_QUESTION.to_string(),
+                (_, "") => anyhow::bail!("/btw QUESTION: asked beside the conversation, answered, and not kept"),
+                (_, q) => session::side_words(q),
+            };
+            ui.say(&ui.dim("On the side (not kept in the conversation):"));
+            match p.agent.side_question(&question).await {
+                Ok(a) if !a.is_empty() => ui.say(&a),
+                Ok(_) => ui.say(&ui.dim("(the model said nothing)")),
+                Err(e) => ui.say(&ui.red(&format!("The model did not answer: {e}"))),
             }
         }
         "/compact" => {
