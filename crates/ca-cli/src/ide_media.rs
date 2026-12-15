@@ -909,7 +909,10 @@ cp '{}' out.svg"#,
         let said: Vec<&str> = said.lines().collect();
         assert_eq!(&said[..2], [native::CHILD, "10"]);
         let data = d.path().join("data/diagrams");
-        assert!(Path::new(said[2]).starts_with(data.join("work")), "{said:?}");
+        // `$PWD` is the folder's real path: on macOS the temporary folder is reached through a link (/var is
+        // /private/var), so the real path of the work folder is what it starts with.
+        let work = std::fs::canonicalize(data.join("work")).expect("work");
+        assert!(Path::new(said[2]).starts_with(&work), "{said:?} in {}", work.display());
         assert_eq!(Path::new(said[3]), data, "the font's copy in the data folder");
         assert_eq!(std::fs::read_to_string(args.with_extension("mmd")).expect("source"), "graph TD\n  A[x]-->B");
         // Its folder is gone with it.
