@@ -21,6 +21,8 @@ const PAGED_FROM: u64 = 4 * 1024 * 1024;
 const WIDE_MOST: u64 = 64 * 1024 * 1024;
 /// Past this a file is not read at all (counting its lines once takes seconds).
 const MOST_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// An outline stops reading the file past this, and says how far it got.
+const OUTLINE_TIME: std::time::Duration = std::time::Duration::from_secs(30);
 /// Lines an `around` read gives when no limit is.
 const AROUND: usize = 40;
 /// A line longer than this is cut, so one minified line does not fill the window.
@@ -269,7 +271,9 @@ impl Tool for ReadFile {
                 return o;
             }
             let (real, shown, most) = (real.clone(), shown.clone(), ctx.result_chars);
-            return match tokio::task::spawn_blocking(move || crate::outline::outline(&real, &shown, most)).await {
+            return match tokio::task::spawn_blocking(move || crate::outline::outline(&real, &shown, most, OUTLINE_TIME))
+                .await
+            {
                 Ok(Ok(text)) => Output::ok(text),
                 Ok(Err(o)) => o,
                 Err(_) => Output::error("the outline stopped"),

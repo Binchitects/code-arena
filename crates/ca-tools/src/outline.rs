@@ -296,24 +296,37 @@ struct Csv {
     rows: u64,
     ragged: u64,
     first_ragged: Option<usize>,
-    /// A record whose quoted field goes on past its line: its text so far and where it began.
-    open: Option<(String, usize)>,
+    /// A record whose quoted field goes on past its line: its text so far, where it began and its lines.
+    open: Option<(String, usize, usize)>,
+    /// Where a quote opened that no line within [`RECORD_LINES`] closed (read as a row of its own up to there).
+    unclosed: Option<usize>,
 }
+
+/// Lines one record may span (a quoted field with line breaks in it), at most: past it, a quote left open ends there.
+const RECORD_LINES: usize = 100;
 
 impl Csv {
     fn line(&mut self, n: usize, line: &str) {
-        let (record, at) = match self.open.take() {
-            Some((mut so_far, at)) => {
+        let (record, at, spans) = match self.open.take() {
+            Some((_, at, spans)) if spans >= RECORD_LINES => {
+                // A stray quote: what it held is one row with its fields wrong, and this line starts afresh.
+                self.rows += 1;
+                self.ragged += 1;
+                self.first_ragged.get_or_insert(at);
+                self.unclosed.get_or_insert(at);
+                (line.to_string(), n, 1)
+            }
+            Some((mut so_far, at, spans)) => {
                 if so_far.len() < bigfile::LINE_BYTES * 4 {
                     so_far.push('\n');
                     so_far.push_str(line);
                 }
-                (so_far, at)
+                (so_far, at, spans + 1)
             }
-            None => (line.to_string(), n),
+            None => (line.to_string(), n, 1),
         };
         if record.matches('"').count() % 2 == 1 {
-            self.open = Some((record, at));
+            self.open = Some((record, at, spans));
             return;
         }
         if record.trim().is_empty() {
@@ -373,7 +386,14 @@ impl Csv {
                 grouped(self.first_ragged.unwrap_or(0) as u64)
             ));
         }
-        out.push_str(".\nColumns:\n");
+        out.push_str(".\n");
+        if let Some(at) = self.unclosed.or(self.open.as_ref().map(|o| o.1)) {
+            out.push_str(&format!(
+                "A quote opened at line {} is not closed within {RECORD_LINES} lines: the rows there are counted wrong.\n",
+                grouped(at as u64)
+            ));
+        }
+        out.push_str("Columns:\n");
         for (name, c) in header.iter().zip(&self.columns) {
             let distinct = format!("{}{}", grouped(c.distinct.len() as u64), if c.more_distinct { "+" } else { "" });
             let what = if c.numbers > 0 && c.texts == 0 {
@@ -945,6 +965,7 @@ impl Pass {
                     ragged: 0,
                     first_ragged: None,
                     open: None,
+                    unclosed: None,
                 }),
                 _ => None,
             },
@@ -1064,8 +1085,10 @@ impl Pass {
     }
 }
 
-/// The outline of the file at `path` (shown as `shown`), within `most` characters.
-pub fn outline(path: &Path, shown: &str, most: usize) -> Result<String, Output> {
+/// The outline of the file at `path` (shown as `shown`), within `most` characters; past `time` the pass stops and the
+/// outline is of the lines read by then, and says so. It has no size limit of its own.
+pub fn outline(path: &Path, shown: &str, most: usize, time: std::time::Duration) -> Result<String, Output> {
+    let started = std::time::Instant::now();
     let fail = |e: std::io::Error| Output::error(format!("{shown}: {}", crate::files::io_words(&e)));
     let size = std::fs::metadata(path).map_err(fail)?.len();
     let sniff = bigfile::sniff(path).map_err(fail)?;
@@ -1105,6 +1128,7 @@ pub fn outline(path: &Path, shown: &str, most: usize) -> Result<String, Output> 
         .map_err(fail)?;
     }
     let mut pass = Pass::new(kind_of(path, &first));
+    let (mut stopped, mut read) = (false, 0u64);
     match &text {
         Some(t) => {
             for (i, l) in t.split_inclusive('\n').enumerate() {
@@ -1113,13 +1137,26 @@ pub fn outline(path: &Path, shown: &str, most: usize) -> Result<String, Output> 
         }
         None => {
             bigfile::each_line(path, |n, l| {
+                if n % 1024 == 1 && started.elapsed() >= time {
+                    stopped = true;
+                    return false;
+                }
+                read += l.len() as u64 + 1;
                 pass.line(n, l);
                 true
             })
             .map_err(fail)?;
         }
     }
-    let told = pass.told(shown, size, &encoding);
+    let mut told = pass.told(shown, size, &encoding);
+    if stopped {
+        told = format!(
+            "(The outline stopped after {} s, {} of {} MB read: what follows counts those lines only; grep reads on.)\n{told}",
+            time.as_secs(),
+            read / (1024 * 1024),
+            size.div_ceil(1024 * 1024)
+        );
+    }
     if told.chars().count() <= most {
         return Ok(told.trim_end().to_string());
     }
@@ -1138,7 +1175,7 @@ mod tests {
         let d = tempfile::tempdir().expect("temp");
         let p = d.path().join(name);
         std::fs::write(&p, text).expect("write");
-        outline(&p, name, 16_000).expect("outline")
+        outline(&p, name, 16_000, std::time::Duration::from_secs(30)).expect("outline")
     }
 
     #[test]
@@ -1193,6 +1230,29 @@ mod tests {
         assert!(o.contains("  id: number, 1 to 102, 102 distinct"), "{o}");
         assert!(o.contains("  name: text, 12 distinct, e.g. \"Name, 1\""), "{o}");
         assert!(o.contains("  score: number, 0.5 to 50, 100 distinct, 1 empty"), "{o}");
+    }
+
+    #[test]
+    fn a_stray_quote_in_a_csv_ends_after_a_hundred_lines_and_is_said() {
+        let mut csv = "id,name\n1,a\n2,5\" pipe\n".to_string();
+        for i in 3..=300 {
+            csv.push_str(&format!("{i},b\n"));
+        }
+        let o = outline_of("q.csv", &csv);
+        assert!(
+            o.contains("201 rows after the header (line 1), 1 with another number of fields (first at line 3)."),
+            "{o}"
+        );
+        assert!(o.contains("A quote opened at line 3 is not closed within 100 lines"), "{o}");
+    }
+
+    #[test]
+    fn an_outline_past_its_time_says_how_far_it_read() {
+        let d = tempfile::tempdir().expect("temp");
+        let p = d.path().join("a.log");
+        std::fs::write(&p, "INFO a\n".repeat(10)).expect("write");
+        let o = outline(&p, "a.log", 16_000, std::time::Duration::ZERO).expect("outline");
+        assert!(o.starts_with("(The outline stopped after 0 s, 0 of 1 MB read: what follows counts those lines only; grep reads on.)\na.log: 70 B, 0 lines"), "{o}");
     }
 
     #[test]
@@ -1261,10 +1321,10 @@ mod tests {
         let d = tempfile::tempdir().expect("temp");
         let p = d.path().join("w.txt");
         std::fs::write(&p, crate::text::encode("a\r\nb\r\n", crate::text::Encoding::Utf16Le)).expect("write");
-        let o = outline(&p, "w.txt", 16_000).expect("outline");
+        let o = outline(&p, "w.txt", 16_000, std::time::Duration::from_secs(30)).expect("outline");
         assert!(o.starts_with("w.txt: 14 B, 2 lines, UTF-16 LE with CRLF line ends, text."), "{o}");
         std::fs::write(&p, b"\x00\x01").expect("write");
-        assert!(outline(&p, "w.txt", 16_000).is_err());
+        assert!(outline(&p, "w.txt", 16_000, std::time::Duration::from_secs(30)).is_err());
     }
 
     #[test]
@@ -1276,7 +1336,7 @@ mod tests {
         let d = tempfile::tempdir().expect("temp");
         let p = d.path().join("a.log");
         std::fs::write(&p, log).expect("write");
-        let o = outline(&p, "a.log", 1_000).expect("outline");
+        let o = outline(&p, "a.log", 1_000, std::time::Duration::from_secs(30)).expect("outline");
         assert!(o.chars().count() <= 1_000 && o.ends_with("… (the outline is cut here, at the result's size)"), "{o}");
     }
 }
