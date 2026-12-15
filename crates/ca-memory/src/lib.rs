@@ -193,6 +193,10 @@ impl Memory {
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
         tokio::spawn(fetch(arena.clone(), self.project_key.clone(), self.files.cache.clone(), self.state.clone(), tx));
+        // Another part found it silent: the start is not held for it (the answer, if it comes, is kept).
+        if arena.silent() {
+            return self.offline(say, true);
+        }
         // Each waits its own 2 s: a slow import does not lose a list that came.
         let (_, got) = tokio::join!(
             tokio::time::timeout(LIMIT_START, self.import(&arena, say)),
@@ -360,7 +364,7 @@ impl Memory {
         if online
             && asks
             && (always || !empty)
-            && let Some(arena) = &self.arena
+            && let Some(arena) = self.arena.as_ref().filter(|a| !a.silent())
             && let Ok(Ok(found)) =
                 tokio::time::timeout(limit, arena.recall(query, Some(&self.project_key), &besides, budget)).await
         {

@@ -23,6 +23,11 @@ const WEB_ANSWER_WAIT: Duration = Duration::from_secs(120);
 const READ: usize = 200;
 /// How long the end of a turn waits for its messages to reach Arena before it lets the chat go anyway.
 const END_WAIT: Duration = Duration::from_secs(20);
+/// How long a new session's first turn waits for its chat to be made and held: an Arena that answers has it done by
+/// then; a slower one is done with behind the turn.
+const OPEN_WAIT: Duration = Duration::from_millis(250);
+/// How long a turn's end waits for a new chat's hold still on its way (past it, that hold lets itself go).
+const OPENING_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
 
 /// What came in from the web chat before a turn.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -70,7 +75,12 @@ impl ChatSync {
                         (since, stamp)
                     };
                     // Asked with the stamp only while nothing is waiting here: a fresh read otherwise.
-                    let read = self.arena.read_chat(&chat, since.as_deref(), stamp.as_deref(), READ).await;
+                    // Given up when another part of Code Arena finds meanwhile that Arena does not answer.
+                    let read = tokio::select! {
+                        biased;
+                        r = self.arena.read_chat(&chat, since.as_deref(), stamp.as_deref(), READ) => r,
+                        () = self.arena.went_silent() => return taken,
+                    };
                     if read.is_ok() {
                         self.answered();
                     }
@@ -206,13 +216,27 @@ impl ChatSync {
         if let Some(e) = ending {
             let _ = e.await;
         }
+        let turn = self.turns.fetch_add(1, Ordering::AcqRel) + 1;
+        self.begun.store(turn, Ordering::SeqCst);
         // Out of reach (a try got no answer a moment ago): the turn does not wait for Arena, and its messages go when
         // it answers. A turn begun later asks it again.
         if self.out_of_reach() {
             self.poke();
             return Taken::default();
         }
+        // A new session's chat has nothing to take in and nobody on it: it is made and held beside the turn.
+        if self.chat_id().is_none() && self.new_session() {
+            let (me, words) = (Arc::clone(self), words.to_string());
+            let opening = tokio::spawn(async move { me.open(turn, &words, inbox).await });
+            let _ = tokio::time::timeout(OPEN_WAIT, opening).await;
+            return Taken::default();
+        }
         let mut taken = self.take_in().await;
+        // The take-in found it out of reach: not waited for a second time.
+        if self.out_of_reach() {
+            self.poke();
+            return taken;
+        }
         // A first turn makes the chat now, so it holds it as every turn does.
         let Some(chat) = self.chat_id().or(self.chat_for(words).await) else { return taken };
         let deadline = tokio::time::Instant::now() + WEB_ANSWER_WAIT;
@@ -253,6 +277,47 @@ impl ChatSync {
             taken.added.extend(more.added);
             taken.said.extend(more.said);
         }
+        self.keep_hold(chat, inbox);
+        taken
+    }
+
+    fn new_session(&self) -> bool {
+        self.store.lock().ok().and_then(|s| s.summary(&self.session).ok()).is_some_and(|s| s.messages == 0)
+    }
+
+    /// The chat of a session's first turn, made and then held, unless the turn has ended meanwhile.
+    async fn open(self: Arc<Self>, turn: u64, words: &str, inbox: Option<Arc<Mutex<Vec<String>>>>) {
+        let Some(chat) = self.chat_for(words).await else { return };
+        let _opening = self.opening.lock().await;
+        let ended = || self.turns.load(Ordering::Acquire) != turn;
+        if ended() || !matches!(self.arena.hold_turn(&chat).await, Ok(true)) {
+            return;
+        }
+        self.answered();
+        let abandoned = || self.abandoned.load(Ordering::SeqCst) == turn;
+        // Its end stopped waiting and a later turn has begun since: the chat's hold is that one's now.
+        if abandoned() && self.begun.load(Ordering::SeqCst) != turn {
+            return;
+        }
+        // A turn that ended meanwhile waits for this and lets go after its messages, unless it stopped waiting.
+        self.keep_hold(chat.clone(), inbox);
+        if abandoned() && self.holding.swap(false, Ordering::SeqCst) {
+            self.drop_hold();
+            let _ = self.arena.end_turn(&chat).await;
+        }
+    }
+
+    /// The hold is no longer renewed.
+    fn drop_hold(&self) {
+        if let Ok(mut h) = self.hold_task.lock()
+            && let Some(t) = h.take()
+        {
+            t.abort();
+        }
+    }
+
+    /// The chat is held for this turn: kept so until the turn ends.
+    fn keep_hold(self: &Arc<Self>, chat: String, inbox: Option<Arc<Mutex<Vec<String>>>>) {
         self.holding.store(true, Ordering::Relaxed);
         let me = Arc::clone(self);
         let task = tokio::spawn(async move { me.hold(chat, inbox).await });
@@ -261,7 +326,6 @@ impl ChatSync {
         {
             old.abort();
         }
-        taken
     }
 
     /// While the turn runs: the hold renewed, and the web's queue taken into the turn.
@@ -294,12 +358,14 @@ impl ChatSync {
 
     /// The turn ended: the chat is let go once Arena has its messages (or after 20 s without).
     pub async fn end_turn(&self) {
-        if let Ok(mut h) = self.hold_task.lock()
-            && let Some(t) = h.take()
-        {
-            t.abort();
+        self.turns.fetch_add(1, Ordering::AcqRel);
+        let begun = self.begun.load(Ordering::SeqCst);
+        // A new chat's hold on its way lands first, so that it is let go here.
+        if tokio::time::timeout(OPENING_WAIT, self.opening.lock()).await.is_err() {
+            self.abandoned.store(begun, Ordering::SeqCst);
         }
-        if !self.holding.swap(false, Ordering::Relaxed) {
+        self.drop_hold();
+        if !self.holding.swap(false, Ordering::SeqCst) {
             return;
         }
         // A draft on its way lands before the turn's end, which clears it there; one not sent yet is not needed now.

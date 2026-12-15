@@ -218,6 +218,7 @@ pub async fn switch_in(ctx: &mut Ctx<'_>, resume: Resume, folder: Option<std::pa
     if ctx.p.listed.is_empty() {
         crate::ide_banners::ask_account(ctx.app, ctx.drv);
     }
+    crate::ide_banners::give_back(ctx);
     // A folder under the same root takes another side too: its shells begin in the folder now worked in.
     if root != ctx.side.workspace().root() || cwd != ctx.side.workspace().cwd() {
         let side = Arc::new(Side::new(

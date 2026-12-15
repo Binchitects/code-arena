@@ -112,6 +112,14 @@ pub struct ChatSync {
     /// The answer being written, waiting to go; and whether one is on its way.
     draft_next: Mutex<Option<(String, String)>>,
     drafting: std::sync::atomic::AtomicBool,
+    /// Which turn it is: a chat still being made for one that has ended is not held for it.
+    turns: std::sync::atomic::AtomicU64,
+    /// The count at the last turn's beginning (a turn may be ended more than once).
+    begun: std::sync::atomic::AtomicU64,
+    /// Held while a new chat's hold is asked for: a turn's end lets go after it, not before.
+    opening: tokio::sync::Mutex<()>,
+    /// The turn whose end stopped waiting for such a hold: it lets itself go when it comes.
+    abandoned: std::sync::atomic::AtomicU64,
     /// The last turn's end, under way.
     ending: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The stream of the web's changes is open.
@@ -162,6 +170,10 @@ impl ChatSync {
             hold_task: Mutex::new(None),
             draft_next: Mutex::new(None),
             drafting: std::sync::atomic::AtomicBool::new(false),
+            turns: std::sync::atomic::AtomicU64::new(0),
+            begun: std::sync::atomic::AtomicU64::new(0),
+            opening: tokio::sync::Mutex::new(()),
+            abandoned: std::sync::atomic::AtomicU64::new(0),
             ending: Mutex::new(None),
             streaming: std::sync::atomic::AtomicBool::new(false),
             io: tokio::sync::Mutex::new(()),
@@ -314,7 +326,8 @@ impl ChatSync {
 
     /// A try got no answer a moment ago and Arena has not answered since: it is out of reach for now.
     pub(crate) fn out_of_reach(&self) -> bool {
-        self.state.lock().ok().and_then(|s| s.failed_at).is_some_and(|at| at.elapsed() < UNREACHED_FOR)
+        self.arena.silent()
+            || self.state.lock().ok().and_then(|s| s.failed_at).is_some_and(|at| at.elapsed() < UNREACHED_FOR)
     }
 
     /// How many messages Arena does not have yet, the ratings of its answers it lacks counted with them.

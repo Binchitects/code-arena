@@ -4,11 +4,16 @@
 //! the new connection only when it never reached the server, or changes nothing. A server that says its tools changed
 //! is listed again: what it adds joins as a late server's tools do (after what the model was sent, never in its
 //! place), the model is told what was added, taken away or changed, and a changed tool asks or not as it now says.
+//!
+//! What a server last listed is kept in the data folder, under a digest of its whole configuration. A session with
+//! such a list is given those tools at once, so that no request waits for the server and the tools block stays as it
+//! was; a call waits until the server is connected, and what it lists then is taken as a change of its tools.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,10 +24,22 @@ use ca_mcp::{Client, McpError, Report, StdioSpec, ToolInfo};
 use ca_settings::env::{expand_with, named};
 use ca_settings::schema;
 use ca_tools::{Context, Kind, Output, Tool};
-use serde_json::Value;
-use tokio::sync::{Notify, mpsc};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::sync::{Notify, mpsc, watch};
 
 use crate::app::App;
+
+/// Where a server's first connecting stands, for the calls that wait for it.
+#[derive(Debug, Clone)]
+enum First {
+    Opening,
+    Up,
+    Down(String),
+}
+
+/// How long a call waits for a server that is not connected yet.
+const CALL_WAIT: Duration = Duration::from_secs(60);
 
 /// How to reach one server.
 #[derive(Clone)]
@@ -65,6 +82,8 @@ pub struct Server {
     pub state: Arc<Mutex<State>>,
     /// When it is tried again by itself, while it is not connected and will be.
     pub next_try: Arc<Mutex<Option<std::time::SystemTime>>>,
+    /// The Arena it is on: the start does not wait for it while that one is silent.
+    on_arena: Option<ca_arena::ArenaClient>,
     /// Wakes its connecting to try again now (the IDE's Try again).
     pub wake: Arc<Notify>,
     /// Its tools that only read, whatever it says of them (a preset's own, by name): they never ask.
@@ -79,6 +98,14 @@ pub struct Server {
     /// Its tools as it lists them now, by their names on it: whether each asks, and how long it may stay quiet.
     listed: Arc<Mutex<HashMap<String, (Kind, Duration)>>>,
     conn: Arc<tokio::sync::Mutex<Option<Client>>>,
+    /// The folder its last-known tools are kept in; none keeps none.
+    cache: Option<PathBuf>,
+    /// The file of them there, named once as it starts to connect.
+    kept_as: Option<PathBuf>,
+    /// Where its first connecting stands.
+    first: Arc<watch::Sender<First>>,
+    /// Its tools were given from what was kept.
+    from_kept: Arc<AtomicBool>,
 }
 
 pub type Servers = Arc<Vec<Server>>;
@@ -100,6 +127,7 @@ impl Server {
             trusted,
             state: Arc::new(Mutex::new(State::Connecting)),
             next_try: Arc::new(Mutex::new(None)),
+            on_arena: None,
             wake: Arc::new(Notify::new()),
             reads: &[],
             hint: None,
@@ -108,6 +136,10 @@ impl Server {
             changed: Arc::new(Notify::new()),
             listed: Arc::default(),
             conn: Arc::new(tokio::sync::Mutex::new(None)),
+            cache: None,
+            kept_as: None,
+            first: Arc::new(watch::Sender::new(First::Up)),
+            from_kept: Arc::default(),
         }
     }
 
@@ -140,6 +172,11 @@ impl Server {
 
     pub fn state(&self) -> State {
         self.state.lock().map(|s| s.clone()).unwrap_or(State::Connecting)
+    }
+
+    /// Its tools are there from what was kept, and it is still on its way: nothing to tell of it.
+    pub fn quietly_connecting(&self) -> bool {
+        self.from_kept.load(Ordering::Relaxed) && self.state() == State::Connecting
     }
 
     /// When it is tried again by itself; none when it is not.
@@ -202,8 +239,122 @@ impl Server {
         let mut c = self.connect().await?;
         let tools = c.list_tools().await?;
         let opened = Opened { tools, instructions: c.instructions.clone(), protocol: c.protocol.clone() };
+        self.keep(&opened.tools, opened.instructions.as_deref());
         *self.conn.lock().await = Some(c);
         Ok(opened)
+    }
+
+    /// The file its last-known tools are kept in: a digest of its whole configuration names it, so that any change
+    /// of it starts afresh, and nothing of it can be read back from the name.
+    fn kept_file(&self) -> Option<PathBuf> {
+        let dir = self.cache.as_ref()?;
+        let shown = |h: &[(String, Secret)]| h.iter().map(|(k, v)| json!([k, v.expose()])).collect::<Vec<_>>();
+        let spec = match &self.spec {
+            Spec::Http { url, key, headers, live, ca } => json!({
+                "url": url,
+                "key": key.as_ref().map(Secret::expose),
+                "headers": shown(headers),
+                "live": live.as_ref().map(|f| f()),
+                "ca": ca,
+            }),
+            Spec::Stdio(s) => {
+                let mut env: Vec<_> = s.env.iter().collect();
+                env.sort();
+                let cwd = s.cwd.clone().or_else(|| std::env::current_dir().ok());
+                json!({"command": s.command, "args": s.args, "env": env, "cwd": cwd})
+            }
+        };
+        let whole = json!([self.name, self.prefixed, spec]).to_string();
+        let digest: String = Sha256::digest(whole.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        Some(dir.join(format!("{digest}.json")))
+    }
+
+    /// What it listed last, when that was kept and reads whole.
+    fn kept(&self) -> Option<Opened> {
+        let v: Value = serde_json::from_slice(&std::fs::read(self.kept_as.as_ref()?).ok()?).ok()?;
+        let text = |t: &Value, k: &str| t.get(k).and_then(Value::as_str).map(str::to_string);
+        let tools = v.get("tools")?.as_array()?.iter().map(|t| {
+            Some(ToolInfo {
+                name: text(t, "name")?,
+                description: text(t, "description")?,
+                input_schema: t.get("schema")?.clone(),
+                read_only: t.get("readOnly")?.as_bool()?,
+                timeout: t.get("timeout").and_then(Value::as_u64).map(Duration::from_secs),
+                arena_tool: text(t, "arenaTool"),
+            })
+        });
+        let tools = tools.collect::<Option<Vec<_>>>()?;
+        Some(Opened { tools, instructions: text(&v, "instructions"), protocol: None })
+    }
+
+    /// Keeps what it lists for the sessions to come. A listing that repeats a secret of its configuration is not
+    /// kept at all.
+    fn keep(&self, tools: &[ToolInfo], instructions: Option<&str>) {
+        let Some(file) = &self.kept_as else { return };
+        let tools: Vec<Value> = tools
+            .iter()
+            .map(|t| {
+                json!({"name": t.name, "description": t.description, "schema": t.input_schema,
+                    "readOnly": t.read_only, "timeout": t.timeout.map(|d| d.as_secs()), "arenaTool": t.arena_tool})
+            })
+            .collect();
+        let text = json!({"tools": tools, "instructions": instructions}).to_string();
+        // As the file would have it: a quote or a backslash is written escaped.
+        let written = |s: &String| json!(s).to_string().trim_matches('"').to_string();
+        if self.secrets().iter().any(|s| text.contains(&written(s))) {
+            let _ = std::fs::remove_file(file);
+            return;
+        }
+        let _ = write_private(file, &text);
+    }
+
+    /// The values of its configuration that may be secret, long enough to tell from a tool's ordinary words.
+    fn secrets(&self) -> Vec<String> {
+        let all: Vec<&str> = match &self.spec {
+            Spec::Http { url, key, headers, .. } => key
+                .iter()
+                .map(Secret::expose)
+                .chain(headers.iter().flat_map(|(_, v)| v.expose().split_whitespace()))
+                .chain(self.found_key.get().and_then(Option::as_ref).map(Secret::expose))
+                .chain(url_secrets(url))
+                .collect(),
+            Spec::Stdio(s) => s
+                .env
+                .iter()
+                .filter_map(|(_, v)| v.as_deref())
+                .chain(arg_secrets(&s.args))
+                .chain(s.args.iter().filter(|a| a.contains("://")).flat_map(|a| url_secrets(a)))
+                .collect(),
+        };
+        all.into_iter().filter(|s| s.len() >= 8).map(str::to_string).collect()
+    }
+
+    /// Waits until it is connected, when it was given from what was kept and is not yet: one that could not be
+    /// reached is tried again, once.
+    async fn connected(&self) -> Result<(), String> {
+        let mut first = self.first.subscribe();
+        let waited = async {
+            let mut tried = false;
+            loop {
+                let now = first.borrow_and_update().clone();
+                match now {
+                    First::Up => return Ok(()),
+                    First::Down(why) if tried => return Err(self.shown_error(&why)),
+                    First::Down(_) => {
+                        tried = true;
+                        self.wake.notify_one();
+                    }
+                    First::Opening => tried = true,
+                }
+                if first.changed().await.is_err() {
+                    return Err("it is no longer being connected".into());
+                }
+            }
+        };
+        match tokio::time::timeout(CALL_WAIT, waited).await {
+            Ok(r) => r,
+            Err(_) => Err(format!("it did not answer within {} s", CALL_WAIT.as_secs())),
+        }
     }
 
     /// A call; its progress reports to `progress`. When the server went away it is connected again for the next
@@ -389,12 +540,11 @@ fn own_spec(
     Ok((spec, missing))
 }
 
+/// The scope of the session's chat in Arena, given once that chat is there.
+pub type LateScope = Arc<std::sync::OnceLock<ca_sync::ChatScope>>;
+
 /// The servers this session has, from the connection and the settings.
-pub fn configured(
-    app: &App,
-    reserved: &[String],
-    chat_scope: Option<ca_sync::ChatScope>,
-) -> (Vec<Server>, Vec<String>) {
+pub fn configured(app: &App, reserved: &[String], chat_scope: LateScope) -> (Vec<Server>, Vec<String>) {
     let mut out = Vec::new();
     let mut notes = Vec::new();
     let c = &app.connection;
@@ -403,14 +553,15 @@ pub fn configured(
     let setting =
         app.settings.string(&schema::CORE_INTEL_SCOPE).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let scope: ca_mcp::LiveHeaders = Arc::new(move || {
-        let locked = chat_scope.as_ref().and_then(|s| s.read().ok()?.clone());
+        let locked = chat_scope.get().and_then(|s| s.read().ok()?.clone());
         locked.or_else(|| setting.clone()).map(|s| vec![("Core-Intel-Scope".to_string(), s)]).unwrap_or_default()
     });
     if c.signed_in()
         && app.settings.bool(&schema::ARENA_TOOLS)
         && let Some(url) = c.mcp_url()
     {
-        out.push(Server::new(
+        let on_arena = app.arena().ok().filter(|a| url.starts_with(a.base()));
+        let mut server = Server::new(
             "arena",
             "Arena's tools",
             Spec::Http {
@@ -422,7 +573,9 @@ pub fn configured(
             },
             false,
             false,
-        ));
+        );
+        server.on_arena = on_arena;
+        out.push(server);
     }
     if c.signed_in()
         && app.settings.bool(&schema::CORE_INTEL_TOOLS)
@@ -489,6 +642,9 @@ pub fn configured(
     );
     out.extend(preset);
     notes.extend(note);
+    for s in &mut out {
+        s.cache = Some(app.paths.data.join("mcp-tools"));
+    }
     (out, notes)
 }
 
@@ -537,8 +693,27 @@ impl Tool for McpTool {
             last = Some(now);
             (show.0)(id, r.progress, r.total, &r.message);
         };
-        // Dropped before its answer (the person stopped it), the call is told to the server as given up.
+        // Given from what was kept: nothing is sent before the server has said what it has now.
+        if let Err(why) = self.server.connected().await {
+            return Output::error(format!("{} is not connected: {why}. The call was not sent.", self.server.title));
+        }
+        // As the server lists it now, whatever was kept: a call allowed as a lesser kind (as one that only reads, before
+        // its server said it writes, or it is gone), or by no decision of the turn, is not sent. How each call was
+        // allowed goes with it, so another asking the tool's kind meanwhile (the IDE's list) changes nothing.
         let (kind, idle) = self.server.listed_as(&self.remote);
+        if kind != Kind::Read && ctx.allowed_as != Some(kind) {
+            return Output::error(match ctx.allowed_as {
+                Some(_) => format!(
+                    "{}'s tools changed since this call was allowed: {} is no longer one that only reads. The call was not sent; call it again to be asked.",
+                    self.server.title, self.def.name
+                ),
+                None => format!(
+                    "{} changes something and this call was not allowed as one that does: it was not sent.",
+                    self.def.name
+                ),
+            });
+        }
+        // Dropped before its answer (the person stopped it), the call is told to the server as given up.
         match self.server.call(&self.remote, args, idle, kind == Kind::Read, &mut report).await {
             Err(McpError::Timeout(s)) => Output::error(format!(
                 "{} did not answer for {s} s: the call was given up, and the server told.",
@@ -701,10 +876,10 @@ struct Joining {
 }
 
 impl Joining {
-    /// A connected server's tools and note, its tools' names claimed now; its changes are watched from here on.
-    fn join(&self, s: &Server, opened: Opened) -> Joined {
+    /// A server's tools and note, its tools' names claimed now; and whether they are listed rather than sent.
+    fn join(&self, s: &Server, opened: Opened) -> (Joined, bool) {
         let Opened { tools, instructions, .. } = opened;
-        let made = make_tools(s, tools.clone(), &self.names, &self.media_dir);
+        let made = make_tools(s, tools, &self.names, &self.media_dir);
         let chars: usize =
             made.iter().map(|(_, t)| t.def().description.len() + t.def().parameters.to_string().len()).sum();
         let deferring = self.on_demand > 0 && chars > self.on_demand;
@@ -715,51 +890,102 @@ impl Joining {
             let head = format!("(Code Arena: {} joined.", s.title);
             within(full, self.room.as_ref(), &head, instructions.as_deref(), &listed)
         });
-        watch_tools(s, tools, self.clone(), deferring);
-        Joined { tools: sent, deferred: listed, note, changed: false }
+        (Joined { tools: sent, deferred: listed, note, changed: false }, deferring)
+    }
+
+    /// A connected server's tools, joined; its changes are watched from here on.
+    fn join_live(&self, s: &Server, opened: Opened) -> Joined {
+        let known = opened.tools.clone();
+        let (joined, deferring) = self.join(s, opened);
+        watch_tools(s, known, self.clone(), deferring);
+        joined
+    }
+
+    /// A server joined from what was kept is connected: what it lists now is taken as a change of its tools.
+    fn confirm(&self, s: &Server, kept: Vec<ToolInfo>, deferring: bool, now: Vec<ToolInfo>) {
+        let change = Change::of(&kept, &now);
+        if !change.is_empty() {
+            let _ = self.tx.send(self.changes(s, &change, &now, deferring));
+        }
+        watch_tools(s, now, self.clone(), deferring);
+    }
+
+    /// What joins when a server's tools changed: those it added, and the note of the change.
+    fn changes(&self, s: &Server, change: &Change, now: &[ToolInfo], deferring: bool) -> Joined {
+        // A tool that changed asks or not as it says now; one taken away asks.
+        s.listing(now);
+        let added: Vec<ToolInfo> = now.iter().filter(|t| change.added.contains(&t.name)).cloned().collect();
+        let made: Vec<Arc<dyn Tool>> =
+            make_tools(s, added, &self.names, &self.media_dir).into_iter().map(|(_, t)| t).collect();
+        let (tools, deferred) = if deferring { (vec![], made) } else { (made, vec![]) };
+        let head = change_head(s, change, self.room.as_ref().map_or(0, |r| r.chars / 4));
+        let note = within(change_note(s, change, now, &deferred), self.room.as_ref(), &head, None, &deferred);
+        Joined { tools, deferred, note: Some(note), changed: true }
     }
 }
 
-/// Connects every server in the background. Those that answer within `wait` are in the first list, in the order they
-/// are configured, and claim their tools' names in that order (so that the request starts the same from run to run);
-/// the rest join the agent through the channel when they connect, as do the tools a server adds later.
-pub async fn start(
-    servers: Servers,
-    taken: Vec<String>,
-    wait: Duration,
-    on_demand: usize,
-    media_dir: PathBuf,
-    room: Option<Room>,
-) -> (Vec<Joined>, mpsc::UnboundedReceiver<Joined>) {
+/// Returns when `arena` is found silent: never where there is none.
+async fn silent(arena: Option<&ca_arena::ArenaClient>) {
+    match arena {
+        Some(a) => a.went_silent().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// What a connecting server says: it is connected, or its first try is over without that.
+enum Said {
+    Up(usize, Opened),
+    Settled(usize),
+}
+
+/// The servers on their way: their connecting goes on beside whatever else the session starts with.
+pub struct Connecting {
+    servers: Vec<Server>,
+    said: Option<mpsc::UnboundedReceiver<Said>>,
+    tasks: Vec<tokio::task::AbortHandle>,
+}
+
+/// A session that never took them (it could not start) leaves none connecting.
+impl Drop for Connecting {
+    fn drop(&mut self) {
+        for t in &self.tasks {
+            t.abort();
+        }
+    }
+}
+
+/// Starts connecting every server in the background.
+pub fn connect(servers: &Servers) -> Connecting {
     let (tx, rx) = mpsc::unbounded_channel();
-    // Each server says once that its first try is over, connected or not: the wait ends when all have.
-    let (settled_tx, mut settled) = mpsc::unbounded_channel::<()>();
-    let joining = Joining { tx, names: Arc::new(Mutex::new(taken)), on_demand, media_dir, room };
-    // Those that connect while they are waited for are held here until the wait is over; none after it.
-    let held = Arc::new(Mutex::new(Some(Vec::<(usize, Server, Opened)>::new())));
+    let mut all = Vec::new();
+    let mut tasks = Vec::new();
     for (order, s) in servers.iter().enumerate() {
-        let s = s.clone();
-        let settled_tx = settled_tx.clone();
-        let joining = joining.clone();
-        let held = held.clone();
-        tokio::spawn(async move {
+        let mut s = s.clone();
+        s.kept_as = s.kept_file();
+        s.first.send_replace(First::Opening);
+        all.push(s.clone());
+        let tx = tx.clone();
+        let task = tokio::spawn(async move {
             let mut delay = Duration::from_secs(5);
             let mut first_try = true;
             loop {
-                match s.open().await {
+                let mut opening = std::pin::pin!(s.open());
+                let opened = loop {
+                    tokio::select! {
+                        biased;
+                        r = &mut opening => break r,
+                        // It goes on connecting, to join when it does.
+                        () = silent(s.on_arena.as_ref()), if first_try => {
+                            first_try = false;
+                            let _ = tx.send(Said::Settled(order));
+                        }
+                    }
+                };
+                match opened {
                     Ok(opened) => {
                         s.set(State::Connected { tools: opened.tools.len(), protocol: opened.protocol.clone() });
-                        if let Ok(mut held) = held.lock() {
-                            match held.as_mut() {
-                                Some(waiting) => waiting.push((order, s.clone(), opened)),
-                                None => {
-                                    let _ = joining.tx.send(joining.join(&s, opened));
-                                }
-                            }
-                        }
-                        if first_try {
-                            let _ = settled_tx.send(());
-                        }
+                        // Calls waiting go on only once its list is taken in (`Connecting::join`).
+                        let _ = tx.send(Said::Up(order, opened));
                         return;
                     }
                     Err(e) => {
@@ -769,13 +995,19 @@ pub async fn start(
                             e,
                             McpError::NotThere { .. } | McpError::Refused { .. } | McpError::Version { .. }
                         );
+                        // What it listed before is no longer to be had there.
+                        if let Some(file) = s.kept_as.as_ref().filter(|_| !by_itself) {
+                            let _ = std::fs::remove_file(file);
+                        }
+                        let why = e.to_string();
                         s.set(match e {
-                            McpError::NotThere { .. } => State::Unavailable(e.to_string()),
-                            _ => State::Failed(e.to_string()),
+                            McpError::NotThere { .. } => State::Unavailable(why.clone()),
+                            _ => State::Failed(why.clone()),
                         });
+                        s.first.send_replace(First::Down(why));
                         if first_try {
                             first_try = false;
-                            let _ = settled_tx.send(());
+                            let _ = tx.send(Said::Settled(order));
                         }
                         if by_itself {
                             s.set_next(Some(std::time::SystemTime::now() + delay));
@@ -788,29 +1020,135 @@ pub async fn start(
                         }
                         s.set_next(None);
                         s.set(State::Connecting);
+                        s.first.send_replace(First::Opening);
                     }
                 }
             }
         });
+        tasks.push(task.abort_handle());
     }
-    drop(settled_tx);
-    let mut left = servers.len();
-    let deadline = tokio::time::Instant::now() + wait;
-    while left > 0 {
-        tokio::select! {
-            Some(()) = settled.recv() => left -= 1,
-            _ = tokio::time::sleep_until(deadline) => break,
+    Connecting { servers: all, said: Some(rx), tasks }
+}
+
+impl Connecting {
+    /// The servers' tools for the session's first request. Those with a kept list are given at once; the others are
+    /// waited for, `wait` at most. All claim their tools' names in the order they are configured (so that the request
+    /// starts the same from run to run). The rest join the agent through the channel when they connect, as do the
+    /// tools a server adds later.
+    pub async fn join(
+        mut self,
+        taken: Vec<String>,
+        wait: Duration,
+        on_demand: usize,
+        media_dir: PathBuf,
+        room: Option<Room>,
+    ) -> (Vec<Joined>, mpsc::UnboundedReceiver<Joined>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let joining = Joining { tx, names: Arc::new(Mutex::new(taken)), on_demand, media_dir, room };
+        let servers = std::mem::take(&mut self.servers);
+        // They are the session's now.
+        self.tasks.clear();
+        let Some(mut said) = self.said.take() else { return (Vec::new(), rx) };
+        let mut kept: Vec<Option<Opened>> = servers.iter().map(Server::kept).collect();
+        let mut awaited: HashSet<usize> = (0..servers.len()).filter(|i| kept[*i].is_none()).collect();
+        let mut up: HashMap<usize, Opened> = HashMap::new();
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let next = if awaited.is_empty() {
+                said.try_recv().ok()
+            } else {
+                tokio::time::timeout_at(deadline, said.recv()).await.ok().flatten()
+            };
+            match next {
+                Some(Said::Up(i, opened)) => {
+                    awaited.remove(&i);
+                    up.insert(i, opened);
+                }
+                Some(Said::Settled(i)) => {
+                    awaited.remove(&i);
+                }
+                None => break,
+            }
         }
+        let mut first = Vec::new();
+        // Those given from what was kept, until they connect: their list, and whether it is listed.
+        let mut unconfirmed = HashMap::new();
+        for (i, s) in servers.iter().enumerate() {
+            if let Some(opened) = up.remove(&i) {
+                first.push(joining.join_live(s, opened));
+                s.first.send_replace(First::Up);
+            } else if let Some(opened) = kept[i].take() {
+                let tools = opened.tools.clone();
+                let (joined, deferring) = joining.join(s, opened);
+                first.push(joined);
+                s.from_kept.store(true, Ordering::Relaxed);
+                unconfirmed.insert(i, (tools, deferring));
+            }
+        }
+        tokio::spawn(async move {
+            while let Some(next) = said.recv().await {
+                let Said::Up(i, opened) = next else { continue };
+                let Some(s) = servers.get(i) else { continue };
+                match unconfirmed.remove(&i) {
+                    Some((tools, deferring)) => joining.confirm(s, tools, deferring, opened.tools),
+                    None => {
+                        let _ = joining.tx.send(joining.join_live(s, opened));
+                    }
+                }
+                // Now its tools ask as it lists them: what was waiting to call one goes on.
+                s.first.send_replace(First::Up);
+            }
+        });
+        (first, rx)
     }
-    // What connected meanwhile is the first list; the rest joins later. The lock is kept while these claim their
-    // names, so that one connecting just now claims after them.
-    let mut first = Vec::new();
-    if let Ok(mut held) = held.lock() {
-        let mut waiting = held.take().unwrap_or_default();
-        waiting.sort_by_key(|(order, ..)| *order);
-        first.extend(waiting.into_iter().map(|(_, s, opened)| joining.join(&s, opened)));
+}
+
+/// [`connect`] and [`Connecting::join`] at once.
+#[cfg(test)]
+pub async fn start(
+    servers: Servers,
+    taken: Vec<String>,
+    wait: Duration,
+    on_demand: usize,
+    media_dir: PathBuf,
+    room: Option<Room>,
+) -> (Vec<Joined>, mpsc::UnboundedReceiver<Joined>) {
+    connect(&servers).join(taken, wait, on_demand, media_dir, room).await
+}
+
+/// What an address may hold that is secret: its password (or user) and its query's values.
+fn url_secrets(url: &str) -> impl Iterator<Item = &str> {
+    let (rest, query) = url.split_once('?').unwrap_or((url, ""));
+    let authority = rest.split_once("://").map_or("", |(_, r)| r.split('/').next().unwrap_or(""));
+    let user = authority.rsplit_once('@').map(|(u, _)| u.rsplit(':').next().unwrap_or(u));
+    user.into_iter().chain(query.split('&').filter_map(|q| q.split_once('=').map(|(_, v)| v)))
+}
+
+/// The arguments that are given as secrets: the value of one named for a token, key, secret or password.
+fn arg_secrets(args: &[String]) -> impl Iterator<Item = &str> {
+    let named = |a: &str| {
+        let a = a.to_ascii_lowercase();
+        a.starts_with('-') && ["token", "key", "secret", "password"].iter().any(|w| a.contains(w))
+    };
+    args.iter().enumerate().filter_map(move |(i, a)| match a.split_once('=') {
+        Some((flag, v)) => named(flag).then_some(v),
+        None => (i > 0 && named(&args[i - 1])).then_some(a.as_str()),
+    })
+}
+
+/// Writes a file only its owner reads, whole or not at all.
+fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
     }
-    (first, rx)
+    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    open.open(&tmp)?.write_all(text.as_bytes())?;
+    std::fs::rename(&tmp, file)
 }
 
 /// How a server's tools changed between two listings, by their names on the server.
@@ -897,7 +1235,6 @@ fn change_head(s: &Server, change: &Change, most: usize) -> String {
 /// Lists a server's tools again whenever it says they changed, while its connection is kept (the session's): the
 /// tools it adds join, and the model is told of the change. Nothing it was sent is rewritten.
 fn watch_tools(s: &Server, known: Vec<ToolInfo>, joining: Joining, deferring: bool) {
-    let Joining { tx, names, media_dir, room, .. } = joining;
     // The connection is not kept alive by the watching: a session that ends lets it go.
     let conn = Arc::downgrade(&s.conn);
     let mut template = s.clone();
@@ -930,15 +1267,9 @@ fn watch_tools(s: &Server, known: Vec<ToolInfo>, joining: Joining, deferring: bo
             if change.is_empty() {
                 continue;
             }
-            // A tool that changed asks or not as it says now; one taken away asks.
-            s.listing(&now);
-            let added: Vec<ToolInfo> = now.iter().filter(|t| change.added.contains(&t.name)).cloned().collect();
-            let made: Vec<Arc<dyn Tool>> =
-                make_tools(&s, added, &names, &media_dir).into_iter().map(|(_, t)| t).collect();
-            let (tools, deferred) = if deferring { (vec![], made) } else { (made, vec![]) };
-            let head = change_head(&s, &change, room.as_ref().map_or(0, |r| r.chars / 4));
-            let note = within(change_note(&s, &change, &now, &deferred), room.as_ref(), &head, None, &deferred);
-            if tx.send(Joined { tools, deferred, note: Some(note), changed: true }).is_err() {
+            let instructions = s.conn.lock().await.as_ref().and_then(|c| c.instructions.clone());
+            s.keep(&now, instructions.as_deref());
+            if joining.tx.send(joining.changes(&s, &change, &now, deferring)).is_err() {
                 return;
             }
             known = now;

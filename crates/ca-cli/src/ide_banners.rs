@@ -23,6 +23,7 @@
 //!   model, the window, and `no_model`/`signed_out` as `state` has them). A provider added or removed is taken the
 //!   same way ([`answered`]). A message sent while the models are still being asked is told so.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ca_arena::broadcasts::{Broadcast, Level};
@@ -43,6 +44,11 @@ struct Kept {
     /// word on the providers as soon as it is said, then the whole.
     asking: Mutex<Option<tokio::task::JoinHandle<()>>>,
     account: Mutex<Option<crate::session::Told>>,
+    /// The models are not listed yet (the compaction point may still be asked after them).
+    listing: AtomicBool,
+    /// The messages that wait for the models, or for Arena's word on the person's providers, each with the session
+    /// it was sent in. The faces show them as `queued`.
+    held: Mutex<Vec<(String, Value)>>,
 }
 
 /// The models the pickers offer for a session: those it was prepared with, else its own model alone (none when it
@@ -67,17 +73,33 @@ pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
     let arena = drv.arena.clone().filter(|_| app.edition() == ca_settings::Edition::Managed);
     let compact = !app.settings.given(&ca_settings::schema::COMPACT_AT);
     let (kept2, post) = (kept.clone(), drv.post.clone());
+    kept.listing.store(true, Ordering::Release);
     let asking = rt.spawn(async move {
-        // Arena's word on the providers is taken as soon as it is said: a turn on a provider's model is not sent
-        // while the models are still being listed.
-        let allows = |a: bool| {
-            let early = crate::session::Told { of: of.clone(), providers: Some(a), ..Default::default() };
-            *lock(&kept2.account) = Some(early);
+        let put = |told: crate::session::Told| {
+            let mut slot = lock(&kept2.account);
+            match slot.as_mut() {
+                Some(had) => had.merge(told),
+                None => *slot = Some(told),
+            }
             let _ = post.send(json!({"type": "_account"}));
         };
-        let told = crate::session::ask_account(of.clone(), arena, gateway, compact, providers, allows).await;
-        *lock(&kept2.account) = Some(told);
-        let _ = post.send(json!({"type": "_account"}));
+        // Arena's word on the providers is taken as soon as it is said: a turn on a provider's model is not sent
+        // while the models are still being listed.
+        let allows = |a: bool| put(crate::session::Told { of: of.clone(), providers: Some(a), ..Default::default() });
+        let compacting = arena.clone().filter(|_| compact);
+        let listed = async {
+            let told = crate::session::ask_account(of.clone(), arena, gateway, false, providers, allows).await;
+            kept2.listing.store(false, Ordering::Release);
+            put(told);
+        };
+        // Beside the models, which do not wait for it.
+        let compacted = async {
+            let Some(a) = compacting else { return };
+            if let Some(c) = crate::session::ask_compact_at(&a).await {
+                put(crate::session::Told { of: of.clone(), compact_at: Some(c), ..Default::default() });
+            }
+        };
+        tokio::join!(listed, compacted);
     });
     *lock(&kept.asking) = Some(asking);
 }
@@ -87,14 +109,27 @@ pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
 pub fn answered(ctx: &mut Ctx<'_>, told: crate::session::Told) {
     let_go(&ctx.sh.kept.of::<Kept>());
     took(ctx, told);
+    release(ctx);
 }
 
 /// A fresh answer kept, taken into the session (`session::take_account`) and told. Only what changed is said: the
 /// faces' list (when the models were answered), then the model, the window and the banner.
 fn took(ctx: &mut Ctx<'_>, told: crate::session::Told) {
+    // The compaction point alone, come after the models: only the window's moves, not the tools or the notes' room.
+    if let (None, None, Some(said)) = (&told.listed, told.providers, told.compact_at) {
+        told.keep(&ctx.app.paths.data);
+        let was = crate::ide::status(ctx.p, ctx.sh);
+        crate::session::take_compact_at(ctx.app, ctx.p, said);
+        let now = crate::ide::status(ctx.p, ctx.sh);
+        if now != was {
+            send(&ctx.sh.out, now);
+        }
+        return;
+    }
     let fresh = told.listed.is_some();
+    // Held off while Arena had not said, they are still the person's: a no is said.
+    let had = ctx.p.agent.gateway.providers().next().is_some() || unsaid(ctx.app);
     let account = told.keep(&ctx.app.paths.data);
-    let had = ctx.p.agent.gateway.providers().next().is_some();
     let was = crate::ide::status(ctx.p, ctx.sh);
     crate::session::take_account(ctx.app, ctx.p, &account);
     if had && ctx.p.agent.gateway.providers().next().is_none() {
@@ -111,11 +146,59 @@ fn took(ctx: &mut Ctx<'_>, told: crate::session::Told) {
     }
 }
 
+/// Arena has never said whether the person's own providers may be used.
+fn unsaid(app: &crate::app::App) -> bool {
+    app.edition() == ca_settings::Edition::Managed
+        && crate::session::Account::kept(&app.paths.data, &crate::session::Account::of(&app.connection))
+            .providers
+            .is_none()
+        && !app.providers().is_empty()
+}
+
+/// Whether a message now would be sent before the session has a model, or to one of the person's providers before
+/// Arena has said it may, both still being asked.
+fn must_wait(ctx: &Ctx<'_>) -> bool {
+    let kept = ctx.sh.kept.of::<Kept>();
+    if !kept.listing.load(Ordering::Acquire) || signed_out(ctx.sh) {
+        return false;
+    }
+    let model = &ctx.p.agent.model;
+    let provider = |name: &str| model.strip_prefix(name).is_some_and(|rest| rest.starts_with(':'));
+    model.is_empty() || unsaid(ctx.app) && ctx.app.providers().iter().any(|(p, _)| provider(&p.name))
+}
+
+/// The ask is over, Arena did not say and nothing was kept: the providers held off meanwhile (and by a session
+/// prepared since) may be used.
+pub fn give_back(ctx: &mut Ctx<'_>) {
+    let over = !ctx.sh.kept.of::<Kept>().listing.load(Ordering::Acquire);
+    if over && unsaid(ctx.app) && ctx.p.agent.gateway.providers().next().is_none() {
+        ctx.p.agent.gateway.set_providers(ctx.app.providers());
+    }
+}
+
+/// The messages that waited, sent now that they need not: those of a session since left are not.
+fn release(ctx: &mut Ctx<'_>) {
+    give_back(ctx);
+    if must_wait(ctx) {
+        return;
+    }
+    let held = std::mem::take(&mut *lock(&ctx.sh.kept.of::<Kept>().held));
+    for (session, m) in held {
+        if session == ctx.p.session && ctx.drv.later.keep(m.clone(), false) {
+        } else if crate::ide_chat::queue::due(ctx.sh, &m).is_some() {
+            crate::ide_chat::queue::said(ctx.sh, None);
+            let text = m["text"].as_str().unwrap_or("");
+            ctx.sh.say(&format!("A message that waited for the models was not sent; send it again: {text}"));
+        }
+    }
+}
+
 /// The account being asked let go, with an answer it had already given: an earlier account's.
 fn let_go(kept: &Kept) {
     if let Some(was) = lock(&kept.asking).take() {
         was.abort();
     }
+    kept.listing.store(false, Ordering::Release);
     lock(&kept.account).take();
 }
 
@@ -133,9 +216,6 @@ fn tell_models(ctx: &mut Ctx<'_>, models: Vec<ca_llm::ModelInfo>) {
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
-/// The words in place of an answer while the gateway is still being asked for its models.
-pub const BEING_ASKED: &str = "The gateway is still being asked for its models: the agent has no model yet. Send it again once the model picker lists them.";
 
 /// The words in place of an answer when the session has no model.
 pub fn no_model_text(signed_out: bool) -> &'static str {
@@ -250,11 +330,12 @@ impl Area for Here {
 
     async fn idle(ctx: &mut Ctx<'_>, m: &Value) -> bool {
         if kind(m) == "_account" {
-            let Some(account) = lock(&ctx.sh.kept.of::<Kept>().account).take() else { return true };
+            let account = lock(&ctx.sh.kept.of::<Kept>().account).take();
             // Asked for an account signed out of since: not this session's.
-            if account.of == crate::session::Account::of(&ctx.app.connection) {
+            if let Some(account) = account.filter(|a| a.of == crate::session::Account::of(&ctx.app.connection)) {
                 took(ctx, account);
             }
+            release(ctx);
             return true;
         }
         if kind(m) != "_arena_settings" {
@@ -268,19 +349,28 @@ impl Area for Here {
         true
     }
 
+    /// A message that would go out before the models, or Arena's word on the providers, are there waits for them.
     /// A message to a session with no model is answered here, with what to do; a `/command` or a `!command` is
     /// left to the areas that run them.
     async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
         let text = sent.shown.trim_start();
-        if sent.done || !modelless(&ctx.p.agent.model, ctx.sh.edition) || text.starts_with('/') || text.starts_with('!')
-        {
+        if sent.done || text.starts_with('/') || text.starts_with('!') {
             return;
         }
-        // While the gateway has not yet answered, the models are being asked, not missing.
-        let asking = lock(&ctx.sh.kept.of::<Kept>().asking).as_ref().is_some_and(|a| !a.is_finished());
-        let words = if asking && !signed_out(ctx.sh) { BEING_ASKED } else { no_model_text(signed_out(ctx.sh)) };
-        ctx.sh.say(words);
-        sent.done = true;
+        if must_wait(ctx) {
+            // As a message that waits for a turn's end: numbered, so that the person may change it or take it back.
+            let mut kept = sent.msg.clone();
+            kept["late"] = json!(true);
+            crate::ide_chat::queue::wait(ctx.sh, sent, true);
+            kept["queued"] = sent.fields["id"].clone();
+            lock(&ctx.sh.kept.of::<Kept>().held).push((ctx.p.session.clone(), kept));
+            send(&ctx.sh.out, sent.with_fields(json!({"type": "queued", "text": sent.shown, "later": true})));
+            // Told as queued, not as taken: it is when its turn begins.
+            (sent.done, sent.took) = (true, true);
+        } else if modelless(&ctx.p.agent.model, ctx.sh.edition) {
+            ctx.sh.say(no_model_text(signed_out(ctx.sh)));
+            sent.done = true;
+        }
     }
 
     fn state(sh: &Shared, p: Option<&crate::session::Prepared>, v: &mut Value) {

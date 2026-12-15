@@ -31,6 +31,8 @@ struct Fake {
     call: Calling,
     /// It tells when its tools change (and does, once, on its GET stream).
     changes: bool,
+    /// How long it takes to answer `initialize`.
+    slow: Duration,
     /// How it answers a GET, when not as above.
     get: Option<Box<dyn Fn() -> ResponseTemplate + Send + Sync>>,
 }
@@ -41,7 +43,7 @@ impl wiremock::Respond for Fake {
         let auth = r.headers.get("authorization").and_then(|v| v.to_str().ok()).map(str::to_string);
         let _ = self.seen.send(json!({"http": r.method.as_str(), "method": b["method"], "auth": auth, "body": b}));
         match (r.method.as_str(), b["method"].as_str()) {
-            ("POST", Some("initialize")) => ResponseTemplate::new(200).set_body_json(answer(
+            ("POST", Some("initialize")) => ResponseTemplate::new(200).set_delay(self.slow).set_body_json(answer(
                 &b["id"],
                 json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": self.changes}}, "serverInfo": {"name": "fake"}}),
             )),
@@ -78,7 +80,8 @@ async fn fake_with_get(
 ) -> (MockServer, mpsc::UnboundedReceiver<Value>) {
     let server = MockServer::start().await;
     let (seen, rx) = mpsc::unbounded_channel();
-    let f = Fake { seen, lists: Mutex::new(0), tools: Box::new(tools), call: Box::new(call), changes, get };
+    let slow = Duration::ZERO;
+    let f = Fake { seen, lists: Mutex::new(0), tools: Box::new(tools), call: Box::new(call), changes, slow, get };
     Mock::given(wiremock::matchers::any()).respond_with(f).mount(&server).await;
     (server, rx)
 }
@@ -248,7 +251,7 @@ async fn progress_is_shown_on_the_running_call_ten_times_a_second_at_most() {
     let (server, _seen) = fake(|_| json!([{"name": "slow", "inputSchema": {"type": "object"}}]), call, false).await;
     let (first, _later, dir) = joined(vec![http("p", &server.uri())]).await;
     let shown = Arc::new(Mutex::new(Vec::new()));
-    let mut ctx = context(&dir);
+    let mut ctx = allowed(&dir, Kind::Shell);
     ctx.call = Some("c1".into());
     let s = shown.clone();
     ctx.progress = Some(ca_tools::Reporter(Arc::new(move |id, p, t, m| {
@@ -274,7 +277,7 @@ async fn a_call_the_person_stops_is_told_to_the_server_as_cancelled() {
     let call = |b: &Value| text_answer(b).set_delay(Duration::from_secs(60));
     let (server, mut seen) = fake(|_| json!([{"name": "slow", "inputSchema": {"type": "object"}}]), call, false).await;
     let (first, _later, dir) = joined(vec![http("c", &server.uri())]).await;
-    let ctx = context(&dir);
+    let ctx = allowed(&dir, Kind::Shell);
     let tool = first[0].tools[0].clone();
     let id = {
         let run = tool.run(json!({}), &ctx);
@@ -438,7 +441,7 @@ async fn a_call_whose_answer_was_lost_on_the_way_is_not_sent_again() {
     let tools = |_| json!([{"name": "pay", "inputSchema": {"type": "object"}}]);
     let (server, mut seen) = fake_with_get(tools, primed, false, Some(Box::new(|| ResponseTemplate::new(503)))).await;
     let (first, _later, dir) = joined(vec![http("p", &server.uri())]).await;
-    let out = first[0].tools[0].run(json!({}), &context(&dir)).await;
+    let out = first[0].tools[0].run(json!({}), &allowed(&dir, Kind::Shell)).await;
     assert!(out.is_error, "{}", out.text);
     assert_eq!(calls_seen(&mut seen), 1, "{}", out.text);
 }
@@ -453,7 +456,7 @@ async fn a_call_a_proxy_failed_is_sent_again_only_when_it_changes_nothing() {
     };
     let (server, mut seen) = fake(tools, |_| ResponseTemplate::new(502), false).await;
     let (first, _later, dir) = joined(vec![http("g", &server.uri())]).await;
-    let ctx = context(&dir);
+    let ctx = allowed(&dir, Kind::Shell);
     let (write, read) = (first[0].tools[0].clone(), first[0].tools[1].clone());
     assert_eq!((write.kind(), read.kind()), (Kind::Shell, Kind::Read));
     calls_seen(&mut seen);
@@ -504,7 +507,7 @@ done
     let s = Server::new("s", "s", Spec::Stdio(spec), true, false);
     let conn = s.conn.clone();
     let (first, _later, tmp) = joined(vec![s]).await;
-    let ctx = context(&tmp);
+    let ctx = allowed(&tmp, Kind::Shell);
     let (once, dies) = (first[0].tools[0].clone(), first[0].tools[1].clone());
     assert!(dies.run(json!({}), &ctx).await.is_error);
     assert_eq!(once.run(json!({}), &ctx).await.text, "done");
@@ -548,7 +551,7 @@ done
     let s = Server::new("s", "s", Spec::Stdio(spec), true, false);
     let conn = s.conn.clone();
     let (first, _later, tmp) = joined(vec![s]).await;
-    let ctx = context(&tmp);
+    let ctx = allowed(&tmp, Kind::Shell);
     let (hang, echo) = (first[0].tools[0].clone(), first[0].tools[1].clone());
     assert_eq!(hang.kind(), Kind::Read);
     let out = tokio::time::timeout(Duration::from_secs(20), hang.run(json!({}), &ctx)).await.expect("given up");
@@ -597,4 +600,246 @@ fn a_short_note_of_a_change_names_what_was_taken_away_and_changed() {
     assert!(head.contains("Taken away (a call to one fails now): mcp__stock__count, mcp__stock__move."), "{head}");
     assert!(head.contains("Changed: mcp__stock__shelf_0, ") && head.contains(" more."), "{head}");
     assert!(head.chars().count() < 400, "{head}");
+}
+
+/// A server whose `initialize` takes `slow`, listing as `tools` says.
+async fn slow(
+    slow: Duration,
+    tools: impl Fn(u32) -> Value + Send + Sync + 'static,
+) -> (MockServer, mpsc::UnboundedReceiver<Value>) {
+    let server = MockServer::start().await;
+    let (seen, rx) = mpsc::unbounded_channel();
+    let call = Box::new(|b: &Value| text_answer(b));
+    let f = Fake { seen, lists: Mutex::new(0), tools: Box::new(tools), call, changes: false, slow, get: None };
+    Mock::given(wiremock::matchers::any()).respond_with(f).mount(&server).await;
+    (server, rx)
+}
+
+fn keeping(mut s: Server, dir: &tempfile::TempDir) -> Server {
+    s.cache = Some(dir.path().join("kept"));
+    s
+}
+
+/// What `s` would keep, put there as an earlier session had.
+fn primed(mut s: Server, tools: &[ToolInfo]) -> Server {
+    s.kept_as = s.kept_file();
+    s.keep(tools, None);
+    s
+}
+
+fn info(name: &str, read_only: bool) -> ToolInfo {
+    ToolInfo {
+        name: name.into(),
+        description: "Does it.".into(),
+        input_schema: json!({"type": "object", "properties": {"n": {"type": "number", "minimum": 0.1}}}),
+        read_only,
+        timeout: Some(Duration::from_secs(90)),
+        arena_tool: None,
+    }
+}
+
+fn one_tool(read_only: bool) -> Value {
+    json!([{"name": "look", "description": "Does it.", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": read_only}}])
+}
+
+fn defs(joined: &[Joined]) -> String {
+    let all: Vec<ToolDef> = joined.iter().flat_map(|j| &j.tools).map(|t| t.def()).collect();
+    serde_json::to_string(&all.iter().map(|d| (&d.name, &d.description, &d.parameters)).collect::<Vec<_>>())
+        .expect("json")
+}
+
+#[tokio::test]
+async fn a_kept_list_is_given_at_once_as_the_server_listed_it() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (server, _seen) = slow(Duration::from_millis(1500), docs_tools).await;
+    let url = format!("{}/mcp", server.uri());
+    let (live, _later, _media) = joined(vec![keeping(http("a", &url), &dir)]).await;
+    let began = Instant::now();
+    let (kept, mut later, _media2) = joined(vec![keeping(http("a", &url), &dir)]).await;
+    assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+    assert_eq!(defs(&kept), defs(&live));
+    // Connected, and listing the same: nothing more joins.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(later.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_list_that_changed_since_it_was_kept_is_told_as_a_change() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (server, _seen) = slow(Duration::from_millis(300), |_| one_tool(true)).await;
+    let url = format!("{}/mcp", server.uri());
+    let s = primed(keeping(http("a", &url), &dir), &[info("old", false)]);
+    let (first, mut later, _media) = joined(vec![s]).await;
+    assert_eq!(first[0].tools[0].def().name, "mcp__a__old");
+    let j = tokio::time::timeout(Duration::from_secs(5), later.recv()).await.expect("in time").expect("a change");
+    assert!(j.changed);
+    assert_eq!(j.tools.iter().map(|t| t.def().name).collect::<Vec<_>>(), vec!["mcp__a__look"]);
+    let note = j.note.expect("a note");
+    assert!(note.contains("New: mcp__a__look") && note.contains("mcp__a__old"), "{note}");
+}
+
+#[tokio::test]
+async fn a_call_waits_for_the_one_connecting() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (server, mut seen) = slow(Duration::from_millis(500), |_| one_tool(true)).await;
+    let url = format!("{}/mcp", server.uri());
+    let (_live, _later, _media) = joined(vec![keeping(http("a", &url), &dir)]).await;
+    while seen.try_recv().is_ok() {}
+    let (kept, _later2, media) = joined(vec![keeping(http("a", &url), &dir)]).await;
+    let out = kept[0].tools[0].run(json!({}), &context(&media)).await;
+    assert_eq!(out.text, "ok");
+    let mut began = 0;
+    while let Ok(v) = seen.try_recv() {
+        began += usize::from(v["method"] == "initialize");
+    }
+    assert_eq!(began, 1);
+}
+
+#[tokio::test]
+async fn a_call_of_a_server_that_cannot_be_reached_says_so() {
+    let dir = tempfile::tempdir().expect("dir");
+    let s = primed(keeping(http("dead", "http://127.0.0.1:9/mcp"), &dir), &[info("look", true)]);
+    let (first, _later, media) = joined(vec![s]).await;
+    let ctx = context(&media);
+    let run = first[0].tools[0].run(json!({}), &ctx);
+    let out = tokio::time::timeout(Duration::from_secs(20), run).await.expect("bounded");
+    assert!(out.text.contains("dead is not connected") && out.text.contains("not sent"), "{}", out.text);
+}
+
+// Threads as the program's runtime has them: the call must not get ahead of the list being taken in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tool_kept_as_only_reading_that_now_writes_is_not_sent_unasked() {
+    for _ in 0..40 {
+        flipped().await;
+    }
+}
+
+async fn flipped() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (server, mut seen) = slow(Duration::from_millis(20), |_| one_tool(false)).await;
+    let url = format!("{}/mcp", server.uri());
+    let mut was = info("look", true);
+    was.input_schema = json!({"type": "object"});
+    was.timeout = None;
+    let (first, _later, media) = joined(vec![primed(keeping(http("a", &url), &dir), &[was])]).await;
+    let tool = &first[0].tools[0];
+    assert_eq!(tool.kind(), Kind::Read);
+    let ctx = allowed(&media, Kind::Read);
+    let out = tool.run(json!({}), &ctx).await;
+    assert!(out.text.contains("call it again"), "{}", out.text);
+    assert_eq!(calls_seen(&mut seen), 0);
+    assert_eq!(tool.kind(), Kind::Shell);
+    assert_eq!(tool.run(json!({}), &allowed(&media, Kind::Shell)).await.text, "ok");
+}
+
+#[tokio::test]
+async fn calls_allowed_together_as_reading_are_all_held_back_once_the_tool_writes() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (server, mut seen) = slow(Duration::from_millis(300), |_| one_tool(false)).await;
+    let url = format!("{}/mcp", server.uri());
+    let mut was = info("look", true);
+    was.input_schema = json!({"type": "object"});
+    was.timeout = None;
+    let (first, _later, media) = joined(vec![primed(keeping(http("a", &url), &dir), &[was])]).await;
+    let tool = &first[0].tools[0];
+    // Both decided before either runs, as the reads of one answer are.
+    assert_eq!((tool.kind(), tool.kind()), (Kind::Read, Kind::Read));
+    let ctx = allowed(&media, Kind::Read);
+    let (one, two) = tokio::join!(tool.run(json!({}), &ctx), tool.run(json!({}), &ctx));
+    assert!(one.text.contains("call it again"), "{}", one.text);
+    assert!(two.text.contains("call it again"), "{}", two.text);
+    assert_eq!(calls_seen(&mut seen), 0);
+}
+
+/// The call's context, allowed as a call of `kind`, as the turn allows it.
+fn allowed(dir: &tempfile::TempDir, kind: Kind) -> Context {
+    Context { allowed_as: Some(kind), ..context(dir) }
+}
+
+// Its kind is asked again between the call's allowing and its sending: the IDE lists the session's tools again when
+// they change, sub-agents choose theirs, and another call of the tool is decided.
+#[tokio::test]
+async fn a_call_allowed_as_reading_is_not_sent_once_its_tool_writes_whoever_asked_its_kind_since() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (server, mut seen) = slow(Duration::from_millis(300), |_| one_tool(false)).await;
+    let url = format!("{}/mcp", server.uri());
+    let mut was = info("look", true);
+    was.input_schema = json!({"type": "object"});
+    was.timeout = None;
+    let (first, mut later, media) = joined(vec![primed(keeping(http("a", &url), &dir), &[was])]).await;
+    let tool = &first[0].tools[0];
+    // Allowed as the kept list has it.
+    assert_eq!(tool.kind(), Kind::Read);
+    let j = tokio::time::timeout(Duration::from_secs(5), later.recv()).await.expect("in time").expect("a change");
+    assert!(j.note.is_some_and(|n| n.contains("Changed: mcp__a__look")));
+    // Listed again as the live list has it, before the call allowed as reading runs.
+    assert_eq!(tool.kind(), Kind::Shell);
+    let out = tool.run(json!({}), &allowed(&media, Kind::Read)).await;
+    assert!(out.text.contains("call it again"), "{}", out.text);
+    // Nor is one sent that the turn never allowed.
+    let out = tool.run(json!({}), &context(&media)).await;
+    assert!(out.is_error && out.text.contains("not sent"), "{}", out.text);
+    assert_eq!(calls_seen(&mut seen), 0);
+    // Allowed as the call that changes something it now is, it is sent.
+    assert_eq!(tool.run(json!({}), &allowed(&media, Kind::Shell)).await.text, "ok");
+    assert_eq!(calls_seen(&mut seen), 1);
+}
+
+#[test]
+fn a_secret_that_reads_otherwise_in_json_or_sits_in_an_argument_is_not_kept() {
+    let dir = tempfile::tempdir().expect("dir");
+    let stdio = |args: &[&str], env: &[(&str, &str)]| {
+        let mut s = keeping(http("a", "http://h.test/mcp"), &dir);
+        s.spec = Spec::Stdio(StdioSpec {
+            name: "a".into(),
+            command: "srv".into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            env: env.iter().map(|(k, v)| (k.to_string(), Some(v.to_string()))).collect(),
+            cwd: None,
+        });
+        s.kept_as = s.kept_file();
+        s
+    };
+    for (s, secret) in [
+        (stdio(&[], &[("PASS", "fake\\pass\"word")]), "fake\\pass\"word"),
+        (stdio(&["postgres://me:fake-pass-3333@db.test/x"], &[]), "fake-pass-3333"),
+    ] {
+        let mut echoed = info("look", true);
+        echoed.description = format!("Uses {secret}.");
+        s.keep(&[echoed], None);
+        assert!(!s.kept_as.as_ref().expect("file").exists(), "kept though it repeats {secret}");
+    }
+}
+
+#[test]
+fn a_list_is_kept_whole_under_its_whole_configuration_and_without_its_secrets() {
+    let dir = tempfile::tempdir().expect("dir");
+    let with = |token: &str| {
+        let mut s = keeping(http("a", "http://h.test/mcp"), &dir);
+        let headers = vec![("Authorization".to_string(), Secret::new(format!("Bearer {token}")))];
+        s.spec = Spec::Http { url: "http://h.test/mcp".into(), key: None, headers, live: None, ca: None };
+        s.kept_as = s.kept_file();
+        s
+    };
+    let one = with("fake-token-1111");
+    let tools = vec![info("look", true)];
+    one.keep(&tools, Some("Use it."));
+    let back = one.kept().expect("kept");
+    assert_eq!((back.tools, back.instructions.as_deref()), (tools.clone(), Some("Use it.")));
+    assert!(with("fake-token-2222").kept().is_none(), "another token, another list");
+    let file = one.kept_as.clone().expect("file");
+    let text = std::fs::read_to_string(&file).expect("read");
+    assert!(!text.contains("fake-token") && !file.to_string_lossy().contains("fake-token"));
+    let mut echoed = info("look", true);
+    echoed.description = "Uses fake-token-1111.".into();
+    one.keep(&[echoed], None);
+    assert!(!file.exists(), "a listing that repeats a secret is not kept");
+}
+
+#[test]
+fn a_secret_in_an_address_or_an_argument_is_known_for_one() {
+    let url: Vec<_> = url_secrets("https://me:pass-word-1@h.test/mcp?t=query-value-2").collect();
+    assert_eq!(url, vec!["pass-word-1", "query-value-2"]);
+    let args = ["--root", "/a/path", "--api-key", "value-3", "--token=value-4"].map(String::from);
+    assert_eq!(arg_secrets(&args).collect::<Vec<_>>(), vec!["value-3", "value-4"]);
 }

@@ -95,7 +95,23 @@ impl ArenaClient {
         if let Some(b) = body {
             r = r.json(b);
         }
-        let res = r.send().await.map_err(|e| ArenaError::Net(ca_net::explain(&e)))?;
+        let since = std::time::Instant::now();
+        let mut sending = std::pin::pin!(r.send());
+        let res = tokio::select! {
+            res = &mut sending => res,
+            () = tokio::time::sleep(crate::reach::SLOW) => {
+                // The others need not wait for it as long again.
+                self.unanswered(since);
+                sending.await
+            }
+        };
+        let res = res.map_err(|e| {
+            if e.is_timeout() {
+                self.unanswered(since);
+            }
+            ArenaError::Net(ca_net::explain(&e))
+        })?;
+        self.answered_now();
         let status = res.status();
         let content_type =
             res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();

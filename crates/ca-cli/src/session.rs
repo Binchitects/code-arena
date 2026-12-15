@@ -95,6 +95,8 @@ pub struct Prepared {
     _hold: Hold,
     /// The window the gateway says, and where the one the engine holds is kept: the gateway and the model.
     pub window_said: (u64, String),
+    /// Arena's compaction point, still to be taken into the window.
+    pub late_compact: Option<LateCompact>,
     /// The models the session was prepared with: the gateway's, or as they were kept (`Opts::kept_account`).
     pub listed: Vec<ca_llm::ModelInfo>,
     /// The model is the first of the models kept, not one named (`--model`, the settings, the session, the picker):
@@ -169,6 +171,14 @@ impl Told {
         all
     }
 
+    /// `newer` put over it: the parts it answered.
+    pub fn merge(&mut self, newer: Told) {
+        self.of = newer.of;
+        self.listed = newer.listed.or(self.listed.take());
+        self.providers = newer.providers.or(self.providers);
+        self.compact_at = newer.compact_at.or(self.compact_at);
+    }
+
     /// As answered, a part not answered as if never kept (the command line's, which waits for the answer).
     pub fn fresh(self) -> Account {
         let compact_at = self.compact_at.flatten();
@@ -179,8 +189,36 @@ impl Told {
 /// Arena's word on the person's own providers: its chat config's `codeArenaProviders` (not said there: they may be
 /// used), within 8 s. None: it did not answer.
 pub async fn arena_allows(arena: &ca_arena::ArenaClient) -> Option<bool> {
-    let c = tokio::time::timeout(Duration::from_secs(8), arena.config()).await.ok()?.ok()?;
+    let c = arena.within(Duration::from_secs(8), arena.config()).await?.ok()?;
     Some(c.get("codeArenaProviders").and_then(serde_json::Value::as_bool).unwrap_or(true))
+}
+
+/// When the person's Arena account says their chats compact, within 8 s. None: it did not answer.
+pub async fn ask_compact_at(arena: &ca_arena::ArenaClient) -> Option<Option<i64>> {
+    arena.within(Duration::from_secs(8), arena.compact_at()).await?.ok()
+}
+
+/// A compaction point asked beside the session's start (the kept one is used at once), taken at a turn's start: it
+/// moves only where the history is compacted, never the tools or the notes' room.
+pub struct LateCompact {
+    said: Arc<Mutex<Option<i64>>>,
+    /// The window's point as the session began: one the person has since set stays.
+    began: Option<u64>,
+}
+
+impl LateCompact {
+    fn take_into(self, window: &mut ca_agent::Window) -> Option<LateCompact> {
+        let Some(said) = self.said.lock().ok().and_then(|s| *s) else { return Some(self) };
+        if window.compact_at == self.began {
+            window.compact_at = percent(said);
+        }
+        None
+    }
+}
+
+/// A compaction point as the window takes it: none for never.
+fn percent(p: i64) -> Option<u64> {
+    (p != 0).then(|| p.clamp(20, 95) as u64)
 }
 
 /// The account asked of the gateway and Arena (`arena` in the Managed edition only): Arena's word on the person's
@@ -207,10 +245,7 @@ pub async fn ask_account(
         }
         (allowed, gateway.models().await.ok())
     };
-    let compact_at = async {
-        let a = arena.as_ref().filter(|_| compact)?;
-        tokio::time::timeout(Duration::from_secs(8), a.compact_at()).await.ok()?.ok()
-    };
+    let compact_at = async { ask_compact_at(arena.as_ref().filter(|_| compact)?).await };
     let ((providers, listed), compact_at) = tokio::join!(listed, compact_at);
     Told { of, listed, providers, compact_at }
 }
@@ -332,10 +367,7 @@ fn window_for(
         Some(a) if !app.settings.given(&schema::COMPACT_AT) && app.edition() == ca_settings::Edition::Managed => a,
         _ => app.settings.integer(&schema::COMPACT_AT),
     };
-    let compact_at = match compact_at_setting {
-        0 => None,
-        p => Some(p.clamp(20, 95) as u64),
-    };
+    let compact_at = percent(compact_at_setting);
     let mut window = ca_agent::Window::new(
         size,
         info.and_then(|m| m.max_output),
@@ -360,6 +392,14 @@ fn gate(
         Some(false) => gateway.set_providers(vec![]),
         Some(true) if gateway.providers().next().is_none() => gateway.set_providers(own()),
         _ => {}
+    }
+}
+
+/// Arena's compaction point come late: taken into the window alone, unless the person set their own.
+pub fn take_compact_at(app: &App, p: &mut Prepared, said: Option<i64>) {
+    if app.edition() == ca_settings::Edition::Managed && !app.settings.given(&schema::COMPACT_AT) {
+        p.agent.window.compact_at = percent(said.unwrap_or_else(|| app.settings.integer(&schema::COMPACT_AT)));
+        refresh_crew(p, p.ui);
     }
 }
 
@@ -722,6 +762,7 @@ fn tell_plan_kept(agent: &mut Agent) {
 
 /// Before a turn: what the web added comes in (said, and read again by the model), and the chat is held.
 pub async fn begin_turn(p: &mut Prepared, ui: crate::ui::Ui, words: &str) {
+    p.late_compact = p.late_compact.take().and_then(|late| late.take_into(&mut p.agent.window));
     fit_tool_set(&mut p.agent, &mut p.held);
     tell_plan_kept(&mut p.agent);
     refresh_crew(p, ui);
@@ -1551,9 +1592,8 @@ pub fn model_history(store: &Store, id: &str) -> anyhow::Result<(Vec<Message>, S
     let said = match (&view.summary, view.through) {
         (Some(s), Some(t)) => {
             history.push(Message::user(format!(
-                "{}, messages 1 to {}, is summarized here; every message is kept.)\n\n{s}",
-                ca_agent::EARLIER_PART,
-                t + 1
+                "{} is summarized here; every message is kept.)\n\n{s}",
+                ca_agent::EARLIER_PART
             )));
             format!("{total} messages (compacted: the model reads a summary of the first {})", t + 1)
         }
@@ -1663,6 +1703,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // codeArenaProviders; not said: they are), and the account when it compacts. The IDE takes them as they were
     // kept and asks again in the background.
     let of = Account::of(&app.connection);
+    let mut compact_asked = None;
     let asked = async {
         if o.kept_account {
             Account::kept(&app.paths.data, &of)
@@ -1671,10 +1712,31 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
             // start.
             let managed = app.edition() == ca_settings::Edition::Managed;
             let arena = if managed { app.arena().ok() } else { None };
+            let kept = Account::kept(&app.paths.data, &of);
+            // The compaction point is not waited for: the kept one serves, and the answer comes to the session late.
             let compact = !app.settings.given(&schema::COMPACT_AT);
-            let told = ask_account(of, arena, gateway.clone(), compact, None, |_| {}).await;
+            let asking =
+                arena.clone().filter(|_| compact).map(|a| tokio::spawn(async move { ask_compact_at(&a).await }));
+            let told = ask_account(of.clone(), arena, gateway.clone(), false, kept.providers, |_| {}).await;
             told.clone().keep(&app.paths.data);
-            told.fresh()
+            if let Some(asking) = asking {
+                let (said, data) = (Arc::new(Mutex::new(None)), app.paths.data.clone());
+                compact_asked = Some(said.clone());
+                let own = app.settings.integer(&schema::COMPACT_AT);
+                tokio::spawn(async move {
+                    if let Ok(Some(c)) = asking.await {
+                        if let Ok(mut s) = said.lock() {
+                            *s = Some(c.unwrap_or(own));
+                        }
+                        Told { of, compact_at: Some(c), ..Default::default() }.keep(&data);
+                    }
+                });
+            }
+            let mut now = told.fresh();
+            // Arena not answering, its kept word on the person's providers holds.
+            now.providers = now.providers.or(kept.providers);
+            now.compact_at = kept.compact_at;
+            now
         }
     };
     // What the agent remembers: Arena's (else this machine's files), and the project's .remember/. Asked of Arena
@@ -1689,6 +1751,13 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let memory_said = std::sync::Mutex::new(Vec::new());
     let say = |s| memory_said.lock().map(|mut v| v.push(s)).unwrap_or(());
     let remember = memory.start(&say);
+    // The MCP servers connect beside these two, so that a slow one is not waited for after them. A server with the
+    // name of a tool of Code Arena's own is refused before it is started.
+    let chat_scope = crate::servers::LateScope::default();
+    let own_names = own_tool_names(app, ws.root(), &memory);
+    let (configured, server_notes) = crate::servers::configured(app, &own_names, chat_scope.clone());
+    let servers: crate::servers::Servers = Arc::new(configured);
+    let connecting = crate::servers::connect(&servers);
     let (account, block) = tokio::join!(asked, remember);
     if app.edition() == ca_settings::Edition::Managed
         && account.providers == Some(false)
@@ -1696,6 +1765,10 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     {
         gateway.set_providers(vec![]);
         ui.say(&ui.yellow(NO_PROVIDERS));
+    }
+    // The IDE before Arena has ever said whether the person's providers may be used: none is asked until it has.
+    if o.kept_account && app.edition() == ca_settings::Edition::Managed && account.providers.is_none() {
+        gateway.set_providers(vec![]);
     }
     let listed = account.listed.clone();
     let stored_model =
@@ -1719,6 +1792,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let notices: Notices = Arc::new(Mutex::new(Vec::new()));
     refresh_arena_skills(app, &notices);
     let sync = start_sync(app, &store, &session, &folder, &model, &notices, ca_memory::keys::project_key(ws.root()));
+    if let Some(s) = &sync {
+        let _ = chat_scope.set(s.scope());
+    }
 
     let thinking =
         Thinking::parse(&o.thinking.clone().or_else(|| app.settings.string(&schema::THINKING)).unwrap_or_default());
@@ -1920,14 +1996,13 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     agent.tools.extend(crate::automation::tools(app));
     // The MCP servers: those that answer within a few seconds now, the others when they do.
     let local: Vec<String> = agent.tools.iter().chain(agent.deferred.iter()).map(|t| t.def().name).collect();
-    let (configured, notes) = crate::servers::configured(app, &local, sync.as_ref().map(|s| s.scope()));
-    for n in notes {
+    debug_assert!(local.iter().all(|n| own_names.contains(n)), "a tool of Code Arena's own is not in own_tool_names");
+    for n in server_notes {
         ui.say(&ui.yellow(&n));
     }
-    for s in configured.iter().filter(|s| s.trusted) {
+    for s in servers.iter().filter(|s| s.trusted) {
         agent.policy.rules.trust(&format!("mcp__{}__*", s.name));
     }
-    let servers: crate::servers::Servers = Arc::new(configured);
     let wait = if o.interactive { app.settings.integer(&schema::SERVER_WAIT).max(0) as u64 } else { 25 };
     let on_demand = app.settings.integer(&schema::TOOL_CHARS).max(0) as usize;
     // In a small window every server's tools are listed, and its note keeps to its share of the window.
@@ -1945,8 +2020,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
             keep: Arc::new(move |text| store.lock().ok()?.keep_result(&id, text).ok()),
         }
     });
-    let (joined, later) =
-        crate::servers::start(servers.clone(), local, Duration::from_secs(wait), on_demand, media_dir, room).await;
+    let (joined, later) = connecting.join(local, Duration::from_secs(wait), on_demand, media_dir, room).await;
     for j in joined {
         agent.tools.extend(j.tools);
         agent.deferred.extend(j.deferred);
@@ -1955,6 +2029,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         }
     }
     agent.joins = Some(later);
+    if resumed.is_some() {
+        agent.opening_first();
+    }
     // Goal mode: the session's goals, kept and sent to Arena; goal_check for the agent.
     let goals = crate::goals::book(&store, &session, sync.clone());
     agent.tools.push(Arc::new(ca_agent::goal::GoalCheckTool { book: goals.clone() }));
@@ -1964,13 +2041,15 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     agent.tools.push(Arc::new(ca_agent::steps::RunSteps::new(crew.clone())));
     safe_code(&mut agent, app);
     agent.tools.push(Arc::new(agent.safe_code.tool()));
-    for line in crate::servers::describe(&servers) {
-        if !line.contains("connected,") {
+    for (server, line) in servers.iter().zip(crate::servers::describe(&servers)) {
+        if !line.contains("connected,") && !server.quietly_connecting() {
             ui.say(&ui.dim(&line));
         }
     }
+    let late_compact = compact_asked.map(|said| LateCompact { said, began: agent.window.compact_at });
     let mut prepared = Prepared {
         hooks_shown: None,
+        late_compact,
         // Open in this process: another session of the folder does not offer its plan as one left (first: the
         // store and the session go into the fields after it).
         _hold: Hold::take(&store, &session),
@@ -2004,6 +2083,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // Each tool's own settings (Configure Tools): off, how it asks, what the model is told of it.
     crate::ide_tools::settings::first(&mut prepared, &app.paths, &ws_root);
     fit_tool_set(&mut prepared.agent, &mut prepared.held);
+    if prepared.resumed.is_some() {
+        prepared.agent.load_again();
+    }
     refresh_crew(&mut prepared, ui);
     // SessionStart: what the person's hooks say goes to the model first.
     if prepared.agent.hooks.has("SessionStart") {
@@ -2017,8 +2099,20 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         }
     }
     if prepared.resumed.is_some() {
-        crate::checklist::remind(&mut prepared).await;
-        crate::projects::take_up(&mut prepared, false).await;
+        // What Arena keeps of the chat, not waited for once it is found silent.
+        let arena = prepared.sync.as_ref().map(|s| s.arena().clone());
+        let kept_there = async {
+            crate::checklist::remind(&mut prepared).await;
+            crate::projects::take_up(&mut prepared, false).await;
+        };
+        match arena {
+            Some(arena) => tokio::select! {
+                biased;
+                () = kept_there => {}
+                () = arena.went_silent() => {}
+            },
+            None => kept_there.await,
+        }
     }
     if o.carry_plan {
         match resume_plan(&mut prepared) {
@@ -2030,6 +2124,32 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         }
     }
     Ok(prepared)
+}
+
+/// The names of the tools of Code Arena's own, which no server of the person's may take.
+fn own_tool_names(app: &App, root: &std::path::Path, memory: &Arc<ca_memory::Memory>) -> Vec<String> {
+    let browsers = ca_tools::browser::Browsers::shared(browser_config(app, root));
+    let mut tools = ca_tools::builtin();
+    tools.extend(ca_tools::browser::tools(&browsers, None));
+    tools.extend(ca_memory::tools(memory.clone()));
+    let project_memory = app.settings.bool(&schema::PROJECT_MEMORY);
+    // These are made only once the session and its chat are there, or Arena has said it has agents.
+    let later = [
+        "read_result",
+        "search_sessions",
+        "session_search",
+        "session_read",
+        "skill",
+        "checklist_check",
+        "arena_agents",
+        "run_arena_agent",
+    ];
+    tools
+        .iter()
+        .map(|t| t.def().name)
+        .filter(|n| project_memory || n != "remember_project")
+        .chain(later.map(String::from))
+        .collect()
 }
 
 /// The session kept in step with a chat in Arena, when it is signed in and `arena.syncChats` is on.
@@ -2160,6 +2280,19 @@ pub fn rewind_to(p: &mut Prepared, n: usize, code: bool, chat: bool) -> anyhow::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_compaction_point_moves_only_the_windows_and_not_one_the_person_has_since_set() {
+        let mut window = ca_agent::Window::new(Some(16_000), None, Some(70), 25);
+        let late = |said: Option<i64>| LateCompact { said: Arc::new(Mutex::new(said)), began: Some(70) };
+        let waiting = late(None).take_into(&mut window).expect("not answered yet");
+        *waiting.said.lock().expect("said") = Some(55);
+        assert!(waiting.take_into(&mut window).is_none());
+        assert_eq!((window.size, window.compact_at), (16_000, Some(55)));
+        window.compact_at = Some(80);
+        assert!(late(Some(40)).take_into(&mut window).is_none());
+        assert_eq!(window.compact_at, Some(80));
+    }
 
     #[test]
     fn a_small_window_holds_back_all_but_the_core_tools_and_a_large_one_gives_them_back() {
@@ -2859,6 +2992,43 @@ mod tests {
         let kept: Vec<Message> = page.messages.into_iter().map(|m| m.message).collect();
         assert_eq!(read(&kept), ["c1-2"], "the last turn's");
         assert_eq!(kept.iter().filter_map(|m| m.tool_call_id.as_deref()).collect::<Vec<_>>(), ["c1-2"]);
+    }
+
+    /// Answers a request for a summary, and any other, with the same words.
+    struct Sums;
+    impl wiremock::Respond for Sums {
+        fn respond(&self, _r: &wiremock::Request) -> wiremock::ResponseTemplate {
+            let ev = json!({"choices": [{"delta": {"content": "## Goal\nread the notes"}, "finish_reason": "stop"}]});
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("data: {ev}\n\ndata: [DONE]\n\n"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_compacted_session_read_again_says_what_it_said() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions")).respond_with(Sums).mount(&server).await;
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/f", "m", "ask").expect("session");
+        let dir = tempfile::tempdir().expect("temp");
+        let window = || ca_agent::Window::new(Some(32_768), Some(1_000), Some(80), 25);
+        let mut live = kept_agent(&server.uri(), &store, &id, dir.path(), window());
+        live.opening_note("(Code Arena: stock joined.)".into());
+        live.turn("what do the notes say?", &mut Quiet).await.expect("turn");
+        live.turn("and now?", &mut Quiet).await.expect("turn");
+        live.compact(&mut Quiet, true).await.expect("compact").expect("a summary");
+
+        // Taken up as `prepare` does: the history from the store, then the notes of the start.
+        let mut again = kept_agent(&server.uri(), &store, &id, dir.path(), window());
+        again.history = model_history(&store.lock().expect("lock"), &id).expect("history").0;
+        again.notes = vec![true];
+        again.notes.resize(again.history.len(), false);
+        again.opening_note("(Code Arena: stock joined.)".into());
+        again.opening_first();
+        let said = |a: &Agent| a.history.iter().map(|m| m.content.clone()).collect::<Vec<_>>();
+        assert_eq!(said(&again), said(&live));
+        assert_eq!(again.notes, live.notes);
     }
 
     #[tokio::test]
