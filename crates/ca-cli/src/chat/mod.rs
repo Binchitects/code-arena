@@ -169,6 +169,11 @@ impl ca_tools::root::Password for KeyPassword {
 fn password_key(secret: &Secret, ev: &Event) -> bool {
     let Ok(mut slot) = secret.lock() else { return false };
     let Some((typed, _)) = slot.as_mut() else { return false };
+    // Pasted (the terminal brackets a paste): taken whole, past a line break it may end with.
+    if let Event::Paste(text) = ev {
+        typed.push_str(text.trim_end_matches(['\r', '\n']));
+        return true;
+    }
     let Event::Key(k) = ev else { return true };
     if k.kind != KeyEventKind::Press {
         return true;
@@ -1944,6 +1949,8 @@ mod tests {
         for c in "canary-77x".chars() {
             assert!(password_key(&secret, &press(KeyCode::Char(c))));
         }
+        assert!(password_key(&secret, &Event::Paste("p\n".into())));
+        assert!(password_key(&secret, &press(KeyCode::Backspace)));
         assert!(password_key(&secret, &press(KeyCode::Backspace)));
         assert!(password_key(&secret, &press(KeyCode::Enter)));
         assert_eq!(rx.try_recv().expect("given").as_deref().map(String::as_str), Some("canary-77"));
