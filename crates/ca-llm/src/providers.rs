@@ -156,7 +156,8 @@ pub struct Provider {
     pub url: String,
     /// The models offered; empty: those its API lists.
     pub models: Vec<String>,
-    /// Its models' window when its API does not say (tokens).
+    /// Its models' window (tokens), over what its API's model list says (`max_model_len`, `context_length`) and the
+    /// window known for a model's name.
     pub context: Option<u64>,
     pub usage_option: bool,
     /// How a level of thinking is sent (a provider of OpenAI's kind): a level it would drop is not offered.
