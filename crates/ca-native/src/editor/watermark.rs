@@ -3,7 +3,7 @@
 
 use floem::IntoView;
 use floem::reactive::{SignalGet, SignalWith, create_memo};
-use floem::views::{Decorators, dyn_container, dyn_stack, h_stack, label, v_stack};
+use floem::views::{Decorators, clip, dyn_container, dyn_stack, h_stack, label, v_stack};
 
 use crate::state::Ui;
 use crate::widgets::look;
@@ -13,7 +13,7 @@ use crate::window_icon::{MARK_LARGE, mark};
 pub(super) fn watermark(ui: Ui) -> impl IntoView {
     let t = ui.colors;
     let only = create_memo(move |_| super::groups::groups(ui).model.with(|m| m.main_len() <= 1));
-    dyn_container(
+    let body = dyn_container(
         move || only.get(),
         move |only| {
             if only {
@@ -25,7 +25,9 @@ pub(super) fn watermark(ui: Ui) -> impl IntoView {
             }
         },
     )
-    .style(|s| s.size_full().items_center().justify_center().selectable(false))
+    .style(|s| s.size_full().items_center().justify_center().selectable(false));
+    // A narrow editor cuts the welcome at its own edges, rather than drawing it over the bar and the pane beside it.
+    clip(body).style(|s| s.size_full().min_width(0.0))
 }
 
 /// The window's welcome: what is not open, Open Folder…, the keys.
