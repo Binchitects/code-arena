@@ -171,6 +171,7 @@ pub const MODULES: &[Module] = &[
     module!(harness),
     module!(help),
     module!(help_text),
+    module!(import_view),
     module!(indent),
     module!(inline_complete),
     module!(jobs),

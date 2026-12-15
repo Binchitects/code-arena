@@ -761,6 +761,7 @@ macro_rules! listed {
             ide_git,
             ide_goal,
             ide_harness,
+            ide_import,
             ide_jobs,
             ide_lsp,
             ide_media,

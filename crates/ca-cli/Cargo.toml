@@ -34,6 +34,7 @@ ca-mcp.workspace = true
 ca-session.workspace = true
 ca-sync.workspace = true
 ca-settings.workspace = true
+ca-themes.workspace = true
 ca-tools.workspace = true
 ca-workspace.workspace = true
 anyhow.workspace = true

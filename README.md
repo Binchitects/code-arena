@@ -60,6 +60,8 @@ code-arena login --url https://DOMAIN     # asks for your API key (Your account 
 code-arena models                         # the models your key may use
 code-arena doctor                         # what this Arena has, and a check of this folder's skills and agents
 code-arena -p "list the TODOs in src/"    # answer once, and exit
+code-arena import                         # what VS Code, VSCodium, Cursor or ZCode here would bring over
+code-arena import --from code --take settings,theme,keybindings   # copy those (never over yours, no secrets)
 ```
 
 ### Model routing

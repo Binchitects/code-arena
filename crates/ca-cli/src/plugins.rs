@@ -2,8 +2,10 @@
 //! layout (`.code-arena-plugin/plugin.json`, `commands/`, `agents/`, `skills/`, `hooks/hooks.json`, `.mcp.json`; an
 //! agent `compat.agents` names may keep its manifest in `.NAME-plugin/`).
 //! Installed into the data folder (`code-arena plugin install PATH|URL`), and used once you enable it
-//! (`plugins.enabled`, in your own settings only: a project's files turn no plugin on; `session::plugins_in_use`).
-//! `${CODE_ARENA_PLUGIN_ROOT}` (and a named agent's `${NAME_PLUGIN_ROOT}`) in its hooks and servers is its folder.
+//! (`plugins.enabled`, in your own settings only: a project's files turn no plugin on; `session::plugins_in_use`),
+//! which the Extensions view asks you to trust first; its MCP servers start only once you enabled it yourself
+//! ([`trusted_servers`]). `${CODE_ARENA_PLUGIN_ROOT}` (and a named agent's `${NAME_PLUGIN_ROOT}`) in its hooks and
+//! servers is its folder.
 
 use std::path::{Path, PathBuf};
 
@@ -104,6 +106,91 @@ pub fn servers(p: &Plugin, agents: &Agents) -> Vec<(String, Value)> {
         .into_iter()
         .flatten()
         .map(|(n, s)| (format!("{}-{n}", p.name), rooted_value(s, &p.root, agents)))
+        .collect()
+}
+
+/// The MCP servers of the plugins enabled here (`in_force`) that may start: only those of a plugin the person
+/// enabled in their own settings (`yours`), which the window asks them to trust first. A plugin in force that is not
+/// the person's (settings refuse a project's `plugins.enabled`, so none should be) is said, its servers not started.
+pub fn trusted_servers(
+    data: &Path,
+    in_force: &[String],
+    yours: &[String],
+    agents: &Agents,
+) -> (Vec<(String, Value)>, Vec<String>) {
+    let (mut out, mut notes) = (Vec::new(), Vec::new());
+    for p in enabled(data, in_force, agents) {
+        let theirs = servers(&p, agents);
+        if theirs.is_empty() {
+            continue;
+        }
+        if yours.contains(&p.name) {
+            out.extend(theirs);
+        } else {
+            let names: Vec<&str> = theirs.iter().map(|(n, _)| n.as_str()).collect();
+            notes.push(format!(
+                "The plugin {} is enabled by this project only: its MCP servers ({}) start once you enable it yourself \
+                 (the Extensions view, or code-arena plugin enable {}).",
+                p.name,
+                names.join(", "),
+                p.name
+            ));
+        }
+    }
+    (out, notes)
+}
+
+/// The Markdown files' names in a folder (without `.md`), sorted.
+fn md_names(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".md").map(str::to_string))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The plugins installed as the Extensions view lists them: whether the person enabled each (`yours`) or only the
+/// project did (`project`), and what it holds: the MCP servers with what each would run, skills, commands,
+/// sub-agents, and whether it has hooks.
+pub fn listed(data: &Path, in_force: &[String], yours: &[String], agents: &Agents) -> Vec<Value> {
+    installed(data, agents)
+        .into_iter()
+        .map(|p| {
+            let run = |v: &Value| match v["url"].as_str() {
+                Some(u) => u.to_string(),
+                None => std::iter::once(v["command"].as_str().unwrap_or(""))
+                    .chain(v["args"].as_array().into_iter().flatten().filter_map(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            };
+            let servers: Vec<Value> =
+                servers(&p, agents).iter().map(|(n, v)| serde_json::json!({"name": n, "run": run(v)})).collect();
+            let mut skills: Vec<String> = std::fs::read_dir(p.root.join("skills"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.path().join("SKILL.md").is_file())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            skills.sort();
+            serde_json::json!({
+                "name": p.name,
+                "version": p.version,
+                "description": p.description,
+                "parts": parts(&p.root),
+                "on": in_force.contains(&p.name),
+                "yours": yours.contains(&p.name),
+                "project": in_force.contains(&p.name) && !yours.contains(&p.name),
+                "servers": servers,
+                "skills": skills,
+                "commands": md_names(&p.root.join("commands")),
+                "agents": md_names(&p.root.join("agents")),
+                "hooks": p.root.join("hooks/hooks.json").is_file(),
+            })
+        })
         .collect()
 }
 
@@ -295,7 +382,61 @@ pub fn command(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    fn kit(data: &Path, name: &str) {
+        let root = dir(data).join(name);
+        std::fs::create_dir_all(root.join(".code-arena-plugin")).expect("made");
+        std::fs::create_dir_all(root.join("skills/tidy")).expect("made");
+        std::fs::write(
+            root.join(".code-arena-plugin/plugin.json"),
+            format!(r#"{{"name": "{name}", "version": "2.0"}}"#),
+        )
+        .expect("made");
+        std::fs::write(root.join("skills/tidy/SKILL.md"), "tidy").expect("made");
+        let mcp =
+            serde_json::json!({"mcpServers": {"db": {"command": "${CODE_ARENA_PLUGIN_ROOT}/db", "args": ["--x"]}}});
+        std::fs::write(root.join(".mcp.json"), mcp.to_string()).expect("made");
+    }
+
+    #[test]
+    fn a_plugins_servers_start_only_once_you_enabled_it_yourself() {
+        let d = tempfile::tempdir().expect("temp");
+        let data = d.path().join("data");
+        kit(&data, "kit");
+        let agents = Agents::new(&[]);
+        let on = vec!["kit".to_string()];
+        // Enabled by the project alone: its servers wait for you.
+        let (servers, notes) = trusted_servers(&data, &on, &[], &agents);
+        assert!(servers.is_empty(), "{servers:?}");
+        assert!(notes[0].contains("kit") && notes[0].contains("enable it yourself"), "{notes:?}");
+        let (servers, notes) = trusted_servers(&data, &on, &on, &agents);
+        assert_eq!(servers.len(), 1, "{servers:?}");
+        assert_eq!(servers[0].0, "kit-db");
+        assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn the_plugins_are_listed_with_what_each_would_run() {
+        let d = tempfile::tempdir().expect("temp");
+        let data = d.path().join("data");
+        kit(&data, "kit");
+        kit(&data, "other");
+        let agents = Agents::new(&[]);
+        let all = listed(&data, &["kit".into(), "other".into()], &["kit".into()], &agents);
+        assert_eq!(all.len(), 2);
+        let k = &all[0];
+        assert_eq!(
+            (&k["name"], &k["version"], &k["yours"], &k["project"]),
+            (&json!("kit"), &json!("2.0"), &json!(true), &json!(false))
+        );
+        assert_eq!(k["skills"], json!(["tidy"]));
+        let run = k["servers"][0]["run"].as_str().expect("run");
+        assert!(run.ends_with("/kit/db --x") && k["servers"][0]["name"] == "kit-db", "{k}");
+        assert_eq!((&all[1]["yours"], &all[1]["project"]), (&json!(false), &json!(true)));
+    }
 
     #[test]
     fn installing_over_an_enabled_plugin_says_it_is_replaced_and_already_enabled() {

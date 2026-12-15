@@ -603,10 +603,14 @@ pub fn configured(app: &App, reserved: &[String], chat_scope: LateScope) -> (Vec
         .flatten()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    // The plugins you enabled, read with the agents you name (`session::plugins_in_use`); a plugin's servers start
+    // only once you enabled it yourself.
     let (plugins, agents) = crate::session::plugins_in_use(app);
-    for p in plugins {
-        own.extend(crate::plugins::servers(&p, &agents));
-    }
+    let yours: Vec<String> = plugins.into_iter().map(|p| p.name).collect();
+    let (theirs, waiting) =
+        crate::plugins::trusted_servers(&app.paths.data, &app.settings.strings(&schema::PLUGINS), &yours, &agents);
+    own.extend(theirs);
+    notes.extend(waiting);
     let var = |name: &str| named(name);
     for (name, v) in &own {
         let name = name.as_str();
