@@ -28,7 +28,7 @@ class S(http.server.ThreadingHTTPServer):
     daemon_threads = True
 srv = S(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
 home = tempfile.mkdtemp(); work = tempfile.mkdtemp()
-env = dict(os.environ, CODE_ARENA_HOME=home, ARENA_URL="https://arena.example", ARENA_API_KEY="sk-test-only",
+env = dict(os.environ, CODE_ARENA_HOME=home, ARENA_URL="https://arena.example", ARENA_API_KEY="sk-test-only", ARENA_PROJECT="p-test",
            ARENA_GATEWAY_URL=f"http://127.0.0.1:{srv.server_port}", ARENA_MODEL="qwen", NO_PROXY="127.0.0.1", TERM="xterm-256color")
 pid, fd = pty.fork()
 if pid == 0:

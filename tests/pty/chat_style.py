@@ -30,7 +30,7 @@ os.makedirs(os.path.join(home, "config"))
 settings = os.path.join(home, "config", "settings.json")
 open(settings, "w").write(json.dumps({"arena.syncChats": False, "mcp.arenaTools": False, "mcp.coreIntelTools": False,
                                       "statusLine": {"type": "command", "command": f"{sys.executable} -I {script}"}}))
-env = dict(os.environ, CODE_ARENA_HOME=home, ARENA_URL="https://arena.example", ARENA_API_KEY="sk-test-only",
+env = dict(os.environ, CODE_ARENA_HOME=home, ARENA_URL="https://arena.example", ARENA_API_KEY="sk-test-only", ARENA_PROJECT="p-test",
            ARENA_GATEWAY_URL=f"http://127.0.0.1:{srv.server_port}", ARENA_MODEL="qwen", NO_PROXY="127.0.0.1", TERM="xterm-256color")
 pid, fd = pty.fork()
 if pid == 0:
