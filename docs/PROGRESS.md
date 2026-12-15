@@ -45,6 +45,9 @@ See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a
   not end in the store, and a missing one is an error; grep's line limit matched by grep-searcher's own words and
   tested with a small heap, its stop inside a file tested by bytes; the IDE chip and the read-files list use a
   read's shown lines, clamp `limit` and list nothing for a failed `around` or an unknown `tail`.
+- Gate after the review fixes (Docker, CARGO_BUILD_JOBS=4, CARGO_INCREMENTAL=0): fmt --check 0, clippy -D warnings 0,
+  test --workspace --locked 3,217 passed, 1 failed, 23 ignored (`ide_complete::a_completion_a_turn_begins_over_is_answered_by_nothing`,
+  a timing test the fixes do not touch: 2 of 3 runs alone pass), release build 0. Web not touched, not run.
 - Open (decided out of this pass): SQL or table ops over CSV/JSON (bundled SQLite only, no DuckDB), PDF, `.gz`/`.zst`,
   `summarize_file` map-reduce, the IDE's large-file viewer; also open: grep `since`/`until` and multi-line, byte
   offsets and `from_byte` to go on past the time limit, test-failure names in a command's error lines, the web
