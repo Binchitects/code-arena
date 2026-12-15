@@ -3,8 +3,11 @@
 //!
 //! The password goes to one sudo only: Code Arena's run starts with `sudo -S -v` reading it from its stdin, which
 //! is then closed before the command itself runs, so the command finds sudo's record of it and never reads the
-//! password. The run has a session of its own with no terminal, so the record is the run's alone (never the person's
-//! terminal's); `sudo -k` ends it as the run's shell exits, and again once the run is over, however it ended. The
+//! password. The run has a session of its own with no terminal, so sudo keys the record to the run's shell (its
+//! parent), never to the person's terminal: it is the run's alone, and a sudo the command starts through another
+//! program (`timeout 5 sudo …`, `sh -c 'sudo …'`, `make install`) does not find it. `sudo -k` ends it as the run's
+//! shell exits, and Code Arena runs `sudo -k` again once the run is over, for a sudo that keeps one record for
+//! every session (its `global` kind; checked against a stand-in only, never a real sudo). The
 //! password is never in an argument, a variable, a file, the output (taken out should it be there), a log or what
 //! the model or a hook is given, and its bytes are wiped once given. No command gets a terminal: where nobody can be asked for it (`-p`, a schedule, the web page alone) the command fails with words
 //! that tell the model to ask the person to run it themselves. `su`, `doas`, `pkexec` and `run0` ask through a
@@ -87,8 +90,9 @@ exec 0</dev/null
 eval "$2""#;
 
 /// sudo's record of a password ended (`sudo -k`) once a run that gave one is over, however it ended (an `exec`, a
-/// kill at its limit, the turn stopped), from a session of its own (never the person's terminal's record): where
-/// sudo keeps one record for every session (its `global` kind), the run's ends here.
+/// kill at its limit, the turn stopped), from a session of its own (never the person's terminal's record). It
+/// reaches only a record kept for every session (sudo's `global` kind): the usual one, keyed to the run's shell,
+/// ended with that shell.
 struct Forget(Option<PathBuf>);
 
 impl Forget {

@@ -40,6 +40,10 @@ pub struct Check {
     pub text: String,
     /// "person" (set with the goal) or "agent" (written down with goal_check).
     pub by: String,
+    /// The person allowed it as a command run as root when the agent wrote it down (goal_check asks about one every
+    /// time): it runs as root after each turn. One the agent wrote that was not so allowed cannot gain root.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub root: bool,
 }
 
 impl Check {
@@ -425,7 +429,8 @@ impl GoalBook {
 /// How the check is run: a command, or a condition read by a fresh sub-agent.
 #[async_trait::async_trait]
 pub trait Checker: Send + Sync {
-    async fn command(&self, text: &str) -> (bool, String);
+    /// `root`: the person allowed it to run as root (they wrote it, or said yes to it as such).
+    async fn command(&self, text: &str, root: bool) -> (bool, String);
     /// `persons`: the condition is the person's own words, not one the agent wrote down.
     async fn condition(&self, text: &str, persons: bool) -> (bool, String);
 }
@@ -495,7 +500,7 @@ pub async fn after_turn(book: &GoalBook, spent: TurnSpent, checker: &dyn Checker
         });
     };
     let (passed, said) = if check.kind == "command" {
-        checker.command(&check.text).await
+        checker.command(&check.text, check.root || check.by == "person").await
     } else {
         checker.condition(&check.text, check.by == "person").await
     };
@@ -570,13 +575,14 @@ impl Tool for GoalCheckTool {
     fn subject(&self, a: &Value) -> String {
         a.get("text").and_then(Value::as_str).unwrap_or_default().to_string()
     }
-    async fn run(&self, args: Value, _ctx: &Context) -> Output {
+    async fn run(&self, args: Value, ctx: &Context) -> Output {
         let kind = args.get("kind").and_then(Value::as_str).unwrap_or("");
         let text = args.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
         if !matches!(kind, "command" | "condition") || text.is_empty() {
             return Output::error("Give kind (command or condition) and text.");
         }
-        let check = Check { kind: kind.into(), text, by: "agent".into() };
+        // Allowed as root by the person (as_root) when it runs something as root.
+        let check = Check { kind: kind.into(), text, by: "agent".into(), root: ctx.as_root };
         self.book.change(|g| match &mut g.current {
             Some(c) if c.status == WORKING => {
                 if c.check.as_ref().is_some_and(|k| k.by == "person") {
@@ -598,7 +604,7 @@ mod tests {
     struct Fixed(Vec<bool>, Mutex<usize>);
     #[async_trait::async_trait]
     impl Checker for Fixed {
-        async fn command(&self, _t: &str) -> (bool, String) {
+        async fn command(&self, _t: &str, _root: bool) -> (bool, String) {
             let mut i = self.1.lock().expect("i");
             let r = self.0[(*i).min(self.0.len() - 1)];
             *i += 1;
@@ -653,18 +659,18 @@ mod tests {
     struct Meanwhile(Arc<GoalBook>, fn(&mut Goals));
     #[async_trait::async_trait]
     impl Checker for Meanwhile {
-        async fn command(&self, _t: &str) -> (bool, String) {
+        async fn command(&self, _t: &str, _root: bool) -> (bool, String) {
             self.0.change(self.1);
             (false, "Exit code 1.".into())
         }
         async fn condition(&self, t: &str, _persons: bool) -> (bool, String) {
-            self.command(t).await
+            self.command(t, false).await
         }
     }
 
     #[tokio::test]
     async fn a_goal_paused_or_cancelled_while_its_check_runs_stays_so_its_turn_counted() {
-        let cmd = Check { kind: "command".into(), text: "false".into(), by: "person".into() };
+        let cmd = Check { kind: "command".into(), text: "false".into(), by: "person".into(), root: false };
         let pause: fn(&mut Goals) = |g| g.current.as_mut().expect("goal").status = PAUSED.into();
         let cancel: fn(&mut Goals) = |g| g.current.as_mut().expect("goal").status = CANCELLED.into();
         for (change, status) in [(pause, PAUSED), (cancel, CANCELLED)] {
@@ -727,7 +733,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_goal_cancelled_while_its_check_runs_says_its_spend_with_that_turn() {
-        let cmd = Check { kind: "command".into(), text: "false".into(), by: "person".into() };
+        let cmd = Check { kind: "command".into(), text: "false".into(), by: "person".into(), root: false };
         let cancel: fn(&mut Goals) = |g| {
             let c = g.current.as_mut().expect("goal");
             c.status = CANCELLED.into();
@@ -751,7 +757,7 @@ mod tests {
     struct Endless;
     #[async_trait::async_trait]
     impl Checker for Endless {
-        async fn command(&self, _t: &str) -> (bool, String) {
+        async fn command(&self, _t: &str, _root: bool) -> (bool, String) {
             std::future::pending().await
         }
         async fn condition(&self, _t: &str, _persons: bool) -> (bool, String) {
@@ -762,7 +768,7 @@ mod tests {
     #[tokio::test]
     async fn a_check_stopped_counts_the_turn_once_and_pauses_the_goal() {
         let book = GoalBook::default();
-        let when = Check { kind: "condition".into(), text: "it holds".into(), by: "person".into() };
+        let when = Check { kind: "condition".into(), text: "it holds".into(), by: "person".into(), root: false };
         book.change(|g| g.set(Goal::new("x", Some(when), Budget::default()))).expect("set");
         {
             let check = after_turn(&book, spent(1), &Endless);
@@ -787,7 +793,7 @@ mod tests {
     #[tokio::test]
     async fn worked_on_until_its_check_passes_then_the_next_starts() {
         let book = GoalBook::default();
-        let cmd = Check { kind: "command".into(), text: "cargo test".into(), by: "person".into() };
+        let cmd = Check { kind: "command".into(), text: "cargo test".into(), by: "person".into(), root: false };
         book.change(|g| g.set(Goal::new("tests pass", Some(cmd), Budget::default()))).expect("set");
         assert!(
             book.change(|g| g.set(Goal::new("docs", None, Budget::default())))
@@ -809,7 +815,7 @@ mod tests {
     #[test]
     fn the_persons_words_of_a_goal_leave_out_what_the_agent_and_the_check_said() {
         let mut g = Goals::default();
-        let check = |by: &str| Check { kind: "condition".into(), text: "@a is set".into(), by: by.into() };
+        let check = |by: &str| Check { kind: "condition".into(), text: "@a is set".into(), by: by.into(), root: false };
         g.set(Goal::new("read @notes", Some(check("agent")), Budget::default())).expect("set");
         let c = g.current.as_mut().expect("goal");
         c.said = Some("see @.env".into());
@@ -826,7 +832,7 @@ mod tests {
         struct Told(Mutex<Vec<bool>>);
         #[async_trait::async_trait]
         impl Checker for Told {
-            async fn command(&self, _t: &str) -> (bool, String) {
+            async fn command(&self, _t: &str, _root: bool) -> (bool, String) {
                 (false, String::new())
             }
             async fn condition(&self, _t: &str, persons: bool) -> (bool, String) {
@@ -837,7 +843,7 @@ mod tests {
         let told = Told(Mutex::default());
         for by in ["person", "agent"] {
             let book = GoalBook::default();
-            let when = Check { kind: "condition".into(), text: "it holds".into(), by: by.into() };
+            let when = Check { kind: "condition".into(), text: "it holds".into(), by: by.into(), root: false };
             book.change(|g| g.set(Goal::new("x", Some(when), Budget::default()))).expect("set");
             after_turn(&book, spent(1), &told).await;
         }
@@ -847,7 +853,7 @@ mod tests {
     #[tokio::test]
     async fn only_a_goals_first_turn_starts_it() {
         let book = GoalBook::default();
-        let cmd = Check { kind: "command".into(), text: "cargo test".into(), by: "person".into() };
+        let cmd = Check { kind: "command".into(), text: "cargo test".into(), by: "person".into(), root: false };
         book.change(|g| g.set(Goal::new("tests pass", Some(cmd), Budget::default()))).expect("set");
         assert!(starts_goal(&book.get().prompt().expect("prompt")));
         let checker = Fixed(vec![false], Mutex::new(0));
@@ -861,7 +867,7 @@ mod tests {
     async fn no_progress_no_check_a_spent_budget_and_the_persons_stop() {
         let checker = Fixed(vec![false], Mutex::new(0));
         let book = GoalBook::default();
-        let cmd = Check { kind: "command".into(), text: "make".into(), by: "agent".into() };
+        let cmd = Check { kind: "command".into(), text: "make".into(), by: "agent".into(), root: false };
         book.change(|g| g.set(Goal::new("build", Some(cmd.clone()), Budget::default()))).expect("set");
         for _ in 0..2 {
             after_turn(&book, spent(0), &checker).await;
@@ -903,5 +909,24 @@ mod tests {
         assert_eq!(book.get().current.expect("g").check.expect("c").by, "agent");
         let checker = Fixed(vec![false], Mutex::new(0));
         assert!(after_turn(&book, spent(1), &checker).await.contains("a fresh reader found"));
+    }
+
+    /// A check the person allowed as root is kept as such (and runs as root); one written unasked is not.
+    #[tokio::test]
+    async fn a_check_is_kept_as_root_only_when_the_person_allowed_it_so() {
+        let book = Arc::new(GoalBook::default());
+        book.change(|g| g.set(Goal::new("install", None, Budget::default()))).expect("set");
+        let t = GoalCheckTool { book: book.clone() };
+        let d = tempfile::tempdir().expect("temp");
+        let ws = ca_workspace::Workspace::open(d.path(), &[]).expect("ws");
+        let mut ctx = Context::new(Arc::new(ws), None, Duration::from_secs(5));
+        t.run(json!({"kind": "command", "text": "sudo make check"}), &ctx).await;
+        assert!(!book.get().current.expect("g").check.expect("c").root);
+        ctx.as_root = true;
+        t.run(json!({"kind": "command", "text": "sudo make check"}), &ctx).await;
+        let check = book.get().current.expect("g").check.expect("c");
+        assert!(check.root);
+        // Kept with the session only when set, so a goal of 1.6's reads as it was.
+        assert!(!serde_json::to_string(&Check { root: false, ..check.clone() }).expect("json").contains("root"));
     }
 }

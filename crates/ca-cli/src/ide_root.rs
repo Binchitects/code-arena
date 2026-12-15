@@ -37,9 +37,15 @@ impl Area for Here {
     const MESSAGES: &'static [(&'static str, Rule)] =
         &[("root_password_answer", Rule::Turn), ("root_password_here", Rule::Turn)];
 
-    fn shared(_sh: &Shared, _m: &Value) -> bool {
+    fn shared(sh: &Shared, m: &Value) -> bool {
         // Both are taken as the driver reads them ([`seen`]): `root_password_here` with the face that said it, and an
-        // answer before anything else reads it, its password wiped from the message once given.
+        // answer before anything else reads it, its password wiped from the message once given. An answer that comes
+        // here without having been seen is given all the same (a question is answered once, by its id).
+        if crate::ide_ext::kind(m) == "root_password_answer"
+            && let Some(id) = m["id"].as_u64()
+        {
+            answer(&sh.kept.of::<Waiting>(), &sh.out, id, m);
+        }
         true
     }
 

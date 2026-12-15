@@ -31,7 +31,9 @@ use serde_json::Value;
 pub use files::{EditFile, ListDir, ReadFile, WriteFile, lines_within, numbered_line};
 pub use git::Git;
 pub use search::{Glob, Grep};
-pub use shell::{CommandOutput, EXIT_CODE, HIDDEN_VARS, JOB, RunShell, StopCommand, ordinary, shell_for};
+pub use shell::{
+    CommandOutput, EXIT_CODE, HIDDEN_VARS, JOB, NOT_ROOT_HERE, RunShell, StopCommand, ordinary, shell_for,
+};
 
 /// How a tool's calls ask the person, as the mode says for its kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

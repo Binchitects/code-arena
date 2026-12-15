@@ -2226,6 +2226,8 @@ async fn check_goal(
                     continue;
                 }
             };
+            let mut m = m;
+            crate::ide_root::seen(sh, face, &mut m);
             // The turn is kept: a face that comes now is shown the thread as it is, the turn still running, and what
             // the check said since.
             if matches!(ide_ext::kind(&m), "hello" | "state") {

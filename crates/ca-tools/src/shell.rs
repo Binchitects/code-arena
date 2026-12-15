@@ -321,7 +321,7 @@ pub(crate) async fn finish(
 }
 
 /// What the model is told when something an ordinary command ran tried to gain root.
-const NOT_ROOT_HERE: &str = "(Nothing an ordinary command runs can gain root here. To run something as root, give the sudo command line itself to run_shell, which asks the person; or ask them to run it in a terminal.)";
+pub const NOT_ROOT_HERE: &str = "(Nothing an ordinary command runs can gain root here. To run something as root, give the sudo command line itself to run_shell, which asks the person; or ask them to run it in a terminal.)";
 
 /// A command the person did not allow to run as root, made so that nothing it runs can gain root, whatever its text
 /// hides from the question's reading of it (`$'\x73udo'`, a glob, a variable, a script): it runs with Linux's

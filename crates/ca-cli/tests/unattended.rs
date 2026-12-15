@@ -264,7 +264,12 @@ async fn a_run_without_goal_taking_up_a_session_whose_goal_is_worked_on_is_not_h
     let v: Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).expect("json");
     let session = v["session"].as_str().expect("session").to_string();
     let budget = ca_agent::goal::Budget { steps: Some(1), until_met: false, ..Default::default() };
-    let check = ca_agent::goal::Check { kind: "command".into(), text: "test -f done.txt".into(), by: "person".into() };
+    let check = ca_agent::goal::Check {
+        kind: "command".into(),
+        text: "test -f done.txt".into(),
+        by: "person".into(),
+        root: false,
+    };
     let goals = ca_agent::goal::Goals {
         current: Some(ca_agent::goal::Goal::new("make done.txt", Some(check), budget)),
         next: vec![],

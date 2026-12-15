@@ -238,7 +238,7 @@ pub fn goal_of(m: &Value) -> Result<Goal, String> {
             if words.chars().count() > MOST_TEXT {
                 return Err("A check is at most 4,000 characters.".into());
             }
-            Some(Check { kind: kind.into(), text: words.into(), by: "person".into() })
+            Some(Check { kind: kind.into(), text: words.into(), by: "person".into(), root: false })
         }
     };
     let b = &m["budget"];

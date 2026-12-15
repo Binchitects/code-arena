@@ -20,8 +20,8 @@ pub struct SessionChecker {
 
 #[async_trait::async_trait]
 impl Checker for SessionChecker {
-    async fn command(&self, text: &str) -> (bool, String) {
-        let ctx = check_ctx(&self.ctx, text);
+    async fn command(&self, text: &str, root: bool) -> (bool, String) {
+        let ctx = check_ctx(&self.ctx, text, root);
         let o = ca_tools::RunShell.run(json!({"command": text, "timeout": goal::CHECK_TIME.as_secs()}), &ctx).await;
         let tail: Vec<&str> = o.text.lines().rev().take(30).collect();
         let tail: Vec<&str> = tail.into_iter().rev().collect();
@@ -51,12 +51,12 @@ impl Checker for SessionChecker {
     }
 }
 
-/// What a goal's check command runs with: the session's context, as root when it runs something as root. The person
-/// wrote it (`--check`) or allowed it as such when the agent wrote it down (goal_check asks about one every time):
-/// it runs outside the sandbox, sudo's password asked of them each time; any other check cannot gain root.
-fn check_ctx(base: &ca_tools::Context, text: &str) -> ca_tools::Context {
+/// What a goal's check command runs with: the session's context, as root when it runs something as root and the
+/// person allowed that (`root`: they wrote it with `--check`, or said yes to it as such when the agent wrote it down):
+/// it runs outside the sandbox, sudo's password asked of them each time. Any other check cannot gain root.
+fn check_ctx(base: &ca_tools::Context, text: &str, root: bool) -> ca_tools::Context {
     let mut c = base.clone();
-    c.as_root = ca_agent::policy::elevates(text);
+    c.as_root = root && ca_agent::policy::elevates(text);
     c
 }
 
@@ -159,9 +159,17 @@ pub fn parse(rest: &str) -> Result<Goal, String> {
         };
         let number = |s: String, what: &str| s.parse::<u64>().map_err(|_| format!("--{what} takes a number"));
         match w {
-            "--check" => check = Some(Check { kind: "command".into(), text: rest_of(&mut words), by: "person".into() }),
+            "--check" => {
+                check =
+                    Some(Check { kind: "command".into(), text: rest_of(&mut words), by: "person".into(), root: false })
+            }
             "--when" => {
-                check = Some(Check { kind: "condition".into(), text: rest_of(&mut words), by: "person".into() })
+                check = Some(Check {
+                    kind: "condition".into(),
+                    text: rest_of(&mut words),
+                    by: "person".into(),
+                    root: false,
+                })
             }
             "--steps" => budget.steps = Some(number(rest_of(&mut words), "steps")?),
             "--minutes" => budget.minutes = Some(number(rest_of(&mut words), "minutes")?),
@@ -297,7 +305,8 @@ mod tests {
         let d = tempfile::tempdir().expect("temp");
         let ws = ca_workspace::Workspace::open(d.path(), &[]).expect("ws");
         let base = ca_tools::Context::new(Arc::new(ws), None, std::time::Duration::from_secs(5));
-        assert!(check_ctx(&base, "sudo make check").as_root);
-        assert!(!check_ctx(&base, "cargo test").as_root);
+        assert!(check_ctx(&base, "sudo make check", true).as_root);
+        assert!(!check_ctx(&base, "sudo make check", false).as_root, "never allowed as root: it cannot gain it");
+        assert!(!check_ctx(&base, "cargo test", true).as_root);
     }
 }

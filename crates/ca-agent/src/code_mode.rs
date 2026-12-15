@@ -2231,7 +2231,7 @@ impl Agent {
         if let Some(dir) = &scratch {
             text.push_str(&safe_line(dir, &limits, ran.ended && !ran.timed_out && over.is_none()));
         }
-        Output { text, is_error: !ran.ok, wrote, whole: None }
+        Output { text: root_hint(text), is_error: !ran.ok, wrote, whole: None }
     }
 
     /// A tool a program called: checked as a direct call is (the hooks, the mode, the rules, the question), and run
@@ -2285,6 +2285,16 @@ impl Agent {
         }
         if o.is_error { refused(o.text) } else { json!({"ok": true, "result": o.text}) }
     }
+}
+
+/// A run whose program tried to gain root (sudo refused for no_new_privs), even one the person allowed as root: the
+/// interpreter never can, so the model is told how a root command is run instead.
+fn root_hint(mut text: String) -> String {
+    if text.to_ascii_lowercase().contains("no new privileges") {
+        text.push('\n');
+        text.push_str(ca_tools::NOT_ROOT_HERE);
+    }
+    text
 }
 
 /// What a tool a program calls runs with: the call's context, and no result budget, since the program reads all a
@@ -2554,6 +2564,13 @@ mod tests {
         let mut out = Bounded::new(1000);
         let Step::Done(r) = k.next(Instant::now() + Duration::from_secs(20), &mut out).await else { panic!("a call") };
         assert!(r.output.contains("NoNewPrivs:\t1"), "{}", r.output);
+    }
+
+    #[test]
+    fn a_program_refused_root_is_told_how_a_root_command_runs() {
+        let refused = root_hint("sudo: The \"no new privileges\" flag is set".into());
+        assert!(refused.ends_with(ca_tools::NOT_ROOT_HERE), "{refused}");
+        assert_eq!(root_hint("4".into()), "4");
     }
 
     /// A safe run is the default; the person's setting changes it, a call's own word wins, and the subject says

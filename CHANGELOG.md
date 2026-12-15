@@ -23,8 +23,9 @@ Sections used:
   sandbox (which lets nothing gain root), and when sudo needs a password the window asks you for it in a box of its
   own, drawn as dots (`code-arena chat` asks at the terminal, showing nothing as you type). It goes to one sudo
   only, through its stdin, before the command itself runs, which then finds sudo's record of it. The command runs in
-  a session of its own with no terminal, so that record is its alone, never your terminal's, and it is ended once the
-  run is over, however it ends (`exit`, `exec`, `set -e`, stopped at its limit or by Stop). The password is never in
+  a session of its own with no terminal, so that record is its alone, never your terminal's (a sudo it starts through
+  another program, as `sh -c 'sudo …'` or `make install` do, does not find it and fails), and it ends with the run,
+  however the run ends (`exit`, `exec`, `set -e`, stopped at its limit or by Stop). The password is never in
   the command's arguments, variables, input or output, the session, the logs, the history, a hook's input or what
   the model reads, and its bytes are wiped once given, as are the box's text and the message that carried it. Where
   nobody can be asked (`-p`, a loop, a schedule, the web page alone) the command fails with words that tell the
