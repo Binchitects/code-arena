@@ -604,9 +604,18 @@ pub fn configured(app: &App, reserved: &[String], chat_scope: LateScope) -> (Vec
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     let agents = app.agents();
-    for p in crate::plugins::enabled(&app.paths.data, &app.settings.strings(&schema::PLUGINS), &agents) {
-        own.extend(crate::plugins::servers(&p, &agents));
-    }
+    let yours: Vec<String> = app
+        .settings
+        .persons(&schema::PLUGINS)
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    let (theirs, waiting) =
+        crate::plugins::trusted_servers(&app.paths.data, &app.settings.strings(&schema::PLUGINS), &yours, &agents);
+    own.extend(theirs);
+    notes.extend(waiting);
     let var = |name: &str| named(name);
     for (name, v) in &own {
         let name = name.as_str();

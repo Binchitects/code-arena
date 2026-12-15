@@ -22,10 +22,41 @@ A new, modern and robust look and feel for Code Arena: the web IDE, the native w
 ## Next step
 See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a backend and look at its chat and workbench pages in both themes.
 
+## 1.7.0: setup import and extensions (branch v17-import)
+- Import (checklist 14): a first-run question in the native window and `code-arena import` bring over settings, theme,
+  keybindings, snippets, prompt and instruction files and MCP servers from VS Code, Code - OSS, VSCodium and Cursor,
+  and MCP servers and skills from ZCode. Only the editors' own config folders are read; nothing is overwritten; no
+  secret comes across; MCP servers come switched off.
+- Extensions and plugins (checklist 15): a VS Code extension's `chatSkills` (SKILL.md only) and `chatPromptFiles` are
+  kept and reach the agent once trusted in the Extensions view; its `chatAgents` (VS Code's tools and models),
+  `languageModelTools` and `mcpServerDefinitionProviders` are listed as not used. Plugins are listed in the Extensions view, and
+  enabling one asks for trust; a plugin's MCP servers start only once the person enabled it in their own settings.
+- VS Code extensions, first level (checklist 16): themes, icon themes, snippets, languages with their configuration,
+  keybindings and setting defaults from installed extensions, with no extension host; the view says what an extension
+  can and cannot do here.
+- Open, VS Code extensions, later levels (not chosen yet): (B) Open VSX search, install and update (its free tier is
+  not meant for commercial products: ask the Eclipse Foundation first); (C) an opt-in Node sidecar with a partial
+  `vscode` API for `lm.registerTool` and MCP server providers, exposed as MCP (needs Node and per-extension consent;
+  a spike on the extensions that matter comes first); (D) a full extension host (not advised: months of work that
+  never ends, and no webviews in the native window); or Code Arena as an extension inside VS Code.
+- Open, licence limit (not legal advice): the Visual Studio Marketplace terms allow its extensions only in Microsoft's
+  products, and Microsoft's own extensions are not licensed outside them. Importing from `~/.vscode/extensions` (and
+  Cursor's, VSCodium's) copies files the person installed from wherever they came; nothing is downloaded and the
+  Marketplace is never reached. Whether to keep, restrict (skip Microsoft and GitHub publishers) or replace that with
+  ids fetched from Open VSX is the owner's decision.
+- Open: the Settings editor's older "From VS Code" link still offers VS Code's values over the person's (Stable only),
+  apart from the new import; Cursor's own folder is read for its `mcp.json` only; an imported MCP server is turned on
+  by hand in settings.json (no switch in the window yet); the native window was not looked at on a screen.
+- Open: grammars from extensions are kept but not used (the editor's highlighting has no TextMate engine, and none may
+  be added offline); an extension's `chatInstructions` are not read; VS Code profiles other than the default, user
+  tasks and `${input:}` values are not brought over; ZCode's own instruction file is not read (its place was not
+  confirmed); the web IDE page has no import screen.
+
 ## 1.6.1
 - Hooks: several answers take the most restrictive; exit 2 always blocks; a hook's input is written within its time limit; `args` run without a shell and are listed.
 - Trust: a project's `compat.agents` no longer turns on the home folder's hooks or status line; `/hooks trust` takes only what was listed.
-- Open: a project's `plugins.enabled` turns on an installed plugin's hooks and servers with no trust step; a hook that times out, is killed or cannot start does not block; a hook's output is read with no size limit; a project's `compat.agents` still decides a plugin's `${NAME_PLUGIN_ROOT}`; the window says a project cannot set `hooks` while offering to trust them.
+- Open: a project's `plugins.enabled` turns on an installed plugin's hooks with no trust step (its servers wait for
+  the person since 1.7.0); a hook that times out, is killed or cannot start does not block; a hook's output is read with no size limit; a project's `compat.agents` still decides a plugin's `${NAME_PLUGIN_ROOT}`; the window says a project cannot set `hooks` while offering to trust them.
 
 ## 1.6.0 (branch v16-chat)
 - Install: scripts/install.sh and install.ps1 are release assets; when the Arena serves no builds the latest GitHub release is offered (`update.github`, on by default).

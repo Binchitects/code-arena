@@ -58,6 +58,7 @@ mod help_text;
 mod highlight;
 mod icons;
 mod icons_table;
+mod import_view;
 mod inbox;
 mod indent;
 mod inline_complete;

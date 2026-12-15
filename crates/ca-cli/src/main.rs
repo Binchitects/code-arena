@@ -29,6 +29,7 @@ mod ide_format;
 mod ide_git;
 mod ide_goal;
 mod ide_harness;
+mod ide_import;
 mod ide_jobs;
 mod ide_lsp;
 mod ide_matchers;
@@ -55,6 +56,7 @@ mod ide_update;
 mod ide_vars;
 mod ide_view_state;
 mod ide_vm;
+mod import;
 mod index_cli;
 // What a native launch claims is not built into an IDE served only to a browser.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
@@ -250,6 +252,19 @@ enum Command {
         /// How many symbols and files at most (20 when not given).
         #[arg(long)]
         limit: Option<usize>,
+    },
+    /// Your setup brought over from VS Code (Code, Code - OSS, VSCodium, Cursor) or ZCode on this computer: settings,
+    /// theme, keybindings, snippets, prompt and instruction files, MCP servers and skills. Without --take it lists what
+    /// each editor has and whether it will come across, and copies nothing. Never over what you have, never a secret
+    /// (said which were left); MCP servers come switched off. The other editor's files are only read.
+    Import {
+        /// The editor to copy from: code, code-oss, vscodium, cursor or zcode.
+        #[arg(long)]
+        from: Option<String>,
+        /// The items to copy, by the ids the list shows (settings, theme, mcp:NAME…), or all for every one that
+        /// will come across.
+        #[arg(long, value_delimiter = ',')]
+        take: Vec<String>,
     },
     /// The version, the licence and the source.
     Version,
@@ -538,6 +553,15 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Index { rebuild }) => index_cli::index(&app, cli_common.cwd.as_deref(), rebuild),
         Some(Command::Search { words, limit }) => {
             index_cli::search(&app, cli_common.cwd.as_deref(), &words.join(" "), limit)
+        }
+        Some(Command::Import { from, take }) => {
+            let Some(home) = app.home.clone().or_else(dirs::home_dir) else {
+                anyhow::bail!("there is no home folder to look for other editors in");
+            };
+            let to = import::Target { config: app.paths.config.clone(), data: app.paths.data.clone() };
+            let (said, code) = import::command(&home, &import::config_base(&home), &to, from.as_deref(), &take);
+            print!("{said}");
+            Ok(code)
         }
         Some(Command::Pet) => instance::pet(&app.paths.data),
         Some(Command::Install) => desktop::command(true),

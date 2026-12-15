@@ -657,7 +657,7 @@ fn plugins_body(ui: Ui, send: Send) -> floem::AnyView {
             let (name, gone_name) = (p.name.clone(), p.name.clone());
             let on = p.yours;
             let tick = container(checkbox(t, p.on))
-                .on_click_stop(move |_| on_send(json!({"type": "plugin_set", "name": name, "on": !on})))
+                .on_click_stop(move |_| crate::extensions_view::plugin_switch(ui, &on_send, &name, !on))
                 .style(|s| s.cursor(CursorStyle::Pointer).margin_top(1.0));
             let tick = crate::widgets::tip::tooltip(tick, move || label(move || if on { "Disable" } else { "Enable" }));
             let gone = action(t, "trash", move || remove_plugin(ui, &gone_send, &gone_name));

@@ -137,6 +137,8 @@ const ASKED_BY_THE_PERSON: &[&str] = &[
     "feedback",
     "test_save",
     "vscode_import",
+    "ext_trust",
+    "import_apply",
 ];
 
 impl State for Remote {

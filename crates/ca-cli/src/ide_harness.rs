@@ -16,8 +16,10 @@
 //! - `permission_set{rule, allow}` [Q]: the rule allowed (true) or refused (false) for this session, or taken away
 //!   (null): a `notice`, then `permissions` again.
 //! - `sandbox{key?}` [T]: `sandbox{on, text: [lines]}`.
-//! - `plugins{key?}` [T]: `plugins{items: [{name, version, description, parts, on, yours}]}`. `on`: enabled in the
-//!   settings in force; `yours`: in your own `plugins.enabled`.
+//! - `plugins{key?}` [T]: `plugins{items: [{name, version, description, parts, on, yours, project, servers, skills,
+//!   commands, agents, hooks}]}`. `on`: enabled in the settings in force; `yours`: in your own `plugins.enabled`
+//!   (only then do its MCP servers start); `project`: enabled by the project alone; `servers`: `[{name, run}]`, what
+//!   each would run (`plugins::listed`).
 //! - `plugin_set{name, on}`, `plugin_install{source}` (a folder or a git URL), `plugin_remove{name}` [T]: a
 //!   `notice`, then `plugins` again. The work runs off the driver's loop (a clone may take a while).
 //! - `output_styles{key?}` [T]: `output_styles{items: [{name, description, from}], current}`.
@@ -285,20 +287,7 @@ fn yours(user: &Path) -> Vec<String> {
 fn plugins_reply(sh: &Shared) -> Value {
     let (user, project) = files(&sh.paths, sh.workspace.root());
     let now = sh.settings.again(&user, Some(&project)).strings(&ca_settings::schema::PLUGINS);
-    let mine = yours(&user);
-    let items: Vec<Value> = crate::plugins::installed(&sh.paths.data, &agents(sh))
-        .into_iter()
-        .map(|p| {
-            json!({
-                "name": p.name,
-                "version": p.version,
-                "description": p.description,
-                "parts": crate::plugins::parts(&p.root),
-                "on": now.contains(&p.name),
-                "yours": mine.contains(&p.name),
-            })
-        })
-        .collect();
+    let items = crate::plugins::listed(&sh.paths.data, &now, &yours(&user), &agents(sh));
     json!({"type": "plugins", "items": items})
 }
 

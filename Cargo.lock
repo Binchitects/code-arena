@@ -462,6 +462,7 @@ dependencies = [
  "ca-session",
  "ca-settings",
  "ca-sync",
+ "ca-themes",
  "ca-tools",
  "ca-workspace",
  "chrono",

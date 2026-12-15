@@ -486,7 +486,7 @@ pub static PLUGINS: Setting = Setting {
     key: "plugins.enabled",
     kind: Kind::StringList,
     default: "[]",
-    description: "The plugins in use, by name (code-arena plugin list shows those installed): their commands, sub-agents, skills, hooks and MCP servers. A project's settings may enable more of those installed.",
+    description: "The plugins in use, by name (code-arena plugin list shows those installed): their commands, sub-agents, skills, hooks and MCP servers. A project's settings may enable more of those installed; the MCP servers of one start only once you enable it here yourself.",
     scope: Scope::User,
     env: None,
     section: "Plugins",

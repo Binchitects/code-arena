@@ -83,10 +83,14 @@ report reaches the agent with your next message. /tasks in the terminal lists th
         "Extensions",
         "extensions",
         "VS Code's extensions, for what they declare (Ctrl+Shift+X): colour and file icon themes, snippets, languages \
-(comments, brackets, folding), keybindings and setting defaults. **Install from VSIX…** takes a .vsix you \
-downloaded; **VS Code on this computer** imports one VS Code has; **Recommended** says where each of the project's \
-recommendations stands here. A switch turns one off; the bin uninstalls it. No extension's code runs: ESLint, \
-GitLens, debuggers and language servers are not extensions here.",
+(comments, brackets, folding), keybindings and setting defaults, and skills and prompt files once you press \
+**Trust…**. **Install from VSIX…** takes a .vsix you downloaded; **VS Code on this computer** imports one VS \
+Code, VSCodium or Cursor has; **Recommended** says where each of the project's recommendations stands here; \
+**Plugins** lists those installed with code-arena plugin install, and asks you to trust one before its switch turns \
+it on. A switch turns one off; the bin uninstalls it. No extension's code runs: ESLint, GitLens, debuggers, \
+language servers, and the tools and MCP servers an extension gives from its code are not here. **Import Setup from \
+VS Code or ZCode…** (the palette) brings your settings, theme, keybindings, snippets, MCP servers, skills and \
+instructions over, only what you tick.",
     ),
     part(
         "debug",

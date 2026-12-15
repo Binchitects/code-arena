@@ -6,6 +6,11 @@
 //! with Install from VSIX…, which asks for the path of a `.vsix`. The search finds by name, id, publisher or
 //! description, and `@installed`, `@enabled`, `@disabled`, `@recommended` and `@local` narrow it to one kind.
 //!
+//! Plugins (commands, sub-agents, skills, hooks and MCP servers in a folder: `code-arena plugin install`) have a
+//! section of their own: each with what it would run, and a switch that asks the person to trust it before it is
+//! turned on. An extension that brings skills or prompt files has Trust… (they reach the agent only once trusted). Above the sections, while nothing is searched for, the view says plainly what a VS Code extension
+//! can and cannot do here.
+//!
 //! The extensions' side is the driver's `ide_extensions.rs`; what installed extensions bring is put in force by
 //! `extensions_apply.rs`. What every part has (`register`, `take`) is said in `ext.rs`; what a view has (`READY`,
 //! `view`, `actions`), in `layout.rs`.
@@ -47,6 +52,103 @@ const SEARCH_HINT: &str = "Search Extensions";
 /// A path the driver reads: inside the project, from / or from ~/.
 const PATH_RULE: &str = "inside the project, or from / or ~/";
 
+/// What a VS Code extension can and cannot do here, said above the sections.
+pub const ABOUT: &str = "VS Code extensions here: their colour and file icon themes, snippets, languages, keybindings \
+and setting defaults are used, and their skills and prompt files once you trust them. Their code never runs, so their \
+commands, views, language servers, debuggers, custom agents, and the tools and MCP servers they give from code do not \
+work here. Their grammars are kept but not used yet (the editor's own highlighting is). Nothing is downloaded: an \
+extension comes from a .vsix you name or from an editor on this computer.";
+
+/// What an extension brings to the agent, and what it declares that its code would give.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Agent {
+    pub skills: Vec<String>,
+    pub prompts: Vec<String>,
+    pub agents: Vec<String>,
+    pub tools: Vec<String>,
+    pub mcp: Vec<String>,
+    pub trusted: bool,
+}
+
+impl Agent {
+    /// Whether it brings anything the agent would read.
+    pub fn brings(&self) -> bool {
+        !(self.skills.is_empty() && self.prompts.is_empty() && self.agents.is_empty())
+    }
+
+    /// What it brings, by name, in a sentence.
+    pub fn said(&self) -> String {
+        let mut parts = Vec::new();
+        for (names, what) in
+            [(&self.skills, "skills"), (&self.prompts, "prompt files"), (&self.agents, "custom agents")]
+        {
+            if !names.is_empty() {
+                parts.push(format!("{what} ({})", names.join(", ")));
+            }
+        }
+        parts.join(", ")
+    }
+}
+
+/// A plugin installed, as the driver lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Plug {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    /// Enabled in the person's own settings.
+    pub yours: bool,
+    /// Enabled by the project alone (its servers wait for the person).
+    pub project: bool,
+    /// Its MCP servers: name and what each would run.
+    pub servers: Vec<(String, String)>,
+    pub skills: Vec<String>,
+    pub commands: Vec<String>,
+    pub agents: Vec<String>,
+    pub hooks: bool,
+}
+
+impl Plug {
+    /// What it holds, in a line.
+    pub fn holds(&self) -> String {
+        let mut out = Vec::new();
+        let n = |v: usize, one: &str, many: &str| plural(v, one, many);
+        if !self.servers.is_empty() {
+            out.push(n(self.servers.len(), "MCP server", "MCP servers"));
+        }
+        if !self.skills.is_empty() {
+            out.push(n(self.skills.len(), "skill", "skills"));
+        }
+        if !self.commands.is_empty() {
+            out.push(n(self.commands.len(), "command", "commands"));
+        }
+        if !self.agents.is_empty() {
+            out.push(n(self.agents.len(), "sub-agent", "sub-agents"));
+        }
+        if self.hooks {
+            out.push("hooks".into());
+        }
+        out.join(", ")
+    }
+}
+
+/// The plugins, from `plugins{items}`.
+pub fn plugins_of(m: &Value) -> Vec<Plug> {
+    let one = |v: &Value| Plug {
+        name: text(&v["name"]),
+        version: text(&v["version"]),
+        description: text(&v["description"]),
+        yours: v["yours"] == true,
+        project: v["project"] == true,
+        servers: v["servers"].as_array().into_iter().flatten().map(|s| (text(&s["name"]), text(&s["run"]))).collect(),
+        skills: texts(&v["skills"]),
+        commands: texts(&v["commands"]),
+        agents: texts(&v["agents"]),
+        hooks: v["hooks"] == true,
+    };
+    m["items"].as_array().into_iter().flatten().map(one).filter(|p| !p.name.is_empty()).collect()
+}
+
 /// An extension kept here.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Ext {
@@ -65,6 +167,7 @@ pub struct Ext {
     pub brings: String,
     /// What of it is not used here, and why.
     pub unused: Vec<String>,
+    pub agent: Agent,
 }
 
 /// An extension another editor has on this computer.
@@ -132,6 +235,7 @@ pub enum Section {
     Installed,
     Recommended,
     Local,
+    Plugins,
 }
 
 impl Section {
@@ -140,6 +244,7 @@ impl Section {
             Section::Installed => "Installed",
             Section::Recommended => "Recommended",
             Section::Local => "VS Code on This Computer",
+            Section::Plugins => "Plugins",
         }
     }
 }
@@ -169,6 +274,12 @@ pub enum Row {
         section: Section,
         text: String,
     },
+    Plugin {
+        p: Plug,
+        busy: bool,
+    },
+    /// What a VS Code extension can and cannot do here, above the sections.
+    About,
 }
 
 fn text(v: &Value) -> String {
@@ -220,6 +331,15 @@ pub fn brings(c: &Value) -> String {
     if c["configurationDefaults"].as_object().is_some_and(|o| !o.is_empty()) {
         out.push("setting defaults".into());
     }
+    for (key, one, many) in [
+        ("chatSkills", "skill", "skills"),
+        ("chatPromptFiles", "prompt file", "prompt files"),
+        ("chatAgents", "custom agent", "custom agents"),
+    ] {
+        if n(key) > 0 {
+            out.push(plural(n(key), one, many));
+        }
+    }
     out.join(", ")
 }
 
@@ -240,6 +360,14 @@ fn ext_of(v: &Value) -> Ext {
         source: text(&v["source"]),
         brings: brings(&v["contributes"]),
         unused: texts(&v["unused"]),
+        agent: Agent {
+            skills: texts(&v["agent"]["skills"]),
+            prompts: texts(&v["agent"]["prompts"]),
+            agents: texts(&v["agent"]["agents"]),
+            tools: texts(&v["agent"]["tools"]),
+            mcp: texts(&v["agent"]["mcp"]),
+            trusted: v["agent"]["trusted"] == true,
+        },
     }
 }
 
@@ -427,12 +555,72 @@ pub fn rows(
     out
 }
 
+/// The plugins' section, after the others: its head and its rows (none while the search narrows to a kind).
+pub fn plugin_rows(
+    plugins: Option<&[Plug]>,
+    typed: &str,
+    folded: &BTreeSet<Section>,
+    busy: &BTreeSet<String>,
+) -> Vec<Row> {
+    let find = find_of(typed);
+    if find.only.is_some() {
+        return Vec::new();
+    }
+    let found: Vec<Row> = plugins
+        .unwrap_or_default()
+        .iter()
+        .filter(|p| has(&find.words, &[&p.name, &p.description]))
+        .map(|p| Row::Plugin { p: p.clone(), busy: busy.contains(&format!("plugin:{}", p.name)) })
+        .collect();
+    if !find.words.is_empty() && found.is_empty() {
+        return Vec::new();
+    }
+    let open = !folded.contains(&Section::Plugins);
+    let mut out = vec![Row::Head { section: Section::Plugins, n: found.len(), open }];
+    if open {
+        if found.is_empty() {
+            let text = match plugins {
+                None => "Reading the plugins\u{2026}",
+                Some(_) => {
+                    "No plugins installed. A plugin is a folder of commands, sub-agents, skills, hooks and MCP servers: \
+                     code-arena plugin install PATH|GIT_URL."
+                }
+            };
+            out.push(Row::Note { section: Section::Plugins, text: text.into() });
+        } else {
+            out.extend(found);
+        }
+    }
+    out
+}
+
+/// The view's rows: what a VS Code extension can do here (while nothing is searched for), the extensions' sections,
+/// then the plugins'.
+#[allow(clippy::too_many_arguments)]
+pub fn all_rows(
+    items: Option<&[Ext]>,
+    recs: Option<&Recs>,
+    local: Option<&[Local]>,
+    plugins: Option<&[Plug]>,
+    typed: &str,
+    folded: &BTreeSet<Section>,
+    busy: &BTreeSet<String>,
+) -> Vec<Row> {
+    let mut out = rows(items, recs, local, typed, folded, busy);
+    out.extend(plugin_rows(plugins, typed, folded, busy));
+    if typed.trim().is_empty() {
+        out.insert(0, Row::About);
+    }
+    out
+}
+
 /// The view's own state.
 #[derive(Clone, Copy)]
 struct Exts {
     items: RwSignal<Option<Vec<Ext>>>,
     recs: RwSignal<Option<Recs>>,
     local: RwSignal<Option<Vec<Local>>>,
+    plugins: RwSignal<Option<Vec<Plug>>>,
     find: RwSignal<String>,
     folded: RwSignal<BTreeSet<Section>>,
     /// The extensions a change is asked for, until its reply.
@@ -450,6 +638,7 @@ impl crate::ext::State for Exts {
             items: s.create_rw_signal(None),
             recs: s.create_rw_signal(None),
             local: s.create_rw_signal(None),
+            plugins: s.create_rw_signal(None),
             find: s.create_rw_signal(String::new()),
             folded: s.create_rw_signal(BTreeSet::new()),
             busy: s.create_rw_signal(BTreeSet::new()),
@@ -469,6 +658,7 @@ fn ask_all(send: &Send) {
     send(json!({"type": "extensions"}));
     send(json!({"type": "ext_recommended"}));
     send(json!({"type": "ext_local"}));
+    send(json!({"type": "plugins"}));
 }
 
 fn set_busy(ui: Ui, id: &str, on: bool) {
@@ -516,6 +706,70 @@ fn uninstall(ui: Ui, send: &Send, e: &Ext) {
 fn enable(ui: Ui, send: &Send, id: &str, on: bool) {
     set_busy(ui, id, true);
     send(json!({"type": "ext_enable", "id": id, "on": on}));
+}
+
+/// Trust…: what the extension brings to the agent is said, and given to it once the person agrees.
+fn trust(ui: Ui, send: &Send, e: &Ext) {
+    let (send, id) = (send.clone(), e.id.clone());
+    if e.agent.trusted {
+        set_busy(ui, &id, true);
+        send(json!({"type": "ext_trust", "id": id, "on": false}));
+        return;
+    }
+    let mut detail = format!(
+        "The agent reads its {} as it reads your own, and follows what they say. Trust it only if you trust who made it.",
+        e.agent.said()
+    );
+    if !e.agent.tools.is_empty() || !e.agent.mcp.is_empty() {
+        detail.push_str(" Its tools and MCP servers are its code, which does not run here.");
+    }
+    dialog::ask(&format!("Let '{}' bring skills to the agent?", e.name))
+        .detail(&detail)
+        .kind(dialog::Kind::Warning)
+        .button("Trust")
+        .open(ui, move |a| {
+            if a.yes() {
+                set_busy(ui, &id, true);
+                send(json!({"type": "ext_trust", "id": id, "on": true}));
+            }
+        });
+}
+
+/// A plugin's switch, here and in the harness view: turning one on asks for trust first, with what it would run (as
+/// the last `plugins` said it); turning one off does not ask.
+pub fn plugin_switch(ui: Ui, send: &Send, name: &str, on: bool) {
+    let (send, name) = (send.clone(), name.to_string());
+    let busy = format!("plugin:{name}");
+    if !on {
+        set_busy(ui, &busy, true);
+        send(json!({"type": "plugin_set", "name": name, "on": false}));
+        return;
+    }
+    let p =
+        state(ui).plugins.with_untracked(|p| p.iter().flatten().find(|p| p.name == name).cloned()).unwrap_or_default();
+    let mut detail = String::new();
+    if !p.servers.is_empty() {
+        let runs: Vec<String> = p.servers.iter().map(|(n, r)| format!("{n}: {r}")).collect();
+        detail.push_str(&format!("Its MCP servers run on this computer with your rights: {}. ", runs.join("; ")));
+    }
+    if p.hooks {
+        detail.push_str("Its hooks run commands around the agent's tools. ");
+    }
+    let holds = p.holds();
+    if !holds.is_empty() {
+        detail.push_str(&format!("It brings {holds}. "));
+    }
+    detail.push_str("A new session uses it.");
+    dialog::ask(&format!("Trust and enable the plugin '{name}'?"))
+        .detail(&detail)
+        .kind(dialog::Kind::Warning)
+        .button("Trust and Enable")
+        .open(ui, move |a| {
+            if a.yes() {
+                set_busy(ui, &busy, true);
+                send(json!({"type": "plugin_set", "name": name, "on": true}));
+            }
+        });
 }
 
 fn import(ui: Ui, send: &Send, id: &str) {
@@ -566,8 +820,13 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
         st.items.with(|i| {
             st.recs.with(|r| {
                 st.local.with(|l| {
-                    st.find.with(|f| {
-                        st.folded.with(|fo| st.busy.with(|b| rows(i.as_deref(), r.as_ref(), l.as_deref(), f, fo, b)))
+                    st.plugins.with(|p| {
+                        st.find.with(|f| {
+                            st.folded.with(|fo| {
+                                st.busy
+                                    .with(|b| all_rows(i.as_deref(), r.as_ref(), l.as_deref(), p.as_deref(), f, fo, b))
+                            })
+                        })
                     })
                 })
             })
@@ -822,6 +1081,44 @@ fn row(ui: Ui, send: Send, r: Row) -> AnyView {
             .style(|s| s.gap(8.0).width_full().min_width(0.0).padding_horiz(20.0).padding_vert(8.0).items_start())
             .into_any()
         }
+        Row::About => label(|| ABOUT)
+            .style(move |s| {
+                s.font_size(12.0)
+                    .line_height(1.4)
+                    .color(t.get().desc)
+                    .text_overflow(floem::style::TextOverflow::Wrap)
+                    .min_width(0.0)
+                    .width_full()
+                    .padding_horiz(16.0)
+                    .padding_bottom(8.0)
+            })
+            .into_any(),
+        Row::Plugin { p, busy } => {
+            let pic = icon("package", 32.0).style(move |s| s.color(t.get().icon));
+            let pic = container(pic)
+                .style(|s| s.width(42.0).height(42.0).items_center().justify_center().flex_shrink(0.0_f32))
+                .into_any();
+            let flip = send.clone();
+            let (plug, on) = (p.name.clone(), p.yours);
+            let toggle = switch(t, p.yours, busy, move || plugin_switch(ui, &flip, &plug, !on));
+            let holds = p.holds();
+            let middle = if p.description.is_empty() { holds.clone() } else { p.description.clone() };
+            let footer = if p.project {
+                "Enabled by this project: its servers wait until you enable it".to_string()
+            } else {
+                holds.clone()
+            };
+            let mut tip = format!("{} {}", p.name, p.version);
+            if !holds.is_empty() {
+                tip.push_str(&format!("\nHolds {holds}."));
+            }
+            for (n, r) in &p.servers {
+                tip.push_str(&format!("\nMCP server {n}: {r}"));
+            }
+            let tag = p.project.then_some("Project");
+            let w = Words { name: p.name, version: p.version, tag, middle, footer, tip };
+            card(ui, pic, w, toggle.into_any(), !p.yours || busy)
+        }
         Row::Ext { e, busy } => {
             let pic = icon_box(ui, &send, &e.id, &e.version, e.icon.as_deref());
             let (on, id) = (e.enabled, e.id.clone());
@@ -845,7 +1142,20 @@ fn row(ui: Ui, send: Send, r: Row) -> AnyView {
                 }
             })
             .style(move |s| s.apply_if(!unused, |s| s.hide()));
-            let actions = h_stack((warn, toggle, remove)).style(|s| s.items_center().gap(8.0).flex_shrink(0.0_f32));
+            let to_trust = send.clone();
+            let trusting = e.clone();
+            let words = if e.agent.trusted { "Untrust" } else { "Trust\u{2026}" };
+            let trust_button = small_button(t, words, !e.agent.trusted, move || {
+                if !busy {
+                    trust(ui, &to_trust, &trusting)
+                }
+            })
+            .style({
+                let show = e.agent.brings() && e.enabled;
+                move |s| s.apply_if(!show, |s| s.hide())
+            });
+            let actions =
+                h_stack((warn, trust_button, toggle, remove)).style(|s| s.items_center().gap(8.0).flex_shrink(0.0_f32));
             let middle = if e.description.is_empty() { e.brings.clone() } else { e.description.clone() };
             let footer = match (e.publisher.is_empty(), e.brings.is_empty() || e.description.is_empty()) {
                 (true, _) => e.brings.clone(),
@@ -858,6 +1168,24 @@ fn row(ui: Ui, send: Send, r: Row) -> AnyView {
             }
             if e.source == "vscode" {
                 tip.push_str("\nImported from VS Code.");
+            }
+            if !e.agent.tools.is_empty() || !e.agent.mcp.is_empty() {
+                let mut declared = Vec::new();
+                if !e.agent.tools.is_empty() {
+                    declared.push(format!("tools ({})", e.agent.tools.join(", ")));
+                }
+                if !e.agent.mcp.is_empty() {
+                    declared.push(format!("MCP servers ({})", e.agent.mcp.join(", ")));
+                }
+                tip.push_str(&format!(
+                    "\nDeclares {}: its code gives them, and it does not run here.",
+                    declared.join(" and ")
+                ));
+            }
+            if e.agent.brings() {
+                let whether =
+                    if e.agent.trusted { "given to the agent" } else { "not given to the agent until you trust it" };
+                tip.push_str(&format!("\nIts {}: {whether}.", e.agent.said()));
             }
             for u in &e.unused {
                 tip.push_str(&format!("\nNot used here: {u}"));
@@ -1031,10 +1359,20 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 toast::error(ui, &format!("Could not uninstall {id}: {e}"));
             }
         }
-        "ext_enable" => {
+        "ext_enable" | "ext_trust" => {
             set_busy(ui, id, false);
             if let Some(e) = refused(m) {
                 toast::error(ui, &e);
+            }
+        }
+        "plugins" => {
+            // The harness view asks for them too: both read the reply, neither takes it away.
+            let plugins = plugins_of(m);
+            if st.plugins.with_untracked(|p| p.as_ref() != Some(&plugins)) {
+                st.plugins.set(Some(plugins));
+            }
+            if st.busy.with_untracked(|b| b.iter().any(|k| k.starts_with("plugin:"))) {
+                st.busy.update(|b| b.retain(|k| !k.starts_with("plugin:")));
             }
         }
         "ext_file" => {
@@ -1199,6 +1537,30 @@ mod tests {
         assert_eq!(heads(&rec), vec![(Section::Recommended, 1, true)]);
         assert!(rows(Some(&i), Some(&r), Some(&[]), "nothing-like-it", &none, &idle).is_empty());
         assert_eq!(find_of("@Installed  Night"), Find { only: Some("installed"), words: "night".into() });
+    }
+
+    #[test]
+    fn plugins_have_a_section_and_what_an_extension_can_do_is_said_while_nothing_is_searched() {
+        let (none, idle) = (BTreeSet::new(), BTreeSet::new());
+        let plugins = plugins_of(&json!({"type": "plugins", "items": [
+            {"name": "kit", "version": "2.0", "description": "", "yours": false, "project": true,
+             "servers": [{"name": "kit-db", "run": "/p/kit/db --x"}], "skills": ["tidy"], "commands": [], "agents": [],
+             "hooks": true}
+        ]}));
+        assert_eq!(plugins[0].holds(), "1 MCP server, 1 skill, hooks");
+        let all = all_rows(Some(&[]), None, Some(&[]), Some(&plugins), "", &none, &idle);
+        assert_eq!(all[0], Row::About);
+        assert!(matches!(all.last(), Some(Row::Plugin { p, busy: false }) if p.name == "kit" && p.project));
+        let found = all_rows(Some(&[]), None, Some(&[]), Some(&plugins), "kit", &none, &idle);
+        assert_eq!(heads(&found), vec![(Section::Plugins, 1, true)], "searched: no words above, the plugin found");
+        let empty = plugin_rows(Some(&[]), "", &none, &idle);
+        assert!(matches!(&empty[1], Row::Note { text, .. } if text.contains("code-arena plugin install")));
+        assert!(plugin_rows(Some(&plugins), "@installed", &none, &idle).is_empty());
+        let e =
+            items_of(&json!({"items": [{"id": "a.b", "version": "1", "contributes": {"chatSkills": [{"name": "r"}]},
+            "agent": {"skills": ["r"], "prompts": [], "agents": [], "tools": ["t"], "mcp": [], "trusted": false}}]}));
+        assert!(e[0].agent.brings() && !e[0].agent.trusted && e[0].agent.tools == ["t"]);
+        assert_eq!((e[0].brings.as_str(), e[0].agent.said().as_str()), ("1 skill", "skills (r)"));
     }
 
     #[test]

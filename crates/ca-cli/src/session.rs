@@ -1007,7 +1007,7 @@ fn left_off(app: &App) -> Vec<String> {
 }
 
 /// The folders commands, skills, sub-agents and output styles are read from: the project's, yours, the plugins you
-/// enabled, Arena's and the built-in ones.
+/// enabled, the extensions you trusted, Arena's and the built-in ones.
 pub fn library_sources(app: &App, root: &std::path::Path) -> Vec<ca_agent::library::Source> {
     let agents = app.agents();
     let mut sources =
@@ -1018,6 +1018,13 @@ pub fn library_sources(app: &App, root: &std::path::Path) -> Vec<ca_agent::libra
         .enumerate()
     {
         sources.insert(at + n, ca_agent::library::Source { label: format!("the plugin {}", p.name), dir: p.root });
+    }
+    // The extensions whose skills, prompt files and custom agents the person trusted, after the plugins.
+    let at = sources.iter().position(|s| s.label == "Arena's").unwrap_or(sources.len());
+    for (n, (id, dir)) in
+        crate::ide_extensions::agent_sources(&app.paths.data.join("extensions")).into_iter().enumerate()
+    {
+        sources.insert(at + n, ca_agent::library::Source { label: format!("the extension {id}"), dir });
     }
     sources
 }

@@ -5,8 +5,12 @@
 //!
 //! What is used of an extension: its colour themes and file icon themes, snippets, languages (and their
 //! language configurations), grammars (kept, not used yet), keybindings for commands that are not its own, and
-//! configuration defaults. Everything else is listed as not used here, with why. An extension with nothing used is
-//! refused.
+//! configuration defaults; and, once the person trusts it (`ext_trust`), its skills (`chatSkills`, their SKILL.md) and
+//! prompt files (`chatPromptFiles`, as commands), which the agent reads as it reads the person's own. Its custom agents
+//! (`chatAgents`) name VS Code's tools and models, so they are listed, not taken. The tools and MCP servers it declares (`languageModelTools`, `mcpServerDefinitionProviders`) are
+//! its code's to give, so they are listed, never run. Everything else is listed as not used here, with why. An
+//! extension with nothing used is refused.
+
 //!
 //! Extensions are kept in the data folder, in `extensions/<publisher.name>-<version>/` with only the files their
 //! contributions name, and listed in `extensions/installed.json` with whether each is on. A new version replaces
@@ -23,6 +27,7 @@
 //! | `ext_import{id}` | `ext_import{id, item}` or `{id, error, unused}`, then the same two |
 //! | `ext_uninstall{id}` | `ext_uninstall{id}` or `{id, error}`, then the same two |
 //! | `ext_enable{id, on}` | `ext_enable{id, on, item}` or `{id, on, error}`, then the same two |
+//! | `ext_trust{id, on}` | `ext_trust{id, on, item}` or `{id, on, error}`, then `extensions` |
 //! | `ext_local` | `ext_local{items}` |
 //! | `ext_recommended` | `ext_recommended{file, recommendations, unwanted, error?}` |
 //! | `ext_contributions` | `ext_contributions{themes, iconThemes, snippets, languages, grammars, keybindings, configurationDefaults}` |
@@ -50,11 +55,48 @@ const MOST_FILES: usize = 10_000;
 const LIST: &str = "installed.json";
 
 /// The contributions used here (grammars only kept, for now).
-const USED: &[&str] =
-    &["themes", "iconThemes", "snippets", "languages", "grammars", "keybindings", "configurationDefaults"];
+const USED: &[&str] = &[
+    "themes",
+    "iconThemes",
+    "snippets",
+    "languages",
+    "grammars",
+    "keybindings",
+    "configurationDefaults",
+    "chatSkills",
+    "chatPromptFiles",
+];
+
+/// What an extension brings to the agent, as kept: its skills, and its prompt files as commands.
+const AGENT_PARTS: &[(&str, &str)] = &[("chatSkills", "skills"), ("chatPromptFiles", "commands")];
 
 /// The contributions merged for the window to apply, each entry with its extension and version.
 const MERGED: &[&str] = &["themes", "iconThemes", "snippets", "languages", "grammars", "keybindings"];
+
+/// The folder inside a kept extension that holds what it brings to the agent, laid out as a library's.
+const AGENT_DIR: &str = ".code-arena-agent";
+
+/// The extensions that are on and whose agent parts the person trusted: each one's id and its folder of them, read as
+/// a library's (`skills/`, `commands/`, `agents/`).
+pub fn agent_sources(root: &Path) -> Vec<(String, PathBuf)> {
+    load(root)
+        .iter()
+        .filter(|e| e["enabled"].as_bool() != Some(false) && e["agentTrusted"].as_bool() == Some(true))
+        .filter_map(|e| {
+            let dir = root.join(text(e, "dir")?).join(AGENT_DIR);
+            dir.is_dir().then(|| (text(e, "id").unwrap_or("").to_string(), dir))
+        })
+        .collect()
+}
+
+/// Whether what an extension brings to the agent (its skills, prompt files and custom agents) is given to it.
+fn trust(root: &Path, id: &str, on: bool) -> Result<Value, String> {
+    let mut all = load(root);
+    let i = find(&all, id)?;
+    all[i]["agentTrusted"] = json!(on);
+    save(root, &all)?;
+    Ok(item(&all[i]))
+}
 
 /// This area in the driver.
 pub struct Here;
@@ -70,6 +112,7 @@ impl Area for Here {
         ("ext_import", Rule::Turn),
         ("ext_uninstall", Rule::Turn),
         ("ext_enable", Rule::Turn),
+        ("ext_trust", Rule::Turn),
         ("ext_local", Rule::Turn),
         ("ext_recommended", Rule::Turn),
         ("ext_contributions", Rule::Turn),
@@ -94,7 +137,9 @@ impl Area for Here {
             };
             let (reply, changed) = answer(&at, &kind, &m);
             send(&out, reply);
-            if changed {
+            if changed && kind == "ext_trust" {
+                send(&out, json!({"type": "extensions", "items": list(&at.root)}));
+            } else if changed {
                 send(&out, json!({"type": "extensions", "items": list(&at.root)}));
                 send(&out, contributions(&at.root, "ext_contributions"));
             }
@@ -139,6 +184,13 @@ fn answer(at: &Folders, kind: &str, m: &Value) -> (Value, bool) {
             Ok(()) => (json!({"type": kind, "id": id}), true),
             Err(e) => refused(json!({"type": kind, "id": id}), e.into()),
         },
+        "ext_trust" => {
+            let on = m["on"].as_bool().unwrap_or(false);
+            match trust(&at.root, &id, on) {
+                Ok(item) => (json!({"type": kind, "id": id, "on": on, "item": item}), true),
+                Err(e) => (json!({"type": kind, "id": id, "on": on, "error": e}), false),
+            }
+        }
         "ext_enable" => {
             let on = m["on"].as_bool();
             match on
@@ -207,6 +259,8 @@ struct Manifest {
     description: Option<String>,
     icon: Option<String>,
     contributes: Map<String, Value>,
+    /// The tools and MCP servers it declares, which its code would give: listed, never run.
+    declared: Value,
     unused: Vec<String>,
     files: BTreeSet<String>,
     usable: bool,
@@ -368,6 +422,7 @@ fn type_of(path: &str) -> Option<&'static str> {
     let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
     Some(match ext {
         "json" | "jsonc" | "code-snippets" => "application/json",
+        "md" => "text/markdown",
         "tmlanguage" | "plist" => "text/plain",
         "svg" => "image/svg+xml",
         "png" => "image/png",
@@ -393,6 +448,19 @@ fn why(key: &str) -> &'static str {
             "semantic tokens come from language servers, not from an extension's declarations"
         }
         "icons" => "product icons are not supported",
+        "languageModelTools" => {
+            "tools its code carries out: no extension's code runs here, so the model is not given them"
+        }
+        "mcpServerDefinitionProviders" => {
+            "MCP servers its code gives when it runs: they cannot be read without running it (add the server yourself, \
+             in mcpServers)"
+        }
+        "chatInstructions" => "instructions are read from your ARENA.md and the project's, not from an extension",
+        "chatParticipants" => "a chat participant is its code",
+        "chatAgents" => {
+            "its custom agents name VS Code's tools and models: write one as a sub-agent of yours (agents/) to use it \
+             here"
+        }
         _ => "needs VS Code's extension host (its code)",
     }
 }
@@ -620,6 +688,36 @@ fn read_manifest(src: &mut dyn Source, deep: bool) -> Result<Manifest, String> {
         given.get("configurationDefaults").cloned().filter(Value::is_object).unwrap_or_else(|| json!({})),
     );
 
+    // What it brings to the agent: files, each kept under a name the library takes.
+    for (key, _) in AGENT_PARTS {
+        let mut kept = Vec::new();
+        for c in objects(given.get(*key)) {
+            let Some(path) = text(c, "path").filter(|p| !p.trim().is_empty()) else { continue };
+            let path = if *key == "chatSkills" && !path.to_lowercase().ends_with(".md") {
+                format!("{}/SKILL.md", path.trim_end_matches('/'))
+            } else {
+                path.to_string()
+            };
+            let Some(name) = agent_name(key, &path) else {
+                t.unused.push(format!("{key}: {} is not a name Code Arena's library takes", one_line(&path)));
+                continue;
+            };
+            if let Some(p) = t.keep("", Some(&path), key, true) {
+                kept.push(json!({"name": name, "path": p}));
+            }
+        }
+        if *key == "chatSkills" && !kept.is_empty() {
+            t.unused.push("chatSkills: only each skill's SKILL.md is kept, not the files beside it".into());
+        }
+        contributes.insert((*key).into(), Value::Array(kept));
+    }
+    let declared = json!({
+        "tools": objects(given.get("languageModelTools")).filter_map(|x| text(x, "name")).collect::<Vec<_>>(),
+        "mcp": objects(given.get("mcpServerDefinitionProviders"))
+            .filter_map(|x| text(x, "label").or(text(x, "id")))
+            .collect::<Vec<_>>(),
+    });
+
     for key in given.keys() {
         if !USED.contains(&key.as_str()) {
             t.unused.push(format!("{key}: {}", why(key)));
@@ -647,6 +745,7 @@ fn read_manifest(src: &mut dyn Source, deep: bool) -> Result<Manifest, String> {
     };
     Ok(Manifest {
         id,
+        declared,
         display_name: text(&json, "displayName").unwrap_or(&name).to_string(),
         name,
         publisher,
@@ -691,9 +790,26 @@ fn theme_files(
     Ok(())
 }
 
+/// A skill's, prompt file's or custom agent's name, from its path: the skill's folder, or the file's name without
+/// `.prompt.md`, `.agent.md` or `.md`; none when the library would not take it.
+fn agent_name(key: &str, path: &str) -> Option<String> {
+    let inside = inside("", path)?;
+    let name = if key == "chatSkills" {
+        dir_of(&inside).rsplit('/').next().unwrap_or("").to_string()
+    } else {
+        let file = inside.rsplit('/').next().unwrap_or("").to_lowercase();
+        [".prompt.md", ".agent.md", ".chatmode.md", ".md"]
+            .iter()
+            .find_map(|e| file.strip_suffix(e))
+            .unwrap_or("")
+            .to_string()
+    };
+    ca_agent::library::good_skill_name(&name).then_some(name)
+}
+
 /// Whether contributions as the window reads them hold anything used here.
 fn brings(c: &Map<String, Value>) -> bool {
-    ["themes", "iconThemes", "snippets", "languages", "grammars", "keybindings"]
+    ["themes", "iconThemes", "snippets", "languages", "grammars", "keybindings", "chatSkills", "chatPromptFiles"]
         .iter()
         .any(|k| c.get(*k).and_then(Value::as_array).is_some_and(|a| !a.is_empty()))
         || c.get("configurationDefaults").and_then(Value::as_object).is_some_and(|o| !o.is_empty())
@@ -703,7 +819,7 @@ fn brings(c: &Map<String, Value>) -> bool {
 /// configuration).
 fn prune(c: &mut Map<String, Value>, missing: &HashSet<&String>) {
     let gone = |v: &Value| text(v, "path").is_some_and(|p| missing.contains(&p.to_string()));
-    for kind in ["themes", "iconThemes", "snippets", "grammars"] {
+    for kind in ["themes", "iconThemes", "snippets", "grammars", "chatSkills", "chatPromptFiles"] {
         if let Some(Value::Array(list)) = c.get_mut(kind) {
             list.retain(|x| !gone(x));
         }
@@ -722,8 +838,8 @@ fn nothing_usable(m: &Manifest) -> Refused {
     Refused {
         text: format!(
             "{} has nothing Code Arena can use ({}). Code Arena takes only what extensions declare: colour and file \
-             icon themes, snippets, languages, grammars, keybindings and configuration defaults; it runs no \
-             extension's code.",
+             icon themes, snippets, languages, grammars, keybindings, configuration defaults, and skills, prompt \
+             files and custom agents; it runs no extension's code.",
             m.display_name, m.has
         ),
         unused: m.unused.clone(),
@@ -829,6 +945,7 @@ fn keep(
             return Err(nothing_usable(m));
         }
     }
+    agent_layout(temp, &contributes).map_err(|e| format!("its skills cannot be kept: {e}"))?;
     let dir = format!("{}-{}", m.id, m.version);
     let info = json!({
         "name": m.name,
@@ -837,6 +954,7 @@ fn keep(
         "description": m.description,
         "icon": m.icon.as_ref().filter(|i| kept.contains(i)),
         "contributes": contributes,
+        "declared": m.declared,
         "unused": m.unused,
     });
     let mut all = load(root);
@@ -852,6 +970,8 @@ fn keep(
         "installed": installed,
         "files": kept,
         "info": info,
+        // A new version is asked about again: what it brings to the agent may have changed.
+        "agentTrusted": false,
     });
     match before {
         Some(i) => {
@@ -864,6 +984,29 @@ fn keep(
     std::fs::rename(temp, root.join(&dir)).map_err(|e| format!("{dir} cannot be kept: {e}"))?;
     save(root, &all)?;
     Ok(item(&entry))
+}
+
+/// What it brings to the agent copied, from its kept files, into its own folder laid out as a library's; anything the
+/// extension itself put there is taken away first.
+fn agent_layout(temp: &Path, c: &Map<String, Value>) -> std::io::Result<()> {
+    let dir = temp.join(AGENT_DIR);
+    if std::fs::symlink_metadata(&dir).is_ok() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    for (key, folder) in AGENT_PARTS {
+        for x in objects(c.get(*key)) {
+            let (Some(name), Some(path)) = (text(x, "name"), text(x, "path")) else { continue };
+            let to = match *key {
+                "chatSkills" => dir.join(folder).join(name).join("SKILL.md"),
+                _ => dir.join(folder).join(format!("{name}.md")),
+            };
+            if let Some(d) = to.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            std::fs::copy(temp.join(path), to)?;
+        }
+    }
+    Ok(())
 }
 
 /// An extension's folder taken away (one the list names only: never anything else of the data folder).
@@ -972,7 +1115,34 @@ fn item(e: &Value) -> Value {
         "source": e["source"],
         "contributes": counted(&info["contributes"]),
         "unused": info["unused"].as_array().cloned().unwrap_or_default(),
+        "agent": agent_of(e),
     })
+}
+
+/// What an extension brings to the agent, by name, what it declares that cannot run, and whether it is trusted.
+fn agent_of(e: &Value) -> Value {
+    let c = &e["info"]["contributes"];
+    let names = |k: &str| objects(c.get(k)).filter_map(|x| text(x, "name")).map(String::from).collect::<Vec<_>>();
+    let declared = &e["info"]["declared"];
+    json!({
+        "skills": names("chatSkills"),
+        "prompts": names("chatPromptFiles"),
+        "agents": names("chatAgents"),
+        "tools": declared["tools"].as_array().cloned().unwrap_or_default(),
+        "mcp": declared["mcp"].as_array().cloned().unwrap_or_default(),
+        "trusted": e["agentTrusted"].as_bool() == Some(true),
+    })
+}
+
+/// The colour themes the extensions that are on bring, by their labels and ids.
+pub fn theme_labels(root: &Path) -> Vec<String> {
+    load(root)
+        .iter()
+        .filter(|e| e["enabled"].as_bool() != Some(false))
+        .flat_map(|e| objects(e["info"]["contributes"].get("themes")).cloned().collect::<Vec<_>>())
+        .flat_map(|t| [text(&t, "label").map(String::from), text(&t, "id").map(String::from)])
+        .flatten()
+        .collect()
 }
 
 /// The extensions kept, in the order they came: each with what it brings and what is not used here.
@@ -1011,7 +1181,7 @@ fn contributions(root: &Path, kind: &str) -> Value {
 
 // ------------------------------------------------------------------ VS Code's own
 
-/// VS Code's own folders of extensions on this computer: Code's, VSCodium's and Insiders'.
+/// VS Code's own folders of extensions on this computer: Code's, VSCodium's, Insiders' and Cursor's.
 fn local_roots(home: Option<&Path>) -> Vec<(PathBuf, &'static str)> {
     let Some(h) = home else {
         return Vec::new();
@@ -1020,6 +1190,7 @@ fn local_roots(home: Option<&Path>) -> Vec<(PathBuf, &'static str)> {
         (h.join(".vscode").join("extensions"), "VS Code"),
         (h.join(".vscode-oss").join("extensions"), "VSCodium"),
         (h.join(".vscode-insiders").join("extensions"), "VS Code - Insiders"),
+        (h.join(".cursor").join("extensions"), "Cursor"),
     ]
 }
 
@@ -1463,6 +1634,79 @@ mod tests {
         assert!(import(&root, Some(&home), "acme.snips").expect_err("link").text.contains("link"));
     }
 
+    const CHAT: &str = r#"{
+        "publisher": "acme", "name": "agentkit", "version": "1.0.0", "main": "./out/ext.js",
+        "contributes": {
+            "chatSkills": [{"path": "./skills/review/SKILL.md"}, {"path": "./skills/Bad Name/SKILL.md"}],
+            "chatPromptFiles": [{"path": "./prompts/fix.prompt.md"}],
+            "chatAgents": [{"path": "./agents/helper.agent.md"}],
+            "chatInstructions": [{"path": "./rules.instructions.md"}],
+            "languageModelTools": [{"name": "acme_search", "modelDescription": "Searches"}],
+            "mcpServerDefinitionProviders": [{"id": "acme.mcp", "label": "Acme MCP"}]
+        }
+    }"#;
+
+    fn chat_kit(at: &Path, version: &str) -> PathBuf {
+        vsix_named(
+            at,
+            &format!("kit-{version}.vsix"),
+            &[
+                ("package.json", &CHAT.replace("1.0.0", version)),
+                ("skills/review/SKILL.md", "---\nname: review\ndescription: Reviews\n---\nReview it."),
+                ("skills/Bad Name/SKILL.md", "x"),
+                ("prompts/fix.prompt.md", "Fix it."),
+                ("agents/helper.agent.md", "---\nname: helper\n---\nHelp."),
+                ("rules.instructions.md", "Rules."),
+            ],
+        )
+    }
+
+    #[test]
+    fn an_extension_that_brings_skills_prompts_and_agents_is_kept_and_used_only_once_trusted() {
+        let d = tempfile::tempdir().expect("temp");
+        let root = d.path().join("ext");
+        let item = install(&root, &chat_kit(d.path(), "1.0.0")).expect("an extension of chat parts only is taken");
+        let a = &item["agent"];
+        assert_eq!(
+            (&a["skills"], &a["prompts"], &a["agents"], &a["trusted"]),
+            (&json!(["review"]), &json!(["fix"]), &json!([]), &json!(false))
+        );
+        assert_eq!((&a["tools"], &a["mcp"]), (&json!(["acme_search"]), &json!(["Acme MCP"])));
+        let unused = item["unused"].to_string();
+        assert!(unused.contains("languageModelTools") && unused.contains("mcpServerDefinitionProviders"), "{unused}");
+        assert!(unused.contains("chatInstructions") && unused.contains("Bad Name"), "{unused}");
+        // Its custom agents name VS Code's tools and models: said, not taken (as VS Code's own agent files are).
+        assert!(unused.contains("chatAgents") && unused.contains("only each skill's SKILL.md"), "{unused}");
+        let dir = root.join("acme.agentkit-1.0.0").join(AGENT_DIR);
+        assert!(dir.join("skills/review/SKILL.md").is_file() && dir.join("commands/fix.md").is_file());
+        assert!(!dir.join("agents").exists());
+        assert!(agent_sources(&root).is_empty(), "nothing of it reaches the agent before it is trusted");
+        let trusted = trust(&root, "acme.agentkit", true).expect("trusted");
+        assert_eq!(trusted["agent"]["trusted"], json!(true));
+        assert_eq!(agent_sources(&root), vec![("acme.agentkit".to_string(), dir.clone())]);
+        enable(&root, "acme.agentkit", false).expect("off");
+        assert!(agent_sources(&root).is_empty(), "an extension that is off brings nothing");
+        enable(&root, "acme.agentkit", true).expect("on");
+        // A new version is asked about again: what it brings may be another thing.
+        install(&root, &chat_kit(d.path(), "1.1.0")).expect("updated");
+        assert!(agent_sources(&root).is_empty());
+        assert!(trust(&root, "acme.none", true).is_err());
+    }
+
+    #[test]
+    fn cursors_extensions_are_found_too() {
+        let d = tempfile::tempdir().expect("temp");
+        let (root, home) = (d.path().join("ext"), d.path().join("home"));
+        let dir = home.join(".cursor/extensions/acme.snips-1.0.0");
+        std::fs::create_dir_all(dir.join("snippets")).expect("dir");
+        let pkg = json!({"publisher": "acme", "name": "snips", "version": "1.0.0", "contributes": {
+            "snippets": [{"language": "rust", "path": "./snippets/rust.json"}]}});
+        std::fs::write(dir.join("package.json"), pkg.to_string()).expect("w");
+        std::fs::write(dir.join("snippets/rust.json"), "{}").expect("w");
+        let found = local(&root, Some(&home));
+        assert_eq!((found.len(), found[0]["from"].as_str()), (1, Some("Cursor")));
+    }
+
     #[test]
     fn recommendations_say_where_each_stands_here() {
         let d = tempfile::tempdir().expect("temp");
@@ -1518,6 +1762,8 @@ mod tests {
         assert_eq!((r["mime"].as_str(), r["data"].as_str()), (Some("application/json"), Some("eyJjb2xvcnMiOiB7fX0=")));
         let (r, _) = answer(&at, "extensions", &json!({}));
         assert_eq!(r["items"][0]["id"], "acme.night");
+        let (r, changed) = answer(&at, "ext_trust", &json!({"id": "acme.night", "on": true}));
+        assert!(changed && r["item"]["agent"]["trusted"] == true, "{r}");
         let (r, changed) = answer(&at, "ext_uninstall", &json!({"id": "acme.night"}));
         assert!(changed && r == json!({"type": "ext_uninstall", "id": "acme.night"}));
         assert_eq!(picked("~/a.vsix", Some(Path::new("/h")), Path::new("/p")), PathBuf::from("/h/a.vsix"));

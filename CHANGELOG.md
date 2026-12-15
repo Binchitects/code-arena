@@ -72,6 +72,26 @@ Sections used:
   its own and does not decide by itself what is large: the model does, and answers a small question as before.
   Sub-agents keep the session's level of thinking.
 
+- **Your setup brought over from VS Code or ZCode.** At the first start the window offers to bring your setup over
+  from VS Code, Code - OSS, VSCodium or Cursor (settings, theme, keybindings, snippets, prompt and instruction files,
+  MCP servers) and from ZCode (MCP servers, skills); the palette's Import Setup from VS Code or ZCode… opens it at any
+  time, and `code-arena import` does it in the terminal (`--from ID --take ITEM,…`; alone it only lists). Each item
+  says whether it will come across and why not, and only what you tick is copied. Nothing of yours is replaced (a
+  setting you set, a snippets file, a skill, a command, your keybindings.json); instructions are added at the end of
+  your ARENA.md. No secret or token comes across: an MCP server's variables and headers that look like one, an
+  address's query and a password in it are left, each named, and a server whose command line holds a key is not
+  taken. MCP servers come switched off (`"disabled": true`) until you turn them on. Only the editors' own folders are
+  read, and nothing in them is changed.
+- **Extensions and plugins that bring skills and servers.** A VS Code extension's skills (`chatSkills`, their
+  SKILL.md) and prompt files (`chatPromptFiles`, as commands) are kept, and reach the agent once you press Trust… in
+  the Extensions view (asked again for a new version); an extension that brings only those is no longer refused. Its
+  custom agents, and the tools and MCP servers it gives from its code, are listed by name as not used: no extension's
+  code runs here. The
+  Extensions view also lists the plugins (`code-arena plugin install`), each with what its MCP servers would run, and
+  asks you to trust one before its switch turns it on; it says plainly what a VS Code extension can and cannot do
+  here. Cursor's installed extensions are offered beside VS Code's. A plugin's MCP servers now start only once you
+  enabled it in your own settings: one a project enabled alone is named, and waits for you.
+
 ### :bug: Bugs fixed
 
 - **A command run as root could run unasked.** In yolo mode, under an allow rule, with run_shell set to Allow in
