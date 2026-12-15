@@ -433,8 +433,10 @@ mod tests {
             (&json!("kit"), &json!("2.0"), &json!(true), &json!(false))
         );
         assert_eq!(k["skills"], json!(["tidy"]));
+        // The plugin's folder as this system writes it (`\` on Windows), then the rest as the plugin wrote it.
         let run = k["servers"][0]["run"].as_str().expect("run");
-        assert!(run.ends_with("/kit/db --x") && k["servers"][0]["name"] == "kit-db", "{k}");
+        let want = format!("{}/db --x", data.join("plugins").join("kit").display());
+        assert!(run == want && k["servers"][0]["name"] == "kit-db", "{k}");
         assert_eq!((&all[1]["yours"], &all[1]["project"]), (&json!(false), &json!(true)));
     }
 
