@@ -569,6 +569,13 @@ impl Chip {
         }
         let n = |k: &str| t.arguments[k].as_u64().map(|n| n as usize);
         let (first, last) = match t.name.as_str() {
+            // The end of a file has no line known before the read; the lines about one are about it.
+            "read_file" if t.arguments["outline"] == true || n("tail").is_some() => (0, 0),
+            "read_file" if n("around").is_some() => {
+                let size = n("limit").unwrap_or(40).max(1);
+                let first = n("around").unwrap_or(1).saturating_sub(size / 2).max(1);
+                (first, first + size - 1)
+            }
             "read_file" => match (n("offset"), n("limit")) {
                 (None, None) => (0, 0),
                 (o, l) => {
@@ -1144,6 +1151,10 @@ mod tests {
         assert_eq!(Chip::of(&read).map(|c| c.text()), Some("src/a.ts:12-14".into()));
         let whole = call("read_file", json!({"path": "src/a.ts"}));
         assert_eq!(Chip::of(&whole).map(|c| c.text()), Some("src/a.ts".into()));
+        let about = call("read_file", json!({"path": "a.log", "around": 1500, "limit": 4}));
+        assert_eq!(Chip::of(&about).map(|c| c.text()), Some("a.log:1498-1501".into()));
+        let end = call("read_file", json!({"path": "a.log", "tail": 20}));
+        assert_eq!(Chip::of(&end).map(|c| c.text()), Some("a.log".into()));
         let mut edit = call("edit_file", json!({"path": "b.rs"}));
         let line = |op, old, new| crate::model::DiffLine { op, old, new, text: String::new() };
         edit.diff = Some(std::rc::Rc::new(crate::model::EditDiff {

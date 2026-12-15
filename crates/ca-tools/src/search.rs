@@ -355,8 +355,11 @@ impl Grep {
         } else if left > 0 {
             notes.push_str(&format!("\n(The search stopped after {} s, with {left} files left.)", time.as_secs()));
         }
-        for f in &failed {
+        for f in failed.iter().take(5) {
             notes.push_str(&format!("\n({f}.)"));
+        }
+        if failed.len() > 5 {
+            notes.push_str(&format!("\n(… and {} more files not searched.)", failed.len() - 5));
         }
         notes.push_str(&unsearched);
         if hits.is_empty() {
