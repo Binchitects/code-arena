@@ -343,7 +343,6 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let mut progress = Progress::new(ui, args.output == OutputFormat::Text);
     progress.plan = vec![p.agent.ctx.plan.clone()];
     p.memory.set_project_memory(app.settings.bool(&ca_settings::schema::PROJECT_MEMORY));
-    session::begin_message_turn(&mut p, ui, &prompt).await;
     if args.output == OutputFormat::StreamJson {
         line(json!({"type": "start", "session": p.session, "model": model, "edition": app.edition().name()}));
     }
@@ -358,6 +357,8 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             prompt = format!("{first}\n\n{prompt}");
         }
     }
+    // The message as its turn sends it (a goal's check before the words): the prompt hooks see that, once.
+    session::begin_message_turn(&mut p, ui, &prompt).await;
     let mut result;
     // Every turn's calls that could not ask (a goal run has several turns).
     let mut refused: Vec<ca_agent::Refused> = vec![];
