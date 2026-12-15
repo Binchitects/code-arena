@@ -202,6 +202,31 @@ Sections used:
   `plugins.enabled` was, and stays, refused (it is yours alone, as the setting's help now says; it said a project may
   enable more): what it asks for is now named, for you to enable yourself.
 
+- **A guard killed under its shell let the call through.** A hook line runs under `sh`, which (as dash does) tells a
+  program it started that was killed, segfaulted or aborted as exit code 128 and the signal: such a PreToolUse,
+  UserPromptSubmit or PreCommit guard is now taken as killed and fails closed. A PreToolUse rewrite that gives only
+  `file_path` (as it was sent) and the fields it changes keeps the call's `path`.
+- **What the prompt hooks guard went past them.** `/btw` and `/recap` sent the person's words to the model without
+  the UserPromptSubmit hooks, and a message those hooks block had already gone to Arena's recall and could have become
+  a chat's title. The hooks now see the words first, in the terminal, the IDE and `-p`, and run once.
+- **Farzan's project rule had gaps.** `/sync all` sent other sessions of the folder to Arena outside any project; it
+  now puts each in its own project (its own, the folder's, `arena.project`) and leaves those on Arena's models that
+  have none. `/context` no longer asks Arena's tokenizer while the session waits for a project. A project kept for
+  the folder or set in `arena.project` is checked against your projects in Arena at the start: one deleted, mistyped
+  or given by its name holds Arena's models, saying what is wrong (with the id when it was the name), instead of
+  running in no project. A message waits for that check 8 s at most.
+- **A provider was sent a level of thinking it does not take.** `agent.thinking` (or `--thinking`, or an assistant)
+  at `max` or `xhigh` with an OpenAI-kind provider's model sent `reasoning_effort: "max"` and every turn failed; the
+  nearest lower level it offers is sent.
+- **A slow Arena chat config held each terminal start.** Without providers of your own, `code-arena`, `-p`, `/new` and
+  `/resume` waited up to 8 s for Arena's chat config only to read its levels of thinking; they now use the kept ones
+  and keep the answer for the next start.
+- **Import took more than it should.** An MCP server whose address holds a token in its path or fragment (in `url`,
+  its arguments, its command or its variables) is left for you to add, `codeArena.checkCommand` is left as settings
+  that name programs are, and snippets, prompt files and skills are read 200 files and 16 MB a folder at most.
+- **A .vsix with a wide letter in one name could end the IDE.** Such an entry is read as any other instead of
+  stopping the IDE's driver.
+
 ### :arrow_up: Deps updates
 
 - mermaid-rs-renderer 0.3.1 (MIT), with fontdb 0.23.0, json5 1.3.8 and ucd-trie 0.1.8: 2.9 MB more in the Linux release binary (65.1 MB in 1.6.1). Release builds now link with whole-program LTO, so the binary is 64.1 MB, smaller than 1.6.1's.

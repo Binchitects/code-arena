@@ -336,6 +336,7 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         None => prompt,
     };
     // With Farzan: no run on Arena's models, nothing sent to Arena, until the folder or the session has a project.
+    crate::projects::settled(&p).await;
     if let Some(why) = crate::projects::refusal(&p) {
         anyhow::bail!("{why} {}", crate::projects::UNATTENDED);
     }

@@ -1183,7 +1183,13 @@ pub fn side_words(question: &str) -> String {
 /// hundred tokens at most), and after a long turn the reminder to keep what it worked out. The memories are asked for
 /// while the sync begins the turn, so Arena's recall and the sync's round trips are waited for side by side, not one
 /// after the other; the notes are added once the sync is done, as before.
+///
+/// The person's `UserPromptSubmit` hooks see the message first: one they block is not recalled against nor sent to a
+/// chat, and its turn says why (the hooks are not run again).
 pub async fn begin_message_turn(p: &mut Prepared, ui: crate::ui::Ui, message: &str) {
+    if p.agent.check_prompt(message).await {
+        return;
+    }
     let memory = p.memory.clone();
     let ((), recalled) = tokio::join!(begin_turn(p, ui, message), memory.recall(message, 1_500));
     noted_before_message(p, recalled);
@@ -1879,18 +1885,35 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
             let compact = !app.settings.given(&schema::COMPACT_AT);
             let asking =
                 arena.clone().filter(|_| compact).map(|a| tokio::spawn(async move { ask_compact_at(&a).await }));
-            let told = ask_account(of.clone(), arena, gateway.clone(), false, kept.providers, true, |_| {}).await;
+            // Nor are Arena's levels of thinking, when its chat config is not waited for to list the models (the person
+            // has no provider of their own): the kept ones serve, and its answer is kept for the next start.
+            let theirs = gateway.providers().next().is_some();
+            let levels = arena.clone().filter(|_| !theirs).map(|a| tokio::spawn(async move { arena_config(&a).await }));
+            let told = ask_account(of.clone(), arena, gateway.clone(), false, kept.providers, false, |_| {}).await;
             told.clone().keep(&app.paths.data);
-            if let Some(asking) = asking {
+            if asking.is_some() || levels.is_some() {
                 let (said, data) = (Arc::new(Mutex::new(None)), app.paths.data.clone());
-                compact_asked = Some(said.clone());
+                if asking.is_some() {
+                    compact_asked = Some(said.clone());
+                }
                 let own = app.settings.integer(&schema::COMPACT_AT);
                 tokio::spawn(async move {
-                    if let Ok(Some(c)) = asking.await {
-                        if let Ok(mut s) = said.lock() {
-                            *s = Some(c.unwrap_or(own));
+                    let compact_at = match asking {
+                        Some(asking) => asking.await.ok().flatten(),
+                        None => None,
+                    };
+                    if let (Some(c), Ok(mut s)) = (compact_at, said.lock()) {
+                        *s = Some(c.unwrap_or(own));
+                    }
+                    let thinking = match levels {
+                        Some(levels) => {
+                            levels.await.ok().flatten().as_ref().and_then(ca_llm::thinking::Arena::from_config)
                         }
-                        Told { of, compact_at: Some(c), ..Default::default() }.keep(&data);
+                        None => None,
+                    };
+                    // One write of the kept account, so that the two answers do not race to it.
+                    if compact_at.is_some() || thinking.is_some() {
+                        Told { of, compact_at, thinking, ..Default::default() }.keep(&data);
                     }
                 });
             }

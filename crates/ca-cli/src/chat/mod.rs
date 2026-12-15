@@ -559,6 +559,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         };
         // With Farzan: nothing goes to Arena's models or to Arena until the session is in a project; its list is
         // shown to pick from.
+        crate::projects::settled(&p).await;
         if let Some(why) = crate::projects::refusal(&p) {
             ui.say(&ui.yellow(&why));
             ui.say(&crate::projects::command("/projects", "", &mut p).await);
@@ -1389,7 +1390,8 @@ pub(crate) async fn command(
             let b = p.agent.context_breakdown();
             // Arena's own tokenizer for its models, when it has one; else estimated from characters.
             let counted = match (app.edition(), p.agent.model.contains(':')) {
-                (ca_settings::Edition::Managed, false) => match app.arena() {
+                // Not while the session waits for a Farzan project: nothing of it goes to Arena until it has one.
+                (ca_settings::Edition::Managed, false) if crate::projects::refusal(p).is_none() => match app.arena() {
                     Ok(a) => tokio::time::timeout(
                         Duration::from_secs(20),
                         a.tokenize(&p.agent.model, &p.agent.context_texts()),
@@ -1834,7 +1836,7 @@ async fn sync_all(p: &mut Prepared, app: &App) -> String {
         Err(_) => return "The session store could not be read.".into(),
     };
     let key = ca_memory::keys::project_key(p.agent.ctx.workspace.root());
-    let (mut sessions, mut messages, mut waiting) = (0, 0, 0);
+    let (mut sessions, mut messages, mut waiting, mut unplaced) = (0, 0, 0, 0);
     for summary in list {
         if summary.id == p.session {
             continue;
@@ -1857,6 +1859,18 @@ async fn sync_all(p: &mut Prepared, app: &App) -> String {
         if before == 0 {
             continue;
         }
+        // With Farzan: a session goes to its chat in the project it is to be in (as it would, taken up again), and
+        // one on Arena's models with none is not sent.
+        if p.project.needed {
+            match crate::projects::kept_or_set(app, &summary.id, &p.folder) {
+                Some(c) => s.put_in_on_make(Some(c.id)),
+                None if crate::projects::on_arenas_models(&p.agent.gateway, &summary.model) => {
+                    unplaced += 1;
+                    continue;
+                }
+                None => {}
+            }
+        }
         // One send: what it could not send (Arena out of reach, the web answering) goes later.
         let _ = s.push().await;
         let after = s.pending();
@@ -1866,11 +1880,23 @@ async fn sync_all(p: &mut Prepared, app: &App) -> String {
         }
         waiting += after;
     }
+    let unplaced = if unplaced > 0 {
+        format!(
+            " {unplaced} session(s) on Arena's models wait for a Farzan project: /resume one, then /project N, and \
+             /sync all again."
+        )
+    } else {
+        String::new()
+    };
     if sessions == 0 && waiting == 0 {
-        return "Arena has every session of this folder.".into();
+        return if unplaced.is_empty() {
+            "Arena has every session of this folder.".into()
+        } else {
+            unplaced.trim().into()
+        };
     }
     format!(
-        "Sent {messages} message(s) of {sessions} session(s) to their chats in Arena{}.",
+        "Sent {messages} message(s) of {sessions} session(s) to their chats in Arena{}.{unplaced}",
         if waiting > 0 {
             format!("; {waiting} wait (Arena out of reach, or the web answering: /sync all again later)")
         } else {

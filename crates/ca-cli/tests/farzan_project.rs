@@ -304,3 +304,147 @@ async fn the_ide_gives_a_message_back_and_opens_the_picker_and_a_project_picked_
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(sent(&g, "POST", "/v1/chat/completions").await.len(), 2);
 }
+
+/// A project the session is to be in that Arena does not list (deleted on the web, a typo, its name given for its id)
+/// is no project: Arena's models are asked nothing and no chat is made, and what is wrong is said.
+#[tokio::test]
+async fn a_project_arena_does_not_list_is_no_project_and_its_name_is_not_its_id() {
+    let (g, a) = (gateway().await, arena().await);
+    let home = tempfile::tempdir().expect("home");
+    quiet(home.path());
+    let folder = tempfile::tempdir().expect("folder");
+    for (given, hint) in [("p-gone", ""), ("Payments", "p-1")] {
+        let out = code_arena(home.path(), &a, &g)
+            .env("ARENA_PROJECT", given)
+            .args(["-p", "hi", "-C"])
+            .arg(folder.path())
+            .output()
+            .expect("runs");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{given}: {stderr}");
+        assert!(stderr.contains("is not the id of one of your Farzan projects") && stderr.contains(hint), "{stderr}");
+        nothing_went(&g, &a).await;
+    }
+}
+
+/// Arena says it has these features.
+async fn keeps(a: &MockServer, features: &[&str]) {
+    Mock::given(path("/api/code-arena/capabilities"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "features": features })))
+        .mount(a)
+        .await;
+}
+
+/// Every request's body sent to these servers, as text.
+async fn bodies(servers: &[&MockServer]) -> String {
+    let mut all = String::new();
+    for s in servers {
+        for r in s.received_requests().await.unwrap_or_default() {
+            all.push_str(&format!("{} {} {}\n", r.method, r.url, String::from_utf8_lossy(&r.body)));
+        }
+    }
+    all
+}
+
+/// A message a prompt hook blocks is not sent anywhere: not to Arena's recall, not as a chat's title.
+#[tokio::test]
+async fn a_message_a_prompt_hook_blocks_leaves_for_nowhere() {
+    let (g, a) = (gateway().await, arena().await);
+    // An Arena that keeps chats and memories: what the session sends it, it sends.
+    keeps(&a, &["chat_sync", "memory", "projects"]).await;
+    let home = tempfile::tempdir().expect("home");
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).expect("config");
+    let settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "tools.sandbox": "off",
+        "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "grep -q hush && { echo 'not that' >&2; exit 2; } || exit 0"}]}]}});
+    std::fs::write(config.join("settings.json"), settings.to_string()).expect("settings");
+    let folder = tempfile::tempdir().expect("folder");
+    let root = std::fs::canonicalize(folder.path()).expect("real");
+    let (_child, mut page) = ide(home.path(), &root, &a, &g).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+    say(page, json!({"type": "project_set", "id": "p-1"})).await;
+    until(page, |v| v["type"] == "notice" && v["of"] == "project_set").await;
+    say(page, json!({"type": "send", "text": "hush-4711 words", "key": "w-1"})).await;
+    until(page, |v| v["type"] == "turn_end").await;
+    // A message the hook lets through goes as ever, after it.
+    say(page, json!({"type": "send", "text": "fine words", "key": "w-2"})).await;
+    until(page, |v| v["type"] == "turn_end").await;
+    let all = bodies(&[&g, &a]).await;
+    assert!(all.contains("fine words"), "{all}");
+    assert!(!all.contains("hush-4711"), "{all}");
+}
+
+/// The terminal with these first words, until what it shows passes `done` (a minute at most).
+fn terminal(
+    home: &Path,
+    folder: &Path,
+    a: &MockServer,
+    g: &MockServer,
+    words: &str,
+    done: impl Fn(&str) -> bool,
+) -> String {
+    let program = Path::new(env!("CARGO_BIN_EXE_code-arena"));
+    let args: Vec<String> = vec!["chat".into(), words.into(), "-C".into(), folder.display().to_string()];
+    let mut pty = ca_pty::Pty::spawn_without(program, &args, folder, &env(home, a, g), OTHERS, 120, 40).expect("pty");
+    let mut reader = pty.reader().expect("reader");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 || tx.send(String::from_utf8_lossy(&buf[..n]).into_owned()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut shown = String::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done(&shown) && Instant::now() < deadline {
+        if let Ok(part) = rx.recv_timeout(Duration::from_millis(200)) {
+            shown.push_str(&part);
+        }
+    }
+    pty.stop();
+    shown
+}
+
+/// Without a project, `/context` counts with no help from Arena's tokenizer, and `/sync all` sends no session of the
+/// folder that has none to Arena.
+#[tokio::test]
+async fn context_and_sync_all_send_nothing_to_arena_without_a_project() {
+    let g = gateway().await;
+    let home = tempfile::tempdir().expect("home");
+    quiet(home.path());
+    let folder = tempfile::tempdir().expect("folder");
+    // An earlier run, its chat not made (Arena refused it): its messages wait to be sent.
+    let earlier = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&earlier)
+        .await;
+    keeps(&earlier, &["chat_sync", "projects"]).await;
+    let out = code_arena(home.path(), &earlier, &g)
+        .env("ARENA_PROJECT", "p-1")
+        .args(["-p", "earlier words", "-C"])
+        .arg(folder.path())
+        .output()
+        .expect("runs");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let a = arena().await;
+    // Arena has projects (a session on its models waits for one) and keeps chats.
+    keeps(&a, &["chat_sync", "projects"]).await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/tokenize"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"counts": [1, 1, 1, 1, 1, 1]})))
+        .mount(&a)
+        .await;
+    let shown = terminal(home.path(), folder.path(), &a, &g, "/context", |s| s.contains("tool results"));
+    assert!(shown.contains("tool results"), "{shown}");
+    assert!(sent(&a, "POST", "/api/code-arena/tokenize").await.is_empty(), "the context went to Arena");
+    let shown = terminal(home.path(), folder.path(), &a, &g, "/sync all", |s| {
+        s.contains("Sent ") || s.contains("every session") || s.contains("wait for a Farzan project")
+    });
+    assert!(shown.contains("wait for a Farzan project"), "{shown}");
+    assert!(sent(&a, "POST", "/api/code-arena/chats").await.is_empty(), "a chat was made in Arena");
+}

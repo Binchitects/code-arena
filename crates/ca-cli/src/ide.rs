@@ -1937,6 +1937,7 @@ async fn turn(
     let out = drv.out.clone();
     // With Farzan: nothing goes to Arena's models or to Arena until the session is in a project. The words go back to
     // the box, and the faces open the project picker.
+    crate::projects::settled(p).await;
     if let Some(why) = crate::projects::refusal(p) {
         send(&out, json!({"type": "refused", "of": "send", "key": sent.msg["key"], "reason": why}));
         send(&out, json!({"type": "project_needed", "text": why}));

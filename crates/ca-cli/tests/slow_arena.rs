@@ -78,7 +78,7 @@ async fn a_silent_arena_is_waited_for_once_before_the_first_model_call() {
 async fn a_slow_compaction_point_or_chat_does_not_delay_the_first_model_call() {
     let (gateway, asked) = model().await;
     let arena = MockServer::start().await;
-    for p in ["/api/code-arena/preferences", "/api/code-arena/chats"] {
+    for p in ["/api/code-arena/preferences", "/api/code-arena/chats", "/api/code-arena/config"] {
         Mock::given(path(p))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({})).set_delay(Duration::from_secs(20)))
             .mount(&arena)

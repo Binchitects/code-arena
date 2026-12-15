@@ -406,7 +406,7 @@ pub static ARENA_PROJECT: Setting = Setting {
     key: "arena.project",
     kind: Kind::String,
     default: "null",
-    description: "With a Farzan (Arena) account, a session on Arena's models needs a Farzan project before anything is asked of the model or sent to Arena: the one picked for the session, else the one last picked in its folder (/projects, or the Project picker the window opens), else this one, by its id. For runs nobody watches (-p, schedules) in a folder where none was picked.",
+    description: "With a Farzan (Arena) account, a session on Arena's models needs a Farzan project before anything is asked of the model or sent to Arena: the one picked for the session, else the one last picked in its folder (/projects, or the Project picker the window opens), else this one, by its id. For runs nobody watches (-p, schedules) in a folder where none was picked. A project Arena does not list among yours (deleted, mistyped, or its name given for its id) is none: Arena's models stay held, and what is wrong is said.",
     scope: Scope::User,
     env: Some("ARENA_PROJECT"),
     section: "Arena",
