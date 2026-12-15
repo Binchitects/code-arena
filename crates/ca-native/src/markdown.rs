@@ -174,37 +174,46 @@ fn close(open: &mut Option<(Open, String)>, out: &mut Vec<Block>, deep: u8) {
 
 /// A quote's lines read into the blocks it holds, each [`Block::Within`] it: a callout's first line its title.
 fn quoted(raw: &str, out: &mut Vec<Block>, deep: u8) {
-    let first = raw.lines().next().unwrap_or("").trim();
-    let kind = first
-        .strip_prefix("[!")
-        .and_then(|r| r.split_once(']'))
-        .and_then(|(word, title)| Some((Callout::of(word)?, title.trim())));
-    let (callout, body) = match kind {
-        Some((k, title)) => {
-            out.push(Block::Within {
-                quote: 1,
-                callout: Some(k),
-                list: 0,
-                block: Box::new(Block::Callout(k, inline(title))),
-            });
-            (Some(k), raw.split_once('\n').map(|(_, b)| b).unwrap_or(""))
-        }
-        None => (None, raw),
-    };
+    let (kind, body) = callout(raw);
+    let callout = kind.map(|(k, title)| {
+        out.push(titled(k, title));
+        k
+    });
     let inner = if deep >= DEEPEST {
         vec![Block::Paragraph(inline(body.trim()))]
     } else {
         read_in(body, Vec::new(), deep + 1).0
     };
-    for b in inner {
-        out.push(match b {
-            Block::Within { quote, callout: c, list, block } => {
-                Block::Within { quote: quote.saturating_add(1), callout: callout.or(c), list, block }
-            }
-            Block::Paragraph(t) if t.text.is_empty() => continue,
-            b => Block::Within { quote: 1, callout, list: 0, block: Box::new(b) },
-        });
+    out.extend(inner.into_iter().filter_map(|b| within(b, callout)));
+}
+
+/// A quote's callout, when its first line names one (its kind and its title), and the lines it holds.
+fn callout(raw: &str) -> (Option<(Callout, &str)>, &str) {
+    let first = raw.lines().next().unwrap_or("").trim();
+    let kind = first
+        .strip_prefix("[!")
+        .and_then(|r| r.split_once(']'))
+        .and_then(|(word, title)| Some((Callout::of(word)?, title.trim())));
+    match kind {
+        Some(k) => (Some(k), raw.split_once('\n').map(|(_, b)| b).unwrap_or("")),
+        None => (None, raw),
     }
+}
+
+/// A callout's title, as its quote's first block.
+fn titled(k: Callout, title: &str) -> Block {
+    Block::Within { quote: 1, callout: Some(k), list: 0, block: Box::new(Block::Callout(k, inline(title))) }
+}
+
+/// A block a quote holds, as it is in the quote (in this callout); none for an empty paragraph.
+fn within(b: Block, callout: Option<Callout>) -> Option<Block> {
+    Some(match b {
+        Block::Within { quote, callout: c, list, block } => {
+            Block::Within { quote: quote.saturating_add(1), callout: callout.or(c), list, block }
+        }
+        Block::Paragraph(t) if t.text.is_empty() => return None,
+        b => Block::Within { quote: 1, callout, list: 0, block: Box::new(b) },
+    })
 }
 
 /// A block under a list's item `list - 1` deep (0: not under one).
@@ -231,6 +240,21 @@ fn definition(rest: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((label, inner[end + 2..].trim()))
+}
+
+/// A link definition's address, from what follows its label: the address (in angle brackets or a word), and after it
+/// nothing or a title in quotes or parentheses, as CommonMark has it. Anything else is no definition: a line of a log
+/// (`[INFO]: server started`) is words.
+fn destination(after: &str) -> Option<String> {
+    let (to, rest) = match after.strip_prefix('<') {
+        Some(inner) => inner.split_once('>')?,
+        None => after.split_at(after.find(char::is_whitespace).unwrap_or(after.len())),
+    };
+    let rest = rest.trim();
+    let titled = rest.is_empty()
+        || (rest.len() >= 2
+            && [('"', '"'), ('\'', '\''), ('(', ')')].iter().any(|&(a, z)| rest.starts_with(a) && rest.ends_with(z)));
+    (titled && !to.trim().is_empty()).then(|| to.to_string())
 }
 
 /// A list item's text with its task box taken off: whether it is ticked, and the text after it.
@@ -387,10 +411,34 @@ fn read(src: &str, levels: Vec<usize>) -> (Vec<Block>, Option<Settled>) {
 
 /// [`read`], `deep` quotes in.
 fn read_in(src: &str, levels: Vec<usize>, deep: u8) -> (Vec<Block>, Option<Settled>) {
+    let (blocks, settled, _) = read_on(src, levels, deep, None, false);
+    (blocks, settled)
+}
+
+/// A quote open at the end of what was read, its lines gathered (`>` taken off), left open.
+struct Tail {
+    /// Where it begins in what was read (none: before it, the reading went on in it).
+    at: Option<usize>,
+    /// Where its last line begins, and how long its lines were before that line, when it was open before it: where
+    /// the reading can go on from in it.
+    last: Option<(usize, usize)>,
+    raw: String,
+}
+
+/// [`read_in`], going on in a quote whose lines so far are `quote` (none: in no quote), and, `keep`, with a quote
+/// open at the end left open ([`Tail`]) rather than read into its blocks.
+fn read_on(
+    src: &str,
+    levels: Vec<usize>,
+    deep: u8,
+    quote: Option<String>,
+    keep: bool,
+) -> (Vec<Block>, Option<Settled>, Option<Tail>) {
     #[cfg(test)]
     READ.with(|r| r.set(r.get() + src.len()));
     let mut out = Vec::new();
-    let mut open: Option<(Open, String)> = None;
+    let mut open: Option<(Open, String)> = quote.map(|raw| (Open::Quote, raw));
+    let (mut quote_at, mut last) = (None, None);
     // The indents of the lists open, the outermost first.
     let mut levels = levels;
     let mut settled = None;
@@ -404,6 +452,10 @@ fn read_in(src: &str, levels: Vec<usize>, deep: u8) -> (Vec<Block>, Option<Settl
             settled = Some(Settled { at, blocks: out.len(), levels: levels.clone() });
         }
         looked = false;
+        last = match &open {
+            Some((Open::Quote, raw)) => Some((at, raw.len())),
+            _ => None,
+        };
         let rest = line.trim_start();
         let indent = line[..line.len() - rest.len()].bytes().map(|c| if c == b'\t' { 4 } else { 1 }).sum::<usize>();
         if rest.is_empty() {
@@ -493,6 +545,7 @@ fn read_in(src: &str, levels: Vec<usize>, deep: u8) -> (Vec<Block>, Option<Settl
                     close(&mut open, &mut out, deep);
                     levels.clear();
                     open = Some((Open::Quote, quoted.to_string()));
+                    quote_at = Some(at);
                 }
             }
             continue;
@@ -507,8 +560,7 @@ fn read_in(src: &str, levels: Vec<usize>, deep: u8) -> (Vec<Block>, Option<Settl
                 open = Some((Open::Note { label: format!("^{}", label(note)) }, after.to_string()));
                 continue;
             }
-            let to = target(after);
-            if !to.is_empty() {
+            if let Some(to) = destination(after) {
                 close(&mut open, &mut out, deep);
                 levels.clear();
                 out.push(Block::Definition { label: label(name), to });
@@ -561,14 +613,20 @@ fn read_in(src: &str, levels: Vec<usize>, deep: u8) -> (Vec<Block>, Option<Settl
             }
         }
     }
+    if keep && let Some((Open::Quote, raw)) = open {
+        return (out, settled, Some(Tail { at: quote_at, last, raw }));
+    }
     close(&mut open, &mut out, deep);
-    (out, settled)
+    (out, settled, None)
 }
 
 /// A text written a piece at a time (an answer as it streams) read into its blocks each time it grows: the blocks
 /// no word to come can change are kept as they were read (the same blocks, so what compares them finds them the
 /// same at once), and only the text after them is read again. A text that is not the one before grown is read
 /// whole.
+///
+/// A quote open at the end (a long callout as it streams) is not read again either: the reading goes on from its last
+/// line, and the blocks it holds are read as a text of their own streams ([`Quoted`]).
 #[derive(Default)]
 pub struct Stream {
     /// The text read last.
@@ -576,6 +634,31 @@ pub struct Stream {
     /// The blocks before `from.at`, settled.
     kept: Vec<std::rc::Rc<Block>>,
     from: Settled,
+    /// How many quotes in its text is.
+    deep: u8,
+    /// Where to go on reading in the quote open at the end.
+    resume: Option<Resume>,
+    /// The quote open at the end, as read last.
+    quote: Option<Box<Quoted>>,
+}
+
+/// A place in a quote the reading can go on from: where its line begins, the quote's lines before it, where the quote
+/// begins, and the blocks read after `from.at` and before the quote (not settled).
+struct Resume {
+    line: usize,
+    raw: String,
+    quote_at: usize,
+    before: Vec<std::rc::Rc<Block>>,
+}
+
+/// A quote open at a text's end, read as it grows: where it begins, its first line, the blocks of its title and of
+/// the lines it holds (each read and as it is in the quote).
+struct Quoted {
+    at: usize,
+    head: String,
+    title: Option<std::rc::Rc<Block>>,
+    inner: Stream,
+    wrapped: Vec<(std::rc::Rc<Block>, Option<std::rc::Rc<Block>>)>,
 }
 
 impl Stream {
@@ -583,17 +666,77 @@ impl Stream {
         if src.starts_with(self.text.as_str()) {
             self.text.push_str(&src[self.text.len()..]);
         } else {
-            *self = Stream { text: src.to_string(), ..Stream::default() };
+            *self = Stream { text: src.to_string(), deep: self.deep, ..Stream::default() };
         }
-        let (blocks, settled) = read(&src[self.from.at..], self.from.levels.clone());
+        let (start, levels, quote, quote_at, before) = match self.resume.take() {
+            Some(r) => (r.line, Vec::new(), Some(r.raw), Some(r.quote_at), r.before),
+            None => (self.from.at, self.from.levels.clone(), None, None, Vec::new()),
+        };
+        let (blocks, settled, tail) = read_on(&src[start..], levels, self.deep, quote, true);
         let blocks: Vec<std::rc::Rc<Block>> = blocks.into_iter().map(std::rc::Rc::new).collect();
         let mut all = self.kept.clone();
+        all.extend(before.iter().cloned());
         all.extend(blocks.iter().cloned());
+        // The blocks not settled, before the quote open at the end.
+        let mut pending = before;
         if let Some(s) = settled {
+            self.kept.append(&mut pending);
             self.kept.extend(blocks[..s.blocks].iter().cloned());
-            self.from = Settled { at: self.from.at + s.at, blocks: self.kept.len(), levels: s.levels };
+            pending.extend(blocks[s.blocks..].iter().cloned());
+            self.from = Settled { at: start + s.at, blocks: self.kept.len(), levels: s.levels };
+        } else {
+            pending.extend(blocks.iter().cloned());
+        }
+        match tail {
+            Some(Tail { at, last, mut raw }) => {
+                let quote_at = at.map(|a| start + a).or(quote_at).unwrap_or(start);
+                all.extend(self.quoted(quote_at, &raw));
+                if let Some((line, len)) = last {
+                    raw.truncate(len);
+                    self.resume = Some(Resume { line: start + line, raw, quote_at, before: pending });
+                }
+            }
+            None => self.quote = None,
         }
         all
+    }
+
+    /// The blocks of the quote open at the end, beginning at `at`, whose lines are `raw`: as [`quoted`] reads them,
+    /// the lines it holds read on from where they were read last.
+    fn quoted(&mut self, at: usize, raw: &str) -> Vec<std::rc::Rc<Block>> {
+        let Some(first) = raw.find('\n').filter(|_| self.deep < DEEPEST) else {
+            // One line, or as deep as quotes are read: read whole.
+            self.quote = None;
+            let mut out = Vec::new();
+            quoted(raw, &mut out, self.deep);
+            return out.into_iter().map(std::rc::Rc::new).collect();
+        };
+        let head = &raw[..first];
+        let mut q = match self.quote.take() {
+            Some(q) if q.at == at && q.head == head => q,
+            _ => Box::new(Quoted {
+                at,
+                head: head.to_string(),
+                title: None,
+                inner: Stream { deep: self.deep + 1, ..Stream::default() },
+                wrapped: Vec::new(),
+            }),
+        };
+        let (kind, body) = callout(raw);
+        let mut out = Vec::new();
+        if let Some((k, title)) = kind {
+            out.push(q.title.get_or_insert_with(|| std::rc::Rc::new(titled(k, title))).clone());
+        }
+        let callout = kind.map(|(k, _)| k);
+        let mut before = std::mem::take(&mut q.wrapped).into_iter();
+        for b in q.inner.read(body) {
+            let kept = before.next().filter(|(was, _)| std::rc::Rc::ptr_eq(was, &b)).map(|(_, w)| w);
+            let w = kept.unwrap_or_else(|| within((*b).clone(), callout).map(std::rc::Rc::new));
+            out.extend(w.clone());
+            q.wrapped.push((b, w));
+        }
+        self.quote = Some(q);
+        out
     }
 }
 
@@ -828,9 +971,32 @@ fn reference(s: &str, at: usize) -> Option<(usize, usize, String, bool)> {
     Some((text_end, text_end + 1, label(words), false))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many bytes were looked through for a struck run's end (for the tests).
+    static TILDES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Whether a struck run's end not found is remembered (the tests compare without).
+    static MEMO: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Whether a struck run's end not found is remembered: always, but in the tests that compare without.
+fn memo() -> bool {
+    #[cfg(test)]
+    return MEMO.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    true
+}
+
 /// Where the run of `n` tildes that closes a struck run is, looked for from `from` (code spans and escapes passed
 /// over): one with a letter before it.
 fn tildes_end(b: &[u8], from: usize, n: usize) -> Option<usize> {
+    let end = tildes_end_from(b, from, n);
+    #[cfg(test)]
+    TILDES.with(|c| c.set(c.get() + end.unwrap_or(b.len()).saturating_sub(from)));
+    end
+}
+
+fn tildes_end_from(b: &[u8], from: usize, n: usize) -> Option<usize> {
     let mut j = from;
     while j < b.len() {
         match b[j] {
@@ -862,6 +1028,8 @@ fn walk(s: &str, style: Style, out: &mut Text) {
     let b = s.as_bytes();
     // Every place the text is cut at is an ASCII mark's, so no letter is cut in two.
     let (mut i, mut plain) = (0, 0);
+    // Where a struck run of one or two tildes was looked for and found no end.
+    let mut unended = [usize::MAX; 3];
     while i < b.len() {
         // The marked run taken: what it ends at, once what it holds has been pushed.
         let mut taken = None;
@@ -905,7 +1073,12 @@ fn walk(s: &str, style: Style, out: &mut Text) {
             b'~' => {
                 let n = run(b, i, b'~');
                 let opens = n <= 2 && b.get(i + n).is_some_and(|x| !x.is_ascii_whitespace());
-                match tildes_end(b, i + n, n).filter(|_| opens) {
+                // A run with no end from one place on has none from a later one: looked for once (`~/a ~/b`).
+                let end = if opens && (i + n < unended[n] || !memo()) { tildes_end(b, i + n, n) } else { None };
+                if opens && end.is_none() {
+                    unended[n] = unended[n].min(i + n);
+                }
+                match end {
                     Some(end) => {
                         push(out, &s[plain..i], style);
                         walk(&s[i + n..end], Style { strike: true, ..style }, out);
@@ -1032,65 +1205,156 @@ pub fn definitions(blocks: &[std::rc::Rc<Block>]) -> Definitions {
     d
 }
 
-/// Every place in `t` after `at` moved as `cut` bytes there become `put` (a place in what is cut goes to `at`).
-fn shift(t: &mut Text, at: usize, cut: usize, put: usize) {
-    let moved = |p: usize| {
-        if p <= at {
-            p
-        } else if p >= at + cut {
-            p - cut + put
-        } else {
-            at
-        }
-    };
-    let r = |x: &mut Range<usize>| *x = moved(x.start)..moved(x.end);
-    t.spans.iter_mut().for_each(|(x, _)| r(x));
-    t.links.iter_mut().for_each(|(x, _)| r(x));
-    t.pictures.iter_mut().for_each(|(x, _)| r(x));
-    t.cited.iter_mut().for_each(|c| {
-        r(&mut c.open);
-        r(&mut c.close);
-    });
+#[cfg(test)]
+thread_local! {
+    /// How many bytes and places [`resolve`] wrote or moved (for the tests).
+    static RESOLVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// `range` of the text replaced by `with`, in style `style` (none: as its neighbours), every run after it moved.
-fn replace(t: &mut Text, range: Range<usize>, with: &str, style: Option<Style>) {
-    shift(t, range.start, range.len(), with.len());
-    t.text.replace_range(range.clone(), with);
-    t.spans.retain(|(x, _)| !x.is_empty());
-    if let Some(style) = style {
-        let put = range.start..range.start + with.len();
-        t.spans.retain(|(x, _)| x.end <= put.start || x.start >= put.end);
-        t.spans.push((put, style));
-        t.spans.sort_by_key(|(x, _)| x.start);
-    }
+/// A cut of a text: the bytes of `range` (of the text as written) become `with`, a run of `style` when it has one.
+struct Cut {
+    range: Range<usize>,
+    with: String,
+    style: Option<Style>,
 }
 
 /// A text with its references to what is defined drawn as links (their marks taken out, a note's as its number),
-/// the others as written.
+/// the others as written. A link holds no other link (as CommonMark has it): a reference inside another's words that
+/// leads somewhere, or a link there, keeps the other as written but for the label it names, which leads where that is
+/// defined (`[a [b]][c]` is `[a b]c`, `b` and `c` links). In one pass over the text, whatever order the references
+/// were found in.
 pub fn resolve(t: &Text, defs: &Definitions) -> Text {
-    let mut out = t.clone();
-    out.cited.clear();
-    // The last first: what comes before it keeps its place.
-    for c in t.cited.iter().rev() {
+    if t.cited.is_empty() {
+        return Text { cited: Vec::new(), ..t.clone() };
+    }
+    let s = t.text.as_str();
+    let at = |r: &Range<usize>| s.get(r.clone()).unwrap_or("");
+    // The references as they nest: by where they begin, the one around another first; and each one's around it.
+    let mut order: Vec<usize> = (0..t.cited.len()).collect();
+    order.sort_by_key(|&k| (t.cited[k].open.start, std::cmp::Reverse(t.cited[k].close.end)));
+    let mut parent = vec![None; t.cited.len()];
+    let mut around: Vec<usize> = Vec::new();
+    for &k in &order {
+        while around.last().is_some_and(|&p| t.cited[p].close.end <= t.cited[k].open.start) {
+            around.pop();
+        }
+        parent[k] = around.last().copied();
+        around.push(k);
+    }
+    // Where the text's own links begin, to tell words that hold one.
+    let mut linked: Vec<usize> = t.links.iter().map(|(r, _)| r.start).collect();
+    linked.sort_unstable();
+    let holds_link = |r: Range<usize>| linked.get(linked.partition_point(|&p| p < r.start)).is_some_and(|&p| p < r.end);
+    // The inner ones first, each telling the one around it that it holds a link.
+    let mut holds = vec![false; t.cited.len()];
+    let mut cuts: Vec<Cut> = Vec::new();
+    // The links made (where they are in the text as written; a note's is its mark's place), and their pictures.
+    let mut links: Vec<(Range<usize>, String)> = Vec::new();
+    let mut pictures: Vec<(Range<usize>, String)> = Vec::new();
+    for &k in order.iter().rev() {
+        let c = &t.cited[k];
+        let words = c.open.end..c.close.start;
+        let mut made = false;
         if let Some(n) = defs.notes.get(&c.label) {
-            let note = format!("[{n}]");
-            let at = c.open.start;
-            replace(&mut out, c.open.clone(), &note, Some(Style { link: true, ..Style::default() }));
-            out.links.push((at..at + note.len(), format!("#fn-{}", &c.label[1..])));
+            let style = Some(Style { link: true, ..Style::default() });
+            cuts.push(Cut { range: c.open.clone(), with: format!("[{n}]"), style });
+            links.push((c.open.clone(), format!("#fn-{}", &c.label[1..])));
+            made = true;
+        } else if holds[k] || holds_link(words.clone()) {
+            holds[k] = true;
+            // `[words][label]`: its `[label]` alone is a reference.
+            let named = c.close.start + 2..c.close.end.saturating_sub(1);
+            if at(&c.close).starts_with("][")
+                && !at(&named).trim().is_empty()
+                && let Some(to) = defs.links.get(&label(at(&named)))
+            {
+                cuts.push(Cut { range: named.start - 1..named.start, with: String::new(), style: None });
+                cuts.push(Cut { range: named.end..named.end + 1, with: String::new(), style: None });
+                links.push((named, to.clone()));
+            }
         } else if let Some(to) = defs.links.get(&c.label) {
-            replace(&mut out, c.close.clone(), "", None);
-            replace(&mut out, c.open.clone(), "", None);
-            let words = c.open.start..c.close.start - c.open.len();
-            if words.is_empty() {
-                continue;
+            cuts.push(Cut { range: c.open.clone(), with: String::new(), style: None });
+            cuts.push(Cut { range: c.close.clone(), with: String::new(), style: None });
+            if !words.is_empty() {
+                if c.picture {
+                    pictures.push((words.clone(), to.clone()));
+                }
+                links.push((words, to.clone()));
+                made = true;
             }
-            if c.picture {
-                out.pictures.push((words.clone(), to.clone()));
-            }
-            out.links.push((words, to.clone()));
+        }
+        if (made || holds[k])
+            && let Some(p) = parent[k]
+        {
+            holds[p] = true;
         }
     }
+    // The cuts do not overlap: a note holds nothing, a link no other link, and a label stands after its words.
+    cuts.sort_by_key(|c| c.range.start);
+    // The text, and how far each cut moves what is after it (the bytes it adds, less those it takes).
+    let mut text = String::with_capacity(s.len());
+    let mut moved_by = Vec::with_capacity(cuts.len());
+    let (mut from, mut by) = (0usize, 0isize);
+    for c in &cuts {
+        text.push_str(at(&(from..c.range.start)));
+        text.push_str(&c.with);
+        from = c.range.end;
+        by += c.with.len() as isize - c.range.len() as isize;
+        moved_by.push(by);
+    }
+    text.push_str(&s[from.min(s.len())..]);
+    // A place of the text as written in the text made: a place inside what a cut takes goes to the cut's start.
+    let place = |p: usize| -> usize {
+        let n = cuts.partition_point(|c| c.range.start < p);
+        if n == 0 {
+            return p;
+        }
+        let before = if n >= 2 { moved_by[n - 2] } else { 0 };
+        let c = &cuts[n - 1];
+        if p >= c.range.end {
+            (p as isize + moved_by[n - 1]) as usize
+        } else {
+            (c.range.start as isize + before) as usize
+        }
+    };
+    let range = |r: &Range<usize>| place(r.start)..place(r.end);
+    #[cfg(test)]
+    RESOLVED.with(|w| w.set(w.get() + s.len() + text.len() + t.spans.len() + t.links.len() + cuts.len()));
+    // The runs, in order, a note's number a run of its own: its style and the words' around it.
+    let mut put = cuts
+        .iter()
+        .filter_map(|c| {
+            let start = place(c.range.start);
+            Some((start..start + c.with.len(), c.style?))
+        })
+        .peekable();
+    let mut spans = Vec::with_capacity(t.spans.len() + cuts.len());
+    for (r, st) in t.spans.iter().map(|(r, st)| (range(r), *st)).filter(|(r, _)| !r.is_empty()) {
+        while let Some((p, style)) = put.next_if(|(p, _)| p.end <= r.start) {
+            spans.push((p, style));
+        }
+        let mut from = r.start;
+        while let Some((p, style)) = put.next_if(|(p, _)| p.start < r.end) {
+            if from < p.start {
+                spans.push((from..p.start, st));
+            }
+            from = p.end;
+            spans.push((p, Style { bold: st.bold, italic: st.italic, strike: st.strike, ..style }));
+        }
+        if from < r.end {
+            spans.push((from..r.end, st));
+        }
+    }
+    spans.extend(put);
+    let mut out = Text {
+        text,
+        spans,
+        links: t.links.iter().map(|(r, to)| (range(r), to.clone())).collect(),
+        pictures: t.pictures.iter().map(|(r, to)| (range(r), to.clone())).collect(),
+        cited: Vec::new(),
+    };
+    out.links.extend(links.iter().map(|(r, to)| (range(r), to.clone())));
+    out.pictures.extend(pictures.iter().map(|(r, to)| (range(r), to.clone())));
     out.links.sort_by_key(|(r, _)| r.start);
     out.pictures.sort_by_key(|(r, _)| r.start);
     out
@@ -1345,6 +1609,10 @@ mod tests {
         "> [!WARNING] Mind\n> it **now**\n>\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n>\n> ```sh\n> rm x\n> ```\n> > deeper\nlazy\n\nout",
         "- [ ] todo ~~old~~ ~new~\n- [x] done\n  | k | v |\n  |---|---|\n  | a | b |\n\n  ```\n  in item\n  ```\n- after",
         "See [the docs][d] and [Docs] and [^1], a[i][j].\n\n[d]: https://x.dev/a \"T\"\n[docs]: <b.md>\n[^1]: A note\ngoing on.\n[^2]: Two\n\nend",
+        "Logs:\n\n[INFO]: server started\n[WARN]: disk low\n\n[a]: /x (T)\n[b]: /y and words",
+        "> one\n> two\nlazy\n> three\n>\n> four\n- item\n> again\n> > deep\n> > > deeper\n> back\n\n> [!TIP]\n> tip\n```\nx\n```",
+        "> [!CAUTION] Title **here**\n> - a\n> - b\n>   more\n>\n> ```\n> code\n> ```\n> | a |\n> |---|\n> | 1 |\n#",
+        "> > > > > > > > > > ten\n> > > > > > > > > > deep\n> > > > > > > > > more\n\n>\n>",
     ];
 
     #[test]
@@ -1456,6 +1724,156 @@ mod tests {
         assert_eq!(shown.text, "Said[2] and[1], not[^c].");
         assert_eq!(shown.links, [(4..7, "#fn-b".to_string()), (11..14, "#fn-a".to_string())]);
         assert_eq!(runs(&shown), [("[2]", LINK), ("[1]", LINK)]);
+    }
+
+    /// A text's runs, links and pictures all within it, each at letters' edges; its runs in order, apart.
+    fn whole(t: &Text) {
+        let ok = |r: &Range<usize>| r.start <= r.end && t.text.get(r.clone()).is_some();
+        let ranges = t.spans.iter().map(|(r, _)| r).chain(t.links.iter().map(|(r, _)| r));
+        for r in ranges.chain(t.pictures.iter().map(|(r, _)| r)) {
+            assert!(ok(r), "{r:?} of {:?}", t.text);
+        }
+        assert!(t.spans.windows(2).all(|w| w[0].0.end <= w[1].0.start), "{:?}", t.spans);
+    }
+
+    /// The words each link of a text leads from, and where.
+    fn linked(t: &Text) -> Vec<(&str, &str)> {
+        t.links.iter().map(|(r, to)| (&t.text[r.clone()], to.as_str())).collect()
+    }
+
+    #[test]
+    fn a_reference_inside_another_leads_where_it_is_defined_and_the_other_is_as_written_but_its_label() {
+        let defs = defs_of("[b]: /b\n[d]: /d\n[^1]: one");
+        for (src, text, links) in [
+            ("[a [b]é][d]", "[a bé]d", vec![("b", "/b"), ("d", "/d")]),
+            ("[é[^1]][d]", "[é[1]]d", vec![("[1]", "#fn-1"), ("d", "/d")]),
+            ("[a [b] c][d]", "[a b c]d", vec![("b", "/b"), ("d", "/d")]),
+            ("x [a *[b]* c][d] y [b]", "x [a b c]d y b", vec![("b", "/b"), ("d", "/d"), ("b", "/b")]),
+            ("[a [b](/u) c][d]", "[a b c]d", vec![("b", "/u"), ("d", "/d")]),
+            ("[a [x] c][d] and [é][b]", "a [x] c and é", vec![("a [x] c", "/d"), ("é", "/b")]),
+            ("[a [b]][]", "[a b][]", vec![("b", "/b")]),
+        ] {
+            let t = resolve(&inline(src), &defs);
+            whole(&t);
+            assert_eq!((t.text.as_str(), linked(&t)), (text, links), "{src}");
+        }
+        // In a table's cell too.
+        let blocks = parse("| h |\n|---|\n| [a [b]é][d] |\n\n[b]: /b\n[d]: /d");
+        let Block::Table { rows, .. } = &blocks[0] else { panic!("{blocks:?}") };
+        let t = resolve(&rows[0][0], &defs_of("[b]: /b\n[d]: /d"));
+        whole(&t);
+        assert_eq!(t.text, "[a bé]d");
+        // A note's number in bold words is bold too, and the words around it stay bold.
+        let t = resolve(&inline("**see[^1] this**"), &defs);
+        assert_eq!(runs(&t), [("see", BOLD), ("[1]", Style { link: true, ..BOLD }), (" this", BOLD)]);
+    }
+
+    #[test]
+    fn references_however_written_and_nested_resolve_to_a_text_cut_at_letters_edges() {
+        let defs = defs_of("[a]: /a\n[b]: /b\n[é]: /e\n[^1]: n\n[^é]: m");
+        let parts = ["[", "]", "a", "[b]", "é", "[^1]", "][a]", "*", "`", " ", "!", "](/x)", "~~"];
+        // Every text of up to four parts.
+        let mut texts = vec![String::new()];
+        for _ in 0..4 {
+            texts = texts.iter().flat_map(|t| parts.iter().map(move |p| format!("{t}{p}"))).collect();
+            for t in &texts {
+                for d in [&defs, &Definitions::default()] {
+                    whole(&resolve(&inline(t), d));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn references_resolve_in_time_that_grows_as_the_text_does() {
+        let work = |n: usize, one: &str| {
+            let t = inline(&one.repeat(n));
+            let defs = defs_of("[x]: /x\n[^1]: n");
+            let before = RESOLVED.with(std::cell::Cell::get);
+            let got = resolve(&t, &defs);
+            whole(&got);
+            (RESOLVED.with(std::cell::Cell::get) - before, got.links.len())
+        };
+        for one in ["[^1] ", "[x] ", "**[x]** "] {
+            let ((small, a), (large, b)) = (work(2_000, one), work(4_000, one));
+            assert_eq!((a, b), (2_000, 4_000), "{one}");
+            assert!(large <= small * 5 / 2, "{one}: {small} for 2,000, {large} for 4,000");
+            assert!(large <= 40 * 4_000 * one.len(), "{one}: {large} for 4,000");
+        }
+    }
+
+    #[test]
+    fn a_line_like_a_definition_but_with_words_after_its_address_is_words() {
+        let blocks = parse("[INFO]: server started\n[WARN]: disk low");
+        assert!(matches!(&blocks[..], [Block::Paragraph(t)] if t.text == "[INFO]: server started [WARN]: disk low"));
+        let blocks = parse("Logs:\n\n[INFO]: server started");
+        assert!(matches!(&blocks[..], [_, Block::Paragraph(t)] if t.text == "[INFO]: server started"), "{blocks:?}");
+        for (line, to) in [
+            ("[a]: /x", "/x"),
+            ("[a]: /x \"A title\"", "/x"),
+            ("[a]: /x 'A title'", "/x"),
+            ("[a]: /x (A title)", "/x"),
+            ("[a]: <a b.md> \"T\"", "a b.md"),
+        ] {
+            assert_eq!(parse(line), [Block::Definition { label: "a".into(), to: to.into() }], "{line}");
+        }
+        for line in ["[a]: /x and more", "[a]: /x \"open", "[a]: <a b", "[a]:"] {
+            assert!(matches!(&parse(line)[..], [Block::Paragraph(_)]), "{line}");
+        }
+    }
+
+    #[test]
+    fn struck_runs_that_never_end_are_looked_for_once() {
+        let work = |text: &str| {
+            let before = TILDES.with(std::cell::Cell::get);
+            inline(text);
+            TILDES.with(std::cell::Cell::get) - before
+        };
+        for one in ["~a ", "~/x ", "~~a "] {
+            let (small, large) = (work(&one.repeat(5_000)), work(&one.repeat(10_000)));
+            assert!(large <= 2 * one.len() * 10_000, "{one}: {large} bytes looked through for 10,000");
+            assert!(large <= small * 5 / 2, "{one}: {small} for 5,000, {large} for 10,000");
+        }
+        // And read as when looked for each time: every text of up to seven of these.
+        let alphabet = ["~", "~~", "a", " ", "\\", "`", "*", "["];
+        let mut texts = vec![String::new()];
+        for _ in 0..6 {
+            texts = texts.iter().flat_map(|t| alphabet.iter().map(move |p| format!("{t}{p}"))).collect();
+            for t in &texts {
+                let memo = inline(t);
+                MEMO.with(|m| m.set(false));
+                let each = inline(t);
+                MEMO.with(|m| m.set(true));
+                assert_eq!(memo, each, "{t:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_quote_streamed_is_read_on_from_where_it_was_and_reads_as_the_whole_text_does() {
+        let callout: String = std::iter::once("> [!NOTE] Mind\n".to_string())
+            .chain((0..2_000).map(|k| match k % 50 {
+                10 => format!("> - item {k} with **bold**\n>\n"),
+                20 => format!("> > deeper {k}\n>\n"),
+                _ => format!("> line {k} of the callout goes on\n>\n"),
+            }))
+            .collect();
+        let plain: String = (0..2_000).map(|k| format!("line {k} of the callout goes on\n\n")).collect();
+        let read = |all: &str| {
+            let mut stream = Stream::default();
+            let before = READ.with(std::cell::Cell::get);
+            let (mut end, mut last) = (0, Vec::new());
+            while end < all.len() {
+                end = (end + 16).min(all.len());
+                last = stream.read(&all[..end]);
+            }
+            assert_eq!(last.into_iter().map(|b| (*b).clone()).collect::<Vec<_>>(), parse(all));
+            READ.with(std::cell::Cell::get) - before
+        };
+        let (quoted, prose) = (read(&callout), read(&plain));
+        // Some 2 to 4 times the text, as paragraphs are; read again whole each time, some thousand times.
+        assert!(quoted < callout.len() * 8, "{quoted} bytes read for a callout of {}", callout.len());
+        println!("{quoted} bytes read for a callout of {}; {prose} for {} of paragraphs", callout.len(), plain.len());
     }
 
     #[test]
