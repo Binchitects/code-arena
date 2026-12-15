@@ -29,7 +29,9 @@ impl Checker for SessionChecker {
     }
 
     async fn condition(&self, text: &str, persons: bool) -> (bool, String) {
-        let t = ca_agent::task::TaskTool::new(self.crew.clone());
+        // A crew of its own: the check is not one of the sub-agents a message in team mode may start.
+        let own = self.crew.lock().ok().and_then(|c| c.clone()).map(ca_agent::task::Crew::without_team);
+        let t = ca_agent::task::TaskTool::new(std::sync::Arc::new(std::sync::Mutex::new(own)));
         // A condition the person wrote takes its `@files` with it.
         let t = if persons { t.of_the_persons_words() } else { t };
         let o = t

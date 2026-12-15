@@ -228,7 +228,7 @@ fn bases(sh: &Shared) {
 fn begin(sh: &Shared, m: &Value) {
     let base = m["base"].as_str().map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
     let k = kept(sh);
-    let crew = sh.crew.lock().ok().and_then(|c| c.clone());
+    let crew = sh.crew.lock().ok().and_then(|c| c.clone()).map(ca_agent::task::Crew::without_team);
     let run = {
         let mut st = lock(&k);
         if st.status == "running" {

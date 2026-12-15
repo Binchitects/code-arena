@@ -1410,6 +1410,7 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
         }
         "thinking" => {
             p.agent.thinking = ca_llm::Thinking::parse(m["level"].as_str().unwrap_or(""));
+            session::fit_unreached(p);
             send(out, status(p, sh));
         }
         // Team mode on or off for this session (`agent.teamMode` is where it starts).

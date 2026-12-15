@@ -203,7 +203,10 @@ fn start(
                     // Its own crew: nobody watches it, so it reads only, or edits as far as the session's mode
                     // allows now. What would ask waits for the person's answer where they can give one, and is
                     // refused where not (no command a kept rule or an "always" does not cover).
-                    let Some(mut own) = s.crew.lock().ok().and_then(|c| c.clone()) else { continue };
+                    let Some(mut own) = s.crew.lock().ok().and_then(|c| c.clone()).map(ca_agent::task::Crew::without_team)
+                    else {
+                        continue;
+                    };
                     let mode = unattended(own.policy.mode(), edits);
                     own.policy.force(mode);
                     own.gateway.unattended();

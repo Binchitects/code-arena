@@ -405,6 +405,7 @@ pub fn work_as(p: &mut Prepared, sync: &ca_sync::ChatSync, chosen: &ca_arena::pr
     }
     if let Some(t) = chosen.thinking.clone().filter(|t| !t.is_empty()) {
         p.agent.thinking = ca_llm::Thinking::parse(&t);
+        crate::session::fit_unreached(p);
     }
     let skills: Vec<String> = match &chosen.skills {
         Some(Value::Array(a)) => {

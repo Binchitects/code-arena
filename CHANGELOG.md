@@ -106,10 +106,10 @@ Sections used:
   comes with the first file or diff opened and goes with the last tab closed. A Workflow layout kept by 1.6 gets
   this too; a layout chosen with the Move Pane commands is kept as chosen, and Coding mode is as it was.
 - **No icon for Code Arena's window in the Linux taskbar.** GNOME on Wayland shows a window's icon only from the applications menu's entry named by the window's id (`code-arena`), which only `code-arena install` wrote, and the install script does not run it. An entry an older `code-arena install` wrote stayed as it was, with `Icon=utilities-terminal` and no icon files. The IDE now makes them right as it starts: it writes the entry and the icons again when the entry is an older install's, and adds them (`~/.local/share/applications/code-arena.desktop` and the `hicolor` icons) when there is none and `install` was never run, once, so `code-arena uninstall` stays undone. An entry of your own is left as it is, and a build's program (in a cargo `target` folder) writes nothing. No desktop shortcut or file manager menu is added; `code-arena install` still adds those.
-- **Claude 4.6 and later asked to think were refused.** Any level of thinking on such a model through your own
-  Anthropic key was sent as a token budget, which Claude 4.7 and later refuse (400). They are now sent adaptive
+- **Anthropic's 4.6 and later models asked to think were refused.** Any level of thinking on such a model through
+  your own Anthropic key was sent as a token budget, which its 4.7 and later models refuse (400). They are now sent adaptive
   thinking with the level as its effort (`xhigh` and `max` where the model takes them, the nearest lower one where
-  it does not), and 4.7 and later show their thinking summarized. Off sends nothing: on Claude 5 models that think
+  it does not), and 4.7 and later show their thinking summarized. Off sends nothing: on its 5 models that think
   by themselves, it does not stop them. Older models keep the budget.
 - **A level chosen for some providers was dropped without a word.** A server of your own (vLLM, llama.cpp,
   LiteLLM), DeepSeek, OpenRouter, Mistral and Ollama were sent no level whatever was chosen. Their models now offer

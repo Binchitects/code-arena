@@ -476,7 +476,7 @@ pub fn anthropic_body(body: &Value, model: &str, thinking: &crate::Thinking) -> 
     }
     match (thinking, crate::thinking::anthropic(model)) {
         (crate::Thinking::Level(l), crate::thinking::Anthropic::Adaptive { display, .. }) => {
-            // Claude 4.6 and later: the budget form is refused (4.7 on), the effort is the level, clamped to one the
+            // Anthropic's 4.6 and later models: the budget form is refused (4.7 on), the effort is the level, clamped to one the
             // family takes.
             let offered = crate::thinking::words(&crate::thinking::anthropic_levels(model));
             let offered: Vec<&str> = offered.iter().map(String::as_str).collect();
@@ -631,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_4_6_and_later_think_adaptively_with_an_effort_they_take() {
+    fn anthropics_4_6_and_later_think_adaptively_with_an_effort_they_take() {
         let body = json!({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1000});
         let a = anthropic_body(&body, "claude-opus-4-8", &Thinking::Level("xhigh".into()));
         assert_eq!(a["thinking"], json!({"type": "adaptive", "display": "summarized"}));

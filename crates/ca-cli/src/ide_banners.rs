@@ -72,6 +72,7 @@ pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
     let providers = crate::session::Account::kept(&app.paths.data, &of).providers;
     let arena = drv.arena.clone().filter(|_| app.edition() == ca_settings::Edition::Managed);
     let compact = !app.settings.given(&ca_settings::schema::COMPACT_AT);
+    let theirs = gateway.providers().next().is_some();
     let (kept2, post) = (kept.clone(), drv.post.clone());
     kept.listing.store(true, Ordering::Release);
     let asking = rt.spawn(async move {
@@ -87,8 +88,11 @@ pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
         // while the models are still being listed.
         let allows = |a: bool| put(crate::session::Told { of: of.clone(), providers: Some(a), ..Default::default() });
         let compacting = arena.clone().filter(|_| compact);
+        // Without providers of the person's, Arena's chat config is asked for its levels of thinking alone: beside the
+        // models, which do not wait for it.
+        let configuring = arena.clone().filter(|_| !theirs);
         let listed = async {
-            let told = crate::session::ask_account(of.clone(), arena, gateway, false, providers, allows).await;
+            let told = crate::session::ask_account(of.clone(), arena, gateway, false, providers, false, allows).await;
             kept2.listing.store(false, Ordering::Release);
             put(told);
         };
@@ -99,7 +103,14 @@ pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
                 put(crate::session::Told { of: of.clone(), compact_at: Some(c), ..Default::default() });
             }
         };
-        tokio::join!(listed, compacted);
+        let levels = async {
+            let Some(a) = configuring else { return };
+            let said = crate::session::arena_config(&a).await;
+            if let Some(t) = said.as_ref().and_then(ca_llm::thinking::Arena::from_config) {
+                put(crate::session::Told { of: of.clone(), thinking: Some(t), ..Default::default() });
+            }
+        };
+        tokio::join!(listed, compacted, levels);
     });
     *lock(&kept.asking) = Some(asking);
 }
@@ -115,11 +126,23 @@ pub fn answered(ctx: &mut Ctx<'_>, told: crate::session::Told) {
 /// A fresh answer kept, taken into the session (`session::take_account`) and told. Only what changed is said: the
 /// faces' list (when the models were answered), then the model, the window and the banner.
 fn took(ctx: &mut Ctx<'_>, told: crate::session::Told) {
-    // The compaction point alone, come after the models: only the window's moves, not the tools or the notes' room.
-    if let (None, None, Some(said)) = (&told.listed, told.providers, told.compact_at) {
+    // The compaction point or Arena's levels of thinking alone, come after the models: only the window's moves (not
+    // the tools or the notes' room), and the models' levels.
+    if let (None, None) = (&told.listed, told.providers) {
+        let (said, thinking) = (told.compact_at, told.thinking.clone());
         told.keep(&ctx.app.paths.data);
         let was = crate::ide::status(ctx.p, ctx.sh);
-        crate::session::take_compact_at(ctx.app, ctx.p, said);
+        if let Some(said) = said {
+            crate::session::take_compact_at(ctx.app, ctx.p, said);
+        }
+        if let Some(t) = thinking {
+            crate::session::take_thinking(ctx.p, t);
+            let listed = ctx.p.listed.clone();
+            let infos = ctx.sh.kept.of::<crate::ide_chat::pickers::Infos>().all();
+            if !listed.is_empty() && listed != infos {
+                tell_models(ctx, listed);
+            }
+        }
         let now = crate::ide::status(ctx.p, ctx.sh);
         if now != was {
             send(&ctx.sh.out, now);

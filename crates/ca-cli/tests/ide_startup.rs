@@ -387,6 +387,29 @@ async fn no_message_goes_to_ones_own_provider_before_arena_has_said_whether_it_m
 }
 
 #[tokio::test]
+async fn arenas_levels_of_thinking_said_after_its_models_reach_the_page() {
+    let (home, folder) = home_and_folder();
+    let server = gateway_with_qwen().await;
+    let arena = MockServer::start().await;
+    let config = json!({"presets": [{"level": "xhigh", "label": "Deep think"}, {"level": "medium", "label": "Balanced"},
+        {"level": "off", "label": "No thinking"}], "defaultThinking": "medium"});
+    Mock::given(path("/api/code-arena/config"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(config).set_delay(Duration::from_secs(2)))
+        .mount(&arena)
+        .await;
+    let (_child, mut page) = ide_on(home.path(), folder.path(), &arena.uri(), &server.uri(), Some("qwen")).await;
+    let page = &mut page;
+    let labelled = |v: &Value| {
+        v["model_info"].as_array().into_iter().flatten().any(|m| {
+            m["id"] == "qwen" && m["default_thinking"] == "medium" && m["levels"].to_string().contains("Balanced")
+        })
+    };
+    // The models, listed at once, come first; Arena's presets, said 2 s later, after them.
+    let told = until(page, |v| labelled(v)).await;
+    assert_eq!(told["type"], "settings_changed", "{told}");
+}
+
+#[tokio::test]
 async fn ones_own_providers_are_given_back_when_neither_arena_nor_the_gateway_answers() {
     let (home, folder) = home_and_folder();
     let server = MockServer::start().await;

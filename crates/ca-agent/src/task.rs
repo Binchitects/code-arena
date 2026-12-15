@@ -59,6 +59,13 @@ pub struct Crew {
 }
 
 impl Crew {
+    /// The crew for work that is not the model's own `task` call (the person's tasks, loops, a goal's check, a
+    /// review): it starts sub-agents outside the message's team-mode count, and offers no checker.
+    pub fn without_team(mut self) -> Crew {
+        self.team = None;
+        self
+    }
+
     /// A sub-agent's calls that could not ask, kept for the run (each once).
     pub fn keep_refused(&self, refused: &[Refused]) {
         if let Ok(mut kept) = self.refused.lock() {
@@ -848,6 +855,10 @@ mod tests {
         assert!(team.take(), "the message's one sub-agent");
         let out = tool.run(json!({"description": "d", "prompt": "check it", "agent": "verify"}), &ctx).await;
         assert!(out.is_error && out.text.contains("start 1 sub-agents"), "{}", out.text);
+        // Work that is not the model's own call (the person's task, a loop, a goal's check) is not counted.
+        let own = crew(Some(team.clone())).without_team();
+        assert!(own.team.is_none());
+        assert!(!TaskTool::new(Arc::new(Mutex::new(Some(own)))).def().description.contains("verify"));
     }
 
     #[test]

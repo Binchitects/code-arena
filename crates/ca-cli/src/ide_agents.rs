@@ -530,7 +530,8 @@ fn new_task(sh: &Shared, m: &Value) -> Value {
         Ok(a) => a,
         Err(e) => return json!({"type": "agent_task_new", "error": e}),
     };
-    let Some(crew) = sh.crew.lock().ok().and_then(|c| c.clone()) else {
+    // The person's own task is not one of the sub-agents a message in team mode may start.
+    let Some(crew) = sh.crew.lock().ok().and_then(|c| c.clone()).map(ca_agent::task::Crew::without_team) else {
         return json!({"type": "agent_task_new", "error": "Sub-agents are not set up in this session."});
     };
     // The session's mode as it is now: the crew is given each change of it (`session::set_mode`).

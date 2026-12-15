@@ -254,11 +254,12 @@ pub async fn ask_account(
     mut gateway: ca_llm::Gateway,
     compact: bool,
     providers: Option<bool>,
+    beside: bool,
     allows: impl FnOnce(bool),
 ) -> Told {
     let theirs = gateway.providers().next().is_some();
     // Arena's chat config says whether the person's providers may be used (the models listed wait for it only when
-    // there are some) and its levels of thinking (never waited for: asked beside the models).
+    // there are some) and its levels of thinking (asked beside the models, when `beside`: the IDE asks it apart).
     let config = async { arena_config(arena.as_ref().filter(|_| theirs)?).await };
     let listed = async {
         let config = config.await;
@@ -271,20 +272,10 @@ pub async fn ask_account(
         }
         (allowed, config, gateway.models().await.ok())
     };
-    let beside = async { arena_config(arena.as_ref().filter(|_| !theirs)?).await };
+    let beside = async { arena_config(arena.as_ref().filter(|_| beside && !theirs)?).await };
     let compact_at = async { ask_compact_at(arena.as_ref().filter(|_| compact)?).await };
-    // The config asked beside is taken only while the rest is still asked: a slow Arena never makes the account
-    // wait for it (its levels kept from before serve until it answers in time).
-    let main = async { tokio::join!(listed, compact_at) };
-    tokio::pin!(main, beside);
-    let mut said = None;
-    let ((providers, config, listed), compact_at) = loop {
-        tokio::select! {
-            out = &mut main => break out,
-            b = &mut beside, if said.is_none() => said = Some(b),
-        }
-    };
-    let thinking = config.or(said.flatten()).as_ref().and_then(ca_llm::thinking::Arena::from_config);
+    let ((providers, config, listed), beside, compact_at) = tokio::join!(listed, beside, compact_at);
+    let thinking = config.or(beside).as_ref().and_then(ca_llm::thinking::Arena::from_config);
     Told { of, listed, providers, compact_at, thinking }
 }
 
@@ -441,6 +432,14 @@ pub fn take_compact_at(app: &App, p: &mut Prepared, said: Option<i64>) {
     }
 }
 
+/// Arena's levels of thinking, said after its models: its models' levels and what Default sends them, for the
+/// session and its sub-agents.
+pub fn take_thinking(p: &mut Prepared, said: ca_llm::thinking::Arena) {
+    p.agent.gateway.set_arena_thinking(Some(said));
+    p.listed = p.agent.gateway.with_levels(std::mem::take(&mut p.listed));
+    refresh_crew(p, p.ui);
+}
+
 /// A fresh account taken into the session: the person's providers as Arena allows them now, the first model listed
 /// when the session had none (or one defaulted from the models kept that the gateway no longer lists), and the window
 /// as the list describes the model; the sub-agents take it too. Says whether the model was chosen here.
@@ -465,6 +464,7 @@ pub fn take_account(app: &App, p: &mut Prepared, account: &Account) -> bool {
         p.agent.model = model;
     }
     p.listed = p.agent.gateway.with_levels(account.listed.clone());
+    fit_unreached(p);
     let learned = p.agent.window.chars_per_token;
     let (window, said) = window_for(app, &p.agent.gateway, &p.agent.model, &p.listed, account.compact_at);
     p.agent.window = window;
@@ -807,6 +807,7 @@ fn tell_plan_kept(agent: &mut Agent) {
 /// Before a turn: what the web added comes in (said, and read again by the model), and the chat is held.
 pub async fn begin_turn(p: &mut Prepared, ui: crate::ui::Ui, words: &str) {
     p.late_compact = p.late_compact.take().and_then(|late| late.take_into(&mut p.agent.window));
+    fit_unreached(p);
     p.agent.team = team_for(p);
     fit_tool_set(&mut p.agent, &mut p.held);
     tell_plan_kept(&mut p.agent);
@@ -852,6 +853,14 @@ fn team_for(p: &mut Prepared) -> Option<ca_agent::team::Team> {
 }
 
 /// The level of thinking fitted to the model in force, once it changed (see [`fitted`]).
+/// A level no level of the model reaches (it offers none: its provider is sent none) is the model's own, so that
+/// none is said to be in force. Other levels stay as set, the model's levels being fitted only when it is switched to.
+pub fn fit_unreached(p: &mut Prepared) {
+    if levels_of(p, &p.agent.model).is_some_and(<[_]>::is_empty) {
+        p.agent.thinking = ca_llm::Thinking::Default;
+    }
+}
+
 pub fn fit_thinking(p: &mut Prepared) {
     p.agent.thinking = fitted(&p.agent.thinking, levels_of(p, &p.agent.model));
 }
@@ -1832,7 +1841,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
             let compact = !app.settings.given(&schema::COMPACT_AT);
             let asking =
                 arena.clone().filter(|_| compact).map(|a| tokio::spawn(async move { ask_compact_at(&a).await }));
-            let told = ask_account(of.clone(), arena, gateway.clone(), false, kept.providers, |_| {}).await;
+            let told = ask_account(of.clone(), arena, gateway.clone(), false, kept.providers, true, |_| {}).await;
             told.clone().keep(&app.paths.data);
             if let Some(asking) = asking {
                 let (said, data) = (Arc::new(Mutex::new(None)), app.paths.data.clone());
@@ -2209,6 +2218,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     if prepared.resumed.is_some() {
         prepared.agent.load_again();
     }
+    fit_unreached(&mut prepared);
     refresh_crew(&mut prepared, ui);
     // SessionStart: what the person's hooks say goes to the model first.
     if prepared.agent.hooks.has("SessionStart") {
@@ -2698,7 +2708,7 @@ mod tests {
                 .expect("provider");
         gateway.set_providers(vec![(local, ca_core::Secret::new("sk-local"))]);
         let early = Mutex::new(None);
-        let told = ask_account("a".into(), Some(arena), gateway, false, kept, |a| {
+        let told = ask_account("a".into(), Some(arena), gateway, false, kept, true, |a| {
             *early.lock().expect("early") = Some(a);
         })
         .await;
@@ -2787,20 +2797,20 @@ mod tests {
         use ca_llm::Thinking;
         use ca_llm::thinking::Level;
         let of = |w: &[&str]| w.iter().map(|l| Level::new(l)).collect::<Vec<_>>();
-        let claude46 = of(&["off", "low", "medium", "high", "max"]);
+        let anthropic46 = of(&["off", "low", "medium", "high", "max"]);
         let level = |l: &str| Thinking::Level(l.into());
-        assert_eq!(fitted(&level("xhigh"), Some(&claude46)), level("high"));
-        assert_eq!(fitted(&level("max"), Some(&claude46)), level("max"));
+        assert_eq!(fitted(&level("xhigh"), Some(&anthropic46)), level("high"));
+        assert_eq!(fitted(&level("max"), Some(&anthropic46)), level("max"));
         assert_eq!(fitted(&Thinking::Off, Some(&of(&["low", "high"]))), Thinking::Default, "no off: the model's own");
         assert_eq!(fitted(&level("high"), Some(&[])), Thinking::Default, "no level reaches it");
         assert_eq!(fitted(&level("xhigh"), None), level("xhigh"), "levels not known: kept");
-        assert_eq!(fitted(&Thinking::Default, Some(&claude46)), Thinking::Default);
-        assert_eq!(level_for("high", "m", Some(&claude46)), Ok(level("high")));
+        assert_eq!(fitted(&Thinking::Default, Some(&anthropic46)), Thinking::Default);
+        assert_eq!(level_for("high", "m", Some(&anthropic46)), Ok(level("high")));
         assert_eq!(level_for("default", "m", Some(&[])), Ok(Thinking::Default));
         assert_eq!(level_for("off", "m", Some(&[])), Ok(Thinking::Off));
         assert_eq!(
-            level_for("xhigh", "claude", Some(&claude46)),
-            Err("claude offers no thinking level xhigh: default, off, low, medium, high, max.".into())
+            level_for("xhigh", "opus", Some(&anthropic46)),
+            Err("opus offers no thinking level xhigh: default, off, low, medium, high, max.".into())
         );
         assert!(level_for("loud", "m", None).is_err());
         assert_eq!(level_for("max", "m", None), Ok(level("max")));

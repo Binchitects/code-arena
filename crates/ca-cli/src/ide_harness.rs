@@ -346,7 +346,7 @@ fn plugin_work(sh: &Shared, m: &Value) -> Result<String, String> {
 /// The session prepared again as it is (its rules for this session kept), so that what was changed is in force
 /// from the next message.
 async fn again(ctx: &mut Ctx<'_>) -> Result<(), String> {
-    let (rules, thinking) = (ctx.p.agent.policy.rules.clone(), ctx.p.agent.thinking.clone());
+    let (rules, thinking, team) = (ctx.p.agent.policy.rules.clone(), ctx.p.agent.thinking.clone(), ctx.p.team);
     let id = ctx.p.session.clone();
     let was = ctx.p.agent.ctx.sandbox.as_deref().map(|s| s.network);
     let stored = ctx.p.store.lock().ok().and_then(|s| s.summary(&id).ok()).is_some();
@@ -356,6 +356,7 @@ async fn again(ctx: &mut Ctx<'_>) -> Result<(), String> {
     ctx.p.agent.policy.rules.carry(&rules);
     crate::session::hold_network(ctx.p, &ctx.app.settings, was);
     ctx.p.agent.thinking = thinking;
+    ctx.p.team = team;
     Ok(())
 }
 

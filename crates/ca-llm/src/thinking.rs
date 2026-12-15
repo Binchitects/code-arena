@@ -162,8 +162,11 @@ pub fn anthropic_levels(model: &str) -> Vec<Level> {
 }
 
 /// The levels Anthropic's model list reports for a model (`capabilities.effort`), with Off where its family takes
-/// it; none when it reports none.
+/// it; none when it reports none, or the model is sent a budget (whose levels are not efforts: its family's).
 pub fn anthropic_reported(model: &str, m: &Value) -> Option<Vec<Level>> {
+    if anthropic(model) == Anthropic::Budget {
+        return None;
+    }
     let effort = m.get("capabilities")?.get("effort")?;
     if effort["supported"].as_bool() == Some(false) {
         return Some(Vec::new());
@@ -258,7 +261,10 @@ mod tests {
         );
         assert_eq!(anthropic_reported("claude-opus-4-8", &json!({"id": "x"})), None);
         let none = json!({"capabilities": {"effort": {"supported": false}}});
-        assert_eq!(anthropic_reported("claude-haiku-4-5", &none), Some(vec![]));
+        assert_eq!(anthropic_reported("claude-opus-4-8", &none), Some(vec![]));
+        // A model sent a budget takes no effort, yet thinks: its family's levels, not none.
+        assert_eq!(anthropic_reported("claude-haiku-4-5", &none), None);
+        assert!(!anthropic_levels("claude-haiku-4-5").is_empty());
     }
 
     #[test]
