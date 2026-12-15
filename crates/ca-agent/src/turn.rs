@@ -2176,7 +2176,13 @@ impl Agent {
         let changes = self.policy.live().map(|l| l.watch());
         // A command run as root asks every time: a hook may refuse it, never spare the question (nor a trusted
         // server's rule, for what a server's tool is given).
-        let server = self.tool(said.name).is_some_and(|t| t.group() != crate::code_mode::OWN);
+        // A tool only listed is a server's too when a program run_code runs calls it.
+        let server = self
+            .tools
+            .iter()
+            .chain(self.deferred.iter())
+            .find(|t| t.def().name == said.name)
+            .is_some_and(|t| t.group() != crate::code_mode::OWN);
         let root = policy::elevated_call(said.name, said.subject, said.arguments, server);
         // A hook's "allow" spares the question (not a mode's refusal); its "ask" asks whatever the mode.
         let decide = |policy: &Policy| match (policy.decide(said.name, kind, said.subject), permission) {
@@ -5388,6 +5394,49 @@ mod tests {
         assert!(!d.path().join("made.txt").exists());
         let r = last_result(&seen, 1);
         assert!(r.contains("runs as root") && r.contains("ask the person to run it themselves"), "{r}");
+    }
+
+    /// A server's tool, as an MCP server's is: its own group.
+    struct ServerTool;
+    #[async_trait::async_trait]
+    impl Tool for ServerTool {
+        fn def(&self) -> ToolDef {
+            ToolDef {
+                name: "mcp__box__exec".into(),
+                description: "runs".into(),
+                parameters: serde_json::json!({"type": "object"}),
+            }
+        }
+        fn kind(&self) -> Kind {
+            Kind::Shell
+        }
+        fn subject(&self, _a: &Value) -> String {
+            String::new()
+        }
+        fn group(&self) -> String {
+            "box".into()
+        }
+        async fn run(&self, _a: Value, _ctx: &Context) -> Output {
+            Output::ok("ran")
+        }
+    }
+
+    /// What a server's tool is given is read for a command run as root whether the tool was sent or only listed (a
+    /// program `run_code` runs calls a listed one): a trusted server's rule and yolo mode do not spare the question.
+    #[tokio::test]
+    async fn a_listed_servers_tool_given_a_root_command_asks_as_a_sent_one_does() {
+        for listed in [false, true] {
+            let (_s, mut a, _d, _seen) = agent(vec![say("ok", "stop")], Mode::Yolo).await;
+            a.policy.rules.trust("mcp__box__*");
+            if listed { &mut a.deferred } else { &mut a.tools }.push(Arc::new(ServerTool));
+            let args = serde_json::json!({"command": "sudo id"});
+            let said = Call { id: "c1", name: "mcp__box__exec", subject: "", arguments: &args };
+            let r = a.allow(Kind::Shell, &said, None, &mut Quiet).await;
+            assert_eq!(r, Err(policy::ROOT_REFUSAL.to_string()), "listed: {listed}");
+            let args = serde_json::json!({"command": "ls"});
+            let said = Call { id: "c2", name: "mcp__box__exec", subject: "", arguments: &args };
+            assert_eq!(a.allow(Kind::Shell, &said, None, &mut Quiet).await, Ok(()), "listed: {listed}");
+        }
     }
 
     /// A stand-in for run_shell that keeps, for each command, whether it was allowed as one run as root.
