@@ -72,6 +72,13 @@ Sections used:
   its own and does not decide by itself what is large: the model does, and answers a small question as before.
   Sub-agents keep the session's level of thinking.
 
+- **Hooks written for Claude Code or Codex read what they look for.** A call's file is also sent as an absolute
+  `tool_input.file_path` (a hook's rewrite of it is taken back as `path`), a Stop or SubagentStop's last words as
+  `last_assistant_message`, and a matcher may list names with commas (`Edit,Write`), beside Code Arena's own fields.
+  A handler of another type (`http`, `mcp_tool`, `prompt`, `agent`) does not run, and is now said as such (it read
+  as "has no command"); one that says `"onFailure": "block"` blocks the calls, prompts or commits it guards. A
+  hook's `if` and `async` are said as not read: the hook runs for every call it matches, and is waited for.
+
 ### :bug: Bugs fixed
 
 - **A command run as root could run unasked.** In yolo mode, under an allow rule, with run_shell set to Allow in

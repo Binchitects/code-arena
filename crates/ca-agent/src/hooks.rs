@@ -10,6 +10,11 @@
 //! and nothing waits on it. `"onFailure": "block"` (or `"failClosed": true`) makes any failure block, an exit code
 //! other than 0 and 2 too. What a hook says reaches the model [`MODEL_CHARS`] characters at most, each (PostToolUse's
 //! with the result's budget, the rest by a handle).
+//!
+//! For hooks written for other agents, a call's file is also sent as an absolute `file_path` (a rewrite of it is
+//! taken back as `path`), a stop's last words as `last_assistant_message`, and a matcher may list names with commas
+//! (`Edit,Write`). A handler of another type (`http`, `mcp_tool`, …) does not run: it is said, and with
+//! `onFailure: "block"` what it guards is blocked. Its `if` and `async` are said as not read.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -69,6 +74,9 @@ pub struct Hook {
     pub from: String,
     /// `onFailure`: whether its failing blocks (`Some(true)`), never does (`Some(false)`), or does where it guards.
     on_failure: Option<bool>,
+    /// A handler of a kind that does not run here (`http`, `mcp_tool`, `prompt`, `agent`), kept only because it says
+    /// `onFailure: "block"` where it guards: what it matches is blocked.
+    unrunnable: Option<String>,
 }
 
 impl Hook {
@@ -121,7 +129,7 @@ pub fn parse(v: &Value, from: &str) -> (Vec<Hook>, Vec<String>) {
         }
         for g in groups.as_array().into_iter().flatten() {
             let matcher = match g.get("matcher").and_then(Value::as_str).filter(|m| !m.is_empty() && *m != "*") {
-                Some(m) => match regex::Regex::new(&format!("^(?:{m})$")) {
+                Some(m) => match regex::Regex::new(&format!("^(?:{})$", listed(m))) {
                     Ok(re) => Some(re),
                     Err(e) => {
                         problems.push(format!("{from}: the matcher {m} does not read: {e}"));
@@ -131,14 +139,6 @@ pub fn parse(v: &Value, from: &str) -> (Vec<Hook>, Vec<String>) {
                 None => None,
             };
             for h in g.get("hooks").and_then(Value::as_array).into_iter().flatten() {
-                let Some(command) = h.get("command").and_then(Value::as_str).filter(|c| !c.trim().is_empty()) else {
-                    problems.push(format!("{from}: a {event} hook has no command"));
-                    continue;
-                };
-                if h.get("type").and_then(Value::as_str).is_some_and(|t| t != "command") {
-                    problems.push(format!("{from}: only command hooks run here ({event})"));
-                    continue;
-                }
                 let on_failure = match (h.get("onFailure").and_then(Value::as_str), h.get("failClosed")) {
                     (Some("block"), _) => Some(true),
                     (Some("continue"), _) => Some(false),
@@ -151,6 +151,42 @@ pub fn parse(v: &Value, from: &str) -> (Vec<Hook>, Vec<String>) {
                     (None, Some(Value::Bool(b))) => Some(*b),
                     (None, _) => None,
                 };
+                // Another agent's kind of handler: said, and kept only to block what it guards when it says so.
+                if let Some(kind) = h.get("type").and_then(Value::as_str).filter(|t| *t != "command") {
+                    let blocks = on_failure == Some(true) && GUARDS.contains(&event.as_str());
+                    problems.push(format!(
+                        "{from}: a {event} hook of type {kind} does not run here (only command hooks do){}",
+                        if blocks { ": it says onFailure \"block\", so what it matches is blocked" } else { "" }
+                    ));
+                    if blocks {
+                        out.push(Hook {
+                            event: event.clone(),
+                            matcher: matcher.clone(),
+                            command: format!("({kind} hook)"),
+                            program: String::new(),
+                            args: None,
+                            timeout: Duration::from_secs(1),
+                            from: from.to_string(),
+                            on_failure,
+                            unrunnable: Some(kind.to_string()),
+                        });
+                    }
+                    continue;
+                }
+                let Some(command) = h.get("command").and_then(Value::as_str).filter(|c| !c.trim().is_empty()) else {
+                    problems.push(format!("{from}: a {event} hook has no command"));
+                    continue;
+                };
+                // What would narrow it or leave it unwaited for is not read: it runs for all it matches, and is
+                // waited for.
+                if h.get("if").is_some_and(|v| !v.is_null()) {
+                    problems.push(format!(
+                        "{from}: a {event} hook's `if` is not read here: it runs for every call its matcher takes"
+                    ));
+                }
+                if h.get("async").is_some_and(|v| v.as_bool() != Some(false) && !v.is_null()) {
+                    problems.push(format!("{from}: a {event} hook's `async` is not read here: it is waited for"));
+                }
                 // No args, null or none in the list: the command is the shell's line.
                 let none = |a: &&Value| a.is_null() || a.as_array().is_some_and(Vec::is_empty);
                 let args = match h.get("args").filter(|a| !none(a)) {
@@ -175,11 +211,22 @@ pub fn parse(v: &Value, from: &str) -> (Vec<Hook>, Vec<String>) {
                     timeout: Duration::from_secs(h.get("timeout").and_then(Value::as_u64).unwrap_or(60).clamp(1, 600)),
                     from: from.to_string(),
                     on_failure,
+                    unrunnable: None,
                 });
             }
         }
     }
     (out, problems)
+}
+
+/// A matcher as a pattern: a list of tool names split by commas (as Claude Code writes `Edit,Write`) is read as
+/// those names; anything else as the pattern it is.
+fn listed(m: &str) -> String {
+    if m.contains(',') && m.chars().all(|c| c.is_alphanumeric() || "_-|, ".contains(c)) {
+        m.split([',', '|']).map(str::trim).filter(|n| !n.is_empty()).map(regex::escape).collect::<Vec<_>>().join("|")
+    } else {
+        m.to_string()
+    }
 }
 
 /// A hook as listings show it: a shell's line as written; with `args`, the program and each of them in quotes, with
@@ -273,10 +320,33 @@ impl Hooks {
             if let Some(t) = o.get("tool_name").and_then(Value::as_str).and_then(common_name) {
                 o.insert("common_tool_name".into(), json!(t));
             }
+            // The fields hooks written for other agents read, beside Code Arena's own.
+            if let Some(t) = o.get_mut("tool_input").and_then(Value::as_object_mut)
+                && !t.contains_key("file_path")
+                && let Some(path) = t.get("path").and_then(Value::as_str)
+            {
+                let at = self.cwd.join(path).display().to_string();
+                t.insert("file_path".into(), json!(at));
+            }
+            if !o.contains_key("last_assistant_message")
+                && let Some(last) = o.get("last_answer").or_else(|| o.get("report")).cloned()
+            {
+                o.insert("last_assistant_message".into(), last);
+            }
         }
+        let sent_file = input.pointer("/tool_input/file_path").cloned();
         // PostToolUse's words are bounded where they join the result, the rest kept by a handle.
         let fit = |text: &str| if event == "PostToolUse" { text.to_string() } else { fit(text) };
         for h in hooks {
+            if let Some(kind) = &h.unrunnable {
+                said.notes.push(format!("(A {event} hook of {} is of type {kind}, which does not run here)", h.from));
+                said.block = Some(format!(
+                    "{}'s {event} hook is of type {kind}, which does not run here, and it says onFailure \"block\"",
+                    h.from
+                ));
+                said.permission = None;
+                break;
+            }
             let ran = run_one(h, &self.cwd, &input, &self.project_vars).await;
             let (code, out, err) = (ran.code(), ran.out.as_str(), ran.err.as_str());
             // An answer cut short is none: it is a failure.
@@ -311,7 +381,7 @@ impl Hooks {
                 }
                 reason = reason.or(why);
                 if let Some(u) = specific.get("updatedInput").filter(|u| clean && u.is_object()) {
-                    said.updated_input = Some(u.clone());
+                    said.updated_input = Some(taken_back(u.clone(), sent_file.as_ref()));
                     if let Some(o) = input.as_object_mut() {
                         o.insert("tool_input".into(), u.clone());
                     }
@@ -368,6 +438,18 @@ impl Hooks {
         }
         said
     }
+}
+
+/// A rewritten call in Code Arena's words: `file_path` (as other agents name the file) is `path` when the hook changed
+/// it from the one it was sent, and dropped when it did not.
+fn taken_back(mut u: Value, sent_file: Option<&Value>) -> Value {
+    if let Some(o) = u.as_object_mut()
+        && let Some(file) = o.remove("file_path")
+        && Some(&file) != sent_file
+    {
+        o.insert("path".into(), file);
+    }
+    u
 }
 
 /// A hook's words as the model reads them: [`MODEL_CHARS`] at most, their start and their end past it (a PostToolUse
@@ -594,6 +676,60 @@ mod tests {
             json!({"Stop": [{"hooks": [{"command": "echo '{\"decision\":\"block\",\"reason\":\"run the tests first\"}'"}]}]}),
         );
         assert_eq!(h.run("Stop", "", json!({})).await.block.as_deref(), Some("run the tests first"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_fields_other_agents_read_are_sent_too_and_a_changed_file_path_is_taken_back() {
+        let at = std::env::temp_dir().join("a.txt").display().to_string();
+        let h = hooks(json!({
+            "PreToolUse": [{"matcher": "Edit", "hooks": [{"command": format!("grep -qF '\"file_path\":\"{at}\"' && exit 2 || exit 0")}]}],
+            "Stop": [{"hooks": [{"command": "grep -qF '\"last_assistant_message\":\"done\"' && exit 2 || exit 0"}]}]
+        }));
+        let call = json!({"tool_name": "edit_file", "tool_input": {"path": "a.txt"}});
+        assert!(h.run("PreToolUse", "edit_file", call).await.block.is_some(), "file_path, absolute");
+        assert!(h.run("Stop", "", json!({"last_answer": "done"})).await.block.is_some(), "last_assistant_message");
+        // A rewrite in another agent's words is taken back into Code Arena's: a path changed, or left as it was.
+        let moved = std::env::temp_dir().join("b.txt").display().to_string();
+        let rewrite = |u: Value| {
+            hooks(json!({"PreToolUse": [{"hooks": [says(json!({"hookSpecificOutput": {"updatedInput": u}}), 0)]}]}))
+        };
+        let s = rewrite(json!({"file_path": moved, "old": "x"}))
+            .run("PreToolUse", "edit_file", json!({"tool_name": "edit_file", "tool_input": {"path": "a.txt"}}))
+            .await;
+        assert_eq!(s.updated_input, Some(json!({"path": moved, "old": "x"})));
+        let s = rewrite(json!({"path": "a.txt", "file_path": at, "old": "y"}))
+            .run("PreToolUse", "edit_file", json!({"tool_name": "edit_file", "tool_input": {"path": "a.txt"}}))
+            .await;
+        assert_eq!(s.updated_input, Some(json!({"path": "a.txt", "old": "y"})));
+    }
+
+    #[test]
+    fn a_matcher_may_list_tool_names_with_commas() {
+        let (list, problems) =
+            parse(&json!({"PreToolUse": [{"matcher": "Edit, Write", "hooks": [{"command": "x"}]}]}), "p");
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(list[0].matches("edit_file") && list[0].matches("write_file") && !list[0].matches("read_file"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_handler_that_does_not_run_here_is_said_and_blocks_a_call_when_it_says_so() {
+        let v = json!({"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "http", "url": "https://example.invalid/check"},
+            {"type": "mcp_tool", "server": "s", "tool": "t", "onFailure": "block"}
+        ]}], "Stop": [{"hooks": [{"command": "true", "if": "Bash(git *)", "async": true}]}]});
+        let (list, problems) = parse(&v, "p");
+        assert_eq!(problems.len(), 4, "{problems:?}");
+        assert!(problems.iter().all(|p| !p.contains("has no command")), "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("http") && p.contains("does not run here")), "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("mcp_tool") && p.contains("blocked")), "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("`if`")) && problems.iter().any(|p| p.contains("`async`")));
+        assert_eq!(list.len(), 2, "the blocking one and the Stop hook");
+        let h = Hooks { list, cwd: std::env::temp_dir(), session: "s1".into(), project_vars: vec![] };
+        let s = h.run("PreToolUse", "run_shell", json!({"tool_name": "run_shell", "tool_input": {}})).await;
+        assert!(s.block.as_deref().is_some_and(|b| b.contains("mcp_tool")), "{s:?}");
+        assert_eq!(h.run("PreToolUse", "read_file", json!({})).await.block, None);
     }
 
     #[test]
