@@ -538,6 +538,22 @@ fn elevates_in(command: &str, depth: u8) -> bool {
     let mut runs_text = false;
     for (i, part) in s.parts.iter().enumerate() {
         let w = words(part);
+        // What this reading does not follow: the shell's own words and grouping (`if`, `do`, `!`, `{`, `(…)`, a
+        // function), a program named by a variable or a substitution, find's `-exec`, a one-line program another
+        // language runs. Asked about when the line names such a program anywhere.
+        let first = w.iter().find(|a| !a.split_once('=').is_some_and(|(n, _)| is_name(n)));
+        let interpreter = |a: &String| {
+            let n = base_name(a).to_ascii_lowercase();
+            let n = n.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+            matches!(n, "python" | "perl" | "ruby" | "node" | "nodejs" | "php" | "deno" | "bun" | "lua" | "osascript")
+        };
+        if first.is_some_and(|f| {
+            SHELL_WORDS.contains(&f.as_str()) || f.contains(['$', '`', '(', ')', '{', '}']) || interpreter(f)
+        }) || w.iter().any(|a| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"))
+            || part.trim_start().starts_with(['(', '{'])
+        {
+            runs_text = true;
+        }
         if w.iter()
             .zip(w.iter().skip(1))
             .any(|(a, b)| a.eq_ignore_ascii_case("-verb") && b.eq_ignore_ascii_case("runas"))
@@ -605,6 +621,12 @@ fn elevates_in(command: &str, depth: u8) -> bool {
     // Text a shell reads from the line, or a script the line wrote: asked about when any of its words names one.
     runs_text && names_elevator(command)
 }
+
+/// The shell's own words that begin a part, after which another command runs.
+const SHELL_WORDS: &[&str] = &[
+    "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "for", "select", "case", "esac", "!", "{", "}",
+    "function", "coproc", "in",
+];
 
 /// Whether any word of a text, split at what is not part of a name, is such a program (`'sudo apt'`, `"su"`).
 fn names_elevator(text: &str) -> bool {
@@ -2065,6 +2087,23 @@ mod tests {
             "Start-Process pwsh -Verb RunAs",
             "time sudo id",
             "command sudo id",
+            // Behind the shell's own words and grouping, a variable or substitution as the program, find's -exec,
+            // and a one-line program another language runs.
+            "for p in a b; do sudo apt install $p; done",
+            "if ! sudo -n true; then echo no; fi",
+            "while true; do sudo id; done",
+            "! sudo id",
+            "(sudo id)",
+            "{ sudo id; }",
+            "f() { sudo id; }; f",
+            "case x in x) sudo id;; esac",
+            "find . -name x -exec sudo rm {} \\;",
+            "S=sudo; $S id",
+            "$(echo sudo) id",
+            "`echo sudo` id",
+            "python3 -c 'import os; os.system(\"sudo id\")'",
+            "perl -e 'system(\"doas id\")'",
+            "node -e \"require('child_process').execSync('pkexec id')\"",
         ] {
             assert!(elevates(c), "{c}");
         }
