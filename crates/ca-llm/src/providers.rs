@@ -284,12 +284,21 @@ pub fn openai_body(
             o.remove("stream_options");
         }
         o.insert("model".into(), json!(model));
+        // A level the provider does not take (one set at start, or by an assistant, for another model) is sent as
+        // the nearest lower one it does, as the model's levels say: one past them would be refused.
+        let offered = crate::thinking::words(&p.thinking.levels());
+        let offered: Vec<&str> = offered.iter().map(String::as_str).collect();
+        let taken = |l: &str| crate::thinking::nearest(l, &offered);
         match (p.thinking, thinking) {
             (crate::thinking::Wire::Effort, crate::Thinking::Level(l)) => {
-                o.insert("reasoning_effort".into(), json!(l));
+                if let Some(l) = taken(l) {
+                    o.insert("reasoning_effort".into(), json!(l));
+                }
             }
             (crate::thinking::Wire::Kwargs, crate::Thinking::Level(l)) => {
-                o.insert("chat_template_kwargs".into(), json!({"reasoning_effort": l}));
+                if let Some(l) = taken(l) {
+                    o.insert("chat_template_kwargs".into(), json!({"reasoning_effort": l}));
+                }
             }
             (crate::thinking::Wire::Kwargs, crate::Thinking::Off) => {
                 o.insert("chat_template_kwargs".into(), json!({"enable_thinking": false}));
@@ -669,7 +678,14 @@ mod tests {
             openai_body(body.clone(), "qwen3", &Thinking::Default, &gpu, None).get("chat_template_kwargs").is_none()
         );
         let lite = Provider::parse("lite", &json!({"url": "http://lite:4000", "thinking": "effort"})).expect("own");
-        assert_eq!(openai_body(body, "m", &high, &lite, None)["reasoning_effort"], "high");
+        assert_eq!(openai_body(body.clone(), "m", &high, &lite, None)["reasoning_effort"], "high");
+        // A level past those the provider takes (set at start, or by an assistant) is sent as the nearest lower one.
+        for (level, sent) in [("max", "high"), ("xhigh", "high"), ("minimal", "low")] {
+            let t = Thinking::Level(level.into());
+            assert_eq!(openai_body(body.clone(), "m", &t, &lite, None)["reasoning_effort"], sent, "{level}");
+        }
+        let b = openai_body(body.clone(), "qwen3", &Thinking::Level("max".into()), &gpu, None);
+        assert_eq!(b["chat_template_kwargs"], json!({"reasoning_effort": "xhigh"}));
         assert!(Provider::parse("gpu", &json!({"url": "http://gpu:8000", "thinking": "loud"})).is_err());
         assert_eq!(Provider::parse("openai", &json!({})).expect("known").thinking, Wire::Effort);
         assert_eq!(Provider::parse("deepseek", &json!({})).expect("known").thinking, Wire::None);
