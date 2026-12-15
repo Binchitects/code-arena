@@ -19,6 +19,10 @@ pub const PRODUCT: &str = "Code Arena";
 /// Where the source is.
 pub const SOURCE: &str = "https://github.com/Binchitects/code-arena";
 
+/// The fonts a picture's text is drawn in, the first of them installed: an SVG's `sans-serif` in the window, and a
+/// diagram's labels, which the driver measures in the same list so that they fit where the window draws them.
+pub const SANS: &[&str] = &["Arial", "Liberation Sans", "DejaVu Sans", "Noto Sans", "Ubuntu", "Cantarell", "Segoe UI"];
+
 /// The User-Agent every request carries: Arena keeps who runs which version by it.
 pub fn user_agent() -> String {
     format!("code-arena/{VERSION}")

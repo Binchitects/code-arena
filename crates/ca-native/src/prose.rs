@@ -29,7 +29,7 @@ use floem_renderer::Renderer as _;
 
 use crate::citations::{self, Target};
 use crate::highlight::{Line, Snippet};
-use crate::markdown::{Block, Text};
+use crate::markdown::{Block, Callout, Definitions, Text};
 use crate::state::Ui;
 use crate::widgets::tip::tooltip;
 use crate::widgets::{MONO_FONT, UI_FONT};
@@ -159,13 +159,16 @@ fn capped(ui: Ui, blocks: Memo<Vec<Rc<Block>>>, q: Option<Quoting>, cap: Cap) ->
     let at = Rc::new(std::cell::Cell::new(None::<usize>));
     let window = windowed(blocks, &cap, q.as_ref().map(|q| (q.picked.clone(), at.clone())));
     let built = create_memo(move |_| window.with(|w| (w.from, w.until)));
+    let defs = create_memo(move |_| blocks.with(|b| crate::markdown::definitions(b)));
     let list = dyn_stack(
         move || {
             let (from, until) = built.get();
             blocks.with(|b| in_window(b, from, until))
         },
         |(n, b): &(usize, Rc<Block>)| (*n, shape(b)),
-        move |(n, b): (usize, Rc<Block>)| block(ui, n, &b, blocks, q.clone().map(|q| in_block(q, n, at.clone())), None),
+        move |(n, b): (usize, Rc<Block>)| {
+            block(ui, n, &b, blocks, q.clone().map(|q| in_block(q, n, at.clone())), None, defs)
+        },
     )
     .style(|s| s.flex_col().width_full().min_width(0.0));
     let read_back = cap.read_back.clone();
@@ -277,11 +280,12 @@ pub fn document(ui: Ui, blocks: Memo<Vec<Rc<Block>>>, doc: Doc) -> impl View {
 }
 
 fn blocks_view(ui: Ui, blocks: Memo<Vec<Rc<Block>>>, quoting: Option<Quoting>, doc: Option<Rc<Doc>>) -> impl View {
+    let defs = create_memo(move |_| blocks.with(|b| crate::markdown::definitions(b)));
     dyn_stack(
         move || blocks.get().into_iter().enumerate().collect::<Vec<_>>(),
         |(n, b): &(usize, Rc<Block>)| (*n, shape(b)),
         move |(n, b): (usize, Rc<Block>)| {
-            let view = block(ui, n, &b, blocks, quoting.clone(), doc.clone());
+            let view = block(ui, n, &b, blocks, quoting.clone(), doc.clone(), defs);
             if let Some(d) = &doc {
                 (d.placed)(n, view.id());
             }
@@ -312,7 +316,9 @@ fn shape(b: &Block) -> u64 {
     std::mem::discriminant(b).hash(&mut h);
     match b {
         Block::Heading(level, _) => level.hash(&mut h),
-        Block::Item { depth, marker, .. } => (depth, marker).hash(&mut h),
+        Block::Item { depth, marker, task, .. } => (depth, marker, task).hash(&mut h),
+        Block::Within { quote, callout, list, block } => (quote, callout, list, shape(block)).hash(&mut h),
+        Block::Callout(kind, _) => kind.hash(&mut h),
         Block::Code { lang, name, .. } => (lang, name).hash(&mut h),
         Block::Table { align, .. } => align.hash(&mut h),
         // A paragraph of pictures is drawn as them (in a document), so its pictures are what it is made for.
@@ -329,20 +335,61 @@ fn block(
     blocks: Memo<Vec<Rc<Block>>>,
     q: Option<Quoting>,
     doc: Option<Rc<Doc>>,
+    defs: Memo<Definitions>,
 ) -> AnyView {
-    let t = ui.colors;
     // The block as it is now: only a change to it lays it out again.
     let now = create_memo(move |_| blocks.with(|b| b.get(n).cloned()));
+    block_of(ui, n, first, now, blocks, q, doc, defs, n != 0)
+}
+
+/// The colour a callout is drawn in, and its icon.
+fn callout_look(kind: Callout, c: &crate::colors::Colors) -> (floem::peniko::Color, &'static str) {
+    match kind {
+        Callout::Note => (c.link, "info"),
+        Callout::Tip => (c.ok, "lightbulb"),
+        Callout::Important => (
+            if c.dark {
+                floem::peniko::Color::rgb8(0xab, 0x7d, 0xf8)
+            } else {
+                floem::peniko::Color::rgb8(0x82, 0x50, 0xdf)
+            },
+            "report",
+        ),
+        Callout::Warning => (c.warning, "warning"),
+        Callout::Caution => (c.error, "error"),
+    }
+}
+
+/// A block's view, `now` as it is now; `spaced`: with space over it (none over an answer's first, nor over the
+/// first block in a quote, whose quote has it).
+#[allow(clippy::too_many_arguments)]
+fn block_of(
+    ui: Ui,
+    n: usize,
+    first: &Block,
+    now: Memo<Option<Rc<Block>>>,
+    blocks: Memo<Vec<Rc<Block>>>,
+    q: Option<Quoting>,
+    doc: Option<Rc<Doc>>,
+    defs: Memo<Definitions>,
+    spaced: bool,
+) -> AnyView {
+    let t = ui.colors;
     let words = move || {
-        now.with(|b| match b.as_deref() {
-            Some(Block::Paragraph(t) | Block::Heading(_, t) | Block::Quote(t) | Block::Item { text: t, .. }) => {
-                t.clone()
-            }
+        let words = now.with(|b| match b.as_deref() {
+            Some(
+                Block::Paragraph(t)
+                | Block::Heading(_, t)
+                | Block::Item { text: t, .. }
+                | Block::Callout(_, t)
+                | Block::Note { text: t, .. },
+            ) => t.clone(),
             _ => Text::default(),
-        })
+        });
+        // Its references are links once their labels are defined, wherever in the text that is.
+        if words.cited.is_empty() { words } else { defs.with(|d| crate::markdown::resolve(&words, d)) }
     };
-    // The space over a block (none over an answer's first).
-    let over = move |px: f64| if n == 0 { 0.0 } else { px };
+    let over = move |px: f64| if spaced { px } else { 0.0 };
     match first {
         Block::Paragraph(t) if doc.is_some() && pictures_only(t).is_some() => {
             let d = doc.as_deref().expect("a document");
@@ -361,8 +408,33 @@ fn block(
             };
             prose(ui, words, size, true, q, doc).style(move |s| s.margin_top(over(16.0))).into_any()
         }
-        Block::Item { depth, marker, .. } => {
-            let (depth, marker) = (*depth as f64, marker.clone());
+        Block::Item { depth, marker, task, .. } => {
+            let (depth, marker, task) = (*depth as f64, marker.clone(), *task);
+            // A task's box, ticked or not, in its bullet's place (after its number).
+            let numbered = marker.starts_with(|c: char| c.is_ascii_digit());
+            let marker = if task.is_some() && !numbered { String::new() } else { marker };
+            // Made only for a task's item (a change of `task` makes the block anew): a list of plain items makes no
+            // box and no icon's text to shape.
+            let task_box = match task {
+                Some(ticked) => container(
+                    crate::icons::icon("check", 12.0)
+                        .style(move |s| s.color(t.get().fg).apply_if(!ticked, |s| s.hide())),
+                )
+                .style(move |s| {
+                    s.width(14.0)
+                        .height(14.0)
+                        .margin_top(3.0)
+                        .margin_right(6.0)
+                        .items_center()
+                        .justify_center()
+                        .border(1.0)
+                        .border_radius(3.0)
+                        .border_color(t.get().desc)
+                        .flex_shrink(0.0_f32)
+                })
+                .into_any(),
+                None => empty().into_any(),
+            };
             // The list's bullets stand on the side of its first item's direction (told when it changes, as its
             // first strong letter may come later in the stream); each item's words take their own.
             let rtl = create_memo(move |_| blocks.with(|b| crate::bidi::list_rtl(b, n)));
@@ -374,6 +446,7 @@ fn block(
                     let s = s.min_width(22.0).line_height(1.5).color(t.get().fg).selectable(false);
                     if rtl.get() { s.padding_left(6.0).justify_start() } else { s.padding_right(6.0).justify_end() }
                 }),
+                task_box,
                 prose(ui, words, 13.0, false, q, doc).style(move |s| {
                     if beside.get() {
                         s.width(floem::unit::PxPctAuto::Auto)
@@ -396,26 +469,93 @@ fn block(
             })
             .into_any()
         }
-        Block::Quote(_) => {
-            // Its bar on the side of its words' direction.
-            let rtl = create_memo(move |_| {
-                now.with(|b| matches!(b.as_deref(), Some(Block::Quote(t)) if crate::bidi::rtl(&t.text)))
-            });
-            container(prose(ui, words, 13.0, false, q, doc))
-                .style(move |s| {
-                    let s = s
-                        .width_full()
-                        .min_width(0.0)
-                        .padding_vert(2.0)
-                        .border_color(t.get().quote_border)
-                        .margin_top(over(8.0));
-                    if rtl.get() {
-                        s.padding_right(10.0).border_right(4.0)
-                    } else {
-                        s.padding_left(10.0).border_left(4.0)
-                    }
+        Block::Within { quote, callout, list, block: inner } => {
+            let (quote, callout, list) = (*quote, *callout, *list);
+            let inner_now = create_memo(move |_| {
+                now.with(|b| match b.as_deref() {
+                    Some(Block::Within { block, .. }) => Some(Rc::new((**block).clone())),
+                    _ => None,
                 })
-                .into_any()
+            });
+            // The first block of a quote has the space over the quote; the others theirs, inside its bars.
+            let before = blocks.with_untracked(|b| match n.checked_sub(1).and_then(|p| b.get(p)).map(|b| &**b) {
+                Some(Block::Within { quote, .. }) => *quote,
+                _ => 0,
+            });
+            let opens = quote > before;
+            let view = block_of(ui, n, inner, inner_now, blocks, q, doc, defs, spaced && !opens);
+            let rtl = create_memo(move |_| {
+                inner_now.with(|b| matches!(b.as_deref(), Some(Block::Paragraph(t)) if crate::bidi::rtl(&t.text)))
+            });
+            let mut view = container(view)
+                .style(move |s| {
+                    let s = s.width_full().min_width(0.0);
+                    if list == 0 { s } else { s.padding_left(f64::from(list - 1) * 20.0 + 22.0) }
+                })
+                .into_any();
+            for deep in (0..quote).rev() {
+                let outer = deep == 0;
+                // The space over a quote opened here is inside the bars of those it is in.
+                let first = opens && deep == before;
+                view = container(view)
+                    .style(move |s| {
+                        let c = t.get();
+                        let bar = match callout {
+                            Some(k) if outer => callout_look(k, &c).0,
+                            _ => c.quote_border,
+                        };
+                        let s = s
+                            .width_full()
+                            .min_width(0.0)
+                            .border_color(bar)
+                            .apply_if(first, |s| s.margin_top(over(8.0)));
+                        if rtl.get() {
+                            s.padding_right(10.0).border_right(4.0)
+                        } else {
+                            s.padding_left(10.0).border_left(4.0)
+                        }
+                    })
+                    .into_any();
+            }
+            view
+        }
+        Block::Callout(kind, _) => {
+            let kind = *kind;
+            let title = move || {
+                let w = words();
+                if w.text.trim().is_empty() { Text { text: kind.name().to_string(), ..Text::default() } } else { w }
+            };
+            h_stack((
+                crate::icons::icon(callout_look(kind, &t.get_untracked()).1, 14.0)
+                    .style(move |s| s.margin_top(3.0).color(callout_look(kind, &t.get()).0)),
+                prose(ui, title, 13.0, true, q, doc)
+                    .style(move |s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0)),
+            ))
+            .style(move |s| {
+                s.width_full().min_width(0.0).gap(6.0).margin_top(over(8.0)).color(callout_look(kind, &t.get()).0)
+            })
+            .into_any()
+        }
+        Block::Definition { .. } => empty().style(|s| s.hide()).into_any(),
+        Block::Note { label: name, .. } => {
+            let name = name.clone();
+            let number = move || {
+                defs.with(|d| d.notes.get(&name).map(|n| format!("{n}.")).unwrap_or_else(|| name[1..].to_string()))
+            };
+            h_stack((
+                label(number).style(move |s| {
+                    s.min_width(22.0)
+                        .padding_right(6.0)
+                        .justify_end()
+                        .line_height(1.5)
+                        .font_size(12.0)
+                        .color(t.get().desc)
+                        .selectable(false)
+                }),
+                prose(ui, words, 12.0, false, q, doc).style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0)),
+            ))
+            .style(move |s| s.width_full().min_width(0.0).margin_top(over(4.0)))
+            .into_any()
         }
         Block::Code { lang, name, .. } => {
             let text = move || {
@@ -433,7 +573,7 @@ fn block(
             }
             code(ui, lang, name, text).style(move |s| s.margin_top(over(8.0))).into_any()
         }
-        Block::Table { .. } => table(ui, now, q, doc).style(move |s| s.margin_top(over(8.0))).into_any(),
+        Block::Table { .. } => table(ui, now, q, doc, defs).style(move |s| s.margin_top(over(8.0))).into_any(),
         Block::Rule => empty()
             .style(move |s| {
                 s.height(1.0).width_full().margin_top(over(12.0)).margin_bottom(4.0).background(t.get().widget_border)
@@ -453,6 +593,8 @@ struct Laid {
     /// Whether a line of it goes right to left: it is then laid out to its whole width, so the shaper stands that
     /// line on the right.
     rtl: bool,
+    /// Its struck runs.
+    struck: Vec<Range<usize>>,
 }
 
 /// Where a text's links lead: its own links (to the web or the project's files), and the citations of the
@@ -526,6 +668,38 @@ fn backgrounds(
     .style(|s| s.position(Position::Absolute).inset(0.0))
 }
 
+/// A text's code spans' backgrounds and the lines through its struck runs (`~~…~~`), in one layer under its
+/// letters: a struck run's letters are the line's colour, so the line shows as drawn through them.
+fn marks_layer(ui: Ui, laid: RwSignal<Laid>) -> impl IntoView {
+    let t = ui.colors;
+    dyn_stack(
+        move || {
+            laid.with(|l| {
+                let mut out: Vec<(Rect, bool)> = Vec::new();
+                if !l.marks.is_empty() {
+                    out.extend(rects(&l.layout, &l.marks, 0.0).into_iter().map(|r| (r, false)));
+                }
+                if !l.struck.is_empty() {
+                    out.extend(rects(&l.layout, &l.struck, 0.0).into_iter().map(|r| (r, true)));
+                }
+                out.into_iter().enumerate().collect::<Vec<_>>()
+            })
+        },
+        |(n, (r, struck)): &(usize, (Rect, bool))| (*n, *struck, [r.x0, r.y0, r.x1, r.y1].map(f64::to_bits)),
+        move |(_, (r, struck)): (usize, (Rect, bool))| {
+            empty().style(move |s| {
+                let s = s.position(Position::Absolute).inset_left(r.x0).width(r.width());
+                if struck {
+                    s.inset_top((r.y0 + r.height() / 2.0).round()).height(1.0).background(t.get().desc)
+                } else {
+                    s.inset_top(r.y0).height(r.height()).border_radius(3.0).background(t.get().preformat_bg)
+                }
+            })
+        },
+    )
+    .style(|s| s.position(Position::Absolute).inset(0.0))
+}
+
 /// CODE_ARENA_MEMDIAG: a text laid out as a paragraph is, wrapped to `width`.
 pub(crate) fn memdiag_layout(ui: Ui, text: &str, width: f32) -> TextLayout {
     let words = Text { text: text.to_string(), ..Default::default() };
@@ -570,6 +744,9 @@ fn lay_out(
             a = a.family(&MONO).font_size(size - 1.0).color(c.preformat);
             marks.push(range.clone());
         }
+        if style.strike {
+            a = a.color(c.desc);
+        }
         if style.link || linked(range) {
             a = a.color(c.link);
         }
@@ -611,7 +788,8 @@ fn prose(
         };
         let (layout, marks) = lay_out(&words, &links, &c, size, heading);
         let rtl = crate::bidi::any_rtl_line(&words.text);
-        whole.set(Laid { layout, marks, links, text: words.text, rtl });
+        let struck = words.spans.iter().filter(|(_, s)| s.strike).map(|(r, _)| r.clone()).collect();
+        whole.set(Laid { layout, marks, links, text: words.text, rtl, struck });
     });
     create_effect(move |_| {
         let width = width.get();
@@ -625,7 +803,7 @@ fn prose(
     let selected = create_rw_signal(None::<(usize, usize)>);
     let pressed = create_rw_signal(None::<usize>);
     let over_link = create_rw_signal(false);
-    let marks = backgrounds(ui, move || laid.with(|l| l.marks.clone()), laid, |c| c.preformat_bg, 3.0);
+    let marks = marks_layer(ui, laid);
     let chosen = move || match selected.get() {
         Some((a, b)) if a != b => std::iter::once(a.min(b)..a.max(b)).collect(),
         _ => Vec::new(),
@@ -880,7 +1058,13 @@ fn measure(text: &Text, bold: bool, c: &crate::colors::Colors) -> f64 {
 /// A table as VS Code's chat draws one: its cells in bordered columns as wide as their widest text (to a limit, past
 /// which they wrap), the header's text in bold. A header's click sorts by its column (up, down, then as written),
 /// and a long table has a box to filter its rows. It scrolls across when it is wider than the answer.
-fn table(ui: Ui, now: Memo<Option<Rc<Block>>>, q: Option<Quoting>, doc: Option<Rc<Doc>>) -> impl IntoView {
+fn table(
+    ui: Ui,
+    now: Memo<Option<Rc<Block>>>,
+    q: Option<Quoting>,
+    doc: Option<Rc<Doc>>,
+    defs: Memo<Definitions>,
+) -> impl IntoView {
     let t = ui.colors;
     let parts = create_memo(move |_| match now.get().as_deref() {
         Some(Block::Table { head, rows, .. }) => (Rc::new(head.clone()), Rc::new(rows.clone())),
@@ -954,8 +1138,14 @@ fn table(ui: Ui, now: Memo<Option<Rc<Block>>>, q: Option<Quoting>, doc: Option<R
             let row = (0..cells.len())
                 .map(|c| {
                     let words = cells[c].clone();
-                    container(prose(ui, move || words.clone(), 13.0, false, q.clone(), doc.clone()))
-                        .style(move |s| cell_style(s, c))
+                    let words = move || {
+                        if words.cited.is_empty() {
+                            words.clone()
+                        } else {
+                            defs.with(|d| crate::markdown::resolve(&words, d))
+                        }
+                    };
+                    container(prose(ui, words, 13.0, false, q.clone(), doc.clone())).style(move |s| cell_style(s, c))
                 })
                 .collect::<Vec<_>>();
             floem::views::h_stack_from_iter(row).style(move |s| s.border_left(1.0).border_color(t.get().widget_border))
@@ -1703,7 +1893,13 @@ mod tests {
     fn a_block_that_grows_keeps_its_view_and_another_kind_does_not() {
         let para = |s| Block::Paragraph(inline(s));
         assert_eq!(shape(&para("a")), shape(&para("a longer one")));
-        assert_ne!(shape(&para("a")), shape(&Block::Quote(inline("a"))));
+        let quoted = |b: Block| Block::Within { quote: 1, callout: None, list: 0, block: Box::new(b) };
+        assert_ne!(shape(&para("a")), shape(&quoted(para("a"))));
+        assert_eq!(shape(&quoted(para("a"))), shape(&quoted(para("a b"))));
+        assert_ne!(
+            shape(&quoted(para("a"))),
+            shape(&Block::Within { quote: 2, callout: None, list: 0, block: Box::new(para("a")) })
+        );
         let code = |lang: &str, text: &str| Block::Code {
             lang: lang.into(),
             name: String::new(),

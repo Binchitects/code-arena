@@ -15,6 +15,17 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :sparkles: New features & Enhancements
+
+- **Mermaid diagrams draw with nothing installed.** Where neither mermaid-cli nor a Chrome with a local mermaid.js is found, Code Arena draws the diagram itself (mermaid-rs-renderer), in the window's theme: dark, light and high contrast, pie charts included. mermaid-cli and Chrome still come first when they are there, as their drawings are closer to Mermaid's own (sequence and ER diagrams especially). The drawing runs in a process of its own that is stopped after 10 seconds, with a memory and processor limit on Linux; a link or a picture in a diagram is taken out of the drawing. Its text is measured in the font the window draws it in; the copy of that font it keeps is in Code Arena's data folder (`diagrams/`). Without any of those fonts installed, the diagram's code is shown with what to install.
+- **Markdown, more of it.** Markdown in the chat and the preview reads task lists (`- [ ]`, `- [x]`), struck words (`~~gone~~`), GitHub's callouts (`> [!NOTE]`, tip, important, warning, caution) with their icon and colour, reference links (`[words][label]`, `[label]` and their `[label]: url` lines, wherever in the text those are), notes (`[^1]`, numbered as written; in the preview the number leads to its note), and quotes and lists holding tables and code. A reference whose label is not defined yet stays as written while the answer streams. Not read: math, raw HTML, pictures from the web.
+
+### :arrow_up: Deps updates
+
+- mermaid-rs-renderer 0.3.1 (MIT), with fontdb 0.23.0, json5 1.3.8 and ucd-trie 0.1.8: 2.9 MB more in the Linux release binary (65.1 MB in 1.6.1). Release builds now link with whole-program LTO, so the binary is 64.1 MB, smaller than 1.6.1's.
+
 ## v1.6.1 (2026-12-14)
 
 Fixes to hooks and to what a project's files can make run. Two behaviour changes: a project's `compat.agents` no longer turns on the hooks or status line in your home folder, and trusting a project's hooks needs them to have been listed to you.
