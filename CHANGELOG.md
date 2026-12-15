@@ -65,7 +65,8 @@ Sections used:
   `run_code` runs calls it; behind the shell's own words (`if`, `for … do`, `!`, `{ }`, `( )`, a function), a
   program named by a variable, `find -exec` and a one-line `python -c` or `node -e`, when the line names such a
   program anywhere. A goal's check allowed as root (or given by you with `--check`) runs as root after each turn,
-  sudo's password asked each time. A program that runs sudo itself
+  sudo's password asked each time. When `run_steps` asks about its checks, the question says which of them run as
+  root (`Step 3's runs as root.`); one allowed runs as root in its worktree, sudo's password asked as above. A program that runs sudo itself
   (`make install`) is not seen.
 - **A root command hidden from the question could still become root.** A command that spelled sudo in a way the
   question does not read (`$'\x73udo'`, `/usr/bin/sud?`, a name built in a variable, `env -S`, awk's or sed's

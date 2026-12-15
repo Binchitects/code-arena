@@ -216,7 +216,10 @@ async fn consent(
         json!({"checks": asks.iter().map(|(n, cmd, ..)| json!({"step": n, "command": cmd})).collect::<Vec<_>>()});
     let top = |r: &Risk| r.destructive.max(r.outside).max(r.network);
     let risk = asks.iter().filter_map(|a| a.2).max_by(|a, b| top(a).total_cmp(&top(b)));
-    let title = crate::policy::title("run_steps", Kind::Shell);
+    let title = with_root(
+        crate::policy::title("run_steps", Kind::Shell),
+        &asks.iter().filter(|a| crate::policy::elevates(a.1)).map(|a| a.0).collect::<Vec<_>>(),
+    );
     let withdrawn = std::sync::OnceLock::new();
     let q = Question {
         tool: "run_steps",
@@ -252,6 +255,24 @@ async fn consent(
     c
 }
 
+/// The question's title, saying which of the checks run as root (`root`: their steps).
+fn with_root(title: String, root: &[u32]) -> String {
+    let n: Vec<String> = root.iter().map(u32::to_string).collect();
+    match n.as_slice() {
+        [] => title,
+        [one] => format!("{title} Step {one}'s runs as root."),
+        [rest @ .., last] => format!("{title} Steps {} and {last} run as root.", rest.join(", ")),
+    }
+}
+
+/// What a step's check runs with once allowed: its worktree's context, as root when it runs something as root (the
+/// person allowed it as such: outside the sandbox, sudo's password asked of them); any other cannot gain root.
+fn check_ctx(ctx: &Context, check: &str) -> Context {
+    let mut c = ctx.clone();
+    c.as_root = crate::policy::elevates(check);
+    c
+}
+
 /// The folder one call's worktrees go in: made new, at a name nobody can take first, that only the person may enter.
 /// It is not removed while it holds a worktree kept for the person.
 fn steps_dir() -> std::io::Result<PathBuf> {
@@ -272,6 +293,8 @@ fn worker_ctx(session: &Context, tree: &Path) -> std::io::Result<Context> {
     let ws = ca_workspace::Workspace::open(tree, &[])?;
     let mut ctx = Context::new(Arc::new(ws), session.shell.clone(), session.shell_timeout);
     ctx.sandbox = session.sandbox.as_ref().map(|s| Arc::new(s.writing(tree)));
+    // A check allowed as root asks the person for sudo's password as the session would.
+    ctx.root_password = session.root_password.clone();
     Ok(ctx)
 }
 
@@ -381,7 +404,7 @@ async fn worker(crew: &Crew, plan: &Plan, step: &Step, root: &Path, base: &str, 
         }
         // Its check, once allowed, run once more on what it left: done only when it passes.
         if let Some(check) = check {
-            let r = ca_tools::RunShell.run(json!({"command": check, "timeout": 600}), &ctx).await;
+            let r = ca_tools::RunShell.run(json!({"command": check, "timeout": 600}), &check_ctx(&ctx, check)).await;
             if r.is_error {
                 keep = true;
                 let tail: String = r.text.chars().rev().take(400).collect::<Vec<_>>().into_iter().rev().collect();
@@ -946,6 +969,56 @@ mod tests {
         let c = consent(&policy, &hooks, &approver, &steps, Path::new(".")).await;
         assert_eq!(c.runs, [3, 2], "{c:?}");
         assert_eq!(who.0.lock().expect("held").clone(), [("run_steps".into(), "step 2: env sudo true".into(), None)]);
+    }
+
+    /// A check allowed as root runs as one, with who asks for sudo's password; any other as before.
+    #[test]
+    fn a_check_allowed_as_root_runs_as_one_with_who_asks_for_the_password() {
+        struct Nobody;
+        #[async_trait::async_trait]
+        impl ca_tools::root::Password for Nobody {
+            async fn ask(&self, _c: &str) -> Option<ca_tools::root::Zeroizing<String>> {
+                None
+            }
+        }
+        let d = tempfile::tempdir().expect("temp");
+        let ws = ca_workspace::Workspace::open(d.path(), &[]).expect("ws");
+        let mut session = Context::new(Arc::new(ws), None, std::time::Duration::from_secs(5));
+        session.root_password = Some(ca_tools::root::Asker(Arc::new(Nobody)));
+        let ctx = worker_ctx(&session, d.path()).expect("worker");
+        assert!(ctx.root_password.is_some());
+        assert!(check_ctx(&ctx, "sudo make install").as_root);
+        assert!(!check_ctx(&ctx, "make check").as_root);
+        assert_eq!(with_root("Run?".into(), &[2, 3, 5]), "Run? Steps 2, 3 and 5 run as root.");
+    }
+
+    /// Who asks, keeping each question's title.
+    #[cfg(unix)]
+    struct Titles(Mutex<Vec<String>>);
+
+    #[cfg(unix)]
+    #[async_trait::async_trait]
+    impl Approver for Titles {
+        async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
+            self.0.lock().expect("held").push(q.title.to_string());
+            Some(Answer::No)
+        }
+    }
+
+    /// The question says which check runs as root, and where.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_question_says_a_check_runs_as_root() {
+        let hooks =
+            Arc::new(Hooks { list: vec![], cwd: std::env::temp_dir(), session: "s1".into(), project_vars: vec![] });
+        let policy = Policy::new(Mode::Ask, Rules::default());
+        let who = Arc::new(Titles(Mutex::default()));
+        let approver: Arc<dyn Approver> = who.clone();
+        let steps = [step(2, &["a"], Some("make check")), step(3, &["b"], Some("env sudo make install"))];
+        consent(&policy, &hooks, &approver, &steps, Path::new(".")).await;
+        consent(&policy, &hooks, &approver, &steps[..1], Path::new(".")).await;
+        let titles = who.0.lock().expect("held").clone();
+        assert_eq!(titles, ["Run these checks? Step 3's runs as root.", "Run these checks?"]);
     }
 
     #[tokio::test]

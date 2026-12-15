@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use zeroize::Zeroizing;
+/// The password as it is held: wiped when dropped.
+pub use zeroize::Zeroizing;
 
 use crate::{Context, Output};
 
