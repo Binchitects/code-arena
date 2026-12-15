@@ -645,12 +645,14 @@ pub fn code_elevates(code: &str) -> bool {
         || code.lines().any(elevates)
 }
 
-/// Whether a call runs something as root, from its tool and subject: a command (`run_shell`, past how it waits), a
-/// program (`run_code`). Such a call asks the person every time, whatever the mode, a kept rule, a tool set to
+/// Whether a call runs something as root, from its tool and subject: a command (`run_shell`, past how it waits, and
+/// a goal's check), a program (`run_code`). Such a call asks the person every time, whatever the mode, a kept rule, a tool set to
 /// Allow, "always" or a hook says.
 pub fn elevated(tool: &str, subject: &str) -> bool {
     match tool {
         "run_shell" => elevates(waits(subject).2),
+        // A goal's check: run by itself after every turn once written down, so asked about as it is written.
+        "goal_check" => elevates(subject),
         crate::code_mode::RUN_CODE => code_elevates(crate::code_mode::code_of(subject)),
         _ => false,
     }
@@ -2151,8 +2153,13 @@ mod tests {
             let code = "[full] import os; os.system('sudo id')";
             assert_eq!(p.decide("run_code", Kind::Shell, code), Decision::Ask, "{mode:?}");
             assert_eq!(p.always_text("run_code", Kind::Shell, code), None);
+            // A goal's check, run by itself after every turn, is asked about as the command it is.
+            p.approvals.insert("goal_check".into(), Approval::Allow);
+            assert_eq!(p.decide("goal_check", Kind::Shell, "sudo make test"), Decision::Ask, "{mode:?}");
+            assert_eq!(p.always_text("goal_check", Kind::Shell, "sudo make test"), None);
             // What is not root is as before.
             assert_eq!(p.decide("run_shell", Kind::Shell, "ls"), Decision::Run, "{mode:?}");
+            assert_eq!(p.decide("goal_check", Kind::Shell, "cargo test"), Decision::Run, "{mode:?}");
         }
         // A deny rule and plan mode still refuse it.
         let mut p = Policy::new(Mode::Yolo, Rules::default());

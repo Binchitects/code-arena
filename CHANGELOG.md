@@ -57,9 +57,12 @@ Sections used:
   longer spare the question, and a run that cannot ask (`-p`, a loop, a schedule) refuses it and tells the model to
   ask the person to run it. It is seen by any path, past variables and programs that run the rest (`env`, `xargs`,
   `nohup`, `timeout`), inside `sh -c`, `eval` and `$(…)`, in text piped to a shell, in a script the same line writes
-  and runs, in a program `run_code` runs, in a step's check and in what a server's tool is given; behind the shell's
-  own words (`if`, `for … do`, `!`, `{ }`, `( )`, a function), a program named by a variable, `find -exec` and a
-  one-line `python -c` or `node -e`, when the line names such a program anywhere. A program that runs sudo itself
+  and runs, in a program `run_code` runs, in a step's check, in a goal's check the agent writes down (goal_check, which
+  then runs after every turn), in what a server's tool is given, also when the tool was only listed and a program
+  `run_code` runs calls it; behind the shell's own words (`if`, `for … do`, `!`, `{ }`, `( )`, a function), a
+  program named by a variable, `find -exec` and a one-line `python -c` or `node -e`, when the line names such a
+  program anywhere. A goal's check allowed as root (or given by you with `--check`) runs as root after each turn,
+  sudo's password asked each time. A program that runs sudo itself
   (`make install`) is not seen.
 - **A root command hidden from the question could still become root.** A command that spelled sudo in a way the
   question does not read (`$'\x73udo'`, `/usr/bin/sud?`, a name built in a variable, `env -S`, awk's or sed's

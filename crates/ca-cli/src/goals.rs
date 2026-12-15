@@ -21,8 +21,8 @@ pub struct SessionChecker {
 #[async_trait::async_trait]
 impl Checker for SessionChecker {
     async fn command(&self, text: &str) -> (bool, String) {
-        let o =
-            ca_tools::RunShell.run(json!({"command": text, "timeout": goal::CHECK_TIME.as_secs()}), &self.ctx).await;
+        let ctx = check_ctx(&self.ctx, text);
+        let o = ca_tools::RunShell.run(json!({"command": text, "timeout": goal::CHECK_TIME.as_secs()}), &ctx).await;
         let tail: Vec<&str> = o.text.lines().rev().take(30).collect();
         let tail: Vec<&str> = tail.into_iter().rev().collect();
         (!o.is_error, tail.join("\n"))
@@ -49,6 +49,15 @@ impl Checker for SessionChecker {
         let why = report.split_once('\n').map(|(_, w)| w.trim().to_string()).unwrap_or_default();
         (first.starts_with("MET"), if why.is_empty() { report } else { why })
     }
+}
+
+/// What a goal's check command runs with: the session's context, as root when it runs something as root. The person
+/// wrote it (`--check`) or allowed it as such when the agent wrote it down (goal_check asks about one every time):
+/// it runs outside the sandbox, sudo's password asked of them each time; any other check cannot gain root.
+fn check_ctx(base: &ca_tools::Context, text: &str) -> ca_tools::Context {
+    let mut c = base.clone();
+    c.as_root = ca_agent::policy::elevates(text);
+    c
 }
 
 /// `/goal` and its words. What to say.
@@ -277,4 +286,18 @@ pub fn book(
         }
     }));
     book
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_goals_check_that_runs_as_root_runs_as_one_and_the_rest_cannot_gain_root() {
+        let d = tempfile::tempdir().expect("temp");
+        let ws = ca_workspace::Workspace::open(d.path(), &[]).expect("ws");
+        let base = ca_tools::Context::new(Arc::new(ws), None, std::time::Duration::from_secs(5));
+        assert!(check_ctx(&base, "sudo make check").as_root);
+        assert!(!check_ctx(&base, "cargo test").as_root);
+    }
 }
