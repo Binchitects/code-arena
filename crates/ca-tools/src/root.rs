@@ -223,7 +223,7 @@ esac
         assert!(!o.is_error, "{}", o.text);
         assert!(o.text.contains("ran-as-root"), "{}", o.text);
         assert!(!o.text.contains("right-pass"), "{}", o.text);
-        assert_eq!(asker.1.lock().expect("held").clone(), [command.clone()]);
+        assert_eq!(asker.1.lock().expect("held").as_slice(), std::slice::from_ref(&command));
         let l = log(d.path());
         assert!(!l.contains("right-pass"), "{l}");
         let calls: Vec<&str> = l.lines().collect();
