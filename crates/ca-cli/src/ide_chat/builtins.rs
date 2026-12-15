@@ -58,6 +58,8 @@ pub const BUILTINS: &[Builtin] = &[
     b("/cost", "Show the tokens spent in this session"),
     b("/context", "Show what fills the model's window"),
     b("/compact", "Summarize the older part of the conversation now"),
+    b("/btw", "Ask a question on the side: answered from the conversation, not kept in it"),
+    b("/recap", "A few lines on where this session stands, not kept in the conversation"),
     b("/clear", "Start a new session (the last stays saved)"),
     b("/new", "Start a new session (the last stays saved)"),
     b("/resume", "Show the folder's sessions, or switch to one"),

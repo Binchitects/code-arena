@@ -250,6 +250,8 @@ impl Gateway {
     async fn provider_models(&self, p: &Provider, key: &Secret) -> Result<Vec<ModelInfo>, LlmError> {
         // The levels its list reports for a model (Anthropic's), by its id.
         let mut reported: std::collections::HashMap<String, Vec<crate::thinking::Level>> = Default::default();
+        // The window its list says a model is served with (vLLM's `max_model_len`, `context_length` elsewhere).
+        let mut windows: std::collections::HashMap<String, u64> = Default::default();
         let ids: Vec<String> = if !p.models.is_empty() {
             p.models.clone()
         } else {
@@ -268,6 +270,9 @@ impl Gateway {
             let data = v["data"].as_array().into_iter().flatten();
             data.filter_map(|m| {
                 let id = m["id"].as_str()?.to_string();
+                if let Some(w) = listed_window(m) {
+                    windows.insert(id.clone(), w);
+                }
                 if p.kind == Kind::Anthropic
                     && let Some(l) = crate::thinking::anthropic_reported(&id, m)
                 {
@@ -290,8 +295,8 @@ impl Gateway {
                     Kind::OpenAi => p.thinking.levels(),
                 };
                 ModelInfo {
+                    context: p.context.or(windows.get(&id).copied()).or(known.map(|l| l.context)),
                     id: format!("{}:{id}", p.name),
-                    context: p.context.or(known.map(|l| l.context)),
                     max_output: known.and_then(|l| l.max_output),
                     tools: true,
                     thinking: true,
@@ -349,7 +354,13 @@ impl Gateway {
     }
 
     async fn arena_models(&self) -> Result<Vec<ModelInfo>, LlmError> {
-        let list = self.get("/v1/models", Duration::from_secs(30)).await?;
+        // Both asked at once: the windows cost no round trip of their own before the first request.
+        let (list, info) = futures_util::future::join(
+            self.get("/v1/models", Duration::from_secs(30)),
+            self.get("/v1/model/info", Duration::from_secs(15)),
+        )
+        .await;
+        let list = list?;
         let Some(data) = list.get("data").and_then(Value::as_array) else {
             return Err(LlmError::Parse(format!(
                 "{}/v1/models did not answer with a model list: is this the gateway?",
@@ -359,7 +370,7 @@ impl Gateway {
         let mut ids: Vec<String> = data.iter().filter_map(|m| m.get("id")?.as_str().map(str::to_string)).collect();
         ids.dedup();
         // Not every gateway shares it: the window then comes from the settings, or a default.
-        let info = self.get("/v1/model/info", Duration::from_secs(15)).await.ok();
+        let info = info.ok();
         let rows: Vec<&Value> =
             info.as_ref().and_then(|i| i.get("data")?.as_array()).map(|a| a.iter().collect()).unwrap_or_default();
         Ok(ids
@@ -830,6 +841,13 @@ impl Gateway {
 
 /// Ollama (by name or its port): it truncates a prompt past its own `num_ctx` without a word, whatever the model
 /// could hold, so a table's window would be wrong there and nothing would say so.
+/// The window a provider's model list gives a model, where it gives one: what the server was started with (vLLM's
+/// `max_model_len`) or the model's (`context_length`, as OpenRouter and others list it). Not llama.cpp's
+/// `n_ctx_train`, which is the model's training length, not the server's window.
+fn listed_window(m: &Value) -> Option<u64> {
+    ["max_model_len", "context_length", "context_window"].iter().find_map(|k| m.get(*k)?.as_u64()).filter(|w| *w > 0)
+}
+
 fn local_engine(p: &Provider) -> bool {
     p.name == "ollama" || p.url.contains(":11434")
 }
@@ -2201,6 +2219,71 @@ mod tests {
         let (p, k) = provider("ollama", &server, None);
         let m = Gateway::standalone(vec![(p, k)], None).expect("gateway").models().await.expect("models");
         assert_eq!((m[0].context, m[0].max_output), (None, None));
+    }
+
+    #[tokio::test]
+    async fn the_window_a_providers_list_says_is_taken_where_none_was_given() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": [
+                {"id": "vllm-served", "max_model_len": 16_384},
+                {"id": "routed", "context_length": 24_576},
+                {"id": "qwen3-max", "context_length": 32_768},
+                {"id": "unsaid", "meta": {"n_ctx_train": 131_072}}
+            ]})))
+            .mount(&server)
+            .await;
+        // A local engine (whose known windows are not guessed) still says what it was started with.
+        let (p, k) = provider("ollama", &server, None);
+        let m = Gateway::standalone(vec![(p, k)], None).expect("gateway").models().await.expect("models");
+        let w: Vec<Option<u64>> = m.iter().map(|m| m.context).collect();
+        assert_eq!(w, [Some(16_384), Some(24_576), Some(32_768), None]);
+        // What the server says beats what the model is known to have; what the person set beats both.
+        let (p, k) = provider("dash", &server, None);
+        let m = Gateway::standalone(vec![(p, k)], None).expect("gateway").models().await.expect("models");
+        assert_eq!(m[2].context, Some(32_768));
+        let (p, k) = provider("dash", &server, Some(8_192));
+        let m = Gateway::standalone(vec![(p, k)], None).expect("gateway").models().await.expect("models");
+        assert!(m.iter().all(|m| m.context == Some(8_192)));
+    }
+
+    /// Arena's model list and its windows are asked for together: each is answered only once the other was asked.
+    #[tokio::test]
+    async fn arenas_models_and_their_windows_are_asked_at_once() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let at = format!("http://{}", listener.local_addr().expect("address"));
+        let both = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = listener.accept().await {
+                let both = both.clone();
+                tokio::spawn(async move {
+                    let mut got = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match c.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => got.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    both.wait().await;
+                    let body = if got.starts_with(b"GET /v1/models ") {
+                        r#"{"data": [{"id": "qwen"}]}"#
+                    } else {
+                        r#"{"data": [{"model_name": "qwen", "model_info": {"max_input_tokens": 65536}}]}"#
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = c.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        let g = Gateway::new(&at, Secret::new("sk-test"), None).expect("gateway");
+        // One after the other, the list would wait for the windows' request for good (its own 30 s).
+        let m = tokio::time::timeout(Duration::from_secs(10), g.models()).await.expect("both asked at once");
+        assert_eq!(m.expect("models")[0].context, Some(65_536));
     }
 
     #[tokio::test]

@@ -21,6 +21,8 @@ const HOOK_KEPT: usize = 512 * 1024;
 /// where the model may think, which counts against it.
 const READING_TOKENS: u32 = 800;
 const THINKING_READING_TOKENS: u32 = 1500;
+/// The most a question on the side (`/btw`, `/recap`) may answer, in tokens.
+const SIDE_TOKENS: u32 = 1_000;
 /// Times in a row an answer cut at the output limit, or by a dropped stream, is carried on.
 const CARRY_ON: usize = 8;
 /// Used results are condensed only once the request is past this share of the threshold (percent).
@@ -1064,6 +1066,22 @@ impl Agent {
         } else {
             request.thinking = Thinking::Off;
         }
+    }
+
+    /// A question on the side (`/btw`, `/recap`): the conversation as it stands with `question` after it, answered
+    /// with no tool to call and no thinking, in [`SIDE_TOKENS`] at most. Nothing is kept: the history, the session
+    /// and the next request are as they were. It is the next request's start (the instructions, the tools offered
+    /// but not to be called, the history), so a server that keeps the conversation's prompt reads only the question
+    /// anew.
+    pub async fn side_question(&self, question: &str) -> Result<String, LlmError> {
+        let mut request = self.request(self.defs(), Some("none"));
+        request.what = Some("side");
+        request.after_tools = false;
+        request.messages.push(Message::user(question));
+        self.without_thinking(&mut request);
+        request.max_tokens = Some(SIDE_TOKENS);
+        let c = self.gateway.complete(&request, &mut ca_llm::Quiet).await?;
+        Ok(c.message.content.trim().to_string())
     }
 
     /// About how many tokens the next request holds.

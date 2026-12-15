@@ -5,7 +5,7 @@
 # JSON line per metric (kept in target/ui/perf-RENDERER.jsonl, with each sample, and pictures of what was measured in
 # target/ui/perf-RENDERER/).
 #
-#   scripts/ui/perf.sh [all|startup|blackhole|stop|typing|scroll|bigfile|thread|yes|memory|longturn]
+#   scripts/ui/perf.sh [all|startup|blackhole|stop|typing|scroll|bigfile|manyfiles|thread|yes|memory|longturn]
 #
 # Run it from the checkout's root after building the window. The numbers are meant for a release build: build one
 # (scripts/in-builder.sh cargo build --release -p ca-cli --target x86_64-unknown-linux-gnu) and put it where
@@ -69,6 +69,10 @@
 #   bigfile.*                  zbig.rs (4 MiB, 46,000 lines of Rust) opened from the Explorer (open_ms: the click to its
 #                              first line drawn), then a key at rest and keys one after another (fast_ms), with the
 #                              window's memory before, after opening and after typing
+#   manyfiles.*                the window started again (PERF_REPS times) on a project of 25,000 files, 3,000 of them
+#                              at its top so that the Explorer lists them all at once (first_frame_ms, chat_usable_ms,
+#                              session_shown_ms as in startup), then at rest: a wheel notch over the Explorer to its
+#                              rows moving (explorer_wheel_ms), a key in the chat box, and the window's memory
 #   thread.*                   a thread of PERF_TURNS turns (200 by default) made by sending them, answered by the fake
 #                              model (plain answers, a table, a command, an edit, right-to-left text): the memory, the
 #                              time of each turn, and at turns 1, 25, 50, 100, 150 and the last a key in the editor
@@ -634,6 +638,7 @@ PARTS = {
             "yes.chat.during_ms"],
     "thread": ["thread.rss_kb", "thread.turn_ms"],
     "bigfile": ["bigfile.open_ms", "bigfile.editor.idle_ms", "bigfile.editor.fast_ms"],
+    "manyfiles": ["manyfiles.explorer_wheel_ms", "manyfiles.chat.idle_ms"],
     "scroll": ["scroll.rest_ms", "scroll.think.first_move_ms", "scroll.burst.first_move_ms"],
     "memory": ["memory.rss_kb.after_20_bursts", "memory.burst_duration_ms", "memory.rss_kb.after_200k_terminal_lines",
                "memory.rss_kb.after_idle", "cpu.idle_pct_after_long_run"],
@@ -741,6 +746,37 @@ if mode == "startup-emit":
     wl = "the window started again (killed and run anew) on the same project, its kept layout, no chats"
     emit("startup.first_frame_ms", [w["first"] for w in warm], wl)
     emit("startup.chat_usable_ms", [w["usable"] for w in warm], wl)
+    sys.exit(0)
+
+if mode == "manyfiles-emit":
+    import glob
+    many = [json.load(open(p)) for p in sorted(glob.glob(f"{OUT}/perf-{RENDERER}/startup-many-*.json"))]
+    wl = ("the window started again on a project of 25,000 files (3,000 at its top, shown in the Explorer at once, "
+          "and 22,000 in 44 folders under it)")
+    emit("manyfiles.first_frame_ms", [w["first"] for w in many], wl)
+    emit("manyfiles.chat_usable_ms", [w["usable"] for w in many], wl)
+    emit("manyfiles.session_shown_ms", [w["shown"] for w in many], wl + "; until the skeleton's \"Starting the "
+         "session...\" is replaced by the session")
+    sys.exit(0)
+
+if mode == "manyfiles":
+    # The project of many files open, at rest: a wheel notch over the Explorer (3,000 rows) and a key in the chat box.
+    pid = app_pid()
+    WL = "a project of 25,000 files open, its 3,000 top entries listed in the Explorer"
+    first_message(PARTS[mode], "the part's workloads")
+    EXPLORER_R = (0, 100, 300, 500)
+    vals = []
+    for i in range(REPS):
+        move(150, 400)
+        time.sleep(0.3)
+        before = state(EXPLORER_R)
+        press(5 if i % 2 == 0 else 4)
+        vals.append(wait_until(EXPLORER_R, lambda raw: zlib.crc32(raw) != before, 2.0))
+        time.sleep(0.3)
+    png((0, 0, 1280, 800), "manyfiles-explorer")
+    emit("manyfiles.explorer_wheel_ms", vals, "a wheel notch over the Explorer (down, then up) to its rows moving, " + WL)
+    at_rest("idle", WL, prefix="manyfiles", wheres=("chat",))
+    emit_value("manyfiles.rss_kb", status(pid).get("VmRSS"), WL, "kB", {"vmhwm_kb": status(pid).get("VmHWM")})
     sys.exit(0)
 
 if mode == "startup-emit-resume":
@@ -1888,6 +1924,22 @@ for _ in range(3):
         pass
 time.sleep(10 ** 9)
 PY
+cat >target/ui/manyfiles.py <<'PY'
+# A project of 25,000 files: 3,000 at its top (all listed in the Explorer when the window opens) and 22,000 in 44
+# folders of 500 each, committed, so git and the file search have them all to read.
+import os
+import subprocess
+for i in range(3000):
+    open(f"/tmp/work/m{i:05}.txt", "w").write(f"file {i}\n")
+for d in range(44):
+    os.makedirs(f"/tmp/work/pkg{d:02}", exist_ok=True)
+    for i in range(500):
+        open(f"/tmp/work/pkg{d:02}/f{i:03}.rs", "w").write(f"pub fn f{i}() -> u32 {{ {i} }}\n")
+subprocess.run("cd /tmp/work && git add -A >/dev/null && git -c user.email=t@t -c user.name=t commit -qm many",
+               shell=True, check=False)
+print("25000 files")
+PY
+
 cat >target/ui/bigfile.py <<'PY'
 # zbig.rs: 4 MiB of Rust lines (the first one short and in the plain colour, so keys typed at its end show), the
 # last file of the project's Explorer.
@@ -2060,6 +2112,26 @@ startup() {
   run startup-emit
 }
 
+# The window started again on a project of many files, then looked at at rest.
+manyfiles() {
+  rm -f target/ui/perf-$renderer/startup-many-*.json
+  fresh 'python3 /src/target/ui/manyfiles.py'
+  i=1
+  while [ "$i" -le "$reps" ]; do
+    calm
+    sleep 3
+    after=$($u sh 'python3 -c "import os; print(os.stat(\"/tmp/app.pid\").st_mtime)"')
+    run startup "$after" "many-$i" &
+    sleep 0.5
+    $u restart >/dev/null
+    wait
+    i=$((i + 1))
+  done
+  run manyfiles-emit
+  sleep 3
+  run manyfiles
+}
+
 # The same restarts with the gateway blackholed.
 blackhole() {
   rm -f target/ui/perf-$renderer/startup-hole-*.json
@@ -2108,6 +2180,9 @@ case $part in
 esac
 case $part in
   all | bigfile) fresh 'python3 /src/target/ui/bigfile.py'; run bigfile ;;
+esac
+case $part in
+  all | manyfiles) manyfiles ;;
 esac
 case $part in
   all | thread) fresh; run thread "$turns" ;;

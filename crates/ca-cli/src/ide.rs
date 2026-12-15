@@ -2003,10 +2003,9 @@ async fn turn(
     let before = state(p, app, sh, true);
     ide_ext::before_turn(&mut Ctx { app: &mut *app, p: &mut *p, side: &mut *side, drv: &mut *drv, sh: &*sh }, &message)
         .await;
-    session::begin_turn(p, ui, &message).await;
+    session::begin_message_turn(p, ui, &message).await;
     // A turn while a goal is worked on takes no more steps than its budget left; any other runs until it ends.
     crate::goals::budget_turn(p);
-    session::before_message(p, &message).await;
     // The session as the turn begins: what answers meanwhile reads this.
     *sh = Shared::of(p, app, drv, side);
     let started = std::time::Instant::now();

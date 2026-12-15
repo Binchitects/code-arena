@@ -24,7 +24,41 @@ pub enum NetError {
 }
 
 /// A client for an Arena and its gateway: the extra CA trusted besides the system's.
+///
+/// Within one async runtime every caller trusting the same CAs gets the same client, so its connections are shared:
+/// the Arena's calls, the gateway's and Laya's reuse one another's open connection rather than each making its own
+/// (a TCP and TLS handshake, and the system's CAs read again). A connection belongs to the runtime that made it, so
+/// another runtime (a test's, the window's driver) gets a client of its own; outside any runtime one is made afresh.
 pub fn client(ca: Option<&Path>) -> Result<reqwest::Client, NetError> {
+    let Ok(rt) = tokio::runtime::Handle::try_current() else { return fresh(ca) };
+    // The CA's bytes, not its path: a CA kept again under the same name is trusted as it now is.
+    let pem = match ca {
+        Some(path) => Some(
+            std::fs::read(path)
+                .map_err(|e| NetError::CaFile { path: path.display().to_string(), message: e.to_string() })?,
+        ),
+        None => None,
+    };
+    let key = (rt.id(), pem);
+    let mut kept = SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, c)) = kept.iter().find(|(k, _)| *k == key) {
+        return Ok(c.clone());
+    }
+    let c = fresh(ca)?;
+    // Runtimes that have ended leave their clients behind: a few are kept, the oldest let go first.
+    if kept.len() >= SHARED_MAX {
+        kept.remove(0);
+    }
+    kept.push((key, c.clone()));
+    Ok(c)
+}
+
+type SharedKey = (tokio::runtime::Id, Option<Vec<u8>>);
+
+static SHARED: std::sync::Mutex<Vec<(SharedKey, reqwest::Client)>> = std::sync::Mutex::new(Vec::new());
+const SHARED_MAX: usize = 8;
+
+fn fresh(ca: Option<&Path>) -> Result<reqwest::Client, NetError> {
     builder(ca).map(|b| b.cookie_store(false)).and_then(|b| b.build().map_err(|e| NetError::Other(e.to_string())))
 }
 
@@ -104,6 +138,34 @@ mod tests {
             .await;
         let res = client(None).expect("client").get(server.uri()).send().await.expect("answers");
         assert_eq!(res.status(), 200);
+    }
+
+    /// Two clients asked for in one runtime send over one connection: the second request does not connect again.
+    #[tokio::test]
+    async fn clients_in_one_runtime_share_their_connections() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("http://{}/", listener.local_addr().expect("addr"));
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = accepted.clone();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            while let Ok((mut sock, _)) = listener.accept().await {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = sock.read(&mut buf).await {
+                        if n == 0 || sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        for _ in 0..2 {
+            let res = client(None).expect("client").get(&url).send().await.expect("answers");
+            assert_eq!(res.text().await.expect("body"), "ok");
+        }
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

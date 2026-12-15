@@ -1166,14 +1166,35 @@ pub(crate) async fn keep_arena_skills(
     }
 }
 
-/// Before the person's message: what is remembered that matters to it (a few hundred tokens at most), and after a long
-/// turn the reminder to keep what it worked out.
-pub async fn before_message(p: &mut Prepared, message: &str) {
+/// What `/recap` asks beside the conversation.
+pub const RECAP_QUESTION: &str = "(Code Arena: the person asks for a recap, beside the conversation: it is not kept, and \
+you call no tool and change nothing.) In a few short lines, recap this session for someone coming back to it: what \
+was asked, what was done, and what is left or waiting on them. Say only what the conversation shows.";
+
+/// What `/btw QUESTION` asks beside the conversation.
+pub fn side_words(question: &str) -> String {
+    format!(
+        "(Code Arena: a question on the side, beside the conversation: it is not kept, and you call no tool and change \
+         nothing. Answer briefly from what the conversation shows.)\n\n{question}"
+    )
+}
+
+/// [`begin_turn`] for a person's message, then what goes before it: what is remembered that matters to it (a few
+/// hundred tokens at most), and after a long turn the reminder to keep what it worked out. The memories are asked for
+/// while the sync begins the turn, so Arena's recall and the sync's round trips are waited for side by side, not one
+/// after the other; the notes are added once the sync is done, as before.
+pub async fn begin_message_turn(p: &mut Prepared, ui: crate::ui::Ui, message: &str) {
+    let memory = p.memory.clone();
+    let ((), recalled) = tokio::join!(begin_turn(p, ui, message), memory.recall(message, 1_500));
+    noted_before_message(p, recalled);
+}
+
+fn noted_before_message(p: &mut Prepared, recalled: Option<String>) {
     let reports: Vec<String> = p.loop_reports.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
     for r in reports {
         p.agent.note(r);
     }
-    if let Some(note) = p.memory.recall(message, 1_500).await {
+    if let Some(note) = recalled {
         p.agent.note(note);
     }
     if std::mem::take(&mut p.nudge) {
