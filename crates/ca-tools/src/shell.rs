@@ -223,8 +223,15 @@ pub(crate) async fn finish(
         for v in HIDDEN_VARS {
             cmd.env_remove(v);
         }
-        #[cfg(unix)]
-        cmd.process_group(0);
+        if ctx.as_root {
+            // Allowed by the person as root: in a session of its own, with no terminal, so that sudo's record of the
+            // password is this run's alone and never the person's terminal's (and its group is its own, as below).
+            ca_pty::new_session(cmd.as_std_mut());
+        } else {
+            #[cfg(unix)]
+            cmd.process_group(0);
+            ordinary(cmd.as_std_mut());
+        }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => return Output::error(format!("{shell} could not start: {e}")),
@@ -298,7 +305,12 @@ pub(crate) async fn finish(
         }
         let code = status.and_then(|s| s.code());
         let head = exit_head(code);
-        let body = if shown.is_empty() { "(no output)".to_string() } else { shown };
+        let mut body = if shown.is_empty() { "(no output)".to_string() } else { shown };
+        // sudo hidden in an ordinary command (a script, a variable) refused for no_new_privs: what to do instead.
+        if !ctx.as_root && code != Some(0) && text.to_ascii_lowercase().contains("no new privileges") {
+            body.push('\n');
+            body.push_str(NOT_ROOT_HERE);
+        }
         // A step's check, when it is one: the plan records how it went.
         ctx.plan.ran(command, code == Some(0), &body);
         let o = format!("{head}\n{body}");
@@ -306,6 +318,26 @@ pub(crate) async fn finish(
         o.whole = whole(&head);
         o
     }
+}
+
+/// What the model is told when something an ordinary command ran tried to gain root.
+const NOT_ROOT_HERE: &str = "(Nothing an ordinary command runs can gain root here. To run something as root, give the sudo command line itself to run_shell, which asks the person; or ask them to run it in a terminal.)";
+
+/// A command the person did not allow to run as root, made so that nothing it runs can gain root, whatever its text
+/// hides from the question's reading of it (`$'\x73udo'`, a glob, a variable, a script): it runs with Linux's
+/// no_new_privs, so a setuid sudo, su, doas or pkexec (or a program with file capabilities) has the person's rights
+/// alone. A sandbox that is a setuid program itself (an old bubblewrap) is left to set it on what it runs, as
+/// bubblewrap always does: it would not start with it set. Elsewhere than Linux it does nothing.
+pub fn ordinary(cmd: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let program = std::path::Path::new(cmd.get_program());
+        if program.is_absolute() && std::fs::metadata(program).is_ok_and(|m| m.permissions().mode() & 0o4000 != 0) {
+            return;
+        }
+    }
+    ca_pty::no_new_privs(cmd);
 }
 
 /// A command as a job of its own.
@@ -580,6 +612,43 @@ mod tests {
             "Job 3 runs in the background until stopped (stop_command with job 3). Its first output:\n(none yet)"
         );
         assert_eq!(StopCommand.run(json!({"job": 3}), &ctx).await.text, "Job 3 was stopped.");
+    }
+
+    /// Whether a process's status (`/proc/…/status`) says it runs with no_new_privs.
+    #[cfg(target_os = "linux")]
+    fn no_new_privs(status: &str) -> bool {
+        status.lines().any(|l| l.starts_with("NoNewPrivs:") && l.trim_end().ends_with('1'))
+    }
+
+    /// The canary: whatever its text hides (`$'\x73udo'`, a glob, a variable, a script), an ordinary command and all
+    /// it starts run with no_new_privs, so no setuid sudo, su, doas or pkexec can make it root; a job too. Only a
+    /// command the person allowed as root runs without it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_ordinary_command_cannot_gain_root_whatever_its_text_and_one_allowed_as_root_can() {
+        let (_d, mut ctx) = context();
+        let hidden = r#"s=$'\x73udo'; p=/usr/bin/su?o; sh -c 'grep NoNewPrivs /proc/$$/status'"#;
+        let o = RunShell.run(json!({"command": hidden}), &ctx).await;
+        assert!(no_new_privs(&o.text), "{}", o.text);
+        ctx.jobs = Some(std::sync::Arc::default());
+        RunShell.run(json!({"command": "grep NoNewPrivs /proc/self/status", "no_time_limit": true}), &ctx).await;
+        let o = CommandOutput.run(json!({"job": 1, "wait": true}), &ctx).await;
+        assert!(no_new_privs(&o.text), "{}", o.text);
+        // Allowed as root (no sudo named: run as it is), it is as this process is.
+        let here = std::fs::read_to_string("/proc/self/status").expect("status");
+        ctx.as_root = true;
+        let o = RunShell.run(json!({"command": "grep NoNewPrivs /proc/self/status"}), &ctx).await;
+        assert_eq!(no_new_privs(&o.text), no_new_privs(&here), "{}", o.text);
+    }
+
+    #[tokio::test]
+    async fn a_sudo_refused_for_no_new_privileges_says_how_to_ask_for_root() {
+        let (_d, ctx) = context();
+        let said = r#"echo 'sudo: The "no new privileges" flag is set, which prevents sudo from running as root.' >&2; exit 1"#;
+        let o = RunShell.run(json!({"command": said}), &ctx).await;
+        assert!(o.is_error && o.text.ends_with(NOT_ROOT_HERE), "{}", o.text);
+        let o = RunShell.run(json!({"command": "exit 1"}), &ctx).await;
+        assert!(!o.text.contains(NOT_ROOT_HERE), "{}", o.text);
     }
 
     #[tokio::test]

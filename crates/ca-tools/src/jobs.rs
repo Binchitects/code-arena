@@ -122,6 +122,8 @@ impl Jobs {
         }
         #[cfg(unix)]
         cmd.process_group(0);
+        // Never run as root: what it runs cannot gain root either.
+        crate::ordinary(cmd.as_std_mut());
         let mut child = cmd.spawn()?;
         let id = self.jobs.lock().map(|j| j.len() as u32 + 1).unwrap_or(1);
         let info = Arc::new(Mutex::new(JobInfo {

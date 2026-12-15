@@ -1205,6 +1205,9 @@ impl Kernel {
         }
         #[cfg(unix)]
         cmd.process_group(0);
+        // Kept for later calls, it never runs as root, nor can what it runs gain root: a command that needs root is
+        // run_shell's, which asks the person (a call of it from the program too).
+        ca_tools::ordinary(cmd.as_std_mut());
         cmd
     }
 
@@ -1279,6 +1282,7 @@ impl Kernel {
         }
         #[cfg(unix)]
         cmd.process_group(0);
+        ca_tools::ordinary(cmd.as_std_mut());
         Ok(cmd)
     }
 
@@ -2531,6 +2535,25 @@ mod tests {
         let mut out = Bounded::new(1000);
         let Step::Done(r) = k.next(until, &mut out).await else { panic!("a call") };
         assert!(!r.ok && r.output.contains("ZeroDivisionError") && !r.output.contains("RUNNER"), "{}", r.output);
+    }
+
+    /// The interpreter, kept for later calls, and what it runs cannot gain root: a sudo its program starts runs with
+    /// no_new_privs, whatever the code hides.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_interpreter_and_what_it_runs_cannot_gain_root() {
+        if !have_python() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("the kernel");
+        let ws = ca_workspace::Workspace::open(dir.path(), &[]).expect("the kernel");
+        let ctx = Context::new(Arc::new(ws), None, Duration::from_secs(30));
+        let mut k = Kernel::start(&ctx).expect("the kernel");
+        let code = "import subprocess\nprint(subprocess.run(['sh', '-c', 'grep NoNewPrivs /proc/self/status'], capture_output=True, text=True).stdout)";
+        k.begin(code, &listing(&tools(false))).await.expect("the kernel");
+        let mut out = Bounded::new(1000);
+        let Step::Done(r) = k.next(Instant::now() + Duration::from_secs(20), &mut out).await else { panic!("a call") };
+        assert!(r.output.contains("NoNewPrivs:\t1"), "{}", r.output);
     }
 
     /// A safe run is the default; the person's setting changes it, a call's own word wins, and the subject says

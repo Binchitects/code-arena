@@ -176,6 +176,47 @@ impl Drop for Pty {
     }
 }
 
+/// Keeps a program started by `cmd`, and all it starts, from gaining rights by what it runs (Linux's
+/// `no_new_privs`): a setuid `sudo`, `su`, `doas` or `pkexec`, or a program with file capabilities, runs with the
+/// person's rights alone, however the command line names it. Elsewhere it does nothing. It cannot be undone.
+pub fn no_new_privs(cmd: &mut std::process::Command) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: between fork and exec only async-signal-safe calls may run; prctl is a plain system call, and the
+        // closure allocates nothing.
+        #[allow(unsafe_code)]
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == -1 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
+}
+
+/// Starts a program started by `cmd` in a session of its own, with no controlling terminal (Unix; elsewhere it does
+/// nothing): it leads its own process group too, so it must not be given one (`process_group`, which would make
+/// this fail).
+pub fn new_session(cmd: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: between fork and exec only async-signal-safe calls may run; setsid is one, and nothing is allocated.
+        #[allow(unsafe_code)]
+        unsafe {
+            cmd.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = cmd;
+}
+
 /// Makes a program started by `cmd` end when the thread that starts it does, with this process however it ends (a
 /// kill, a panic that aborts, a closed terminal), on Linux; elsewhere it does nothing. For a program in a process
 /// group of its own, which no signal to this one's group reaches (the agent's browser). The thread that starts it

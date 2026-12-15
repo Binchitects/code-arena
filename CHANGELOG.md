@@ -60,6 +60,17 @@ Sections used:
   own words (`if`, `for … do`, `!`, `{ }`, `( )`, a function), a program named by a variable, `find -exec` and a
   one-line `python -c` or `node -e`, when the line names such a program anywhere. A program that runs sudo itself
   (`make install`) is not seen.
+- **A root command hidden from the question could still become root.** A command that spelled sudo in a way the
+  question does not read (`$'\x73udo'`, `/usr/bin/sud?`, a name built in a variable, `env -S`, awk's or sed's
+  `e`, `script -c`, a script it wrote) ran without a question, and with the sandbox off and a NOPASSWD sudo it was
+  root. On Linux every command the agent runs (run_shell, its jobs, `run_code`'s interpreter, a step's check, a
+  goal's check) that you did not allow as root now runs with `no_new_privs`, as everything it starts does: no
+  setuid program (`sudo`, `su`, `doas`, `pkexec`) and no program with file capabilities gains anything, whatever the
+  text hides, and the model is told to give the sudo line to run_shell, which asks you. Only a command you allowed
+  as root runs without it. This also stops such helpers in the agent's commands outside the sandbox (inside it they
+  never worked), and in a `!command` of yours that names none of them: rootless podman's `newuidmap`,
+  `fusermount` (AppImages, sshfs), a setuid `ping`. Your terminals, tasks and launch configurations are as they
+  were. macOS and Windows have no such switch.
 - **Workflow mode kept room for an empty editor.** The chat stood at 380 px while the editor's area, with no
   file open, kept the rest of the window. In Workflow mode the chat now takes the room the others leave, at any
   width (the parts beside it give back first). The editor's area is drawn beside it only while it has a tab: it

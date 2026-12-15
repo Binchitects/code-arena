@@ -304,7 +304,8 @@ output and **Stop**; the turn waits for it. **Stop** under the box ends a turn. 
 without asking: **Ask**, **Auto-edit**, **Plan** or **Yolo**. A command that runs as root (sudo, su, doas, pkexec, \
 run0) asks every time, in every mode: no kept rule, **Always** or hook lets it run unasked. Allowed, it runs outside \
 the sandbox; when sudo needs your password, a box at the top asks for it, drawn as dots: it goes to sudo alone, never \
-to the agent, the session or a log (Escape cancels, and the command does not run). A shell block in an answer \
+to the agent, the session or a log (Escape cancels, and the command does not run). On Linux any other command, \
+and all it starts, cannot gain root whatever it hides (it runs with no_new_privs). A shell block in an answer \
 (sh, bash, zsh, shell, or console with no prompts) has **Run in Terminal** on its bar: it runs in a new terminal in \
 this folder, only when you press it. **!command** in the box (as in !git status) runs a command yourself, in this \
 folder, never asked about: its output shows in the chat and goes with your next message as yours (one with sudo \
