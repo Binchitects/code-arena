@@ -22,6 +22,21 @@ A new, modern and robust look and feel for Code Arena: the web IDE, the native w
 ## Next step
 See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a backend and look at its chat and workbench pages in both themes.
 
+## 1.8.0: large files, the core without new crates (branch v18-bigfiles)
+- Study: parity-notes v18/study-large-files.md, steps 1, 2, 8, 3, 5 and 9 in its order. `read_file` reads up to 4 GB
+  in pages (an index of every 4,096th line's start, per file and its size and time; 8 files kept), with `tail`,
+  `around` and `outline`; `grep` has `output: shapes`, `invert`, a 64 MB line limit and its time limit inside a file;
+  `read_result` has `from: -N` and `regex`, and a result over 8 MB goes to `results/` beside the store (new optional
+  column `results.file`; the row's text says where, for older builds).
+- Memory: a 150 MB file (with an 8 MB line) read, searched and outlined grows the test program's peak by about 14 MB
+  (`crates/ca-tools/tests/big_file_memory.rs`, Linux).
+- The outline lives in `read_file` and the log helpers in `grep`, so the tool list does not grow; their schemas grew
+  (read_file, grep, read_result ceilings raised on purpose in `first_request.rs`).
+- Open (decided out of this pass): SQL or table ops over CSV/JSON (bundled SQLite only, no DuckDB), PDF, `.gz`/`.zst`,
+  `summarize_file` map-reduce, the IDE's large-file viewer; also open: grep `since`/`until` and multi-line, byte
+  offsets and `from_byte` to go on past the time limit, test-failure names in a command's error lines, the web
+  page's big attachments, a `large_files.*` setting. No producer keeps a result over 8 MB yet (shell keeps 512 KB).
+
 ## 1.7.0 (branch v17, unreleased)
 - Plugins: a project's files turn on no plugin and no longer decide which manifests name one (read with the person's own `compat.agents`).
 - Hooks: a guard that does not answer blocks; output bounded. Hooks written for Claude Code or Codex get `tool_input.file_path` and `last_assistant_message`, comma-listed matchers; other handler types are said (and block with `onFailure: "block"`); `if` and `async` are said as not read.

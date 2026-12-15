@@ -104,7 +104,8 @@ before the turn goes on). That gives:
 
 - a page of 30 turns read by an index, never the whole file;
 - FTS5 for `session_search`, `search_sessions` and `/search`, with no scan;
-- results kept aside (`read_result`) as rows, not loose files;
+- results kept aside (`read_result`) as rows, not loose files (one past 8 MB in a file of its own beside the
+  store, its row saying where);
 - crash safety without a draft file: the answer being written is a row updated every
   few seconds.
 
@@ -734,7 +735,7 @@ that brings it. "Better" says what the rewrite changes. Items are ticked as they
 - [x] 0.1 Modes ask, auto-edit, plan, yolo; y, n, a; tools stay in allowed paths (links resolved); API key never in a child's environment
 - [ ] 0.7 Laya command check (parts, probabilities shown, 60% asks even in yolo, `-p` refuses flagged, never removes a question)
 - [x] 0.1 `read_file` (ranges, a big file's first lines), `write_file`, `edit_file` (line endings kept), `list_dir`, `glob`, `grep` (no backtracking, limits)
-- [ ] 0.7 `read_file`'s outline of a big file and reading by symbol (with the code index)
+- [ ] 0.7 `read_file`'s outline of a big file (done in 1.8: `outline`, `tail`, `around`, pages of any size) and reading by symbol (with the code index)
 - [x] 0.1 `run_shell` (bash, Git bash, PowerShell, cmd; limits; middle cut with error lines listed; `read_result`)
 - [x] 0.2 `command_output`, `stop_command` (always asks), jobs with no time limit and in the background, carry-on turns
 - [x] 0.1 `git` read-only: no hooks, fsmonitor, external diff, text conversion, pager, network or outside paths

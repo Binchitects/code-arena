@@ -15,6 +15,39 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v1.8.0 (unreleased)
+
+### :sparkles: New features & Enhancements
+
+- **Big files, read without being held.** `read_file` reads a text file of any size up to 4 GB (it refused past 16
+  MB): a UTF-8 file over 4 MB is read a page at a time from an index of where its lines start, counted once per file
+  as it is, so a page costs what it shows and not what the file weighs; a line of several MB is kept cut. `tail`
+  reads its last lines and `around` the lines about one. A read of either is a part of the file: it never lets
+  `write_file` replace it.
+- **A file's outline.** `read_file` with `outline` gives what a file is in one pass that holds only counts: its size,
+  lines, encoding and kind, its first and last lines, and by its kind a log's time span, levels and most common kinds
+  of line (numbers masked, each with how many and its first line), a CSV's columns (numbers with their range, text
+  with its distinct values, empty cells, rows with another number of fields), a JSON document's top keys with their
+  kinds and sizes, JSON lines' keys, a diff's files with hunks and lines added and taken out, and the failures of a
+  cargo, go, pytest, TAP or JUnit report wherever one is in the file, each cited by its line.
+- **grep for logs.** `output: shapes` gives the matching lines grouped by kind (numbers and ids masked), most first,
+  each with how many and where the first is; `invert` takes the lines that do not match. The 30-second limit now
+  stops a search inside one big file too, and says how many of its MB were searched; a line over 64 MB stops that
+  file's search instead of being held.
+- **Kept results, bigger and searchable.** `read_result` reads from the end (`from: -50`) and finds by a regular
+  expression (`regex`). A result over 8 MB is kept in a file of its own beside the session store and read a page at
+  a time; its row says where it is, so an older version still finds it (and a fork shares it).
+
+### Known limits
+
+- Not in this version: SQL or table operations over CSV and JSON (no DuckDB; the bundled SQLite is not used for it
+  yet), PDF text read locally, `.gz` and `.zst` logs, a map-reduce summary of a whole file, `since`/`until` time
+  windows in grep, multi-line grep, and a large-file viewer in the IDE (it still opens files up to 5 MB).
+- A UTF-16 or UTF-32 file is still read whole, and not at all past 64 MB. A page shows bytes that are not UTF-8 as
+  "�" (a file under 4 MB with them is refused as before).
+- No tool keeps a result over 8 MB yet (a command's output is kept to its first and last 256 KB): the file a big
+  result goes to is ready for those that will.
+
 ## v1.7.0 (2026-12-16)
 
 ### :sparkles: New features & Enhancements
