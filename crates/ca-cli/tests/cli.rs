@@ -451,6 +451,11 @@ async fn a_print_run_is_kept_in_a_chat_in_arena() {
         .expect(1)
         .mount(&arena)
         .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/code-arena/chats/c-1/project"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&arena)
+        .await;
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     Mock::given(method("POST"))
         .and(path("/api/code-arena/chats/c-1/messages"))
@@ -535,6 +540,11 @@ async fn what_the_web_added_is_read_at_the_next_turn() {
     Mock::given(method("POST"))
         .and(path("/api/code-arena/chats"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "c-1", "created": true})))
+        .mount(&arena)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/code-arena/chats/c-1/project"))
+        .respond_with(ResponseTemplate::new(204))
         .mount(&arena)
         .await;
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -630,6 +640,11 @@ async fn a_plans_checks_are_enforced_kept_sent_and_carried_on() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "c-1", "created": true})))
         .mount(&arena)
         .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/code-arena/chats/c-1/project"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&arena)
+        .await;
     Mock::given(method("POST"))
         .and(path("/api/code-arena/chats/c-1/messages"))
         .respond_with(Chats(heard.clone()))
@@ -707,6 +722,11 @@ async fn a_checklist_on_in_the_chat_is_told_and_ticked() {
     Mock::given(method("POST"))
         .and(path("/api/code-arena/chats"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "c-1", "created": true})))
+        .mount(&arena)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/code-arena/chats/c-1/project"))
+        .respond_with(ResponseTemplate::new(204))
         .mount(&arena)
         .await;
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -889,6 +909,11 @@ async fn a_session_in_a_project_keeps_its_goals_and_tags_its_requests() {
     Mock::given(method("POST"))
         .and(path("/api/code-arena/chats"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "c-1", "created": true})))
+        .mount(&arena)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/code-arena/chats/c-1/project"))
+        .respond_with(ResponseTemplate::new(204))
         .mount(&arena)
         .await;
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

@@ -134,8 +134,11 @@ pub struct ChatSync {
     scope: ChatScope,
     /// While it says why for the session's model, no chat is made (nothing is sent to one there is not).
     held: Mutex<Option<Held>>,
-    /// The project a chat made from now on is put in, before anything is sent to it.
+    /// The project the chat is to be in: one made is put in it before anything is sent to it, one there already
+    /// before more is.
     project_on_make: Mutex<Option<String>>,
+    /// The project Arena last took the chat into.
+    placed: Mutex<Option<String>>,
 }
 
 /// How a push ended.
@@ -187,6 +190,7 @@ impl ChatSync {
             scope: Arc::new(std::sync::RwLock::new(None)),
             held: Mutex::new(None),
             project_on_make: Mutex::new(None),
+            placed: Mutex::new(None),
         })
     }
 
@@ -198,7 +202,8 @@ impl ChatSync {
         self.poke();
     }
 
-    /// The project (its id) a chat made from now on is put in, before its first message; none: in none.
+    /// The project (its id) the chat is to be in: a chat made from now on is put in it before its first message, and
+    /// one there already before its next (asked again until Arena takes it); none: left as it is.
     pub fn put_in_on_make(&self, project: Option<String>) {
         if let Ok(mut p) = self.project_on_make.lock() {
             *p = project;
@@ -563,13 +568,27 @@ impl ChatSync {
                 if let Ok(s) = self.store.lock() {
                     let _ = s.link_chat(&self.session, &made.id);
                 }
-                let project = self.project_on_make.lock().ok().and_then(|p| p.clone());
-                if let Some(project) = project
-                    && let Err(e) = self.arena.move_chat(&made.id, Some(&project)).await
-                {
-                    (self.notice)(true, format!("Arena did not put the chat in its project: {e}"));
-                }
+                // Put in its project at once (a draft may go to it before the first send); a send asks again.
+                let _ = self.place(&made.id).await;
                 Ok(Some(made.id))
+            }
+            Err(e) => Err(self.fail(&e)),
+        }
+    }
+
+    /// The chat put in the project it is to be in, unless Arena has it there already: nothing is sent to it until
+    /// Arena takes it.
+    async fn place(&self, chat: &str) -> Result<(), Pushed> {
+        let Some(want) = self.project_on_make.lock().ok().and_then(|p| p.clone()) else { return Ok(()) };
+        if self.placed.lock().ok().is_some_and(|p| p.as_deref() == Some(want.as_str())) {
+            return Ok(());
+        }
+        match self.arena.move_chat(chat, Some(&want)).await {
+            Ok(()) => {
+                if let Ok(mut p) = self.placed.lock() {
+                    *p = Some(want);
+                }
+                Ok(())
             }
             Err(e) => Err(self.fail(&e)),
         }
@@ -586,6 +605,9 @@ impl ChatSync {
             Ok(None) => return Pushed::Done,
             Err(p) => return p,
         };
+        if let Err(p) = self.place(&chat).await {
+            return p;
+        }
         loop {
             let (batch, parent, branch, messages) = {
                 let Ok(s) = self.store.lock() else { return Pushed::Off };

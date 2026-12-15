@@ -85,8 +85,9 @@ Sections used:
   NAME` makes one), and `-p` and schedules end with an error that says how, having sent nothing. A project picked is
   kept for the session and taken by the folder's next sessions (in Code Arena's data folder, never in a project's
   files), a chat in a project counts there when taken up, and `arena.project` (`ARENA_PROJECT`) names one, by its
-  id, for a folder where none was picked. A session's chat in Arena is made in its project before anything is sent
-  to it, and its requests are tagged with it. Sessions on your own providers' models, and an Arena without
+  id, for a folder where none was picked. A session's chat in Arena is put in its project before anything (more) is
+  sent to it, asked again until Arena takes it, and its requests are tagged with it. The project's id is not checked
+  with Arena before the first message. Sessions on your own providers' models, and an Arena without
   projects, are as before. A session kept here only (`arena.syncChats` off) can now be put in a project too. Still
   asked of Arena while none is picked: the account, the models, your projects to pick from, and what a session start
   asks as before (memory, skills, a resumed chat's project).

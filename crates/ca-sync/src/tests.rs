@@ -139,6 +139,40 @@ async fn a_held_session_makes_no_chat_and_once_a_project_is_chosen_its_chat_is_p
 }
 
 #[tokio::test]
+async fn a_chat_already_made_is_put_in_the_project_before_more_is_sent_and_nothing_goes_while_it_cannot_be() {
+    let server = MockServer::start().await;
+    let status = Arc::new(std::sync::atomic::AtomicU16::new(500));
+    let st = Arc::clone(&status);
+    Mock::given(method("PUT"))
+        .and(path("/api/code-arena/chats/chat-1/project"))
+        .respond_with(move |_: &Request| ResponseTemplate::new(st.load(std::sync::atomic::Ordering::SeqCst)))
+        .mount(&server)
+        .await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/messages"))
+        .respond_with(Takes(Arc::clone(&seen)))
+        .mount(&server)
+        .await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    store.lock().expect("store").link_chat(&id, "chat-1").expect("linked");
+    let (sync, _) = sync(&server, &store, &id);
+    sync.put_in_on_make(Some("p-1".into()));
+    // Arena does not take the move: nothing is sent to a chat outside its project.
+    assert!(matches!(sync.push().await, Pushed::Retry(_)));
+    assert!(seen.lock().expect("seen").is_empty());
+    status.store(204, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(seen.lock().expect("seen").len(), 1);
+    let puts = server.received_requests().await.unwrap_or_default().iter().filter(|r| r.method == "PUT").count();
+    assert_eq!(puts, 2, "asked again until it took it, then not again");
+    assert_eq!(sync.push().await, Pushed::Done);
+    let puts = server.received_requests().await.unwrap_or_default().iter().filter(|r| r.method == "PUT").count();
+    assert_eq!(puts, 2);
+}
+
+#[tokio::test]
 async fn the_summary_goes_once_arena_has_what_it_covers() {
     let (server, seen) = arena().await;
     let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
