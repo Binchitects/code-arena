@@ -4,11 +4,21 @@
 //! stdout (`decision`, `reason`, `continue`, `stopReason`, `hookSpecificOutput` with `permissionDecision`,
 //! `updatedInput`, `additionalContext`). Of several hooks' `permissionDecision`s the most restrictive holds (deny, then
 //! ask, then allow). With `args` (an array of strings) `command` is the program, run with them and no shell.
+//!
+//! A hook that fails to answer (past its time limit, killed, not started, or printing more than is read) blocks what
+//! it guards (a call, a prompt, a commit; [`GUARDS`]) unless it says `"onFailure": "continue"`; elsewhere it is said
+//! and nothing waits on it. `"onFailure": "block"` (or `"failClosed": true`) makes any failure block, an exit code
+//! other than 0 and 2 too. What a hook says reaches the model [`MODEL_CHARS`] characters at most, each (PostToolUse's
+//! with the result's budget, the rest by a handle).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+
+/// What of a hook's words reaches the model at most, in characters, each (a reason, a context): past it, their start
+/// and their end.
+pub const MODEL_CHARS: usize = 10_000;
 
 /// The moments hooks run at.
 pub const EVENTS: &[&str] = &[
@@ -22,6 +32,12 @@ pub const EVENTS: &[&str] = &[
     "PreCompact",
     "PreCommit",
 ];
+
+/// The moments a hook guards: one that fails to answer there blocks, unless it says it is advisory.
+pub const GUARDS: &[&str] = &["PreToolUse", "UserPromptSubmit", "PreCommit"];
+
+/// What is read of a hook's stdout and of its stderr at most, in bytes: the rest is read and dropped.
+const READ_BYTES: usize = 1 << 20;
 
 /// The names other agents commonly give Code Arena's tools, so a hook written for one matches here too.
 fn common_name(tool: &str) -> Option<&'static str> {
@@ -51,6 +67,8 @@ pub struct Hook {
     pub timeout: Duration,
     /// Where it was declared: said when it blocks.
     pub from: String,
+    /// `onFailure`: whether its failing blocks (`Some(true)`), never does (`Some(false)`), or does where it guards.
+    on_failure: Option<bool>,
 }
 
 impl Hook {
@@ -121,6 +139,18 @@ pub fn parse(v: &Value, from: &str) -> (Vec<Hook>, Vec<String>) {
                     problems.push(format!("{from}: only command hooks run here ({event})"));
                     continue;
                 }
+                let on_failure = match (h.get("onFailure").and_then(Value::as_str), h.get("failClosed")) {
+                    (Some("block"), _) => Some(true),
+                    (Some("continue"), _) => Some(false),
+                    (Some(other), _) => {
+                        problems.push(format!(
+                            "{from}: a {event} hook's onFailure is \"block\" or \"continue\", not {other:?}: it blocks where it guards"
+                        ));
+                        None
+                    }
+                    (None, Some(Value::Bool(b))) => Some(*b),
+                    (None, _) => None,
+                };
                 // No args, null or none in the list: the command is the shell's line.
                 let none = |a: &&Value| a.is_null() || a.as_array().is_some_and(Vec::is_empty);
                 let args = match h.get("args").filter(|a| !none(a)) {
@@ -144,6 +174,7 @@ pub fn parse(v: &Value, from: &str) -> (Vec<Hook>, Vec<String>) {
                     args,
                     timeout: Duration::from_secs(h.get("timeout").and_then(Value::as_u64).unwrap_or(60).clamp(1, 600)),
                     from: from.to_string(),
+                    on_failure,
                 });
             }
         }
@@ -243,28 +274,29 @@ impl Hooks {
                 o.insert("common_tool_name".into(), json!(t));
             }
         }
+        // PostToolUse's words are bounded where they join the result, the rest kept by a handle.
+        let fit = |text: &str| if event == "PostToolUse" { text.to_string() } else { fit(text) };
         for h in hooks {
-            let (code, out, err) = run_one(h, &self.cwd, &input, &self.project_vars).await;
-            let answer: Option<Value> = serde_json::from_str(out.trim()).ok().filter(Value::is_object);
+            let ran = run_one(h, &self.cwd, &input, &self.project_vars).await;
+            let (code, out, err) = (ran.code(), ran.out.as_str(), ran.err.as_str());
+            // An answer cut short is none: it is a failure.
+            let answer: Option<Value> =
+                serde_json::from_str(out.trim()).ok().filter(|a: &Value| a.is_object() && !ran.over);
             // A hook that did not end well may still restrict, never allow or rewrite.
-            let clean = code == Some(0);
+            let clean = code == Some(0) && !ran.over;
             let mut reason = None;
             if let Some(a) = &answer {
                 if a.get("continue") == Some(&Value::Bool(false)) {
-                    said.stop = Some(
-                        a.get("stopReason")
-                            .and_then(Value::as_str)
-                            .unwrap_or("A hook stopped the session.")
-                            .to_string(),
-                    );
+                    said.stop =
+                        Some(fit(a.get("stopReason").and_then(Value::as_str).unwrap_or("A hook stopped the session.")));
                 }
-                reason = a.get("reason").and_then(Value::as_str).map(str::to_string);
+                reason = a.get("reason").and_then(Value::as_str).map(fit);
                 if a.get("decision").and_then(Value::as_str) == Some("block") {
                     said.block =
                         Some(reason.clone().unwrap_or_else(|| format!("{}'s {event} hook blocked it", h.from)));
                 }
                 let specific = a.get("hookSpecificOutput").unwrap_or(&Value::Null);
-                let why = specific.get("permissionDecisionReason").and_then(Value::as_str).map(str::to_string);
+                let why = specific.get("permissionDecisionReason").and_then(Value::as_str).map(fit);
                 if let Some(p) = specific.get("permissionDecision").and_then(Value::as_str) {
                     if restriction(p) > said.permission.as_deref().map_or(0, restriction) && (clean || p != "allow") {
                         said.permission = Some(p.to_string());
@@ -287,7 +319,7 @@ impl Hooks {
                 if let Some(c) =
                     specific.get("additionalContext").and_then(Value::as_str).filter(|c| !c.trim().is_empty())
                 {
-                    said.context.push(c.to_string());
+                    said.context.push(fit(c));
                 }
             }
             match code {
@@ -296,26 +328,38 @@ impl Hooks {
                         && matches!(event, "SessionStart" | "UserPromptSubmit")
                         && !out.trim().is_empty()
                     {
-                        said.context.push(out.trim().to_string());
+                        said.context.push(fit(out.trim()));
                     }
                 }
                 // Blocked, whatever was printed.
                 Some(2) => {
-                    let why = Some(err.trim()).filter(|e| !e.is_empty()).map(str::to_string).or(reason);
+                    let why = Some(err.trim()).filter(|e| !e.is_empty()).map(fit).or(reason);
                     said.block = Some(why.unwrap_or_else(|| format!("{}'s {event} hook blocked it", h.from)));
                 }
-                // Another exit, or none (it was stopped at its time limit): said, not blocking by itself.
-                c => {
-                    let why = err.trim().lines().last().unwrap_or("").to_string();
-                    said.notes.push(format!(
-                        "(A {event} hook of {} {}{})",
+                _ => {}
+            }
+            // A failure: said; blocking where the hook guards and could not answer, or wherever it asks to.
+            if let Some((what, hard)) = ran.failure(h) {
+                let why = err.trim().lines().last().map(|l| ca_tools::text::cut_middle(l, 300)).unwrap_or_default();
+                let why = if why.is_empty() { String::new() } else { format!(": {why}") };
+                said.notes.push(format!("(A {event} hook of {} {what}{why})", h.from));
+                let blocks = h.on_failure.unwrap_or(hard && GUARDS.contains(&event));
+                if blocks && said.block.is_none() {
+                    said.block = Some(format!(
+                        "{}'s {event} hook {what}, and nothing it guards goes on without its answer{}",
                         h.from,
-                        match c {
-                            Some(c) => format!("ended with exit code {c}"),
-                            None => format!("did not answer within {} s", h.timeout.as_secs()),
-                        },
-                        if why.is_empty() { String::new() } else { format!(": {why}") }
+                        if h.on_failure == Some(true) { "" } else { " (onFailure \"continue\" would let it)" }
                     ));
+                    said.permission = None;
+                }
+            }
+            if said.stop.is_some() {
+                match event {
+                    // Stopping wins over going on, as with other agents.
+                    "Stop" | "SubagentStop" => said.block = None,
+                    // A call, a prompt or a commit a hook stops is not made.
+                    _ if said.block.is_none() => said.block.clone_from(&said.stop),
+                    _ => {}
                 }
             }
             if said.block.is_some() || said.stop.is_some() {
@@ -323,6 +367,56 @@ impl Hooks {
             }
         }
         said
+    }
+}
+
+/// A hook's words as the model reads them: [`MODEL_CHARS`] at most, their start and their end past it (a PostToolUse
+/// hook's are bounded with the result they follow, the rest kept aside: `turn::post_tool`).
+fn fit(text: &str) -> String {
+    if text.chars().count() <= MODEL_CHARS { text.to_string() } else { ca_tools::text::cut_middle(text, MODEL_CHARS) }
+}
+
+/// How a hook's run ended.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Ended {
+    Exit(i32),
+    TimedOut,
+    /// By a signal, with no exit code.
+    Killed,
+    NotStarted,
+}
+
+/// A hook's run: how it ended, and what was read of its stdout and stderr ([`READ_BYTES`] each).
+struct Ran {
+    ended: Ended,
+    out: String,
+    err: String,
+    /// Its stdout went past what is read.
+    over: bool,
+}
+
+impl Ran {
+    fn code(&self) -> Option<i32> {
+        match self.ended {
+            Ended::Exit(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// How it failed, and whether that left no answer at all (`true`: past its limit, killed, not started, too
+    /// much printed); none when it answered (exit 0 or 2).
+    fn failure(&self, h: &Hook) -> Option<(String, bool)> {
+        let hard = |what: String| Some((what, true));
+        match self.ended {
+            _ if self.over => hard(format!("printed more than {} MiB", READ_BYTES >> 20)),
+            Ended::Exit(0 | 2) => None,
+            // The shell's own word for a script it could not find or run.
+            Ended::Exit(c @ (126 | 127)) if h.args.is_none() => hard(format!("could not start (exit code {c})")),
+            Ended::Exit(c) => Some((format!("ended with exit code {c}"), false)),
+            Ended::TimedOut => hard(format!("did not answer within {} s", h.timeout.as_secs())),
+            Ended::Killed => hard("was killed".into()),
+            Ended::NotStarted => hard("could not start".into()),
+        }
     }
 }
 
@@ -373,10 +467,12 @@ fn command(h: &Hook, cwd: &Path, project_vars: &[String]) -> tokio::process::Com
     cmd
 }
 
-async fn run_one(h: &Hook, cwd: &Path, input: &Value, project_vars: &[String]) -> (Option<i32>, String, String) {
+async fn run_one(h: &Hook, cwd: &Path, input: &Value, project_vars: &[String]) -> Ran {
     use tokio::io::AsyncWriteExt;
-    let Ok(mut child) = command(h, cwd, project_vars).spawn() else {
-        return (Some(127), String::new(), format!("{} could not start", h.command));
+    let none = |ended, err: String| Ran { ended, out: String::new(), err, over: false };
+    let mut child = match command(h, cwd, project_vars).spawn() {
+        Ok(c) => c,
+        Err(e) => return none(Ended::NotStarted, format!("{}: {e}", h.command)),
     };
     // Stopped however this ends, a cancelled turn too.
     struct Writer(tokio::task::JoinHandle<()>);
@@ -393,15 +489,41 @@ async fn run_one(h: &Hook, cwd: &Path, input: &Value, project_vars: &[String]) -
             let _ = stdin.write_all(input.as_bytes()).await;
         }))
     });
-    match tokio::time::timeout(h.timeout, child.wait_with_output()).await {
-        Ok(Ok(o)) => (
-            o.status.code(),
-            String::from_utf8_lossy(&o.stdout).into_owned(),
-            String::from_utf8_lossy(&o.stderr).into_owned(),
-        ),
-        Ok(Err(e)) => (Some(127), String::new(), e.to_string()),
-        Err(_) => (None, String::new(), String::new()),
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let ran = async {
+        let (out, err, status) = tokio::join!(read_capped(stdout), read_capped(stderr), child.wait());
+        (out, err, status)
+    };
+    match tokio::time::timeout(h.timeout, ran).await {
+        Ok((out, err, Ok(status))) => Ran {
+            ended: status.code().map_or(Ended::Killed, Ended::Exit),
+            out: String::from_utf8_lossy(&out.0).into_owned(),
+            err: String::from_utf8_lossy(&err.0).into_owned(),
+            over: out.1,
+        },
+        Ok((_, _, Err(e))) => none(Ended::NotStarted, e.to_string()),
+        Err(_) => none(Ended::TimedOut, String::new()),
     }
+}
+
+/// What a pipe gives, [`READ_BYTES`] at most, the rest read and dropped (so the hook is never held writing); whether
+/// there was more.
+async fn read_capped(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> (Vec<u8>, bool) {
+    use tokio::io::AsyncReadExt;
+    let (mut kept, mut over) = (Vec::new(), false);
+    let Some(mut pipe) = pipe else { return (kept, over) };
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match pipe.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let room = READ_BYTES - kept.len();
+                kept.extend_from_slice(&buf[..n.min(room)]);
+                over |= n > room;
+            }
+        }
+    }
+    (kept, over)
 }
 
 #[cfg(test)]
@@ -559,20 +681,101 @@ mod tests {
             .await
             .expect("held past its limit");
         assert!(s.notes.iter().any(|n| n.contains("within 1 s")), "{s:?}");
+        assert!(s.block.is_some(), "a guard past its limit lets nothing through: {s:?}");
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn a_hook_that_echoes_a_large_input_is_read_while_it_is_written_to() {
-        let h = hooks(json!({"PreToolUse": [{"hooks": [{"command": "cat", "timeout": 600}]}]}));
-        let big = json!({
-            "hookSpecificOutput": {"additionalContext": "came back"},
-            "tool_input": {"content": "x".repeat(4 << 20)},
-        });
-        let s = tokio::time::timeout(Duration::from_secs(60), h.run("PreToolUse", "write_file", big))
+        // At a moment it does not guard: what it printed past what is read is said, and nothing is blocked.
+        let h = hooks(json!({"PostToolUse": [{"hooks": [{"command": "cat", "timeout": 600}]}]}));
+        let big = json!({"tool_input": {"content": "x".repeat(4 << 20)}});
+        let s = tokio::time::timeout(Duration::from_secs(60), h.run("PostToolUse", "write_file", big))
             .await
             .expect("stuck: neither side was read");
+        assert_eq!(s.block, None);
+        assert!(s.notes.iter().any(|n| n.contains("printed more than")), "{:?}", s.notes);
+        // One that answers within what is read is read whole, however large its input.
+        let h = hooks(
+            json!({"PreToolUse": [{"hooks": [{"command": "cat >/dev/null; echo '{\"hookSpecificOutput\":{\"additionalContext\":\"came back\"}}'", "timeout": 600}]}]}),
+        );
+        let big = json!({"tool_input": {"content": "x".repeat(4 << 20)}});
+        let s = tokio::time::timeout(Duration::from_secs(60), h.run("PreToolUse", "write_file", big))
+            .await
+            .expect("stuck: the input was not written");
         assert_eq!((s.context, s.notes), (vec!["came back".to_string()], Vec::<String>::new()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_guard_that_fails_to_answer_blocks_the_call() {
+        let guard = |h: Value| hooks(json!({"PreToolUse": [{"hooks": [h]}]}));
+        let call = json!({"tool_name": "run_shell", "tool_input": {"command": "ls"}});
+        // Past its time limit, killed, or not started (a program or a script that is not there): the call is not run.
+        for h in [
+            json!({"command": "exec sleep 120", "timeout": 1}),
+            json!({"command": "kill -9 $$"}),
+            json!({"command": "/no/such/guard.sh"}),
+            json!({"command": "/no/such/guard", "args": ["x"]}),
+            // An answer too large to read whole is none: a deny cut short would read as nothing.
+            json!({"command": "head -c 3000000 /dev/zero | tr '\\0' x"}),
+        ] {
+            let s = guard(h.clone()).run("PreToolUse", "run_shell", call.clone()).await;
+            assert!(s.block.as_deref().is_some_and(|b| b.contains("PreToolUse hook")), "{h}: {s:?}");
+            assert_eq!(s.permission, None, "{h}");
+        }
+        // Unless it says it is advisory.
+        for off in [json!({"onFailure": "continue"}), json!({"failClosed": false})] {
+            let mut h = json!({"command": "exec sleep 120", "timeout": 1});
+            h.as_object_mut().expect("object").extend(off.as_object().expect("object").clone());
+            let s = guard(h).run("PreToolUse", "run_shell", call.clone()).await;
+            assert!(s.block.is_none() && s.notes.len() == 1, "{s:?}");
+        }
+        // An exit code other than 0 and 2 is said, as other agents do, unless the hook asks to block on failure.
+        assert!(guard(json!({"command": "exit 1"})).run("PreToolUse", "run_shell", call.clone()).await.block.is_none());
+        for on in [json!({"onFailure": "block"}), json!({"failClosed": true})] {
+            let mut h = json!({"command": "exit 1"});
+            h.as_object_mut().expect("object").extend(on.as_object().expect("object").clone());
+            assert!(guard(h).run("PreToolUse", "run_shell", call.clone()).await.block.is_some());
+        }
+        // A prompt and a commit are guarded too; a moment that only tells is not.
+        let h = hooks(json!({
+            "UserPromptSubmit": [{"hooks": [{"command": "/no/such/guard.sh"}]}],
+            "PreCommit": [{"hooks": [{"command": "/no/such/guard.sh"}]}],
+            "PostToolUse": [{"hooks": [{"command": "/no/such/guard.sh"}]}],
+            "Stop": [{"hooks": [{"command": "/no/such/guard.sh"}]}]
+        }));
+        assert!(h.run("UserPromptSubmit", "", json!({"prompt": "hi"})).await.block.is_some());
+        assert!(h.run("PreCommit", "", json!({})).await.block.is_some());
+        let s = h.run("PostToolUse", "run_shell", call.clone()).await;
+        assert!(s.block.is_none() && s.notes.iter().any(|n| n.contains("could not start")), "{s:?}");
+        assert!(h.run("Stop", "", json!({})).await.block.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn continue_false_at_a_call_blocks_it_and_at_stop_lets_it_stop() {
+        let s = asked(vec![says(json!({"continue": false, "stopReason": "enough"}), 0)]).await;
+        assert_eq!(s.block.as_deref(), Some("enough"));
+        let h = hooks(
+            json!({"Stop": [{"hooks": [says(json!({"continue": false, "decision": "block", "reason": "go on"}), 0)]}]}),
+        );
+        let s = h.run("Stop", "", json!({})).await;
+        assert_eq!((s.block, s.stop.as_deref()), (None, Some("A hook stopped the session.")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_a_hook_says_to_the_model_is_bounded() {
+        let long = "y".repeat(50_000);
+        let h = hooks(json!({
+            "UserPromptSubmit": [{"hooks": [{"command": format!("echo {long}")}]}],
+            "PreToolUse": [{"hooks": [{"command": format!("echo {long} >&2; exit 2")}]}]
+        }));
+        let s = h.run("UserPromptSubmit", "", json!({})).await;
+        assert!(s.context[0].chars().count() <= MODEL_CHARS + 200, "{}", s.context[0].len());
+        let s = h.run("PreToolUse", "run_shell", json!({})).await;
+        assert!(s.block.as_deref().is_some_and(|b| b.chars().count() <= MODEL_CHARS + 200));
     }
 
     #[cfg(unix)]

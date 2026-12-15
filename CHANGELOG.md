@@ -120,6 +120,16 @@ Sections used:
   not the level Arena's web chat uses. It now sends Arena's default level (its chat config's `defaultThinking`, when
   it is one of its presets), to the session's sub-agents and summaries too. **This changes what Default does** on
   Arena's models: choose a level to have another.
+- **A guard that did not answer let the call through.** A PreToolUse hook past its `timeout`, killed, or that
+  could not start (a script that is not there reads as exit code 126 or 127 from the shell) was only said, and the
+  call ran; so did a prompt under such a UserPromptSubmit hook and a commit under a PreCommit hook. They are now
+  blocked, with why. **A guard of yours that sometimes times out now blocks**: give it `"onFailure": "continue"` to
+  keep it advisory. `"onFailure": "block"` (or `"failClosed": true`, as other agents write it) blocks on any failure,
+  an exit code other than 0 and 2 too; other moments only say a hook failed. `continue: false` at PreToolUse now
+  blocks the call (the later hooks were skipped and the call ran); at Stop it lets the turn stop, as with other
+  agents. A hook's stdout and stderr are read 1 MiB each at most (more stdout is a failure, as a deny cut short
+  would read as nothing), and what reaches the model of a hook's reason or context is 10,000 characters each at most
+  (a PostToolUse hook's words, as before, within the result's budget, the rest kept by a handle).
 
 ### :arrow_up: Deps updates
 
