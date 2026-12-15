@@ -72,6 +72,24 @@ Sections used:
   its own and does not decide by itself what is large: the model does, and answers a small question as before.
   Sub-agents keep the session's level of thinking.
 
+- **`/btw QUESTION` and `/recap`.** Between turns, in `code-arena chat` and the IDE's chat: `/btw` asks a question
+  beside the conversation and `/recap` asks for a few lines on where the session stands (what was asked, what was
+  done, what is left). The model answers from the conversation as it stands, with no tool and no thinking, in 1,000
+  tokens at most; neither the question nor the answer is kept in the session or sent again. Each is one request of
+  the model's (it counts against your limits); it starts as the next turn's request does, so a server that keeps the
+  conversation's prompt reads only the question anew. Not offered while a turn runs (a line typed then waits for it,
+  as other commands do), and no recap is made by itself.
+- **Fewer waits on the network.** Every Arena, gateway, Laya and MCP-over-HTTP call of a session now shares one
+  connection pool, so a call reuses an open connection rather than making its own (a TCP and TLS handshake, and the
+  system's certificates read again). Arena's model list and its windows (`/v1/models`, `/v1/model/info`) are asked
+  for together, one round trip less before the first request, and the memories that matter to a message are asked
+  for while the chat's sync begins the turn rather than after it. Against a mock Arena answering each call in 200 ms,
+  a `-p` run's first model request left after 431 ms (648 ms before, 850 ms in 1.6.1) over 14 connections (17). A
+  provider of your own whose `/v1/models` says a model's window (vLLM's `max_model_len`,
+  `context_length` as OpenRouter and others list it) has that window used where you set none, before the windows
+  known for a model's name: a 16K or 32K model there is now sent the small set of tools and compacts at its real size
+  (**what the model is sent changes** for such servers; `providers.NAME.context` still wins).
+
 ### :bug: Bugs fixed
 
 - **A command run as root could run unasked.** In yolo mode, under an allow rule, with run_shell set to Allow in
