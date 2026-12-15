@@ -371,6 +371,9 @@ pub struct Agent {
     /// What the person wrote of the next turn's message, where Code Arena wrote around it: `@files` are sent from
     /// this alone. Taken by that turn; a turn of the session's own with none sends no file.
     pub persons_part: Option<String>,
+    /// What the `UserPromptSubmit` hooks said of a message before its turn ([`Agent::check_prompt`]): taken by the turn
+    /// of that message, so they run once, before anything of it leaves for Arena.
+    pub prompt_checked: Option<(String, crate::hooks::Said)>,
     /// The turns' messages are the person's own words, whose `@files` are sent with them.
     pub persons_words: bool,
     /// How the model is given its tools: one by one, the servers' as code, or both.
@@ -561,7 +564,10 @@ impl Agent {
         let persons_part = std::mem::take(&mut self.persons_part);
         self.streamed = Streamed::default();
         self.nothing_older_said = false;
-        let said = self.hooks.run("UserPromptSubmit", "", serde_json::json!({"prompt": text})).await;
+        let said = match self.prompt_checked.take() {
+            Some((checked, said)) if checked == text => said,
+            _ => self.hooks.run("UserPromptSubmit", "", serde_json::json!({"prompt": text})).await,
+        };
         for n in &said.notes {
             events.notice(n);
         }
@@ -1073,15 +1079,34 @@ impl Agent {
     /// and the next request are as they were. It is the next request's start (the instructions, the tools offered
     /// but not to be called, the history), so a server that keeps the conversation's prompt reads only the question
     /// anew.
+    ///
+    /// The person's words are theirs as a message's are: the `UserPromptSubmit` hooks see them first, and one that
+    /// blocks them (or a guard that cannot answer) keeps them from the model.
     pub async fn side_question(&self, question: &str) -> Result<String, LlmError> {
+        let said = self.hooks.run("UserPromptSubmit", "", serde_json::json!({"prompt": question})).await;
+        if let Some(why) = said.block.or(said.stop) {
+            return Err(LlmError::Refused(format!("A hook blocked the question: {why}")));
+        }
         let mut request = self.request(self.defs(), Some("none"));
         request.what = Some("side");
         request.after_tools = false;
-        request.messages.push(Message::user(question));
+        let told: String =
+            said.context.iter().map(|c| format!("\n\n(Code Arena: a hook of the person's says: {c})")).collect();
+        request.messages.push(Message::user(format!("{question}{told}")));
         self.without_thinking(&mut request);
         request.max_tokens = Some(SIDE_TOKENS);
         let c = self.gateway.complete(&request, &mut ca_llm::Quiet).await?;
         Ok(c.message.content.trim().to_string())
+    }
+
+    /// Runs the `UserPromptSubmit` hooks on the person's message before its turn begins (before it is recalled
+    /// against or sent to a chat), and keeps what they said for that turn: true when they block it, which the turn
+    /// then says.
+    pub async fn check_prompt(&mut self, text: &str) -> bool {
+        let said = self.hooks.run("UserPromptSubmit", "", serde_json::json!({"prompt": text})).await;
+        let blocked = said.block.is_some() || said.stop.is_some();
+        self.prompt_checked = Some((text.to_string(), said));
+        blocked
     }
 
     /// About how many tokens the next request holds.
@@ -2911,6 +2936,7 @@ mod tests {
             attached: Default::default(),
             by_itself: false,
             persons_part: None,
+            prompt_checked: None,
             persons_words: true,
             tool_mode: crate::code_mode::ToolMode::Direct,
             kernel: None,

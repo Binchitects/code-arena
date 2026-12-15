@@ -84,6 +84,7 @@ async fn run(answers: Vec<&str>) -> (ca_agent::TurnOutcome, Vec<Value>) {
         attached: Default::default(),
         by_itself: false,
         persons_part: None,
+        prompt_checked: None,
         persons_words: true,
         tool_mode: ca_agent::code_mode::ToolMode::Direct,
         kernel: None,

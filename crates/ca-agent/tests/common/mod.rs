@@ -126,6 +126,7 @@ pub fn agent(
         attached: Default::default(),
         by_itself: false,
         persons_part: None,
+        prompt_checked: None,
         persons_words: true,
         tool_mode: ca_agent::code_mode::ToolMode::Direct,
         kernel: None,
