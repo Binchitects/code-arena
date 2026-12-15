@@ -15,8 +15,14 @@ use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
 const PAGE: usize = 2000;
 /// Room a read cut at the result budget leaves below it, beside its line on where to read on.
 const READ_ROOM: usize = 200;
-/// Past this a file is not read whole into memory.
-const HUGE_BYTES: u64 = 16 * 1024 * 1024;
+/// Past this a UTF-8 file is read in pages, never whole: a page costs what it holds, not what the file does.
+const PAGED_FROM: u64 = 4 * 1024 * 1024;
+/// A UTF-16 or UTF-32 file is read whole, so not past this.
+const WIDE_MOST: u64 = 64 * 1024 * 1024;
+/// Past this a file is not read at all (counting its lines once takes seconds).
+const MOST_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Lines an `around` read gives when no limit is.
+const AROUND: usize = 40;
 /// A line longer than this is cut, so one minified line does not fill the window.
 const LONG_LINE: usize = 2000;
 
@@ -26,15 +32,7 @@ fn path_schema() -> Value {
 
 /// Reads a file as text, refusing what is not a regular file (a pipe, a device) or not text.
 fn read_text(path: &Path, shown: &str) -> Result<(String, Encoding), Output> {
-    let meta = std::fs::metadata(path).map_err(|e| Output::error(format!("{shown}: {}", io_words(&e))))?;
-    if meta.is_dir() {
-        return Err(Output::error(format!("{shown} is a folder: list_dir lists it")));
-    }
-    if !meta.is_file() {
-        return Err(Output::error(format!(
-            "{shown} is not a regular file (a pipe, a socket or a device): it is not read"
-        )));
-    }
+    read_text_meta(path, shown)?;
     let bytes = std::fs::read(path).map_err(|e| Output::error(format!("{shown}: {}", io_words(&e))))?;
     text::decode(&bytes)
         .map_err(|_| Output::error(format!("{shown} is not text (binary, or not UTF-8, UTF-16 or UTF-32)")))
@@ -137,17 +135,30 @@ pub fn lines_within(
     by: &str,
     line: impl Fn(&str, usize) -> String,
 ) -> String {
-    let all: String = lines[first - 1..end].iter().enumerate().map(|(i, l)| line(l, first + i)).collect();
+    window_within(&lines[first - 1..end], first, lines.len(), most, footer, by, line)
+}
+
+/// [`lines_within`] for lines `window` of a text of `total` lines, the first of them line `first`: what a read of a
+/// file in pages has of it.
+pub fn window_within<S: AsRef<str>>(
+    window: &[S],
+    first: usize,
+    total: usize,
+    most: usize,
+    footer: Option<String>,
+    by: &str,
+    line: impl Fn(&str, usize) -> String,
+) -> String {
+    let all: String = window.iter().enumerate().map(|(i, l)| line(l.as_ref(), first + i)).collect();
     let footer = footer.unwrap_or_default();
     if all.chars().count() + footer.chars().count() <= most {
         return all + &footer;
     }
-    let total = lines.len();
     let mut out = String::new();
     let mut used = 0;
     let mut last = first - 1;
-    for (i, text) in lines[first - 1..end].iter().enumerate() {
-        let l = line(text, first + i);
+    for (i, text) in window.iter().enumerate() {
+        let l = line(text.as_ref(), first + i);
         let n = l.chars().count();
         let after = read_on(first, first + i, total, by).chars().count();
         if last >= first && used + n + after > most.saturating_sub(READ_ROOM) {
@@ -184,18 +195,54 @@ async fn feedback(ctx: &Context, real: &Path, shown: &str, after: &str, before: 
 
 pub struct ReadFile;
 
+/// Which lines a read asks for, from its arguments and the file's `total`: `(first, last)` from 1, or why not.
+fn asked(args: &Value, shown: &str, total: usize) -> Result<(usize, usize), String> {
+    let given = |k: &str| args.get(k).is_some_and(|v| !v.is_null());
+    if [given("offset"), given("tail"), given("around")].iter().filter(|g| **g).count() > 1 {
+        return Err("give one of offset, tail and around".into());
+    }
+    let limit = arg_u64(args, "limit").map(|l| (l as usize).clamp(1, PAGE));
+    if let Some(n) = arg_u64(args, "tail") {
+        let n = (n as usize).clamp(1, PAGE);
+        return Ok((total.saturating_sub(n) + 1, total));
+    }
+    if let Some(at) = arg_u64(args, "around") {
+        let at = at.max(1) as usize;
+        if at > total.max(1) {
+            return Err(format!("{shown} has {total} lines: line {at} is past its end"));
+        }
+        let n = limit.unwrap_or(AROUND);
+        let first = at.saturating_sub(n / 2).max(1);
+        return Ok((first, (first - 1 + n).min(total)));
+    }
+    let offset = arg_u64(args, "offset").unwrap_or(1).max(1) as usize;
+    if offset > total.max(1) {
+        return Err(format!("{shown} has {total} lines: offset {offset} is past its end"));
+    }
+    Ok((offset, (offset - 1 + limit.unwrap_or(PAGE)).min(total)))
+}
+
+/// The file's lines as a read has them: all of them (a file read whole) or an index to read pages by.
+enum Source {
+    Whole(String),
+    Paged(std::sync::Arc<crate::bigfile::Index>),
+}
+
 #[async_trait::async_trait]
 impl Tool for ReadFile {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: "read_file".into(),
-            description: "Reads a text file, its lines numbered: from offset (else its first line), as many whole lines as fit in one result (2,000 at most, or limit), then the offset to read on from.".into(),
+            description: "Reads a text file of any size, its lines numbered: from offset (else its first line), as many whole lines as fit in one result (2,000 at most, or limit), then the offset to read on from. A big file: outline it, grep it, read around a line.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": path_schema(),
                     "offset": {"type": "integer", "description": "The first line to read, from 1."},
-                    "limit": {"type": "integer", "description": "How many lines to read (2,000 at most)."}
+                    "limit": {"type": "integer", "description": "How many lines to read (2,000 at most)."},
+                    "tail": {"type": "integer", "description": "Read its last N lines."},
+                    "around": {"type": "integer", "description": "Read limit lines (40) about this line."},
+                    "outline": {"type": "boolean", "description": "Not its lines: its size, lines and kind, and a log's levels and kinds of line, CSV columns, JSON keys, a diff's files or test failures."}
                 },
                 "required": ["path"]
             }),
@@ -216,39 +263,107 @@ impl Tool for ReadFile {
             Ok(p) => p,
             Err(e) => return Output::error(e.to_string()),
         };
-        if let Ok(m) = std::fs::metadata(&real)
-            && m.is_file()
-            && m.len() > HUGE_BYTES
-        {
+        let size = std::fs::metadata(&real).ok().filter(|m| m.is_file()).map(|m| m.len());
+        if arg_bool(&args, "outline") {
+            if let Err(o) = read_text_meta(&real, &shown) {
+                return o;
+            }
+            let (real, shown, most) = (real.clone(), shown.clone(), ctx.result_chars);
+            return match tokio::task::spawn_blocking(move || crate::outline::outline(&real, &shown, most)).await {
+                Ok(Ok(text)) => Output::ok(text),
+                Ok(Err(o)) => o,
+                Err(_) => Output::error("the outline stopped"),
+            };
+        }
+        if let Some(len) = size.filter(|l| *l > MOST_BYTES) {
             return Output::error(format!(
-                "{shown} is {} MB: read it with grep, or a command (head, sed -n)",
-                m.len() / (1024 * 1024)
+                "{shown} is {} MB, past the 4 GB read_file reads: grep searches it, or a command (tail, sed -n)",
+                len / (1024 * 1024)
             ));
         }
-        let (text, _) = match read_text(&real, &shown) {
-            Ok(t) => t,
-            Err(o) => return o,
-        };
-        let lines: Vec<&str> = text.split_inclusive('\n').map(|l| l.strip_suffix('\n').unwrap_or(l)).collect();
-        let total = lines.len();
-        let offset = arg_u64(&args, "offset").unwrap_or(1).max(1) as usize;
-        let limit = (arg_u64(&args, "limit").unwrap_or(PAGE as u64) as usize).clamp(1, PAGE);
-        if offset > total.max(1) {
-            return Output::error(format!("{shown} has {total} lines: offset {offset} is past its end"));
+        let mut paged = size.is_some_and(|l| l > PAGED_FROM);
+        if paged {
+            match crate::bigfile::sniff(&real) {
+                Ok(crate::bigfile::Sniff::Binary) => {
+                    return Output::error(format!("{shown} is not text (binary, or not UTF-8, UTF-16 or UTF-32)"));
+                }
+                Ok(crate::bigfile::Sniff::Wide) if size.is_some_and(|l| l > WIDE_MOST) => {
+                    return Output::error(format!(
+                        "{shown} is UTF-16 or UTF-32 and over 64 MB: read_file does not read it; a command can (iconv)"
+                    ));
+                }
+                Ok(crate::bigfile::Sniff::Wide) => paged = false,
+                Ok(crate::bigfile::Sniff::Text) => {}
+                Err(e) => return Output::error(format!("{shown}: {}", io_words(&e))),
+            }
         }
+        let source = if paged {
+            let path = real.clone();
+            match tokio::task::spawn_blocking(move || crate::bigfile::index(&path)).await {
+                Ok(Ok(i)) => Source::Paged(i),
+                Ok(Err(e)) => return Output::error(format!("{shown}: {}", io_words(&e))),
+                Err(_) => return Output::error("the read stopped"),
+            }
+        } else {
+            match read_text(&real, &shown) {
+                Ok((t, _)) => Source::Whole(t),
+                Err(o) => return o,
+            }
+        };
+        let whole: Vec<&str> = match &source {
+            Source::Whole(text) => text.split_inclusive('\n').map(|l| l.strip_suffix('\n').unwrap_or(l)).collect(),
+            Source::Paged(_) => Vec::new(),
+        };
+        let total = match &source {
+            Source::Whole(_) => whole.len(),
+            Source::Paged(i) => i.lines,
+        };
+        let (first, mut end) = match asked(&args, &shown, total) {
+            Ok(r) => r,
+            Err(e) => return Output::error(e),
+        };
         if total == 0 {
             return Output::ok(format!("{shown} is empty."));
         }
-        let end = (offset - 1 + limit).min(total);
+        let window: Vec<String> = match &source {
+            Source::Whole(_) => whole[first - 1..end].iter().map(|l| l.to_string()).collect(),
+            Source::Paged(i) => {
+                let (path, i, most) = (real.clone(), i.clone(), ctx.result_chars);
+                match tokio::task::spawn_blocking(move || crate::bigfile::page(&path, &i, (first, end), most)).await {
+                    Ok(Ok(p)) => p.lines,
+                    Ok(Err(e)) => return Output::error(format!("{shown}: {}", io_words(&e))),
+                    Err(_) => return Output::error("the read stopped"),
+                }
+            }
+        };
+        if window.is_empty() {
+            return Output::error(format!("{shown} changed while it was read: read it again"));
+        }
+        // A page stopped once it held more than one result: the read ends where it stopped.
+        end = end.min(first + window.len() - 1);
         let more = (end < total).then(|| format!("… {} more lines: read on with offset {}.", total - end, end + 1));
-        let shown_text = lines_within(&lines, (offset, end), ctx.result_chars, more, "offset", numbered_line);
+        let shown_text = window_within(&window, first, total, ctx.result_chars, more, "offset", numbered_line);
         // A line cut at LONG_LINE is not seen whole: a rewrite from this read would lose its tail.
-        let last = shown_last(&shown_text, offset, end);
-        if !lines[offset - 1..last].iter().any(|l| l.chars().count() > LONG_LINE) {
-            ctx.reads.read(&real, (offset, last), total);
+        let last = shown_last(&shown_text, first, end);
+        if !window[..=last - first].iter().any(|l| l.chars().count() > LONG_LINE) {
+            ctx.reads.read(&real, (first, last), total);
         }
         Output::ok(shown_text)
     }
+}
+
+/// Whether the path is a regular file that can be read at all (what read_text refuses before it reads).
+fn read_text_meta(path: &Path, shown: &str) -> Result<std::fs::Metadata, Output> {
+    let meta = std::fs::metadata(path).map_err(|e| Output::error(format!("{shown}: {}", io_words(&e))))?;
+    if meta.is_dir() {
+        return Err(Output::error(format!("{shown} is a folder: list_dir lists it")));
+    }
+    if !meta.is_file() {
+        return Err(Output::error(format!(
+            "{shown} is not a regular file (a pipe, a socket or a device): it is not read"
+        )));
+    }
+    Ok(meta)
 }
 
 pub struct WriteFile;
@@ -764,6 +879,73 @@ mod tests {
         // The end of a file, read from an offset, is read whole.
         let o = ReadFile.run(json!({"path": "rows.txt", "offset": 390}), &ctx).await;
         assert_eq!(o.text, numbered(&lines[389..], 390));
+    }
+
+    #[tokio::test]
+    async fn tail_and_around_read_the_end_and_about_a_line() {
+        let (d, ctx) = context();
+        let text: String = (1..=3000).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(d.path().join("a.txt"), text).expect("write");
+        let o = ReadFile.run(json!({"path": "a.txt", "tail": 3}), &ctx).await;
+        assert_eq!(o.text, "  2998\tline 2998\n  2999\tline 2999\n  3000\tline 3000\n");
+        let o = ReadFile.run(json!({"path": "a.txt", "around": 1500, "limit": 4}), &ctx).await;
+        assert_eq!(
+            o.text,
+            "  1498\tline 1498\n  1499\tline 1499\n  1500\tline 1500\n  1501\tline 1501\n… 1499 more lines: read on with offset 1502."
+        );
+        let o = ReadFile.run(json!({"path": "a.txt", "around": 2}), &ctx).await;
+        assert_eq!(shown_lines(&o.text).0, (1..=40).collect::<Vec<_>>(), "40 lines, from the first");
+        let o = ReadFile.run(json!({"path": "a.txt", "around": 3001}), &ctx).await;
+        assert!(o.is_error && o.text.contains("line 3001 is past its end"), "{}", o.text);
+        let o = ReadFile.run(json!({"path": "a.txt", "tail": 3, "offset": 2}), &ctx).await;
+        assert!(o.is_error && o.text.contains("one of offset, tail and around"), "{}", o.text);
+        // A tail is a part of the file: no rewrite from it.
+        assert!(WriteFile.run(json!({"path": "a.txt", "content": "x"}), &ctx).await.is_error);
+    }
+
+    #[tokio::test]
+    async fn a_file_past_the_old_limit_is_read_in_pages() {
+        use std::io::Write;
+        let (d, ctx) = context();
+        // 200,000 lines of 100 bytes and one of 5 MB in the middle: 25 MB, past the 16 MB read_file once refused.
+        let p = d.path().join("big.log");
+        {
+            let mut f = std::io::BufWriter::new(std::fs::File::create(&p).expect("create"));
+            for i in 1..=200_000 {
+                if i == 100_000 {
+                    writeln!(f, "{}", "y".repeat(5 * 1024 * 1024)).expect("write");
+                } else {
+                    writeln!(f, "{i:>8} {}", "x".repeat(90)).expect("write");
+                }
+            }
+        }
+        assert!(std::fs::metadata(&p).expect("meta").len() > 24 * 1024 * 1024);
+        let row = |i: usize| format!("{i:>6}\t{i:>8} {}\n", "x".repeat(90));
+        let o = ReadFile.run(json!({"path": "big.log", "limit": 2}), &ctx).await;
+        assert_eq!(o.text, format!("{}{}… 199998 more lines: read on with offset 3.", row(1), row(2)));
+        let o = ReadFile.run(json!({"path": "big.log", "tail": 1}), &ctx).await;
+        assert_eq!(o.text, row(200_000));
+        let o = ReadFile.run(json!({"path": "big.log", "around": 100_000, "limit": 3}), &ctx).await;
+        assert!(o.text.starts_with(&row(99_999)), "{}", &o.text[..200]);
+        assert!(
+            o.text.contains("\n100000\tyyyy") && o.text.contains("… (line cut at 2000 characters)\n"),
+            "the long line cut"
+        );
+        assert!(o.text.ends_with(&format!("{}… 99999 more lines: read on with offset 100002.", row(100_001))));
+        let o = ReadFile.run(json!({"path": "big.log", "offset": 250_000}), &ctx).await;
+        assert_eq!(o.text, "big.log has 200000 lines: offset 250000 is past its end");
+        // A page past the result: whole lines from its start, and where to read on.
+        let o = ReadFile.run(json!({"path": "big.log", "offset": 10}), &ctx).await;
+        let (numbers, footer) = shown_lines(&o.text);
+        let last = *numbers.last().expect("lines");
+        assert_eq!(numbers, (10..=last).collect::<Vec<_>>());
+        assert_eq!(footer, format!("… lines 10-{last} of 200000 shown; read on with offset {}.", last + 1));
+        assert!(o.text.chars().count() <= ctx.result_chars);
+        // Read in part: never a license to rewrite it.
+        assert!(WriteFile.run(json!({"path": "big.log", "content": "x"}), &ctx).await.is_error);
+        // Its outline, in one pass.
+        let o = ReadFile.run(json!({"path": "big.log", "outline": true}), &ctx).await;
+        assert!(o.text.starts_with("big.log: 24.") && o.text.contains(" 200,000 lines, UTF-8, a log."), "{}", o.text);
     }
 
     #[tokio::test]

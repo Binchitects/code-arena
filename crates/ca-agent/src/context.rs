@@ -741,11 +741,21 @@ fn spans_read(arguments: &str, result: Option<&str>) -> Option<Vec<(usize, usize
     }
     // Cut by the result budget, or by the page: the line after says where to read on.
     let cut = result.is_some_and(|r| r.lines().any(|l| l.starts_with("… ") && l.contains("read on with offset ")));
-    if offset.is_none() && limit.is_none() && !cut {
+    // The end of a file, or the lines about one: a part of it, whether or not a line says where to read on.
+    let (tail, around) = (v["tail"].as_u64(), v["around"].as_u64());
+    if offset.is_none() && limit.is_none() && tail.is_none() && around.is_none() && !cut {
         return None;
     }
     if let Some(span) = result.filter(|r| !r.starts_with(CLEARED)).and_then(read_span) {
         return Some(vec![span]);
+    }
+    if let Some(at) = around {
+        let n = limit.unwrap_or(40).max(1) as usize;
+        let first = (at as usize).saturating_sub(n / 2).max(1);
+        return Some(vec![(first, first + n - 1)]);
+    }
+    if tail.is_some() {
+        return Some(vec![]);
     }
     let first = offset.unwrap_or(1).max(1) as usize;
     Some(vec![(first, first.saturating_add((limit? as usize).saturating_sub(1)))])
@@ -758,6 +768,12 @@ fn files_of(messages: &[Message]) -> (Vec<Worked>, Vec<Worked>) {
         messages.iter().filter_map(|m| Some((m.tool_call_id.as_deref()?, m.content.as_str()))).collect();
     for c in messages.iter().rev().flat_map(|m| m.tool_calls.iter().rev()) {
         let (list, spans) = match c.name.as_str() {
+            // An outline reads none of the file's lines.
+            "read_file"
+                if serde_json::from_str::<serde_json::Value>(&c.arguments).is_ok_and(|v| v["outline"] == true) =>
+            {
+                continue;
+            }
             "read_file" => (&mut read, spans_read(&c.arguments, results.get(c.id.as_str()).copied())),
             "edit_file" | "write_file" => (&mut modified, None),
             _ => continue,
@@ -1213,6 +1229,26 @@ mod tests {
         assert_eq!(
             file_lists(&next, Some(&first)),
             "\n\n<read-files>\na.rs (lines 1-50, 200-201)\nb (old).rs\n</read-files>\n<modified-files>\na.rs (3 changes)\n</modified-files>"
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_file_or_lines_about_one_are_a_part_and_an_outline_reads_none() {
+        let call = |id: &str, args: &str| {
+            let mut m = Message::assistant("");
+            m.tool_calls = vec![ca_llm::ToolCall { id: id.into(), name: "read_file".into(), arguments: args.into() }];
+            m
+        };
+        let older = vec![
+            call("1", r#"{"path":"end.log","tail":2}"#),
+            Message::tool("1", "  2999\tx\n  3000\ty\n"),
+            call("2", r#"{"path":"mid.log","around":100,"limit":10}"#),
+            call("3", r#"{"path":"big.log","outline":true}"#),
+            Message::tool("3", "big.log: 1.0 GB, 9 lines, UTF-8, a log.\nFirst lines:\n  1: a"),
+        ];
+        assert_eq!(
+            file_lists(&older, None),
+            "\n\n<read-files>\nmid.log (lines 95-104)\nend.log (lines 2999-3000)\n</read-files>"
         );
     }
 
