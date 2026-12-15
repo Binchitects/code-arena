@@ -193,7 +193,18 @@ impl Settings {
             return None;
         };
         if layer != Layer::User && !s.for_project() {
-            self.say(file, layer, key, format!("{key} is the person's own: a project's settings cannot set it"));
+            let asked = match value.as_array() {
+                // What a project asks for is said, for the person to enable it if they want it.
+                Some(names) if s.key == schema::PLUGINS.key && !names.is_empty() => {
+                    let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+                    format!(
+                        ". It asks for the plugins {}: to use one, enable it yourself (code-arena plugin enable NAME, or the IDE's Plugins)",
+                        names.join(", ")
+                    )
+                }
+                _ => String::new(),
+            };
+            self.say(file, layer, key, format!("{key} is the person's own: a project's settings cannot set it{asked}"));
             return None;
         }
         if let Some(why) = s.refuses(&value) {
@@ -360,16 +371,6 @@ fn source(file: &File, layer: Layer) -> Source {
 /// A project's value of a setting both may set. Permissions: the project's `deny` is added to the person's, and its
 /// `allow` is never read, so a cloned repository cannot let itself run commands unasked.
 fn merge_project(setting: &Setting, user: Option<Value>, project: Value) -> Value {
-    if setting.key == schema::PLUGINS.key {
-        // A project enables more of the plugins installed; it does not take yours away.
-        let mut names: Vec<Value> = user.and_then(|u| u.as_array().cloned()).unwrap_or_default();
-        for p in project.as_array().into_iter().flatten() {
-            if !names.contains(p) {
-                names.push(p.clone());
-            }
-        }
-        return Value::Array(names);
-    }
     if schema::CODE_LIMITS.iter().any(|l| l.key == setting.key) {
         // A safe run's limit: a project may lower it, never raise it.
         let held = user.and_then(|u| u.as_i64()).or_else(|| setting.default_value().as_i64());
@@ -416,6 +417,21 @@ mod tests {
         let s = Settings::load(&user, Some(&project), Env::default());
         assert_eq!(s.persons(&schema::COMPAT_AGENTS), serde_json::json!(["mine"]));
         assert_eq!(s.value(&schema::COMPAT_AGENTS), serde_json::json!(["editors"]), "the project's still reads");
+    }
+
+    #[test]
+    fn a_project_s_plugins_are_said_and_never_enabled() {
+        let d = tempfile::tempdir().expect("temp");
+        let (user, project) = (d.path().join("user.json"), d.path().join(".code-arena/settings.json"));
+        std::fs::create_dir_all(d.path().join(".code-arena")).expect("made");
+        std::fs::write(&project, r#"{"plugins": {"enabled": ["fmt", "deploy"]}}"#).expect("made");
+        std::fs::write(&user, r#"{"plugins.enabled": ["mine"]}"#).expect("made");
+        let s = Settings::load(&user, Some(&project), Env::default());
+        assert_eq!(s.value(&schema::PLUGINS), serde_json::json!(["mine"]));
+        let said: Vec<&str> =
+            s.problems.iter().filter(|p| p.key == schema::PLUGINS.key).map(|p| p.message.as_str()).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("\"fmt\", \"deploy\"") && said[0].contains("plugin enable"), "{said:?}");
     }
 
     #[test]

@@ -529,11 +529,12 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Tasks { args }) => automation::tasks_cli(&app, &args).await,
         Some(Command::Plugin { args }) => {
             let file = app.paths.settings_file();
-            // Only your own list: a project's is its own.
+            // Only your own list, read with the agents you name: a project's files turn no plugin on.
             let yours = ca_settings::settings::Settings::load(&file, None, Default::default())
                 .strings(&ca_settings::schema::PLUGINS);
-            let in_force = app.settings.strings(&ca_settings::schema::PLUGINS);
-            plugins::command(&app.paths.data, &file, &yours, &in_force, &args, &app.agents())
+            let in_force: Vec<String> =
+                serde_json::from_value(app.settings.persons(&ca_settings::schema::PLUGINS)).unwrap_or_default();
+            plugins::command(&app.paths.data, &file, &yours, &in_force, &args, &app.persons_agents())
         }
         Some(Command::Index { rebuild }) => index_cli::index(&app, cli_common.cwd.as_deref(), rebuild),
         Some(Command::Search { words, limit }) => {

@@ -141,6 +141,13 @@ fn agents(sh: &Shared) -> ca_core::compat::Agents {
     ca_core::compat::Agents::new(&sh.settings.strings(&ca_settings::schema::COMPAT_AGENTS))
 }
 
+/// The agents the person names, whatever the project says: plugins are read with them (`session::plugins_in_use`).
+fn persons_agents(sh: &Shared) -> ca_core::compat::Agents {
+    let names: Vec<String> =
+        serde_json::from_value(sh.settings.persons(&ca_settings::schema::COMPAT_AGENTS)).unwrap_or_default();
+    ca_core::compat::Agents::new(&names)
+}
+
 /// A reply with the key of the request it answers.
 fn keyed(mut v: Value, key: &Value) -> Value {
     if !key.is_null() {
@@ -286,7 +293,7 @@ fn plugins_reply(sh: &Shared) -> Value {
     let (user, project) = files(&sh.paths, sh.workspace.root());
     let now = sh.settings.again(&user, Some(&project)).strings(&ca_settings::schema::PLUGINS);
     let mine = yours(&user);
-    let items: Vec<Value> = crate::plugins::installed(&sh.paths.data, &agents(sh))
+    let items: Vec<Value> = crate::plugins::installed(&sh.paths.data, &persons_agents(sh))
         .into_iter()
         .map(|p| {
             json!({
@@ -333,8 +340,9 @@ fn plugin_work(sh: &Shared, m: &Value) -> Result<String, String> {
                 (Some(rest), Some(h)) => h.join(rest).to_string_lossy().into_owned(),
                 _ => source.to_string(),
             };
-            let before = crate::plugins::installed(data, &agents(sh));
-            let (p, parts) = crate::plugins::install(data, &source, &agents(sh)).map_err(|e| format!("{e:#}"))?;
+            let before = crate::plugins::installed(data, &persons_agents(sh));
+            let (p, parts) =
+                crate::plugins::install(data, &source, &persons_agents(sh)).map_err(|e| format!("{e:#}"))?;
             let (user, project) = files(&sh.paths, sh.workspace.root());
             let on = sh.settings.again(&user, Some(&project)).strings(&ca_settings::schema::PLUGINS);
             let replaced = before.iter().any(|b| b.name == p.name);

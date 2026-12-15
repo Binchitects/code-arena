@@ -486,7 +486,7 @@ pub static PLUGINS: Setting = Setting {
     key: "plugins.enabled",
     kind: Kind::StringList,
     default: "[]",
-    description: "The plugins in use, by name (code-arena plugin list shows those installed): their commands, sub-agents, skills, hooks and MCP servers. A project's settings may enable more of those installed.",
+    description: "The plugins in use, by name (code-arena plugin list shows those installed): their commands, sub-agents, skills, hooks and MCP servers. Yours alone: a project's settings cannot enable a plugin (what one asks for is said, for you to enable yourself), and a plugin is named by its manifest as the agents your own compat.agents names read it.",
     scope: Scope::User,
     env: None,
     section: "Plugins",

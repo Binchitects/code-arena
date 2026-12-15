@@ -1,9 +1,9 @@
 //! Plugins: a folder (or a git repository) bundling commands, sub-agents, skills, hooks and MCP servers, in the common
 //! layout (`.code-arena-plugin/plugin.json`, `commands/`, `agents/`, `skills/`, `hooks/hooks.json`, `.mcp.json`; an
 //! agent `compat.agents` names may keep its manifest in `.NAME-plugin/`).
-//! Installed into the data folder (`code-arena plugin install PATH|URL`), and used once enabled (`plugins.enabled`, in
-//! your settings or the project's). `${CODE_ARENA_PLUGIN_ROOT}` (and a named agent's `${NAME_PLUGIN_ROOT}`) in its
-//! hooks and servers is its folder.
+//! Installed into the data folder (`code-arena plugin install PATH|URL`), and used once you enable it
+//! (`plugins.enabled`, in your own settings only: a project's files turn no plugin on; `session::plugins_in_use`).
+//! `${CODE_ARENA_PLUGIN_ROOT}` (and a named agent's `${NAME_PLUGIN_ROOT}`) in its hooks and servers is its folder.
 
 use std::path::{Path, PathBuf};
 
@@ -236,7 +236,7 @@ pub fn turned(data: &Path, name: &str, on: bool, enabled_now: &[String]) -> anyh
 }
 
 /// `code-arena plugin …`. `enabled_now`: your own list, which `enable` and `remove` write; `in_force`: the names
-/// enabled here, a project's too.
+/// enabled here (yours, flags and variables included).
 pub fn command(
     data: &Path,
     settings_file: &Path,

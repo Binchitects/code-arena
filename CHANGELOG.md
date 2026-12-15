@@ -130,6 +130,13 @@ Sections used:
   agents. A hook's stdout and stderr are read 1 MiB each at most (more stdout is a failure, as a deny cut short
   would read as nothing), and what reaches the model of a hook's reason or context is 10,000 characters each at most
   (a PostToolUse hook's words, as before, within the result's budget, the rest kept by a handle).
+- **A project could turn on a plugin of yours by another name.** A plugin's name comes from its manifest, and a
+  project's `compat.agents` decided which manifests were read: a project naming an agent made a plugin that calls
+  itself, in that agent's `.NAME-plugin/plugin.json`, by the name of one you enabled answer to it, so its hooks, MCP
+  servers and commands ran with no question. Plugins are now read with the agents your own settings name, in the
+  session, the IDE's Plugins and `code-arena plugin`, and so is their `${NAME_PLUGIN_ROOT}`. A project's
+  `plugins.enabled` was, and stays, refused (it is yours alone, as the setting's help now says; it said a project may
+  enable more): what it asks for is now named, for you to enable yourself.
 
 ### :arrow_up: Deps updates
 

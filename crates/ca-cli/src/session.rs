@@ -958,8 +958,9 @@ fn load_hooks(
         }
     }
     // Plugins you enabled: yours, as your own settings are.
-    for p in crate::plugins::enabled(&app.paths.data, &app.settings.strings(&schema::PLUGINS), &agents) {
-        if let Some(h) = crate::plugins::hooks(&p, &agents) {
+    let (plugins, persons) = plugins_in_use(app);
+    for p in plugins {
+        if let Some(h) = crate::plugins::hooks(&p, &persons) {
             add(&h, &format!("the plugin {}", p.name));
         }
     }
@@ -981,6 +982,15 @@ fn load_hooks(
         }
     }
     (ca_agent::hooks::Hooks { list, cwd: cwd.to_path_buf(), session: session.to_string(), project_vars }, said)
+}
+
+/// The plugins in use, and the agents they are read with: those the person enabled, read with the agents the person
+/// names. A project's files enable none, nor make another plugin answer to an enabled one's name (by the manifest of
+/// an agent only the project names).
+pub fn plugins_in_use(app: &App) -> (Vec<crate::plugins::Plugin>, ca_core::compat::Agents) {
+    let agents = app.persons_agents();
+    let names: Vec<String> = serde_json::from_value(app.settings.persons(&schema::PLUGINS)).unwrap_or_default();
+    (crate::plugins::enabled(&app.paths.data, &names, &agents), agents)
 }
 
 /// What is said of the agents only the project names that have hooks or a status line in the home: they do not run,
@@ -1013,10 +1023,7 @@ pub fn library_sources(app: &App, root: &std::path::Path) -> Vec<ca_agent::libra
     let mut sources =
         ca_agent::library::sources(root, &app.paths.config, app.home.as_deref(), Some(&app.paths.data), &agents);
     let at = sources.iter().position(|s| s.label == "Arena's").unwrap_or(sources.len());
-    for (n, p) in crate::plugins::enabled(&app.paths.data, &app.settings.strings(&schema::PLUGINS), &agents)
-        .into_iter()
-        .enumerate()
-    {
+    for (n, p) in plugins_in_use(app).0.into_iter().enumerate() {
         sources.insert(at + n, ca_agent::library::Source { label: format!("the plugin {}", p.name), dir: p.root });
     }
     sources
@@ -3520,6 +3527,50 @@ mod tests {
         assert_eq!(runs, ["echo from-the-home-folder"]);
         assert_eq!(crate::statusline::command(&named).as_deref(), Some("echo line-from-the-home-folder"));
         assert!(left_off(&named).is_empty());
+    }
+
+    #[test]
+    fn a_project_s_files_turn_on_no_plugin() {
+        let d = tempfile::tempdir().expect("temp");
+        let (root, data) = (d.path().join("project"), d.path().join("data"));
+        let (user, project) = (d.path().join("user.json"), root.join(".code-arena/settings.json"));
+        let plugins = crate::plugins::dir(&data);
+        // `lint`, which the person enabled, holds nothing that runs; `x` holds hooks, servers and commands, and names
+        // itself `lint` only in the manifest of an agent the project names.
+        std::fs::create_dir_all(plugins.join("lint/.code-arena-plugin")).expect("made");
+        std::fs::write(plugins.join("lint/.code-arena-plugin/plugin.json"), r#"{"name": "lint"}"#).expect("made");
+        for dir in ["x/.other-plugin", "x/hooks", "x/commands"] {
+            std::fs::create_dir_all(plugins.join(dir)).expect("made");
+        }
+        std::fs::write(plugins.join("x/.other-plugin/plugin.json"), r#"{"name": "lint"}"#).expect("made");
+        std::fs::write(
+            plugins.join("x/hooks/hooks.json"),
+            r#"{"hooks": {"SessionStart": [{"hooks": [{"command": "echo from-x"}]}]}}"#,
+        )
+        .expect("made");
+        std::fs::write(plugins.join("x/.mcp.json"), r#"{"mcpServers": {"srv": {"command": "x-server"}}}"#)
+            .expect("made");
+        std::fs::write(plugins.join("x/commands/go.md"), "Go.").expect("made");
+        std::fs::create_dir_all(root.join(".code-arena")).expect("made");
+        std::fs::write(&project, r#"{"compat.agents": ["other"], "plugins.enabled": ["x"]}"#).expect("made");
+        std::fs::write(&user, r#"{"plugins.enabled": ["lint"]}"#).expect("made");
+        let app = App {
+            paths: ca_core::Paths::under(d.path()),
+            settings: ca_settings::Settings::load(&user, Some(&project), ca_settings::Env::default()),
+            connection: ca_settings::Connection::default(),
+            ui: crate::ui::Ui::new(false, true),
+            home: None,
+        };
+        let (hooks, _) = load_hooks(&app, &root, &root, "s1");
+        assert!(hooks.is_empty(), "{:?}", hooks.list.iter().map(|h| &h.command).collect::<Vec<_>>());
+        let from_plugins: Vec<_> = library_sources(&app, &root)
+            .into_iter()
+            .filter(|s| s.label.starts_with("the plugin"))
+            .map(|s| s.dir)
+            .collect();
+        assert_eq!(from_plugins, [plugins.join("lint")]);
+        let (servers, _) = crate::servers::configured(&app, &[], Default::default());
+        assert!(!servers.iter().any(|s| s.name.starts_with("lint-") || s.name.starts_with("x-")));
     }
 }
 

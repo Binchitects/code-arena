@@ -603,8 +603,8 @@ pub fn configured(app: &App, reserved: &[String], chat_scope: LateScope) -> (Vec
         .flatten()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    let agents = app.agents();
-    for p in crate::plugins::enabled(&app.paths.data, &app.settings.strings(&schema::PLUGINS), &agents) {
+    let (plugins, agents) = crate::session::plugins_in_use(app);
+    for p in plugins {
         own.extend(crate::plugins::servers(&p, &agents));
     }
     let var = |name: &str| named(name);
