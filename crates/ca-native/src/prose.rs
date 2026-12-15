@@ -413,23 +413,28 @@ fn block_of(
             // A task's box, ticked or not, in its bullet's place (after its number).
             let numbered = marker.starts_with(|c: char| c.is_ascii_digit());
             let marker = if task.is_some() && !numbered { String::new() } else { marker };
-            let ticked = task == Some(true);
-            let task_box = container(
-                crate::icons::icon("check", 12.0).style(move |s| s.color(t.get().fg).apply_if(!ticked, |s| s.hide())),
-            )
-            .style(move |s| {
-                s.width(14.0)
-                    .height(14.0)
-                    .margin_top(3.0)
-                    .margin_right(6.0)
-                    .items_center()
-                    .justify_center()
-                    .border(1.0)
-                    .border_radius(3.0)
-                    .border_color(t.get().desc)
-                    .flex_shrink(0.0_f32)
-                    .apply_if(task.is_none(), |s| s.hide())
-            });
+            // Made only for a task's item (a change of `task` makes the block anew): a list of plain items makes no
+            // box and no icon's text to shape.
+            let task_box = match task {
+                Some(ticked) => container(
+                    crate::icons::icon("check", 12.0)
+                        .style(move |s| s.color(t.get().fg).apply_if(!ticked, |s| s.hide())),
+                )
+                .style(move |s| {
+                    s.width(14.0)
+                        .height(14.0)
+                        .margin_top(3.0)
+                        .margin_right(6.0)
+                        .items_center()
+                        .justify_center()
+                        .border(1.0)
+                        .border_radius(3.0)
+                        .border_color(t.get().desc)
+                        .flex_shrink(0.0_f32)
+                })
+                .into_any(),
+                None => empty().into_any(),
+            };
             // The list's bullets stand on the side of its first item's direction (told when it changes, as its
             // first strong letter may come later in the stream); each item's words take their own.
             let rtl = create_memo(move |_| blocks.with(|b| crate::bidi::list_rtl(b, n)));
