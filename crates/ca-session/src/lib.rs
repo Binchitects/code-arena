@@ -2,7 +2,7 @@
 //! back a page of turns at a time, searched with FTS5, with compactions, results kept aside and the answer being
 //! written kept as a draft. Nothing reads a whole session to show its end.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ca_llm::Message;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -81,6 +81,7 @@ CREATE TABLE results (
   text TEXT NOT NULL,
   len INTEGER,
   hash INTEGER,
+  file TEXT,
   PRIMARY KEY (session, id)
 ) WITHOUT ROWID;
 CREATE INDEX results_by_text ON results(session, len, hash);
@@ -147,10 +148,31 @@ const ADDED: &[(&str, &str, &str)] = &[
     // The session that carried this one's plan on: the plan left here is that session's now, and not offered again
     // (until this session changes its plan once more).
     ("sessions", "plan_taken_by", "TEXT"),
+    // A result past `SPILL_BYTES`: the file in `results/` beside the store that holds it, its row's text then a
+    // line saying where it is (what a build before it reads), so the store stays small and a read of it is a page.
+    ("results", "file", "TEXT"),
 ];
+
+/// A kept result past this goes to a file of its own beside the store, not into its row.
+pub const SPILL_BYTES: usize = 8 * 1024 * 1024;
 
 /// What `add_missing` adds beside the columns: their index.
 const ADDED_INDEXES: &str = "CREATE INDEX IF NOT EXISTS results_by_text ON results(session, len, hash);";
+
+/// Whether the file holds exactly `text`, read a chunk at a time.
+fn same_text(path: &Path, text: &str) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let mut rest = text.as_bytes();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => return rest.is_empty(),
+            Ok(n) if rest.len() >= n && rest[..n] == buf[..n] => rest = &rest[n..],
+            _ => return false,
+        }
+    }
+}
 
 /// A text's hash as the store keeps it (FNV-1a, 64 bits, its bits as SQLite's signed integer): the same in every
 /// build, since the store keeps it.
@@ -586,7 +608,7 @@ impl Store {
                 params![id, new, cut],
             )?;
             tx.execute(
-                "INSERT INTO results (session, id, text, len, hash) SELECT ?2, id, text, len, hash FROM results WHERE session = ?1",
+                "INSERT INTO results (session, id, text, len, hash, file) SELECT ?2, id, text, len, hash, file FROM results WHERE session = ?1",
                 params![id, new],
             )?;
             let turns: i64 =
@@ -772,26 +794,65 @@ impl Store {
 
     /// A tool result kept aside (`r1`, `r2`…), for `read_result`. The same text kept again keeps its name, so a pass
     /// over the session again stores nothing twice: it is found by its length and its hash, and only a text of both
-    /// is read to be compared.
+    /// is read to be compared. One past [`SPILL_BYTES`] is kept in a file beside the store ([`Store::result_file`]).
     pub fn keep_result(&self, id: &str, text: &str) -> Result<String> {
+        self.keep_result_past(id, text, SPILL_BYTES)
+    }
+
+    fn keep_result_past(&self, id: &str, text: &str, spill: usize) -> Result<String> {
         let (len, hash) = (text.len() as i64, text_hash(text));
+        let folder = self.results_folder();
         self.write(|db| {
-            let mut same =
-                db.prepare_cached("SELECT id, text FROM results WHERE session = ?1 AND len = ?2 AND hash = ?3")?;
+            let mut same = db
+                .prepare_cached("SELECT id, text, file FROM results WHERE session = ?1 AND len = ?2 AND hash = ?3")?;
             let mut rows = same.query(params![id, len, hash])?;
             while let Some(r) = rows.next()? {
-                if r.get_ref(1)?.as_str().is_ok_and(|t| t == text) {
+                let file: Option<String> = r.get(2)?;
+                let found = match (&file, &folder) {
+                    (Some(f), Some(dir)) => same_text(&dir.join(f), text),
+                    (Some(_), None) => false,
+                    (None, _) => r.get_ref(1)?.as_str().is_ok_and(|t| t == text),
+                };
+                if found {
                     return Ok(r.get(0)?);
                 }
             }
             let n: i64 = db.query_row("SELECT COUNT(*) FROM results WHERE session = ?1", [id], |r| r.get(0))?;
             let rid = format!("r{}", n + 1);
+            let spilled = folder.as_ref().filter(|_| text.len() > spill).and_then(|dir| {
+                let name = format!("{id}-{rid}.txt");
+                std::fs::create_dir_all(dir).ok()?;
+                std::fs::write(dir.join(&name), text).ok()?;
+                Some(name)
+            });
+            let row_text = match &spilled {
+                Some(name) => format!(
+                    "(A result of {} bytes, kept in the file results/{name} beside the session store: Code Arena 1.8 or later reads it.)",
+                    text.len()
+                ),
+                None => text.to_string(),
+            };
             db.execute(
-                "INSERT INTO results (session, id, text, len, hash) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, rid, text, len, hash],
+                "INSERT INTO results (session, id, text, len, hash, file) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, rid, row_text, len, hash, spilled],
             )?;
             Ok(rid)
         })
+    }
+
+    /// Where results past [`SPILL_BYTES`] are kept: `results/` beside the store's file (none for a store in memory).
+    fn results_folder(&self) -> Option<PathBuf> {
+        let db = self.db.path().filter(|p| !p.is_empty())?;
+        Some(Path::new(db).parent()?.join("results"))
+    }
+
+    /// The file a result kept as `rid` is in, when it was past [`SPILL_BYTES`] (read it in pages, never whole).
+    pub fn result_file(&self, id: &str, rid: &str) -> Result<Option<PathBuf>> {
+        let name: Option<Option<String>> = self
+            .db
+            .query_row("SELECT file FROM results WHERE session = ?1 AND id = ?2", params![id, rid], |r| r.get(0))
+            .optional()?;
+        Ok(name.flatten().and_then(|n| Some(self.results_folder()?.join(n))))
     }
 
     /// The length in bytes of the result kept as `rid`, when the session keeps one by that name: what tells a handle
@@ -808,7 +869,13 @@ impl Store {
         Ok(n.map(|n| n as usize))
     }
 
+    /// The text of the result kept as `rid`, whole (from its file, when it was past [`SPILL_BYTES`]).
     pub fn result(&self, id: &str, rid: &str) -> Result<Option<String>> {
+        if let Some(f) = self.result_file(id, rid)?
+            && let Ok(text) = std::fs::read_to_string(&f)
+        {
+            return Ok(Some(text));
+        }
         Ok(self
             .db
             .query_row("SELECT text FROM results WHERE session = ?1 AND id = ?2", params![id, rid], |r| r.get(0))
@@ -1846,6 +1913,40 @@ mod tests {
         // A fork keeps them by their names, found again.
         let f = s.fork(&id, None).expect("fork");
         assert_eq!(s.keep_result(&f, &texts[9]).expect("forked"), "r10");
+    }
+
+    #[test]
+    fn a_result_past_the_spill_size_is_kept_in_a_file_beside_the_store_and_a_fork_shares_it() {
+        let d = tempfile::tempdir().expect("temp");
+        let s = Store::open(&d.path().join("sessions.db")).expect("store");
+        let id = s.create("/w", "m", "ask").expect("session");
+        assert_eq!(s.keep_result_past(&id, "short", 10).expect("keep"), "r1");
+        assert_eq!(s.result_file(&id, "r1").expect("read"), None);
+        let big = "a line of the output\n".repeat(10);
+        assert_eq!(s.keep_result_past(&id, &big, 10).expect("keep"), "r2");
+        let file = s.result_file(&id, "r2").expect("read").expect("a file");
+        assert_eq!(file, d.path().join("results").join(format!("{id}-r2.txt")));
+        assert_eq!(std::fs::read_to_string(&file).expect("file"), big);
+        assert_eq!(s.result(&id, "r2").expect("read").as_deref(), Some(big.as_str()));
+        assert_eq!(s.result_len(&id, "r2").expect("len"), Some(big.len()));
+        // What a build before the file column reads: where the text is.
+        let row: String =
+            s.db.query_row("SELECT text FROM results WHERE session = ?1 AND id = 'r2'", [&id], |r| r.get(0))
+                .expect("row");
+        assert!(row.contains(&format!("results/{id}-r2.txt")) && row.contains("1.8 or later"), "{row}");
+        // The same text again keeps its name; another is kept apart.
+        assert_eq!(s.keep_result_past(&id, &big, 10).expect("keep"), "r2");
+        let other = format!("{big}more\n");
+        assert_eq!(s.keep_result_past(&id, &other, 10).expect("keep"), "r3");
+        let fork = s.fork(&id, None).expect("fork");
+        assert_eq!(s.result_file(&fork, "r2").expect("read"), Some(file));
+        assert_eq!(s.result(&fork, "r3").expect("read"), Some(other));
+        // A store in memory keeps every result in its row.
+        let m = Store::in_memory().expect("store");
+        let id = m.create("/w", "m", "ask").expect("session");
+        assert_eq!(m.keep_result_past(&id, &big, 10).expect("keep"), "r1");
+        assert_eq!(m.result_file(&id, "r1").expect("read"), None);
+        assert_eq!(m.result(&id, "r1").expect("read"), Some(big));
     }
 
     #[test]
