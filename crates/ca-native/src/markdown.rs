@@ -1850,6 +1850,22 @@ mod tests {
     }
 
     #[test]
+    fn quotes_streamed_read_as_the_whole_text_does_at_every_point_whatever_their_lines() {
+        let lines = ["> a", ">", "> > b", "lazy", "", "- i", "> [!NOTE] t", "| a |", "> - j", "> ```"];
+        let mut texts = vec![String::new()];
+        for _ in 0..4 {
+            texts = texts.iter().flat_map(|t| lines.iter().map(move |l| format!("{t}{l}\n"))).collect();
+            for all in &texts {
+                let mut stream = Stream::default();
+                for end in 0..=all.len() {
+                    let now: Vec<Block> = stream.read(&all[..end]).into_iter().map(|b| (*b).clone()).collect();
+                    assert_eq!(now, parse(&all[..end]), "at {end} of {all:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_long_quote_streamed_is_read_on_from_where_it_was_and_reads_as_the_whole_text_does() {
         let callout: String = std::iter::once("> [!NOTE] Mind\n".to_string())
             .chain((0..2_000).map(|k| match k % 50 {
