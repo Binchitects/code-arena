@@ -386,7 +386,11 @@ fn refused(svg: &str) -> Result<(), String> {
 
 /// What in a style sheet (or an attribute's value, which a style may be) could fetch or run, as the error.
 fn sheet(css: &str) -> Result<(), String> {
-    let lower = css.to_ascii_lowercase();
+    // As the reader reads it: its character references decoded (`u&#114;l(` is `url(`); and no CSS escape (`u\72 l(`).
+    let lower = decoded(css).to_ascii_lowercase();
+    if lower.contains('\\') {
+        return Err("an escape".into());
+    }
     for bad in ["javascript:", "@import", "expression(", "behavior:", "-moz-binding"] {
         if lower.contains(bad) {
             return Err(bad.to_string());
@@ -401,6 +405,44 @@ fn sheet(css: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Markup's text with its character references (`&#114;`, `&#x72;`, `&amp;` and the like) as the characters they are.
+fn decoded(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let named = rest[1..].find(';').map(|end| &rest[1..1 + end]).filter(|n| n.len() <= 10);
+        let c = named.and_then(|n| match n {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => {
+                let n = n.strip_prefix('#')?;
+                let code = match n.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                    None => n.parse().ok()?,
+                };
+                char::from_u32(code)
+            }
+        });
+        match (named, c) {
+            (Some(n), Some(c)) => {
+                out.push(c);
+                rest = &rest[n.len() + 2..];
+            }
+            _ => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The text with every element that begins with `open` (or is `bare`) taken out up to its first `close`, with what
@@ -634,6 +676,9 @@ mod tests {
             r#"<svg><rect/><rect/><style><![CDATA[@import "x.css";]]></style></svg>"#,
             r#"<svg><rect/><rect/><animate attributeName="fill"/></svg>"#,
             r#"<svg><rect/><rect fill="url( 'http://x' )"/></svg>"#,
+            r#"<svg><rect/><rect fill="u&#114;l(http://x)"/></svg>"#,
+            r#"<svg><rect/><rect style="fill: u&#x72;l(&quot;http://x&quot;)"/></svg>"#,
+            r#"<svg><rect/><rect style="fill: u\72 l(http://x)"/></svg>"#,
             r#"<svg><!DOCTYPE svg [<!ENTITY x "y">]><rect/><rect/></svg>"#,
             r#"<svg><rect/><rect fill="red/></svg>"#,
             "<html><svg></svg></html>",
