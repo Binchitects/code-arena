@@ -28,6 +28,24 @@ See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a
 - Farzan projects: a session on Arena's models needs one before anything is sent (gateway and chat sync hold; IDE, terminal, `-p` and schedules refuse and ask). Kept per session and folder in the data folder; `arena.project` / `ARENA_PROJECT` for unattended runs.
 - Open: hook dialect translation of `tool_name` and argument keys, Codex `hooks.json`, the six missing hook events; the web face shows the refusal's words but has no project picker of its own; a session with no Farzan project still asks Arena for its account, models, memory and skills at start.
 
+## 1.7.0: review fixes (branch v17, 2026-12-16)
+- Hooks: a guard killed under its shell (exit 129 to 192 from `sh -c`) fails closed; a rewrite that gives `file_path`
+  unchanged and no `path` keeps the call's path. `/btw` and `/recap` go through the UserPromptSubmit hooks, and a
+  message is checked by them before recall and the chat sync see it (they still run once).
+- Farzan: `/sync all` puts each other session in its own project and leaves those on Arena's models with none;
+  `/context` does not ask Arena's tokenizer while a project is needed; a kept or set project is checked against the
+  person's list at start (a message waits 8 s at most; one not listed holds Arena's models and says why).
+- Thinking: a provider is sent the nearest level it takes. Start: without own providers, Arena's chat config is not
+  waited for (kept levels serve; the answer is kept for the next start, not applied to the running session).
+- Import: tokens in an address's path or fragment keep a server out; `codeArena.checkCommand` is left; folders read
+  200 files and 16 MB at most. A .vsix entry with a wide letter at byte 10 no longer panics.
+- Gate: fmt, clippy, 3176 tests (0 failed, 23 ignored), web 51 tests, check and build, release build: all exit 0.
+  The UI pictures (shots dark, chat-checks keys) ran without a panic, but the harness's chat is refused for want of a
+  Farzan project, so the chat pictures show the refusal and not answers.
+- Open: a project check that Arena answers slowly (past 8 s) or with an empty list lets the session go on as before;
+  the chat sync's refusal to move a chat still reads as "not kept up now"; `servers.rs` `plain_url` shows an address
+  as given (display only); the UI harness needs a project (or a non-Farzan account) for its chat pictures.
+
 ## 1.7.0: setup import and extensions (branch v17-import)
 - Import (checklist 14): a first-run question in the native window and `code-arena import` bring over settings, theme,
   keybindings, snippets, prompt and instruction files and MCP servers from VS Code, Code - OSS, VSCodium and Cursor,
