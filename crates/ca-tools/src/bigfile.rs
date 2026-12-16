@@ -600,6 +600,8 @@ mod tests {
         assert_eq!(got.lines[4], "last");
     }
 
+    /// By the change time and inode, which only Unix gives here.
+    #[cfg(unix)]
     #[test]
     fn a_file_rewritten_to_its_length_and_time_is_counted_again() {
         let d = tempfile::tempdir().expect("temp");

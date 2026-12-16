@@ -2019,6 +2019,20 @@ mod tests {
     }
 
     #[test]
+    fn a_store_opened_by_a_relative_path_keeps_its_results_folder_by_a_whole_one() {
+        // SQLite names its file by its whole path, so the folder does not move with the working folder.
+        let d = tempfile::tempdir_in(".").expect("temp");
+        let relative = d.path().strip_prefix(std::env::current_dir().expect("cwd")).unwrap_or(d.path()).join("s.db");
+        assert!(relative.is_relative(), "{}", relative.display());
+        let s = Store::open(&relative).expect("store");
+        let id = s.create("/w", "m", "ask").expect("session");
+        assert_eq!(s.keep_result_past(&id, &"x\n".repeat(20), 10).expect("keep"), "r1");
+        let file = s.result_file(&id, "r1").expect("read").expect("a file");
+        assert!(file.is_absolute(), "{}", file.display());
+        assert!(file.exists());
+    }
+
+    #[test]
     fn a_store_whose_results_came_before_their_hashes_keeps_them_and_finds_its_new_ones() {
         let d = tempfile::tempdir().expect("temp");
         let path = d.path().join("sessions.db");
