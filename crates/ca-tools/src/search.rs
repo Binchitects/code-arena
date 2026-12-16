@@ -15,6 +15,11 @@ const MOST_FILES: usize = 2000;
 /// A file this big in a folder is skipped (and counted); named as `path`, it is searched.
 const BIG_FILE: u64 = 5 * 1024 * 1024;
 const TIME: Duration = Duration::from_secs(30);
+/// What the search holds of one file at most: past it (a line this long), the file's search stops and says so.
+const HEAP: usize = 64 * 1024 * 1024;
+/// Kinds of line `shapes` tells apart at most, and shows when no limit is given.
+const MOST_SHAPES: usize = 10_000;
+const SHAPES_SHOWN: usize = 20;
 
 /// The files under `dir` that git would see, in path order. Links that lead outside are left out.
 fn walk(dir: &Path, ctx: &Context) -> impl Iterator<Item = PathBuf> {
@@ -123,6 +128,46 @@ enum Shape {
     Lines,
     Files,
     Count,
+    /// The matching lines by kind (numbers masked), with how many and where the first is.
+    Shapes,
+}
+
+/// The kinds of line found, by their shape: how many, and where the first is (`path:line`).
+#[derive(Default)]
+struct Kinds {
+    counts: std::collections::HashMap<String, (u64, String)>,
+    others: u64,
+}
+
+/// What a search may take: its time, the most one line may hold, and the bytes of one file it reads (all of them,
+/// but for a test that stops it inside a file).
+struct Limits {
+    time: Duration,
+    heap: usize,
+    bytes: u64,
+}
+
+const LIMITS: Limits = Limits { time: TIME, heap: HEAP, bytes: u64::MAX };
+
+/// A file read until a time (or a number of bytes): past it, it reads as ended, and says how far it got.
+struct Timed<R> {
+    inner: R,
+    until: Instant,
+    most: u64,
+    read: u64,
+    stopped: bool,
+}
+
+impl<R: std::io::Read> std::io::Read for Timed<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if Instant::now() >= self.until || self.read >= self.most {
+            self.stopped = true;
+            return Ok(0);
+        }
+        let n = self.inner.read(buf)?;
+        self.read += n as u64;
+        Ok(n)
+    }
 }
 
 /// What one file gave: its lines (a match with its context), and how many of them matched.
@@ -137,7 +182,7 @@ impl Tool for Grep {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: "grep".into(),
-            description: "Searches file contents by regex (Rust syntax), with context lines. Follows .gitignore; skips binary files. Gives each file's path, then N: text lines.".into(),
+            description: "Searches file contents by regex (Rust syntax), with context lines. Follows .gitignore; skips binary files. Gives each file's path, then N: text lines. output shapes: the lines by kind (numbers masked), most first, as a log's errors in brief.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -146,9 +191,10 @@ impl Tool for Grep {
                     "glob": {"type": "string", "description": "Only files matching it: *.rs, src/**/*.ts."},
                     "ignore_case": {"type": "boolean"},
                     "context": {"type": "integer", "description": "Lines around each match (0-10)."},
-                    "output": {"type": "string", "enum": ["lines", "files", "count"]},
+                    "output": {"type": "string", "enum": ["lines", "files", "count", "shapes"]},
                     "limit": {"type": "integer", "description": "Matches to show (default 100, max 500)."},
-                    "literal": {"type": "boolean", "description": "Plain text, not a regex."}
+                    "literal": {"type": "boolean", "description": "Plain text, not a regex."},
+                    "invert": {"type": "boolean", "description": "The lines that do not match."}
                 },
                 "required": ["pattern"]
             }),
@@ -161,6 +207,14 @@ impl Tool for Grep {
         args.get("pattern").and_then(Value::as_str).unwrap_or_default().to_string()
     }
     async fn run(&self, args: Value, ctx: &Context) -> Output {
+        self.within(args, ctx, LIMITS).await
+    }
+}
+
+impl Grep {
+    /// A search within `limits`.
+    async fn within(&self, args: Value, ctx: &Context, limits: Limits) -> Output {
+        let Limits { time, heap, bytes } = limits;
         let pattern = match arg_str(&args, "pattern") {
             Ok(p) => p.to_string(),
             Err(o) => return o,
@@ -191,9 +245,12 @@ impl Tool for Grep {
             None | Some("lines") => Shape::Lines,
             Some("files") => Shape::Files,
             Some("count") => Shape::Count,
-            Some(other) => return Output::error(format!("output {other} is not one of lines, files, count")),
+            Some("shapes") => Shape::Shapes,
+            Some(other) => return Output::error(format!("output {other} is not one of lines, files, count, shapes")),
         };
-        let limit = (arg_u64(&args, "limit").unwrap_or(LIMIT as u64) as usize).clamp(1, MOST_MATCHES);
+        let shown_by_default = if mode == Shape::Shapes { SHAPES_SHOWN } else { LIMIT };
+        let limit = (arg_u64(&args, "limit").unwrap_or(shown_by_default as u64) as usize).clamp(1, MOST_MATCHES);
+        let invert = arg_bool(&args, "invert");
         let context = if mode == Shape::Lines { arg_u64(&args, "context").unwrap_or(0).min(10) as usize } else { 0 };
         let ctx2 = ctx.clone();
         let result = tokio::task::spawn_blocking(move || {
@@ -206,12 +263,17 @@ impl Tool for Grep {
                 .line_number(true)
                 .before_context(context)
                 .after_context(context)
+                .invert_match(invert)
+                .heap_limit(Some(heap))
                 .build();
             let mut hits: Vec<Hit> = Vec::new();
+            let mut kinds = Kinds::default();
             let (mut shown_matches, mut more) = (0usize, false);
             let (mut searched, mut skipped_big, mut left) = (0usize, 0usize, 0usize);
+            let mut cut_short: Option<String> = None;
+            let mut failed: Vec<String> = Vec::new();
             for (i, f) in files.iter().enumerate() {
-                if started.elapsed() > TIME {
+                if i > 0 && started.elapsed() > time {
                     left = files.len() - i;
                     break;
                 }
@@ -235,6 +297,7 @@ impl Tool for Grep {
                 searched += 1;
                 let mut hit = Hit { shown: ctx2.workspace.display(f), entries: Vec::new(), count: 0 };
                 let room = if mode == Shape::Lines { limit - shown_matches } else { usize::MAX };
+                let shown_path = hit.shown.clone();
                 let mut sink = Collect {
                     hit: &mut hit,
                     keep: mode == Shape::Lines,
@@ -243,23 +306,49 @@ impl Tool for Grep {
                     room,
                     more: &mut more,
                     last: None,
+                    kinds: (mode == Shape::Shapes).then_some(&mut kinds),
                 };
-                let _ = searcher.search_path(&matcher, f, &mut sink);
-                if mode != Shape::Lines && hit.count > 0 && hits.len() >= limit {
+                let file = match std::fs::File::open(f) {
+                    Ok(file) => file,
+                    Err(e) => {
+                        failed.push(format!("{shown_path}: {}", crate::files::io_words(&e)));
+                        continue;
+                    }
+                };
+                let mut timed = Timed { inner: file, until: started + time, most: bytes, read: 0, stopped: false };
+                if let Err(e) = searcher.search_reader(&matcher, &mut timed, &mut sink) {
+                    // grep-searcher's words when a line would take more than the heap it is given.
+                    let why = if e.to_string().contains("configured allocation limit") {
+                        format!("a line over {} MB stopped its search", heap / (1024 * 1024))
+                    } else {
+                        e.to_string()
+                    };
+                    failed.push(format!("{shown_path}: {why}"));
+                }
+                if timed.stopped {
+                    let size = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
+                    cut_short = Some(format!(
+                        "in {shown_path}, {} of its {} MB searched",
+                        timed.read / (1024 * 1024),
+                        size.div_ceil(1024 * 1024)
+                    ));
+                    left = files.len() - i - 1;
+                }
+                if matches!(mode, Shape::Files | Shape::Count) && hit.count > 0 && hits.len() >= limit {
                     more = true;
                 }
                 if hit.count > 0 && !(mode != Shape::Lines && more) {
                     shown_matches += hit.count;
                     hits.push(hit);
                 }
-                if more {
+                if more || cut_short.is_some() {
                     break;
                 }
             }
-            (hits, more, searched, skipped_big, left, secret)
+            (hits, more, searched, skipped_big, left, secret, kinds, cut_short, failed)
         })
         .await;
-        let Ok((hits, more, searched, skipped_big, left, secret)) = result else {
+        let Ok((hits, more, searched, skipped_big, left, secret, kinds, cut_short, failed)) = result else {
             return Output::error("the search stopped");
         };
         let unsearched = match secret {
@@ -267,10 +356,54 @@ impl Tool for Grep {
             1 => "\n(1 file that may hold secrets was not searched: read it with read_file.)".into(),
             n => format!("\n({n} files that may hold secrets were not searched: read each with read_file.)"),
         };
+        let mut notes = String::new();
+        if skipped_big > 0 {
+            notes.push_str(&format!("\n({skipped_big} files over 5 MB were skipped: give one as path to search it.)"));
+        }
+        if let Some(at) = &cut_short {
+            notes.push_str(&format!(
+                "\n(The search stopped after {} s {at}, with {left} files left: narrow the path or the pattern.)",
+                time.as_secs()
+            ));
+        } else if left > 0 {
+            notes.push_str(&format!("\n(The search stopped after {} s, with {left} files left.)", time.as_secs()));
+        }
+        for f in failed.iter().take(5) {
+            notes.push_str(&format!("\n({f}.)"));
+        }
+        if failed.len() > 5 {
+            notes.push_str(&format!("\n(… and {} more files not searched.)", failed.len() - 5));
+        }
+        notes.push_str(&unsearched);
         if hits.is_empty() {
-            return Output::ok(format!("No match for {pattern} in {searched} files searched.{unsearched}"));
+            return Output::ok(format!("No match for {pattern} in {searched} files searched.{notes}"));
         }
         let mut out = String::new();
+        if mode == Shape::Shapes {
+            let mut all: Vec<(&String, &(u64, String))> = kinds.counts.iter().collect();
+            all.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(b.0)));
+            let lines: u64 = hits.iter().map(|h| h.count as u64).sum();
+            out.push_str(&format!(
+                "{} matching lines, of {} kinds (numbers as #), most first:\n",
+                crate::outline::grouped(lines),
+                crate::outline::grouped(all.len() as u64)
+            ));
+            for (s, (n, first)) in all.iter().take(limit) {
+                out.push_str(&format!("  {}× {s}  (first at {first})\n", crate::outline::grouped(*n)));
+            }
+            if all.len() > limit {
+                out.push_str(&format!("… {} more kinds: raise limit (500 at most).\n", all.len() - limit));
+            }
+            if kinds.others > 0 {
+                out.push_str(&format!(
+                    "({} lines past {MOST_SHAPES} kinds were not told apart.)\n",
+                    crate::outline::grouped(kinds.others)
+                ));
+            }
+            out.truncate(out.trim_end().len());
+            out.push_str(&notes);
+            return Output::ok(out);
+        }
         for h in &hits {
             match mode {
                 Shape::Lines => {
@@ -282,7 +415,7 @@ impl Tool for Grep {
                     }
                 }
                 Shape::Files => out.push_str(&format!("{}\n", h.shown)),
-                Shape::Count => out.push_str(&format!("{}: {}\n", h.shown, h.count)),
+                Shape::Count | Shape::Shapes => out.push_str(&format!("{}: {}\n", h.shown, h.count)),
             }
         }
         out.truncate(out.trim_end().len());
@@ -292,13 +425,7 @@ impl Tool for Grep {
                 "\n… more {what} past {limit}: raise limit (500 at most), or narrow the pattern or the path."
             ));
         }
-        if skipped_big > 0 {
-            out.push_str(&format!("\n({skipped_big} files over 5 MB were skipped: give one as path to search it.)"));
-        }
-        if left > 0 {
-            out.push_str(&format!("\n(The search stopped after 30 s, with {left} files left.)"));
-        }
-        out.push_str(&unsearched);
+        out.push_str(&notes);
         Output::ok(out)
     }
 }
@@ -315,6 +442,8 @@ struct Collect<'a> {
     room: usize,
     more: &'a mut bool,
     last: Option<u64>,
+    /// Each match counted by its shape (the shapes output).
+    kinds: Option<&'a mut Kinds>,
 }
 
 impl Collect<'_> {
@@ -345,6 +474,18 @@ impl Sink for Collect<'_> {
             return Ok(false);
         }
         self.hit.count += 1;
+        if let Some(k) = self.kinds.as_deref_mut() {
+            let text = String::from_utf8_lossy(&m.bytes()[..m.bytes().len().min(4096)]);
+            let s = crate::outline::shape(&text);
+            if let Some(c) = k.counts.get_mut(&s) {
+                c.0 += 1;
+            } else if k.counts.len() < MOST_SHAPES {
+                let at = format!("{}:{}", self.hit.shown, m.line_number().unwrap_or(0));
+                k.counts.insert(s, (1, at));
+            } else {
+                k.others += 1;
+            }
+        }
         if self.keep {
             self.push(m.line_number(), ':', m.bytes());
         }
@@ -485,6 +626,63 @@ mod tests {
         assert!(back.len() == 100, "{}", back.len());
         println!("grouped {} B, with the path on every line {} B", o.text.len(), old.len());
         assert!(o.text.len() * 4 <= old.len() * 3, "at least a quarter shorter");
+    }
+
+    #[tokio::test]
+    async fn shapes_count_a_logs_lines_by_kind_and_invert_takes_the_rest() {
+        let (d, ctx) = context();
+        let log = "INFO start\nERROR db timeout after 30ms\nERROR db timeout after 4100ms\nINFO tick 7\nERROR disk full\nERROR db timeout after 9ms\n";
+        std::fs::write(d.path().join("a.log"), log).expect("write");
+        let o = Grep.run(json!({"pattern": "ERROR", "output": "shapes"}), &ctx).await;
+        assert_eq!(
+            o.text,
+            "4 matching lines, of 2 kinds (numbers as #), most first:\n  3× ERROR db timeout after #ms  (first at a.log:2)\n  1× ERROR disk full  (first at a.log:5)"
+        );
+        let o = Grep.run(json!({"pattern": "ERROR", "output": "shapes", "limit": 1}), &ctx).await;
+        assert!(o.text.ends_with("(first at a.log:2)\n… 1 more kinds: raise limit (500 at most)."), "{}", o.text);
+        let o = Grep.run(json!({"pattern": "ERROR", "invert": true}), &ctx).await;
+        assert_eq!(o.text, "a.log\n 1: INFO start\n 4: INFO tick 7");
+        let o = Grep.run(json!({"pattern": "ERROR", "invert": true, "output": "count"}), &ctx).await;
+        assert_eq!(o.text, "a.log: 2");
+        // Every file counts, whatever the limit on kinds shown.
+        std::fs::write(d.path().join("b.log"), "ERROR disk full\n").expect("write");
+        let o = Grep.run(json!({"pattern": "ERROR", "output": "shapes", "limit": 1}), &ctx).await;
+        assert!(o.text.starts_with("5 matching lines, of 2 kinds"), "{}", o.text);
+    }
+
+    #[tokio::test]
+    async fn a_search_past_its_time_stops_inside_a_file_and_says_how_far_it_got() {
+        let (d, ctx) = context();
+        let text: String = (1..=100_000).map(|i| format!("row {i}\n")).collect();
+        std::fs::write(d.path().join("big.txt"), &text).expect("write");
+        let zero = Limits { time: Duration::ZERO, ..LIMITS };
+        let o = Grep.within(json!({"pattern": "absent", "path": "big.txt"}), &ctx, zero).await;
+        assert_eq!(
+            o.text,
+            "No match for absent in 1 files searched.\n(The search stopped after 0 s in big.txt, 0 of its 1 MB searched, with 0 files left: narrow the path or the pattern.)"
+        );
+        let o = Grep.run(json!({"pattern": "^row 99999$", "path": "big.txt"}), &ctx).await;
+        assert_eq!(o.text, "big.txt\n 99999: row 99999");
+        // Stopped inside the file, after 1 of its 4 MB: what it had searched by then is given.
+        let text: String = (1..=300_000).map(|i| format!("row {i}\n")).collect();
+        std::fs::write(d.path().join("big.txt"), &text).expect("write");
+        let mb = Limits { bytes: 1024 * 1024, ..LIMITS };
+        let o = Grep.within(json!({"pattern": "^row (1|299999)$", "path": "big.txt"}), &ctx, mb).await;
+        assert!(
+            o.text.starts_with("big.txt\n") && o.text.contains(": row 1\n") && !o.text.contains("299999"),
+            "{}",
+            o.text
+        );
+        assert!(o.text.contains("in big.txt, 1 of its 4 MB searched, with 0 files left"), "{}", o.text);
+    }
+
+    #[tokio::test]
+    async fn a_line_past_the_heap_stops_its_file_s_search_and_is_said() {
+        let (d, ctx) = context();
+        std::fs::write(d.path().join("one.txt"), format!("a\n{}\nb\n", "z".repeat(3 * 1024 * 1024))).expect("write");
+        let small = Limits { heap: 1024 * 1024, ..LIMITS };
+        let o = Grep.within(json!({"pattern": "b", "path": "one.txt"}), &ctx, small).await;
+        assert!(o.text.contains("one.txt: a line over 1 MB stopped its search"), "{}", o.text);
     }
 
     #[tokio::test]

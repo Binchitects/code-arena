@@ -548,6 +548,14 @@ pub fn leads(shapes: &[Shape]) -> Vec<Option<usize>> {
     out
 }
 
+/// The first and last line numbers a read's result shows (`  12\tline`), from its first line and its last.
+fn shown_span(text: &str) -> Option<(usize, usize)> {
+    let number = |l: &str| l.split_once('\t').and_then(|(n, _)| n.trim_start().parse::<usize>().ok());
+    let first = text.lines().next().and_then(number)?;
+    let last = text.lines().rev().find_map(number).unwrap_or(first);
+    Some((first, last))
+}
+
 /// The file a call read or changed and its lines, for the chip under it: `src/a.ts:12-14` (the path, then the
 /// first line and the last), for `read_file`, `edit_file` and `write_file` only.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -569,6 +577,17 @@ impl Chip {
         }
         let n = |k: &str| t.arguments[k].as_u64().map(|n| n as usize);
         let (first, last) = match t.name.as_str() {
+            "read_file" if t.arguments["outline"] == true => (0, 0),
+            // The end of a file, or the lines about one: once read, the lines its result shows (failed, none).
+            "read_file" if n("tail").is_some() || n("around").is_some() => match shown_span(&t.text) {
+                Some(span) if t.ok => span,
+                _ if (t.done && !t.ok) || n("tail").is_some() => (0, 0),
+                _ => {
+                    let size = n("limit").unwrap_or(40).clamp(1, 2000);
+                    let first = n("around").unwrap_or(1).saturating_sub(size / 2).max(1);
+                    (first, first + size - 1)
+                }
+            },
             "read_file" => match (n("offset"), n("limit")) {
                 (None, None) => (0, 0),
                 (o, l) => {
@@ -1144,6 +1163,20 @@ mod tests {
         assert_eq!(Chip::of(&read).map(|c| c.text()), Some("src/a.ts:12-14".into()));
         let whole = call("read_file", json!({"path": "src/a.ts"}));
         assert_eq!(Chip::of(&whole).map(|c| c.text()), Some("src/a.ts".into()));
+        let about = call("read_file", json!({"path": "a.log", "around": 1500, "limit": 4}));
+        assert_eq!(Chip::of(&about).map(|c| c.text()), Some("a.log:1498-1501".into()));
+        let end = call("read_file", json!({"path": "a.log", "tail": 20}));
+        assert_eq!(Chip::of(&end).map(|c| c.text()), Some("a.log".into()));
+        // Once read, the lines its result shows: the end of the file, or the lines about one moved back from it.
+        let shown = "  2991\tx\n  2992\ty\n… lines 2991-2992 of 2992 shown";
+        let end = Tool { text: shown.into(), ..call("read_file", json!({"path": "a.log", "tail": 20})) };
+        assert_eq!(Chip::of(&end).map(|c| c.text()), Some("a.log:2991-2992".into()));
+        let about = Tool { text: shown.into(), ..call("read_file", json!({"path": "a.log", "around": 2992})) };
+        assert_eq!(Chip::of(&about).map(|c| c.text()), Some("a.log:2991-2992".into()));
+        let wide = call("read_file", json!({"path": "a.log", "around": 5000, "limit": 9000}));
+        assert_eq!(Chip::of(&wide).map(|c| c.text()), Some("a.log:4000-5999".into()), "2,000 lines at most");
+        let past = Tool { ok: false, text: "a.log has 40 lines: line 90 is past its end".into(), ..wide };
+        assert_eq!(Chip::of(&past).map(|c| c.text()), Some("a.log".into()));
         let mut edit = call("edit_file", json!({"path": "b.rs"}));
         let line = |op, old, new| crate::model::DiffLine { op, old, new, text: String::new() };
         edit.diff = Some(std::rc::Rc::new(crate::model::EditDiff {

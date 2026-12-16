@@ -21,6 +21,8 @@ globset.workspace = true
 grep-regex.workspace = true
 grep-searcher.workspace = true
 ignore.workspace = true
+# Lines counted fast in a big file (already in the tree, by regex).
+memchr = "2"
 serde.workspace = true
 serde_json.workspace = true
 similar.workspace = true

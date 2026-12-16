@@ -15,6 +15,53 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v1.8.0 (unreleased)
+
+### :sparkles: New features & Enhancements
+
+- **Big files, read without being held.** `read_file` reads a text file of any size up to 4 GB (it refused past 16
+  MB): a UTF-8 file over 4 MB is read a page at a time from an index of where its lines start, counted once per file
+  as it is, so a page costs what it shows and not what the file weighs; a line of several MB is kept cut (between
+  two characters). Where lines start is noted every 4,096 lines and every 8 MB, so a page never reads far to reach
+  its first line whatever the lines before it hold. A log that was only added to is counted on from where it was,
+  not from its start; counting stops after 60 seconds and says how far it got; a NUL byte anywhere makes the file
+  not text, as it does for a small one. `tail` reads its last lines (the last that fit in one result, and where the
+  ones before start) and `around` the lines about one (moved back from the end so as to give as many). A read of
+  either is a part of the file: it never lets `write_file` replace it. `edit_file` and `write_file` refuse a file
+  over 64 MB, which they would hold whole, and point to a command.
+- **A file's outline.** `read_file` with `outline` gives what a file is in one pass that holds only counts: its size,
+  lines, encoding and kind, its first and last lines, and by its kind a log's time span, levels and most common kinds
+  of line (numbers masked, each with how many and its first line), a CSV's columns (numbers with their range, text
+  with its distinct values, empty cells, rows with another number of fields), a JSON document's top keys with their
+  kinds and sizes, JSON lines' keys, a diff's files with hunks and lines added and taken out, and the failures of a
+  cargo, go, pytest, TAP or JUnit report wherever one is in the file, each cited by its line. A JSON document is read
+  whole however long its lines (a minified one is one line), up to 256 levels of nesting; any other line is read up
+  to 1 MB, and the outline says how many were longer (a CSV row past it is counted, its fields not, and ends where its
+  quotes pair up). `outline` goes alone: with `offset`, `limit`, `tail` or `around` it is refused.
+- **grep for logs.** `output: shapes` gives the matching lines grouped by kind (numbers and ids masked), most first,
+  each with how many and where the first is; `invert` takes the lines that do not match. The 30-second limit now
+  stops a search inside one big file too, and says how many of its MB were searched; a line over 64 MB stops that
+  file's search instead of being held.
+- **Kept results, bigger and searchable.** `read_result` reads from the end (`from: -50`) and finds by a regular
+  expression (`regex`). A result over 8 MB is kept in a file of its own beside the session store and read a page at
+  a time; its row says where it is, so an older version still finds it (and a fork shares it). That file is its
+  owner's alone (0600, in a 0700 folder); a `find` in it starts from the line asked for and sees lines whole up to 8
+  MB, and `from: -N` shows the last lines that fit.
+
+### Known limits
+
+- Not in this version: SQL or table operations over CSV and JSON (no DuckDB; the bundled SQLite is not used for it
+  yet), PDF text read locally, `.gz` and `.zst` logs, a map-reduce summary of a whole file, `since`/`until` time
+  windows in grep, multi-line grep, and a large-file viewer in the IDE (it still opens files up to 5 MB).
+- A UTF-16 or UTF-32 file is still read whole, and not at all past 64 MB. A page shows bytes that are not UTF-8 as
+  "�" (a file under 4 MB with them is refused as before).
+- No tool keeps a result over 8 MB yet (a command's output is kept to its first and last 256 KB): the file a big
+  result goes to is ready for those that will. Nothing deletes those files yet, as nothing deletes a session.
+- A file rewritten to the same length within one tick of the file system's clock (a few ms) can be read by the
+  notes of what it was; where a note no longer falls at a line's start the read says so and counts it anew.
+- An outline and `grep output: shapes` show the file's own text (first and last lines, kinds of line with numbers
+  masked, a CSV's first values): they are gated by the file's name as `read_file` is, and mask no secrets.
+
 ## v1.7.0 (2026-12-16)
 
 ### :sparkles: New features & Enhancements

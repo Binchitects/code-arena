@@ -1,6 +1,7 @@
 //! What each resident tool costs every request: its definition as sent (compact JSON), within a byte budget of its
 //! own and a total. A tool's definition that grows past its budget fails here; raise the budget on purpose, or say
-//! it in fewer words. The budgets are the sizes when they were set, plus 5%.
+//! it in fewer words. The budgets are the sizes when they were set, plus 5%. read_file and grep were raised in 1.8
+//! for big files (tail, around and outline; shapes and invert), in place of new tools.
 
 use std::sync::Arc;
 
@@ -8,12 +9,12 @@ use ca_tools::Tool;
 
 /// Each tool's budget in bytes, by name.
 const BUDGETS: &[(&str, usize)] = &[
-    ("read_file", 588),
+    ("read_file", 1002),
     ("write_file", 713),
     ("edit_file", 860),
     ("list_dir", 315),
     ("glob", 479),
-    ("grep", 850),
+    ("grep", 1031),
     ("run_shell", 987),
     ("command_output", 348),
     ("stop_command", 290),

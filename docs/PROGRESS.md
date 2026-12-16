@@ -22,6 +22,40 @@ A new, modern and robust look and feel for Code Arena: the web IDE, the native w
 ## Next step
 See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a backend and look at its chat and workbench pages in both themes.
 
+## 1.8.0: large files, the core without new crates (branch v18-bigfiles)
+- Study: parity-notes v18/study-large-files.md, steps 1, 2, 8, 3, 5 and 9 in its order. `read_file` reads up to 4 GB
+  in pages (an index of every 4,096th line's start, per file and its size and time; 8 files kept), with `tail`,
+  `around` and `outline`; `grep` has `output: shapes`, `invert`, a 64 MB line limit and its time limit inside a file;
+  `read_result` has `from: -N` and `regex`, and a result over 8 MB goes to `results/` beside the store (new optional
+  column `results.file`; the row's text says where, for older builds).
+- Memory: a 150 MB file (with an 8 MB line) read, searched and outlined grows the test program's peak by about 14 MB
+  (`crates/ca-tools/tests/big_file_memory.rs`, Linux).
+- The outline lives in `read_file` and the log helpers in `grep`, so the tool list does not grow; their schemas grew
+  (read_file, grep, read_result ceilings raised on purpose in `first_request.rs`, `surface_budget.rs` and
+  `prefix_stability.rs`; the first request's tool block grew by 643 B, within its ceiling).
+- Gate (Docker, CARGO_BUILD_JOBS=4, CARGO_INCREMENTAL=0): fmt --check, clippy -D warnings, test --workspace --locked:
+  all exit 0, 3,199 passed, 0 failed, 23 ignored. Web tests, release build and UI pictures not run.
+- Review fixes (two reviews of the branch): the line reader keeps a cut line on a character's boundary, gives JSON
+  in pieces (a minified file is read whole), counts true bytes and stops inside a long line; notes every 4,096 lines
+  and every 8 MB so a page passes over at most about 8 MB; the index is keyed by length, mtime, ctime and inode, a
+  note checked to fall at a line's start, a log added to counted on from where it was, counting stopped at 60 s, a
+  NUL anywhere refused; JSON depth capped at 256; CSV rows and JSON lines past 1 MB counted and said; `tail` and
+  `read_result from: -N` show the last lines that fit; `around` moves back from the end; `outline` goes alone;
+  edit_file and write_file refuse files over 64 MB; spill files 0600 in a 0700 folder, removed when their write did
+  not end in the store, and a missing one is an error; grep's line limit matched by grep-searcher's own words and
+  tested with a small heap, its stop inside a file tested by bytes; the IDE chip and the read-files list use a
+  read's shown lines, clamp `limit` and list nothing for a failed `around` or an unknown `tail`.
+- Gate after the review fixes, at 6804c8fc (Docker, CARGO_BUILD_JOBS=4, CARGO_INCREMENTAL=0): fmt --check 0, clippy
+  --workspace --all-targets -D warnings 0, test --workspace --locked 0 (3,219 passed, 0 failed, 23 ignored), release
+  build 0. Web not touched, not run. `ide_complete::a_completion_a_turn_begins_over_is_answered_by_nothing` is a
+  timing flake already on 2070930f (1 of 12 runs failed there, 2 of 12 here).
+- Open (decided out of this pass): SQL or table ops over CSV/JSON (bundled SQLite only, no DuckDB), PDF, `.gz`/`.zst`,
+  `summarize_file` map-reduce, the IDE's large-file viewer; also open: grep `since`/`until` and multi-line, byte
+  offsets and `from_byte` to go on past the time limit, test-failure names in a command's error lines, the web
+  page's big attachments, a `large_files.*` setting. No producer keeps a result over 8 MB yet (shell keeps 512 KB).
+  Spill files are never deleted (nothing deletes a session); a same-length rewrite within one clock tick can still
+  be read by stale notes; non-UTF-8 bytes in a paged file show as � (a small file is refused), by design.
+
 ## 1.7.0 (branch v17, unreleased)
 - Plugins: a project's files turn on no plugin and no longer decide which manifests name one (read with the person's own `compat.agents`).
 - Hooks: a guard that does not answer blocks; output bounded. Hooks written for Claude Code or Codex get `tool_input.file_path` and `last_assistant_message`, comma-listed matchers; other handler types are said (and block with `onFailure: "block"`); `if` and `async` are said as not read.

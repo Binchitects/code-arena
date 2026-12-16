@@ -1,5 +1,6 @@
 //! The agent's own tools: files, search, commands and git, inside the folders it may use.
 
+pub mod bigfile;
 pub mod browser;
 pub mod checkpoints;
 pub mod code_index;
@@ -10,6 +11,7 @@ mod files;
 pub mod formatters;
 pub mod git;
 pub mod jobs;
+pub(crate) mod outline;
 pub mod plan;
 pub mod root;
 pub mod sandbox;
@@ -28,7 +30,7 @@ use ca_llm::ToolDef;
 use ca_workspace::Workspace;
 use serde_json::Value;
 
-pub use files::{EditFile, ListDir, ReadFile, WriteFile, lines_within, numbered_line};
+pub use files::{EditFile, ListDir, ReadFile, WriteFile, drop_to_fit, lines_within, numbered_line, window_within};
 pub use git::Git;
 pub use search::{Glob, Grep};
 pub use shell::{
