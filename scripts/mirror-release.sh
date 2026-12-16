@@ -109,7 +109,7 @@ check_signature() {
   [ -f "$1/SHA256SUMS.sig" ] || fail "$1 has no SHA256SUMS.sig: Code Arena takes only signed releases from a mirror."
   mkdir -p "$work/keys"
   rm -f "$work"/keys/key.*.pem
-  awk -v d="$work/keys" '/^-----BEGIN PUBLIC KEY-----$/ { n++ } n { f = d "/key." n ".pem"; print > f } /^-----END PUBLIC KEY-----$/ { close(f) }' "$keys"
+  awk -v d="$work/keys" '/^-----BEGIN PUBLIC KEY-----$/ { n++; f = d "/key." n ".pem"; inside = 1 } inside { print > f } /^-----END PUBLIC KEY-----$/ { if (inside) close(f); inside = 0 }' "$keys"
   for k in "$work"/keys/key.*.pem; do
     if openssl dgst -sha256 -verify "$k" -signature "$1/SHA256SUMS.sig" "$1/SHA256SUMS" >/dev/null 2>&1; then
       return 0

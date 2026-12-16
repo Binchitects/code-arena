@@ -274,6 +274,33 @@ check "two keys in the repository (a change of key): signed, and checked with ei
 printf 'junk\n' >"$work/keys/junk.pem"
 sign_in "$work/keys/junk.pem" "$(cat "$work/keys/key.pem")"
 check "a key file that holds something else fails" refused_unsigned
+# The same key written with its point compressed: openssl signs and checks with it, but the clients take only the
+# 91-byte SubjectPublicKeyInfo of an uncompressed point, so a release with it would be refused by every client.
+openssl ec -in "$work/keys/key.pem" -pubout -conv_form compressed -out "$work/keys/compressed.pem" 2>/dev/null
+der_size() { sed '1d;$d' "$1" | tr -d '\r\n' | openssl base64 -d -A | wc -c | tr -d ' '; }
+check "  (a compressed key is not 91 bytes)" [ "$(der_size "$work/keys/compressed.pem")" != 91 ]
+sign_in "$work/keys/compressed.pem" "$(cat "$work/keys/key.pem")"
+check "a key written compressed fails the release" refused_unsigned
+check "  saying why" has_text "$work/out" "not an uncompressed ECDSA P-256 public key"
+stamp_refused() {
+  cp "$here/install.sh" "$work/refused.sh"
+  ! sh "$here/release-keys.sh" stamp "$1" "$work/refused.sh" 2>/dev/null && cmp -s "$work/refused.sh" "$here/install.sh"
+}
+check "  and stamp refuses it" stamp_refused "$work/keys/compressed.pem"
+check_refused() { ! sh "$here/release-keys.sh" check "$1" "$work/www/signed" >/dev/null 2>&1; }
+check "  and so does check" check_refused "$work/keys/compressed.pem"
+# Blank lines around and between the keys (as a hand-edited file may have) are white space, not part of a key.
+{ echo; cat "$work/keys/other.pub.pem"; echo; cat "$work/keys/key.pub.pem"; echo; } >"$work/keys/spaced.pem"
+sign_in "$work/keys/spaced.pem" "$(cat "$work/keys/key.pem")"
+check "keys with blank lines around them: signed, and checked" signed_ok "$work/keys/spaced.pem"
+[ "$rc" = 0 ] || show_out
+cp "$here/install.sh" "$work/spaced.sh"
+sh "$here/release-keys.sh" stamp "$work/keys/spaced.pem" "$work/spaced.sh"
+dest=$work/s5
+script=$work/spaced.sh run_sh signed Linux x86_64 CODE_ARENA_INSTALL_DIR="$dest"
+check "  and an install.sh stamped with them installs a release signed with one" [ "$rc" = 0 ]
+[ "$rc" = 0 ] || show_out
+script=""
 
 echo "mirror-release.sh"
 # The releases as GitHub lays them out (latest/download/ and download/v1.6.0/): signed (rel), unsigned (rel-u), and
@@ -294,7 +321,7 @@ mirror_release() {
   shift
   set +e
   (cd "$work/mr" && env PATH="$work/fake:$PATH" CODE_ARENA_RELEASES="http://127.0.0.1:$port/$rel" \
-    CODE_ARENA_RELEASE_KEYS="$work/keys/key.pub.pem" sh "$here/mirror-release.sh" "$@") >"$work/out" 2>&1
+    CODE_ARENA_RELEASE_KEYS="${mr_keys:-$work/keys/key.pub.pem}" sh "$here/mirror-release.sh" "$@") >"$work/out" 2>&1
   rc=$?
   set -e
 }
@@ -308,6 +335,10 @@ check "fetch packs the latest signed release" packed
 mirror_release rel verify "$work/www/code-arena-releases-1.6.0"
 check "verify takes it where it is unpacked" [ "$rc" = 0 ]
 check "  saying its version" has_text "$work/out" "Code Arena 1.6.0"
+mr_keys=$work/keys/spaced.pem mirror_release rel verify "$work/www/code-arena-releases-1.6.0"
+check "  also with blank lines around the keys" [ "$rc" = 0 ]
+[ "$rc" = 0 ] || show_out
+mr_keys=""
 dest=$work/m1
 script=$work/stamped/install.sh run_sh code-arena-releases-1.6.0 Linux x86_64 CODE_ARENA_INSTALL_DIR="$dest"
 check "  and a stamped install.sh installs from it" [ "$rc" = 0 ]

@@ -101,7 +101,7 @@ check_signature() {
     return 0
   fi
   mkdir "$tmp/keys"
-  awk -v d="$tmp/keys" '/^-----BEGIN PUBLIC KEY-----$/ { n++ } n { f = d "/key." n ".pem"; print > f } /^-----END PUBLIC KEY-----$/ { close(f) }' "$tmp/keys.pem"
+  awk -v d="$tmp/keys" '/^-----BEGIN PUBLIC KEY-----$/ { n++; f = d "/key." n ".pem"; inside = 1 } inside { print > f } /^-----END PUBLIC KEY-----$/ { if (inside) close(f); inside = 0 }' "$tmp/keys.pem"
   for k in "$tmp"/keys/key.*.pem; do
     if openssl dgst -sha256 -verify "$k" -signature "$tmp/SHA256SUMS.sig" "$tmp/SHA256SUMS" >/dev/null 2>&1; then
       signed=yes

@@ -12,7 +12,8 @@
 #   scripts/release-keys.sh check KEYS DIR
 #       Checks DIR/SHA256SUMS.sig against KEYS.
 #
-# KEYS holds nothing, or PUBLIC KEY blocks (ECDSA P-256, as openssl pkey -pubout writes them) and nothing else.
+# KEYS holds nothing, or PUBLIC KEY blocks (ECDSA P-256 with an uncompressed point, as openssl pkey -pubout writes
+# them: a key written with -conv_form compressed is refused, because the clients refuse it) and nothing else.
 # The private key is written only to a temporary file readable by this user, and taken away at once; it is never
 # printed. It needs openssl.
 set -eu
@@ -38,14 +39,24 @@ has_keys() {
   grep -q '^-----BEGIN PUBLIC KEY-----$' "$1"
 }
 
-# Each key of KEYS in a file of its own under $tmp/keys/, each checked to be a P-256 public key.
+# What every client takes as a key (crates/ca-cli/src/ide_update/signed.rs, install.ps1): the DER of a P-256
+# SubjectPublicKeyInfo up to its point, which follows uncompressed (04, then X and Y): 91 bytes in all.
+SPKI_P256=3059301306072a8648ce3d020106082a8648ce3d030107034200
+# Each key of KEYS in a file of its own under $tmp/keys/ (the lines from BEGIN to END; blank lines around are not
+# part of it), each checked to be a P-256 public key as the clients take it: openssl would also take a compressed
+# point, or another encoding of the same key, which the clients refuse, so the bytes in the file are what is checked.
 split_keys() {
   mkdir -p "$tmp/keys"
-  awk -v d="$tmp/keys" '/^-----BEGIN PUBLIC KEY-----$/ { n++ } n { f = d "/key." n ".pem"; print > f } /^-----END PUBLIC KEY-----$/ { close(f) }' "$1"
+  awk -v d="$tmp/keys" '/^-----BEGIN PUBLIC KEY-----$/ { n++; f = d "/key." n ".pem"; inside = 1 } inside { print > f } /^-----END PUBLIC KEY-----$/ { if (inside) close(f); inside = 0 }' "$1"
   for k in "$tmp"/keys/key.*.pem; do
     [ -f "$k" ] || fail "$1 holds no key."
+    der=$(sed '1d;$d' "$k" | tr -d ' \t\r\n' | openssl base64 -d -A 2>/dev/null | od -An -v -tx1 | tr -d ' \n')
+    case $der in
+      "${SPKI_P256}04"*) [ "${#der}" -eq 182 ] ;;
+      *) false ;;
+    esac || fail "$1 holds a key that is not an uncompressed ECDSA P-256 public key (as openssl pkey -pubout writes one)."
     openssl pkey -pubin -in "$k" -noout -text 2>/dev/null | grep -Eq 'prime256v1|P-256' \
-      || fail "$1 holds a key that is not an ECDSA P-256 public key."
+      || fail "$1 holds a key that is not an uncompressed ECDSA P-256 public key (as openssl pkey -pubout writes one)."
   done
 }
 
