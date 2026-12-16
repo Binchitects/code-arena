@@ -108,14 +108,18 @@ impl Acp {
         if let Some(id) = resume.as_deref() {
             let why = if can_load {
                 let asked = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
-                match peer.call_answer("session/load", asked, START_WAIT).await? {
-                    Ok(r) => {
+                match peer.call_answer("session/load", asked, START_WAIT).await {
+                    Ok(Ok(r)) => {
                         // What it said of the session's past came before its answer: the chat has it already.
                         peer.drain();
                         made = Some((id.to_string(), r));
                         None
                     }
-                    Err(e) => Some(error_words(&e)),
+                    Ok(Err(e)) => Some(error_words(&e)),
+                    // It ended: no new session either.
+                    Err(e) if peer.gone() => return Err(e),
+                    // It did not answer in time: a new session, not the same wait at every turn.
+                    Err(e) => Some(e.to_string()),
                 }
             } else {
                 Some("it does not take sessions up again".to_string())
@@ -279,7 +283,7 @@ impl Acp {
             Incoming::Request { id, method, params } if method == "session/request_permission" => {
                 let call = &params["toolCall"];
                 let tid = call["toolCallId"].as_str().unwrap_or_default().to_string();
-                let tool = self.judge(&tid, call, false);
+                let tool = self.judge(&tid, call);
                 let n = self.next_ask;
                 self.next_ask += 1;
                 self.asks.insert(n, (id, params["options"].as_array().cloned().unwrap_or_default()));
@@ -315,12 +319,12 @@ impl Acp {
             }
             "tool_call" => {
                 let id = u["toolCallId"].as_str().unwrap_or_default().to_string();
-                self.judge(&id, u, true);
+                self.judge(&id, u);
                 self.status(&id, u);
             }
             "tool_call_update" => {
                 let id = u["toolCallId"].as_str().unwrap_or_default().to_string();
-                self.judge(&id, u, false);
+                self.judge(&id, u);
                 self.status(&id, u);
             }
             "plan" => {
@@ -345,11 +349,11 @@ impl Acp {
         }
     }
 
-    /// A call as all the app said of it so far, with what `u` says (`new`: a call said anew, nothing kept of one of
-    /// the same id): kept, and judged. Each field said wins over the one said before, so that a kind, its input or
-    /// its places are never lost; a call said to be of two kinds is not judged by either, and asks.
-    fn judge(&mut self, id: &str, u: &Value, new: bool) -> Tool {
-        let mut whole = if new { json!({}) } else { self.said.get(id).cloned().unwrap_or_else(|| json!({})) };
+    /// A call as all the app said of it this turn (its `tool_call`, its updates, its ask), with what `u` says: kept,
+    /// and judged. Each field said wins over the one said before, so that a kind, its input or its places are never
+    /// lost; a call said to be of two kinds is not judged by either, and asks.
+    fn judge(&mut self, id: &str, u: &Value) -> Tool {
+        let mut whole = self.said.get(id).cloned().unwrap_or_else(|| json!({}));
         let mut kinds_differ = false;
         for k in ["title", "kind", "rawInput", "locations"] {
             if u[k].is_null() {

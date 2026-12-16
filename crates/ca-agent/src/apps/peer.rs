@@ -88,9 +88,9 @@ pub struct Peer {
     stderr: Arc<Mutex<VecDeque<String>>>,
     stderr_done: Option<watch::Receiver<bool>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
-    /// Its process (none: over streams, or ended here already): its group is ended by this id, also once it has
-    /// ended by itself, for what it started.
-    pid: Option<u32>,
+    /// Its process (none: over streams, or ended already): its group is ended by this id, once, here or as it ends
+    /// by itself (with what it left running), and the id is not kept after, so that one reused is never signalled.
+    pid: Arc<Mutex<Option<u32>>>,
     /// Becomes true when the process has ended.
     exited: Option<watch::Receiver<bool>>,
     /// Tells the task that waits for the process to end it.
@@ -195,7 +195,8 @@ impl Peer {
         // hold open. A request still waiting is let go once what it said before has been read.
         let (gone, exited) = watch::channel(false);
         let end_it = Arc::new(tokio::sync::Notify::new());
-        let (told, ended, waiting) = (end_it.clone(), p.ended.clone(), p.waiting.clone());
+        *p.pid.lock().unwrap_or_else(|e| e.into_inner()) = pid;
+        let (told, ended, waiting, held) = (end_it.clone(), p.ended.clone(), p.waiting.clone(), p.pid.clone());
         p.tasks.push(tokio::spawn(async move {
             tokio::select! {
                 _ = child.wait() => {}
@@ -204,6 +205,7 @@ impl Peer {
                     let _ = child.wait().await;
                 }
             }
+            end_group(&held);
             ended.store(true, Ordering::SeqCst);
             let _ = gone.send(true);
             tokio::time::sleep(EXIT_GRACE).await;
@@ -211,7 +213,6 @@ impl Peer {
                 m.clear();
             }
         }));
-        p.pid = pid;
         p.exited = Some(exited);
         p.end_it = Some(end_it);
         #[cfg(windows)]
@@ -290,7 +291,7 @@ impl Peer {
             stderr,
             stderr_done: None,
             tasks: vec![writer, reader],
-            pid: None,
+            pid: Arc::default(),
             exited: None,
             end_it: None,
             past_end: false,
@@ -443,11 +444,7 @@ impl Peer {
     /// Ends it, with what it started: its group, by the id it was started with, also when it already ended by
     /// itself (what it left running in the background is ended with it). Once.
     pub fn kill(&mut self) {
-        if let Some(pid) = self.pid.take() {
-            #[cfg(unix)]
-            ca_pty::contain::kill_group(pid);
-            started().retain(|&p| p != pid);
-        }
+        end_group(&self.pid);
         #[cfg(windows)]
         if let Some(job) = &self.job {
             job.kill();
@@ -468,8 +465,17 @@ impl Peer {
 
     /// Where it runs (none: over streams, or ended here).
     pub fn pid(&self) -> Option<u32> {
-        self.pid
+        *self.pid.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// Ends the process group of `pid` (Unix) and forgets its id, once: whoever comes first, the peer or the task that
+/// heard the app end.
+fn end_group(pid: &Mutex<Option<u32>>) {
+    let Some(pid) = pid.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    #[cfg(unix)]
+    ca_pty::contain::kill_group(pid);
+    started().retain(|&p| p != pid);
 }
 
 /// Starts `cmd`, again a few times while the system says its program is being written ("text file busy": a

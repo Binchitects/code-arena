@@ -415,3 +415,17 @@ async fn a_kept_session_the_app_cannot_take_up_is_said_as_it_begins_anew() {
     }
     assert!(notices.iter().any(|n| n.contains("could not take up") && n.contains("no such session")), "{notices:?}");
 }
+
+#[tokio::test]
+async fn a_call_said_again_as_another_kind_asks() {
+    let tool = asked_after(
+        vec![
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "kind": "read", "status": "pending",
+                "rawInput": {"path": "src/x"}}),
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "kind": "delete", "status": "pending"}),
+        ],
+        json!({"toolCallId": "t1", "kind": "read", "rawInput": {"path": "src/x"}}),
+    )
+    .await;
+    assert!(!tool.structured, "said to be of two kinds: judged by neither");
+}

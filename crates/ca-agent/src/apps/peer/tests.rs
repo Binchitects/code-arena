@@ -252,6 +252,19 @@ exit 1"#,
         assert!(p.gone());
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_app_that_ends_by_itself_is_ended_with_what_it_started_at_once() {
+        let dir = tempfile::tempdir().expect("temp");
+        let marker = dir.path().join("child.pid");
+        let app = script(dir.path(), &format!("sleep 60 >/dev/null 2>&1 &\necho $! > {}\nexit 0", marker.display()));
+        let p = Peer::start("fake", &app, &[], dir.path(), &env(), Wire::Lines).expect("started");
+        let pid = written_pid(&marker).await;
+        assert!(ends_soon(pid).await, "its child was ended as it ended, the peer still held");
+        assert_eq!(p.pid(), None, "its id is not kept to be signalled again");
+        drop(p);
+    }
+
     /// Whether the process runs (a zombie, ended and not yet reaped by its parent, does not).
     #[cfg(target_os = "linux")]
     fn alive_now(pid: i32) -> bool {

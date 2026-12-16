@@ -19,8 +19,9 @@ cannot:
 ```
 
 Then choose it as the model: `copilot`, `claude-code`, `codex`, or with the app's own model after a colon
-(`copilot:gpt-5`, `claude-code:opus`, `codex:gpt-5-codex`). While an app is off, a model named so is one of your
-own providers' when one has that name (its models are `NAME:MODEL` too). `code-arena doctor` lists the apps found
+(`copilot:gpt-5`, `claude-code:opus`, `codex:gpt-5-codex`). While an app is off, a model named so is the
+gateway's when one of your own providers has that name (its models are `NAME:MODEL` too) or the gateway lists that
+model. `code-arena doctor` lists the apps found
 on PATH, their versions, whether you are signed in where the app has a command that says so, and whether each is
 on. An app is found only in a PATH folder named whole: an entry such as `.` or `./node_modules/.bin` names the
 project's folder and is passed over, so a project cannot put its own `copilot`, `claude` or `codex` there.
@@ -163,7 +164,8 @@ account it is, its email or plan, is never read into Code Arena.
   request of the app's is answered with an error and said.
 - An approval is judged by what it asks for: the command and folder it names when they differ from the item seen
   begun, and any field this client does not read (more leave, the network) asks. Read: `threadId`, `turnId`,
-  `itemId`, `approvalId`, `reason`, `command`, `cwd`, `commandActions` (and `grantRoot`, declined).
+  `itemId`, `reason`, `command`, `cwd` (and `grantRoot`, declined); this list is not checked against a real Codex,
+  so a field it sends that is not here makes each of its approvals ask.
 - A stop sends `turn/interrupt`. Usage is the `last` of each `thread/tokenUsage/updated` during the turn, added up.
 
 Read on 2026-12-16: OpenAI's app-server page (initialize, threads, turns, items, approvals, account). Unverified: no

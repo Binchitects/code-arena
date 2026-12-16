@@ -23,12 +23,11 @@ const KIND: AppKind = AppKind::Codex;
 /// How long its start and a turn's start may take.
 const WAIT: Duration = Duration::from_secs(60);
 const APPROVAL: &str = "untrusted";
-/// The fields of an approval this client reads (`itemId` names what it is about; a command's `command`, `cwd` and
-/// the actions Codex read in it are judged): an approval that says anything else (more leave, another place, the
-/// network) is not judged by what is read of it, and asks.
-const COMMAND_KEYS: &[&str] =
-    &["threadId", "turnId", "itemId", "approvalId", "reason", "command", "cwd", "commandActions"];
-const CHANGE_KEYS: &[&str] = &["threadId", "turnId", "itemId", "approvalId", "reason", "grantRoot"];
+/// The fields of an approval this client reads (`itemId` names what it is about, a command's `command` and `cwd`
+/// are judged, `reason` is shown, `grantRoot` declined; not checked against a real Codex): an approval that says
+/// anything else (more leave, another place, the network) is not judged by what is read of it, and asks.
+const COMMAND_KEYS: &[&str] = &["threadId", "turnId", "itemId", "reason", "command", "cwd"];
+const CHANGE_KEYS: &[&str] = &["threadId", "turnId", "itemId", "reason", "grantRoot"];
 
 pub struct Codex {
     peer: Peer,

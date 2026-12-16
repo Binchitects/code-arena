@@ -103,3 +103,9 @@ fn a_command_given_as_words_is_written_so_that_each_stays_whole() {
     assert_eq!(words(&["printf", ""]), Some("printf ''".into()));
     assert_eq!(words(&[]), None);
 }
+
+#[test]
+fn a_model_the_gateway_lists_by_an_apps_name_is_the_gateways_while_that_app_is_off() {
+    assert_eq!(source_app("codex:mini", &[], ["codex:mini"]), None);
+    assert_eq!(source_app("codex:mini", &[AppKind::Codex], ["codex:mini"]), Some(AppKind::Codex));
+}

@@ -30,6 +30,8 @@ pub type Spawn = Box<dyn FnMut(&[String]) -> Result<Peer, AppError> + Send>;
 
 /// How long a run may take to answer the SDK's `initialize`.
 const START_WAIT: Duration = Duration::from_secs(60);
+/// What a run that did not answer its start in time is said to have done.
+const LATE: &str = "Claude Code did not answer its start in time";
 /// How long a run that has answered may take to end.
 const END_WAIT: Duration = Duration::from_secs(5);
 const KIND: AppKind = AppKind::ClaudeCode;
@@ -295,14 +297,14 @@ impl Claude {
     }
 
     /// Whether the turn is begun again without the session given: a run told to take one up failed before it said it
-    /// began, with words that name the session (it was deleted, or cleaned away), and this turn was not begun anew yet.
+    /// began (the session deleted or cleaned away, however the app words it), not for want of a sign-in or of time,
+    /// and this turn was not begun anew yet.
     fn may_begin_anew(&self, e: &AppError) -> bool {
-        let w = e.to_string().to_ascii_lowercase();
         self.resumed
             && !self.inited
             && !self.anew
             && !matches!(e, AppError::SignIn(_))
-            && (w.contains("session") || w.contains("conversation"))
+            && *e != AppError::Ended(LATE.into())
     }
 
     /// The turn begun again in a new session of the app's, the person told.
@@ -358,7 +360,7 @@ impl Claude {
         .await;
         self.run = Some(run);
         match answered {
-            Err(_) => return Err(AppError::Ended("Claude Code did not answer its start in time".into())),
+            Err(_) => return Err(AppError::Ended(LATE.into())),
             Ok(Err(())) => return Err(self.ended().await),
             Ok(Ok(r)) if r["subtype"] == "error" => {
                 let why = r["error"].as_str().unwrap_or("an error");

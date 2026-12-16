@@ -519,7 +519,7 @@ async fn a_window_on_another_computer_never_drives_a_provider_app_on_the_host() 
     let fake = bin.path().join("copilot");
     std::fs::write(&fake, format!("#!/bin/sh\ntouch {}\nexit 1\n", started.display())).expect("write");
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    let path = format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!("{}:/usr/local/bin:/usr/bin:/bin", bin.path().display());
     let gw = gateway().await;
     let vars = [("PATH", path), ("ARENA_MODEL", "copilot".to_string())];
     let mut host = start_with(home.path(), folder.path(), &gw.uri(), &[], &vars);

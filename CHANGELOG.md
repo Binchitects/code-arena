@@ -58,8 +58,8 @@ Sections used:
   (or in a shape not known) is refused, and a Claude Code `Glob` that names a place whole asks. An app is never
   found in a relative PATH folder. A session Arena's chat holds is not moved onto an app; Arena's word on the
   person's providers lifts the IDE's wait for it; after a rewind or a fork the app begins a session of its own, and
-  an app that cannot take up its kept session begins anew; each is said. A model named like an app is a provider's
-  own while that app is off and the person has a provider of that name.
+  an app that cannot take up its kept session begins anew; each is said. A model named like an app is the
+  gateway's while that app is off and one of your providers has that name or the gateway lists that model.
 - **Big files, read without being held.** `read_file` reads a text file of any size up to 4 GB (it refused past 16
   MB): a UTF-8 file over 4 MB is read a page at a time from an index of where its lines start, counted once per file
   as it is, so a page costs what it shows and not what the file weighs; a line of several MB is kept cut (between

@@ -306,8 +306,8 @@ async fn a_kept_session_the_app_cannot_take_up_is_begun_anew_once_and_said() {
                 "result": "No conversation found with session ID: gone"}))
                 .await;
         } else {
+            // It ends with no word of why: judged by where it ended, not by its words.
             app.next().await;
-            app.out_line("No conversation found with session ID: gone").await;
         }
         drop(app);
         let script = tokio::spawn(async move {

@@ -35,6 +35,22 @@ See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a
   exit 0, 3,264 passed, 0 failed, 23 ignored. Web, release build not run.
 - Open: the Claude plan terms question (to put to Anthropic in writing); pictures are not passed to apps; an app's
   own read-only tools in its default mode are shown, not decided.
+- Review of 3e50aafa..3c2ed86c (two read-only reviews, 27 findings) fixed on v18, tests first: Stop cancels in the
+  app at once and ends one that does not settle in 10 s; a stricter mode mid-turn stops the app; a dead app is
+  started again; apps are in a kill_all registry (hang-up, TERM), their group is ended as they end (also cleanly), a
+  child holding stdout no longer hides the end, lines are read bounded (32 MB ends the app). Asks: whole paths judged
+  relative to the folder (whole-path deny too), argv quoted, ACP fields merged (delete/move stay asks, places kept,
+  kind conflict and `think` ask), Codex approvals judged by their command with unread fields asking, Codex `looser`
+  checks the mode, Claude Glob places ask, relative PATH entries skipped. Sessions: Arena-linked chats refused,
+  the IDE's "not yet said" lifted by Arena's answer, rewind and fork begin the app anew (app_session now carries its
+  chat), Claude and ACP say when a kept session cannot be taken up, gateway/provider names win over an app that is
+  off, shared use checked first and tested through `ide --stdio`.
+- Not fixed, documented as open gates in docs/app-sources.md: whether `copilot --acp` and `codex app-server` load a
+  project's own configuration (needs the real apps). Not tested: the take_account lift, `ide --connect`, ACP
+  `session/load` timeout (60 s). app_session records made before this change (no `chat`) are not resumed.
+- Gate at the fix commit (Docker): fmt --check 0, clippy --workspace --all-targets -D warnings 0, test --workspace
+  --locked --no-fail-fast 0 (3,294 passed, 0 failed, 23 ignored), release build 0. Web not changed, not
+  run; no Windows build; no real app run.
 
 ## 1.8.0: large files, the core without new crates (branch v18-bigfiles)
 - Study: parity-notes v18/study-large-files.md, steps 1, 2, 8, 3, 5 and 9 in its order. `read_file` reads up to 4 GB

@@ -88,19 +88,16 @@ pub fn app_model(model: &str) -> Option<(AppKind, Option<&str>)> {
     AppKind::parse(name).map(|k| (k, rest))
 }
 
-/// The app that is the source of `model`'s turns: the one it names, unless that app is off and one of the person's
-/// own providers (`providers`, by name) is named so (its models are `NAME:MODEL` too), whose model it then is.
-pub fn source_app<'a>(
-    model: &str,
-    enabled: &[AppKind],
-    providers: impl IntoIterator<Item = &'a str>,
-) -> Option<AppKind> {
+/// The app that is the source of `model`'s turns: the one it names, unless that app is off and `taken` (the names of
+/// the person's own providers, whose models are `NAME:MODEL` too, and the models the gateway lists) holds the app's
+/// name or the model itself, whose model it then is.
+pub fn source_app<'a>(model: &str, enabled: &[AppKind], taken: impl IntoIterator<Item = &'a str>) -> Option<AppKind> {
     let (kind, _) = app_model(model)?;
     if enabled.contains(&kind) {
         return Some(kind);
     }
-    let mut providers = providers.into_iter();
-    (!providers.any(|p| p == kind.name())).then_some(kind)
+    let mut taken = taken.into_iter();
+    (!taken.any(|t| t == kind.name() || t == model)).then_some(kind)
 }
 
 /// A command given as words, as one line a shell would split into the same words again (each quoted where it must
@@ -408,6 +405,8 @@ pub struct Apps {
     pub env: Option<Vec<(String, String)>>,
     /// How long a stopped turn may take to end once the app is told to cancel it; none: ten seconds.
     pub settle: Option<std::time::Duration>,
+    /// The models the gateway lists: one named like an app is the gateway's while that app is off.
+    pub listed: Vec<String>,
     /// The app running for the session, and what it was started for (ready, or ending a turn the person stopped).
     /// Shared with the turn that holds it, which puts it back however it ends.
     live: Slot,
@@ -427,9 +426,9 @@ impl Apps {
         Apps { enabled: names.iter().filter_map(|n| AppKind::parse(n.trim())).collect(), ..Default::default() }
     }
 
-    /// The app that is the source of `model`'s turns (see [`source_app`]).
-    pub fn source<'a>(&self, model: &str, providers: impl IntoIterator<Item = &'a str>) -> Option<AppKind> {
-        source_app(model, &self.enabled, providers)
+    /// The app that is the source of `model`'s turns (see [`source_app`]), with the person's own `providers`.
+    pub fn source<'a>(&'a self, model: &str, providers: impl IntoIterator<Item = &'a str>) -> Option<AppKind> {
+        source_app(model, &self.enabled, providers.into_iter().chain(self.listed.iter().map(String::as_str)))
     }
 
     /// How long a stopped turn may take to end in the app.

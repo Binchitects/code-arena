@@ -468,6 +468,7 @@ pub fn take_account(app: &App, p: &mut Prepared, account: &Account) -> bool {
         p.agent.model = model;
     }
     p.listed = p.agent.gateway.with_levels(account.listed.clone());
+    p.agent.apps.listed = p.listed.iter().map(|m| m.id.clone()).collect();
     fit_unreached(p);
     let learned = p.agent.window.chars_per_token;
     let (window, said) = window_for(app, &p.agent.gateway, &p.agent.model, &p.listed, account.compact_at);
@@ -1762,10 +1763,10 @@ fn apps_enabled(app: &App) -> Vec<String> {
 
 /// The app that is `model`'s source: the one it names, unless that app is off and one of the person's own providers
 /// has its name.
-fn app_source_of(app: &App, model: &str) -> Option<ca_agent::apps::AppKind> {
+fn app_source_of(app: &App, model: &str, listed: &[ca_llm::ModelInfo]) -> Option<ca_agent::apps::AppKind> {
     let enabled = ca_agent::apps::Apps::from_names(&apps_enabled(app)).enabled;
-    let names: Vec<&str> = app.connection.usable_providers().map(|(n, _)| n.as_str()).collect();
-    ca_agent::apps::source_app(model, &enabled, names)
+    let names = app.connection.usable_providers().map(|(n, _)| n.as_str());
+    ca_agent::apps::source_app(model, &enabled, names.chain(listed.iter().map(|m| m.id.as_str())))
 }
 
 /// The apps' sessions the chat kept are not taken up again from here on (the chat went back to before turns they
@@ -1983,7 +1984,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         .clone()
         .or_else(|| (!session.is_empty()).then(|| store.summary(&session).ok().map(|s| s.model)).flatten())
         .or_else(|| app.settings.string(&schema::MODEL))
-        .is_some_and(|m| app_source_of(app, &m).is_some());
+        .is_some_and(|m| app_source_of(app, &m, &[]).is_some());
     let mut gateway = match app.gateway() {
         Ok(g) => g,
         Err(_) if o.modelless || names_app => ca_llm::Gateway::standalone(Vec::new(), app.ca())?,
@@ -2106,7 +2107,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     refresh_arena_skills(app, &notices);
     // A session begun on a provider's app is kept on this machine: its chat is not sent to Arena, whose web could
     // otherwise drive the app.
-    let on_app = app_source_of(app, &model).is_some();
+    let on_app = app_source_of(app, &model, &listed).is_some();
     let sync = if on_app {
         None
     } else {
@@ -2233,6 +2234,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         apps: Default::default(),
     };
     agent.apps = apps_for(app, &account, store.lock().ok().as_deref(), &session);
+    agent.apps.listed = listed.iter().map(|m| m.id.clone()).collect();
     // A session kept in step with Arena's chat could be driven from Arena's web, and the IDE before Arena has said
     // whether the person's own providers may be used: no app is its source.
     let linked = store.lock().is_ok_and(|s| in_arenas_chat(&s, &session));
@@ -2772,6 +2774,17 @@ mod tests {
         r.app_session("copilot", "s2");
         let s = store.lock().expect("lock");
         assert_eq!(kept_app_sessions(&s, &id).get(&copilot).map(String::as_str), Some("s2"));
+    }
+
+    #[test]
+    fn a_session_arenas_chat_holds_is_in_it_until_its_sync_is_turned_off() {
+        let store = Store::in_memory().expect("store");
+        let id = store.create("/w", "m", "ask").expect("session");
+        assert!(!in_arenas_chat(&store, &id));
+        store.link_chat(&id, "chat-1").expect("link");
+        assert!(in_arenas_chat(&store, &id));
+        store.set_chat_off(&id, true).expect("off");
+        assert!(!in_arenas_chat(&store, &id));
     }
 
     #[test]

@@ -19,6 +19,8 @@ impl crate::Agent {
         let Some((kind, own_model)) = app_model(&model) else {
             return Err(TurnError::App(format!("{model} names no app")));
         };
+        // Watched from before the mode is read for the turn, so that no change is missed while the app starts.
+        let mut modes = self.policy.live().map(|l| l.watch());
         let settings = TurnSettings {
             model: own_model.map(str::to_string),
             thinking: self.thinking.clone(),
@@ -63,7 +65,6 @@ impl crate::Agent {
         // The mode made stricter while it works: it began with more leave than the mode now gives (Codex's sandbox,
         // Claude Code's mode are set as the turn begins), so its turn is stopped.
         let began_in = settings.mode;
-        let mut modes = self.policy.live().map(|l| l.watch());
         let mut out = TurnOutcome { steps: 1, ..Default::default() };
         let mut answer = String::new();
         let mut begun: HashSet<String> = HashSet::new();
