@@ -48,7 +48,10 @@ async fn ide(home: &Path, folder: &Path, gateway: &str) -> (Kill, Page) {
     let mut child = c
         .args(["ide", "--no-open", "-C"])
         .arg(folder)
-        .env("ARENA_URL", "https://arena.example")
+        // An Arena that refuses at once: a session's first message waits for Arena's word on its project (8 s at
+        // most), and a name that must be looked up can take longer than a completion does, its turn beginning after
+        // the completion is answered.
+        .env("ARENA_URL", "http://127.0.0.1:1")
         .env("ARENA_API_KEY", "sk-test-only")
         .env("ARENA_PROJECT", "p-test")
         .env("ARENA_GATEWAY_URL", gateway)
