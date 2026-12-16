@@ -117,7 +117,28 @@ not be reached from here. Unverified: no real Claude Code was run.
 
 ### Codex CLI (`codex`)
 
-Not yet a source (next part of this work).
+The installed app's app-server (`codex app-server`, JSON-RPC over stdio, no `jsonrpc` header), one for the session,
+its thread kept with the chat and taken up with `thread/resume`. It asks whether the app is signed in
+(`account/read`): with no account where one is needed, you are told to sign in inside Codex (`codex login`). Which
+account it is, its email or plan, is never read into Code Arena.
+
+- Every turn runs with `approvalPolicy: "untrusted"` (only what Codex holds safe runs without asking) and a sandbox
+  by the session's mode: read-only in plan and ask modes (so any write asks), writable in the session's folder only
+  in auto-edit and yolo. Never full access, never "never ask". A model and a level of thinking (`effort`) are given
+  with each turn.
+- Its approvals (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`) are decided as above
+  (a command is `run_shell`, one updated file `edit_file`; an added, deleted or moved file, or more than one, asks;
+  an MCP call is `codex.mcp.SERVER.TOOL`, asked every time) and answered `accept` or `decline`, never "for the
+  session". A request for write access to a folder for the rest of its session is declined and said. Any other
+  request of the app's is answered with an error and said.
+- A stop sends `turn/interrupt`. Usage is the `last` of each `thread/tokenUsage/updated` during the turn, added up.
+
+Read on 2026-12-16: OpenAI's app-server page (initialize, threads, turns, items, approvals, account). Unverified: no
+real Codex was run; the token-usage notice's shape is not documented there (read as `tokenUsage.last` with
+`inputTokens`, `cachedInputTokens`, `outputTokens`, `reasoningOutputTokens`), nor are the turn-level
+`sandboxPolicy` and `approvalPolicy` overrides beyond their names; a Codex that refuses them fails the turn rather
+than running looser. Whether "untrusted" asks before each change in a writable folder is Codex's rule, not ours:
+in auto-edit and yolo such a change may run without an ask, which those modes allow anyway.
 
 ## Usage
 

@@ -42,6 +42,11 @@ Sections used:
   Copilot's are; a stop interrupts it. Whether Anthropic counts a local app that starts your own `claude -p` as a
   product is not settled: off unless you turn it on, not described as supported. Not yet run against a real
   Claude Code.
+- **Codex CLI as a source, through its app-server.** Choose `codex` (or `codex:MODEL`): the installed app, signed in
+  inside it (`codex login`), runs each turn in its own thread, kept with the chat. Every turn asks for what Codex
+  does not hold safe (`untrusted`), in a read-only sandbox in plan and ask modes and one writable only in the
+  session's folder in auto-edit and yolo; its approvals are decided by the session and answered once, never for
+  the rest of its session, and a request for write access to a folder is declined. Not yet run against a real Codex.
 - **Big files, read without being held.** `read_file` reads a text file of any size up to 4 GB (it refused past 16
   MB): a UTF-8 file over 4 MB is read a page at a time from an index of where its lines start, counted once per file
   as it is, so a page costs what it shows and not what the file weighs; a line of several MB is kept cut (between

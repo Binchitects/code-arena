@@ -22,6 +22,18 @@ A new, modern and robust look and feel for Code Arena: the web IDE, the native w
 ## Next step
 See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a backend and look at its chat and workbench pages in both themes.
 
+## 1.8.0: provider apps as a chat's source (branch v18, study v18/study-account-signin.md, route B)
+- A subscription is used by driving the provider's own installed app, signed in inside it; Code Arena never sees or
+  keeps the sign-in. Off by default (`apps.enabled`, the person's own settings only); never in `ide --connect`,
+  `ide --stdio` or a session synced with Arena's chat; children get a scrubbed environment. `doctor` lists the apps.
+- Sources: GitHub Copilot CLI (`copilot --acp`, our own small ACP client), Claude Code (`claude -p` stream-json,
+  bounded by `--setting-sources user` and `--strict-mcp-config`, never `--bare`), Codex CLI (`codex app-server`).
+  Asks go through Policy and the Approver; anything not recognised asks or is refused.
+- All tested against scripted fakes only; none run against a real app (none installed here). See
+  docs/app-sources.md for what is unverified. Not built: direct OAuth sign-in, Google/Gemini (terms).
+- Open: the Claude plan terms question (to put to Anthropic in writing); pictures are not passed to apps; an app's
+  own read-only tools in its default mode are shown, not decided.
+
 ## 1.8.0: large files, the core without new crates (branch v18-bigfiles)
 - Study: parity-notes v18/study-large-files.md, steps 1, 2, 8, 3, 5 and 9 in its order. `read_file` reads up to 4 GB
   in pages (an index of every 4,096th line's start, per file and its size and time; 8 files kept), with `tail`,

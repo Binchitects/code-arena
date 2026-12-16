@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 pub mod acp;
 pub mod claude;
+pub mod codex;
 #[cfg(test)]
 mod fake;
 pub mod peer;
@@ -438,9 +439,7 @@ impl Apps {
             AppKind::ClaudeCode => {
                 Box::new(claude::Claude::new(&launch, cwd, resume).await.map_err(|e| e.to_string())?)
             }
-            AppKind::Codex => {
-                return Err(format!("{} is not yet a source this version can use", kind.product()));
-            }
+            AppKind::Codex => Box::new(codex::Codex::start(&launch, cwd, resume).await.map_err(|e| e.to_string())?),
         };
         Ok(source)
     }

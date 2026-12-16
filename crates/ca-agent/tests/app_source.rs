@@ -292,3 +292,56 @@ async fn a_claude_code_that_cannot_keep_a_projects_hooks_out_is_not_used() {
     assert!(e.to_string().contains("--setting-sources"), "{e}");
     assert!(!work.path().join("claude.args").exists(), "never given a turn");
 }
+
+/// A fake `codex`: an app-server that keeps what it was sent and asks before `cargo test`.
+fn fake_codex(bin: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = r#"#!/bin/sh
+[ "$1" = "app-server" ] || exit 2
+log=./codex.log
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$log"
+  id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"account/read"'*) printf '{"id":%s,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}\n' "$id" ;;
+    *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"th1"}}}\n' "$id" ;;
+    *'"method":"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"tu1"}}}\n' "$id"
+      echo '{"method":"item/agentMessage/delta","params":{"itemId":"m1","delta":"Testing."}}'
+      echo '{"method":"item/started","params":{"item":{"type":"commandExecution","id":"c1","command":"cargo test","status":"inProgress"}}}'
+      echo '{"id":70,"method":"item/commandExecution/requestApproval","params":{"itemId":"c1","threadId":"th1","turnId":"tu1"}}'
+      IFS= read -r answer; printf '%s\n' "$answer" >> "$log"
+      echo '{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"c1","command":"cargo test","status":"completed","aggregatedOutput":"ok","exitCode":0}}}'
+      echo '{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"inputTokens":3,"outputTokens":4}}}}'
+      echo '{"method":"turn/completed","params":{"turn":{"id":"tu1","status":"completed"}}}' ;;
+  esac
+done
+"#;
+    let p = bin.join("codex");
+    std::fs::write(&p, script).expect("write");
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+#[tokio::test]
+async fn codex_runs_its_app_server_in_a_sandbox_by_the_mode_and_its_asks_are_the_sessions() {
+    let (mut a, work, bin, kept) = agent_for(Mode::Ask, Arc::new(ca_agent::NoAsking), Rules::default()).await;
+    fake_codex(bin.path());
+    a.model = "codex".into();
+    a.apps.enabled = vec![AppKind::Codex];
+    let out = a.turn("run the tests", &mut Seen::default()).await.expect("turn");
+    assert_eq!(out.refused.len(), 1, "ask mode, and nobody to answer: refused");
+    assert_eq!(out.refused[0].subject, "cargo test");
+    let sent = std::fs::read_to_string(work.path().join("codex.log")).expect("log");
+    assert!(sent.contains(r#""decision":"decline""#), "{sent}");
+    assert!(sent.contains(r#""sandbox":"read-only""#) && sent.contains(r#""approvalPolicy":"untrusted""#), "{sent}");
+    assert!(!sent.contains("\"jsonrpc\""), "{sent}");
+    assert!(kept.0.lock().expect("lock").contains(&"session codex th1".to_string()));
+    // Yolo: it runs, in a sandbox that writes to the folder only.
+    a.policy = ca_agent::policy::Policy::new(Mode::Yolo, Rules::default());
+    let out = a.turn("again", &mut Seen::default()).await.expect("turn 2");
+    assert_eq!((out.answer.as_str(), out.tool_calls, out.usage.completion), ("Testing.", 1, 4));
+    let sent = std::fs::read_to_string(work.path().join("codex.log")).expect("log");
+    assert!(sent.contains(r#""decision":"accept""#) && sent.contains("workspaceWrite"), "{sent}");
+    assert_eq!(sent.matches(r#""method":"initialize""#).count(), 1, "the same app-server");
+}
