@@ -15,6 +15,12 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-tools/src/sandbox.rs", "std::env::var_os(\"PATH\")"),
     ("ca-cli/src/ide.rs", "std::env::var_os(\"PATH\")"),
     ("ca-agent/src/code_mode.rs", "std::env::var_os(\"PATH\")"),
+    // Where a provider's app is found (on PATH, with Windows' endings), to be a chat's source or listed by doctor.
+    ("ca-agent/src/apps/mod.rs", "std::env::var_os(\"PATH\")"),
+    ("ca-agent/src/apps/mod.rs", "std::env::var(\"PATHEXT\")"),
+    ("ca-cli/src/account.rs", "std::env::var_os(\"PATH\")"),
+    // An app's variables: every one goes through `scrubbed_env`, which keeps the system's and the locale's alone.
+    ("ca-agent/src/apps/mod.rs", "scrubbed_env(std::env::vars_os()"),
     // A safe run's variables: every one goes through `safe_env`, which keeps the locale's and the system's alone.
     ("ca-agent/src/code_mode.rs", "safe_env(std::env::vars()"),
     // Whether the safe-run tests must run (the builder with bubblewrap), in a test.

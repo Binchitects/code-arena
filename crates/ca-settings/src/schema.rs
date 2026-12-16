@@ -699,6 +699,19 @@ pub static BROWSER_ARGS: Setting = Setting {
     section: "Browser",
 };
 
+// The apps of providers that can be a chat's source (`ca_agent::apps`). The person's own: a project's file must not
+// start a program that holds the person's sign-in.
+
+pub static APPS_ENABLED: Setting = Setting {
+    key: "apps.enabled",
+    kind: Kind::StringList,
+    default: "[]",
+    description: "The provider apps a chat may use as its source, with the sign-in you made inside each: \"copilot\" (GitHub Copilot CLI), \"claude-code\" (Claude Code), \"codex\" (Codex CLI). Choose one as the model (copilot, codex:MODEL...). Code Arena starts the app you installed, shows what it does and puts each of its asks to you; it never sees or keeps the app's sign-in. Each provider's own terms apply to your account. Off for all by default; on this machine only, never in a session shared with Arena's web.",
+    scope: Scope::User,
+    env: None,
+    section: "Apps",
+};
+
 /// Every setting, in the Settings editor's order.
 pub static ALL: &[&Setting] = &[
     &MODEL,
@@ -755,6 +768,7 @@ pub static ALL: &[&Setting] = &[
     &BROWSER_EXECUTABLE,
     &BROWSER_HEADLESS,
     &BROWSER_ARGS,
+    &APPS_ENABLED,
 ];
 
 /// A setting by its key: one of [`ALL`], or one of the IDE's own ([`crate::ide_schema::ALL`]).

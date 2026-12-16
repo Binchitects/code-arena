@@ -33,3 +33,51 @@ fn doctor_checks_the_repository_of_the_folder_it_is_given() {
     assert!(said.contains("it runs with no tools"), "{said}");
     assert!(said.contains("instructions 7"), "{said}");
 }
+
+/// The provider apps on PATH are listed with their version and whether the person is signed in inside each, in
+/// Code Arena's words only (never the app's, which may name the account), and on only when the person's own settings
+/// say so: a project's cannot.
+#[cfg(unix)]
+#[test]
+fn doctor_lists_the_provider_apps_without_their_words() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().expect("home");
+    let bin = tempfile::tempdir().expect("bin");
+    let project = tempfile::tempdir().expect("project");
+    let fake = |name: &str, script: &str| {
+        let p = bin.path().join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).expect("write");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    };
+    fake(
+        "codex",
+        r#"case "$1 $2" in
+  "--version ") echo "codex-cli 0.99.0";;
+  "login status") echo "Logged in as someone@example.com"; exit 0;;
+esac"#,
+    );
+    fake("copilot", r#"echo "1.0.3""#);
+    std::fs::create_dir_all(home.path().join("config")).expect("mkdir");
+    std::fs::write(home.path().join("config/settings.json"), r#"{"apps.enabled": ["codex"]}"#).expect("settings");
+    std::fs::create_dir_all(project.path().join(".code-arena")).expect("mkdir");
+    std::fs::write(project.path().join(".code-arena/settings.json"), r#"{"apps.enabled": ["copilot"]}"#)
+        .expect("settings");
+    let out = Command::new(env!("CARGO_BIN_EXE_code-arena"))
+        .env("CODE_ARENA_HOME", home.path())
+        .env("NO_COLOR", "1")
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
+        .env_remove("ARENA_URL")
+        .env_remove("ARENA_API_KEY")
+        .arg("--cd")
+        .arg(project.path())
+        .arg("doctor")
+        .output()
+        .expect("runs");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let line = |name: &str| said.lines().find(|l| l.trim_start().starts_with(name)).unwrap_or_default().to_string();
+    let codex = line("codex ");
+    assert!(codex.contains("codex-cli 0.99.0") && codex.contains("signed in") && codex.ends_with("· on"), "{said}");
+    assert!(!said.contains("someone@example.com"), "{said}");
+    assert!(line("copilot ").contains("off (turn on"), "a project cannot turn an app on: {said}");
+    assert!(line("claude-code ").contains("not found on PATH"), "{said}");
+}

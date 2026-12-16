@@ -350,6 +350,23 @@ fn set_up(app: &App, folder: &std::path::Path, live: &[String]) -> anyhow::Resul
     Ok(ca_agent::validate::check(&sources, &tools, &read))
 }
 
+/// The provider apps that can be a chat's source: where each is, its version, whether the person is signed in inside
+/// it (where the app says), and whether the person turned it on. Their files are never read.
+async fn say_apps(app: &App, ui: Ui, path: Option<&std::ffi::OsStr>, say: &mut (dyn FnMut(String) + Send)) {
+    let on = ca_agent::apps::Apps::from_names(
+        &app.settings
+            .persons(&ca_settings::schema::APPS_ENABLED)
+            .as_array()
+            .map_or_else(Vec::new, |a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()),
+    );
+    let env = ca_agent::apps::own_env();
+    let found = ca_agent::apps::probe::probe(path, &env, ca_agent::apps::probe::WAIT).await;
+    say(format!("\n{}", ui.bold("Provider apps (you sign in inside each; Code Arena never sees it)")));
+    for f in &found {
+        say(format!("  {}", ca_agent::apps::probe::line(f, on.enabled.contains(&f.kind))));
+    }
+}
+
 /// What `doctor` finds, each line given to `say` as it is found. `folder` is the one whose set-up is checked, and
 /// `live` the tools a running session has (none from the command line).
 pub async fn doctor_to(
@@ -393,6 +410,7 @@ pub async fn doctor_to(
             }
         }
     }
+    say_apps(app, ui, std::env::var_os("PATH").as_deref(), say).await;
     let Some(url) = &c.url else {
         say(format!(
             "\n  updates   Not signed in to an Arena. {}",

@@ -19,6 +19,13 @@ Sections used:
 
 ### :sparkles: New features & Enhancements
 
+- **Provider apps as a chat's source (off by default, local only).** Where a provider's terms keep its
+  subscription sign-in to its own app, that app can be the chat's source: you sign in inside it, Code Arena starts
+  it, shows what it does and puts its asks to you, and never sees or keeps the sign-in. `doctor` lists GitHub Copilot
+  CLI (`copilot`), Claude Code (`claude`) and Codex CLI (`codex`) as found on PATH, with their version and, where the
+  app has a command that says (`codex login status`), whether you are signed in, in Code Arena's words only. A source
+  is turned on in your own settings only (`"apps.enabled": ["copilot"]`; a project's settings cannot), and the app
+  runs with a scrubbed environment: no Arena key, provider key, token or proxy password. See docs/app-sources.md.
 - **Big files, read without being held.** `read_file` reads a text file of any size up to 4 GB (it refused past 16
   MB): a UTF-8 file over 4 MB is read a page at a time from an index of where its lines start, counted once per file
   as it is, so a page costs what it shows and not what the file weighs; a line of several MB is kept cut (between
