@@ -1,0 +1,124 @@
+# Tests install.ps1's check of the release key's signature under the PowerShell that runs it (Windows PowerShell 5.1
+# in CI, whose .NET Framework has CNG but no PEM import): a release signed with the key installs, one with no
+# signature or another key's is refused. The keys are made here for this run only (openssl, Git for Windows' when
+# none is on PATH) and taken away with everything else; the release is served from 127.0.0.1 (python).
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-ps-test.ps1
+
+$ErrorActionPreference = 'Stop'
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$work = Join-Path ([System.IO.Path]::GetTempPath()) ('code-arena-ps-test.' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $work | Out-Null
+$server = $null
+$failed = 0
+
+function Check([string]$what, [bool]$ok) {
+    if ($ok) { Write-Host "ok    $what" } else { Write-Host "FAIL  $what"; $script:failed++ }
+}
+
+try {
+    if (-not (Get-Command openssl -ErrorAction SilentlyContinue)) {
+        $git = 'C:\Program Files\Git\usr\bin'
+        if (Test-Path -LiteralPath (Join-Path $git 'openssl.exe')) { $env:Path = "$env:Path;$git" } else { throw 'openssl is not here' }
+    }
+    $python = (Get-Command python -ErrorAction SilentlyContinue)
+    if (-not $python) { $python = Get-Command python3 }
+
+    function Openssl([string[]]$arguments) {
+        $ErrorActionPreference = 'Continue'
+        & openssl @arguments 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "openssl $($arguments -join ' ') failed" }
+    }
+
+    # Throwaway keys: the project's and another.
+    $keys = Join-Path $work 'keys'
+    New-Item -ItemType Directory -Path $keys | Out-Null
+    foreach ($k in 'key', 'other') {
+        Openssl @('genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256', '-out', (Join-Path $keys "$k.pem"))
+        Openssl @('pkey', '-in', (Join-Path $keys "$k.pem"), '-pubout', '-out', (Join-Path $keys "$k.pub.pem"))
+    }
+
+    # Release 1.6.0 for win-x64, in signed/ (with the key), badsig/ (with the other) and nosig/.
+    $www = Join-Path $work 'www'
+    $src = Join-Path $work 'src\code-arena-1.6.0-win-x64'
+    New-Item -ItemType Directory -Path $src | Out-Null
+    foreach ($f in 'code-arena.exe', 'code-arena-ide.exe', 'README.txt', 'LICENSE') {
+        [System.IO.File]::WriteAllText((Join-Path $src $f), "1.6.0`n")
+    }
+    $zip = Join-Path $work 'code-arena-1.6.0-win-x64.zip'
+    Compress-Archive -Path $src -DestinationPath $zip
+    $sum = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+    foreach ($d in 'signed', 'badsig', 'nosig') {
+        $dir = Join-Path $www $d
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        Copy-Item -LiteralPath $zip -Destination $dir
+        [System.IO.File]::WriteAllText((Join-Path $dir 'SHA256SUMS'), "$sum  code-arena-1.6.0-win-x64.zip`n")
+    }
+    foreach ($pair in @(@('signed', 'key'), @('badsig', 'other'))) {
+        $dir = Join-Path $www $pair[0]
+        Openssl @('dgst', '-sha256', '-sign', (Join-Path $keys "$($pair[1]).pem"), '-out', (Join-Path $dir 'SHA256SUMS.sig'), (Join-Path $dir 'SHA256SUMS'))
+    }
+
+    # install.ps1 with the key put in, as scripts/release-keys.sh stamp puts it.
+    $pem = [System.IO.File]::ReadAllText((Join-Path $keys 'key.pub.pem')).Replace("`r`n", "`n").TrimEnd("`n")
+    $text = [System.IO.File]::ReadAllText((Join-Path $here 'install.ps1'))
+    $mark = [regex]::Match($text, "(?m)^ *\`$releaseKeys = @'\r?\n'@")
+    Check 'install.ps1 has one place for the release keys' ($mark.Success)
+    $nl = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $opening = $mark.Value.Substring(0, $mark.Value.IndexOf("@'") + 2)
+    $stamped = $text.Replace($mark.Value, $opening + $nl + $pem.Replace("`n", $nl) + $nl + "'@")
+    $keyed = Join-Path $work 'install.ps1'
+    [System.IO.File]::WriteAllText($keyed, $stamped)
+
+    # The release served on 127.0.0.1.
+    $portFile = Join-Path $work 'port'
+    $serve = Join-Path $work 'serve.py'
+    [System.IO.File]::WriteAllText($serve, @'
+import functools, http.server, os, sys
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+with open(sys.argv[2] + ".part", "w") as f:
+    f.write(str(server.server_address[1]))
+os.rename(sys.argv[2] + ".part", sys.argv[2])
+server.serve_forever()
+'@)
+    $server = Start-Process -FilePath $python.Path -ArgumentList @("`"$serve`"", "`"$www`"", "`"$portFile`"") -PassThru -WindowStyle Hidden
+    for ($i = 0; -not (Test-Path -LiteralPath $portFile); $i++) {
+        if ($i -gt 100) { throw 'the file server did not start' }
+        Start-Sleep -Milliseconds 100
+    }
+    $port = [System.IO.File]::ReadAllText($portFile).Trim()
+
+    function Install-From([string]$folder, [string]$into, [string]$file) {
+        $ErrorActionPreference = 'Continue'
+        $env:CODE_ARENA_MIRROR = "http://127.0.0.1:$port/$folder"
+        $env:CODE_ARENA_INSTALL_DIR = Join-Path $work $into
+        $env:CODE_ARENA_PLATFORM = 'win-x64'
+        $env:CODE_ARENA_NO_MODIFY_PATH = '1'
+        $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $file 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        Write-Host ($out -replace '(?m)^', '      | ')
+        return @{ Code = $code; Out = $out; Dir = $env:CODE_ARENA_INSTALL_DIR }
+    }
+
+    $r = Install-From 'signed' 'a' $keyed
+    Check 'a release signed with the key is installed' ($r.Code -eq 0 -and (Test-Path -LiteralPath (Join-Path $r.Dir 'code-arena.exe')))
+    Check '  saying it was checked' ($r.Out -match "signed with Code Arena's release key")
+    $r = Install-From 'nosig' 'b' $keyed
+    Check "a mirror's release with no signature is refused" ($r.Code -eq 1 -and $r.Out -match 'has no SHA256SUMS.sig')
+    Check '  and nothing is installed' (-not (Test-Path -LiteralPath (Join-Path $r.Dir 'code-arena.exe')))
+    $r = Install-From 'badsig' 'c' $keyed
+    Check "a release signed with another key is refused" ($r.Code -eq 1 -and $r.Out -match "not signed with Code Arena's release key")
+    Check '  and nothing is installed' (-not (Test-Path -LiteralPath (Join-Path $r.Dir 'code-arena.exe')))
+    $r = Install-From 'signed' 'd' (Join-Path $here 'install.ps1')
+    Check 'an install.ps1 with no key installs as before, saying so' ($r.Code -eq 0 -and $r.Out -match 'carries no release key')
+} finally {
+    if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if ($failed -ne 0) {
+    Write-Host "$failed failed"
+    exit 1
+}
+Write-Host 'all passed'

@@ -89,8 +89,19 @@ jobs:
       # package's line is found (by its file name).
       - name: Install scripts
         run: cp scripts/install.sh scripts/install.ps1 dist/
+      # The release key (keys/release-keys.pem; when it holds none, nothing) put into the installers before they are
+      # listed, so that a piped installer checks the signature.
+      - name: The release key in the installers
+        run: sh scripts/release-keys.sh stamp keys/release-keys.pem dist/install.sh dist/install.ps1
       - name: Checksums
         run: cd dist && sha256sum code-arena-* install.sh install.ps1 > SHA256SUMS && cat SHA256SUMS
+      # SHA256SUMS signed into SHA256SUMS.sig with the private key in the repository's secret, then checked with
+      # keys/release-keys.pem. With a key there, a missing secret, or one that is not that key's pair, fails the
+      # release; with none there, nothing is signed. Made on every run: a re-run uploads with --clobber.
+      - name: Signature
+        env:
+          CODE_ARENA_RELEASE_SIGNING_KEY: ${{ secrets.CODE_ARENA_RELEASE_SIGNING_KEY }}
+        run: sh scripts/release-keys.sh sign keys/release-keys.pem dist
       - name: The tag matches the version
         run: |
           version="${GITHUB_REF_NAME#v}"

@@ -43,6 +43,14 @@ jobs:
       # install.sh under dash, and install.ps1 under the runner's pwsh, against a release served on 127.0.0.1.
       - run: sh scripts/install-test.sh
 
+  install-ps51:
+    name: install.ps1 under Windows PowerShell 5.1
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+      # The release key's signature checked with Windows' own cryptography (CNG), as PowerShell 5.1 has it.
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-ps-test.ps1
+
   lint:
     name: Lint
     runs-on: ubuntu-24.04
