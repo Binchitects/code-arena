@@ -37,9 +37,16 @@ Sections used:
 - **Signed releases and mirrors.** The release stamps the release key into `install.sh` and `install.ps1` and signs
   `SHA256SUMS` with the private key kept as a repository secret; with a key in the repository, a missing secret fails
   the release. The installers check the signature (install.sh with openssl, install.ps1 with Windows' own
-  cryptography, PowerShell 5.1 included) and refuse a release from `CODE_ARENA_MIRROR` that is not signed; a copy
-  without a key says that no signature was checked. `scripts/mirror-release.sh` fetches a release with its signature,
-  checks it and packs it for an admin to carry to a mirror, and checks it again where it is unpacked.
+  cryptography, PowerShell 5.1 included) and refuse a release whose signature does not match or cannot be checked
+  (no `SHA256SUMS.sig` could be downloaded, or no openssl); `CODE_ARENA_ALLOW_UNSIGNED=1` takes a release from
+  GitHub made before releases were signed, never a mirror's. Without `CODE_ARENA_VERSION`, they refuse a release
+  older than the Code Arena already installed. A copy without a key says that no signature was checked. The README
+  says to run the installer from GitHub or a trusted copy, since a mirror's own copy is only as trustworthy as the
+  mirror. `scripts/mirror-release.sh` fetches a release with its signature, checks it and packs it for an admin to
+  carry to a mirror, and checks it again where it is unpacked. `scripts/release-keys.sh` refuses a key written with
+  a compressed point (which the clients cannot read), and blank lines around the keys no longer break any script.
+  `code-arena update` finds the program through a link (macOS), so the signing CA beside it is seen and the program,
+  not the link, is replaced.
 - **Provider apps as a chat's source (off by default, local only).** Where a provider's terms keep its
   subscription sign-in to its own app, that app can be the chat's source: you sign in inside it, Code Arena starts
   it, shows what it does and puts its asks to you, and never sees or keeps the sign-in. `doctor` lists GitHub Copilot
@@ -123,6 +130,11 @@ Sections used:
   notes of what it was; where a note no longer falls at a line's start the read says so and counts it anew.
 - An outline and `grep output: shapes` show the file's own text (first and last lines, kinds of line with numbers
   masked, a CSV's first values): they are gated by the file's name as `read_file` is, and mask no secrets.
+- A signed `SHA256SUMS` carries no expiry: a mirror can keep serving an older signed release. Code Arena and the
+  installers never put an older one in place over a newer one, but a mirror can hold them at a release that is
+  still newer than the one installed.
+- When the mirror's release was offered and GitHub then names a newer one, the one offered is installed and the
+  newer one is said; it is offered at the next look.
 
 ## v1.7.0 (2026-12-16)
 

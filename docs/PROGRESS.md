@@ -81,6 +81,18 @@ See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a
   helper no longer calls itself, keys made with ecparam prime256v1): fmt 0, ide_update tests 0 (47), install-test.sh
   0. Each of the mirror's redirect refusal, its no-key guard, the newer-only check and GitHub's answer standing was
   turned off once: its test failed (101) each time.
+- Review of d73ae648..18a278db fixed, tests first: keyed installers fail closed when the signature cannot be checked
+  (any SHA256SUMS.sig fetch failure, no openssl), with CODE_ARENA_ALLOW_UNSIGNED=1 for GitHub's pre-signing
+  releases only; installers refuse an older release over a newer install unless CODE_ARENA_VERSION names it;
+  release-keys.sh requires the 91-byte uncompressed SPKI the clients read; key blocks split BEGIN..END only (a blank
+  line no longer empties a key); the program's path resolved through links (Unix) for update, the IDE and doctor;
+  README points the mirror command at a trusted installer; release.yml reads by default, writes in the release job
+  only, which runs in the `release` environment. Kept: a mirror offer is installed as offered when GitHub then names
+  a newer one (offering GitHub's would loop while its download fails); now said. Known limit: a signed list has no
+  expiry. Action pins to SHAs, the environment's reviewers and tag protection are the owner's (signing-setup.md).
+  Gate (Docker): fmt --check 0, clippy --workspace --all-targets -D warnings 0, test --workspace --locked
+  --no-fail-fast 0 (3,308 passed, 0 failed, 23 ignored), scripts/install-test.sh 0, release build of ca-cli 0. Not
+  run: any PowerShell (install.ps1, install-ps-test.ps1: no pwsh here), the workflows, macOS, web (unchanged).
 
 ## 1.8.0: large files, the core without new crates (branch v18-bigfiles)
 - Study: parity-notes v18/study-large-files.md, steps 1, 2, 8, 3, 5 and 9 in its order. `read_file` reads up to 4 GB

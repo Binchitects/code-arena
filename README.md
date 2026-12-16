@@ -28,12 +28,21 @@ files together in a folder of your own, without administrator rights: `~/.code-a
 installed version, also while it is running. Then it prints the next command. On Linux with musl or a glibc older than
 2.35 it takes the `-static` build, whose IDE runs in a browser.
 
-- `CODE_ARENA_VERSION=1.6.0` installs that version instead of the latest.
+- `CODE_ARENA_VERSION=1.6.0` installs that version instead of the latest. Without it, a release older than the
+  Code Arena already in the install folder is refused, so naming the version is how to go back to an older one.
 - `CODE_ARENA_MIRROR=https://YOUR-MIRROR/code-arena` takes the files from a folder that an admin serves on the
   intranet, holding a release's files as they are on the releases page (`SHA256SUMS`, `SHA256SUMS.sig` and the
-  archives; `scripts/mirror-release.sh` fetches, checks and packs them):
-  `curl -fsSL https://YOUR-MIRROR/code-arena/install.sh | CODE_ARENA_MIRROR=https://YOUR-MIRROR/code-arena sh`,
-  or on Windows `$env:CODE_ARENA_MIRROR = "https://YOUR-MIRROR/code-arena"` before the line above.
+  archives; `scripts/mirror-release.sh` fetches, checks and packs them). Run the install script from GitHub, or
+  from a copy you trust, with the mirror named:
+  `curl -fsSL https://github.com/Binchitects/code-arena/releases/latest/download/install.sh | CODE_ARENA_MIRROR=https://YOUR-MIRROR/code-arena sh`,
+  or on Windows `$env:CODE_ARENA_MIRROR = "https://YOUR-MIRROR/code-arena"` before the line above. Where github.com
+  cannot be reached, run a copy of `install.sh` your admin checked and handed out
+  (`CODE_ARENA_MIRROR=https://YOUR-MIRROR/code-arena sh ./install.sh`; it is in the signed `SHA256SUMS`, so
+  `scripts/mirror-release.sh verify` checks it). An install script taken from the mirror itself is only as
+  trustworthy as the mirror: whoever controls the mirror controls that script too, and with it the key it checks
+  with.
+- `CODE_ARENA_ALLOW_UNSIGNED=1` installs a release from GitHub that has no signature (one made before releases were
+  signed), checked against its `SHA256SUMS` only.
 - `CODE_ARENA_INSTALL_DIR` picks another folder; `CODE_ARENA_STATIC=1` takes the Linux `-static` build anyway.
 
 Or download the archive for your system from the [releases page](https://github.com/Binchitects/code-arena/releases)
@@ -43,8 +52,11 @@ folder on your PATH. Its `README.txt` says the rest.
 **What the check is worth:** `SHA256SUMS` comes from the same place as the archives, so on its own it catches a
 broken or cut-short download, not a release that someone replaced together with its `SHA256SUMS`. A signed release
 also has `SHA256SUMS.sig`, a signature with Code Arena's release key; the install scripts released with it carry the
-public key and check the signature (install.sh with openssl), and refuse a release from `CODE_ARENA_MIRROR` that is
-not signed with it. The releases are not signed yet: until they are, the scripts say that no signature was checked.
+public key and check the signature (install.sh with openssl). They refuse a release whose signature does not match,
+or cannot be checked (no `SHA256SUMS.sig` could be downloaded, or there is no openssl), unless
+`CODE_ARENA_ALLOW_UNSIGNED=1` is set for a release from GitHub; a release from `CODE_ARENA_MIRROR` must always be
+signed. The check protects you only if the script itself came from a place you trust (see `CODE_ARENA_MIRROR`
+above). The releases are not signed yet: until they are, the scripts say that no signature was checked.
 
 **Updates.** Once a day Code Arena asks your Arena whether it serves a newer Code Arena. An Arena from 8.2 on
 serves no Code Arena builds: then, and when no Arena is signed in, Code Arena asks github.com instead, once a day,
