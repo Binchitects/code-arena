@@ -289,7 +289,7 @@ fn keep_capabilities(app: &App, arena: &ca_arena::ArenaClient, stamp: Option<Str
 
 /// What decides, for this program, whether updates may come from GitHub.
 fn update_policy(app: &App) -> crate::ide_update::Policy {
-    crate::ide_update::Policy::of(&app.settings, std::env::current_exe().ok().as_deref(), true)
+    crate::ide_update::Policy::of(&app.settings, crate::ide_update::own_exe().as_deref(), true)
 }
 
 pub async fn doctor(app: &App, cwd: Option<&std::path::Path>) -> anyhow::Result<()> {

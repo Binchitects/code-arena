@@ -149,7 +149,7 @@ impl Updates {
     fn keep(&self, sh: &Shared) {
         if let Ok(mut i) = self.inner.lock() {
             if i.exe.is_none() {
-                i.exe = std::env::current_exe().ok();
+                i.exe = own_exe();
             }
             i.sh = Some(sh.clone());
         }
@@ -848,8 +848,21 @@ pub async fn put_in_place(
                         },
                     }
                 }
+                // Offered from the mirror (GitHub was not reached, or its download failed), and GitHub now names
+                // another: the one offered is put in place, as offered (offering GitHub's instead would go back and
+                // forth while its download fails), and a newer one GitHub names is said.
                 (Some((v, Source::Mirror)), Some(m)) if newer(v, current) => {
-                    from_mirror(m, v, None, to, progress).await
+                    match from_mirror(m, v, None, to, progress).await {
+                        Outcome::Done(mut done) if newer(&version, v) => {
+                            done.said = format!(
+                                "{} GitHub now lists Code Arena {version}, which is newer: it is offered when Code \
+                                 Arena looks for updates again.",
+                                done.said
+                            );
+                            Outcome::Done(done)
+                        }
+                        o => o,
+                    }
                 }
                 _ if newer(&version, current) => Outcome::Offer { version, source: Source::GitHub, before: None },
                 _ => failed(format!("Code Arena {current} is the newest on GitHub.")),
@@ -912,7 +925,7 @@ fn informed(shown: Option<&(String, Source)>, version: &str) -> bool {
 /// the update failed.
 pub async fn command(app: &crate::app::App, check_only: bool) -> anyhow::Result<i32> {
     let current = ca_core::VERSION;
-    let exe = std::env::current_exe().ok();
+    let exe = own_exe();
     let policy = Policy::of(&app.settings, exe.as_deref(), true);
     let arena = app.arena().ok();
     let github = Releases::from_env(app.settings.env());
@@ -1178,6 +1191,18 @@ async fn signed_files(arena: &ca_arena::ArenaClient) -> Result<(Vec<u8>, Vec<u8>
         arena.download_bytes("SHA256SUMS.sig").await?,
         arena.download_bytes("code-signing.crt").await?,
     ))
+}
+
+/// This program's own path, its links resolved: started through a link (macOS may give the link's path), the
+/// signing CA beside the real program is found, and the program is replaced rather than the link.
+pub fn own_exe() -> Option<PathBuf> {
+    std::env::current_exe().ok().map(resolved)
+}
+
+/// `p` with its links resolved, or as it is when that fails. On Unix only: on Windows it would give a `\\?\` path,
+/// and a program there is not started through a link.
+fn resolved(p: PathBuf) -> PathBuf {
+    if cfg!(unix) { std::fs::canonicalize(&p).unwrap_or(p) } else { p }
 }
 
 /// The checked download put in the program's place: made runnable and renamed over it, or (on Windows) the
@@ -1947,6 +1972,31 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_program_started_through_a_link_is_the_one_in_its_install_folder() {
+        let dir = tempfile::tempdir().expect("dir");
+        let exe = program(dir.path(), "install");
+        std::fs::write(exe.with_file_name(SIGNING_CA_FILE), "pem").expect("write");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let link = bin.join("code-arena");
+        std::os::unix::fs::symlink(&exe, &link).expect("link");
+        let settings = ca_settings::Settings::defaults(ca_settings::Env::from_pairs([]));
+        assert!(!Policy::of(&settings, Some(&link), true).pinned, "the link's own folder has no CA");
+
+        let real = resolved(link.clone());
+        assert_eq!(real, std::fs::canonicalize(&exe).expect("canonical"));
+        assert!(Policy::of(&settings, Some(&real), true).pinned, "the CA beside the real program is seen");
+        let new = real.with_file_name("code-arena.new");
+        std::fs::write(&new, "new code-arena").expect("write");
+        swap(&new, &real).expect("swap");
+        assert!(std::fs::symlink_metadata(&link).expect("link").file_type().is_symlink(), "the link is left");
+        assert_eq!(std::fs::read_to_string(&link).expect("read"), "new code-arena", "the program it names is new");
+        // Not a link, or not there: as it is.
+        assert_eq!(resolved(dir.path().join("none")), dir.path().join("none"));
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn when_githubs_download_fails_the_same_release_comes_from_the_mirror() {
         let dir = tempfile::tempdir().expect("dir");
@@ -1992,6 +2042,10 @@ mod tests {
         let o = put_in_place(&sources, &policy, found, Some(&offered), &to, |_, _| {}).await;
         assert!(matches!(o, Outcome::Done(ref d) if d.version == "98.0.0"), "{o:?}");
         assert_eq!(std::fs::read_to_string(&exe).expect("read"), "98.0.0 code-arena");
+        // The one offered is what is put in place (offering GitHub's instead would go back and forth while its
+        // download fails), and the newer one GitHub names is said.
+        let Outcome::Done(d) = o else { unreachable!() };
+        assert!(d.said.contains("GitHub now lists Code Arena 99.0.0"), "{}", d.said);
 
         // Without the mirror (update.arena off), GitHub's failure is said and nothing changes.
         let exe = program(dir.path(), "c");
