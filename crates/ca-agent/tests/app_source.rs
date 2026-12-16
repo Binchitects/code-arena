@@ -26,6 +26,16 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id" ;;
     *'"method":"session/new"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s1"}}\n' "$id" ;;
+    *'"method":"session/prompt"'*'please wait'*)
+      up '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Working"}}'
+      IFS= read -r cancel
+      printf '%s\n' "$cancel" >> "$log"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$id" ;;
+    *'"method":"session/prompt"'*'read outside'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":"r1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t9","kind":"read","locations":[{"path":"/etc/hosts"}]},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Deny","kind":"reject_once"}]}}'
+      IFS= read -r answer
+      printf '%s\n' "$answer" >> "$log"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
     *'"method":"session/prompt"'*)
       up '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Running the tests."}}'
       up '{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Run tests","kind":"execute","status":"pending","rawInput":{"command":"cargo test"}}'
@@ -195,4 +205,29 @@ async fn an_app_not_turned_on_or_not_installed_is_said_and_never_started() {
     a.apps.path = Some(std::ffi::OsString::from("/nonexistent"));
     let e = a.turn("hi", &mut Seen::default()).await.expect_err("missing");
     assert!(e.to_string().contains("not installed"), "{e}");
+}
+
+#[tokio::test]
+async fn a_turn_stopped_is_cancelled_in_the_app_and_the_next_goes_on_in_the_same_session() {
+    let (mut a, work, _bin, _kept) = agent_for(Mode::Yolo, Arc::new(ca_agent::NoAsking), Rules::default()).await;
+    let mut seen = Seen::default();
+    // The person stops the turn: its future is dropped where it is.
+    let stopped = tokio::time::timeout(std::time::Duration::from_millis(1500), a.turn("please wait", &mut seen)).await;
+    assert!(stopped.is_err(), "still working when stopped");
+    assert_eq!(seen.0, ["text Working"]);
+    assert!(a.keep_cut_answer(), "what it said is kept");
+    let out = a.turn("run the tests", &mut Seen::default()).await.expect("turn 2");
+    assert_eq!(out.answer, "Running the tests. All passed.");
+    let sent = log(work.path());
+    assert!(sent.contains(r#""method":"session/cancel""#), "{sent}");
+    assert_eq!(sent.matches("\"method\":\"initialize\"").count(), 1, "the same app, its session going on");
+}
+
+#[tokio::test]
+async fn a_read_outside_the_sessions_folders_asks_whatever_the_mode() {
+    let (mut a, work, _bin, _kept) = agent_for(Mode::Ask, Arc::new(ca_agent::NoAsking), Rules::default()).await;
+    let out = a.turn("read outside", &mut Seen::default()).await.expect("turn");
+    assert_eq!(out.refused.len(), 1, "it asked, and nobody could answer");
+    assert_eq!(out.refused[0].subject, "/etc/hosts");
+    assert!(log(work.path()).contains(r#""optionId":"no""#));
 }

@@ -24,13 +24,18 @@ impl crate::Agent {
             mode: self.policy.mode(),
             cwd: self.ctx.workspace.cwd().to_path_buf(),
         };
-        let mut source = match self.apps.take_live(&model) {
+        let key = super::live_key(&model, &self.thinking);
+        let source = match self.apps.take_live(&key).await {
             Some(s) => s,
-            None => self.apps.start(&model, &settings.cwd).await.map_err(TurnError::App)?,
+            None => self.apps.start(&model, &self.thinking, &settings.cwd).await.map_err(TurnError::App)?,
         };
+        // Put back in the session's slot however the turn ends: dropped where it is (the person stopped it), it is
+        // told to cancel at the next turn rather than ended, so its session goes on.
+        let mut held = Held { slot: self.apps.slot(), key: key.clone(), source: Some(source), finished: false };
+        let source = held.source.as_mut().expect("held");
         if let Err(e) = source.begin(words, &settings).await {
             // A model it does not offer leaves it as it was, for the next turn.
-            self.apps.put_live(&model, source);
+            held.finished = true;
             return Err(TurnError::App(e.to_string()));
         }
         let mut out = TurnOutcome { steps: 1, ..Default::default() };
@@ -47,9 +52,13 @@ impl crate::Agent {
             match got {
                 Got::Text(t) => {
                     events.text(&t);
+                    self.streamed.add(&t, "");
                     answer.push_str(&t);
                 }
-                Got::Thinking(t) => events.reasoning(&t),
+                Got::Thinking(t) => {
+                    events.reasoning(&t);
+                    self.streamed.add("", &t);
+                }
                 Got::Notice(n) => events.notice(&n),
                 Got::Session(id) => {
                     self.apps.sessions.insert(kind, id.clone());
@@ -83,11 +92,9 @@ impl crate::Agent {
                 }
                 Got::Ask { ask, tool } => {
                     let call = call_of(&tool);
-                    // What was not read from a field the protocol names, and an edit outside the session's folders,
-                    // asks whatever the mode and the rules say.
-                    let outside = tool.kind == ca_tools::Kind::Edit
-                        && tool.structured
-                        && self.ctx.workspace.resolve(&tool.subject).is_err();
+                    // What was not read from a field the protocol names, and a path outside the session's folders
+                    // (read or changed), asks whatever the mode and the rules say.
+                    let outside = tool.paths.iter().any(|p| self.ctx.workspace.resolve(p).is_err());
                     let permission = (!tool.structured || outside).then_some("ask");
                     let allowed = self.allow(tool.kind, &call, permission, events).await;
                     let said = source.answer(ask, allowed.is_ok()).await;
@@ -115,6 +122,7 @@ impl crate::Agent {
         };
         match ended {
             Ok(stop) => {
+                held.finished = true;
                 match stop.as_str() {
                     "max_tokens" | "max_turn_requests" => {
                         events.notice(&format!("{} stopped the turn at its own limit ({stop})", kind.product()))
@@ -122,17 +130,40 @@ impl crate::Agent {
                     "refusal" => events.notice(&format!("{} refused to go on with this turn", kind.product())),
                     _ => {}
                 }
-                self.apps.put_live(&model, source);
             }
             // The app ended or broke the protocol: started again at the next turn, with its session where it can.
-            Err(e) => return Err(TurnError::App(e.to_string())),
+            // What it said of its answer is kept.
+            Err(e) => {
+                held.source = None;
+                self.keep_cut_answer();
+                return Err(TurnError::App(e.to_string()));
+            }
         }
+        drop(held);
         events.step_end();
+        self.streamed = Default::default();
         let _ = self.add(Message::assistant(answer.clone()), false);
         out.answer = answer;
         out.refused = std::mem::take(&mut self.refused);
         log_usage(self, kind, &out);
         Ok(out)
+    }
+}
+
+/// The app's source, held by its turn and put back in the session's slot however the turn ends.
+struct Held {
+    slot: super::Slot,
+    key: String,
+    source: Option<Box<dyn super::Source>>,
+    finished: bool,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let Some(source) = self.source.take() else { return };
+        if let Ok(mut s) = self.slot.lock() {
+            *s = Some(super::Live { key: self.key.clone(), source, unfinished: !self.finished });
+        }
     }
 }
 

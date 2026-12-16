@@ -17,7 +17,6 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod acp;
 #[cfg(test)]
@@ -87,16 +86,18 @@ pub fn app_model(model: &str) -> Option<(AppKind, Option<&str>)> {
     AppKind::parse(name).map(|k| (k, rest))
 }
 
-static SHARED_USE: AtomicBool = AtomicBool::new(false);
+static SHARED_USE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// This process serves a session that Arena's web drives too (`ide --connect`): no app source runs in it, for the
-/// apps' terms hold them to their own person, on their own machine.
-pub fn set_shared_use() {
-    SHARED_USE.store(true, Ordering::SeqCst);
+/// This process serves a session that someone else may drive (`ide --connect`: Arena's web; `ide --stdio`: a window
+/// on another computer): no app source runs in it, for the apps' terms hold them to their own person, on their own
+/// machine. `why` is said when one is asked for.
+pub fn set_shared_use(why: &str) {
+    let _ = SHARED_USE.set(why.to_string());
 }
 
-pub fn shared_use() -> bool {
-    SHARED_USE.load(Ordering::SeqCst)
+/// Why no app source runs in this process, when one may not.
+pub fn shared_use() -> Option<&'static str> {
+    SHARED_USE.get().map(String::as_str)
 }
 
 /// The variables an app is started with, of all this process has: what a program needs to run, find its own files
@@ -267,6 +268,8 @@ pub struct Tool {
     pub arguments: serde_json::Value,
     /// The subject was read from a field the protocol names for it: when not, the call asks whatever the mode says.
     pub structured: bool,
+    /// The paths it names (to read, change, search or run in): one outside the session's folders asks.
+    pub paths: Vec<String>,
 }
 
 /// How the session wants its turn: the app's model, its thinking, the mode, where it works.
@@ -299,6 +302,27 @@ pub struct Launch {
 }
 
 /// The session's app sources: which the person turned on, why none may run here, and the one running.
+/// The app running for a session, and what it was started for.
+pub(crate) struct Live {
+    pub key: String,
+    pub source: Box<dyn Source>,
+    pub unfinished: bool,
+}
+
+pub(crate) type Slot = std::sync::Arc<std::sync::Mutex<Option<Live>>>;
+
+/// How long a stopped turn of an app's may take to end once it is told to cancel.
+const SETTLE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What a running app is kept by: its model, and for an app whose level of thinking is set as it starts (Copilot's
+/// `--effort`), that level too.
+pub(crate) fn live_key(model: &str, thinking: &ca_llm::Thinking) -> String {
+    match (app_model(model), thinking) {
+        (Some((AppKind::Copilot, _)), ca_llm::Thinking::Level(l)) => format!("{model}|{l}"),
+        _ => model.to_string(),
+    }
+}
+
 #[derive(Default)]
 pub struct Apps {
     pub enabled: Vec<AppKind>,
@@ -308,8 +332,10 @@ pub struct Apps {
     pub path: Option<std::ffi::OsString>,
     /// The variables they are started with; none: this process's, scrubbed.
     pub env: Option<Vec<(String, String)>>,
-    /// The app running for the session, and the model it was started for.
-    live: Option<(String, Box<dyn Source>)>,
+    /// The app running for the session: what it was started for, and whether a turn of its was stopped before it
+    /// ended (dropped where it was: the person stopped it). Shared with the turn that holds it, which puts it back
+    /// however it ends.
+    live: Slot,
     /// Each app's session, kept to go on with (Claude Code's is resumed by it; the others' by their process).
     pub sessions: std::collections::HashMap<AppKind, String>,
 }
@@ -331,9 +357,9 @@ impl Apps {
         if let Some(why) = &self.refused {
             return Err(why.clone());
         }
-        if shared_use() {
+        if let Some(why) = shared_use() {
             return Err(format!(
-                "{} is not used here: this session is shared with Arena's web, and an app's sign-in is for its own person on their own machine",
+                "{} is not used here: {why}, and an app's sign-in is for its own person on their own machine",
                 kind.product()
             ));
         }
@@ -350,26 +376,63 @@ impl Apps {
         Ok(Launch { program, env: self.env.clone().unwrap_or_else(own_env) })
     }
 
-    /// The source running for `model`, when one is (another app's is ended).
-    pub(crate) fn take_live(&mut self, model: &str) -> Option<Box<dyn Source>> {
-        match self.live.take() {
-            Some((m, s)) if m == model => Some(s),
-            _ => None,
+    /// The source running for `key`, when one is (another app's is ended). One whose last turn was stopped is told
+    /// to cancel it and is heard to its end first; one that does not end it in time is ended, and started again.
+    pub(crate) async fn take_live(&mut self, key: &str) -> Option<Box<dyn Source>> {
+        let live = self.live.lock().ok()?.take()?;
+        if live.key != key {
+            return None;
         }
+        let mut source = live.source;
+        if live.unfinished {
+            source.cancel().await;
+            let settled = tokio::time::timeout(SETTLE_WAIT, async {
+                loop {
+                    match source.next().await {
+                        Ok(Got::Ask { ask, .. }) => {
+                            if source.answer(ask, false).await.is_err() {
+                                return false;
+                            }
+                        }
+                        Ok(Got::Done(_)) => return true,
+                        Ok(_) => {}
+                        Err(_) => return false,
+                    }
+                }
+            })
+            .await;
+            if settled != Ok(true) {
+                return None;
+            }
+        }
+        Some(source)
     }
 
-    pub(crate) fn put_live(&mut self, model: &str, source: Box<dyn Source>) {
-        self.live = Some((model.to_string(), source));
+    /// The slot a turn puts its source back in, however the turn ends.
+    pub(crate) fn slot(&self) -> Slot {
+        self.live.clone()
     }
 
     /// Starts the app `model` names in `cwd`, its own session taken up where the chat kept one.
-    pub(crate) async fn start(&mut self, model: &str, cwd: &Path) -> Result<Box<dyn Source>, String> {
+    pub(crate) async fn start(
+        &mut self,
+        model: &str,
+        thinking: &ca_llm::Thinking,
+        cwd: &Path,
+    ) -> Result<Box<dyn Source>, String> {
         let Some((kind, _)) = app_model(model) else { return Err(format!("{model} names no app")) };
         let launch = self.launch(kind)?;
         let resume = self.sessions.get(&kind).cloned();
         let source: Box<dyn Source> = match kind {
             AppKind::Copilot => {
-                Box::new(acp::Acp::start(kind, &launch, &["--acp"], cwd, resume).await.map_err(|e| e.to_string())?)
+                // Its level of thinking is set as it starts (GitHub's ACP server page: `--effort`).
+                let mut args = vec!["--acp".to_string()];
+                if let ca_llm::Thinking::Level(l) = thinking {
+                    args.extend(["--effort".to_string(), l.clone()]);
+                }
+                let mut acp = acp::Acp::start(kind, &launch, &args, cwd, resume).await.map_err(|e| e.to_string())?;
+                acp.level_at_start(matches!(thinking, ca_llm::Thinking::Level(_)));
+                Box::new(acp)
             }
             AppKind::ClaudeCode | AppKind::Codex => {
                 return Err(format!("{} is not yet a source this version can use", kind.product()));

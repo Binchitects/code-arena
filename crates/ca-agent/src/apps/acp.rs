@@ -54,6 +54,8 @@ pub struct Acp {
     told: bool,
     /// Requests of its that were refused, said once each.
     refused_said: HashSet<String>,
+    /// Its level of thinking was given as it started (`--effort`): none to set in its session.
+    level_given: bool,
 }
 
 fn product(kind: AppKind) -> &'static str {
@@ -65,13 +67,11 @@ impl Acp {
     pub async fn start(
         kind: AppKind,
         launch: &Launch,
-        args: &[&str],
+        args: &[String],
         cwd: &Path,
         resume: Option<String>,
     ) -> Result<Acp, AppError> {
-        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        let peer =
-            Peer::start(product(kind), &launch.program, &args, cwd, &launch.env, Wire::JsonRpc { header: true })?;
+        let peer = Peer::start(product(kind), &launch.program, args, cwd, &launch.env, Wire::JsonRpc { header: true })?;
         Acp::over(kind, peer, cwd, resume).await
     }
 
@@ -147,7 +147,13 @@ impl Acp {
             pending: VecDeque::new(),
             told: false,
             refused_said: HashSet::new(),
+            level_given: false,
         })
+    }
+
+    /// Its level of thinking was given as it started: the session is not asked to set one.
+    pub fn level_at_start(&mut self, given: bool) {
+        self.level_given = given;
     }
 
     /// The session's config option of `category` (`model`, `thought_level`).
@@ -218,6 +224,10 @@ impl Acp {
         }
         let name = product(self.kind);
         let Some(o) = self.option("thought_level").cloned() else {
+            if self.level_given {
+                self.set_level = Some(said);
+                return Ok(());
+            }
             self.pending.push_back(Got::Notice(format!(
                 "{name} offers no level of thinking to choose: it thinks as it does by itself"
             )));
@@ -389,14 +399,45 @@ fn content_text(content: &Value, raw: &Value) -> (String, Vec<std::path::PathBuf
     (text.join("\n"), wrote)
 }
 
+/// The keys of a tool's `rawInput` this client reads, by its kind: a call whose input holds any other (ACP leaves
+/// `rawInput` to each app) is not judged by its subject alone, and asks.
+const EXECUTE_KEYS: &[&str] = &["command", "cwd", "description", "timeout"];
+const EDIT_KEYS: &[&str] = &[
+    "path",
+    "file_path",
+    "filePath",
+    "file",
+    "content",
+    "text",
+    "old_string",
+    "new_string",
+    "oldText",
+    "newText",
+    "old_str",
+    "new_str",
+    "replace_all",
+    "description",
+];
+const READ_KEYS: &[&str] = &["path", "file_path", "filePath", "file", "offset", "limit", "view_range"];
+const SEARCH_KEYS: &[&str] = &["pattern", "query", "regex", "path", "glob", "include", "case_sensitive"];
+const FETCH_KEYS: &[&str] = &["url", "prompt", "format"];
+
 /// A tool as the protocol says it (a `tool_call`, or the `toolCall` of an ask): named and judged by what it does.
 pub(crate) fn tool_of(id: &str, u: &Value, kind: AppKind) -> Tool {
     let raw = &u["rawInput"];
     let title = u["title"].as_str().unwrap_or_default();
-    let path = u["locations"][0]["path"]
-        .as_str()
-        .or_else(|| ["path", "file_path", "filePath", "file"].iter().find_map(|k| raw[*k].as_str()))
-        .map(str::to_string);
+    let only =
+        |keys: &[&str]| raw.is_null() || raw.as_object().is_some_and(|o| o.keys().all(|k| keys.contains(&k.as_str())));
+    let mut paths: Vec<String> = u["locations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l["path"].as_str().map(str::to_string))
+        .collect();
+    if let Some(p) = ["path", "file_path", "filePath", "file"].iter().find_map(|k| raw[*k].as_str()) {
+        paths.push(p.to_string());
+    }
+    paths.dedup();
     let command = match &raw["command"] {
         Value::String(c) => Some(c.clone()),
         Value::Array(a) if a.iter().all(Value::is_string) && !a.is_empty() => {
@@ -405,35 +446,39 @@ pub(crate) fn tool_of(id: &str, u: &Value, kind: AppKind) -> Tool {
         _ => None,
     };
     let own = |what: &str| if title.is_empty() { format!("{} {what}", kind.name()) } else { title.to_string() };
+    let app_named = |what: &str| format!("{}.{what}", kind.name());
+    let one_path = paths.first().cloned().filter(|_| paths.len() == 1);
     let (name, k, subject, structured) = match u["kind"].as_str().unwrap_or("other") {
-        "execute" => match command {
-            Some(c) => ("run_shell".to_string(), ca_tools::Kind::Shell, c, true),
-            None => ("run_shell".to_string(), ca_tools::Kind::Shell, own("command"), false),
-        },
-        "edit" | "delete" | "move" => match path {
-            Some(p) => ("edit_file".to_string(), ca_tools::Kind::Edit, p, true),
-            None => ("edit_file".to_string(), ca_tools::Kind::Edit, own("edit"), false),
-        },
-        "read" => match path {
-            Some(p) => ("read_file".to_string(), ca_tools::Kind::Read, p, true),
-            None => ("read_file".to_string(), ca_tools::Kind::Read, own("read"), false),
-        },
+        "execute" => {
+            if let Some(cwd) = raw["cwd"].as_str() {
+                paths.push(cwd.to_string());
+            }
+            let structured = command.is_some() && only(EXECUTE_KEYS);
+            ("run_shell".to_string(), ca_tools::Kind::Shell, command.unwrap_or_else(|| own("command")), structured)
+        }
+        "edit" | "delete" | "move" => {
+            let structured = one_path.is_some() && only(EDIT_KEYS) && u["kind"] == "edit";
+            ("edit_file".to_string(), ca_tools::Kind::Edit, one_path.unwrap_or_else(|| own("edit")), structured)
+        }
+        "read" => {
+            let structured = one_path.is_some() && only(READ_KEYS);
+            ("read_file".to_string(), ca_tools::Kind::Read, one_path.unwrap_or_else(|| own("read")), structured)
+        }
         "search" => {
             let pattern = ["pattern", "query", "regex"].iter().find_map(|k| raw[*k].as_str()).map(str::to_string);
-            match pattern {
-                Some(p) => ("grep".to_string(), ca_tools::Kind::Read, p, true),
-                None => ("grep".to_string(), ca_tools::Kind::Read, own("search"), false),
-            }
+            let structured = pattern.is_some() && only(SEARCH_KEYS);
+            ("grep".to_string(), ca_tools::Kind::Read, pattern.unwrap_or_else(|| own("search")), structured)
         }
-        "think" => (format!("{}.think", kind.name()), ca_tools::Kind::Read, own("thinks"), true),
-        "fetch" => match raw["url"].as_str() {
-            Some(url) => ("web_fetch".to_string(), ca_tools::Kind::Shell, url.to_string(), true),
-            None => ("web_fetch".to_string(), ca_tools::Kind::Shell, own("fetch"), false),
-        },
+        "think" => (app_named("think"), ca_tools::Kind::Read, own("thinks"), true),
+        "fetch" => {
+            let url = raw["url"].as_str().map(str::to_string);
+            let structured = url.is_some() && only(FETCH_KEYS);
+            (app_named("fetch"), ca_tools::Kind::Shell, url.unwrap_or_else(|| own("fetch")), structured)
+        }
         // Changing its own mode, and anything not known: asked every time.
-        other => (format!("{}.{other}", kind.name()), ca_tools::Kind::Shell, own(other), false),
+        other => (app_named(other), ca_tools::Kind::Shell, own(other), false),
     };
-    Tool { id: id.to_string(), name, kind: k, subject, arguments: raw.clone(), structured }
+    Tool { id: id.to_string(), name, kind: k, subject, arguments: raw.clone(), structured, paths }
 }
 
 /// A tool known already, with what an update or an ask says of it (each field said wins).
@@ -455,7 +500,7 @@ fn merged(known: &Tool, u: &Value, kind: AppKind) -> Tool {
             ("edit_file", _) => "edit",
             ("read_file", _) => "read",
             ("grep", _) => "search",
-            ("web_fetch", _) => "fetch",
+            (n, _) if n.ends_with(".fetch") => "fetch",
             _ => "other",
         });
     }

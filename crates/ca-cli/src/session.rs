@@ -2161,6 +2161,12 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         apps: Default::default(),
     };
     agent.apps = apps_for(app, &account, store.lock().ok().as_deref(), &session);
+    // A session kept in step with Arena's chat could be driven from Arena's web: no app is its source.
+    if sync.is_some() {
+        agent.apps.refused = Some(
+            "This session is kept in step with Arena's chat, which its web could drive: begin a new session on the app (--model NAME), whose chat stays on this machine".into(),
+        );
+    }
     // The IDE before Arena has said whether the person's own providers may be used: no app either, until it has.
     if o.kept_account && app.edition() == ca_settings::Edition::Managed && account.providers.is_none() {
         agent.apps.refused = Some("Your Arena has not yet said whether your own providers may be used".into());

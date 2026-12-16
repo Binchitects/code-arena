@@ -199,6 +199,14 @@ pub struct Streamed {
     reasoning: String,
 }
 
+impl Streamed {
+    /// Words and thinking of an answer as they come (an app's turn, whose answer is kept when it is stopped).
+    pub(crate) fn add(&mut self, text: &str, reasoning: &str) {
+        self.text.push_str(text);
+        self.reasoning.push_str(reasoning);
+    }
+}
+
 /// The stream's words to the person, and every two seconds to the recorder as a draft.
 struct EventSink<'a> {
     events: &'a mut dyn Events,

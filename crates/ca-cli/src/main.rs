@@ -454,9 +454,11 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         }
         Some(Command::Ide { browser, port, no_open, connect, ssh, stdio, folders }) => {
             let (opts, resume) = (cli_opts(&cli_common), resume_of(&cli_common));
-            // Shared with Arena's Code Studio: no provider app is driven from there.
+            // Shared with Arena's Code Studio, or driven by a window on another computer: no provider app runs.
             if connect {
-                ca_agent::apps::set_shared_use();
+                ca_agent::apps::set_shared_use("this session is shared with Arena's Code Studio");
+            } else if stdio {
+                ca_agent::apps::set_shared_use("this session is driven by a window on another computer");
             }
             if log::open(&app.paths.data).is_some() {
                 log::on_panic();

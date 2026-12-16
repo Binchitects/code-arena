@@ -113,6 +113,7 @@ async fn a_turn_streams_asks_and_ends_with_what_it_used() {
         subject: "cargo test".into(),
         arguments: json!({"command": "cargo test"}),
         structured: true,
+        paths: vec![],
     };
     assert_eq!(
         got,

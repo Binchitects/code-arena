@@ -15,7 +15,9 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9][0-9]*\),.*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id" ;;
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}\n' "$id" ;;
+    *'"method":"session/load"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
     *'"method":"session/new"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s1"}}\n' "$id" ;;
     *'"method":"session/prompt"'*)
@@ -114,4 +116,19 @@ fn a_projects_settings_cannot_turn_an_app_on() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("GitHub Copilot CLI is off") && err.contains("a project's settings cannot"), "{err}");
     assert_eq!(log(&s), "", "never started");
+}
+
+#[test]
+fn a_run_taken_up_again_goes_on_in_the_apps_own_session() {
+    let s = setup(r#"{"apps.enabled": ["copilot"]}"#, None);
+    let out = run(&s, &["-p", "run the tests", "--model", "copilot", "--mode", "yolo", "--output", "json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).expect("json");
+    let session = v["session"].as_str().expect("session").to_string();
+    assert!(!log(&s).contains("session/load"), "a new session at first");
+    let out = run(&s, &["-p", "and again", "--resume", &session, "--mode", "yolo", "--output", "json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let sent = log(&s);
+    let load = sent.lines().find(|l| l.contains(r#""method":"session/load""#)).expect("taken up");
+    assert!(load.contains(r#""sessionId":"s1""#), "{load}");
 }
