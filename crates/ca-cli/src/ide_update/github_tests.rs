@@ -8,6 +8,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
+use crate::ide_update::signed::Throwaway;
 
 const V: &str = "99.0.0";
 const RID: &str = "linux-x64";
@@ -66,6 +67,11 @@ async fn github(archive: &[u8], sums: &str) -> MockServer {
             .await;
     }
     server
+}
+
+/// GitHub's releases at a test's server, checked with no release key (as a program built with none).
+fn unsigned(uri: &str) -> Releases {
+    Releases::local(uri).expect("local").with_signing(Signing::Absent)
 }
 
 /// A folder with the programs of the Code Arena in place: `old code-arena`, `old code-arena-ide`.
@@ -222,7 +228,7 @@ async fn the_latest_release_replaces_the_program_and_the_ide_together() {
     let scratch = tempfile::tempdir().expect("scratch");
     let archive = good_archive(scratch.path());
     let server = github(&archive, &format!("{}  {}\n", sum_of(&archive), asset(V, RID))).await;
-    let releases = Releases::local(&server.uri()).expect("local");
+    let releases = unsigned(&server.uri());
     let exe = installed(scratch.path());
     let mut seen = Vec::new();
     let done = install(&releases, V, &exe, "1.5.0", RID, |_, p| seen.push(p)).await.expect("installed");
@@ -258,17 +264,13 @@ async fn a_bad_sum_or_a_missing_line_changes_nothing() {
     let dir = exe.parent().expect("dir").to_path_buf();
 
     let bad = github(&archive, &format!("{}  {}\n", sum_of(b"other"), asset(V, RID))).await;
-    let e = install(&Releases::local(&bad.uri()).expect("local"), V, &exe, "1.5.0", RID, |_, _| {})
-        .await
-        .expect_err("bad sum");
+    let e = install(&unsigned(&bad.uri()), V, &exe, "1.5.0", RID, |_, _| {}).await.expect_err("bad sum");
     assert!(e.contains("does not match the release's SHA256SUMS"), "{e}");
     assert_eq!(read(&exe), "old code-arena");
     only_programs(&dir);
 
     let missing = github(&archive, &format!("{}  {}-static.tar.gz\n", sum_of(&archive), asset(V, RID))).await;
-    let e = install(&Releases::local(&missing.uri()).expect("local"), V, &exe, "1.5.0", RID, |_, _| {})
-        .await
-        .expect_err("no line");
+    let e = install(&unsigned(&missing.uri()), V, &exe, "1.5.0", RID, |_, _| {}).await.expect_err("no line");
     assert!(e.contains("has no line for"), "{e}");
     let asked: Vec<String> =
         missing.received_requests().await.expect("kept").iter().map(|r| r.url.path().to_string()).collect();
@@ -289,9 +291,7 @@ async fn a_redirect_to_a_host_not_githubs_is_not_followed() {
         .mount(&server)
         .await;
     let exe = installed(scratch.path());
-    let e = install(&Releases::local(&server.uri()).expect("local"), V, &exe, "1.5.0", RID, |_, _| {})
-        .await
-        .expect_err("foreign");
+    let e = install(&unsigned(&server.uri()), V, &exe, "1.5.0", RID, |_, _| {}).await.expect_err("foreign");
     assert!(e.contains("not one of its own hosts"), "{e}");
     assert!(foreign.received_requests().await.expect("kept").is_empty(), "the foreign host is never asked");
     assert_eq!(read(&exe), "old code-arena");
@@ -502,4 +502,232 @@ fn on_macos_the_app_is_swapped_with_the_programs() {
     assert_eq!(read(&dir.join("code-arena")), "new code-arena");
     assert_eq!(read(&dir.join("code-arena-ide")), "new code-arena-ide");
     assert!(!dir.join("Code Arena.app.old").exists());
+}
+
+/// A release's files for linux-x64, version `version`: its archive, and its SHA256SUMS listing it (and the installers).
+fn release(scratch: &Path, version: &str) -> (Vec<u8>, String) {
+    let src = scratch.join(format!("src-{version}"));
+    let folder = src.join(format!("code-arena-{version}-{RID}"));
+    std::fs::create_dir_all(&folder).expect("folder");
+    for f in ["code-arena", "code-arena-ide"] {
+        std::fs::write(folder.join(f), format!("new {f}")).expect("write");
+    }
+    let archive =
+        tar(&scratch.join(format!("{version}.tar.gz")), &src, &[&format!("code-arena-{version}-{RID}")], false);
+    let sums = format!(
+        "{}  {}\n{}  install.sh\n{}  code-arena-{version}-win-x64.zip\n",
+        sum_of(&archive),
+        asset(version, RID),
+        sum_of(b"sh"),
+        sum_of(b"zip")
+    );
+    (archive, sums)
+}
+
+/// A fake GitHub serving release V's archive, SHA256SUMS and (when given) SHA256SUMS.sig, each sent on once.
+async fn github_signed(archive: &[u8], sums: &str, sig: Option<&[u8]>) -> MockServer {
+    let server = github(archive, sums).await;
+    if let Some(sig) = sig {
+        Mock::given(method("GET"))
+            .and(path(format!("/releases/download/v{V}/SHA256SUMS.sig")))
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", "/assets/3"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/assets/3"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(sig.to_vec()))
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+/// A fake Arena whose mirror of the releases holds `files` (name, body).
+async fn mirror(files: &[(&str, &[u8])]) -> MockServer {
+    let server = MockServer::start().await;
+    for (name, body) in files {
+        Mock::given(method("GET"))
+            .and(path(format!("{MIRROR}/{name}")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body.to_vec()))
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+fn mirror_of(server: &MockServer, signing: Signing) -> Releases {
+    Releases::mirror(&server.uri(), None).expect("mirror").with_signing(signing)
+}
+
+async fn paths_asked(server: &MockServer) -> Vec<String> {
+    server.received_requests().await.expect("kept").iter().map(|r| r.url.path().to_string()).collect()
+}
+
+#[tokio::test]
+async fn with_a_release_key_githubs_release_must_be_signed_with_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let (key, other) = (Throwaway::new(), Throwaway::new());
+    let (archive, sums) = release(scratch.path(), V);
+
+    let good = github_signed(&archive, &sums, Some(&key.sign(sums.as_bytes()))).await;
+    let exe = installed(scratch.path());
+    let releases = Releases::local(&good.uri()).expect("local").with_signing(key.signing());
+    let done = install(&releases, V, &exe, "1.5.0", RID, |_, _| {}).await.expect("installed");
+    assert!(done.said.contains("from GitHub, signed with Code Arena's release key"), "{}", done.said);
+    assert_eq!(read(&exe), "new code-arena");
+
+    for (sig, why, says) in [
+        (None, "no signature", "has no signature"),
+        (Some(other.sign(sums.as_bytes())), "another key's", "not signed with Code Arena's release key"),
+        (Some(key.sign(format!("{sums}\n").as_bytes())), "another list's", "not signed with Code Arena's release key"),
+    ] {
+        let s = github_signed(&archive, &sums, sig.as_deref()).await;
+        let exe = installed(&scratch.path().join(why.replace(' ', "-")));
+        let releases = Releases::local(&s.uri()).expect("local").with_signing(key.signing());
+        let f = install_or_say(&releases, V, &exe, "1.5.0", RID, |_, _| {}).await.expect_err(why);
+        assert!(f.said.contains(says) && f.elsewhere, "{why}: {f:?}");
+        assert_eq!(read(&exe), "old code-arena", "{why}");
+        only_programs(exe.parent().expect("dir"));
+        assert!(!paths_asked(&s).await.contains(&"/assets/2".to_string()), "{why}: the archive is not fetched");
+    }
+    // A key file that cannot be read refuses, whatever GitHub serves.
+    let broken = Releases::local(&good.uri()).expect("local").with_signing(Signing::parse("junk"));
+    let e =
+        install(&broken, V, &installed(&scratch.path().join("b")), "1.5.0", RID, |_, _| {}).await.expect_err("broken");
+    assert!(e.contains("release key cannot be used"), "{e}");
+}
+
+#[tokio::test]
+async fn the_mirrors_version_comes_from_its_signed_list_and_it_installs_as_githubs_does() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let key = Throwaway::new();
+    let (archive, sums) = release(scratch.path(), V);
+    let sig = key.sign(sums.as_bytes());
+    let name = asset(V, RID);
+    let server = mirror(&[("SHA256SUMS", sums.as_bytes()), ("SHA256SUMS.sig", &sig), (name.as_str(), &archive)]).await;
+    let m = mirror_of(&server, key.signing());
+    assert_eq!(m.origin(), Origin::Mirror);
+    assert_eq!(m.listed_version(RID).await, Ok(V.to_string()));
+    let e = m.listed_version("osx-arm64").await.expect_err("no build for it");
+    assert!(e.contains("no build of it for osx-arm64"), "{e}");
+    let exe = installed(scratch.path());
+    let mut seen = Vec::new();
+    let done = install(&m, V, &exe, "1.5.0", RID, |_, p| seen.push(p)).await.expect("installed");
+    assert!(done.said.contains("from your Arena's mirror of the releases, signed"), "{}", done.said);
+    assert_eq!(read(&exe), "new code-arena");
+    assert_eq!(read(&exe.with_file_name("code-arena-ide")), "new code-arena-ide");
+    only_programs(exe.parent().expect("dir"));
+    assert_eq!(seen.last(), Some(&100));
+    // Nothing of the person's goes with any request: no key, no cookie, the plain agent.
+    for r in server.received_requests().await.expect("kept") {
+        let h = &r.headers;
+        assert!(h.get("authorization").is_none() && h.get("cookie").is_none(), "{}", r.url);
+        assert_eq!(h.get("user-agent").and_then(|v| v.to_str().ok()), Some(AGENT));
+        assert!(r.url.path().starts_with(&format!("{MIRROR}/")), "{}", r.url);
+    }
+    // An older release, signed, is never put in place of a newer program.
+    let e =
+        install(&m, V, &installed(&scratch.path().join("newer")), "100.0.0", RID, |_, _| {}).await.expect_err("old");
+    assert_eq!(e, "Code Arena 100.0.0 is the newest on your Arena's mirror of the releases.");
+}
+
+#[tokio::test]
+async fn the_mirror_is_refused_unsigned_badly_signed_mixed_redirected_or_without_a_key() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let (key, other) = (Throwaway::new(), Throwaway::new());
+    let (archive, sums) = release(scratch.path(), V);
+    let name = asset(V, RID);
+
+    // No release key here: nothing is asked at all.
+    let server = mirror(&[("SHA256SUMS", sums.as_bytes()), ("SHA256SUMS.sig", &key.sign(sums.as_bytes()))]).await;
+    let e = mirror_of(&server, Signing::Absent).listed_version(RID).await.expect_err("no key");
+    assert_eq!(e, no_key_said());
+    assert!(paths_asked(&server).await.is_empty());
+
+    for (files, why, says) in [
+        (vec![("SHA256SUMS", sums.as_bytes().to_vec())], "no signature", "has no signature"),
+        (
+            vec![("SHA256SUMS", sums.as_bytes().to_vec()), ("SHA256SUMS.sig", other.sign(sums.as_bytes()))],
+            "another key",
+            "not signed with Code Arena's release key",
+        ),
+        (vec![], "no mirror", "keeps no mirror"),
+    ] {
+        let files: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+        let server = mirror(&files).await;
+        let e = mirror_of(&server, key.signing()).listed_version(RID).await.expect_err(why);
+        assert!(e.contains(says), "{why}: {e}");
+    }
+
+    // Archives of two versions in one list: which is the release is not known.
+    let mixed = format!("{sums}{}  code-arena-98.0.0-osx-arm64.tar.gz\n", sum_of(b"x"));
+    let server = mirror(&[("SHA256SUMS", mixed.as_bytes()), ("SHA256SUMS.sig", &key.sign(mixed.as_bytes()))]).await;
+    let e = mirror_of(&server, key.signing()).listed_version(RID).await.expect_err("mixed");
+    assert!(e.contains("more than one version"), "{e}");
+
+    // A redirect, even to the Arena's own address, is not followed.
+    let foreign = MockServer::start().await;
+    Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_string(&sums)).mount(&foreign).await;
+    for to in [format!("{}/SHA256SUMS", foreign.uri()), format!("{MIRROR}/elsewhere")] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("{MIRROR}/SHA256SUMS")))
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", to.as_str()))
+            .mount(&server)
+            .await;
+        let e = mirror_of(&server, key.signing()).listed_version(RID).await.expect_err("redirect");
+        assert!(e.contains("not followed"), "{to}: {e}");
+        assert_eq!(paths_asked(&server).await.len(), 1, "{to}");
+    }
+    assert!(foreign.received_requests().await.expect("kept").is_empty(), "the other host is never asked");
+
+    // The archive the list names, holding another version's folder, is refused.
+    let (other_archive, _) = release(scratch.path(), "98.0.0");
+    let lying = format!("{}  {name}\n", sum_of(&other_archive));
+    let server = mirror(&[
+        ("SHA256SUMS", lying.as_bytes()),
+        ("SHA256SUMS.sig", &key.sign(lying.as_bytes())),
+        (name.as_str(), &other_archive),
+    ])
+    .await;
+    let exe = installed(scratch.path());
+    let e = install(&mirror_of(&server, key.signing()), V, &exe, "1.5.0", RID, |_, _| {}).await.expect_err("folder");
+    assert!(e.contains("refused"), "{e}");
+    assert_eq!(read(&exe), "old code-arena");
+    only_programs(exe.parent().expect("dir"));
+    let _ = archive;
+}
+
+#[test]
+fn the_mirror_is_the_arenas_own_folder_over_https_or_on_this_computer() {
+    assert!(Releases::mirror("http://arena.example", None).expect_err("http").contains("not https"));
+    let m = Releases::mirror("https://arena.example/", None).expect("https");
+    assert_eq!(m.base.as_str(), format!("https://arena.example{MIRROR}"));
+    assert!(m.allowed(&Url::parse(&format!("https://arena.example{MIRROR}/SHA256SUMS")).expect("url")));
+    for bad in [
+        format!("https://arena.example:8443{MIRROR}/SHA256SUMS"),
+        format!("http://arena.example{MIRROR}/SHA256SUMS"),
+        "https://arena.example/api/downloads/code-arena/SHA256SUMS".to_string(),
+        format!("https://other.example{MIRROR}/SHA256SUMS"),
+        format!("https://u:p@arena.example{MIRROR}/SHA256SUMS"),
+    ] {
+        assert!(!m.allowed(&Url::parse(&bad).expect("url")), "{bad}");
+    }
+    assert!(Releases::mirror("http://127.0.0.1:4000", None).is_ok());
+    let missing = Releases::mirror("https://arena.example", Some(Path::new("/no/such/ca.pem"))).expect_err("ca");
+    assert!(missing.contains("could not be read"), "{missing}");
+}
+
+#[test]
+fn the_release_is_the_one_version_its_archives_are_of() {
+    let s = "a".repeat(64);
+    let list = format!(
+        "{s}  code-arena-1.8.0-rc.1-linux-x64-static.tar.gz\n{s}  code-arena-1.8.0-rc.1-win-arm64.zip\r\n{s}  install.sh\n\
+         {s} *code-arena-1.8.0-rc.1-osx-x64.tar.gz\n{s}  code-arena-2.0.0-plan9-x64.tar.gz\n"
+    );
+    assert_eq!(one_version(&list), Ok("1.8.0-rc.1".into()), "a system it does not know is left out");
+    assert!(one_version(&format!("{s}  install.sh\n")).expect_err("none").contains("no Code Arena archive"));
+    let two = format!("{s}  code-arena-1.8.0-linux-x64.tar.gz\n{s}  code-arena-1.7.0-linux-arm64.tar.gz\n");
+    assert!(one_version(&two).expect_err("two").contains("more than one version"));
+    assert!(one_version(&format!("{s}  code-arena-next-linux-x64.tar.gz\n")).is_err());
 }

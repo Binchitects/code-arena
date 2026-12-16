@@ -1,16 +1,23 @@
-//! Code Arena's own releases on GitHub: where an update comes from when the Arena serves no builds (it answers 404,
-//! as Arena 8.2 and later do) or no Arena is signed in, and both `update.check` and `update.github` are on.
+//! Code Arena's own releases: on GitHub, or in the signed-in Arena's mirror of them. Where an update comes from when
+//! the Arena serves no builds of its own (it answers 404, as Arena 8.2 and later do) or no Arena is signed in.
 //!
-//! The latest version is read from where `releases/latest` sends a browser (`…/releases/tag/v1.6.0`), not from
-//! GitHub's API. Its archive (`code-arena-{version}-{rid}.tar.gz`, `.zip` on Windows, as `scripts/package.sh`
-//! names them) and `SHA256SUMS` come from that release's `releases/download/v{version}/`, and the archive must have
-//! its line in `SHA256SUMS` and match it. Both come from the same place, so the check catches a broken download,
-//! not a release replaced with its list: the builds are not signed, and nothing installs without an
-//! `update_install` that says so.
+//! On GitHub, the latest version is read from where `releases/latest` sends a browser (`…/releases/tag/v1.6.0`), not
+//! from GitHub's API. Its archive (`code-arena-{version}-{rid}.tar.gz`, `.zip` on Windows, as `scripts/package.sh`
+//! names them), `SHA256SUMS` and `SHA256SUMS.sig` come from that release's `releases/download/v{version}/`.
 //!
-//! The requests carry nothing of the person's: a client of their own, never the Arena's (no key, no Arena address,
-//! no CA of the company's, no cookies, no referrer), with a user agent that names no version; https only, redirects
-//! followed only to GitHub's own hosts, short time limits and capped sizes.
+//! The mirror is one flat folder holding the latest release's files as they are on GitHub, at
+//! `{arena}/api/downloads/code-arena-releases/{name}`; its version is read from the archives' names in its signed
+//! `SHA256SUMS` (all must agree). It is asked only when this program has Code Arena's release key ([`super::signed`]).
+//!
+//! With a release key, the `SHA256SUMS` from either must be signed with it, checked over its exact bytes before
+//! anything in it is read; without one, GitHub's is taken as before, and its check catches a broken download, not a
+//! release replaced with its list. Either way the archive must have its line in `SHA256SUMS` and match it, and the
+//! package's folder must be named for the version, which must be newer than this one.
+//!
+//! The requests carry nothing of the person's: a client of their own, never the Arena's (no key, no cookies, no
+//! referrer), with a user agent that names no version; short time limits and capped sizes. GitHub's: https only,
+//! the system's CAs, redirects followed only to GitHub's own hosts. The mirror's: the Arena's own address only, https
+//! (http only on this computer), the CA trusted for the Arena too, and no redirect followed at all.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -19,8 +26,26 @@ use std::time::Duration;
 use reqwest::{StatusCode, Url};
 use sha2::{Digest, Sha256};
 
+use super::signed::Signing;
+
 /// Code Arena's repository on GitHub, whose releases are asked.
 pub const GITHUB: &str = "https://github.com/Binchitects/code-arena";
+
+/// Where under an Arena's address its mirror of the releases is.
+pub const MIRROR: &str = "/api/downloads/code-arena-releases";
+
+/// The systems a release builds for (`.github/workflows/release.yml`), the -static ones first: their names end as
+/// the others' do.
+const RIDS: &[&str] = &[
+    "linux-x64-static",
+    "linux-arm64-static",
+    "linux-x64",
+    "linux-arm64",
+    "osx-arm64",
+    "osx-x64",
+    "win-x64",
+    "win-arm64",
+];
 
 /// The hosts a request to GitHub's releases may be sent on to: github.com itself and where it was seen to keep the
 /// assets (December 2026). Another is refused, and the update with it.
@@ -43,18 +68,110 @@ const MOST_FILE: u64 = 1024 * 1024 * 1024;
 /// How many redirects are followed.
 const HOPS: usize = 5;
 
-/// Where the releases are asked: GitHub, or (for tests only) a server on this computer.
+/// Where the releases are asked: GitHub (or, for tests only, a server on this computer standing in for it), or an
+/// Arena's mirror of them.
 #[derive(Debug, Clone)]
 pub struct Releases {
     base: Url,
-    /// A test's server: only its own address is asked, over http too.
+    /// On this computer: only its own address is asked, over http too.
     local: bool,
+    origin: Origin,
+    /// The CAs trusted for the mirror besides the system's (the Arena's, `ARENA_CA_CERT`), as PEM.
+    ca: Option<Vec<u8>>,
+    /// The release keys `SHA256SUMS` is checked with.
+    signing: Signing,
+}
+
+/// Which releases these are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    GitHub,
+    Mirror,
+}
+
+/// Why an update from one place did not happen: what is said, and whether the other place may still serve it
+/// (nothing here was changed: the release could not be had, or was refused).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub said: String,
+    pub elsewhere: bool,
+}
+
+impl Failure {
+    fn here(said: impl Into<String>) -> Self {
+        Self { said: said.into(), elsewhere: false }
+    }
+
+    fn fetch(said: impl Into<String>) -> Self {
+        Self { said: said.into(), elsewhere: true }
+    }
 }
 
 impl Releases {
     /// Code Arena's releases on GitHub.
     pub fn github() -> Self {
-        Self { base: Url::parse(GITHUB).expect("the address is valid"), local: false }
+        Self {
+            base: Url::parse(GITHUB).expect("the address is valid"),
+            local: false,
+            origin: Origin::GitHub,
+            ca: None,
+            signing: Signing::compiled(),
+        }
+    }
+
+    /// The mirror of the releases of the Arena at `arena` (its address, as signed in to), trusting `ca` too: https,
+    /// or http on this computer only. Why not, when the address is neither.
+    pub fn mirror(arena: &str, ca: Option<&Path>) -> Result<Self, String> {
+        let base = Url::parse(&format!("{}{MIRROR}", arena.trim_end_matches('/')))
+            .map_err(|e| format!("Your Arena's address ({arena}) is not one its mirror can be asked at: {e}"))?;
+        let local = loopback(&base);
+        if base.scheme() != "https" && !(local && base.scheme() == "http") {
+            return Err(format!(
+                "Your Arena's mirror of the releases is not asked: the Arena's address ({arena}) is not https."
+            ));
+        }
+        if !base.username().is_empty() || base.password().is_some() || base.query().is_some() {
+            return Err(format!("Your Arena's mirror of the releases is not asked: {arena} is no plain address."));
+        }
+        let ca = match ca {
+            Some(f) => Some(std::fs::read(f).map_err(|e| {
+                format!(
+                    "Your Arena's mirror of the releases is not asked: the CA {} could not be read ({e}).",
+                    f.display()
+                )
+            })?),
+            None => None,
+        };
+        Ok(Self { base, local, origin: Origin::Mirror, ca, signing: Signing::compiled() })
+    }
+
+    /// The same releases, checked with `signing` instead of the keys compiled in (tests, with keys of their own).
+    #[cfg(test)]
+    pub fn with_signing(mut self, signing: Signing) -> Self {
+        self.signing = signing;
+        self
+    }
+
+    /// Which releases these are.
+    #[cfg(test)]
+    pub fn origin(&self) -> Origin {
+        self.origin
+    }
+
+    /// Where they are, in words: "GitHub", "your Arena's mirror of the releases".
+    pub fn who(&self) -> &'static str {
+        match self.origin {
+            Origin::GitHub => "GitHub",
+            Origin::Mirror => "your Arena's mirror of the releases",
+        }
+    }
+
+    /// As [`Self::who`], at the start of a sentence.
+    fn subject(&self) -> &'static str {
+        match self.origin {
+            Origin::GitHub => "GitHub",
+            Origin::Mirror => "Your Arena's mirror of the releases",
+        }
     }
 
     /// GitHub's, unless the environment names a server on this computer (`CODE_ARENA_UPDATE_RELEASES`, for tests):
@@ -66,13 +183,13 @@ impl Releases {
     /// A server on this computer (`http://127.0.0.1:PORT`) standing in for GitHub, or None for any other address.
     pub fn local(base: &str) -> Option<Self> {
         let base = Url::parse(base.trim_end_matches('/')).ok()?;
-        let loopback = match base.host() {
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-            None => false,
-        };
-        (loopback && matches!(base.scheme(), "http" | "https")).then_some(Self { base, local: true })
+        (loopback(&base) && matches!(base.scheme(), "http" | "https")).then_some(Self {
+            base,
+            local: true,
+            origin: Origin::GitHub,
+            ca: None,
+            signing: Signing::compiled(),
+        })
     }
 
     /// The address under the repository's (`releases/latest`).
@@ -81,10 +198,17 @@ impl Releases {
         Url::parse(&format!("{base}/{rest}")).map_err(|e| format!("{rest} is no address: {e}"))
     }
 
-    /// Whether a request may go to `url`: GitHub's hosts over https (a test's server: its own address only).
+    /// Whether a request may go to `url`: GitHub's hosts over https (a test's server: its own address only); the
+    /// mirror's own folder only.
     pub fn allowed(&self, url: &Url) -> bool {
         if !url.username().is_empty() || url.password().is_some() {
             return false;
+        }
+        if self.origin == Origin::Mirror {
+            return url.scheme() == self.base.scheme()
+                && url.host() == self.base.host()
+                && url.port_or_known_default() == self.base.port_or_known_default()
+                && url.path().starts_with(&format!("{}/", self.base.path().trim_end_matches('/')));
         }
         if self.local {
             return url.scheme() == self.base.scheme()
@@ -96,21 +220,29 @@ impl Releases {
             && url.host_str().is_some_and(|h| HOSTS.contains(&h))
     }
 
-    /// A client of its own: no key, no cookies, no referrer, the system's CAs only, no redirect followed by itself.
+    /// A client of its own: no key, no cookies, no referrer, no redirect followed by itself; the system's CAs (and,
+    /// for the mirror, the Arena's).
     fn client(&self) -> Result<reqwest::Client, String> {
-        reqwest::Client::builder()
+        let mut b = reqwest::Client::builder()
             .user_agent(AGENT)
             .redirect(reqwest::redirect::Policy::none())
             .referer(false)
             .cookie_store(false)
             .https_only(!self.local)
             .connect_timeout(CONNECT)
-            .use_rustls_tls()
-            .build()
-            .map_err(|e| format!("GitHub could not be asked: {e}"))
+            .use_rustls_tls();
+        if let Some(pem) = &self.ca {
+            let certs = reqwest::Certificate::from_pem_bundle(pem).map_err(|e| {
+                format!("{} could not be asked: the Arena's CA could not be read ({e}).", self.subject())
+            })?;
+            for c in certs {
+                b = b.add_root_certificate(c);
+            }
+        }
+        b.build().map_err(|e| format!("{} could not be asked: {e}", self.subject()))
     }
 
-    /// The latest release's version, from where `releases/latest` sends a browser (`…/releases/tag/v1.6.0`).
+    /// The latest release's version, from where GitHub's `releases/latest` sends a browser (`…/releases/tag/v1.6.0`).
     pub async fn latest(&self) -> Result<String, String> {
         let client = self.client()?;
         let url = self.at("releases/latest")?;
@@ -130,8 +262,17 @@ impl Releases {
         version.map(str::to_string).ok_or_else(|| "GitHub's latest release is not one of Code Arena's versions.".into())
     }
 
-    /// An answer to GET `url`, following redirects to the allowed hosts only.
-    async fn get(&self, client: &reqwest::Client, mut url: Url) -> Result<reqwest::Response, String> {
+    /// Where a file of release `version` is: GitHub's `releases/download/v{version}/{name}`, the mirror's `{name}`.
+    fn file(&self, version: &str, name: &str) -> Result<Url, String> {
+        match self.origin {
+            Origin::GitHub => self.at(&format!("releases/download/v{version}/{name}")),
+            Origin::Mirror => self.at(name),
+        }
+    }
+
+    /// The answer to GET `url` (Ok(None): it is not there, 404), following GitHub's redirects to its own hosts only,
+    /// and none of the mirror's.
+    async fn get(&self, client: &reqwest::Client, mut url: Url) -> Result<Option<reqwest::Response>, String> {
         for _ in 0..=HOPS {
             if !self.allowed(&url) {
                 return Err(format!(
@@ -142,32 +283,74 @@ impl Releases {
             }
             let res = tokio::time::timeout(ANSWER, client.get(url.clone()).send())
                 .await
-                .map_err(|_| "GitHub did not answer in time.".to_string())?
-                .map_err(|e| format!("GitHub could not be asked: {}", ca_net::explain(&e)))?;
+                .map_err(|_| format!("{} did not answer in time.", self.subject()))?
+                .map_err(|e| format!("{} could not be asked: {}", self.subject(), ca_net::explain(&e)))?;
+            if res.status().is_redirection() && self.origin == Origin::Mirror {
+                return Err(format!(
+                    "Your Arena's mirror of the releases sent {} elsewhere ({}): that is not followed, and nothing \
+                     changed.",
+                    name_in(&url),
+                    res.status().as_u16()
+                ));
+            }
             if let Some(next) = moved_to(&url, &res) {
                 url = next;
                 continue;
             }
-            if res.status() == StatusCode::OK {
-                return Ok(res);
-            }
-            return Err(format!("GitHub answered {} for {}: nothing changed.", res.status().as_u16(), name_in(&url)));
+            return match res.status() {
+                StatusCode::OK => Ok(Some(res)),
+                StatusCode::NOT_FOUND => Ok(None),
+                s => Err(format!("{} answered {} for {}: nothing changed.", self.subject(), s.as_u16(), name_in(&url))),
+            };
         }
         Err("GitHub sent the download on too many times: nothing changed.".into())
     }
 
-    /// The release's `SHA256SUMS`.
-    pub async fn sums(&self, version: &str) -> Result<String, String> {
+    /// A small file of release `version` (`SHA256SUMS`, its signature), whole, at most `most` bytes; None when it is
+    /// not there.
+    async fn small(&self, version: &str, name: &str, most: u64) -> Result<Option<Vec<u8>>, String> {
         let client = self.client()?;
-        let mut res = self.get(&client, self.at(&format!("releases/download/v{version}/SHA256SUMS"))?).await?;
+        let Some(mut res) = self.get(&client, self.file(version, name)?).await? else { return Ok(None) };
         let mut all = Vec::new();
-        while let Some(piece) = next_piece(&mut res).await? {
+        while let Some(piece) = next_piece(&mut res, self.subject()).await? {
             all.extend_from_slice(&piece);
-            if all.len() as u64 > MOST_SUMS {
-                return Err("The release's SHA256SUMS is larger than such a list is: nothing changed.".into());
+            if all.len() as u64 > most {
+                return Err(format!("The release's {name} is larger than such a file is: nothing changed."));
             }
         }
-        String::from_utf8(all).map_err(|_| "The release's SHA256SUMS is not text: nothing changed.".into())
+        Ok(Some(all))
+    }
+
+    /// The release's `SHA256SUMS`, checked against its signature (`SHA256SUMS.sig`) with the release keys before it is
+    /// read: and whether it was (false: there is no key to check with, and the releases are GitHub's).
+    pub async fn sums(&self, version: &str) -> Result<(String, bool), String> {
+        if self.origin == Origin::Mirror && !self.signing.has_keys() {
+            return Err(no_key_said());
+        }
+        let Some(sums) = self.small(version, "SHA256SUMS", MOST_SUMS).await? else {
+            return Err(match self.origin {
+                Origin::GitHub => "GitHub answered 404 for SHA256SUMS: nothing changed.".into(),
+                Origin::Mirror => "Your Arena keeps no mirror of Code Arena's releases (it answered 404).".into(),
+            });
+        };
+        let signature = match self.signing {
+            Signing::Absent => None,
+            _ => self.small(version, "SHA256SUMS.sig", super::signed::MOST_SIGNATURE).await?,
+        };
+        let signed = self.signing.check(&sums, signature.as_deref(), self.who())?;
+        let text = String::from_utf8(sums)
+            .map_err(|_| "The release's SHA256SUMS is not text: nothing changed.".to_string())?;
+        Ok((text, signed))
+    }
+
+    /// The version of the mirror's release, read from the archives' names in its signed `SHA256SUMS` (they must all be
+    /// of one version), when it has an archive for `rid`; or why it has none to offer.
+    pub async fn listed_version(&self, rid: &str) -> Result<String, String> {
+        let (sums, _) = self.sums("").await?;
+        let version = one_version(&sums)?;
+        listed(&sums, &asset(&version, rid))
+            .map_err(|_| format!("{} holds Code Arena {version}, but no build of it for {rid}.", self.subject()))?;
+        Ok(version)
     }
 
     /// A file of the release's, written to `to` as it comes: its length and SHA-256. `progress` is given the
@@ -180,7 +363,9 @@ impl Releases {
         mut progress: impl FnMut(u8),
     ) -> Result<(u64, String), String> {
         let client = self.client()?;
-        let mut res = self.get(&client, self.at(&format!("releases/download/v{version}/{name}"))?).await?;
+        let Some(mut res) = self.get(&client, self.file(version, name)?).await? else {
+            return Err(format!("{} answered 404 for {name}: nothing changed.", self.subject()));
+        };
         let said = res.content_length();
         let too_large = || format!("{name} is larger than a Code Arena build is: nothing changed.");
         if said.is_some_and(|n| n > MOST_ARCHIVE) {
@@ -190,7 +375,7 @@ impl Releases {
         let mut file = std::fs::File::create(to).map_err(unwritten)?;
         let (mut hash, mut length) = (Sha256::new(), 0u64);
         progress(0);
-        while let Some(piece) = next_piece(&mut res).await? {
+        while let Some(piece) = next_piece(&mut res, self.subject()).await? {
             length += piece.len() as u64;
             if length > MOST_ARCHIVE {
                 return Err(too_large());
@@ -220,18 +405,66 @@ fn name_in(url: &Url) -> String {
     url.path_segments().and_then(|mut s| s.next_back()).unwrap_or_default().to_string()
 }
 
-/// The answer's next piece, within [`PIECE`].
-async fn next_piece(res: &mut reqwest::Response) -> Result<Option<Vec<u8>>, String> {
+/// The answer's next piece, within [`PIECE`]; `who` sent it.
+async fn next_piece(res: &mut reqwest::Response, who: &str) -> Result<Option<Vec<u8>>, String> {
     let piece = tokio::time::timeout(PIECE, res.chunk())
         .await
-        .map_err(|_| "GitHub stopped sending the download: nothing changed. Try again in a moment.".to_string())?
+        .map_err(|_| format!("{who} stopped sending the download: nothing changed. Try again in a moment."))?
         .map_err(|e| {
             format!(
-                "GitHub stopped sending the download ({}): nothing changed. Try again in a moment.",
+                "{who} stopped sending the download ({}): nothing changed. Try again in a moment.",
                 ca_net::explain(&e)
             )
         })?;
     Ok(piece.map(|p| p.to_vec()))
+}
+
+/// Whether an address is this computer's.
+fn loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
+
+/// What is said when the mirror would be asked by a program with no release key.
+pub fn no_key_said() -> String {
+    "Your Arena's mirror of the releases is not used: this Code Arena has no release key to check that a release is \
+     Code Arena's."
+        .into()
+}
+
+/// The version of an archive's name (`code-arena-{version}-{rid}.tar.gz` or `.zip`, of a system a release builds
+/// for), or None for any other name.
+fn archive_version(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("code-arena-")?;
+    let rest = rest.strip_suffix(".tar.gz").or_else(|| rest.strip_suffix(".zip"))?;
+    RIDS.iter().find_map(|rid| rest.strip_suffix(rid).and_then(|v| v.strip_suffix('-')))
+}
+
+/// The one version the archives `SHA256SUMS` lists are of, or why there is none.
+pub fn one_version(sums: &str) -> Result<String, String> {
+    let mut versions: Vec<&str> = Vec::new();
+    for line in sums.lines() {
+        let line = line.trim_end_matches('\r');
+        let Some((_, rest)) = line.split_once(' ') else { continue };
+        let Some(file) = rest.strip_prefix(' ').or_else(|| rest.strip_prefix('*')) else { continue };
+        if let Some(v) = archive_version(file)
+            && !versions.contains(&v)
+        {
+            versions.push(v);
+        }
+    }
+    match versions.as_slice() {
+        [] => Err("The release's SHA256SUMS lists no Code Arena archive.".into()),
+        [v] if super::version_ok(v) => Ok(v.to_string()),
+        [v] => Err(format!("The release's SHA256SUMS lists archives of {v}, which is not a version.")),
+        _ => {
+            Err(format!("The release's SHA256SUMS lists archives of more than one version ({}).", versions.join(", ")))
+        }
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -614,49 +847,70 @@ impl Drop for Staging {
     }
 }
 
-/// The release `version` (the latest, as [`Releases::latest`] found it) put in place of `exe` and of the IDE's
-/// launcher and app beside it: downloaded beside it, checked against the release's `SHA256SUMS`, unpacked and
-/// swapped in together. What it did, or why it did not (nothing is changed then).
+/// The release `version` (as [`Releases::latest`] or [`Releases::listed_version`] found it) put in place of `exe`
+/// and of the IDE's launcher and app beside it: downloaded beside it, checked against the release's `SHA256SUMS`
+/// (itself checked against its signature first, when there is a release key), unpacked and swapped in together.
+/// What it did, or why it did not (nothing is changed then).
+#[cfg(test)]
 pub async fn install(
     releases: &Releases,
     version: &str,
     exe: &Path,
     current: &str,
     rid: &str,
-    mut progress: impl FnMut(&str, u8),
+    progress: impl FnMut(&str, u8),
 ) -> Result<super::Installed, String> {
-    super::replaceable(exe)?;
+    install_or_say(releases, version, exe, current, rid, progress).await.map_err(|f| f.said)
+}
+
+/// As [`install`], saying whether the other place may still serve the release.
+pub async fn install_or_say(
+    releases: &Releases,
+    version: &str,
+    exe: &Path,
+    current: &str,
+    rid: &str,
+    mut progress: impl FnMut(&str, u8),
+) -> Result<super::Installed, Failure> {
+    super::replaceable(exe).map_err(Failure::here)?;
     let version = version.to_string();
     if !super::version_ok(&version) || !super::newer(&version, current) {
-        return Err(format!("Code Arena {current} is the newest on GitHub."));
+        return Err(Failure::here(format!("Code Arena {current} is the newest on {}.", releases.who())));
     }
     let name = asset(&version, rid);
-    let want = listed(&releases.sums(&version).await?, &name)?;
-    let dir = exe.parent().ok_or("This program's folder is not known: nothing changed.")?;
+    let (sums, signed) = releases.sums(&version).await.map_err(Failure::fetch)?;
+    let want = listed(&sums, &name).map_err(Failure::fetch)?;
+    let dir = exe.parent().ok_or(Failure::here("This program's folder is not known: nothing changed."))?;
     let staging = Staging(dir.join(format!(".code-arena-update-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&staging.0);
-    let unwritten = |e: std::io::Error| format!("{} could not be written ({e}): nothing changed.", dir.display());
+    let unwritten =
+        |e: std::io::Error| Failure::here(format!("{} could not be written ({e}): nothing changed.", dir.display()));
     std::fs::create_dir(&staging.0).map_err(unwritten)?;
     let archive = staging.0.join(&name);
-    let (_, sum) = releases.download(&version, &name, &archive, |pct| progress(&version, pct)).await?;
+    let (_, sum) =
+        releases.download(&version, &name, &archive, |pct| progress(&version, pct)).await.map_err(Failure::fetch)?;
     if sum != want {
-        return Err(format!(
+        return Err(Failure::fetch(format!(
             "{name} does not match the release's SHA256SUMS (its SHA-256 is {}…, the list's {}…): nothing changed.",
             &sum[..12],
             &want[..12]
-        ));
+        )));
     }
     let into = staging.0.join("unpacked");
     std::fs::create_dir(&into).map_err(unwritten)?;
-    let folder = unpack(&archive, &into, &version, rid)?;
-    replace(&folder, dir, rid)?;
-    Ok(super::Installed {
-        said: format!(
+    let folder = unpack(&archive, &into, &version, rid).map_err(Failure::fetch)?;
+    replace(&folder, dir, rid).map_err(Failure::here)?;
+    let said = match (releases.origin, signed) {
+        (Origin::GitHub, false) => format!(
             "Code Arena {current} → {version}, from GitHub, checked against the release's SHA256SUMS (it is not \
              signed): restart to run it."
         ),
-        version,
-    })
+        (origin, _) => format!(
+            "Code Arena {current} → {version}, from {}, signed with Code Arena's release key: restart to run it.",
+            if origin == Origin::GitHub { "GitHub" } else { "your Arena's mirror of the releases" }
+        ),
+    };
+    Ok(super::Installed { said, version })
 }
 
 #[cfg(test)]

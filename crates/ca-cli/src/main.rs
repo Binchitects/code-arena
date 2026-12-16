@@ -266,6 +266,14 @@ enum Command {
         #[arg(long, value_delimiter = ',')]
         take: Vec<String>,
     },
+    /// Asks for a newer Code Arena as the IDE's Check for Updates does (your Arena, GitHub, your Arena's mirror of the
+    /// releases, as the update.* settings let) and puts it in place, with the IDE's launcher beside it; with --check,
+    /// only says what it found.
+    Update {
+        /// Only say whether there is a newer Code Arena, and where from; change nothing.
+        #[arg(long)]
+        check: bool,
+    },
     /// The version, the licence and the source.
     Version,
     /// Code Arena in the desktop, with its icon: its shortcuts (the desktop, the Start menu or applications menu) and
@@ -579,6 +587,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             Ok(code)
         }
         Some(Command::Pet) => instance::pet(&app.paths.data),
+        Some(Command::Update { check }) => ide_update::command(&app, check).await,
         Some(Command::Install) => desktop::command(true),
         Some(Command::Uninstall) => desktop::command(false),
         Some(Command::Version) => {

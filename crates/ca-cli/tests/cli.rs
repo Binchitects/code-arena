@@ -199,9 +199,39 @@ async fn doctor_tells_an_8_0_arena_by_its_answers() {
     assert!(stdout.contains("updates   This Arena ("), "{stdout}");
     assert!(stdout.contains("serves no Code Arena builds"), "{stdout}");
     assert!(stdout.contains("https://github.com/Binchitects/code-arena/releases"), "{stdout}");
+    // The test's program runs from its build folder: the Arena's mirror of the releases is not asked, and is said so.
+    assert!(stdout.contains("  mirror    Not asked: this Code Arena runs from its build folder."), "{stdout}");
+    assert!(stdout.contains("  release   "), "{stdout}");
+    let asked = arena.received_requests().await.expect("kept");
+    assert!(!asked.iter().any(|r| r.url.path().starts_with("/api/downloads/code-arena-releases")), "mirror asked");
     // What it learned is kept for the next start.
     let servers = home.path().join("data/servers");
     assert_eq!(std::fs::read_dir(servers).expect("kept").count(), 1);
+}
+
+#[tokio::test]
+async fn update_asks_as_check_for_updates_does_and_from_a_build_folder_changes_nothing() {
+    // Arena 8.2 and later serve no builds of their own; a mirror of the releases is there.
+    let arena = MockServer::start().await;
+    Mock::given(path("/api/downloads/code-arena")).respond_with(ResponseTemplate::new(404)).mount(&arena).await;
+    Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_string("x")).mount(&arena).await;
+    let home = tempfile::tempdir().expect("home");
+    for args in [&["update", "--check"][..], &["update"][..]] {
+        let out = code_arena(home.path())
+            .args(args)
+            .env("ARENA_URL", arena.uri())
+            .env("ARENA_API_KEY", "sk-test-only")
+            .output()
+            .expect("runs");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(stderr.contains("serves no Code Arena builds"), "{args:?}: {stderr}");
+        assert!(stderr.contains("GitHub is not asked: this Code Arena runs from its build folder."), "{stderr}");
+    }
+    let asked = arena.received_requests().await.expect("kept");
+    assert!(asked.iter().all(|r| r.url.path() == "/api/downloads/code-arena"), "only the Arena's own builds");
+    let help = code_arena(home.path()).args(["update", "--help"]).output().expect("runs");
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--check"));
 }
 
 #[test]

@@ -416,6 +416,7 @@ pub async fn doctor_to(
             "\n  updates   Not signed in to an Arena. {}",
             crate::ide_update::fallback_said(&update_policy(app))
         ));
+        say(format!("  release   {}", crate::ide_update::key_said()));
         if providers.is_empty() {
             say(
                 "\nNothing to ask a model of yet: code-arena login --url https://YOUR-ARENA (the managed edition), or code-arena login --provider NAME (standalone: your own key)."
@@ -488,6 +489,9 @@ pub async fn doctor_to(
         Ok(Err(e)) => say(format!("  updates   {}", ui.red(&e.to_string()))),
         Err(_) => say(format!("  updates   {}", ui.red("Arena did not answer in time"))),
     }
+    // Asked here whatever GitHub says: what the mirror holds is what it would give when GitHub cannot.
+    say(format!("  mirror    {}", crate::ide_update::mirror_said(arena.base(), app.ca(), &update_policy(app)).await));
+    say(format!("  release   {}", crate::ide_update::key_said()));
     say(format!("\n{}", ui.bold("What this Arena has")));
     let stamp = arena.settings_stamp().await;
     match arena.capabilities().await {

@@ -19,12 +19,16 @@
 //! are of the Code Arena it shipped then, numbered as itself, and are never offered ([`other_client`]). An Arena
 //! that answers 404 serves none (Arena 8.2 and later): then, and when no Arena is signed in, Code Arena's releases
 //! on GitHub are asked instead ([`github`]), once a day, unless `update.github` (or `update.check`) is off, the
-//! Arena's signing CA is kept beside the program (its builds must be signed, and GitHub's are not), or it runs from
-//! its build folder. An offer from GitHub says so (`source: "github"` in `update_checked`), and `update_install`
-//! finds the source again by itself. Any other answer (401, 403, 5xx, no answer in time, no network) is never a
-//! reason to ask GitHub. When GitHub is not asked, whoever asks is told so and where the releases are
-//! ([`serves_none`]), and so is someone who did not, once for each Arena (`no_builds` in `update-check.json`),
-//! never daily.
+//! Arena's signing CA is kept beside the program (its builds must be signed by it), or it runs from its build
+//! folder. GitHub's answer stands when it gives one ("nothing newer" too). When GitHub cannot be asked or reached,
+//! the signed-in Arena's mirror of the releases is asked ([`github::MIRROR`]), unless `update.arena` is off, the
+//! signing CA is beside the program, it runs from its build folder, or it has no release key ([`signed`]): the
+//! mirror's releases must be signed with that key, and so must GitHub's once it has one. An offer says where it
+//! comes from (`source: "github"` or `"mirror"` in `update_checked`), and `update_install` finds the source again by
+//! itself: when GitHub's download fails, the same version from the mirror. Any other answer of the Arena's own (401,
+//! 403, 5xx, no answer in time, no network) is never a reason to ask GitHub or the mirror. When nothing is asked,
+//! whoever asks is told so and where the releases are ([`serves_none`]), and so is someone who did not, once for
+//! each Arena (`no_builds` in `update-check.json`), never daily.
 //!
 //! The signing CA is the one the installer kept beside the program, `code-arena-signing-ca.pem` (PEM); without
 //! it, the CA this machine trusts for Arena (`ARENA_CA_CERT`, the connection's); without that, the system's.
@@ -43,6 +47,7 @@ use sha2::{Digest, Sha256};
 use crate::ide_ext::{Area, Rule, Shared, send};
 
 pub mod github;
+pub mod signed;
 
 use github::Releases;
 
@@ -177,6 +182,8 @@ pub enum Source {
     Arena,
     /// Code Arena's releases on GitHub ([`github`]).
     GitHub,
+    /// The signed-in Arena's mirror of those releases ([`github::MIRROR`]).
+    Mirror,
 }
 
 impl Source {
@@ -185,7 +192,13 @@ impl Source {
         match self {
             Source::Arena => "arena",
             Source::GitHub => "github",
+            Source::Mirror => "mirror",
         }
+    }
+
+    /// Code Arena's own releases, from GitHub or the mirror.
+    fn releases(self) -> bool {
+        matches!(self, Source::GitHub | Source::Mirror)
     }
 }
 
@@ -204,6 +217,11 @@ pub struct Policy {
     pub asked: bool,
     /// This process drives a window on another computer (`ide --stdio`): updates are that computer's business.
     pub serving: bool,
+    /// `update.arena`: off, the Arena's mirror of the releases is never asked.
+    pub mirror: bool,
+    /// This program has a release key (or a key file it could not read, which then refuses every release): without
+    /// one, the mirror is never asked.
+    pub signed: bool,
 }
 
 impl Policy {
@@ -216,6 +234,8 @@ impl Policy {
             built_here: exe.is_none_or(crate::log::built_here),
             asked,
             serving: false,
+            mirror: settings.bool(&ca_settings::schema::UPDATE_ARENA),
+            signed: signed::Signing::compiled() != signed::Signing::Absent,
         }
     }
 
@@ -228,14 +248,46 @@ impl Policy {
         } else if self.pinned {
             Some(format!(
                 "GitHub is not asked: this Code Arena takes only builds signed by your Arena's CA ({SIGNING_CA_FILE} \
-                 is beside it), and the builds on GitHub are not signed. Install a newer one from {RELEASES} by hand, \
-                 or ask your admin."
+                 is beside it), and the builds on GitHub are not signed by it. Install a newer one from {RELEASES} by \
+                 hand, or ask your admin."
             ))
         } else if self.built_here {
             Some("GitHub is not asked: this Code Arena runs from its build folder.".into())
         } else {
             None
         }
+    }
+
+    /// Why the Arena's mirror of the releases is not asked, in a sentence, or None when it may be (an Arena signed
+    /// in to, and GitHub not asked or not reached). The reasons GitHub is not asked for too are not said again.
+    pub fn mirror_barred(&self) -> Option<String> {
+        if self.pinned || self.built_here {
+            Some(String::new())
+        } else if !self.mirror {
+            Some("Your Arena's mirror of the releases is not asked: update.arena is off.".into())
+        } else if !self.signed {
+            Some(github::no_key_said())
+        } else {
+            None
+        }
+    }
+}
+
+/// Where a look asks: the Arena signed in to (None: none is), GitHub's releases, and the Arena's mirror of them (or
+/// why it cannot be asked at its address).
+pub struct Sources<'a> {
+    pub arena: Option<&'a ca_arena::ArenaClient>,
+    pub github: &'a Releases,
+    pub mirror: Option<&'a Result<Releases, String>>,
+    /// This program's system, whose build the mirror must hold.
+    pub rid: &'a str,
+}
+
+impl Sources<'_> {
+    /// The mirror, when there is one to ask and `policy` lets it be asked.
+    fn mirror(&self, policy: &Policy) -> Option<&Releases> {
+        policy.mirror_barred().is_none().then_some(())?;
+        self.mirror.and_then(|m| m.as_ref().ok())
     }
 }
 
@@ -247,20 +299,25 @@ pub enum Look {
     Off,
     /// The Arena answered with its builds: it is the only source.
     Arena(ca_arena::downloads::Builds),
-    /// The Arena serves none, or none is signed in: GitHub's latest version, or why it is not known.
+    /// The Arena serves none, or none is signed in: GitHub's latest version, or why it is not known (the mirror was
+    /// not asked: with GitHub's answer it is not needed; without, it could not be).
     GitHub(Result<String, String>),
+    /// GitHub could not be asked or reached (`github`: why): the version of the Arena's mirror of the releases, or
+    /// why it is not known.
+    Mirror { version: Result<String, String>, github: String },
     /// The Arena serves none (`none_served`), or none is signed in, and GitHub is not asked, for `why`.
     Barred { none_served: bool, why: String },
     /// The Arena could not be asked (a refused key, 403, 5xx, no answer in time, no network): GitHub is not asked.
     Failed(String),
 }
 
-/// Asks the Arena, and GitHub only when the Arena answers 404 or none is signed in and `policy` lets it.
-pub async fn look(arena: Option<&ca_arena::ArenaClient>, releases: &Releases, policy: Policy, wait: Duration) -> Look {
+/// Asks the Arena; when it answers 404 or none is signed in, GitHub when `policy` lets it; and when GitHub is not
+/// asked or not reached, the Arena's mirror of the releases when `policy` lets it.
+pub async fn look(sources: &Sources<'_>, policy: Policy, wait: Duration) -> Look {
     if policy.serving || (!policy.check && !policy.asked) {
         return Look::Off;
     }
-    let none_served = match arena {
+    let none_served = match sources.arena {
         None => false,
         Some(a) => match tokio::time::timeout(wait, a.builds()).await {
             Ok(Ok(b)) => return Look::Arena(b),
@@ -269,10 +326,37 @@ pub async fn look(arena: Option<&ca_arena::ArenaClient>, releases: &Releases, po
             Err(_) => return Look::Failed("Arena did not answer in time: try again in a moment.".into()),
         },
     };
-    if let Some(why) = policy.github_barred() {
-        return Look::Barred { none_served, why };
+    let github = match policy.github_barred() {
+        None => match sources.github.latest().await {
+            Ok(v) => return Look::GitHub(Ok(v)),
+            Err(e) => Err(e),
+        },
+        Some(why) => Ok(why),
+    };
+    let not_mirror = match (sources.arena, policy.mirror_barred()) {
+        (None, _) => None,
+        (Some(_), Some(why)) => Some(why).filter(|w| !w.is_empty()),
+        (Some(_), None) => match sources.mirror {
+            Some(Ok(m)) => {
+                let version = m.listed_version(sources.rid).await;
+                return Look::Mirror { version, github: github.unwrap_or_else(|e| e) };
+            }
+            Some(Err(why)) => Some(why.clone()),
+            None => None,
+        },
+    };
+    match github {
+        Err(e) => Look::GitHub(Err(join(&e, not_mirror.as_deref()))),
+        Ok(why) => Look::Barred { none_served, why: join(&why, not_mirror.as_deref()) },
     }
-    Look::GitHub(releases.latest().await)
+}
+
+/// Two sentences said as one.
+fn join(a: &str, b: Option<&str>) -> String {
+    match b {
+        Some(b) if !b.is_empty() => format!("{a} {b}"),
+        _ => a.to_string(),
+    }
 }
 
 /// What is said, when GitHub is not asked, of the Arena at `arena` (None: none signed in).
@@ -285,12 +369,23 @@ fn barred_said(arena: Option<&str>, none_served: bool, current: &str, why: &str)
 
 /// Where updates come from when the Arena serves none, or none is signed in, in a sentence (`code-arena doctor`).
 pub fn fallback_said(policy: &Policy) -> String {
-    policy.github_barred().unwrap_or_else(|| {
-        format!(
-            "Updates come from {RELEASES} instead, asked once a day: those builds are not signed by your Arena, \
-             and are checked against the release's SHA256SUMS."
-        )
-    })
+    let github = policy.github_barred().unwrap_or_else(|| {
+        if policy.signed {
+            format!(
+                "Updates come from {RELEASES} instead, asked once a day: a release must be signed with Code Arena's \
+                 release key, which is checked before it is installed."
+            )
+        } else {
+            format!(
+                "Updates come from {RELEASES} instead, asked once a day: those builds are not signed by your Arena, \
+                 and are checked against the release's SHA256SUMS."
+            )
+        }
+    });
+    match policy.mirror_barred() {
+        None => format!("{github} When GitHub cannot be reached, your Arena's mirror of the releases is asked."),
+        Some(why) => join(&github, Some(&why)),
+    }
 }
 
 /// This program's system, as Arena names its builds (the release's names: linux-x64, linux-x64-static, osx-arm64,
@@ -388,13 +483,27 @@ pub fn offered(b: &ca_arena::downloads::Builds, arena: &str, current: &str, rid:
     }
 }
 
-/// What a newer build means for the person, in one line: from where, and (from GitHub) that it is not signed.
+/// What a newer build means for the person, in one line: from where, and (from GitHub, with no release key) that
+/// it is not signed.
 pub fn said(version: &str, current: &str, source: Source) -> String {
+    said_as(version, current, source, signed::Signing::compiled().has_keys())
+}
+
+/// As [`said`], for a program with (`signed`) or without a release key.
+fn said_as(version: &str, current: &str, source: Source, signed: bool) -> String {
     match source {
         Source::Arena => format!("Code Arena {version} is available from Arena (this is {current})."),
-        Source::GitHub => format!(
+        Source::GitHub if !signed => format!(
             "Code Arena {version} is available from GitHub (this is {current}). It is not signed by your Arena: it \
              is checked only against the release's SHA256SUMS."
+        ),
+        Source::GitHub => format!(
+            "Code Arena {version} is available from GitHub (this is {current}). Its release must be signed with \
+             Code Arena's release key, which is checked before it is installed."
+        ),
+        Source::Mirror => format!(
+            "Code Arena {version} is available from your Arena's mirror of the releases (this is {current}). Its \
+             release is signed with Code Arena's release key, which is checked before it is installed."
         ),
     }
 }
@@ -407,6 +516,10 @@ async fn check(me: &Updates, sh: &Shared, asked: bool) {
     let policy = me.policy(sh, asked);
     let arena = sh.arena.as_ref();
     let base = arena.map(|a| a.base().to_string());
+    let github = Releases::from_env(sh.settings.env());
+    let mirror = arena.map(|a| Releases::mirror(a.base(), sh.ca.as_deref()));
+    let rid = rid();
+    let sources = Sources { arena, github: &github, mirror: mirror.as_ref(), rid: &rid };
     let mut error = None;
     let mut source = Source::Arena;
     // What GitHub said is kept only while GitHub may still be asked.
@@ -417,7 +530,7 @@ async fn check(me: &Updates, sh: &Shared, asked: bool) {
         }
         None => {
             let wait = if asked { Duration::from_secs(30) } else { WAIT };
-            match look(arena, &Releases::from_env(sh.settings.env()), policy, wait).await {
+            match look(&sources, policy, wait).await {
                 Look::Off => return,
                 Look::Arena(b) if other_client(&b.version) => {
                     keep(&file, now, None, None, Source::Arena, base.as_deref());
@@ -427,7 +540,7 @@ async fn check(me: &Updates, sh: &Shared, asked: bool) {
                     None
                 }
                 Look::Arena(b) => {
-                    let v = (newer(&b.version, current) && b.of(&rid()).is_some()).then_some(b.version);
+                    let v = (newer(&b.version, current) && b.of(&rid).is_some()).then_some(b.version);
                     keep(&file, now, v.as_deref(), None, Source::Arena, base.as_deref());
                     v
                 }
@@ -441,6 +554,18 @@ async fn check(me: &Updates, sh: &Shared, asked: bool) {
                     // A failure is kept for the day, and said only to whoever asked.
                     keep(&file, now, None, None, Source::GitHub, base.as_deref());
                     error = Some(e);
+                    None
+                }
+                Look::Mirror { version: Ok(v), .. } => {
+                    source = Source::Mirror;
+                    let v = newer(&v, current).then_some(v);
+                    keep(&file, now, v.as_deref(), None, Source::Mirror, base.as_deref());
+                    v
+                }
+                Look::Mirror { version: Err(e), github } => {
+                    // Kept for the day only once the mirror was asked too.
+                    keep(&file, now, None, None, Source::Mirror, base.as_deref());
+                    error = Some(format!("{github} {e}"));
                     None
                 }
                 Look::Barred { none_served: true, why } => {
@@ -571,6 +696,9 @@ fn kept(
     if source == Source::GitHub && policy.github_barred().is_some() {
         return None;
     }
+    if source == Source::Mirror && (arena.is_none() || policy.mirror_barred().is_some()) {
+        return None;
+    }
     Some((version.filter(|v| source != Source::Arena || !other_client(v)), source))
 }
 
@@ -584,7 +712,11 @@ fn recent(file: &Path, now: chrono::DateTime<chrono::Utc>, arena: Option<&str>) 
     }
     let at = chrono::DateTime::parse_from_rfc3339(v["checked"].as_str()?).ok()?;
     let age = now.signed_duration_since(at);
-    let source = if v["source"].as_str() == Some(Source::GitHub.name()) { Source::GitHub } else { Source::Arena };
+    // A source this version does not know (a later one's) is asked again.
+    let source = match v["source"].as_str() {
+        None => Source::Arena,
+        Some(s) => [Source::Arena, Source::GitHub, Source::Mirror].into_iter().find(|k| k.name() == s)?,
+    };
     (age >= chrono::TimeDelta::zero() && age < chrono::TimeDelta::days(1))
         .then(|| (v["version"].as_str().map(str::to_string), source))
 }
@@ -604,49 +736,17 @@ async fn install_now(me: &Updates, sh: &Shared) {
         }
     };
     let current = ca_core::VERSION;
-    let releases = Releases::from_env(sh.settings.env());
     let arena = sh.arena.as_ref();
-    let done = match look(arena, &releases, me.policy(sh, true), Duration::from_secs(30)).await {
-        Look::Arena(builds) => match arena {
-            Some(arena) => match trust(&exe, sh.ca.as_deref()) {
-                Ok(trust) => {
-                    crate::log::line(&format!("Updating Code Arena {current} from {}", arena.base()));
-                    install(arena, &builds, &exe, current, &rid(), &trust, UnixTime::now(), progress).await
-                }
-                Err(e) => Err(e),
-            },
-            None => Err("Not signed in to an Arena yet: nothing changed.".into()),
-        },
-        Look::GitHub(Ok(version)) => {
-            let shown = me.inner.lock().ok().and_then(|i| i.found.clone());
-            if informed(shown.as_ref(), &version) {
-                crate::log::line(&format!("Updating Code Arena {current} from {RELEASES}"));
-                github::install(&releases, &version, &exe, current, &rid(), progress).await
-            } else if newer(&version, current) {
-                // What was offered is not this: it is offered now, said as what it is, and the next click takes it.
-                let offer = said(&version, current, Source::GitHub);
-                me.found(Some((version.clone(), Source::GitHub)));
-                let error = format!("Nothing changed: the newer Code Arena is not the one offered before. {offer}");
-                send(&out, json!({"type": "update_done", "error": error}));
-                send(
-                    &out,
-                    json!({"type": "update_checked", "available": true, "version": version, "current": current,
-                           "said": offer, "source": Source::GitHub.name(), "asked": true}),
-                );
-                return;
-            } else {
-                Err(format!("Code Arena {current} is the newest on GitHub."))
-            }
-        }
-        Look::GitHub(Err(e)) | Look::Failed(e) => Err(e),
-        Look::Barred { none_served, why } => Err(barred_said(arena.map(|a| a.base()), none_served, current, &why)),
-        Look::Off if crate::remote_face::serving() => {
-            Err("This Code Arena drives a window on another computer: update Code Arena on that computer.".into())
-        }
-        Look::Off => Err("Nobody was asked for a newer Code Arena.".into()),
-    };
-    match done {
-        Ok(done) => {
+    let github = Releases::from_env(sh.settings.env());
+    let mirror = arena.map(|a| Releases::mirror(a.base(), sh.ca.as_deref()));
+    let rid = rid();
+    let sources = Sources { arena, github: &github, mirror: mirror.as_ref(), rid: &rid };
+    let policy = me.policy(sh, true);
+    let found = look(&sources, policy, Duration::from_secs(30)).await;
+    let shown = me.inner.lock().ok().and_then(|i| i.found.clone());
+    let to = Target { exe: &exe, ca: sh.ca.as_deref(), current, rid: &rid };
+    match put_in_place(&sources, &policy, found, shown.as_ref(), &to, progress).await {
+        Outcome::Done(done) => {
             crate::log::line(&done.said);
             if let Ok(mut i) = me.inner.lock() {
                 i.installed = Some(done.version.clone());
@@ -657,17 +757,277 @@ async fn install_now(me: &Updates, sh: &Shared) {
                        "said": done.said}),
             );
         }
-        Err(error) => {
+        Outcome::Offer { version, source, before } => {
+            // What was offered is not this: it is offered now, said as what it is, and the next click takes it.
+            let offer = said(&version, current, source);
+            me.found(Some((version.clone(), source)));
+            let error = offer_said(before.as_deref(), &offer);
+            crate::log::line(&error);
+            send(&out, json!({"type": "update_done", "error": error}));
+            send(
+                &out,
+                json!({"type": "update_checked", "available": true, "version": version, "current": current,
+                       "said": offer, "source": source.name(), "asked": true}),
+            );
+        }
+        Outcome::Failed(error) => {
             crate::log::line(&error);
             send(&out, json!({"type": "update_done", "error": error}));
         }
     }
 }
 
-/// Whether the person was offered exactly this version from GitHub (and so told that it is not signed by their
-/// Arena) before asking to install it.
+/// What is said when the newer Code Arena found is not the one offered (`offer`: what it is), after why the one
+/// offered could not be had (`before`).
+pub fn offer_said(before: Option<&str>, offer: &str) -> String {
+    join(
+        before.unwrap_or_default(),
+        Some(&format!("Nothing changed: the newer Code Arena is not the one offered before. {offer}")),
+    )
+    .trim_start()
+    .to_string()
+}
+
+/// The program an update replaces: its path, the CA trusted for the Arena, its version and its system.
+pub struct Target<'a> {
+    pub exe: &'a Path,
+    pub ca: Option<&'a Path>,
+    pub current: &'a str,
+    pub rid: &'a str,
+}
+
+/// What Update Now (or `code-arena update`) came to.
+#[derive(Debug)]
+pub enum Outcome {
+    Done(Installed),
+    /// Nothing changed: the newer Code Arena found is not the one offered before, and is offered now; `before`: why
+    /// the one offered could not be had.
+    Offer {
+        version: String,
+        source: Source,
+        before: Option<String>,
+    },
+    Failed(String),
+}
+
+/// What `look` found put in place of the program, when it is what was offered (`shown`): the Arena's build, or a
+/// release from GitHub or the mirror. When GitHub's download fails or is refused, the same version from the mirror
+/// (when the policy lets it be asked); a newer one there that is not it is offered instead.
+pub async fn put_in_place(
+    sources: &Sources<'_>,
+    policy: &Policy,
+    found: Look,
+    shown: Option<&(String, Source)>,
+    to: &Target<'_>,
+    mut progress: impl FnMut(&str, u8),
+) -> Outcome {
+    let (current, rid) = (to.current, to.rid);
+    let failed = Outcome::Failed;
+    match found {
+        Look::Arena(builds) => match sources.arena {
+            Some(arena) => match trust(to.exe, to.ca) {
+                Ok(trust) => {
+                    crate::log::line(&format!("Updating Code Arena {current} from {}", arena.base()));
+                    let done = install(arena, &builds, to.exe, current, rid, &trust, UnixTime::now(), progress).await;
+                    done.map_or_else(failed, Outcome::Done)
+                }
+                Err(e) => failed(e),
+            },
+            None => failed("Not signed in to an Arena yet: nothing changed.".into()),
+        },
+        Look::GitHub(Ok(version)) => {
+            let mirror = sources.mirror(policy);
+            match (shown, mirror) {
+                (Some(s), _) if informed(Some(s), &version) => {
+                    crate::log::line(&format!("Updating Code Arena {current} from {RELEASES}"));
+                    match github::install_or_say(sources.github, &version, to.exe, current, rid, &mut progress).await {
+                        Ok(done) => Outcome::Done(done),
+                        Err(f) => match mirror {
+                            Some(m) if f.elsewhere => from_mirror(m, &version, Some(f.said), to, progress).await,
+                            _ => failed(f.said),
+                        },
+                    }
+                }
+                (Some((v, Source::Mirror)), Some(m)) if newer(v, current) => {
+                    from_mirror(m, v, None, to, progress).await
+                }
+                _ if newer(&version, current) => Outcome::Offer { version, source: Source::GitHub, before: None },
+                _ => failed(format!("Code Arena {current} is the newest on GitHub.")),
+            }
+        }
+        Look::Mirror { version: Ok(version), github } => match sources.mirror(policy) {
+            Some(m) if informed(shown, &version) => from_mirror(m, &version, None, to, progress).await,
+            Some(_) if newer(&version, current) => Outcome::Offer { version, source: Source::Mirror, before: None },
+            Some(_) => failed(format!("Code Arena {current} is the newest on your Arena's mirror of the releases.")),
+            None => failed(github),
+        },
+        Look::Mirror { version: Err(e), github } => failed(format!("{github} {e}")),
+        Look::GitHub(Err(e)) | Look::Failed(e) => failed(e),
+        Look::Barred { none_served, why } => {
+            failed(barred_said(sources.arena.map(|a| a.base()), none_served, current, &why))
+        }
+        Look::Off if policy.serving => {
+            failed("This Code Arena drives a window on another computer: update Code Arena on that computer.".into())
+        }
+        Look::Off => failed("Nobody was asked for a newer Code Arena.".into()),
+    }
+}
+
+/// Release `want` from the Arena's mirror `m` put in place, when the mirror holds it; a newer one there is offered
+/// instead. `before`: why it was not had from GitHub, said first.
+async fn from_mirror(
+    m: &Releases,
+    want: &str,
+    before: Option<String>,
+    to: &Target<'_>,
+    progress: impl FnMut(&str, u8),
+) -> Outcome {
+    let (current, rid) = (to.current, to.rid);
+    let said = |e: String| Outcome::Failed(join(before.as_deref().unwrap_or_default(), Some(&e)).trim().to_string());
+    match m.listed_version(rid).await {
+        Ok(v) if v == want => {
+            crate::log::line(&format!("Updating Code Arena {current} from {}", m.who()));
+            match github::install_or_say(m, &v, to.exe, current, rid, progress).await {
+                Ok(done) => Outcome::Done(done),
+                Err(f) => said(f.said),
+            }
+        }
+        Ok(v) if newer(&v, current) => Outcome::Offer { version: v, source: Source::Mirror, before },
+        Ok(v) => said(format!(
+            "Your Arena's mirror of the releases holds Code Arena {v}, which is not newer than this one ({current})."
+        )),
+        Err(e) => said(e),
+    }
+}
+
+/// Whether the person was offered exactly this version of Code Arena's releases (from GitHub or the mirror, and so
+/// told how it is checked) before asking to install it.
 fn informed(shown: Option<&(String, Source)>, version: &str) -> bool {
-    shown.is_some_and(|(v, s)| *s == Source::GitHub && v == version)
+    shown.is_some_and(|(v, s)| s.releases() && v == version)
+}
+
+/// `code-arena update [--check]`: asks as Check for Updates does (the Arena, GitHub, the Arena's mirror of the
+/// releases, as the settings let), says what it found and, without `--check`, puts it in place as Update Now does.
+/// 0 when the answer was had (and the update, when one was to be made, is in place); 1 when nothing could be asked or
+/// the update failed.
+pub async fn command(app: &crate::app::App, check_only: bool) -> anyhow::Result<i32> {
+    let current = ca_core::VERSION;
+    let exe = std::env::current_exe().ok();
+    let policy = Policy::of(&app.settings, exe.as_deref(), true);
+    let arena = app.arena().ok();
+    let github = Releases::from_env(app.settings.env());
+    let mirror = arena.as_ref().map(|a| Releases::mirror(a.base(), app.ca()));
+    let rid = rid();
+    let sources = Sources { arena: arena.as_ref(), github: &github, mirror: mirror.as_ref(), rid: &rid };
+    let found = look(&sources, policy, Duration::from_secs(30)).await;
+    let base = arena.as_ref().map(|a| a.base());
+    let offer = match &found {
+        Look::Arena(b) if !other_client(&b.version) && newer(&b.version, current) && b.of(&rid).is_some() => {
+            (b.version.clone(), Source::Arena)
+        }
+        Look::Arena(b) => {
+            println!("{}", offered(b, base.unwrap_or_default(), current, &rid));
+            return Ok(0);
+        }
+        Look::GitHub(Ok(v)) if newer(v, current) => (v.clone(), Source::GitHub),
+        Look::Mirror { version: Ok(v), .. } if newer(v, current) => (v.clone(), Source::Mirror),
+        Look::GitHub(Ok(_)) => {
+            println!("Code Arena {current} is the newest on GitHub.");
+            return Ok(0);
+        }
+        Look::Mirror { version: Ok(_), .. } => {
+            println!("Code Arena {current} is the newest on your Arena's mirror of the releases.");
+            return Ok(0);
+        }
+        Look::GitHub(Err(e)) | Look::Failed(e) => {
+            eprintln!("{e}");
+            return Ok(1);
+        }
+        Look::Mirror { version: Err(e), github } => {
+            eprintln!("{github} {e}");
+            return Ok(1);
+        }
+        Look::Barred { none_served, why } => {
+            eprintln!("{}", barred_said(base, *none_served, current, why));
+            return Ok(1);
+        }
+        Look::Off => {
+            eprintln!("Nobody was asked for a newer Code Arena.");
+            return Ok(1);
+        }
+    };
+    println!("{}", said(&offer.0, current, offer.1));
+    if check_only {
+        return Ok(0);
+    }
+    let Some(exe) = exe else {
+        eprintln!("This program's own path is not known: nothing changed.");
+        return Ok(1);
+    };
+    let to = Target { exe: &exe, ca: app.ca(), current, rid: &rid };
+    let mut last = None;
+    let progress = |version: &str, pct: u8| {
+        if pct.is_multiple_of(10) && last != Some(pct) {
+            last = Some(pct);
+            eprintln!("Downloading Code Arena {version}: {pct}%");
+        }
+    };
+    match put_in_place(&sources, &policy, found, Some(&offer), &to, progress).await {
+        Outcome::Done(done) => {
+            println!("{}", done.said);
+            Ok(0)
+        }
+        Outcome::Offer { version, source, before } => {
+            eprintln!("{}", offer_said(before.as_deref(), &said(&version, current, source)));
+            eprintln!("Run code-arena update again to take it.");
+            Ok(1)
+        }
+        Outcome::Failed(e) => {
+            eprintln!("{e}");
+            Ok(1)
+        }
+    }
+}
+
+/// What the Arena's mirror of the releases holds, in one line (`code-arena doctor`): its signed release's version, or
+/// why it is not asked or could not be read.
+pub async fn mirror_said(arena: &str, ca: Option<&Path>, policy: &Policy) -> String {
+    match policy.mirror_barred() {
+        Some(why) if !why.is_empty() => return why,
+        Some(_) if policy.pinned => return format!("Not asked: {SIGNING_CA_FILE} is beside this Code Arena."),
+        Some(_) => return "Not asked: this Code Arena runs from its build folder.".into(),
+        None => {}
+    }
+    let m = match Releases::mirror(arena, ca) {
+        Ok(m) => m,
+        Err(e) => return e,
+    };
+    let current = ca_core::VERSION;
+    match tokio::time::timeout(Duration::from_secs(10), m.listed_version(&rid())).await {
+        Ok(Ok(v)) if newer(&v, current) => {
+            format!("Code Arena {v}, signed with the release key: newer than this one ({current}).")
+        }
+        Ok(Ok(v)) => format!("Code Arena {v}, signed with the release key (this is {current})."),
+        Ok(Err(e)) => e,
+        Err(_) => "Your Arena's mirror of the releases did not answer in time.".into(),
+    }
+}
+
+/// The release keys this build has, in one line (`code-arena doctor`).
+pub fn key_said() -> String {
+    match signed::Signing::compiled() {
+        signed::Signing::Absent => "None in this build: GitHub's releases are checked against their SHA256SUMS only, \
+                                    and no Arena mirror of them is used."
+            .into(),
+        signed::Signing::Keys(k) => format!(
+            "{} in this build: releases from GitHub and from your Arena's mirror must be signed with {}.",
+            if k.len() == 1 { "One key".to_string() } else { format!("{} keys", k.len()) },
+            if k.len() == 1 { "it" } else { "one of them" }
+        ),
+        signed::Signing::Broken(why) => {
+            format!("It cannot be used ({why}): every update from the releases is refused.")
+        }
+    }
 }
 
 /// Whom an Arena's build is checked against: the signing CA kept beside the program, else the CA trusted for the
@@ -1039,7 +1399,7 @@ mod tests {
 
     #[test]
     fn an_offer_from_github_says_so_and_that_it_is_not_signed() {
-        let s = said("1.6.0", "1.5.0", Source::GitHub);
+        let s = said_as("1.6.0", "1.5.0", Source::GitHub, false);
         assert!(s.starts_with("Code Arena 1.6.0 is available from GitHub (this is 1.5.0)."), "{s}");
         assert!(s.contains("not signed by your Arena") && s.contains("SHA256SUMS"), "{s}");
         let dir = tempfile::tempdir().expect("dir");
@@ -1051,9 +1411,18 @@ mod tests {
         assert_eq!(recent(&file, now, None), Some((None, Source::GitHub)), "a failure is kept for the day");
     }
 
-    /// Every switch on, nobody asked, a program that is not in a build folder.
+    /// Every switch on, nobody asked, a program that is not in a build folder and has no release key.
     fn on() -> Policy {
-        Policy { check: true, github: true, pinned: false, built_here: false, asked: false, serving: false }
+        Policy {
+            check: true,
+            github: true,
+            pinned: false,
+            built_here: false,
+            asked: false,
+            serving: false,
+            mirror: true,
+            signed: false,
+        }
     }
 
     /// A fake Arena answering its builds with `answer`.
@@ -1087,10 +1456,16 @@ mod tests {
             Some(answer) => {
                 let server = arena_answering(answer).await;
                 let client = ca_arena::ArenaClient::new(&server.uri(), None, None).expect("client");
-                let l = look(Some(&client), &releases, policy, wait).await;
+                let mirror = Releases::mirror(&server.uri(), None);
+                let sources =
+                    Sources { arena: Some(&client), github: &releases, mirror: Some(&mirror), rid: "linux-x64" };
+                let l = look(&sources, policy, wait).await;
                 (l, asked(&server).await)
             }
-            None => (look(None, &releases, policy, wait).await, 0),
+            None => (
+                look(&Sources { arena: None, github: &releases, mirror: None, rid: "linux-x64" }, policy, wait).await,
+                0,
+            ),
         };
         (look, arena_asked, asked(&gh).await)
     }
@@ -1127,7 +1502,8 @@ mod tests {
         let gh = fake_github().await;
         let client = ca_arena::ArenaClient::new(&format!("http://127.0.0.1:{port}"), None, None).expect("client");
         let releases = Releases::local(&gh.uri()).expect("local");
-        let l = look(Some(&client), &releases, on(), Duration::from_secs(5)).await;
+        let sources = Sources { arena: Some(&client), github: &releases, mirror: None, rid: "linux-x64" };
+        let l = look(&sources, on(), Duration::from_secs(5)).await;
         assert!(matches!(l, Look::Failed(_)), "{l:?}");
         assert_eq!(asked(&gh).await, 0);
     }
@@ -1271,6 +1647,7 @@ mod tests {
         assert!(informed(Some(&gh), "1.6.0"));
         assert!(!informed(Some(&gh), "1.7.0"), "another version than the one offered");
         assert!(!informed(Some(&("1.6.0".to_string(), Source::Arena)), "1.6.0"), "offered as the Arena's");
+        assert!(informed(Some(&("1.6.0".to_string(), Source::Mirror)), "1.6.0"), "the same release from the mirror");
         assert!(!informed(None, "1.6.0"), "nothing offered");
     }
 
@@ -1287,7 +1664,16 @@ mod tests {
             format!("Not signed in to an Arena yet. {why}")
         );
         assert!(fallback_said(&on()).contains(RELEASES) && fallback_said(&on()).contains("not signed by your Arena"));
-        assert_eq!(fallback_said(&Policy { github: false, ..on() }), why);
+        assert!(fallback_said(&on()).ends_with(&github::no_key_said()), "{}", fallback_said(&on()));
+        assert_eq!(fallback_said(&Policy { github: false, ..on() }), format!("{why} {}", github::no_key_said()));
+        let keyed = Policy { github: false, signed: true, ..on() };
+        assert!(
+            fallback_said(&keyed).ends_with("your Arena's mirror of the releases is asked."),
+            "{}",
+            fallback_said(&keyed)
+        );
+        let pinned = Policy { pinned: true, signed: true, ..on() };
+        assert_eq!(fallback_said(&pinned), pinned.github_barred().expect("barred"), "said once");
     }
 
     #[test]
@@ -1400,5 +1786,265 @@ mod tests {
         let done =
             install_from(&client, &exe, "1.0.0", "linux-x64", &trust, now(), |_, _| {}).await.expect("installed");
         assert_eq!(done.said, "Code Arena 1.0.0 → 99.0.0: restart to run it.");
+    }
+
+    /// Release `version`'s archive for linux-x64 and its SHA256SUMS, made under `dir`.
+    fn release_files(dir: &Path, version: &str) -> (Vec<u8>, String) {
+        let top = format!("code-arena-{version}-linux-x64");
+        let src = dir.join(format!("src-{version}"));
+        std::fs::create_dir_all(src.join(&top)).expect("dir");
+        for f in ["code-arena", "code-arena-ide"] {
+            std::fs::write(src.join(&top).join(f), format!("{version} {f}")).expect("write");
+        }
+        let out = dir.join(format!("{version}.tar.gz"));
+        let ok = std::process::Command::new("tar").arg("-czf").arg(&out).arg("-C").arg(&src).arg(&top).status();
+        assert!(ok.expect("tar").success());
+        let archive = std::fs::read(&out).expect("archive");
+        let sums = format!("{}  {}\n", sum_of(&archive), github::asset(version, "linux-x64"));
+        (archive, sums)
+    }
+
+    /// A fake Arena serving no builds of its own (8.2 on), and a mirror holding release `version` signed by `key`.
+    async fn arena_with_mirror(dir: &Path, key: &signed::Throwaway, version: &str) -> MockServer {
+        let server = arena_answering(ResponseTemplate::new(404)).await;
+        let (archive, sums) = release_files(dir, version);
+        let sig = key.sign(sums.as_bytes());
+        let name = github::asset(version, "linux-x64");
+        for (file, body) in [("SHA256SUMS", sums.as_bytes()), ("SHA256SUMS.sig", &sig), (name.as_str(), &archive)] {
+            Mock::given(method("GET"))
+                .and(path(format!("{}/{file}", github::MIRROR)))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(body.to_vec()))
+                .mount(&server)
+                .await;
+        }
+        server
+    }
+
+    async fn mirror_asked(server: &MockServer) -> usize {
+        let all = server.received_requests().await.unwrap_or_default();
+        all.iter().filter(|r| r.url.path().starts_with(github::MIRROR)).count()
+    }
+
+    /// A GitHub that answers 503 to everything.
+    async fn github_down() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any()).respond_with(ResponseTemplate::new(503)).mount(&server).await;
+        server
+    }
+
+    /// Signed in to `arena`, with GitHub at `gh` and the mirror's release key `key`: what `look` finds, and how often
+    /// GitHub and the mirror were asked.
+    async fn look_mirrored(
+        arena: &MockServer,
+        gh: &str,
+        key: &signed::Throwaway,
+        policy: Policy,
+    ) -> (Look, usize, usize) {
+        let client = ca_arena::ArenaClient::new(&arena.uri(), None, None).expect("client");
+        let github = Releases::local(gh).expect("local");
+        let before = mirror_asked(arena).await;
+        let mirror = Releases::mirror(&arena.uri(), None).map(|m| m.with_signing(key.signing()));
+        let sources = Sources { arena: Some(&client), github: &github, mirror: Some(&mirror), rid: "linux-x64" };
+        let l = look(&sources, policy, Duration::from_millis(500)).await;
+        (l, 0, mirror_asked(arena).await - before)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn githubs_answer_stands_and_the_mirror_is_asked_only_when_github_cannot_be() {
+        let dir = tempfile::tempdir().expect("dir");
+        let key = signed::Throwaway::new();
+        let arena = arena_with_mirror(dir.path(), &key, "98.0.0").await;
+        let signed = Policy { signed: true, ..on() };
+
+        // GitHub answers: its answer stands ("nothing newer" too), the mirror is not asked.
+        let gh = fake_github().await;
+        let (l, _, m) = look_mirrored(&arena, &gh.uri(), &key, signed).await;
+        assert!(matches!(l, Look::GitHub(Ok(ref v)) if v == "99.0.0"), "{l:?}");
+        assert_eq!(m, 0);
+
+        // GitHub down (503, or nobody listening): the mirror's signed release.
+        let down = github_down().await;
+        let port = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
+        for gh in [down.uri(), format!("http://127.0.0.1:{port}")] {
+            let (l, _, m) = look_mirrored(&arena, &gh, &key, signed).await;
+            let Look::Mirror { version: Ok(v), github } = l else { panic!("{gh}: {l:?}") };
+            assert_eq!(v, "98.0.0");
+            assert!(github.contains("GitHub"), "{github}");
+            assert!(m >= 2, "{gh}: the list and its signature");
+        }
+        // update.github off: the mirror, GitHub never; update.check off and asked: the mirror; not asked: no one.
+        let (l, _, m) = look_mirrored(&arena, &gh.uri(), &key, Policy { github: false, ..signed }).await;
+        assert!(matches!(l, Look::Mirror { version: Ok(_), ref github } if github.contains("update.github")), "{l:?}");
+        assert!(m >= 2);
+        let gh_asked = asked(&gh).await;
+        let (l, _, _) = look_mirrored(&arena, &gh.uri(), &key, Policy { check: false, asked: true, ..signed }).await;
+        assert!(matches!(l, Look::Mirror { version: Ok(_), .. }), "{l:?}");
+        let (l, _, m) = look_mirrored(&arena, &gh.uri(), &key, Policy { check: false, ..signed }).await;
+        assert!(matches!(l, Look::Off), "{l:?}");
+        assert_eq!((m, asked(&gh).await), (0, gh_asked), "GitHub was not asked with update.github or update.check off");
+
+        // Barred: the signing CA beside the program, a build folder, update.arena off, no release key.
+        for (p, says) in [
+            (Policy { pinned: true, ..signed }, SIGNING_CA_FILE),
+            (Policy { built_here: true, ..signed }, "build folder"),
+        ] {
+            let (l, _, m) = look_mirrored(&arena, &down.uri(), &key, p).await;
+            assert!(matches!(l, Look::Barred { none_served: true, ref why } if why.contains(says)), "{l:?}");
+            assert_eq!(m, 0, "{says}");
+        }
+        for (p, says) in [
+            (Policy { mirror: false, ..signed }, "update.arena is off".to_string()),
+            (Policy { signed: false, ..signed }, github::no_key_said()),
+        ] {
+            let (l, _, m) = look_mirrored(&arena, &down.uri(), &key, p).await;
+            assert!(matches!(l, Look::GitHub(Err(ref e)) if e.contains(&says)), "{l:?}");
+            assert_eq!(m, 0, "{says}");
+            let (l, _, m) = look_mirrored(&arena, &gh.uri(), &key, Policy { github: false, ..p }).await;
+            assert!(matches!(l, Look::Barred { ref why, .. } if why.contains(&says)), "{l:?}");
+            assert_eq!(m, 0, "{says}");
+        }
+        // The Arena's own answer: 200 is the only source, any other but 404 stops all (as before).
+        for (answer, arena_only) in [
+            (ResponseTemplate::new(200).set_body_json(json!({"version": "2.0.0", "builds": []})), true),
+            (ResponseTemplate::new(503), false),
+        ] {
+            let own = arena_answering(answer).await;
+            let client = ca_arena::ArenaClient::new(&own.uri(), None, None).expect("client");
+            let github = Releases::local(&down.uri()).expect("local");
+            let mirror = Releases::mirror(&own.uri(), None).map(|m| m.with_signing(key.signing()));
+            let sources = Sources { arena: Some(&client), github: &github, mirror: Some(&mirror), rid: "linux-x64" };
+            let before = asked(&down).await;
+            let l = look(&sources, signed, Duration::from_millis(500)).await;
+            assert_eq!(matches!(l, Look::Arena(_)), arena_only, "{l:?}");
+            assert!(arena_only || matches!(l, Look::Failed(_)), "{l:?}");
+            assert_eq!((mirror_asked(&own).await, asked(&down).await), (0, before));
+        }
+        // No Arena signed in: no mirror to ask.
+        let github = Releases::local(&down.uri()).expect("local");
+        let l = look(
+            &Sources { arena: None, github: &github, mirror: None, rid: "linux-x64" },
+            signed,
+            Duration::from_millis(500),
+        )
+        .await;
+        assert!(matches!(l, Look::GitHub(Err(_))), "{l:?}");
+        // An Arena at an http address that is not this computer's: its mirror is not asked, and that is said.
+        let refused = Releases::mirror("http://arena.example", None);
+        let client = ca_arena::ArenaClient::new(&arena.uri(), None, None).expect("client");
+        let sources = Sources { arena: Some(&client), github: &github, mirror: Some(&refused), rid: "linux-x64" };
+        let l = look(&sources, signed, Duration::from_millis(500)).await;
+        assert!(matches!(l, Look::GitHub(Err(ref e)) if e.contains("not https")), "{l:?}");
+    }
+
+    /// A program in place, with its IDE beside it, in a folder of its own under `dir`.
+    fn program(dir: &Path, name: &str) -> PathBuf {
+        let bin = dir.join(name);
+        std::fs::create_dir_all(&bin).expect("bin");
+        std::fs::write(bin.join("code-arena"), "old code-arena").expect("write");
+        std::fs::write(bin.join("code-arena-ide"), "old code-arena-ide").expect("write");
+        bin.join("code-arena")
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn when_githubs_download_fails_the_same_release_comes_from_the_mirror() {
+        let dir = tempfile::tempdir().expect("dir");
+        let key = signed::Throwaway::new();
+        let policy = Policy { signed: true, asked: true, ..on() };
+        // GitHub names 99.0.0, and its assets are blocked (503).
+        let gh = fake_github().await;
+        Mock::given(method("GET")).respond_with(ResponseTemplate::new(503)).mount(&gh).await;
+        let github = Releases::local(&gh.uri()).expect("local").with_signing(signed::Signing::Absent);
+        let rid = "linux-x64";
+
+        // The mirror holds the same release: it is put in place, checked with the key.
+        let arena = arena_with_mirror(dir.path(), &key, "99.0.0").await;
+        let client = ca_arena::ArenaClient::new(&arena.uri(), None, None).expect("client");
+        let mirror = Releases::mirror(&arena.uri(), None).map(|m| m.with_signing(key.signing()));
+        let sources = Sources { arena: Some(&client), github: &github, mirror: Some(&mirror), rid: "linux-x64" };
+        let exe = program(dir.path(), "a");
+        let to = Target { exe: &exe, ca: None, current: "1.5.0", rid };
+        let shown = ("99.0.0".to_string(), Source::GitHub);
+        let found = look(&sources, policy, Duration::from_secs(5)).await;
+        let o = put_in_place(&sources, &policy, found, Some(&shown), &to, |_, _| {}).await;
+        let Outcome::Done(done) = o else { panic!("{o:?}") };
+        assert!(done.said.contains("your Arena's mirror of the releases, signed"), "{}", done.said);
+        assert_eq!(std::fs::read_to_string(&exe).expect("read"), "99.0.0 code-arena");
+
+        // The mirror holds another (older than GitHub's, newer than this): offered, and taken on the next click.
+        let arena = arena_with_mirror(&dir.path().join("98"), &key, "98.0.0").await;
+        let client = ca_arena::ArenaClient::new(&arena.uri(), None, None).expect("client");
+        let mirror = Releases::mirror(&arena.uri(), None).map(|m| m.with_signing(key.signing()));
+        let sources = Sources { arena: Some(&client), github: &github, mirror: Some(&mirror), rid: "linux-x64" };
+        let exe = program(dir.path(), "b");
+        let to = Target { exe: &exe, ca: None, current: "1.5.0", rid };
+        let found = look(&sources, policy, Duration::from_secs(5)).await;
+        let o = put_in_place(&sources, &policy, found, Some(&shown), &to, |_, _| {}).await;
+        let Outcome::Offer { version, source: Source::Mirror, before: Some(before) } = o else { panic!("{o:?}") };
+        assert_eq!(version, "98.0.0");
+        assert!(before.contains("503"), "{before}");
+        let said = offer_said(Some(&before), &said_as(&version, "1.5.0", Source::Mirror, true));
+        assert!(said.starts_with(&before) && said.contains("not the one offered before"), "{said}");
+        assert_eq!(std::fs::read_to_string(&exe).expect("read"), "old code-arena", "nothing changed yet");
+        let offered = (version, Source::Mirror);
+        let found = look(&sources, policy, Duration::from_secs(5)).await;
+        let o = put_in_place(&sources, &policy, found, Some(&offered), &to, |_, _| {}).await;
+        assert!(matches!(o, Outcome::Done(ref d) if d.version == "98.0.0"), "{o:?}");
+        assert_eq!(std::fs::read_to_string(&exe).expect("read"), "98.0.0 code-arena");
+
+        // Without the mirror (update.arena off), GitHub's failure is said and nothing changes.
+        let exe = program(dir.path(), "c");
+        let to = Target { exe: &exe, ca: None, current: "1.5.0", rid };
+        let off = Policy { mirror: false, ..policy };
+        let found = look(&sources, off, Duration::from_secs(5)).await;
+        let o = put_in_place(&sources, &off, found, Some(&shown), &to, |_, _| {}).await;
+        assert!(matches!(o, Outcome::Failed(ref e) if e.contains("503")), "{o:?}");
+        assert_eq!(std::fs::read_to_string(&exe).expect("read"), "old code-arena");
+
+        // Offered from the mirror while GitHub was not reached: installed from there on the click.
+        let down = github_down().await;
+        let github = Releases::local(&down.uri()).expect("local");
+        let sources = Sources { arena: Some(&client), github: &github, mirror: Some(&mirror), rid: "linux-x64" };
+        let exe = program(dir.path(), "d");
+        let to = Target { exe: &exe, ca: None, current: "1.5.0", rid };
+        let found = look(&sources, policy, Duration::from_secs(5)).await;
+        let o = put_in_place(&sources, &policy, found, None, &to, |_, _| {}).await;
+        assert!(matches!(o, Outcome::Offer { source: Source::Mirror, before: None, .. }), "{o:?}");
+        let found = look(&sources, policy, Duration::from_secs(5)).await;
+        let o = put_in_place(&sources, &policy, found, Some(&offered), &to, |_, _| {}).await;
+        assert!(matches!(o, Outcome::Done(ref d) if d.version == "98.0.0"), "{o:?}");
+        // Not newer than this one: nothing changes.
+        let to = Target { exe: &exe, ca: None, current: "98.0.0", rid };
+        let found = look(&sources, policy, Duration::from_secs(5)).await;
+        let o = put_in_place(&sources, &policy, found, Some(&offered), &to, |_, _| {}).await;
+        assert!(matches!(o, Outcome::Failed(ref e) if e.contains("newest")), "{o:?}");
+    }
+
+    #[test]
+    fn what_the_mirror_gave_is_kept_only_while_it_may_be_asked() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("update-check.json");
+        let now = chrono::Utc::now();
+        let a = Some("https://a.example");
+        let signed = Policy { signed: true, ..on() };
+        keep(&file, now, Some("99.0.0"), None, Source::Mirror, a);
+        assert_eq!(recent(&file, now, a), Some((Some("99.0.0".into()), Source::Mirror)));
+        assert_eq!(kept(&file, now, a, &signed), Some((Some("99.0.0".into()), Source::Mirror)));
+        assert_eq!(kept(&file, now, a, &Policy { mirror: false, ..signed }), None);
+        assert_eq!(kept(&file, now, a, &on()), None, "no release key");
+        assert_eq!(kept(&file, now, a, &Policy { pinned: true, ..signed }), None);
+        assert_eq!(kept(&file, now, None, &signed), None, "signed out");
+        // A source this version does not know is asked again; the older files' (none, "github") are read.
+        std::fs::write(
+            &file,
+            json!({"checked": now.to_rfc3339(), "version": "99.0.0", "source": "elsewhere"}).to_string(),
+        )
+        .expect("write");
+        assert_eq!(recent(&file, now, None), None);
+        let s = said_as("99.0.0", "1.5.0", Source::Mirror, true);
+        assert!(s.starts_with("Code Arena 99.0.0 is available from your Arena's mirror of the releases"), "{s}");
+        assert!(said_as("99.0.0", "1.5.0", Source::GitHub, true).contains("release key"));
+        assert_eq!(Source::Mirror.name(), "mirror");
     }
 }
