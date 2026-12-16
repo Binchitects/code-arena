@@ -6,10 +6,15 @@
 #
 # It takes the latest release (or $env:CODE_ARENA_VERSION, e.g. 1.6.0) from the project's GitHub releases, or from
 # $env:CODE_ARENA_MIRROR: a folder an admin serves (http or https) holding a release's files as they are on the
-# releases page, SHA256SUMS and the archives. The archive is checked against SHA256SUMS and refused when its line is
-# missing or does not match. SHA256SUMS comes from the same place as the archive, so the check catches a broken or
-# cut-short download, not a release replaced by someone who can also replace its SHA256SUMS. The programs are not
-# signed.
+# releases page, SHA256SUMS, SHA256SUMS.sig and the archives (your Arena's mirror of the releases, when its admins
+# keep one: they give its address). The archive is checked against SHA256SUMS and refused when its line is missing
+# or does not match.
+#
+# A released install.ps1 carries Code Arena's release key (put below by the release), and checks that SHA256SUMS is
+# signed with it (ECDSA P-256, with Windows' own cryptography): refused when the signature does not match, and from
+# $env:CODE_ARENA_MIRROR refused too when there is none. Without a signature on GitHub it says the signature was not
+# checked, and SHA256SUMS (from the same place as the archive) catches a broken download only. A copy that carries
+# no key checks no signature, and says so.
 #
 # The archive's files (code-arena.exe, code-arena-ide.exe, README.txt, LICENSE) go together into
 # $env:CODE_ARENA_INSTALL_DIR (default %LOCALAPPDATA%\Programs\code-arena); other files there are left as they are.
@@ -25,6 +30,59 @@ function Install-CodeArena {
     $releases = 'https://github.com/Binchitects/code-arena/releases'
 
     function Fail([string]$why) { throw "Code Arena was not installed: $why" }
+
+    # Code Arena's release keys (PUBLIC KEY blocks), put here by the release (scripts/release-keys.sh stamp); none
+    # here: no signature is checked.
+    $releaseKeys = @'
+'@
+
+    # A DER ECDSA signature (SEQUENCE of the INTEGERs r and s, as openssl writes it) as Windows takes it: r and s,
+    # 32 bytes each. $null when it is not one.
+    function ConvertTo-P1363([byte[]]$der) {
+        if ($der.Length -lt 8 -or $der.Length -gt 72 -or $der[0] -ne 0x30 -or $der[1] -ne ($der.Length - 2)) { return $null }
+        $out = New-Object byte[] 64
+        $at = 2
+        foreach ($half in 0, 1) {
+            if ($at + 2 -gt $der.Length -or $der[$at] -ne 0x02) { return $null }
+            $len = [int]$der[$at + 1]
+            $at += 2
+            if ($len -lt 1 -or $len -gt 33 -or $at + $len -gt $der.Length) { return $null }
+            $int = [byte[]]($der[$at..($at + $len - 1)])
+            $at += $len
+            $skip = 0
+            while ($skip -lt $int.Length - 1 -and $int[$skip] -eq 0) { $skip++ }
+            $n = $int.Length - $skip
+            if ($n -gt 32) { return $null }
+            [Array]::Copy($int, $skip, $out, $half * 32 + (32 - $n), $n)
+        }
+        if ($at -ne $der.Length) { return $null }
+        return , $out
+    }
+
+    # Whether $sig (r and s) is the signature of the P-256 key $point (X and Y) over $data's SHA-256: with CNG on
+    # Windows (PowerShell 5.1 too), with the key's parameters elsewhere (PowerShell 7).
+    function Test-Signed([byte[]]$data, [byte[]]$sig, [byte[]]$point) {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $hash = $sha.ComputeHash($data)
+        $ec = $null
+        try {
+            # BCRYPT_ECCKEY_BLOB: "ECS1" (an ECDSA P-256 public key), the size of a coordinate, then X and Y.
+            $blob = New-Object byte[] 72
+            [Array]::Copy([byte[]](0x45, 0x43, 0x53, 0x31, 0x20, 0, 0, 0), 0, $blob, 0, 8)
+            [Array]::Copy($point, 0, $blob, 8, 64)
+            $key = [System.Security.Cryptography.CngKey]::Import($blob, [System.Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
+            $ec = New-Object System.Security.Cryptography.ECDsaCng($key)
+        } catch {
+            $q = New-Object System.Security.Cryptography.ECPoint
+            $q.X = [byte[]]($point[0..31])
+            $q.Y = [byte[]]($point[32..63])
+            $p = New-Object System.Security.Cryptography.ECParameters
+            $p.Curve = [System.Security.Cryptography.ECCurve+NamedCurves]::nistP256
+            $p.Q = $q
+            $ec = [System.Security.Cryptography.ECDsa]::Create($p)
+        }
+        try { return [bool]$ec.VerifyHash($hash, $sig) } catch { return $false }
+    }
 
     function Fetch([string]$url, [string]$file) {
         if ($url -notmatch '^https?://') { Fail "$url is not an http or https address." }
@@ -96,6 +154,36 @@ function Install-CodeArena {
         Write-Host "Looking in $from for Code Arena $shown for $rid"
         $sumsFile = Join-Path $tmp 'SHA256SUMS'
         Fetch "$from/SHA256SUMS" $sumsFile
+
+        # SHA256SUMS checked against its signature before anything in it is read.
+        $signed = $false
+        $points = New-Object System.Collections.ArrayList
+        $spki = [byte[]](0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04)
+        foreach ($m in [regex]::Matches($releaseKeys, '-----BEGIN PUBLIC KEY-----([A-Za-z0-9+/=\s]+)-----END PUBLIC KEY-----')) {
+            $der = [Convert]::FromBase64String(($m.Groups[1].Value -replace '\s', ''))
+            $ok = $der.Length -eq 91
+            for ($i = 0; $ok -and $i -lt $spki.Length; $i++) { if ($der[$i] -ne $spki[$i]) { $ok = $false } }
+            if (-not $ok) { Fail 'this install.ps1 carries a release key that is not an ECDSA P-256 public key.' }
+            [void]$points.Add([byte[]]($der[27..90]))
+        }
+        if ($points.Count -eq 0) {
+            Write-Host 'This install.ps1 carries no release key: no signature is checked.'
+        } else {
+            $sigFile = Join-Path $tmp 'SHA256SUMS.sig'
+            $gotSig = $true
+            try { Invoke-WebRequest -Uri "$from/SHA256SUMS.sig" -OutFile $sigFile -UseBasicParsing } catch { $gotSig = $false }
+            if (-not $gotSig) {
+                if ($env:CODE_ARENA_MIRROR) { Fail "$from has no SHA256SUMS.sig: a mirror's release must be signed with Code Arena's release key." }
+                Write-Host "There is no SHA256SUMS.sig at ${from}: the release's signature is not checked."
+            } else {
+                $sig = ConvertTo-P1363 ([System.IO.File]::ReadAllBytes($sigFile))
+                $data = [System.IO.File]::ReadAllBytes($sumsFile)
+                foreach ($point in $points) {
+                    if ($sig -and (Test-Signed $data $sig $point)) { $signed = $true; break }
+                }
+                if (-not $signed) { Fail "SHA256SUMS at $from is not signed with Code Arena's release key: nothing was installed." }
+            }
+        }
         $sums = @(Read-Sums $sumsFile)
 
         if ($version) {
@@ -118,7 +206,11 @@ function Install-CodeArena {
         Fetch "$from/$name" $archive
         $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
         if ($got -ne $want[0]) { Fail "$name does not match SHA256SUMS (its SHA-256 is $got, the list's $($want[0])): it was not installed." }
-        Write-Host 'Checked against SHA256SUMS from the same place (not a signature: the programs are not signed).'
+        if ($signed) {
+            Write-Host "Checked: SHA256SUMS is signed with Code Arena's release key, and $name matches it."
+        } else {
+            Write-Host 'Checked against SHA256SUMS from the same place (not a signature: it catches a broken download only).'
+        }
 
         $unpacked = Join-Path $tmp 'x'
         try {

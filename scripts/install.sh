@@ -5,9 +5,15 @@
 #
 # It takes the latest release (or CODE_ARENA_VERSION, e.g. 1.6.0) from the project's GitHub releases, or from
 # CODE_ARENA_MIRROR: a folder an admin serves (http or https) holding a release's files as they are on the releases
-# page, SHA256SUMS and the archives. The archive is checked against SHA256SUMS and refused when its line is missing
-# or does not match. SHA256SUMS comes from the same place as the archive, so the check catches a broken or cut-short
-# download, not a release replaced by someone who can also replace its SHA256SUMS. The programs are not signed.
+# page, SHA256SUMS, SHA256SUMS.sig and the archives (your Arena's mirror of the releases, when its admins keep one:
+# they give its address; CURL_CA_BUNDLE names your company's CA when the mirror's certificate is from it). The
+# archive is checked against SHA256SUMS and refused when its line is missing or does not match.
+#
+# A released install.sh carries Code Arena's release key (put below by the release), and checks with openssl that
+# SHA256SUMS is signed with it: refused when the signature does not match; from CODE_ARENA_MIRROR, refused too when
+# there is no signature or no openssl. Without openssl or a signature on GitHub, it says the signature was not
+# checked, and SHA256SUMS (from the same place as the archive) catches a broken download only. A copy that carries no
+# key checks no signature, and says so.
 #
 # The archive's files (code-arena, code-arena-ide, Code Arena.app on macOS, README.txt, LICENSE) go together into
 # CODE_ARENA_INSTALL_DIR (default ~/.code-arena/bin); other files there are left as they are. On Linux the build
@@ -18,6 +24,13 @@
 set -eu
 
 RELEASES="https://github.com/Binchitects/code-arena/releases"
+
+# Code Arena's release keys (PUBLIC KEY blocks), put here by the release (scripts/release-keys.sh stamp); none here:
+# no signature is checked.
+release_keys() {
+  cat <<'RELEASE_KEYS'
+RELEASE_KEYS
+}
 
 say() { printf '%s\n' "$*"; }
 fail() {
@@ -49,6 +62,53 @@ fetch() {
       ;;
     *) fail "$1 is not an http or https address." ;;
   esac
+}
+
+# fetch, but a failure is said by the return code only.
+try_fetch() {
+  case $1 in
+    https://*)
+      if has curl; then
+        curl -fsSL --retry 2 --proto '=https' --proto-redir '=https' -o "$2" "$1" 2>/dev/null
+      else
+        wget -q -O "$2" "$1"
+      fi
+      ;;
+    *)
+      if has curl; then curl -fsSL --retry 2 -o "$2" "$1" 2>/dev/null; else wget -q -O "$2" "$1"; fi
+      ;;
+  esac
+}
+
+# Whether SHA256SUMS ($tmp/SHA256SUMS, from $from) is signed with one of the release keys: $signed is yes when it is
+# checked and is, nothing when it could not be checked (said); a signature that does not match fails, and from a
+# mirror so does none at all.
+check_signature() {
+  signed=""
+  release_keys >"$tmp/keys.pem"
+  if ! grep -q '^-----BEGIN PUBLIC KEY-----$' "$tmp/keys.pem"; then
+    say "This install.sh carries no release key: no signature is checked."
+    return 0
+  fi
+  if ! has openssl; then
+    [ -z "$mirror" ] || fail "it needs openssl to check that the release at $from is signed with Code Arena's release key."
+    say "openssl is not here: the release's signature is not checked."
+    return 0
+  fi
+  if ! try_fetch "$from/SHA256SUMS.sig" "$tmp/SHA256SUMS.sig"; then
+    [ -z "$mirror" ] || fail "$from has no SHA256SUMS.sig: a mirror's release must be signed with Code Arena's release key."
+    say "There is no SHA256SUMS.sig at $from: the release's signature is not checked."
+    return 0
+  fi
+  mkdir "$tmp/keys"
+  awk -v d="$tmp/keys" '/^-----BEGIN PUBLIC KEY-----$/ { n++ } n { f = d "/key." n ".pem"; print > f } /^-----END PUBLIC KEY-----$/ { close(f) }' "$tmp/keys.pem"
+  for k in "$tmp"/keys/key.*.pem; do
+    if openssl dgst -sha256 -verify "$k" -signature "$tmp/SHA256SUMS.sig" "$tmp/SHA256SUMS" >/dev/null 2>&1; then
+      signed=yes
+      return 0
+    fi
+  done
+  fail "SHA256SUMS at $from is not signed with Code Arena's release key: nothing was installed."
 }
 
 # The SHA-256 of a file, in lower case.
@@ -180,6 +240,7 @@ main() {
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/code-arena-install.XXXXXX") || fail "no temporary folder could be made."
   say "Looking in $from for Code Arena ${version:-(latest)} for $rid"
   fetch "$from/SHA256SUMS" "$tmp/SHA256SUMS"
+  check_signature
 
   if [ -n "$version" ]; then
     name=code-arena-$version-$rid.tar.gz
@@ -207,7 +268,11 @@ main() {
   got=$(sum_of "$tmp/$name" | tr 'A-F' 'a-f')
   [ "$got" = "$want" ] \
     || fail "$name does not match SHA256SUMS (its SHA-256 is ${got:-unknown}, the list's $want): it was not installed."
-  say "Checked against SHA256SUMS from the same place (not a signature: the programs are not signed)."
+  if [ -n "$signed" ]; then
+    say "Checked: SHA256SUMS is signed with Code Arena's release key, and $name matches it."
+  else
+    say "Checked against SHA256SUMS from the same place (not a signature: it catches a broken download only)."
+  fi
 
   mkdir "$tmp/x"
   tar -xzf "$tmp/$name" -C "$tmp/x" || fail "$name could not be unpacked."

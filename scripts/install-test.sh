@@ -4,8 +4,10 @@
 #
 #   sh scripts/install-test.sh            (TEST_SH='busybox sh', say, runs install.sh with another shell)
 #
-# It needs python3 (the file server and the zip), tar, gzip and sha256sum. install.sh is told it runs on another
-# system by a uname found first on PATH; an mv there too fails, or interrupts, the move a case names.
+# It needs python3 (the file server and the zip), tar, gzip, sha256sum and openssl (throwaway release keys, made
+# here and never kept). install.sh is told it runs on another system by a uname found first on PATH; an mv there too
+# fails, or interrupts, the move a case names. Where there is neither curl nor wget (a build image), a stand-in curl
+# in python3 fetches from the test's server. It tests scripts/release-keys.sh and scripts/mirror-release.sh too.
 set -eu
 
 CDPATH=
@@ -81,6 +83,25 @@ EOF
 cp "$work/www/lf"/code-arena-* "$work/www/crlf/"
 sed 's/$/\r/' "$work/www/lf/SHA256SUMS" >"$work/www/crlf/SHA256SUMS"
 
+# Throwaway release keys, made for this run only: the project's (key) and another (other).
+mkdir -p "$work/keys"
+for k in key other; do
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$work/keys/$k.pem" 2>/dev/null
+  openssl pkey -in "$work/keys/$k.pem" -pubout -out "$work/keys/$k.pub.pem"
+done
+: >"$work/keys/none.pem"
+# The release signed with the key (signed/), with the other key (badsig/); lf/ has no signature.
+for d in signed badsig; do
+  mkdir -p "$work/www/$d"
+  cp "$work/www/lf"/* "$work/www/$d/"
+done
+CODE_ARENA_RELEASE_SIGNING_KEY=$(cat "$work/keys/key.pem") sh "$here/release-keys.sh" sign "$work/keys/key.pub.pem" "$work/www/signed" >/dev/null
+CODE_ARENA_RELEASE_SIGNING_KEY=$(cat "$work/keys/other.pem") sh "$here/release-keys.sh" sign "$work/keys/other.pub.pem" "$work/www/badsig" >/dev/null
+# The installers as a release stamps them, with the key.
+mkdir -p "$work/stamped"
+cp "$here/install.sh" "$here/install.ps1" "$work/stamped/"
+sh "$here/release-keys.sh" stamp "$work/keys/key.pub.pem" "$work/stamped/install.sh" "$work/stamped/install.ps1"
+
 python3 - "$work/www" "$work/port" <<'EOF' 2>/dev/null &
 import functools, http.server, os, sys
 handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
@@ -126,6 +147,27 @@ esac
 EOF
 chmod 755 "$work/fake/uname" "$work/fake/mv"
 mkdir -p "$work/home"
+if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+  echo "(no curl or wget here: a stand-in curl in python3 fetches from the test's server)"
+  cat >"$work/fake/curl" <<'CURL'
+#!/usr/bin/env python3
+# curl -fsSL [--retry N] [--proto P] [--proto-redir P] -o FILE URL, from http only: 22 on an error status.
+import sys, urllib.request, urllib.error
+args, out, url, i = sys.argv[1:], None, None, 0
+while i < len(args):
+    a = args[i]
+    if a == "-o": out = args[i + 1]; i += 2; continue
+    if a in ("--retry", "--proto", "--proto-redir"): i += 2; continue
+    if a.startswith("-"): i += 1; continue
+    url = a; i += 1
+try:
+    with urllib.request.urlopen(url) as r: body = r.read()
+except urllib.error.HTTPError: sys.exit(22)
+except Exception: sys.exit(7)
+open(out, "wb").write(body)
+CURL
+  chmod 755 "$work/fake/curl"
+fi
 
 # install.sh from the mirror folder $1, as the system $2 $3, with the settings after them; $rc and $work/out.
 run_sh() {
@@ -135,7 +177,7 @@ run_sh() {
   shift 3
   set +e
   env HOME="$work/home" PATH="$work/fake:$PATH" FAKE_OS="$os" FAKE_MACHINE="$machine" CODE_ARENA_STATIC=0 \
-    CODE_ARENA_MIRROR="http://127.0.0.1:$port/$mirror" "$@" ${TEST_SH:-sh} "$here/install.sh" >"$work/out" 2>&1
+    CODE_ARENA_MIRROR="http://127.0.0.1:$port/$mirror" "$@" ${TEST_SH:-sh} "${script:-$here/install.sh}" >"$work/out" 2>&1
   rc=$?
   set -e
 }
@@ -161,6 +203,138 @@ cd "$work"
 check "installs into a relative CODE_ARENA_INSTALL_DIR" holds "$work/here/rel/README.txt" 1.6.0
 check "  and names it by its full path" has_text "$work/out" "export PATH=\"$work/here/rel:\$PATH\""
 has_text "$work/out" "export PATH=\"$work/here/rel:" || show_out
+
+echo "install.sh and the release key"
+
+dest=$work/s1
+script=$work/stamped/install.sh run_sh signed Linux x86_64 CODE_ARENA_INSTALL_DIR="$dest"
+check "a stamped install.sh installs a release signed with the key" [ "$rc" = 0 ]
+check "  and says it was checked" has_text "$work/out" "SHA256SUMS is signed with Code Arena's release key"
+[ "$rc" = 0 ] || show_out
+
+dest=$work/s2
+script=$work/stamped/install.sh run_sh lf Linux x86_64 CODE_ARENA_INSTALL_DIR="$dest"
+check "a stamped install.sh refuses a mirror's release with no signature" [ "$rc" != 0 ]
+check "  saying why" has_text "$work/out" "has no SHA256SUMS.sig"
+check "  and installs nothing" [ ! -e "$dest/code-arena" ]
+
+dest=$work/s3
+script=$work/stamped/install.sh run_sh badsig Linux x86_64 CODE_ARENA_INSTALL_DIR="$dest"
+check "a stamped install.sh refuses a release signed with another key" [ "$rc" != 0 ]
+check "  saying why" has_text "$work/out" "is not signed with Code Arena's release key"
+check "  and installs nothing" [ ! -e "$dest/code-arena" ]
+script=""
+
+dest=$work/s4
+script="" run_sh signed Linux x86_64 CODE_ARENA_INSTALL_DIR="$dest"
+check "an install.sh with no key installs as before" [ "$rc" = 0 ]
+check "  and says no signature was checked" has_text "$work/out" "carries no release key"
+
+no_marks_refused() {
+  printf 'echo no marks\n' >"$work/nomarks.sh"
+  ! sh "$here/release-keys.sh" stamp "$work/keys/key.pub.pem" "$work/nomarks.sh" 2>/dev/null
+}
+cp "$work/stamped/install.sh" "$work/again.sh"
+sh "$here/release-keys.sh" stamp "$work/keys/key.pub.pem" "$work/again.sh"
+check "stamping again gives the same script" cmp -s "$work/again.sh" "$work/stamped/install.sh"
+sh "$here/release-keys.sh" stamp "$work/keys/none.pem" "$work/again.sh"
+check "  and stamping no key gives the script as it is in the repository" cmp -s "$work/again.sh" "$here/install.sh"
+check "  a file with no place for the keys is refused" no_marks_refused
+check "  the stamped install.ps1 carries the key" has_text "$work/stamped/install.ps1" "$(sed -n 2p "$work/keys/key.pub.pem")"
+
+echo "release-keys.sh"
+sign_in() {
+  rm -rf "$work/sign"
+  mkdir -p "$work/sign"
+  printf 'abc  code-arena-1.6.0-linux-x64.tar.gz\n' >"$work/sign/SHA256SUMS"
+  set +e
+  env CODE_ARENA_RELEASE_SIGNING_KEY="$2" sh "$here/release-keys.sh" sign "$1" "$work/sign" >"$work/out" 2>&1
+  rc=$?
+  set -e
+}
+signed_ok() { [ "$rc" = 0 ] && sh "$here/release-keys.sh" check "$1" "$work/sign" >/dev/null 2>&1; }
+refused_unsigned() { [ "$rc" != 0 ] && [ ! -e "$work/sign/SHA256SUMS.sig" ]; }
+not_in_out() { ! grep -q -- "$1" "$work/out"; }
+sign_in "$work/keys/none.pem" ""
+check "no key in the repository: nothing is signed" [ "$rc" = 0 ] && [ ! -e "$work/sign/SHA256SUMS.sig" ]
+sign_in "$work/keys/key.pub.pem" ""
+check "a key in the repository and no secret: the release fails" refused_unsigned
+check "  saying so" has_text "$work/out" "the secret is missing"
+sign_in "$work/keys/key.pub.pem" "$(cat "$work/keys/other.pem")"
+check "a secret that is not the key's: the release fails" refused_unsigned
+sign_in "$work/keys/key.pub.pem" "not a key"
+check "a secret that is no key: the release fails" refused_unsigned
+check "  and the secret is not printed" not_in_out "not a key"
+sign_in "$work/keys/key.pub.pem" "$(cat "$work/keys/key.pem")"
+check "the key's secret: signed, and checked" signed_ok "$work/keys/key.pub.pem"
+check "  and nothing printed holds the private key" not_in_out "PRIVATE KEY"
+cat "$work/keys/other.pub.pem" "$work/keys/key.pub.pem" >"$work/keys/both.pem"
+sign_in "$work/keys/both.pem" "$(cat "$work/keys/key.pem")"
+check "two keys in the repository (a change of key): signed, and checked with either" signed_ok "$work/keys/both.pem"
+printf 'junk\n' >"$work/keys/junk.pem"
+sign_in "$work/keys/junk.pem" "$(cat "$work/keys/key.pem")"
+check "a key file that holds something else fails" refused_unsigned
+
+echo "mirror-release.sh"
+# The releases as GitHub lays them out (latest/download/ and download/v1.6.0/): signed (rel), unsigned (rel-u), and
+# signed with archives of two versions (rel-mixed).
+for r in rel rel-u rel-mixed; do
+  for d in latest/download download/v1.6.0; do
+    mkdir -p "$work/www/$r/$d"
+    cp "$work/www/lf"/* "$work/www/$r/$d/"
+  done
+done
+for d in latest/download download/v1.6.0; do
+  cp "$work/www/signed/SHA256SUMS.sig" "$work/www/rel/$d/"
+  printf '%s  code-arena-1.5.0-osx-x64.tar.gz\n' "$(printf x | sha256sum | cut -d ' ' -f 1)" >>"$work/www/rel-mixed/$d/SHA256SUMS"
+  CODE_ARENA_RELEASE_SIGNING_KEY=$(cat "$work/keys/key.pem") sh "$here/release-keys.sh" sign "$work/keys/key.pub.pem" "$work/www/rel-mixed/$d" >/dev/null
+done
+mirror_release() {
+  rel=$1
+  shift
+  set +e
+  (cd "$work/mr" && env PATH="$work/fake:$PATH" CODE_ARENA_RELEASES="http://127.0.0.1:$port/$rel" \
+    CODE_ARENA_RELEASE_KEYS="$work/keys/key.pub.pem" sh "$here/mirror-release.sh" "$@") >"$work/out" 2>&1
+  rc=$?
+  set -e
+}
+packed() { [ "$rc" = 0 ] && [ -f "$work/mr/code-arena-releases-1.6.0.tar" ]; }
+refused_saying() { [ "$rc" != 0 ] && has_text "$work/out" "$1"; }
+mkdir -p "$work/mr"
+mirror_release rel fetch
+check "fetch packs the latest signed release" packed
+[ "$rc" = 0 ] || show_out
+(cd "$work/www" && tar -xf "$work/mr/code-arena-releases-1.6.0.tar")
+mirror_release rel verify "$work/www/code-arena-releases-1.6.0"
+check "verify takes it where it is unpacked" [ "$rc" = 0 ]
+check "  saying its version" has_text "$work/out" "Code Arena 1.6.0"
+dest=$work/m1
+script=$work/stamped/install.sh run_sh code-arena-releases-1.6.0 Linux x86_64 CODE_ARENA_INSTALL_DIR="$dest"
+check "  and a stamped install.sh installs from it" [ "$rc" = 0 ]
+check "  checking the key" has_text "$work/out" "SHA256SUMS is signed with Code Arena's release key"
+script=""
+rm -f "$work/mr/code-arena-releases-1.6.0.tar"
+mirror_release rel fetch 1.6.0
+check "fetch takes a version named" packed
+mirror_release rel fetch 1.6.0
+check "  and does not write over one fetched before" [ "$rc" != 0 ]
+rm -f "$work/mr/code-arena-releases-1.6.0.tar"
+mirror_release rel-u fetch
+check "fetch refuses a release with no signature" refused_saying "SHA256SUMS.sig"
+mirror_release rel-mixed fetch
+check "fetch refuses a list of two versions" refused_saying "more than one version"
+cp -R "$work/www/code-arena-releases-1.6.0" "$work/tampered"
+printf 'x' >>"$work/tampered/code-arena-1.6.0-linux-x64.tar.gz"
+mirror_release rel verify "$work/tampered"
+check "verify refuses a file changed after it was signed" refused_saying "does not match"
+cp -R "$work/www/code-arena-releases-1.6.0" "$work/extra"
+printf 'x' >"$work/extra/notes.txt"
+mirror_release rel verify "$work/extra"
+check "verify refuses a file the list does not name" refused_saying "notes.txt"
+cp -R "$work/www/code-arena-releases-1.6.0" "$work/badsig"
+cp "$work/www/badsig/SHA256SUMS.sig" "$work/badsig/"
+mirror_release rel verify "$work/badsig"
+check "verify refuses a signature by another key" refused_saying "not signed with Code Arena's release key"
 
 # A shell that runs its own uname and mv (busybox sh) is not told it is on macOS: those cases are left out.
 faked=$(env PATH="$work/fake:$PATH" FAKE_OS=Darwin FAKE_MACHINE=arm64 ${TEST_SH:-sh} -c 'uname -s')
@@ -206,12 +380,12 @@ if command -v pwsh >/dev/null 2>&1; then
     there=$2
     shift 2
     case $how in
-      file) cmd="Set-Location -LiteralPath '$there'; & '$here/install.ps1'" ;;
+      file) cmd="Set-Location -LiteralPath '$there'; & '${psscript:-$here/install.ps1}'" ;;
       after-failure)
         cmd="Set-Location -LiteralPath '$there'; & /bin/sh -c 'exit 3'"
-        cmd="$cmd; Get-Content -Raw -LiteralPath '$here/install.ps1' | Invoke-Expression; \"LASTEXITCODE=\$LASTEXITCODE\""
+        cmd="$cmd; Get-Content -Raw -LiteralPath '${psscript:-$here/install.ps1}' | Invoke-Expression; \"LASTEXITCODE=\$LASTEXITCODE\""
         ;;
-      *) cmd="Set-Location -LiteralPath '$there'; Get-Content -Raw -LiteralPath '$here/install.ps1' | Invoke-Expression" ;;
+      *) cmd="Set-Location -LiteralPath '$there'; Get-Content -Raw -LiteralPath '${psscript:-$here/install.ps1}' | Invoke-Expression" ;;
     esac
     set +e
     (cd "$work" && env HOME="$work/home" CODE_ARENA_PLATFORM=win-x64 CODE_ARENA_MIRROR="http://127.0.0.1:$port/lf" \
@@ -237,6 +411,22 @@ if command -v pwsh >/dev/null 2>&1; then
   run_ps file "$work" CODE_ARENA_INSTALL_DIR="$work/p2" CODE_ARENA_MIRROR=ftp://nowhere
   check "a failed install run as a file ends with 1" [ "$rc" = 1 ]
   check "  and says why" has_text "$work/out" "$why"
+
+  psscript=$work/stamped/install.ps1
+  run_ps file "$work" CODE_ARENA_INSTALL_DIR="$work/p3" CODE_ARENA_MIRROR="http://127.0.0.1:$port/signed"
+  check "a stamped install.ps1 installs a release signed with the key" [ "$rc" = 0 ]
+  check "  and says it was checked" has_text "$work/out" "SHA256SUMS is signed with Code Arena's release key"
+  [ "$rc" = 0 ] || show_out
+  run_ps file "$work" CODE_ARENA_INSTALL_DIR="$work/p4" CODE_ARENA_MIRROR="http://127.0.0.1:$port/lf"
+  check "a stamped install.ps1 refuses a mirror's release with no signature" [ "$rc" = 1 ]
+  check "  saying why" has_text "$work/out" "has no SHA256SUMS.sig"
+  run_ps file "$work" CODE_ARENA_INSTALL_DIR="$work/p5" CODE_ARENA_MIRROR="http://127.0.0.1:$port/badsig"
+  check "a stamped install.ps1 refuses a release signed with another key" [ "$rc" = 1 ]
+  check "  saying why" has_text "$work/out" "is not signed with Code Arena's release key"
+  check "  and installs nothing" [ ! -e "$work/p5/code-arena.exe" ]
+  psscript=""
+  run_ps file "$work" CODE_ARENA_INSTALL_DIR="$work/p6" CODE_ARENA_MIRROR="http://127.0.0.1:$port/signed"
+  check "an install.ps1 with no key installs as before, saying no signature was checked" has_text "$work/out" "carries no release key"
 else
   echo "install.ps1: not tested, there is no pwsh here"
 fi
