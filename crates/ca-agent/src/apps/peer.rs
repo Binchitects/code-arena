@@ -125,8 +125,8 @@ impl Peer {
             .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
-        let mut child =
-            cmd.spawn().map_err(|e| AppError::Ended(format!("{name} could not start ({}): {e}", program.display())))?;
+        let mut child = spawn(&mut cmd)
+            .map_err(|e| AppError::Ended(format!("{name} could not start ({}): {e}", program.display())))?;
         #[cfg(windows)]
         let job = child.id().and_then(|pid| {
             let job = ca_pty::contain::Job::kill_on_close().ok()?;
@@ -390,6 +390,21 @@ impl Peer {
     }
 }
 
+/// Starts `cmd`, again a few times while the system says its program is being written ("text file busy": a
+/// program just installed or updated, whose file another process forked at that moment still holds).
+fn spawn(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    let mut tries = 0;
+    loop {
+        match cmd.spawn() {
+            Err(e) if e.raw_os_error() == Some(26) && cfg!(unix) && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            r => return r,
+        }
+    }
+}
+
 /// An error object's words: its message, else the whole of it.
 pub fn error_words(e: &Value) -> String {
     let m = e.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| e.to_string());
@@ -429,7 +444,7 @@ pub async fn run_briefly(
         .kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
-    let mut child = cmd.spawn().ok()?;
+    let mut child = spawn(&mut cmd).ok()?;
     let pid = child.id();
     let mut stdout = child.stdout.take()?;
     let run = async {

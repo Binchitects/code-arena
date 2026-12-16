@@ -19,6 +19,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub mod acp;
+pub mod claude;
 #[cfg(test)]
 mod fake;
 pub mod peer;
@@ -434,7 +435,10 @@ impl Apps {
                 acp.level_at_start(matches!(thinking, ca_llm::Thinking::Level(_)));
                 Box::new(acp)
             }
-            AppKind::ClaudeCode | AppKind::Codex => {
+            AppKind::ClaudeCode => {
+                Box::new(claude::Claude::new(&launch, cwd, resume).await.map_err(|e| e.to_string())?)
+            }
+            AppKind::Codex => {
                 return Err(format!("{} is not yet a source this version can use", kind.product()));
             }
         };

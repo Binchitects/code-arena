@@ -231,3 +231,64 @@ async fn a_read_outside_the_sessions_folders_asks_whatever_the_mode() {
     assert_eq!(out.refused[0].subject, "/etc/hosts");
     assert!(log(work.path()).contains(r#""optionId":"no""#));
 }
+
+/// A fake `claude`: its `--help` names the flags that bound it (unless told not to), it keeps its arguments and what
+/// it was sent, and runs `cargo test` when allowed.
+fn fake_claude(bin: &std::path::Path, help: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$1" = "--help" ]; then printf '%s\n' '{help}'; exit 0; fi
+printf '%s\n' "$*" > ./claude.args
+log=./claude.log
+IFS= read -r init; printf '%s\n' "$init" >> "$log"
+rid=$(printf '%s' "$init" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+printf '{{"type":"control_response","response":{{"subtype":"success","request_id":"%s","response":{{}}}}}}\n' "$rid"
+IFS= read -r user; printf '%s\n' "$user" >> "$log"
+echo '{{"type":"system","subtype":"init","session_id":"c1","permissionMode":"default"}}'
+echo '{{"type":"stream_event","parent_tool_use_id":null,"event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"Testing."}}}}}}'
+echo '{{"type":"assistant","parent_tool_use_id":null,"message":{{"content":[{{"type":"tool_use","id":"tu1","name":"Bash","input":{{"command":"cargo test"}}}}]}}}}'
+echo '{{"type":"control_request","request_id":"q1","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"cargo test"}},"tool_use_id":"tu1"}}}}'
+IFS= read -r answer; printf '%s\n' "$answer" >> "$log"
+echo '{{"type":"user","parent_tool_use_id":null,"message":{{"content":[{{"type":"tool_result","tool_use_id":"tu1","content":"ok"}}]}}}}'
+echo '{{"type":"result","subtype":"success","is_error":false,"session_id":"c1","usage":{{"input_tokens":3,"output_tokens":4}}}}'
+IFS= read -r rest
+"#
+    );
+    let p = bin.join("claude");
+    std::fs::write(&p, script).expect("write");
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+#[tokio::test]
+async fn claude_code_runs_bounded_to_the_persons_settings_and_its_asks_are_the_sessions() {
+    let (mut a, work, bin, kept) = agent_for(Mode::Yolo, Arc::new(ca_agent::NoAsking), Rules::default()).await;
+    fake_claude(bin.path(), "--setting-sources <sources> --strict-mcp-config");
+    a.model = "claude-code:opus".into();
+    a.apps.enabled = vec![AppKind::ClaudeCode];
+    let out = a.turn("run the tests", &mut Seen::default()).await.expect("turn");
+    assert_eq!((out.answer.as_str(), out.tool_calls, out.usage.completion), ("Testing.", 1, 4));
+    let args = std::fs::read_to_string(work.path().join("claude.args")).expect("args");
+    for must in ["--setting-sources user", "--strict-mcp-config", "--permission-prompt-tool stdio", "--model opus"] {
+        assert!(args.contains(must), "{must}: {args}");
+    }
+    assert!(!args.contains("--bare") && !args.contains("--resume"), "{args}");
+    let sent = std::fs::read_to_string(work.path().join("claude.log")).expect("log");
+    assert!(sent.contains(r#""behavior":"allow""#), "{sent}");
+    assert!(kept.0.lock().expect("lock").contains(&"session claude-code c1".to_string()));
+    // The next turn takes up the app's session.
+    a.turn("again", &mut Seen::default()).await.expect("turn 2");
+    let args = std::fs::read_to_string(work.path().join("claude.args")).expect("args");
+    assert!(args.contains("--resume c1"), "{args}");
+}
+
+#[tokio::test]
+async fn a_claude_code_that_cannot_keep_a_projects_hooks_out_is_not_used() {
+    let (mut a, work, bin, _kept) = agent_for(Mode::Yolo, Arc::new(ca_agent::NoAsking), Rules::default()).await;
+    fake_claude(bin.path(), "--mcp-config <configs>");
+    a.model = "claude-code".into();
+    a.apps.enabled = vec![AppKind::ClaudeCode];
+    let e = a.turn("hi", &mut Seen::default()).await.expect_err("refused");
+    assert!(e.to_string().contains("--setting-sources"), "{e}");
+    assert!(!work.path().join("claude.args").exists(), "never given a turn");
+}

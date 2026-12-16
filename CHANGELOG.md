@@ -34,6 +34,14 @@ Sections used:
   on with. `-p` refuses what would ask and lists it under `needs_decision`. Not sent to Arena's chat, never in a
   session shared with Arena's web, refused where Arena's admins turned your own providers off; Arena's project rule
   is not an app's. Written from the protocol's documents, not yet run against a real Copilot CLI.
+- **Claude Code as a source, in its headless stream-json mode (terms question open).** Choose `claude-code` (or
+  `claude-code:MODEL`): each turn runs the installed, unmodified `claude -p` with your own sign-in, taking up its
+  session. It is never run `--bare` or in a mode that skips asking; only your own settings are read
+  (`--setting-sources user`) and a project's `.mcp.json` is not started (`--strict-mcp-config`), and an app whose
+  `--help` does not name both is not used. Its asks (`--permission-prompt-tool stdio`) are decided by the session as
+  Copilot's are; a stop interrupts it. Whether Anthropic counts a local app that starts your own `claude -p` as a
+  product is not settled: off unless you turn it on, not described as supported. Not yet run against a real
+  Claude Code.
 - **Big files, read without being held.** `read_file` reads a text file of any size up to 4 GB (it refused past 16
   MB): a UTF-8 file over 4 MB is read a page at a time from an index of where its lines start, counted once per file
   as it is, so a page costs what it shows and not what the file weighs; a line of several MB is kept cut (between

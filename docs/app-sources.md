@@ -82,7 +82,38 @@ client does not read asks), nor whether it offers `loadSession` or config option
 
 ### Claude Code (`claude`)
 
-Not yet a source (next part of this work).
+The installed, unmodified binary, in its headless stream-json mode, one run a turn, the app's own session taken up
+with `--resume`:
+
+```
+claude -p --output-format stream-json --input-format stream-json --verbose --include-partial-messages
+  --permission-prompt-tool stdio --permission-mode default|plan --setting-sources user --strict-mcp-config
+  [--model M] [--effort LEVEL | --thinking disabled] [--resume ID]
+```
+
+- Never `--bare` (it leaves the plan's sign-in out) and never a mode that runs without asking: a run that says it
+  began in another mode than `default` or `plan` is ended.
+- Only your own settings are read (`--setting-sources user`): a project's `.claude/settings.json`, whose hooks would
+  run with no trust question, is not, nor its `.claude/settings.local.json`. A project's `.mcp.json` servers are not
+  started (`--strict-mcp-config`, none given). Before its first turn the installed app's `--help` must name both
+  flags; if it does not, it is not used. Your own user-level hooks and settings are yours and do run.
+- Its asks come as its SDK's control requests (`can_use_tool`) and are decided as above (`Bash` is `run_shell`,
+  `Read` `read_file`, `Edit` and `NotebookEdit` `edit_file`, `Write` `write_file`, `Glob` and `Grep` `glob` and
+  `grep`; anything else `claude-code.NAME`, asked every time). Allowed, the call runs with its input as it was
+  asked; refused, it is denied with a short reason. Any other control request is answered with an error. In its
+  default mode the app reads files of its folder without asking, by its own rules: those are shown, not decided.
+- A stop sends its `interrupt`; a run that says you must sign in (`/login`) is said as "sign in inside Claude Code".
+- The plan's cost the app reports is not shown or logged as dollars.
+
+Terms: Anthropic's pages say Claude plan sign-in is for Claude Code and Anthropic's own apps, and allow an end
+user to sign in to the unmodified Claude Code binary; whether a local app that starts the person's own `claude -p`
+counts as a product is not said. That question is open (the study asked to put it to Anthropic in writing). This
+source is off unless you turn it on, and is not described as supported.
+
+Read on 2026-12-16: the vendor's Agent SDK for Python on GitHub (`subprocess_cli.py`: the flags it passes,
+`--setting-sources`, `--strict-mcp-config`, `--permission-prompt-tool stdio`; `query.py` and `permissions.py`: the
+control requests and their answers; `message_parser.py`: the message kinds). The vendor's documentation site could
+not be reached from here. Unverified: no real Claude Code was run.
 
 ### Codex CLI (`codex`)
 
