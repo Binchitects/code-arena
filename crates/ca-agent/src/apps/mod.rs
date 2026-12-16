@@ -19,8 +19,12 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub mod acp;
+#[cfg(test)]
+mod fake;
 pub mod peer;
 pub mod probe;
+mod turn;
 
 /// An installed app that can be a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -304,6 +308,8 @@ pub struct Apps {
     pub path: Option<std::ffi::OsString>,
     /// The variables they are started with; none: this process's, scrubbed.
     pub env: Option<Vec<(String, String)>>,
+    /// The app running for the session, and the model it was started for.
+    live: Option<(String, Box<dyn Source>)>,
     /// Each app's session, kept to go on with (Claude Code's is resumed by it; the others' by their process).
     pub sessions: std::collections::HashMap<AppKind, String>,
 }
@@ -342,6 +348,34 @@ impl Apps {
         let program =
             find_program(kind.program(), path.as_deref()).ok_or_else(|| AppError::Missing(kind).to_string())?;
         Ok(Launch { program, env: self.env.clone().unwrap_or_else(own_env) })
+    }
+
+    /// The source running for `model`, when one is (another app's is ended).
+    pub(crate) fn take_live(&mut self, model: &str) -> Option<Box<dyn Source>> {
+        match self.live.take() {
+            Some((m, s)) if m == model => Some(s),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn put_live(&mut self, model: &str, source: Box<dyn Source>) {
+        self.live = Some((model.to_string(), source));
+    }
+
+    /// Starts the app `model` names in `cwd`, its own session taken up where the chat kept one.
+    pub(crate) async fn start(&mut self, model: &str, cwd: &Path) -> Result<Box<dyn Source>, String> {
+        let Some((kind, _)) = app_model(model) else { return Err(format!("{model} names no app")) };
+        let launch = self.launch(kind)?;
+        let resume = self.sessions.get(&kind).cloned();
+        let source: Box<dyn Source> = match kind {
+            AppKind::Copilot => {
+                Box::new(acp::Acp::start(kind, &launch, &["--acp"], cwd, resume).await.map_err(|e| e.to_string())?)
+            }
+            AppKind::ClaudeCode | AppKind::Codex => {
+                return Err(format!("{} is not yet a source this version can use", kind.product()));
+            }
+        };
+        Ok(source)
     }
 }
 

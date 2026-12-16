@@ -574,6 +574,7 @@ impl Tool for TaskTool {
             safe_code: Default::default(),
             refused: vec![],
             team: None,
+            apps: Default::default(),
         };
         (crew.say)(format!("  ↳ {name} starts: {description}"));
         let watch = crew.watch.clone().zip(answers);

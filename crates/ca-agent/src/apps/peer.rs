@@ -269,15 +269,33 @@ impl Peer {
         Ok(rx)
     }
 
-    /// Sends a request and waits `wait` at most for its answer (what the app says meanwhile stays to be taken).
-    pub async fn call(&mut self, method: &str, params: Value, wait: Duration) -> Result<Value, AppError> {
+    /// Sends a request and waits `wait` at most for its answer (what the app says meanwhile stays to be taken): the
+    /// app's result, or its error object.
+    pub async fn call_answer(
+        &mut self,
+        method: &str,
+        params: Value,
+        wait: Duration,
+    ) -> Result<Result<Value, Value>, AppError> {
         let rx = self.request(method, params)?;
         match tokio::time::timeout(wait, rx).await {
             Err(_) => Err(AppError::Ended(format!("{} did not answer {method} in {} s", self.name, wait.as_secs()))),
             Ok(Err(_)) => Err(self.gone_error_heard().await),
-            Ok(Ok(Ok(v))) => Ok(v),
-            Ok(Ok(Err(e))) => Err(AppError::Refused(format!("{} refused {method}: {}", self.name, error_words(&e)))),
+            Ok(Ok(answer)) => Ok(answer),
         }
+    }
+
+    /// As [`Peer::call_answer`], an error answer said in the app's words.
+    pub async fn call(&mut self, method: &str, params: Value, wait: Duration) -> Result<Value, AppError> {
+        match self.call_answer(method, params, wait).await? {
+            Ok(v) => Ok(v),
+            Err(e) => Err(AppError::Refused(format!("{} refused {method}: {}", self.name, error_words(&e)))),
+        }
+    }
+
+    /// Passes over all it has said and was not yet taken (a session's past, replayed as it is taken up).
+    pub fn drain(&mut self) {
+        while self.incoming.try_recv().is_ok() {}
     }
 
     pub fn notify(&self, method: &str, params: Value) -> Result<(), AppError> {

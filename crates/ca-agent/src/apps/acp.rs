@@ -1,0 +1,556 @@
+//! A client of the Agent Client Protocol (agentclientprotocol.com, protocol version 1): JSON-RPC 2.0 over the app's
+//! stdin and stdout. GitHub Copilot CLI speaks it as `copilot --acp`; other apps that speak it can follow.
+//!
+//! What it does: `initialize` (no file system, no terminal offered: the app runs its own tools and asks before what
+//! needs asking), `session/new` (or `session/load` of the session the chat kept, where the app can), the model and
+//! the level of thinking through the session's config options where the app offers them, `session/prompt` for each
+//! turn, its `session/update`s mapped to the chat's events, each `session/request_permission` put to the session's
+//! rules and the person, and `session/cancel`.
+//!
+//! What fails closed: an ask is only ever answered with an option of kind `allow_once` (never one that would stop
+//! the app asking); without one it is rejected. A request of the app's that is not a permission ask (`fs/*`,
+//! `terminal/*`, anything else) is answered with an error. A model the app does not offer is not run on another.
+//! Written from the protocol's documented shapes; not checked against a real Copilot CLI here (docs/app-sources.md).
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+
+use super::peer::{Incoming, Peer, Wire, error_words};
+use super::{AppError, AppKind, Got, Launch, Source, Tool, TurnSettings};
+
+/// The protocol version this client speaks.
+pub const VERSION: u64 = 1;
+/// How long the app may take to start and to make its session (an app run by Node can be slow to start).
+const START_WAIT: Duration = Duration::from_secs(60);
+/// How long it may take to change a setting of its session.
+const SET_WAIT: Duration = Duration::from_secs(30);
+/// The error the protocol names for an app that needs its person to sign in.
+const AUTH_REQUIRED: i64 = -32000;
+
+pub struct Acp {
+    kind: AppKind,
+    peer: Peer,
+    session: String,
+    /// The session's config options, as the app last said them.
+    options: Vec<Value>,
+    /// Its models, where it says them apart from the options (`models.availableModels`).
+    models: Value,
+    /// The model and the level last set, so that they are set again only when they change.
+    set_model: Option<String>,
+    set_level: Option<String>,
+    prompt: Option<oneshot::Receiver<Result<Value, Value>>>,
+    /// Its tools this turn, by id, and those shown as begun.
+    calls: HashMap<String, Tool>,
+    begun: HashSet<String>,
+    /// Asks waiting for the person: their JSON-RPC id and the options offered.
+    asks: HashMap<u64, (Value, Vec<Value>)>,
+    next_ask: u64,
+    pending: VecDeque<Got>,
+    /// The session was said to the chat.
+    told: bool,
+    /// Requests of its that were refused, said once each.
+    refused_said: HashSet<String>,
+}
+
+fn product(kind: AppKind) -> &'static str {
+    kind.product()
+}
+
+impl Acp {
+    /// Starts the app with `args` (`--acp`) and makes its session in `cwd`, taking up `resume` where it can.
+    pub async fn start(
+        kind: AppKind,
+        launch: &Launch,
+        args: &[&str],
+        cwd: &Path,
+        resume: Option<String>,
+    ) -> Result<Acp, AppError> {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let peer =
+            Peer::start(product(kind), &launch.program, &args, cwd, &launch.env, Wire::JsonRpc { header: true })?;
+        Acp::over(kind, peer, cwd, resume).await
+    }
+
+    /// Over a peer already speaking (a test's).
+    pub async fn over(kind: AppKind, mut peer: Peer, cwd: &Path, resume: Option<String>) -> Result<Acp, AppError> {
+        let init = peer
+            .call(
+                "initialize",
+                json!({
+                    "protocolVersion": VERSION,
+                    "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+                    "clientInfo": {"name": "code-arena", "title": "Code Arena", "version": ca_core::VERSION},
+                }),
+                START_WAIT,
+            )
+            .await?;
+        match init["protocolVersion"].as_u64() {
+            Some(VERSION) => {}
+            v => {
+                return Err(AppError::Refused(format!(
+                    "{} speaks Agent Client Protocol version {}, and Code Arena speaks {VERSION}",
+                    product(kind),
+                    v.map_or_else(|| "(none said)".to_string(), |v| v.to_string())
+                )));
+            }
+        }
+        let can_load = init["agentCapabilities"]["loadSession"] == true;
+        let cwd = cwd.display().to_string();
+        let mut made = None;
+        if let (Some(id), true) = (resume.as_deref(), can_load) {
+            let asked = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
+            if let Ok(Ok(r)) = peer.call_answer("session/load", asked, START_WAIT).await {
+                // What it said of the session's past came before its answer: the chat has it already.
+                peer.drain();
+                made = Some((id.to_string(), r));
+            }
+        }
+        let (session, r) = match made {
+            Some(m) => m,
+            None => {
+                let r = match peer.call_answer("session/new", json!({"cwd": cwd, "mcpServers": []}), START_WAIT).await?
+                {
+                    Ok(r) => r,
+                    Err(e) if signs_in(&e) => return Err(AppError::SignIn(kind)),
+                    Err(e) => {
+                        return Err(AppError::Refused(format!(
+                            "{} refused to begin a session: {}",
+                            product(kind),
+                            error_words(&e)
+                        )));
+                    }
+                };
+                let id = r["sessionId"]
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| AppError::Refused(format!("{} began a session with no id", product(kind))))?;
+                (id, r)
+            }
+        };
+        Ok(Acp {
+            kind,
+            peer,
+            session,
+            options: r["configOptions"].as_array().cloned().unwrap_or_default(),
+            models: r["models"].clone(),
+            set_model: None,
+            set_level: None,
+            prompt: None,
+            calls: HashMap::new(),
+            begun: HashSet::new(),
+            asks: HashMap::new(),
+            next_ask: 1,
+            pending: VecDeque::new(),
+            told: false,
+            refused_said: HashSet::new(),
+        })
+    }
+
+    /// The session's config option of `category` (`model`, `thought_level`).
+    fn option(&self, category: &str) -> Option<&Value> {
+        self.options.iter().find(|o| o["category"] == category && o["type"].as_str().is_none_or(|t| t == "select"))
+    }
+
+    /// Sets one of its session's config options; the app answers with them all.
+    async fn set_option(&mut self, id: &str, value: &str) -> Result<(), AppError> {
+        let r = self
+            .peer
+            .call(
+                "session/set_config_option",
+                json!({"sessionId": self.session, "configId": id, "value": value}),
+                SET_WAIT,
+            )
+            .await?;
+        if let Some(o) = r["configOptions"].as_array() {
+            self.options = o.clone();
+        }
+        Ok(())
+    }
+
+    async fn choose_model(&mut self, model: &str) -> Result<(), AppError> {
+        if self.set_model.as_deref() == Some(model) {
+            return Ok(());
+        }
+        let name = product(self.kind);
+        if let Some(o) = self.option("model").cloned() {
+            let values = values_of(&o);
+            let Some(v) = values.iter().find(|v| v.eq_ignore_ascii_case(model)) else {
+                return Err(AppError::Refused(format!(
+                    "{name} offers no model {model}: it offers {}",
+                    values.join(", ")
+                )));
+            };
+            let id = o["id"].as_str().unwrap_or("model").to_string();
+            self.set_option(&id, v).await?;
+        } else if let Some(list) = self.models["availableModels"].as_array() {
+            let values: Vec<String> = list.iter().filter_map(|m| m["modelId"].as_str().map(str::to_string)).collect();
+            let Some(v) = values.iter().find(|v| v.eq_ignore_ascii_case(model)) else {
+                return Err(AppError::Refused(format!(
+                    "{name} offers no model {model}: it offers {}",
+                    values.join(", ")
+                )));
+            };
+            self.peer.call("session/set_model", json!({"sessionId": self.session, "modelId": v}), SET_WAIT).await?;
+        } else {
+            return Err(AppError::Refused(format!(
+                "{name} does not say which models it offers: leave the model out ({}) to use its own",
+                self.kind.name()
+            )));
+        }
+        self.set_model = Some(model.to_string());
+        Ok(())
+    }
+
+    /// The level of thinking, where the app offers levels; else it thinks as it does, and the person is told.
+    async fn choose_level(&mut self, thinking: &ca_llm::Thinking) -> Result<(), AppError> {
+        let wanted: Vec<&str> = match thinking {
+            ca_llm::Thinking::Default => return Ok(()),
+            ca_llm::Thinking::Off => vec!["off", "none", "minimal"],
+            ca_llm::Thinking::Level(l) => vec![l.as_str()],
+        };
+        let said = wanted[0].to_string();
+        if self.set_level.as_deref() == Some(said.as_str()) {
+            return Ok(());
+        }
+        let name = product(self.kind);
+        let Some(o) = self.option("thought_level").cloned() else {
+            self.pending.push_back(Got::Notice(format!(
+                "{name} offers no level of thinking to choose: it thinks as it does by itself"
+            )));
+            self.set_level = Some(said);
+            return Ok(());
+        };
+        let values = values_of(&o);
+        match values.iter().find(|v| wanted.iter().any(|w| v.eq_ignore_ascii_case(w))) {
+            Some(v) => {
+                let id = o["id"].as_str().unwrap_or("thought_level").to_string();
+                let v = v.clone();
+                self.set_option(&id, &v).await?;
+            }
+            None => self.pending.push_back(Got::Notice(format!(
+                "{name} offers no thinking level {said} (it offers {}): its own is used",
+                values.join(", ")
+            ))),
+        }
+        self.set_level = Some(said);
+        Ok(())
+    }
+
+    fn take(&mut self, said: Incoming) -> Result<(), AppError> {
+        match said {
+            Incoming::Notice { method, params } if method == "session/update" => {
+                if params["sessionId"].as_str() == Some(self.session.as_str()) {
+                    self.update(&params["update"]);
+                }
+            }
+            Incoming::Request { id, method, params } if method == "session/request_permission" => {
+                let call = &params["toolCall"];
+                let tid = call["toolCallId"].as_str().unwrap_or_default().to_string();
+                let tool = match self.calls.get(&tid) {
+                    Some(known) => merged(known, call, self.kind),
+                    None => tool_of(&tid, call, self.kind),
+                };
+                self.calls.insert(tid, tool.clone());
+                let n = self.next_ask;
+                self.next_ask += 1;
+                self.asks.insert(n, (id, params["options"].as_array().cloned().unwrap_or_default()));
+                self.pending.push_back(Got::Ask { ask: n, tool });
+            }
+            Incoming::Request { id, method, .. } => {
+                // Nothing else was offered (no file system, no terminal): refused, so nothing runs by it.
+                self.peer.respond_error(&id, -32601, &format!("{method} is not offered by this client"))?;
+                if self.refused_said.insert(method.clone()) {
+                    self.pending.push_back(Got::Notice(format!(
+                        "{} asked for {method}, which Code Arena does not offer it: refused",
+                        product(self.kind)
+                    )));
+                }
+            }
+            Incoming::Notice { .. } | Incoming::Line(_) | Incoming::Unreadable(_) => {}
+        }
+        Ok(())
+    }
+
+    fn update(&mut self, u: &Value) {
+        let text = || u["content"]["text"].as_str().filter(|_| u["content"]["type"] == "text").map(str::to_string);
+        match u["sessionUpdate"].as_str().unwrap_or_default() {
+            "agent_message_chunk" => {
+                if let Some(t) = text() {
+                    self.pending.push_back(Got::Text(t));
+                }
+            }
+            "agent_thought_chunk" => {
+                if let Some(t) = text() {
+                    self.pending.push_back(Got::Thinking(t));
+                }
+            }
+            "tool_call" => {
+                let id = u["toolCallId"].as_str().unwrap_or_default().to_string();
+                let tool = tool_of(&id, u, self.kind);
+                self.calls.insert(id.clone(), tool);
+                self.status(&id, u);
+            }
+            "tool_call_update" => {
+                let id = u["toolCallId"].as_str().unwrap_or_default().to_string();
+                let tool = match self.calls.get(&id) {
+                    Some(known) => merged(known, u, self.kind),
+                    None => tool_of(&id, u, self.kind),
+                };
+                self.calls.insert(id.clone(), tool);
+                self.status(&id, u);
+            }
+            "plan" => {
+                let steps: Vec<String> = u["entries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| {
+                        let mark = if e["status"] == "completed" { "x" } else { " " };
+                        e["content"].as_str().map(|c| format!("[{mark}] {c}"))
+                    })
+                    .collect();
+                if !steps.is_empty() {
+                    self.pending.push_back(Got::Notice(format!(
+                        "{}'s plan:\n{}",
+                        product(self.kind),
+                        steps.join("\n")
+                    )));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A tool's state: shown begun once it runs, and ended with what it gave.
+    fn status(&mut self, id: &str, u: &Value) {
+        let Some(tool) = self.calls.get(id).cloned() else { return };
+        let status = u["status"].as_str().unwrap_or_default();
+        if matches!(status, "in_progress" | "completed" | "failed") && self.begun.insert(id.to_string()) {
+            self.pending.push_back(Got::ToolStart(tool));
+        }
+        if matches!(status, "completed" | "failed") {
+            let (text, wrote) = content_text(&u["content"], &u["rawOutput"]);
+            self.pending.push_back(Got::ToolEnd { id: id.to_string(), text, is_error: status == "failed", wrote });
+        }
+    }
+
+    fn reply(&self, id: &Value, outcome: Value) -> Result<(), AppError> {
+        self.peer.respond(id, json!({"outcome": outcome}))
+    }
+}
+
+/// Whether an error says the person must sign in inside the app.
+fn signs_in(e: &Value) -> bool {
+    e["code"].as_i64() == Some(AUTH_REQUIRED) || error_words(e).to_ascii_lowercase().contains("auth")
+}
+
+/// The values a select option offers, its groups' too.
+fn values_of(o: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for v in o["options"].as_array().into_iter().flatten() {
+        if let Some(inner) = v["options"].as_array() {
+            out.extend(inner.iter().filter_map(|i| i["value"].as_str().map(str::to_string)));
+        } else if let Some(s) = v["value"].as_str() {
+            out.push(s.to_string());
+        }
+    }
+    out
+}
+
+/// What a tool gave, as text, and the files a diff of it changed.
+fn content_text(content: &Value, raw: &Value) -> (String, Vec<std::path::PathBuf>) {
+    let mut text = Vec::new();
+    let mut wrote = Vec::new();
+    for c in content.as_array().into_iter().flatten() {
+        match c["type"].as_str() {
+            Some("content") if c["content"]["type"] == "text" => {
+                text.push(c["content"]["text"].as_str().unwrap_or_default().to_string());
+            }
+            Some("diff") => {
+                if let Some(p) = c["path"].as_str() {
+                    wrote.push(std::path::PathBuf::from(p));
+                    text.push(format!("changed {p}"));
+                }
+            }
+            Some("terminal") => text.push("(in a terminal)".into()),
+            _ => {}
+        }
+    }
+    if text.is_empty() && !raw.is_null() {
+        text.push(match raw {
+            Value::String(s) => s.clone(),
+            v => v.to_string(),
+        });
+    }
+    (text.join("\n"), wrote)
+}
+
+/// A tool as the protocol says it (a `tool_call`, or the `toolCall` of an ask): named and judged by what it does.
+pub(crate) fn tool_of(id: &str, u: &Value, kind: AppKind) -> Tool {
+    let raw = &u["rawInput"];
+    let title = u["title"].as_str().unwrap_or_default();
+    let path = u["locations"][0]["path"]
+        .as_str()
+        .or_else(|| ["path", "file_path", "filePath", "file"].iter().find_map(|k| raw[*k].as_str()))
+        .map(str::to_string);
+    let command = match &raw["command"] {
+        Value::String(c) => Some(c.clone()),
+        Value::Array(a) if a.iter().all(Value::is_string) && !a.is_empty() => {
+            Some(a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
+        }
+        _ => None,
+    };
+    let own = |what: &str| if title.is_empty() { format!("{} {what}", kind.name()) } else { title.to_string() };
+    let (name, k, subject, structured) = match u["kind"].as_str().unwrap_or("other") {
+        "execute" => match command {
+            Some(c) => ("run_shell".to_string(), ca_tools::Kind::Shell, c, true),
+            None => ("run_shell".to_string(), ca_tools::Kind::Shell, own("command"), false),
+        },
+        "edit" | "delete" | "move" => match path {
+            Some(p) => ("edit_file".to_string(), ca_tools::Kind::Edit, p, true),
+            None => ("edit_file".to_string(), ca_tools::Kind::Edit, own("edit"), false),
+        },
+        "read" => match path {
+            Some(p) => ("read_file".to_string(), ca_tools::Kind::Read, p, true),
+            None => ("read_file".to_string(), ca_tools::Kind::Read, own("read"), false),
+        },
+        "search" => {
+            let pattern = ["pattern", "query", "regex"].iter().find_map(|k| raw[*k].as_str()).map(str::to_string);
+            match pattern {
+                Some(p) => ("grep".to_string(), ca_tools::Kind::Read, p, true),
+                None => ("grep".to_string(), ca_tools::Kind::Read, own("search"), false),
+            }
+        }
+        "think" => (format!("{}.think", kind.name()), ca_tools::Kind::Read, own("thinks"), true),
+        "fetch" => match raw["url"].as_str() {
+            Some(url) => ("web_fetch".to_string(), ca_tools::Kind::Shell, url.to_string(), true),
+            None => ("web_fetch".to_string(), ca_tools::Kind::Shell, own("fetch"), false),
+        },
+        // Changing its own mode, and anything not known: asked every time.
+        other => (format!("{}.{other}", kind.name()), ca_tools::Kind::Shell, own(other), false),
+    };
+    Tool { id: id.to_string(), name, kind: k, subject, arguments: raw.clone(), structured }
+}
+
+/// A tool known already, with what an update or an ask says of it (each field said wins).
+fn merged(known: &Tool, u: &Value, kind: AppKind) -> Tool {
+    let says_what = !u["kind"].is_null() || !u["rawInput"].is_null() || !u["locations"].is_null();
+    if !says_what {
+        return known.clone();
+    }
+    let mut whole = json!({
+        "title": u["title"].as_str().map_or_else(|| Value::Null, |t| json!(t)),
+        "kind": u["kind"].clone(),
+        "rawInput": u["rawInput"].clone(),
+        "locations": u["locations"].clone(),
+    });
+    if whole["kind"].is_null() {
+        // The kind it was said to be first stays.
+        whole["kind"] = json!(match (known.name.as_str(), known.kind) {
+            ("run_shell", _) => "execute",
+            ("edit_file", _) => "edit",
+            ("read_file", _) => "read",
+            ("grep", _) => "search",
+            ("web_fetch", _) => "fetch",
+            _ => "other",
+        });
+    }
+    if whole["rawInput"].is_null() {
+        whole["rawInput"] = known.arguments.clone();
+    }
+    tool_of(&known.id, &whole, kind)
+}
+
+#[async_trait::async_trait]
+impl Source for Acp {
+    async fn begin(&mut self, text: &str, settings: &TurnSettings) -> Result<(), AppError> {
+        self.calls.clear();
+        self.begun.clear();
+        if let Some(m) = &settings.model {
+            self.choose_model(m).await?;
+        }
+        self.choose_level(&settings.thinking).await?;
+        if !self.told {
+            self.told = true;
+            self.pending.push_front(Got::Session(self.session.clone()));
+        }
+        let prompt = json!({"sessionId": self.session, "prompt": [{"type": "text", "text": text}]});
+        self.prompt = Some(self.peer.request("session/prompt", prompt)?);
+        Ok(())
+    }
+
+    async fn next(&mut self) -> Result<Got, AppError> {
+        loop {
+            if let Some(g) = self.pending.pop_front() {
+                return Ok(g);
+            }
+            let Some(prompt) = self.prompt.as_mut() else {
+                return Ok(Got::Done("ended".into()));
+            };
+            tokio::select! {
+                biased;
+                said = self.peer.next() => match said {
+                    Some(s) => self.take(s)?,
+                    None => return Err(self.peer.gone_error_heard().await),
+                },
+                answer = prompt => {
+                    self.prompt = None;
+                    match answer {
+                        Ok(Ok(r)) => {
+                            if let Some(u) = usage(&r["usage"]) {
+                                self.pending.push_back(Got::Usage(u));
+                            }
+                            let stop = r["stopReason"].as_str().unwrap_or("end_turn").to_string();
+                            self.pending.push_back(Got::Done(stop));
+                        }
+                        Ok(Err(e)) if signs_in(&e) => return Err(AppError::SignIn(self.kind)),
+                        Ok(Err(e)) => {
+                            return Err(AppError::Refused(format!("{}: {}", product(self.kind), error_words(&e))));
+                        }
+                        Err(_) => return Err(self.peer.gone_error_heard().await),
+                    }
+                }
+            }
+        }
+    }
+
+    async fn answer(&mut self, ask: u64, allowed: bool) -> Result<(), AppError> {
+        let Some((id, options)) = self.asks.remove(&ask) else { return Ok(()) };
+        let of_kind = |k: &str| options.iter().find(|o| o["kind"] == k).and_then(|o| o["optionId"].as_str());
+        // Allowed: once, never "always" (the app would stop asking). Else, or with no such option: rejected.
+        let allow = if allowed { of_kind("allow_once") } else { None };
+        let chosen = allow.or_else(|| of_kind("reject_once")).or_else(|| of_kind("reject_always"));
+        match chosen {
+            Some(o) => self.reply(&id, json!({"outcome": "selected", "optionId": o})),
+            None => self.reply(&id, json!({"outcome": "cancelled"})),
+        }
+    }
+
+    async fn cancel(&mut self) {
+        let _ = self.peer.notify("session/cancel", json!({"sessionId": self.session}));
+        for (_, (id, _)) in self.asks.drain() {
+            let _ = self.peer.respond(&id, json!({"outcome": {"outcome": "cancelled"}}));
+        }
+    }
+}
+
+/// The turn's usage, as the prompt's answer says it (where the app says it).
+fn usage(u: &Value) -> Option<ca_llm::Usage> {
+    if !u.is_object() {
+        return None;
+    }
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    Some(ca_llm::Usage {
+        prompt: n("inputTokens"),
+        cached: n("cachedReadTokens"),
+        completion: n("outputTokens"),
+        reasoning: n("thoughtTokens"),
+    })
+}
+
+#[cfg(test)]
+mod tests;

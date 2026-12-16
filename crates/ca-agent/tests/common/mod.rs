@@ -133,6 +133,7 @@ pub fn agent(
         safe_code: Default::default(),
         refused: vec![],
         team: None,
+        apps: Default::default(),
     }
 }
 

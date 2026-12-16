@@ -232,6 +232,10 @@ fn set(p: &mut Prepared, chosen: Option<Chosen>) {
 
 /// Why the session's next message is not sent: it is on Arena's models and needs a project it has not.
 pub fn refusal(p: &Prepared) -> Option<String> {
+    // A provider's app is the person's own source, not Arena's models: the project rule is not its.
+    if ca_agent::apps::app_model(&p.agent.model).is_some() {
+        return None;
+    }
     p.agent.gateway.held_for(&p.agent.model)
 }
 

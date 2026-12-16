@@ -91,6 +91,7 @@ async fn run(answers: Vec<&str>) -> (ca_agent::TurnOutcome, Vec<Value>) {
         safe_code: Default::default(),
         refused: vec![],
         team: None,
+        apps: Default::default(),
     };
     let out = agent.turn("What does notes.txt say?", &mut Quiet).await.expect("the turn ends");
     let seen = seen.lock().expect("lock").clone();

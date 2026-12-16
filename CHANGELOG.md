@@ -26,6 +26,14 @@ Sections used:
   app has a command that says (`codex login status`), whether you are signed in, in Code Arena's words only. A source
   is turned on in your own settings only (`"apps.enabled": ["copilot"]`; a project's settings cannot), and the app
   runs with a scrubbed environment: no Arena key, provider key, token or proxy password. See docs/app-sources.md.
+- **GitHub Copilot CLI as a source, over the Agent Client Protocol.** Choose `copilot` (or `copilot:MODEL`) as the
+  model, with the app turned on: the turn goes to `copilot --acp`, its words, thinking and tools show as Code Arena's
+  do, and each of its asks is named by what it does (`run_shell`, `edit_file`, `read_file`) so the mode, your kept
+  rules, Laya and you decide it; it is told "allow once", never "always". A model it does not offer is refused, the
+  level of thinking is set where it offers one, a stop cancels its turn, and its session is kept with the chat to go
+  on with. `-p` refuses what would ask and lists it under `needs_decision`. Not sent to Arena's chat, never in a
+  session shared with Arena's web, refused where Arena's admins turned your own providers off; Arena's project rule
+  is not an app's. Written from the protocol's documents, not yet run against a real Copilot CLI.
 - **Big files, read without being held.** `read_file` reads a text file of any size up to 4 GB (it refused past 16
   MB): a UTF-8 file over 4 MB is read a page at a time from an index of where its lines start, counted once per file
   as it is, so a page costs what it shows and not what the file weighs; a line of several MB is kept cut (between

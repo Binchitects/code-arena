@@ -1,0 +1,198 @@
+//! A chat whose model names a provider's app: its turn goes to the app (here a fake GitHub Copilot CLI, a shell
+//! script that speaks the Agent Client Protocol), and each of the app's asks is decided by the session's mode, kept
+//! rules and the person, as Code Arena's own calls are.
+#![cfg(unix)]
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use ca_agent::apps::{AppKind, Apps};
+use ca_agent::policy::{Answer, Approver, Mode, Question, Rules};
+use ca_agent::{Call, Events, Recorder, Window};
+use ca_llm::Message;
+
+/// A fake `copilot --acp`: it runs `cargo test` when allowed, and keeps every line it was sent in `./acp.log`.
+const FAKE: &str = r#"#!/bin/sh
+[ "$1" = "--acp" ] || exit 2
+log=./acp.log
+env | grep -c -i -e KEY -e TOKEN > ./acp.env
+up() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":%s}}\n' "$1"; }
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$log"
+  id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9][0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s1"}}\n' "$id" ;;
+    *'"method":"session/prompt"'*)
+      up '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Running the tests."}}'
+      up '{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Run tests","kind":"execute","status":"pending","rawInput":{"command":"cargo test"}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"always","name":"Always","kind":"allow_always"},{"optionId":"no","name":"Deny","kind":"reject_once"}]}}'
+      IFS= read -r answer
+      printf '%s\n' "$answer" >> "$log"
+      case "$answer" in
+        *'"optionId":"yes"'*)
+          up '{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"12 passed"}}]}'
+          up '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" All passed."}}' ;;
+        *)
+          up '{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"failed"}'
+          up '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" Not allowed."}}' ;;
+      esac
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":30,"outputTokens":7}}}\n' "$id" ;;
+  esac
+done
+"#;
+
+fn install(bin: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let p = bin.join("copilot");
+    std::fs::write(&p, FAKE).expect("write");
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+/// What the turn showed.
+#[derive(Default)]
+struct Seen(Vec<String>);
+
+impl Events for Seen {
+    fn text(&mut self, d: &str) {
+        self.0.push(format!("text {d}"));
+    }
+    fn tool_waiting(&mut self, c: &Call<'_>) {
+        self.0.push(format!("waiting {} {}", c.name, c.subject));
+    }
+    fn tool_start(&mut self, c: &Call<'_>) {
+        self.0.push(format!("start {} {}", c.name, c.subject));
+    }
+    fn tool_end(&mut self, c: &Call<'_>, o: &ca_tools::Output, _took: std::time::Duration) {
+        self.0.push(format!("end {} {}", c.name, o.text));
+    }
+    fn tool_not_run(&mut self, c: &Call<'_>, _why: &str, denied: bool) {
+        self.0.push(format!("not run {} denied={denied}", c.name));
+    }
+}
+
+struct Says(Answer, Arc<Mutex<Vec<String>>>);
+
+#[async_trait::async_trait]
+impl Approver for Says {
+    async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
+        self.1.lock().expect("lock").push(format!("{} {}", q.tool, q.subject));
+        Some(self.0)
+    }
+}
+
+/// What the session keeps.
+#[derive(Clone, Default)]
+struct Kept(Arc<Mutex<Vec<String>>>);
+
+impl Recorder for Kept {
+    fn record(&mut self, m: &Message, _begins: bool) -> Option<i64> {
+        let mut k = self.0.lock().expect("lock");
+        k.push(format!("{:?}: {}", m.role, m.content));
+        Some(k.len() as i64)
+    }
+    fn app_session(&mut self, app: &str, id: &str) {
+        self.0.lock().expect("lock").push(format!("session {app} {id}"));
+    }
+}
+
+async fn agent_for(
+    mode: Mode,
+    approver: Arc<dyn Approver>,
+    rules: Rules,
+) -> (ca_agent::Agent, tempfile::TempDir, tempfile::TempDir, Kept) {
+    let (server, _seen) = common::model(vec![], "").await;
+    let work = tempfile::tempdir().expect("work");
+    let bin = tempfile::tempdir().expect("bin");
+    install(bin.path());
+    let mut a = common::agent(&server, work.path(), vec![], Window::new(None, None, None, 0), mode, "sys");
+    a.model = "copilot".into();
+    a.approver = approver;
+    a.policy = ca_agent::policy::Policy::new(mode, rules);
+    a.apps = Apps::from_names(&["copilot".into()]);
+    a.apps.path = Some(bin.path().as_os_str().to_owned());
+    a.apps.env = Some(vec![("PATH".into(), "/usr/bin:/bin".into())]);
+    let kept = Kept::default();
+    a.recorder = Some(Box::new(kept.clone()));
+    (a, work, bin, kept)
+}
+
+fn log(work: &std::path::Path) -> String {
+    std::fs::read_to_string(work.join("acp.log")).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn the_apps_command_asks_the_person_and_runs_once_they_say_yes() {
+    let asked = Arc::new(Mutex::new(vec![]));
+    let (mut a, work, _bin, kept) =
+        agent_for(Mode::Ask, Arc::new(Says(Answer::Yes, asked.clone())), Rules::default()).await;
+    let mut seen = Seen::default();
+    let out = a.turn("run the tests", &mut seen).await.expect("turn");
+    assert_eq!(out.answer, "Running the tests. All passed.");
+    assert_eq!((out.usage.prompt, out.usage.completion, out.tool_calls), (30, 7, 1));
+    assert_eq!(*asked.lock().expect("lock"), ["run_shell cargo test"]);
+    assert_eq!(
+        seen.0,
+        [
+            "text Running the tests.",
+            "waiting run_shell cargo test",
+            "start run_shell cargo test",
+            "end run_shell 12 passed",
+            "text  All passed."
+        ]
+    );
+    let sent = log(work.path());
+    assert!(sent.contains(r#""optionId":"yes""#), "{sent}");
+    assert!(sent.contains(r#""text":"run the tests""#), "{sent}");
+    let kept = kept.0.lock().expect("lock").clone();
+    assert_eq!(kept, ["User: run the tests", "session copilot s1", "Assistant: Running the tests. All passed."]);
+    // The next turn goes to the same app, in the same session.
+    let out = a.turn("again", &mut Seen::default()).await.expect("turn 2");
+    assert_eq!(out.answer, "Running the tests. All passed.");
+    assert_eq!(log(work.path()).matches("\"method\":\"initialize\"").count(), 1, "one app for the session");
+}
+
+#[tokio::test]
+async fn a_run_that_cannot_ask_refuses_the_apps_command_and_says_so() {
+    let (mut a, work, _bin, _kept) = agent_for(Mode::Ask, Arc::new(ca_agent::NoAsking), Rules::default()).await;
+    let mut seen = Seen::default();
+    let out = a.turn("run the tests", &mut seen).await.expect("turn");
+    assert_eq!(out.answer, "Running the tests. Not allowed.");
+    assert!(seen.0.contains(&"not run run_shell denied=true".to_string()), "{:?}", seen.0);
+    assert!(!seen.0.iter().any(|s| s.starts_with("start")), "{:?}", seen.0);
+    assert_eq!(out.refused.len(), 1, "it waits for a decision");
+    assert!(log(work.path()).contains(r#""optionId":"no""#));
+}
+
+#[tokio::test]
+async fn a_kept_deny_rule_and_plan_mode_hold_for_the_apps_commands_in_every_mode() {
+    let asked = Arc::new(Mutex::new(vec![]));
+    let rules = Rules::from_setting(&serde_json::json!({"deny": ["run_shell(cargo *)"]}));
+    let (mut a, work, _bin, _kept) = agent_for(Mode::Yolo, Arc::new(Says(Answer::Yes, asked.clone())), rules).await;
+    let out = a.turn("run the tests", &mut Seen::default()).await.expect("turn");
+    assert_eq!(out.answer, "Running the tests. Not allowed.");
+    assert!(asked.lock().expect("lock").is_empty(), "refused without asking");
+    assert!(log(work.path()).contains(r#""optionId":"no""#));
+
+    let (mut a, work, _bin, _kept) =
+        agent_for(Mode::Plan, Arc::new(Says(Answer::Yes, asked.clone())), Rules::default()).await;
+    let out = a.turn("run the tests", &mut Seen::default()).await.expect("turn");
+    assert_eq!(out.answer, "Running the tests. Not allowed.");
+    assert!(log(work.path()).contains(r#""optionId":"no""#));
+}
+
+#[tokio::test]
+async fn an_app_not_turned_on_or_not_installed_is_said_and_never_started() {
+    let (mut a, work, _bin, _kept) = agent_for(Mode::Yolo, Arc::new(ca_agent::NoAsking), Rules::default()).await;
+    a.apps.enabled.clear();
+    let e = a.turn("hi", &mut Seen::default()).await.expect_err("off");
+    assert!(e.to_string().contains("\"apps.enabled\": [\"copilot\"]"), "{e}");
+    assert_eq!(log(work.path()), "", "never started");
+    a.apps.enabled = vec![AppKind::Copilot];
+    a.apps.path = Some(std::ffi::OsString::from("/nonexistent"));
+    let e = a.turn("hi", &mut Seen::default()).await.expect_err("missing");
+    assert!(e.to_string().contains("not installed"), "{e}");
+}

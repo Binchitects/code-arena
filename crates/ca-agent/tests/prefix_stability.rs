@@ -245,6 +245,7 @@ async fn a_long_turns_requests_extend_each_other_but_where_counted() {
         safe_code: Default::default(),
         refused: vec![],
         team: None,
+        apps: Default::default(),
     };
     let out = agent.turn("Look through the code, make small() give 3, and tell me the answer.", &mut Quiet).await;
     let out = out.expect("the turn ends");
@@ -401,6 +402,7 @@ async fn a_plans_reminders_only_add_to_what_was_sent() {
         safe_code: Default::default(),
         refused: vec![],
         team: None,
+        apps: Default::default(),
     };
     agent.turn("Read the code and plan it.", &mut Quiet).await.expect("the first turn ends");
     agent.turn("Go on.", &mut Quiet).await.expect("the second turn ends");
@@ -499,6 +501,7 @@ async fn forty_steps(window: Window, per_read: usize) -> (Vec<(usize, usize, &'s
         safe_code: Default::default(),
         refused: vec![],
         team: None,
+        apps: Default::default(),
     };
     let out = agent.turn("Read every module, part by part.", &mut Quiet).await.expect("turn");
     assert_eq!(out.answer, "Read them all.");
@@ -632,6 +635,7 @@ async fn one_load_of_a_listed_tool_changes_the_tools_array_exactly_once() {
         safe_code: Default::default(),
         refused: vec![],
         team: None,
+        apps: Default::default(),
     };
     let out = agent.turn("What do the notes say?", &mut Quiet).await.expect("turn");
     assert_eq!(out.answer, "It is 42.");
@@ -689,6 +693,7 @@ fn small_agent(server: &MockServer, root: &std::path::Path, window: Window) -> A
         safe_code: Default::default(),
         refused: vec![],
         team: None,
+        apps: Default::default(),
     }
 }
 

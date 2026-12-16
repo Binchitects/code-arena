@@ -1726,6 +1726,53 @@ impl Recorder for StoreRecorder {
     fn draft(&mut self, text: &str, reasoning: &str) {
         self.draft_kept(text, reasoning);
     }
+
+    fn app_session(&mut self, app: &str, id: &str) {
+        let Ok(s) = self.store.lock() else { return };
+        if let Some(seq) = open_turn(&s, &self.session) {
+            let mut fields = serde_json::Map::new();
+            fields.insert("app_session".into(), json!({"app": app, "id": id}));
+            let _ = s.merge_details(&self.session, seq, &fields);
+        }
+    }
+}
+
+/// The provider apps the person turned on in their own settings (a project's cannot), with the sessions the chat
+/// kept of each to go on with; refused where Arena's admins turned the person's own providers off.
+pub fn apps_for(app: &App, account: &Account, store: Option<&Store>, session: &str) -> ca_agent::apps::Apps {
+    let names: Vec<String> = app
+        .settings
+        .persons(&schema::APPS_ENABLED)
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let mut apps = ca_agent::apps::Apps::from_names(&names);
+    if app.edition() == ca_settings::Edition::Managed && account.providers == Some(false) {
+        apps.refused = Some(
+            "Your Arena's admins turned your own providers off, and a provider's app is one of them: it is not used"
+                .into(),
+        );
+    }
+    if let Some(store) = store {
+        apps.sessions = kept_app_sessions(store, session);
+    }
+    apps
+}
+
+/// The last session of each app the chat kept, to go on with.
+fn kept_app_sessions(store: &Store, session: &str) -> std::collections::HashMap<ca_agent::apps::AppKind, String> {
+    let mut kept: Vec<(i64, serde_json::Value)> = store.details(session, 0).unwrap_or_default().into_iter().collect();
+    kept.sort_by_key(|(seq, _)| *seq);
+    let mut out = std::collections::HashMap::new();
+    for (_, d) in kept {
+        let said = &d["app_session"];
+        if let (Some(kind), Some(id)) =
+            (said["app"].as_str().and_then(ca_agent::apps::AppKind::parse), said["id"].as_str())
+        {
+            out.insert(kind, id.to_string());
+        }
+    }
+    out
 }
 
 impl StoreRecorder {
@@ -1858,9 +1905,16 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         _ => (String::new(), history, None),
     };
 
+    // A model that names a provider's app needs no gateway of Code Arena's: the app is its source.
+    let names_app = o
+        .model
+        .clone()
+        .or_else(|| (!session.is_empty()).then(|| store.summary(&session).ok().map(|s| s.model)).flatten())
+        .or_else(|| app.settings.string(&schema::MODEL))
+        .is_some_and(|m| ca_agent::apps::app_model(&m).is_some());
     let mut gateway = match app.gateway() {
         Ok(g) => g,
-        Err(_) if o.modelless => ca_llm::Gateway::standalone(Vec::new(), app.ca())?,
+        Err(_) if o.modelless || names_app => ca_llm::Gateway::standalone(Vec::new(), app.ca())?,
         Err(e) => return Err(e),
     };
     // Nobody watches it (-p, a schedule's run): an outage is waited through.
@@ -1978,7 +2032,14 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let store = Arc::new(Mutex::new(store));
     let notices: Notices = Arc::new(Mutex::new(Vec::new()));
     refresh_arena_skills(app, &notices);
-    let sync = start_sync(app, &store, &session, &folder, &model, &notices, ca_memory::keys::project_key(ws.root()));
+    // A session begun on a provider's app is kept on this machine: its chat is not sent to Arena, whose web could
+    // otherwise drive the app.
+    let on_app = ca_agent::apps::app_model(&model).is_some();
+    let sync = if on_app {
+        None
+    } else {
+        start_sync(app, &store, &session, &folder, &model, &notices, ca_memory::keys::project_key(ws.root()))
+    };
     if let Some(s) = &sync {
         let _ = chat_scope.set(s.scope());
     }
@@ -2097,7 +2158,13 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         safe_code: Default::default(),
         refused: vec![],
         team: None,
+        apps: Default::default(),
     };
+    agent.apps = apps_for(app, &account, store.lock().ok().as_deref(), &session);
+    // The IDE before Arena has said whether the person's own providers may be used: no app either, until it has.
+    if o.kept_account && app.edition() == ca_settings::Edition::Managed && account.providers.is_none() {
+        agent.apps.refused = Some("Your Arena has not yet said whether your own providers may be used".into());
+    }
     // The session's mode is live: changed while a turn runs (the IDE's pill, the terminal's /mode and Shift+Tab), it
     // holds from the turn's next call, in its copies too.
     agent.policy.follow(ca_agent::LiveMode::new(mode));
@@ -3075,6 +3142,7 @@ mod tests {
             safe_code: Default::default(),
             refused: vec![],
             team: None,
+            apps: Default::default(),
         }
     }
 

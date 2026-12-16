@@ -252,13 +252,15 @@ pub enum TurnError {
     Blocked(String),
     /// The model's call was cut off at its answer's limit twice in the same place.
     Cut(String),
+    /// The provider's app that is the session's source could not give the turn (`crate::apps`).
+    App(String),
 }
 
 impl std::fmt::Display for TurnError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             TurnError::Llm(e) => write!(f, "{e}"),
-            TurnError::Blocked(why) => write!(f, "{why}"),
+            TurnError::Blocked(why) | TurnError::App(why) => write!(f, "{why}"),
             TurnError::Cut(name) => write!(
                 f,
                 "the model's {name} call was cut off at the limit of one answer twice in the same place: the turn ends here (ask for the work in smaller parts)"
@@ -387,6 +389,9 @@ pub struct Agent {
     /// Team mode, when it is on for the turns to come (see [`crate::team`]): the session sets it as each message
     /// begins.
     pub team: Option<crate::team::Team>,
+    /// The provider apps the person turned on, and the one running, for a model that names an app
+    /// (`copilot`, `codex:MODEL`): its turns go to that app ([`crate::apps`]).
+    pub apps: crate::apps::Apps,
 }
 
 /// Files that go with a person's message: what the model reads of them after the words (the `<uploaded>` block,
@@ -470,6 +475,9 @@ pub trait Recorder: Send {
     fn compacted(&mut self, _summary: &str, _kept: usize) {}
     /// The answer being written, as it stands (every two seconds while it comes); its message replaces it.
     fn draft(&mut self, _text: &str, _reasoning: &str) {}
+    /// The session of the provider's app that is the chat's source (`crate::apps`), to go on with: kept with the
+    /// turn's message.
+    fn app_session(&mut self, _app: &str, _id: &str) {}
 }
 
 impl Agent {
@@ -595,9 +603,21 @@ impl Agent {
             None => text,
         };
         let mentioned = crate::mentions::attach_from(text, from, &self.ctx.workspace, self.window.mention_chars());
-        let mut asked = Message::user(mentioned + &attached.section);
+        let words = mentioned + &attached.section;
+        let mut asked = Message::user(words.clone());
+        let pictures = !attached.images.is_empty();
         asked.images = attached.images;
         let seq = self.add(asked, true).unwrap_or(self.history.len() as i64);
+        // A model that names a provider's app: the turn is the app's (its tools, its loop), its asks the session's.
+        if crate::apps::app_model(&self.model).is_some() {
+            if pictures {
+                events.notice("The pictures of this message are not given to the app: its words are.");
+            }
+            for c in said.context {
+                self.note(format!("(Code Arena: a hook of the person's says: {c})"));
+            }
+            return self.app_turn(&words, events).await;
+        }
         for c in said.context {
             self.note(format!("(Code Arena: a hook of the person's says: {c})"));
         }
@@ -2468,7 +2488,7 @@ impl Agent {
         words
     }
 
-    fn add(&mut self, m: Message, begins_turn: bool) -> Option<i64> {
+    pub(crate) fn add(&mut self, m: Message, begins_turn: bool) -> Option<i64> {
         let seq = self.recorder.as_mut().and_then(|r| r.record(&m, begins_turn));
         self.sync_notes();
         self.history.push(m);
@@ -2943,6 +2963,7 @@ mod tests {
             safe_code: Default::default(),
             refused: vec![],
             team: None,
+            apps: Default::default(),
         };
         (server, a, dir, seen)
     }
