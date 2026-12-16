@@ -30,7 +30,8 @@ installed version, also while it is running. Then it prints the next command. On
 
 - `CODE_ARENA_VERSION=1.6.0` installs that version instead of the latest.
 - `CODE_ARENA_MIRROR=https://YOUR-MIRROR/code-arena` takes the files from a folder that an admin serves on the
-  intranet, holding a release's files as they are on the releases page (`SHA256SUMS` and the archives):
+  intranet, holding a release's files as they are on the releases page (`SHA256SUMS`, `SHA256SUMS.sig` and the
+  archives; `scripts/mirror-release.sh` fetches, checks and packs them):
   `curl -fsSL https://YOUR-MIRROR/code-arena/install.sh | CODE_ARENA_MIRROR=https://YOUR-MIRROR/code-arena sh`,
   or on Windows `$env:CODE_ARENA_MIRROR = "https://YOUR-MIRROR/code-arena"` before the line above.
 - `CODE_ARENA_INSTALL_DIR` picks another folder; `CODE_ARENA_STATIC=1` takes the Linux `-static` build anyway.
@@ -39,19 +40,30 @@ Or download the archive for your system from the [releases page](https://github.
 yourself, check it against `SHA256SUMS` there (`sha256sum -c SHA256SUMS --ignore-missing`), unpack it and put the
 folder on your PATH. Its `README.txt` says the rest.
 
-**What the check is worth:** `SHA256SUMS` comes from the same place as the archives, so it catches a broken or
-cut-short download, not a release that someone replaced together with its `SHA256SUMS`. The programs are not signed.
+**What the check is worth:** `SHA256SUMS` comes from the same place as the archives, so on its own it catches a
+broken or cut-short download, not a release that someone replaced together with its `SHA256SUMS`. A signed release
+also has `SHA256SUMS.sig`, a signature with Code Arena's release key; the install scripts released with it carry the
+public key and check the signature (install.sh with openssl), and refuse a release from `CODE_ARENA_MIRROR` that is
+not signed with it. The releases are not signed yet: until they are, the scripts say that no signature was checked.
 
 **Updates.** Once a day Code Arena asks your Arena whether it serves a newer Code Arena. An Arena from 8.2 on
 serves no Code Arena builds: then, and when no Arena is signed in, Code Arena asks github.com instead, once a day,
 which version is the latest release here (it sends no key, no Arena address and no version of its own). A newer
-one is offered, saying that it comes from GitHub and is not signed by your Arena, and nothing is installed until you
-click Update Now; it is then checked against the release's `SHA256SUMS`, as the install scripts check it. GitHub is
-never asked when your Arena serves builds, nor when your Arena's signing CA (`code-arena-signing-ca.pem`) is beside
-the program, which then takes only builds your Arena signed. Two settings turn this off: `update.github: false`
-keeps Code Arena from asking github.com, and `update.check: false` asks no one unless you click Check for Updates or
-Update Now (then only your Arena, never github.com). In a window on another computer over SSH, the host asks no one:
-the computer the window runs on is the one updated. `code-arena doctor` says which source applies.
+one is offered, saying where it comes from, and nothing is installed until you click Update Now; it is then checked
+against the release's `SHA256SUMS`, as the install scripts check it, and against its signature once Code Arena is
+built with the release key. When github.com cannot be reached (or `update.github` is off), Code Arena asks your
+Arena's mirror of the releases, when its admins keep one: a release there must be signed with Code Arena's release
+key, so a Code Arena built without the key never uses it, and it is asked with no key of yours and follows no
+redirect. A download from GitHub that fails is taken from the mirror when it holds the same version. Only a version
+newer than the one running is ever put in place. Nothing but your Arena is asked when your Arena serves builds, or
+when your Arena's signing CA (`code-arena-signing-ca.pem`) is beside the program, which then takes only builds your
+Arena signed. Three settings turn this off: `update.github: false` keeps Code Arena from asking github.com,
+`update.arena: false` from asking the mirror, and `update.check: false` asks no one unless you click Check for
+Updates or Update Now (then only your Arena and its mirror, never github.com). In a window on another computer over
+SSH, the host asks no one: the computer the window runs on is the one updated. `code-arena update` does the same from
+a terminal (`--check` only says what it found: the only way for a `-static` build, whose IDE in a browser shows no
+notice), and `code-arena doctor` says which source applies, what the mirror holds and whether this build has the
+release key.
 
 ### Sign in and use it
 

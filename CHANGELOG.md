@@ -19,6 +19,27 @@ Sections used:
 
 ### :sparkles: New features & Enhancements
 
+- **Updates from your Arena's mirror of the releases, and a release key.** When github.com cannot be reached (or
+  `update.github` is off), Check for Updates asks the signed-in Arena's mirror of Code Arena's releases, when its
+  admins keep one; a download from GitHub that fails is taken from the mirror when it holds the same version, and a
+  newer one there is offered instead. The mirror is asked with a client of its own: no key of yours, no cookies,
+  https only, the Arena's CA trusted, no redirect followed. Its releases must be signed with Code Arena's release
+  key (ECDSA P-256 over `SHA256SUMS`, in `SHA256SUMS.sig`), compiled in from `keys/release-keys.pem`; with a key
+  there, GitHub's releases must be signed too. The file is empty until the project makes its key: until then
+  GitHub's releases are taken on their `SHA256SUMS` as before, and the mirror is never used (said so). Only a version
+  newer than the running one is ever put in place, read from the signed list and the package's folder. An Arena's
+  own builds stay the only source when it serves them, and its errors still stop the look. The new `update.arena`
+  (on by default) turns the mirror off.
+- **`code-arena update [--check]`.** Asks as Check for Updates does and puts the update in place as Update Now does,
+  with the IDE's launcher (and on macOS the app) beside the program; `--check` only says what it found. The
+  `-static` builds, whose IDE runs in a browser that shows no update notice, can update from a terminal now.
+  `doctor` says what the mirror holds and whether this build has the release key.
+- **Signed releases and mirrors.** The release stamps the release key into `install.sh` and `install.ps1` and signs
+  `SHA256SUMS` with the private key kept as a repository secret; with a key in the repository, a missing secret fails
+  the release. The installers check the signature (install.sh with openssl, install.ps1 with Windows' own
+  cryptography, PowerShell 5.1 included) and refuse a release from `CODE_ARENA_MIRROR` that is not signed; a copy
+  without a key says that no signature was checked. `scripts/mirror-release.sh` fetches a release with its signature,
+  checks it and packs it for an admin to carry to a mirror, and checks it again where it is unpacked.
 - **Provider apps as a chat's source (off by default, local only).** Where a provider's terms keep its
   subscription sign-in to its own app, that app can be the chat's source: you sign in inside it, Code Arena starts
   it, shows what it does and puts its asks to you, and never sees or keeps the sign-in. `doctor` lists GitHub Copilot

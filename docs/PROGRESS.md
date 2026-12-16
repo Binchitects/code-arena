@@ -52,6 +52,33 @@ See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a
   --locked --no-fail-fast 0 (3,294 passed, 0 failed, 23 ignored), release build 0. Web not changed, not
   run; no Windows build; no real app run.
 
+## 1.8.0: updates from the Arena's mirror of the releases, and a release key (branch v18)
+- Study: parity-notes v18/study-arena-updates.md; the server contract for the Arena owners and the maintainer's key
+  steps are beside it (arena-server-contract.md, signing-setup.md), not in this repository.
+- Order: the Arena's own builds as before (200 only source; its errors still stop the look, not newly falling
+  through), then GitHub (its answer stands), then the signed-in Arena's mirror of the releases when GitHub is not
+  asked (update.github off, update.check off and asked) or not reached. A failed GitHub download takes the same
+  version from the mirror; another newer one there is offered and taken on the next click. Never the mirror with the
+  signing CA beside the program, from a build folder, with update.arena off, or with no release key.
+- The mirror's client: keyless, no cookies, Arena CA trusted, https (http on loopback only), no redirect followed,
+  GitHub's size and time limits. Version from the archives' names in the signed SHA256SUMS (one version), newer than
+  the running one only; the package's folder must be named for it.
+- Release key: ECDSA P-256 / SHA-256, DER signature over SHA256SUMS (SHA256SUMS.sig), `keys/release-keys.pem`
+  compiled in (one or two keys; empty for now). Chosen over the study's RSA-3072 because ring makes P-256 keys in the
+  tests (no committed key, no openssl needed by cargo test); PowerShell 5.1 verifies it with CNG. Empty file: GitHub
+  as before, mirror refused and said; a file that is not keys refuses every update.
+- `code-arena update [--check]`; doctor's `mirror` and `release` lines; `update.arena` (user scope, on by default).
+- Scripts: release-keys.sh (stamp the installers, sign in CI, check), mirror-release.sh (fetch, verify), installers
+  check the signature when stamped (mirror: required). release.yml stamps, lists, then signs; a key in the
+  repository without the secret fails the release. New CI job: install-ps-test.ps1 under Windows PowerShell 5.1.
+- Unverified here: any PowerShell (no pwsh here; CI's install-scripts and install-ps51 jobs run them), the release
+  workflow itself, a real Arena route (none exists yet), Windows and macOS runs of the Rust tests.
+- Left: the key pair and secret (signing-setup.md); the owners' route; whether to widen other_client or retire the
+  legacy route (v9.0 hazard, contract section 6).
+- Gate at 124e3fae (Docker): fmt --check 0, clippy --workspace --all-targets -D warnings 0, test --workspace
+  --locked --no-fail-fast 0 (3,307 passed, 0 failed, 23 ignored); scripts/install-test.sh 0 in the build image
+  (with its stand-in curl). Release build, web and Windows not run.
+
 ## 1.8.0: large files, the core without new crates (branch v18-bigfiles)
 - Study: parity-notes v18/study-large-files.md, steps 1, 2, 8, 3, 5 and 9 in its order. `read_file` reads up to 4 GB
   in pages (an index of every 4,096th line's start, per file and its size and time; 8 files kept), with `tail`,
