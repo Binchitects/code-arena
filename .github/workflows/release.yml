@@ -4,8 +4,9 @@ on:
   push:
     tags: ["v*"]
 
+# Only the release job writes (the GitHub release); the builds read.
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -78,6 +79,11 @@ jobs:
     # Released with the packages that built, also when a system failed (its package is missing then).
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
+    # The signing secret can be kept in this environment (with required reviewers) rather than in the repository, so
+    # that pushing a tag alone cannot use it.
+    environment: release
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
