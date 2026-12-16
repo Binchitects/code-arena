@@ -617,7 +617,8 @@ impl Agent {
         asked.images = attached.images;
         let seq = self.add(asked, true).unwrap_or(self.history.len() as i64);
         // A model that names a provider's app: the turn is the app's (its tools, its loop), its asks the session's.
-        if crate::apps::app_model(&self.model).is_some() {
+        let providers = self.gateway.providers().map(|p| p.name.as_str());
+        if self.apps.source(&self.model, providers).is_some() {
             if pictures {
                 events.notice("The pictures of this message are not given to the app: its words are.");
             }

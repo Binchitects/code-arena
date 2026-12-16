@@ -1625,6 +1625,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                     std::thread::sleep(STOP_ASKED_END);
                     ca_tools::browser::kill_all();
                     ca_mcp::kill_all();
+                    ca_agent::apps::kill_all();
                     crate::session::let_go_all();
                     std::process::exit(128 + first);
                 });
@@ -1632,6 +1633,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                     again = asked.recv() => if let Some(sig) = again {
                         ca_tools::browser::kill_all();
                         ca_mcp::kill_all();
+                        ca_agent::apps::kill_all();
                         crate::session::let_go_all();
                         std::process::exit(128 + sig)
                     },
@@ -1645,6 +1647,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
             if let Some(sig) = asked.recv().await {
                 ca_tools::browser::kill_all();
                 ca_mcp::kill_all();
+                ca_agent::apps::kill_all();
                 crate::session::let_go_all();
                 std::process::exit(128 + sig);
             }

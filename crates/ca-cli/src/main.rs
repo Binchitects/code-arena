@@ -313,6 +313,7 @@ fn main() {
     // nothing.
     ca_tools::browser::kill_all();
     ca_mcp::kill_all();
+    ca_agent::apps::kill_all();
     std::process::exit(code);
 }
 
@@ -399,8 +400,8 @@ async fn chat(app: &mut app::App, opts: &session::Opts, first: Option<String>, c
 }
 
 /// The conversation ended by a closed terminal (a HUP), a TERM or an INT (Ctrl+C is its own key while the editor
-/// reads; an INT comes only from outside it): the browser the agent opened and the stdio MCP servers, each in a
-/// process group of its own, are ended with it, as the end of `main` would.
+/// reads; an INT comes only from outside it): the browser the agent opened, the stdio MCP servers and the provider
+/// apps, each in a process group of its own, are ended with it, as the end of `main` would.
 fn end_on_hang_up() {
     #[cfg(unix)]
     for kind in [
@@ -413,6 +414,7 @@ fn end_on_hang_up() {
             if heard.recv().await.is_some() {
                 ca_tools::browser::kill_all();
                 ca_mcp::kill_all();
+                ca_agent::apps::kill_all();
                 session::let_go_all();
                 std::process::exit(128 + kind.as_raw_value());
             }

@@ -47,6 +47,19 @@ Sections used:
   does not hold safe (`untrusted`), in a read-only sandbox in plan and ask modes and one writable only in the
   session's folder in auto-edit and yolo; its approvals are decided by the session and answered once, never for
   the rest of its session, and a request for write access to a folder is declined. Not yet run against a real Codex.
+- **Provider app sources: how they stop, end and are judged.** A stopped turn is cancelled in the app at once (not at
+  the next message) and an app that does not end it in 10 s is ended; a mode made stricter mid-turn stops the app's
+  turn; an app that ended between turns is started again; an app and what it started are ended on a hang-up or TERM,
+  after it ends by itself, and when its process ends while a child holds its output (a line over 32 MB ends it
+  rather than being held). Asks: a whole path inside the folder is judged as Code Arena's own tools name it
+  (`edit_file(secrets/*)` holds), a command given as words keeps its quoting, ACP calls keep their kind and places
+  across updates (a delete is never judged as an edit) and a `think` ask always asks, a Codex approval is judged by
+  the command it names and asks when it holds a field not read, a Codex thread said to run looser than the mode
+  (or in a shape not known) is refused, and a Claude Code `Glob` that names a place whole asks. An app is never
+  found in a relative PATH folder. A session Arena's chat holds is not moved onto an app; Arena's word on the
+  person's providers lifts the IDE's wait for it; after a rewind or a fork the app begins a session of its own, and
+  an app that cannot take up its kept session begins anew; each is said. A model named like an app is a provider's
+  own while that app is off and the person has a provider of that name.
 - **Big files, read without being held.** `read_file` reads a text file of any size up to 4 GB (it refused past 16
   MB): a UTF-8 file over 4 MB is read a page at a time from an index of where its lines start, counted once per file
   as it is, so a page costs what it shows and not what the file weighs; a line of several MB is kept cut (between

@@ -19,14 +19,18 @@ cannot:
 ```
 
 Then choose it as the model: `copilot`, `claude-code`, `codex`, or with the app's own model after a colon
-(`copilot:gpt-5`, `claude-code:opus`, `codex:gpt-5-codex`). `code-arena doctor` lists the apps found on PATH, their
-versions, whether you are signed in where the app has a command that says so, and whether each is on.
+(`copilot:gpt-5`, `claude-code:opus`, `codex:gpt-5-codex`). While an app is off, a model named so is one of your
+own providers' when one has that name (its models are `NAME:MODEL` too). `code-arena doctor` lists the apps found
+on PATH, their versions, whether you are signed in where the app has a command that says so, and whether each is
+on. An app is found only in a PATH folder named whole: an entry such as `.` or `./node_modules/.bin` names the
+project's folder and is passed over, so a project cannot put its own `copilot`, `claude` or `codex` there.
 
 Where app sources never run:
 
 - in a session shared with Arena's Code Studio (`code-arena ide --connect`), or driven by a window on another
   computer (`ide --stdio`, what `ide --ssh` starts on the host);
-- in a session kept in step with Arena's chat (its web could drive it): begin a new session on the app instead;
+- in a session kept in step with Arena's chat (its web could drive it), or one Arena's chat holds whose sync is
+  only off for this run (`--resume ID --model copilot`): begin a new session on the app instead;
 - where Arena's admins turned your own providers off (managed edition), or before your Arena has said whether they
   may be used (the IDE's first start);
 - a session begun on an app is not sent to Arena's chat (its sync is off for that session).
@@ -39,7 +43,9 @@ is your own source and is not held by it.
 - A scrubbed environment: the system's and the locale's variables, your home, the desktop keyring's bus, the
   company's CA, a proxy without a password. No Arena key, no provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), no
   token (`GH_TOKEN`), so the app signs in with its own sign-in or not at all.
-- Its own process group (Unix) or Job Object (Windows), ended whole when the chat ends or the turn is stopped.
+- Its own process group (Unix) or Job Object (Windows), ended whole when the chat ends, when Code Arena is ended by
+  a hang-up or a TERM, when a stopped turn does not end in time, and after an app that ends by itself (what it left
+  running in the background is ended with it). An app that ends between turns is started again for the next.
 - The session's folder as its working folder.
 
 ## How its asks are decided
@@ -53,11 +59,30 @@ holds a key this client does not read), a path outside the session's folders (to
 and anything the app does not name as a known kind (changing its own mode, say) asks every
 time. A run that cannot ask (`-p`) refuses what would ask and lists it under `needs_decision`.
 
+- A path the app gives whole, inside the session's folder, is judged as Code Arena's own tools give it, relative to
+  the folder: `edit_file(secrets/*)` holds for `/home/you/project/secrets/key`. A deny rule written with the whole
+  path holds too.
+- A command given as words (`["bash", "-lc", "rm -rf x"]`) is judged as the line a shell would read
+  (`bash -lc 'rm -rf x'`), so a rule reaches the script inside it.
+- What the app says of a call before it asks (its kind, input and places) is kept field by field: a delete or a move
+  asked about without its kind is still one (asked every time), and a place outside the folders said first still
+  asks. A call said to be of two kinds asks. An ask of the kind `think` asks every time.
+- Claude Code's `Glob` with a pattern that names a place whole, the home or a folder above (`/etc/*`, `~/.ssh/*`,
+  `../x/**`), and `Grep` with such a `glob`, ask.
+
 Allowed, the app is told "allow once", never "always" (it would stop asking). Refused, or with no "allow once" to
 choose, it is told to reject, or the ask is cancelled.
 
-A turn the person stops is cancelled in the app at the start of the next turn (heard to its end, 10 s at most;
-else the app is ended and started again), so its session goes on; what it had said of its answer is kept.
+A turn the person stops is cancelled in the app at once (what it still asks is refused) and heard to its end in the
+background, 10 s at most; an app that does not end it in time is ended, and started again at the next turn. Its
+session goes on, and what it had said of its answer is kept. A mode made stricter while an app works (plan after any
+other, ask after auto-edit or yolo) stops its turn the same way, and says so: the app began with more leave than the
+mode now gives (Codex's sandbox and Claude Code's mode are set as the turn begins).
+
+After `/rewind` (of the chat) or a fork, the app's own session is not taken up again (it holds the turns taken back,
+or the chat the fork came from): the app begins a new one, without the chat's earlier turns, and the chat says so,
+as it does when a chat on another model goes on with an app. An app that cannot take up the session kept for it
+(deleted, cleaned away) begins a new one and says so.
 
 What the app does without asking (by its own rules, reads within its folder for instance) is shown as it happens but
 is not decided by Code Arena. What is lost on an app source: Code Arena's model router and fallbacks, code
@@ -79,6 +104,11 @@ Read on 2026-12-16: agentclientprotocol.com (initialization, tool calls, session
 server page (`copilot --acp`, stdio by default, `--effort` at start, no documented `authenticate`). Unverified: no
 real Copilot CLI was run; what keys Copilot puts in a tool's `rawInput` is not documented (a call with keys this
 client does not read asks), nor whether it offers `loadSession` or config options. The server is in public preview.
+
+Open gate (check against a real Copilot CLI before turning it on): whether `copilot --acp` loads a project's own
+configuration (its MCP servers, hooks or instructions from the folder) without its own trust question. Code Arena
+passes `mcpServers: []`, which says nothing of servers the app configures itself, and has no flag here that keeps a
+project's configuration out, as Claude Code's `--setting-sources user` does.
 
 ### Claude Code (`claude`)
 
@@ -131,6 +161,9 @@ account it is, its email or plan, is never read into Code Arena.
   an MCP call is `codex.mcp.SERVER.TOOL`, asked every time) and answered `accept` or `decline`, never "for the
   session". A request for write access to a folder for the rest of its session is declined and said. Any other
   request of the app's is answered with an error and said.
+- An approval is judged by what it asks for: the command and folder it names when they differ from the item seen
+  begun, and any field this client does not read (more leave, the network) asks. Read: `threadId`, `turnId`,
+  `itemId`, `approvalId`, `reason`, `command`, `cwd`, `commandActions` (and `grantRoot`, declined).
 - A stop sends `turn/interrupt`. Usage is the `last` of each `thread/tokenUsage/updated` during the turn, added up.
 
 Read on 2026-12-16: OpenAI's app-server page (initialize, threads, turns, items, approvals, account). Unverified: no
@@ -139,9 +172,16 @@ real Codex was run; the token-usage notice's shape is not documented there (read
 `sandboxPolicy` and `approvalPolicy` overrides beyond their names. A value Codex does not know fails the turn;
 a field name it does not know would be passed over, and the turn would run with the thread's own sandbox (the one
 of the session's mode at its first turn). Where Codex says what a thread runs with and it is looser than asked
-(another approval policy, full access), the thread is not used. Whether "untrusted" asks before each change in a
+(another approval policy or one said in a shape not known, a sandbox that writes when the mode reads only, full
+access or a sandbox not known), the thread is not used. Where it does not say (its documented answer need not), each
+turn's own `approvalPolicy` and `sandboxPolicy` bound it. Whether "untrusted" asks before each change in a
 writable folder is Codex's rule, not ours: in auto-edit and yolo such a change may run without an ask, which those
 modes allow anyway.
+
+Open gate (check against a real Codex before turning it on): whether `codex app-server` loads a project's own
+`.codex/` configuration (MCP servers, a looser default) in a folder it was not told to trust. Code Arena asks for
+`untrusted` and a sandbox with every turn, and refuses a thread said to run looser, but has no flag here that keeps a
+project's configuration out.
 
 ## What the session's rules reach
 

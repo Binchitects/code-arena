@@ -31,6 +31,20 @@ while IFS= read -r line; do
       IFS= read -r cancel
       printf '%s\n' "$cancel" >> "$log"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$id" ;;
+    *'"method":"session/prompt"'*'please hang'*)
+      echo $$ > ./acp.pid
+      up '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Working"}}'
+      while IFS= read -r more; do printf '%s\n' "$more" >> "$log"; done
+      sleep 60 ;;
+    *'"method":"session/prompt"'*'then exit'*)
+      up '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Bye."}}'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      exit 0 ;;
+    *'"method":"session/prompt"'*'edit the key'*)
+      printf '{"jsonrpc":"2.0","id":"e1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t7","kind":"edit","locations":[{"path":"%s/secrets/key"}],"rawInput":{"path":"%s/secrets/key"}},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Deny","kind":"reject_once"}]}}\n' "$(pwd)" "$(pwd)"
+      IFS= read -r answer
+      printf '%s\n' "$answer" >> "$log"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
     *'"method":"session/prompt"'*'read outside'*)
       printf '%s\n' '{"jsonrpc":"2.0","id":"r1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t9","kind":"read","locations":[{"path":"/etc/hosts"}]},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Deny","kind":"reject_once"}]}}'
       IFS= read -r answer
@@ -78,6 +92,9 @@ impl Events for Seen {
     }
     fn tool_end(&mut self, c: &Call<'_>, o: &ca_tools::Output, _took: std::time::Duration) {
         self.0.push(format!("end {} {}", c.name, o.text));
+    }
+    fn notice(&mut self, n: &str) {
+        self.0.push(format!("notice {n}"));
     }
     fn tool_not_run(&mut self, c: &Call<'_>, _why: &str, denied: bool) {
         self.0.push(format!("not run {} denied={denied}", c.name));
@@ -207,6 +224,17 @@ async fn an_app_not_turned_on_or_not_installed_is_said_and_never_started() {
     assert!(e.to_string().contains("not installed"), "{e}");
 }
 
+/// Waits up to five seconds for `what` to hold.
+async fn soon(what: impl Fn() -> bool) -> bool {
+    for _ in 0..250 {
+        if what() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    false
+}
+
 #[tokio::test]
 async fn a_turn_stopped_is_cancelled_in_the_app_and_the_next_goes_on_in_the_same_session() {
     let (mut a, work, _bin, _kept) = agent_for(Mode::Yolo, Arc::new(ca_agent::NoAsking), Rules::default()).await;
@@ -216,6 +244,8 @@ async fn a_turn_stopped_is_cancelled_in_the_app_and_the_next_goes_on_in_the_same
     assert!(stopped.is_err(), "still working when stopped");
     assert_eq!(seen.0, ["text Working"]);
     assert!(a.keep_cut_answer(), "what it said is kept");
+    // Told at once, not at the next message: nothing more runs in the app meanwhile.
+    assert!(soon(|| log(work.path()).contains(r#""method":"session/cancel""#)).await, "{}", log(work.path()));
     let out = a.turn("run the tests", &mut Seen::default()).await.expect("turn 2");
     assert_eq!(out.answer, "Running the tests. All passed.");
     let sent = log(work.path());
@@ -351,4 +381,76 @@ async fn codex_runs_its_app_server_in_a_sandbox_by_the_mode_and_its_asks_are_the
     let sent = std::fs::read_to_string(work.path().join("codex.log")).expect("log");
     assert!(sent.contains(r#""decision":"accept""#) && sent.contains("workspaceWrite"), "{sent}");
     assert_eq!(sent.matches(r#""method":"initialize""#).count(), 1, "the same app-server");
+}
+
+#[cfg(target_os = "linux")]
+fn alive_now(pid: i32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(s) => !s.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('Z')),
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_app_that_does_not_end_its_stopped_turn_in_time_is_ended() {
+    let (mut a, work, _bin, _kept) = agent_for(Mode::Yolo, Arc::new(ca_agent::NoAsking), Rules::default()).await;
+    a.apps.settle = Some(std::time::Duration::from_millis(300));
+    let stopped =
+        tokio::time::timeout(std::time::Duration::from_millis(1500), a.turn("please hang", &mut Seen::default())).await;
+    assert!(stopped.is_err(), "still working when stopped");
+    let pid: i32 = std::fs::read_to_string(work.path().join("acp.pid")).expect("pid").trim().parse().expect("a pid");
+    assert!(soon(|| !alive_now(pid)).await, "ended, with no next message");
+    assert!(log(work.path()).contains(r#""method":"session/cancel""#));
+}
+
+#[tokio::test]
+async fn an_app_that_ended_between_turns_is_started_again_for_the_next() {
+    let (mut a, work, _bin, _kept) = agent_for(Mode::Yolo, Arc::new(ca_agent::NoAsking), Rules::default()).await;
+    let out = a.turn("then exit", &mut Seen::default()).await.expect("turn 1");
+    assert_eq!(out.answer, "Bye.");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let out = a.turn("run the tests", &mut Seen::default()).await.expect("turn 2, on the app started again");
+    assert_eq!(out.answer, "Running the tests. All passed.");
+    assert_eq!(log(work.path()).matches("\"method\":\"initialize\"").count(), 2);
+}
+
+#[tokio::test]
+async fn a_deny_rule_written_for_the_folder_holds_for_the_apps_whole_paths() {
+    let rules = Rules::from_setting(&serde_json::json!({"deny": ["edit_file(secrets/*)"]}));
+    let (mut a, work, _bin, _kept) = agent_for(Mode::Yolo, Arc::new(ca_agent::NoAsking), rules).await;
+    std::fs::create_dir(work.path().join("secrets")).expect("mkdir");
+    let mut seen = Seen::default();
+    a.turn("edit the key", &mut seen).await.expect("turn");
+    assert!(log(work.path()).contains(r#""optionId":"no""#), "{}", log(work.path()));
+    assert!(seen.0.contains(&"not run edit_file denied=true".to_string()), "{:?}", seen.0);
+
+    // A rule written whole holds too.
+    let (mut a, work, _bin, _kept) = agent_for(Mode::Yolo, Arc::new(ca_agent::NoAsking), Rules::default()).await;
+    let root = std::fs::canonicalize(work.path()).expect("real");
+    let whole = format!("edit_file({}/secrets/*)", root.display());
+    a.policy = ca_agent::policy::Policy::new(Mode::Yolo, Rules::from_setting(&serde_json::json!({ "deny": [whole] })));
+    std::fs::create_dir(work.path().join("secrets")).expect("mkdir");
+    a.turn("edit the key", &mut Seen::default()).await.expect("turn");
+    assert!(log(work.path()).contains(r#""optionId":"no""#), "{}", log(work.path()));
+}
+
+#[tokio::test]
+async fn a_mode_made_stricter_during_an_apps_turn_stops_it() {
+    let (mut a, work, _bin, _kept) = agent_for(Mode::Yolo, Arc::new(ca_agent::NoAsking), Rules::default()).await;
+    let live = ca_agent::LiveMode::new(Mode::Yolo);
+    a.policy.follow(live.clone());
+    let tighten = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        live.set(Mode::Plan);
+    });
+    let mut seen = Seen::default();
+    let out = tokio::time::timeout(std::time::Duration::from_secs(10), a.turn("please wait", &mut seen))
+        .await
+        .expect("it ended, not waited on")
+        .expect("turn");
+    tighten.await.expect("set");
+    assert_eq!(out.answer, "Working");
+    assert!(log(work.path()).contains(r#""method":"session/cancel""#));
+    assert!(seen.0.iter().any(|s| s.contains("plan")), "{:?}", seen.0);
 }

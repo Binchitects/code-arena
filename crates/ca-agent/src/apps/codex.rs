@@ -23,6 +23,12 @@ const KIND: AppKind = AppKind::Codex;
 /// How long its start and a turn's start may take.
 const WAIT: Duration = Duration::from_secs(60);
 const APPROVAL: &str = "untrusted";
+/// The fields of an approval this client reads (`itemId` names what it is about; a command's `command`, `cwd` and
+/// the actions Codex read in it are judged): an approval that says anything else (more leave, another place, the
+/// network) is not judged by what is read of it, and asks.
+const COMMAND_KEYS: &[&str] =
+    &["threadId", "turnId", "itemId", "approvalId", "reason", "command", "cwd", "commandActions"];
+const CHANGE_KEYS: &[&str] = &["threadId", "turnId", "itemId", "approvalId", "reason", "grantRoot"];
 
 pub struct Codex {
     peer: Peer,
@@ -107,7 +113,7 @@ impl Codex {
             p["threadId"] = json!(r);
             match self.peer.call_answer("thread/resume", p, WAIT).await? {
                 Ok(v) => {
-                    looser(&v)?;
+                    looser(&v, settings.mode)?;
                     id = v["thread"]["id"].as_str().map(str::to_string);
                 }
                 Err(e) => self.pending.push_back(Got::Notice(format!(
@@ -120,7 +126,7 @@ impl Codex {
             Some(id) => id,
             None => {
                 let v = self.peer.call("thread/start", params, WAIT).await?;
-                looser(&v)?;
+                looser(&v, settings.mode)?;
                 v["thread"]["id"]
                     .as_str()
                     .map(str::to_string)
@@ -219,15 +225,26 @@ impl Codex {
                     return self.peer.respond(&id, json!({"decision": "decline"}));
                 }
                 let item = p["itemId"].as_str().unwrap_or_default();
-                let tool = match self.calls.get(item) {
-                    Some(t) => t.clone(),
-                    None if method.contains("commandExecution") => {
-                        let mut i = json!({"type": "commandExecution", "id": item, "command": p["command"]});
-                        if p["cwd"].is_string() {
-                            i["cwd"] = p["cwd"].clone();
-                        }
-                        tool_of(&i).expect("a command")
+                let command = method.contains("commandExecution");
+                // The command it asks to run, where it says one, is what is judged: the item seen begun only when the
+                // approval says the same.
+                let asked = || {
+                    let mut i = json!({"type": "commandExecution", "id": item, "command": p["command"]});
+                    if p["cwd"].is_string() {
+                        i["cwd"] = p["cwd"].clone();
                     }
+                    tool_of(&i).expect("a command")
+                };
+                let mut tool = match self.calls.get(item) {
+                    Some(t)
+                        if command
+                            && ((!p["command"].is_null() && p["command"] != t.arguments["command"])
+                                || (p["cwd"].is_string() && p["cwd"] != t.arguments["cwd"])) =>
+                    {
+                        asked()
+                    }
+                    Some(t) => t.clone(),
+                    None if command => asked(),
                     // A change not seen begun: not judged by what it is, so it asks.
                     None => Tool {
                         id: item.to_string(),
@@ -239,6 +256,10 @@ impl Codex {
                         paths: vec![],
                     },
                 };
+                let keys = if command { COMMAND_KEYS } else { CHANGE_KEYS };
+                if p.as_object().is_some_and(|o| o.keys().any(|k| !keys.contains(&k.as_str()))) {
+                    tool.structured = false;
+                }
                 let ask = self.next_ask;
                 self.next_ask += 1;
                 self.asks.insert(ask, id);
@@ -255,20 +276,31 @@ impl Codex {
     }
 }
 
-/// Where the app says what its thread runs with, and it is looser than asked (another approval policy, full
-/// access): refused, never run.
-fn looser(v: &Value) -> Result<(), AppError> {
-    let policy = v["approvalPolicy"].as_str();
-    let sandbox = v["sandbox"]["type"].as_str().or_else(|| v["sandbox"].as_str()).unwrap_or_default();
-    if policy.is_some_and(|p| p != APPROVAL)
-        || sandbox.to_ascii_lowercase().replace(['-', '_'], "") == "dangerfullaccess"
-    {
-        return Err(AppError::Refused(format!(
-            "Codex CLI runs its thread looser than asked (approval {}, sandbox {sandbox}): it is not used",
-            policy.unwrap_or("?")
-        )));
+/// Where the app says what its thread runs with, and it is looser than `mode` asked (another approval policy, a
+/// sandbox that writes where the mode reads only, full access) or said in a way not known: refused, never run. Not
+/// said at all (the documented answer need not say it), each turn's own approval policy and sandbox still bound it.
+fn looser(v: &Value, mode: Mode) -> Result<(), AppError> {
+    let refuse = |what: String| {
+        Err(AppError::Refused(format!("Codex CLI runs its thread looser than asked ({what}): it is not used")))
+    };
+    match &v["approvalPolicy"] {
+        Value::Null => {}
+        Value::String(p) if p == APPROVAL => {}
+        p => return refuse(format!("approval {p}")),
     }
-    Ok(())
+    let sandbox = &v["sandbox"];
+    if sandbox.is_null() {
+        return Ok(());
+    }
+    let Some(said) = sandbox["type"].as_str().or_else(|| sandbox.as_str()) else {
+        return refuse(format!("sandbox {sandbox}"));
+    };
+    let writes = matches!(mode, Mode::AutoEdit | Mode::Yolo);
+    match said.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
+        "readonly" => Ok(()),
+        "workspacewrite" if writes => Ok(()),
+        _ => refuse(format!("sandbox {said}")),
+    }
 }
 
 /// The paths and kinds of a file change.
@@ -288,9 +320,7 @@ fn tool_of(item: &Value) -> Option<Tool> {
         "commandExecution" => {
             let command = match &item["command"] {
                 Value::String(c) => Some(c.clone()),
-                Value::Array(a) if !a.is_empty() && a.iter().all(Value::is_string) => {
-                    Some(a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
-                }
+                Value::Array(a) => super::argv_line(a),
                 _ => None,
             };
             let mut arguments = json!({"command": item["command"]});
@@ -394,6 +424,10 @@ impl Source for Codex {
         if let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) {
             let _ = self.peer.request("turn/interrupt", json!({"threadId": thread, "turnId": turn}));
         }
+    }
+
+    fn gone(&self) -> bool {
+        self.peer.gone()
     }
 }
 

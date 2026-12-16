@@ -13,7 +13,7 @@
 //! - Its session is the app's: the chat keeps a plain-text copy of each turn, and the app's session id to go on.
 //!
 //! The protocols are written from their documented shapes; where a real app could not be run here they are marked
-//! unverified in `docs/APP_SOURCES.md`, and what they say that is not recognised fails closed.
+//! unverified in `docs/app-sources.md`, and what they say that is not recognised fails closed.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -88,6 +88,36 @@ pub fn app_model(model: &str) -> Option<(AppKind, Option<&str>)> {
     AppKind::parse(name).map(|k| (k, rest))
 }
 
+/// The app that is the source of `model`'s turns: the one it names, unless that app is off and one of the person's
+/// own providers (`providers`, by name) is named so (its models are `NAME:MODEL` too), whose model it then is.
+pub fn source_app<'a>(
+    model: &str,
+    enabled: &[AppKind],
+    providers: impl IntoIterator<Item = &'a str>,
+) -> Option<AppKind> {
+    let (kind, _) = app_model(model)?;
+    if enabled.contains(&kind) {
+        return Some(kind);
+    }
+    let mut providers = providers.into_iter();
+    (!providers.any(|p| p == kind.name())).then_some(kind)
+}
+
+/// A command given as words, as one line a shell would split into the same words again (each quoted where it must
+/// be), so that a rule reads `bash -lc 'rm -rf x'` as the script it runs.
+pub(crate) fn argv_line(a: &[serde_json::Value]) -> Option<String> {
+    if a.is_empty() || !a.iter().all(serde_json::Value::is_string) {
+        return None;
+    }
+    let plain = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "_-./=:,+@%^".contains(c));
+    let words: Vec<String> = a
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .map(|w| if plain(w) { w.to_string() } else { format!("'{}'", w.replace('\'', r"'\''")) })
+        .collect();
+    Some(words.join(" "))
+}
+
 static SHARED_USE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// This process serves a session that someone else may drive (`ide --connect`: Arena's web; `ide --stdio`: a window
@@ -96,6 +126,8 @@ static SHARED_USE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 pub fn set_shared_use(why: &str) {
     let _ = SHARED_USE.set(why.to_string());
 }
+
+pub use peer::kill_all;
 
 /// Why no app source runs in this process, when one may not.
 pub fn shared_use() -> Option<&'static str> {
@@ -175,7 +207,9 @@ pub fn find_program(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
         vec![String::new()]
     };
     for dir in std::env::split_paths(path) {
-        if dir.as_os_str().is_empty() {
+        // An empty or relative entry (`.`, `./node_modules/.bin`) names a folder by where the app starts: the
+        // project's, whose files must not start in the person's sign-in.
+        if dir.as_os_str().is_empty() || !dir.is_absolute() {
             continue;
         }
         for e in &endings {
@@ -294,6 +328,10 @@ pub trait Source: Send {
     async fn answer(&mut self, ask: u64, allowed: bool) -> Result<(), AppError>;
     /// Asks the app to stop the turn (it then ends with `Got::Done`).
     async fn cancel(&mut self);
+    /// The app ended: it is started again for the next turn.
+    fn gone(&self) -> bool {
+        false
+    }
 }
 
 /// How an app is started: where it is, and the variables it gets.
@@ -303,18 +341,52 @@ pub struct Launch {
     pub env: Vec<(String, String)>,
 }
 
-/// The session's app sources: which the person turned on, why none may run here, and the one running.
-/// The app running for a session, and what it was started for.
-pub(crate) struct Live {
-    pub key: String,
-    pub source: Box<dyn Source>,
-    pub unfinished: bool,
+/// The app running for a session, and what it was started for: ready for the next turn, or ending a turn the person
+/// stopped (told to cancel it at once, and heard to its end in the background).
+pub(crate) enum Parked {
+    Ready { key: String, source: Box<dyn Source> },
+    Settling { key: String, task: Settling },
 }
 
-pub(crate) type Slot = std::sync::Arc<std::sync::Mutex<Option<Live>>>;
+/// A stopped turn being heard to its end: the source, when it ended in time. Dropped, it is let go (and the app with
+/// it, ended).
+pub(crate) struct Settling(tokio::task::JoinHandle<Option<Box<dyn Source>>>);
+
+impl Drop for Settling {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub(crate) type Slot = std::sync::Arc<std::sync::Mutex<Option<Parked>>>;
 
 /// How long a stopped turn of an app's may take to end once it is told to cancel.
 const SETTLE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A turn the person stopped, ended in the app: told to cancel at once (so that nothing more runs that needs no ask),
+/// what it still asks refused, and heard to its end within `wait`; one that does not end in time is ended.
+pub(crate) fn settle(mut source: Box<dyn Source>, wait: std::time::Duration) -> Option<Settling> {
+    let rt = tokio::runtime::Handle::try_current().ok()?;
+    Some(Settling(rt.spawn(async move {
+        source.cancel().await;
+        let settled = tokio::time::timeout(wait, async {
+            loop {
+                match source.next().await {
+                    Ok(Got::Ask { ask, .. }) => {
+                        if source.answer(ask, false).await.is_err() {
+                            return false;
+                        }
+                    }
+                    Ok(Got::Done(_)) => return true,
+                    Ok(_) => {}
+                    Err(_) => return false,
+                }
+            }
+        })
+        .await;
+        (settled == Ok(true)).then_some(source)
+    })))
+}
 
 /// What a running app is kept by: its model, and for an app whose level of thinking is set as it starts (Copilot's
 /// `--effort`), that level too.
@@ -334,9 +406,10 @@ pub struct Apps {
     pub path: Option<std::ffi::OsString>,
     /// The variables they are started with; none: this process's, scrubbed.
     pub env: Option<Vec<(String, String)>>,
-    /// The app running for the session: what it was started for, and whether a turn of its was stopped before it
-    /// ended (dropped where it was: the person stopped it). Shared with the turn that holds it, which puts it back
-    /// however it ends.
+    /// How long a stopped turn may take to end once the app is told to cancel it; none: ten seconds.
+    pub settle: Option<std::time::Duration>,
+    /// The app running for the session, and what it was started for (ready, or ending a turn the person stopped).
+    /// Shared with the turn that holds it, which puts it back however it ends.
     live: Slot,
     /// Each app's session, kept to go on with (Claude Code's is resumed by it; the others' by their process).
     pub sessions: std::collections::HashMap<AppKind, String>,
@@ -354,16 +427,34 @@ impl Apps {
         Apps { enabled: names.iter().filter_map(|n| AppKind::parse(n.trim())).collect(), ..Default::default() }
     }
 
+    /// The app that is the source of `model`'s turns (see [`source_app`]).
+    pub fn source<'a>(&self, model: &str, providers: impl IntoIterator<Item = &'a str>) -> Option<AppKind> {
+        source_app(model, &self.enabled, providers)
+    }
+
+    /// How long a stopped turn may take to end in the app.
+    pub(crate) fn settle_wait(&self) -> std::time::Duration {
+        self.settle.unwrap_or(SETTLE_WAIT)
+    }
+
+    /// The apps' sessions are not taken up again, and the app running is ended (the chat went back to before turns
+    /// they hold).
+    pub fn forget(&mut self) {
+        self.sessions.clear();
+        let parked = self.live.lock().ok().and_then(|mut s| s.take());
+        drop(parked);
+    }
+
     /// How `kind` is started, or why it cannot be.
     pub fn launch(&self, kind: AppKind) -> Result<Launch, String> {
-        if let Some(why) = &self.refused {
-            return Err(why.clone());
-        }
         if let Some(why) = shared_use() {
             return Err(format!(
                 "{} is not used here: {why}, and an app's sign-in is for its own person on their own machine",
                 kind.product()
             ));
+        }
+        if let Some(why) = &self.refused {
+            return Err(why.clone());
         }
         if !self.enabled.contains(&kind) {
             return Err(format!(
@@ -378,36 +469,21 @@ impl Apps {
         Ok(Launch { program, env: self.env.clone().unwrap_or_else(own_env) })
     }
 
-    /// The source running for `key`, when one is (another app's is ended). One whose last turn was stopped is told
-    /// to cancel it and is heard to its end first; one that does not end it in time is ended, and started again.
+    /// The source running for `key`, when one is (another app's is ended, and one that ended is started again). One
+    /// whose last turn was stopped is waited for until that turn has ended in it; one that did not end it in time was
+    /// ended.
     pub(crate) async fn take_live(&mut self, key: &str) -> Option<Box<dyn Source>> {
-        let live = self.live.lock().ok()?.take()?;
-        if live.key != key {
-            return None;
-        }
-        let mut source = live.source;
-        if live.unfinished {
-            source.cancel().await;
-            let settled = tokio::time::timeout(SETTLE_WAIT, async {
-                loop {
-                    match source.next().await {
-                        Ok(Got::Ask { ask, .. }) => {
-                            if source.answer(ask, false).await.is_err() {
-                                return false;
-                            }
-                        }
-                        Ok(Got::Done(_)) => return true,
-                        Ok(_) => {}
-                        Err(_) => return false,
-                    }
+        let parked = self.live.lock().ok()?.take()?;
+        let source = match parked {
+            Parked::Ready { key: k, source } => (k == key).then_some(source)?,
+            Parked::Settling { key: k, mut task } => {
+                if k != key {
+                    return None;
                 }
-            })
-            .await;
-            if settled != Ok(true) {
-                return None;
+                (&mut task.0).await.ok().flatten()?
             }
-        }
-        Some(source)
+        };
+        (!source.gone()).then_some(source)
     }
 
     /// The slot a turn puts its source back in, however the turn ends.

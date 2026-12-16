@@ -594,6 +594,7 @@ pub async fn serve(
                 std::thread::sleep(TAKEN_UP_END);
                 // The MCP servers started lead process groups of their own: ended here, as exit drops nothing.
                 ca_mcp::kill_all();
+                ca_agent::apps::kill_all();
                 std::process::exit(128 + 10);
             });
         });

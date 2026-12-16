@@ -7,7 +7,8 @@ use std::collections::HashSet;
 use ca_llm::Message;
 use ca_tools::Output;
 
-use super::{Got, TurnSettings, app_model};
+use super::{AppError, Got, TurnSettings, app_model};
+use crate::policy::{Decision, Mode};
 use crate::turn::{Call, Events, TurnError, TurnOutcome};
 
 impl crate::Agent {
@@ -27,17 +28,42 @@ impl crate::Agent {
         let key = super::live_key(&model, &self.thinking);
         let source = match self.apps.take_live(&key).await {
             Some(s) => s,
-            None => self.apps.start(&model, &self.thinking, &settings.cwd).await.map_err(TurnError::App)?,
+            None => {
+                // A session of its own, begun now: what the chat said before (on another model, or before a rewind
+                // or a fork) is not in it.
+                let earlier = self.history.iter().any(|m| m.role == ca_llm::Role::Assistant);
+                if earlier && !self.apps.sessions.contains_key(&kind) {
+                    events.notice(&format!(
+                        "{} begins a session of its own: the chat's earlier turns are not in it",
+                        kind.product()
+                    ));
+                }
+                self.apps.start(&model, &self.thinking, &settings.cwd).await.map_err(TurnError::App)?
+            }
         };
         // Put back in the session's slot however the turn ends: dropped where it is (the person stopped it), it is
-        // told to cancel at the next turn rather than ended, so its session goes on.
-        let mut held = Held { slot: self.apps.slot(), key: key.clone(), source: Some(source), finished: false };
+        // told to cancel at once and heard to its end in the background, so its session goes on.
+        let mut held = Held {
+            slot: self.apps.slot(),
+            key: key.clone(),
+            source: Some(source),
+            finished: false,
+            settle: self.apps.settle_wait(),
+        };
         let source = held.source.as_mut().expect("held");
         if let Err(e) = source.begin(words, &settings).await {
-            // A model it does not offer leaves it as it was, for the next turn.
-            held.finished = true;
+            // A model it does not offer leaves it as it was, for the next turn; one that ended is started again.
+            if matches!(e, AppError::Ended(_)) || source.gone() {
+                held.source = None;
+            } else {
+                held.finished = true;
+            }
             return Err(TurnError::App(e.to_string()));
         }
+        // The mode made stricter while it works: it began with more leave than the mode now gives (Codex's sandbox,
+        // Claude Code's mode are set as the turn begins), so its turn is stopped.
+        let began_in = settings.mode;
+        let mut modes = self.policy.live().map(|l| l.watch());
         let mut out = TurnOutcome { steps: 1, ..Default::default() };
         let mut answer = String::new();
         let mut begun: HashSet<String> = HashSet::new();
@@ -45,9 +71,37 @@ impl crate::Agent {
         let mut denied: HashSet<String> = HashSet::new();
         let mut tools: std::collections::HashMap<String, super::Tool> = Default::default();
         let ended = loop {
-            let got = match source.next().await {
-                Ok(g) => g,
-                Err(e) => break Err(e),
+            enum Step {
+                Got(Result<Got, AppError>),
+                Mode(Option<Mode>),
+            }
+            let step = match modes.as_mut() {
+                Some(rx) => tokio::select! {
+                    biased;
+                    m = async { rx.changed().await.ok().map(|()| *rx.borrow_and_update()) } => Step::Mode(m),
+                    g = source.next() => Step::Got(g),
+                },
+                None => Step::Got(source.next().await),
+            };
+            let got = match step {
+                Step::Mode(None) => {
+                    modes = None;
+                    continue;
+                }
+                Step::Mode(Some(now)) => {
+                    if stricter(now, began_in) {
+                        modes = None;
+                        events.notice(&format!(
+                            "The mode is now {}: {}'s turn is stopped, since it began with more leave than that",
+                            now.name(),
+                            kind.product()
+                        ));
+                        source.cancel().await;
+                    }
+                    continue;
+                }
+                Step::Got(Ok(g)) => g,
+                Step::Got(Err(e)) => break Err(e),
             };
             match got {
                 Got::Text(t) => {
@@ -90,13 +144,23 @@ impl crate::Agent {
                         }
                     }
                 }
-                Got::Ask { ask, tool } => {
+                Got::Ask { ask, mut tool } => {
+                    // A path the app gives whole is judged as the session's own tools name it, relative to the
+                    // folder; a deny rule written for the whole path holds too.
+                    let whole = in_folder(&self.ctx.workspace, &mut tool);
                     let call = call_of(&tool);
                     // What was not read from a field the protocol names, and a path outside the session's folders
                     // (read or changed), asks whatever the mode and the rules say.
                     let outside = tool.paths.iter().any(|p| self.ctx.workspace.resolve(p).is_err());
                     let permission = (!tool.structured || outside).then_some("ask");
-                    let allowed = self.allow(tool.kind, &call, permission, events).await;
+                    let refused = whole.and_then(|w| match self.policy.decide(&tool.name, tool.kind, &w) {
+                        Decision::Refuse(why) => Some(why),
+                        _ => None,
+                    });
+                    let allowed = match refused {
+                        Some(why) => Err(why),
+                        None => self.allow(tool.kind, &call, permission, events).await,
+                    };
                     let said = source.answer(ask, allowed.is_ok()).await;
                     match allowed {
                         Ok(()) => {
@@ -150,21 +214,63 @@ impl crate::Agent {
     }
 }
 
-/// The app's source, held by its turn and put back in the session's slot however the turn ends.
+/// The app's source, held by its turn and put back in the session's slot however the turn ends: ready, or (its
+/// turn stopped) ending that turn in the background.
 struct Held {
     slot: super::Slot,
     key: String,
     source: Option<Box<dyn super::Source>>,
     finished: bool,
+    settle: std::time::Duration,
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
         let Some(source) = self.source.take() else { return };
+        let key = self.key.clone();
+        let parked = if self.finished {
+            super::Parked::Ready { key, source }
+        } else {
+            // With no runtime to hear it end, it is ended here.
+            let Some(task) = super::settle(source, self.settle) else { return };
+            super::Parked::Settling { key, task }
+        };
         if let Ok(mut s) = self.slot.lock() {
-            *s = Some(super::Live { key: self.key.clone(), source, unfinished: !self.finished });
+            *s = Some(parked);
         }
     }
+}
+
+/// Whether `now` gives an app less leave than the mode its turn began in: plan after any other, ask after auto-edit
+/// or yolo.
+fn stricter(now: Mode, began: Mode) -> bool {
+    let rank = |m: Mode| match m {
+        Mode::Plan => 0,
+        Mode::Ask => 1,
+        Mode::AutoEdit => 2,
+        Mode::Yolo => 3,
+    };
+    rank(now) <= 1 && rank(now) < rank(began)
+}
+
+/// A file tool's whole path inside the session's working folder, given as the session's own tools name it (relative
+/// to the folder): the whole path it had, when it was changed.
+fn in_folder(ws: &ca_workspace::Workspace, tool: &mut super::Tool) -> Option<String> {
+    if !matches!(tool.name.as_str(), "read_file" | "edit_file" | "write_file")
+        || tool.paths.len() != 1
+        || tool.paths[0] != tool.subject
+        || !std::path::Path::new(&tool.subject).is_absolute()
+    {
+        return None;
+    }
+    let real = ws.resolve(&tool.subject).ok()?;
+    let cwd = std::fs::canonicalize(ws.cwd()).unwrap_or_else(|_| ws.cwd().to_path_buf());
+    let rel = real.strip_prefix(&cwd).or_else(|_| real.strip_prefix(ws.cwd())).ok()?;
+    if rel.as_os_str().is_empty() {
+        return None;
+    }
+    let shown = rel.to_string_lossy().replace('\\', "/");
+    Some(std::mem::replace(&mut tool.subject, shown))
 }
 
 fn call_of(tool: &super::Tool) -> Call<'_> {

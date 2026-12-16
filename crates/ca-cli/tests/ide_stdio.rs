@@ -72,6 +72,10 @@ struct Host {
 }
 
 fn start(home: &Path, folder: &Path, gateway: &str, more: &[&str]) -> Host {
+    start_with(home, folder, gateway, more, &[])
+}
+
+fn start_with(home: &Path, folder: &Path, gateway: &str, more: &[&str], vars: &[(&str, String)]) -> Host {
     let ssh_home = home.join("ssh-home");
     std::fs::create_dir_all(&ssh_home).expect("ssh home");
     let mut line =
@@ -95,6 +99,9 @@ fn start(home: &Path, folder: &Path, gateway: &str, more: &[&str]) -> Host {
         c.env("ARENA_URL", "https://arena.example")
             .env("ARENA_API_KEY", "sk-test-only")
             .env("ARENA_GATEWAY_URL", gateway);
+    }
+    for (k, v) in vars {
+        c.env(k, v);
     }
     let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("runs");
     let stdin = child.stdin.take().expect("stdin");
@@ -497,4 +504,37 @@ async fn a_command_the_session_answers_itself_is_said_taken_and_a_quiet_host_sti
     host.until(|v| v["type"] == "alive");
     host.say(json!({"type": "quit"}));
     host.until(|v| v["type"] == "bye");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_on_another_computer_never_drives_a_provider_app_on_the_host() {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, folder) = home_and_folder();
+    let settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false,
+        "apps.enabled": ["copilot"]});
+    std::fs::write(home.path().join("config/settings.json"), settings.to_string()).expect("settings");
+    // A copilot on the host that says when it is started.
+    let bin = tempfile::tempdir().expect("bin");
+    let started = bin.path().join("started");
+    let fake = bin.path().join("copilot");
+    std::fs::write(&fake, format!("#!/bin/sh\ntouch {}\nexit 1\n", started.display())).expect("write");
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let path = format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap_or_default());
+    let gw = gateway().await;
+    let vars = [("PATH", path), ("ARENA_MODEL", "copilot".to_string())];
+    let mut host = start_with(home.path(), folder.path(), &gw.uri(), &[], &vars);
+    begun(&mut host);
+    host.say(json!({"type": "send", "text": "hello there"}));
+    let mut said = String::new();
+    loop {
+        let v = host.next().unwrap_or_else(|| panic!("the host ended; it said: {}", host.said()));
+        said.push_str(&v.to_string());
+        if v["type"] == "turn_end" {
+            break;
+        }
+    }
+    host.say(json!({"type": "quit"}));
+    host.until(|v| v["type"] == "bye");
+    assert!(said.contains("driven by a window on another computer"), "{said}");
+    assert!(!started.exists(), "the app was never started");
 }

@@ -449,6 +449,8 @@ pub fn take_account(app: &App, p: &mut Prepared, account: &Account) -> bool {
     if app.edition() == ca_settings::Edition::Managed {
         gate(&mut p.agent.gateway, account.providers, || app.providers());
     }
+    // Arena's word on the person's own providers holds for their provider apps too, as soon as it is said.
+    refresh_app_refusal(app, p, account.providers, true);
     // Arena's levels of thinking: its models' levels, and what "default" sends them.
     if account.thinking.is_some() {
         p.agent.gateway.set_arena_thinking(account.thinking.clone());
@@ -1730,8 +1732,9 @@ impl Recorder for StoreRecorder {
     fn app_session(&mut self, app: &str, id: &str) {
         let Ok(s) = self.store.lock() else { return };
         if let Some(seq) = open_turn(&s, &self.session) {
+            // With the chat it is of: a fork copies the details, and must not take up the same session.
             let mut fields = serde_json::Map::new();
-            fields.insert("app_session".into(), json!({"app": app, "id": id}));
+            fields.insert("app_session".into(), json!({"app": app, "id": id, "chat": self.session}));
             let _ = s.merge_details(&self.session, seq, &fields);
         }
     }
@@ -1740,23 +1743,86 @@ impl Recorder for StoreRecorder {
 /// The provider apps the person turned on in their own settings (a project's cannot), with the sessions the chat
 /// kept of each to go on with; refused where Arena's admins turned the person's own providers off.
 pub fn apps_for(app: &App, account: &Account, store: Option<&Store>, session: &str) -> ca_agent::apps::Apps {
-    let names: Vec<String> = app
-        .settings
-        .persons(&schema::APPS_ENABLED)
-        .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-        .unwrap_or_default();
-    let mut apps = ca_agent::apps::Apps::from_names(&names);
-    if app.edition() == ca_settings::Edition::Managed && account.providers == Some(false) {
-        apps.refused = Some(
-            "Your Arena's admins turned your own providers off, and a provider's app is one of them: it is not used"
-                .into(),
-        );
-    }
+    let mut apps = ca_agent::apps::Apps::from_names(&apps_enabled(app));
+    apps.refused = app_refusal(app.edition() == ca_settings::Edition::Managed, account.providers, false, false, false);
     if let Some(store) = store {
         apps.sessions = kept_app_sessions(store, session);
     }
     apps
+}
+
+/// The apps the person turned on, by name, as their own settings say (`apps.enabled`).
+fn apps_enabled(app: &App) -> Vec<String> {
+    app.settings
+        .persons(&schema::APPS_ENABLED)
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+/// The app that is `model`'s source: the one it names, unless that app is off and one of the person's own providers
+/// has its name.
+fn app_source_of(app: &App, model: &str) -> Option<ca_agent::apps::AppKind> {
+    let enabled = ca_agent::apps::Apps::from_names(&apps_enabled(app)).enabled;
+    let names: Vec<&str> = app.connection.usable_providers().map(|(n, _)| n.as_str()).collect();
+    ca_agent::apps::source_app(model, &enabled, names)
+}
+
+/// The apps' sessions the chat kept are not taken up again from here on (the chat went back to before turns they
+/// hold): marked on its last message, so that a session opened again does not take them up either.
+pub fn forget_app_sessions(store: &Store, session: &str) {
+    let Some(last) = store.page(session, 1, None).ok().and_then(|p| p.messages.first().map(|m| m.seq)) else {
+        return;
+    };
+    let mut fields = serde_json::Map::new();
+    fields.insert("app_sessions_forgotten".into(), json!(true));
+    let _ = store.merge_details(session, last, &fields);
+}
+
+/// Why no provider app may be the session's source, when one may not: Arena's admins turned the person's own
+/// providers off (managed), the session is kept in step with Arena's chat (`synced`) or Arena's chat holds it with
+/// its sync only off for this run (`linked`), both of which Arena's web could drive, or (`waits_for_arena`: the IDE)
+/// Arena has not yet said whether the person's own providers may be used.
+pub fn app_refusal(
+    managed: bool,
+    providers: Option<bool>,
+    waits_for_arena: bool,
+    synced: bool,
+    linked: bool,
+) -> Option<String> {
+    if waits_for_arena && managed && providers.is_none() {
+        return Some("Your Arena has not yet said whether your own providers may be used".into());
+    }
+    if synced || linked {
+        return Some(
+            "This session is kept in step with Arena's chat, which its web could drive: begin a new session on the app (--model NAME), whose chat stays on this machine".into(),
+        );
+    }
+    if managed && providers == Some(false) {
+        return Some(
+            "Your Arena's admins turned your own providers off, and a provider's app is one of them: it is not used"
+                .into(),
+        );
+    }
+    None
+}
+
+/// Whether Arena's chat holds the session, its sync not turned off.
+fn in_arenas_chat(store: &Store, session: &str) -> bool {
+    store.chat_link(session).is_ok_and(|l| l.chat.is_some() && !l.off)
+}
+
+/// The session's app refusal as it stands now: with Arena's word on the person's providers (`waits_for_arena`: none
+/// said yet holds them off), its sync and its chat in Arena.
+pub fn refresh_app_refusal(app: &App, p: &mut Prepared, providers: Option<bool>, waits_for_arena: bool) {
+    let linked = p.store.lock().is_ok_and(|s| in_arenas_chat(&s, &p.session));
+    p.agent.apps.refused = app_refusal(
+        app.edition() == ca_settings::Edition::Managed,
+        providers,
+        waits_for_arena,
+        p.sync.is_some(),
+        linked,
+    );
 }
 
 /// The last session of each app the chat kept, to go on with.
@@ -1766,10 +1832,16 @@ fn kept_app_sessions(store: &Store, session: &str) -> std::collections::HashMap<
     let mut out = std::collections::HashMap::new();
     for (_, d) in kept {
         let said = &d["app_session"];
-        if let (Some(kind), Some(id)) =
-            (said["app"].as_str().and_then(ca_agent::apps::AppKind::parse), said["id"].as_str())
-        {
+        if let (Some(kind), Some(id), true) = (
+            said["app"].as_str().and_then(ca_agent::apps::AppKind::parse),
+            said["id"].as_str(),
+            said["chat"] == session,
+        ) {
             out.insert(kind, id.to_string());
+        }
+        // A rewind went back to here: what was kept before holds turns taken back.
+        if d["app_sessions_forgotten"] == true {
+            out.clear();
         }
     }
     out
@@ -1911,7 +1983,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         .clone()
         .or_else(|| (!session.is_empty()).then(|| store.summary(&session).ok().map(|s| s.model)).flatten())
         .or_else(|| app.settings.string(&schema::MODEL))
-        .is_some_and(|m| ca_agent::apps::app_model(&m).is_some());
+        .is_some_and(|m| app_source_of(app, &m).is_some());
     let mut gateway = match app.gateway() {
         Ok(g) => g,
         Err(_) if o.modelless || names_app => ca_llm::Gateway::standalone(Vec::new(), app.ca())?,
@@ -2034,7 +2106,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     refresh_arena_skills(app, &notices);
     // A session begun on a provider's app is kept on this machine: its chat is not sent to Arena, whose web could
     // otherwise drive the app.
-    let on_app = ca_agent::apps::app_model(&model).is_some();
+    let on_app = app_source_of(app, &model).is_some();
     let sync = if on_app {
         None
     } else {
@@ -2161,16 +2233,16 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         apps: Default::default(),
     };
     agent.apps = apps_for(app, &account, store.lock().ok().as_deref(), &session);
-    // A session kept in step with Arena's chat could be driven from Arena's web: no app is its source.
-    if sync.is_some() {
-        agent.apps.refused = Some(
-            "This session is kept in step with Arena's chat, which its web could drive: begin a new session on the app (--model NAME), whose chat stays on this machine".into(),
-        );
-    }
-    // The IDE before Arena has said whether the person's own providers may be used: no app either, until it has.
-    if o.kept_account && app.edition() == ca_settings::Edition::Managed && account.providers.is_none() {
-        agent.apps.refused = Some("Your Arena has not yet said whether your own providers may be used".into());
-    }
+    // A session kept in step with Arena's chat could be driven from Arena's web, and the IDE before Arena has said
+    // whether the person's own providers may be used: no app is its source.
+    let linked = store.lock().is_ok_and(|s| in_arenas_chat(&s, &session));
+    agent.apps.refused = app_refusal(
+        app.edition() == ca_settings::Edition::Managed,
+        account.providers,
+        o.kept_account,
+        sync.is_some(),
+        linked,
+    );
     // The session's mode is live: changed while a turn runs (the IDE's pill, the terminal's /mode and Shift+Tab), it
     // holds from the turn's next call, in its copies too.
     agent.policy.follow(ca_agent::LiveMode::new(mode));
@@ -2542,8 +2614,15 @@ pub fn rewind_to(p: &mut Prepared, n: usize, code: bool, chat: bool) -> anyhow::
     }
     if chat {
         let store = p.store.lock().map_err(|_| anyhow::anyhow!("the session's store"))?;
+        let had = !kept_app_sessions(&store, &p.session).is_empty();
         store.truncate(&p.session, seq)?;
+        // An app's own session holds the turns taken back: it is not taken up again (the app begins a new one).
+        if had {
+            forget_app_sessions(&store, &p.session);
+        }
         read_again(&mut p.agent, &store, &p.session)?;
+        drop(store);
+        p.agent.apps.forget();
     }
     Ok(out)
 }
@@ -2664,6 +2743,45 @@ mod tests {
         std::fs::write(windows_file(&app), json!({said.1: {"said": 32_768, "holds": 16_384}}).to_string())
             .expect("record");
         assert_eq!(window_for(&app, &gateway, "dash:qwen3-max", &listed, None).0.size, 262_144);
+    }
+
+    #[test]
+    fn an_apps_session_is_taken_up_only_by_its_own_chat_and_not_past_a_rewind() {
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/w", "copilot", "ask").expect("session");
+        let mut r = StoreRecorder { store: store.clone(), session: id.clone(), sync: None };
+        r.record(&Message::user("one"), true).expect("kept");
+        r.app_session("copilot", "s1");
+        r.record(&Message::assistant("done"), false).expect("kept");
+        let second = r.record(&Message::user("two"), true).expect("kept");
+        r.app_session("copilot", "s1");
+        r.record(&Message::assistant("done again"), false).expect("kept");
+        let s = store.lock().expect("lock");
+        let copilot = ca_agent::apps::AppKind::Copilot;
+        assert_eq!(kept_app_sessions(&s, &id).get(&copilot).map(String::as_str), Some("s1"));
+        // A fork is a chat of its own: the app's session, which holds the chat it came from, goes on there only.
+        let fork = s.fork(&id, None).expect("fork");
+        assert!(kept_app_sessions(&s, &fork).is_empty(), "the fork begins its own");
+        // Rewound to before the second question: the app's session holds what was taken back, so it is not taken up.
+        s.truncate(&id, second).expect("truncate");
+        forget_app_sessions(&s, &id);
+        assert!(kept_app_sessions(&s, &id).is_empty());
+        // A later turn on the app keeps its new session, which is taken up.
+        drop(s);
+        r.record(&Message::user("three"), true).expect("kept");
+        r.app_session("copilot", "s2");
+        let s = store.lock().expect("lock");
+        assert_eq!(kept_app_sessions(&s, &id).get(&copilot).map(String::as_str), Some("s2"));
+    }
+
+    #[test]
+    fn no_app_is_the_source_of_a_session_arenas_chat_has_or_before_arena_has_said() {
+        assert_eq!(app_refusal(false, None, false, false, false), None);
+        assert!(app_refusal(false, None, false, false, true).is_some(), "a chat Arena has, its sync off for now");
+        assert!(app_refusal(false, None, false, true, false).is_some());
+        assert!(app_refusal(true, Some(false), false, false, false).is_some());
+        assert!(app_refusal(true, None, true, false, false).is_some(), "the IDE before Arena has said");
+        assert_eq!(app_refusal(true, Some(true), true, false, false), None, "once it has said yes");
     }
 
     #[test]

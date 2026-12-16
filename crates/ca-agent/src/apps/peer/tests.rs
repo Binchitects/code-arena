@@ -99,6 +99,25 @@ async fn plain_lines_are_taken_as_they_are() {
     assert_eq!(app.next().await, json!({"type": "user"}));
 }
 
+#[tokio::test]
+async fn a_line_past_the_longest_ends_the_app_and_is_never_held_whole() {
+    let (mut p, mut app) = pair(Wire::Lines);
+    // More than the longest line, with no end of line for a while: never kept whole, and what follows it is not
+    // taken as if nothing had been lost (an ask or an answer may have been in it).
+    let long = "x".repeat(LONGEST_LINE + 10);
+    let writer = tokio::spawn(async move {
+        app.out.write_all(long.as_bytes()).await.expect("write");
+        app.say(r#"{"type":"after"}"#).await;
+        app
+    });
+    let got = tokio::time::timeout(Duration::from_secs(10), p.next()).await.expect("in time");
+    assert_eq!(got, None, "it ended");
+    assert!(p.gone());
+    let e = p.gone_error_heard().await.to_string();
+    assert!(e.contains("longer than"), "{e}");
+    drop(writer.await);
+}
+
 #[cfg(unix)]
 mod child {
     use super::*;
@@ -173,6 +192,64 @@ read -r line"#,
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(!alive, "its child was ended with it");
+    }
+
+    /// The pid a fake app wrote to `marker` once it started its own child.
+    #[cfg(target_os = "linux")]
+    async fn written_pid(marker: &Path) -> i32 {
+        for _ in 0..200 {
+            if let Some(pid) = std::fs::read_to_string(marker).ok().and_then(|s| s.trim().parse::<i32>().ok()) {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("its child never started")
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn ends_soon(pid: i32) -> bool {
+        for _ in 0..200 {
+            if !alive_now(pid) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_app_that_ends_by_itself_once_its_input_closes_is_ended_with_what_it_started() {
+        let dir = tempfile::tempdir().expect("temp");
+        let marker = dir.path().join("child.pid");
+        // A child of its own that would outlive it (its stdout elsewhere), then it ends cleanly at the end of input.
+        let app = script(
+            dir.path(),
+            &format!("sleep 60 >/dev/null 2>&1 &\necho $! > {}\nread -r line\nexit 0", marker.display()),
+        );
+        let mut p = Peer::start("fake", &app, &[], dir.path(), &env(), Wire::Lines).expect("started");
+        let pid = written_pid(&marker).await;
+        p.close(Duration::from_secs(5)).await;
+        assert!(ends_soon(pid).await, "its child was ended with it");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_app_that_dies_while_a_child_of_its_holds_its_output_is_heard_ended() {
+        let dir = tempfile::tempdir().expect("temp");
+        // Its child keeps the app's stdout open: the end of its output never comes, its own end does.
+        let app = script(
+            dir.path(),
+            r#"sleep 60 &
+echo '{"type":"said"}'
+exit 1"#,
+        );
+        let mut p = Peer::start("fake", &app, &[], dir.path(), &env(), Wire::Lines).expect("started");
+        let first = tokio::time::timeout(Duration::from_secs(5), p.next()).await.expect("in time");
+        assert_eq!(first, Some(Incoming::Line(json!({"type": "said"}))), "what it said before it ended is taken");
+        let then = tokio::time::timeout(Duration::from_secs(5), p.next()).await;
+        assert_eq!(then, Ok(None), "its end is heard, not waited for past it");
+        assert!(p.gone());
     }
 
     /// Whether the process runs (a zombie, ended and not yet reaped by its parent, does not).

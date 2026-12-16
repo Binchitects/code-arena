@@ -290,3 +290,61 @@ async fn a_bypassing_app_a_sign_in_wanted_and_a_cancel_each_end_the_turn_as_they
     app.say(json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "session_id": "c1"})).await;
     assert_eq!(c.next().await, Ok(Got::Done("cancelled".into())));
 }
+
+#[tokio::test]
+async fn a_kept_session_the_app_cannot_take_up_is_begun_anew_once_and_said() {
+    // The run given the kept session ends before it answers its start; then one that refuses the session at once.
+    for refuses_late in [false, true] {
+        let (mut c, apps, argv) = source(Some("gone"));
+        let begun = tokio::spawn(async move {
+            c.begin("go on", &settings(Mode::Ask, None, ca_llm::Thinking::Default)).await.map(|()| c)
+        });
+        let mut app = started(&apps).await;
+        if refuses_late {
+            opened(&mut app).await;
+            app.say(json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
+                "result": "No conversation found with session ID: gone"}))
+                .await;
+        } else {
+            app.next().await;
+            app.out_line("No conversation found with session ID: gone").await;
+        }
+        drop(app);
+        let script = tokio::spawn(async move {
+            let mut app = started(&apps).await;
+            let user = opened(&mut app).await;
+            app.say(json!({"type": "system", "subtype": "init", "session_id": "c2", "permissionMode": "default"}))
+                .await;
+            app.say(json!({"type": "result", "subtype": "success", "is_error": false, "session_id": "c2"})).await;
+            user
+        });
+        let mut c = begun.await.expect("ran").expect("begun");
+        let got = all(&mut c, true).await.expect("turn");
+        let user = script.await.expect("script");
+        assert_eq!(user["message"]["content"][0]["text"], "go on", "the person's words, given again");
+        assert!(got.iter().any(|g| matches!(g, Got::Notice(n) if n.contains("could not take up"))), "{got:?}");
+        assert!(got.contains(&Got::Session("c2".into())));
+        let argv = argv.lock().expect("lock").clone();
+        assert_eq!(argv.len(), 2);
+        assert!(argv[0].contains(&"--resume".to_string()) && !argv[1].contains(&"--resume".to_string()));
+    }
+}
+
+#[test]
+fn a_search_whose_pattern_leads_out_of_the_folders_asks() {
+    for input in [
+        json!({"pattern": "/home/u/.ssh/*"}),
+        json!({"pattern": "~/.ssh/*"}),
+        json!({"pattern": "../../secrets/**"}),
+        json!({"pattern": "fn main", "glob": "/etc/**"}),
+    ] {
+        let t = tool_of("t1", "Glob", &input);
+        assert!(!t.structured, "{input}");
+    }
+    assert!(!tool_of("t1", "Grep", &json!({"pattern": "fn main", "glob": "/etc/**"})).structured);
+    assert!(
+        tool_of("t1", "Grep", &json!({"pattern": "/usr/bin/env", "glob": "*.sh"})).structured,
+        "a search, not a place"
+    );
+    assert!(tool_of("t1", "Glob", &json!({"pattern": "src/**/*.rs"})).structured);
+}

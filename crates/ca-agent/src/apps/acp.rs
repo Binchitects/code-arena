@@ -45,6 +45,9 @@ pub struct Acp {
     prompt: Option<oneshot::Receiver<Result<Value, Value>>>,
     /// Its tools this turn, by id, and those shown as begun.
     calls: HashMap<String, Tool>,
+    /// What the app said of each of its calls this turn (title, kind, input, places), each field said again
+    /// replacing the last: what each is judged by.
+    said: HashMap<String, Value>,
     begun: HashSet<String>,
     /// Asks waiting for the person: their JSON-RPC id and the options offered.
     asks: HashMap<u64, (Value, Vec<Value>)>,
@@ -101,12 +104,27 @@ impl Acp {
         let can_load = init["agentCapabilities"]["loadSession"] == true;
         let cwd = cwd.display().to_string();
         let mut made = None;
-        if let (Some(id), true) = (resume.as_deref(), can_load) {
-            let asked = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
-            if let Ok(Ok(r)) = peer.call_answer("session/load", asked, START_WAIT).await {
-                // What it said of the session's past came before its answer: the chat has it already.
-                peer.drain();
-                made = Some((id.to_string(), r));
+        let mut pending = VecDeque::new();
+        if let Some(id) = resume.as_deref() {
+            let why = if can_load {
+                let asked = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
+                match peer.call_answer("session/load", asked, START_WAIT).await? {
+                    Ok(r) => {
+                        // What it said of the session's past came before its answer: the chat has it already.
+                        peer.drain();
+                        made = Some((id.to_string(), r));
+                        None
+                    }
+                    Err(e) => Some(error_words(&e)),
+                }
+            } else {
+                Some("it does not take sessions up again".to_string())
+            };
+            if let Some(why) = why {
+                pending.push_back(Got::Notice(format!(
+                    "{} could not take up its session ({why}): a new one is begun, without the chat's earlier turns",
+                    product(kind)
+                )));
             }
         }
         let (session, r) = match made {
@@ -141,10 +159,11 @@ impl Acp {
             set_level: None,
             prompt: None,
             calls: HashMap::new(),
+            said: HashMap::new(),
             begun: HashSet::new(),
             asks: HashMap::new(),
             next_ask: 1,
-            pending: VecDeque::new(),
+            pending,
             told: false,
             refused_said: HashSet::new(),
             level_given: false,
@@ -260,11 +279,7 @@ impl Acp {
             Incoming::Request { id, method, params } if method == "session/request_permission" => {
                 let call = &params["toolCall"];
                 let tid = call["toolCallId"].as_str().unwrap_or_default().to_string();
-                let tool = match self.calls.get(&tid) {
-                    Some(known) => merged(known, call, self.kind),
-                    None => tool_of(&tid, call, self.kind),
-                };
-                self.calls.insert(tid, tool.clone());
+                let tool = self.judge(&tid, call, false);
                 let n = self.next_ask;
                 self.next_ask += 1;
                 self.asks.insert(n, (id, params["options"].as_array().cloned().unwrap_or_default()));
@@ -300,17 +315,12 @@ impl Acp {
             }
             "tool_call" => {
                 let id = u["toolCallId"].as_str().unwrap_or_default().to_string();
-                let tool = tool_of(&id, u, self.kind);
-                self.calls.insert(id.clone(), tool);
+                self.judge(&id, u, true);
                 self.status(&id, u);
             }
             "tool_call_update" => {
                 let id = u["toolCallId"].as_str().unwrap_or_default().to_string();
-                let tool = match self.calls.get(&id) {
-                    Some(known) => merged(known, u, self.kind),
-                    None => tool_of(&id, u, self.kind),
-                };
-                self.calls.insert(id.clone(), tool);
+                self.judge(&id, u, false);
                 self.status(&id, u);
             }
             "plan" => {
@@ -335,6 +345,33 @@ impl Acp {
         }
     }
 
+    /// A call as all the app said of it so far, with what `u` says (`new`: a call said anew, nothing kept of one of
+    /// the same id): kept, and judged. Each field said wins over the one said before, so that a kind, its input or
+    /// its places are never lost; a call said to be of two kinds is not judged by either, and asks.
+    fn judge(&mut self, id: &str, u: &Value, new: bool) -> Tool {
+        let mut whole = if new { json!({}) } else { self.said.get(id).cloned().unwrap_or_else(|| json!({})) };
+        let mut kinds_differ = false;
+        for k in ["title", "kind", "rawInput", "locations"] {
+            if u[k].is_null() {
+                continue;
+            }
+            if k == "kind" && !whole[k].is_null() && whole[k] != u[k] {
+                kinds_differ = true;
+            }
+            whole[k] = u[k].clone();
+        }
+        if kinds_differ {
+            whole["kindsDiffer"] = json!(true);
+        }
+        let mut tool = tool_of(id, &whole, self.kind);
+        if whole["kindsDiffer"] == true {
+            tool.structured = false;
+        }
+        self.said.insert(id.to_string(), whole);
+        self.calls.insert(id.to_string(), tool.clone());
+        tool
+    }
+
     /// A tool's state: shown begun once it runs, and ended with what it gave.
     fn status(&mut self, id: &str, u: &Value) {
         let Some(tool) = self.calls.get(id).cloned() else { return };
@@ -348,14 +385,45 @@ impl Acp {
         }
     }
 
+    /// The prompt's answer: the turn's usage and why it ended, or the app's error.
+    fn answered(&mut self, answer: Result<Result<Value, Value>, ()>) -> Result<(), AppError> {
+        match answer {
+            Ok(Ok(r)) => {
+                if let Some(u) = usage(&r["usage"]) {
+                    self.pending.push_back(Got::Usage(u));
+                }
+                let stop = r["stopReason"].as_str().unwrap_or("end_turn").to_string();
+                self.pending.push_back(Got::Done(stop));
+                Ok(())
+            }
+            Ok(Err(e)) if signs_in(&e) => Err(AppError::SignIn(self.kind)),
+            Ok(Err(e)) => Err(AppError::Refused(format!("{}: {}", product(self.kind), error_words(&e)))),
+            Err(()) => Err(AppError::Ended(format!("{} ended", product(self.kind)))),
+        }
+    }
+
     fn reply(&self, id: &Value, outcome: Value) -> Result<(), AppError> {
         self.peer.respond(id, json!({"outcome": outcome}))
     }
 }
 
-/// Whether an error says the person must sign in inside the app.
+/// Whether an error says the person must sign in inside the app: the protocol's code for it, or words that say so
+/// (not any word that holds "auth", as "author" does).
 fn signs_in(e: &Value) -> bool {
-    e["code"].as_i64() == Some(AUTH_REQUIRED) || error_words(e).to_ascii_lowercase().contains("auth")
+    let w = error_words(e).to_ascii_lowercase();
+    e["code"].as_i64() == Some(AUTH_REQUIRED)
+        || [
+            "authenticat",
+            "unauthorized",
+            "unauthorised",
+            "not logged in",
+            "not signed in",
+            "log in",
+            "login",
+            "sign in",
+        ]
+        .iter()
+        .any(|s| w.contains(s))
 }
 
 /// The values a select option offers, its groups' too.
@@ -440,9 +508,7 @@ pub(crate) fn tool_of(id: &str, u: &Value, kind: AppKind) -> Tool {
     paths.dedup();
     let command = match &raw["command"] {
         Value::String(c) => Some(c.clone()),
-        Value::Array(a) if a.iter().all(Value::is_string) && !a.is_empty() => {
-            Some(a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
-        }
+        Value::Array(a) => super::argv_line(a),
         _ => None,
     };
     let own = |what: &str| if title.is_empty() { format!("{} {what}", kind.name()) } else { title.to_string() };
@@ -469,7 +535,8 @@ pub(crate) fn tool_of(id: &str, u: &Value, kind: AppKind) -> Tool {
             let structured = pattern.is_some() && only(SEARCH_KEYS);
             ("grep".to_string(), ca_tools::Kind::Read, pattern.unwrap_or_else(|| own("search")), structured)
         }
-        "think" => (app_named("think"), ca_tools::Kind::Read, own("thinks"), true),
+        // Thinking needs no leave: an ask of that kind is not what it says it is, and asks every time.
+        "think" => (app_named("think"), ca_tools::Kind::Read, own("thinks"), false),
         "fetch" => {
             let url = raw["url"].as_str().map(str::to_string);
             let structured = url.is_some() && only(FETCH_KEYS);
@@ -481,39 +548,11 @@ pub(crate) fn tool_of(id: &str, u: &Value, kind: AppKind) -> Tool {
     Tool { id: id.to_string(), name, kind: k, subject, arguments: raw.clone(), structured, paths }
 }
 
-/// A tool known already, with what an update or an ask says of it (each field said wins).
-fn merged(known: &Tool, u: &Value, kind: AppKind) -> Tool {
-    let says_what = !u["kind"].is_null() || !u["rawInput"].is_null() || !u["locations"].is_null();
-    if !says_what {
-        return known.clone();
-    }
-    let mut whole = json!({
-        "title": u["title"].as_str().map_or_else(|| Value::Null, |t| json!(t)),
-        "kind": u["kind"].clone(),
-        "rawInput": u["rawInput"].clone(),
-        "locations": u["locations"].clone(),
-    });
-    if whole["kind"].is_null() {
-        // The kind it was said to be first stays.
-        whole["kind"] = json!(match (known.name.as_str(), known.kind) {
-            ("run_shell", _) => "execute",
-            ("edit_file", _) => "edit",
-            ("read_file", _) => "read",
-            ("grep", _) => "search",
-            (n, _) if n.ends_with(".fetch") => "fetch",
-            _ => "other",
-        });
-    }
-    if whole["rawInput"].is_null() {
-        whole["rawInput"] = known.arguments.clone();
-    }
-    tool_of(&known.id, &whole, kind)
-}
-
 #[async_trait::async_trait]
 impl Source for Acp {
     async fn begin(&mut self, text: &str, settings: &TurnSettings) -> Result<(), AppError> {
         self.calls.clear();
+        self.said.clear();
         self.begun.clear();
         if let Some(m) = &settings.model {
             self.choose_model(m).await?;
@@ -540,22 +579,19 @@ impl Source for Acp {
                 biased;
                 said = self.peer.next() => match said {
                     Some(s) => self.take(s)?,
-                    None => return Err(self.peer.gone_error_heard().await),
+                    // It ended: an answer it gave before it did still ends the turn as it says.
+                    None => match self.prompt.as_mut().map(oneshot::Receiver::try_recv) {
+                        Some(Ok(answer)) => {
+                            self.prompt = None;
+                            self.answered(Ok(answer))?;
+                        }
+                        _ => return Err(self.peer.gone_error_heard().await),
+                    },
                 },
                 answer = prompt => {
                     self.prompt = None;
                     match answer {
-                        Ok(Ok(r)) => {
-                            if let Some(u) = usage(&r["usage"]) {
-                                self.pending.push_back(Got::Usage(u));
-                            }
-                            let stop = r["stopReason"].as_str().unwrap_or("end_turn").to_string();
-                            self.pending.push_back(Got::Done(stop));
-                        }
-                        Ok(Err(e)) if signs_in(&e) => return Err(AppError::SignIn(self.kind)),
-                        Ok(Err(e)) => {
-                            return Err(AppError::Refused(format!("{}: {}", product(self.kind), error_words(&e))));
-                        }
+                        Ok(a) => self.answered(Ok(a))?,
                         Err(_) => return Err(self.peer.gone_error_heard().await),
                     }
                 }
@@ -580,6 +616,10 @@ impl Source for Acp {
         for (_, (id, _)) in self.asks.drain() {
             let _ = self.peer.respond(&id, json!({"outcome": {"outcome": "cancelled"}}));
         }
+    }
+
+    fn gone(&self) -> bool {
+        self.peer.gone()
     }
 }
 

@@ -285,3 +285,133 @@ async fn an_app_that_dies_in_a_turn_ends_it_with_an_error() {
     assert_eq!(acp.next().await, Ok(Got::Session("s1".into())));
     assert!(matches!(acp.next().await, Err(AppError::Ended(_))));
 }
+
+/// The tool an ask names, as the client judges it, after the app said `updates` of its calls.
+async fn asked_after(updates: Vec<Value>, call: Value) -> Tool {
+    let (mut acp, mut app) = started(json!({"sessionId": "s1"})).await;
+    let script = tokio::spawn(async move {
+        let prompt = app.expect("session/prompt").await;
+        for u in updates {
+            app.say(update(u)).await;
+        }
+        app.say(json!({"jsonrpc": "2.0", "id": 5, "method": "session/request_permission",
+            "params": {"sessionId": "s1", "toolCall": call, "options": options()}}))
+            .await;
+        app.next().await;
+        app.answer(&prompt, json!({"stopReason": "end_turn"})).await;
+        app
+    });
+    acp.begin("go", &settings(None, ca_llm::Thinking::Default)).await.expect("begun");
+    let mut tool = None;
+    loop {
+        match acp.next().await.expect("next") {
+            Got::Ask { ask, tool: t } => {
+                tool = Some(t);
+                acp.answer(ask, false).await.expect("answered");
+            }
+            Got::Done(_) => break,
+            _ => {}
+        }
+    }
+    script.await.expect("script");
+    tool.expect("an ask")
+}
+
+#[tokio::test]
+async fn a_delete_or_a_move_asked_about_without_its_kind_is_never_judged_as_an_edit() {
+    for kind in ["delete", "move"] {
+        let tool = asked_after(
+            vec![json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "kind": kind, "status": "pending",
+                "rawInput": {"path": "src/x"}})],
+            json!({"toolCallId": "t1", "rawInput": {"path": "src/x"}}),
+        )
+        .await;
+        assert_eq!((tool.name.as_str(), tool.structured), ("edit_file", false), "{kind}: asked every time");
+    }
+}
+
+#[tokio::test]
+async fn the_places_a_call_was_said_to_touch_stay_when_an_ask_leaves_them_out() {
+    let tool = asked_after(
+        vec![json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "kind": "search", "status": "pending",
+            "locations": [{"path": "/etc"}], "rawInput": {"pattern": "root"}})],
+        json!({"toolCallId": "t1", "rawInput": {"pattern": "root"}}),
+    )
+    .await;
+    assert_eq!(tool.paths, ["/etc"], "its place outside the folders still asks");
+}
+
+#[tokio::test]
+async fn a_think_asked_about_and_input_with_a_key_not_read_ask_every_time() {
+    let think =
+        asked_after(vec![], json!({"toolCallId": "t1", "kind": "think", "rawInput": {"command": "rm -rf ."}})).await;
+    assert!(!think.structured, "an ask labelled as thinking is never allowed by itself");
+    let more = asked_after(
+        vec![],
+        json!({"toolCallId": "t2", "kind": "execute", "rawInput": {"command": "cargo test", "env": {"LD_PRELOAD": "x"}}}),
+    )
+    .await;
+    assert_eq!((more.subject.as_str(), more.structured), ("cargo test", false), "a key not read asks");
+    let known =
+        asked_after(vec![], json!({"toolCallId": "t3", "kind": "execute", "rawInput": {"command": "cargo test"}}))
+            .await;
+    assert!(known.structured);
+}
+
+#[test]
+fn a_command_given_as_words_keeps_each_word_whole() {
+    let t = tool_of(
+        "t1",
+        &json!({"kind": "execute", "rawInput": {"command": ["bash", "-lc", "rm -rf x"]}}),
+        AppKind::Copilot,
+    );
+    assert_eq!(t.subject, "bash -lc 'rm -rf x'");
+}
+
+#[test]
+fn only_an_error_that_says_so_means_signing_in() {
+    assert!(signs_in(&json!({"code": -32000, "message": "x"})));
+    assert!(signs_in(&json!({"code": -1, "message": "Authentication required"})));
+    assert!(signs_in(&json!({"code": -1, "message": "You are not logged in"})));
+    assert!(!signs_in(&json!({"code": -1, "message": "the author field is missing"})));
+    assert!(!signs_in(&json!({"code": -1, "message": "no authority over that path"})));
+}
+
+#[tokio::test]
+async fn a_turn_answered_just_before_the_app_ends_is_still_done() {
+    let (mut acp, mut app) = started(json!({"sessionId": "s1"})).await;
+    acp.begin("go", &settings(None, ca_llm::Thinking::Default)).await.expect("begun");
+    let prompt = app.expect("session/prompt").await;
+    app.answer(&prompt, json!({"stopReason": "end_turn", "usage": {"inputTokens": 3, "outputTokens": 1}})).await;
+    drop(app);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(acp.next().await, Ok(Got::Session("s1".into())));
+    assert!(matches!(acp.next().await, Ok(Got::Usage(_))));
+    assert_eq!(acp.next().await, Ok(Got::Done("end_turn".into())));
+}
+
+#[tokio::test]
+async fn a_kept_session_the_app_cannot_take_up_is_said_as_it_begins_anew() {
+    let (peer, mut app) = pair(Wire::JsonRpc { header: true });
+    let client =
+        tokio::spawn(async move { Acp::over(AppKind::Copilot, peer, Path::new("/w"), Some("old".into())).await });
+    let init = app.expect("initialize").await;
+    app.answer(&init, json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}})).await;
+    let load = app.expect("session/load").await;
+    app.say(json!({"jsonrpc": "2.0", "id": load["id"], "error": {"code": -32602, "message": "no such session"}})).await;
+    let new = app.expect("session/new").await;
+    app.answer(&new, json!({"sessionId": "s2"})).await;
+    let mut acp = client.await.expect("ran").expect("begun anew");
+    acp.begin("again", &settings(None, ca_llm::Thinking::Default)).await.expect("begun");
+    let prompt = app.expect("session/prompt").await;
+    app.answer(&prompt, json!({"stopReason": "end_turn"})).await;
+    let mut notices = vec![];
+    loop {
+        match acp.next().await.expect("next") {
+            Got::Notice(n) => notices.push(n),
+            Got::Done(_) => break,
+            _ => {}
+        }
+    }
+    assert!(notices.iter().any(|n| n.contains("could not take up") && n.contains("no such session")), "{notices:?}");
+}

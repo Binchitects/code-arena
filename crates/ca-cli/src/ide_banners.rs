@@ -199,6 +199,11 @@ pub fn give_back(ctx: &mut Ctx<'_>) {
     if over && unsaid(ctx.app) && ctx.p.agent.gateway.providers().next().is_none() {
         ctx.p.agent.gateway.set_providers(ctx.app.providers());
     }
+    // The person's provider apps, held off the same way, too.
+    let of = crate::session::Account::of(&ctx.app.connection);
+    if over && crate::session::Account::kept(&ctx.app.paths.data, &of).providers.is_none() {
+        crate::session::refresh_app_refusal(ctx.app, ctx.p, None, false);
+    }
 }
 
 /// The messages that waited, sent now that they need not: those of a session since left are not.

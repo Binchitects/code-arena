@@ -54,6 +54,13 @@ pub struct Claude {
     /// The last lines it said that were not JSON (a sign-in failure is said so).
     said: VecDeque<String>,
     next_request: u64,
+    /// The turn's words and settings, to give again to a run begun without the session it could not take up.
+    text: String,
+    settings: Option<TurnSettings>,
+    /// This run was given a session to take up; it said it began (its `init`); the turn was already begun anew.
+    resumed: bool,
+    inited: bool,
+    anew: bool,
 }
 
 /// Whether the installed app's `--help` names the flags that keep a project's settings (its hooks) and its
@@ -133,6 +140,11 @@ impl Claude {
             cancelled: false,
             said: VecDeque::new(),
             next_request: 1,
+            text: String::new(),
+            settings: None,
+            resumed: false,
+            inited: false,
+            anew: false,
         }
     }
 
@@ -146,6 +158,7 @@ impl Claude {
         match v["type"].as_str().unwrap_or_default() {
             "system" => match v["subtype"].as_str().unwrap_or_default() {
                 "init" => {
+                    self.inited = true;
                     let mode = v["permissionMode"].as_str().unwrap_or("default");
                     if !matches!(mode, "default" | "plan") {
                         return Err(AppError::Refused(format!(
@@ -281,6 +294,92 @@ impl Claude {
         }
     }
 
+    /// Whether the turn is begun again without the session given: a run told to take one up failed before it said it
+    /// began, with words that name the session (it was deleted, or cleaned away), and this turn was not begun anew yet.
+    fn may_begin_anew(&self, e: &AppError) -> bool {
+        let w = e.to_string().to_ascii_lowercase();
+        self.resumed
+            && !self.inited
+            && !self.anew
+            && !matches!(e, AppError::SignIn(_))
+            && (w.contains("session") || w.contains("conversation"))
+    }
+
+    /// The turn begun again in a new session of the app's, the person told.
+    async fn begin_anew(&mut self) -> Result<(), AppError> {
+        self.anew = true;
+        let gone = self.session.take().unwrap_or_default();
+        drop(self.run.take());
+        self.calls.clear();
+        self.begun.clear();
+        self.asks.clear();
+        self.pending.clear();
+        self.early.clear();
+        self.said.clear();
+        self.streamed = false;
+        self.pending.push_back(Got::Notice(format!(
+            "Claude Code could not take up its session {gone}: a new one is begun, without the chat's earlier turns"
+        )));
+        self.open().await
+    }
+
+    /// Starts the turn's run: the SDK's `initialize`, answered, then the person's words.
+    async fn open(&mut self) -> Result<(), AppError> {
+        let Some(settings) = self.settings.clone() else {
+            return Err(AppError::Ended("Claude Code was given no turn".into()));
+        };
+        let args = args(&settings, self.session.as_deref());
+        self.resumed = self.session.is_some();
+        self.inited = false;
+        let mut run = (self.spawn)(&args)?;
+        // The SDK's start: initialize, answered, before the person's message.
+        let id = self.request_id();
+        run.send(
+            &json!({"type": "control_request", "request_id": id, "request": {"subtype": "initialize", "hooks": null}}),
+        )?;
+        let answered = tokio::time::timeout(START_WAIT, async {
+            loop {
+                match run.next().await {
+                    None => return Err(()),
+                    Some(Incoming::Line(v)) if v["type"] == "control_response" && v["response"]["request_id"] == id => {
+                        return Ok(v["response"].clone());
+                    }
+                    Some(Incoming::Line(v)) => self.early.push_back(v),
+                    Some(Incoming::Unreadable(t)) => {
+                        if self.said.len() >= 5 {
+                            self.said.pop_front();
+                        }
+                        self.said.push_back(t);
+                    }
+                    Some(_) => {}
+                }
+            }
+        })
+        .await;
+        self.run = Some(run);
+        match answered {
+            Err(_) => return Err(AppError::Ended("Claude Code did not answer its start in time".into())),
+            Ok(Err(())) => return Err(self.ended().await),
+            Ok(Ok(r)) if r["subtype"] == "error" => {
+                let why = r["error"].as_str().unwrap_or("an error");
+                return Err(AppError::Refused(format!("Claude Code refused its start: {why}")));
+            }
+            Ok(Ok(_)) => {}
+        }
+        self.send(
+            &json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": self.text}]},
+            "parent_tool_use_id": null, "session_id": self.session.clone().unwrap_or_default()}),
+        )
+    }
+
+    /// What the run said, taken; a failure of a run that could not take up its session begins the turn anew.
+    async fn took(&mut self, v: Value) -> Result<(), AppError> {
+        match self.take(v) {
+            Err(e) if self.may_begin_anew(&e) => self.begin_anew().await,
+            r => r,
+        }
+    }
+
     /// The run ended with no result: why, as it said.
     async fn ended(&mut self) -> AppError {
         let said: Vec<String> = self.said.iter().cloned().collect();
@@ -356,6 +455,16 @@ fn tool_of(id: &str, name: &str, input: &Value) -> Tool {
         }
         "Glob" | "Grep" => {
             paths.extend(s("path"));
+            // A pattern of files (Glob's own, Grep's `glob`) that names a place whole, the home or a folder above:
+            // the folders it searches are not read from a field, so it asks. (Grep's own pattern is a search, not a
+            // place.)
+            let leads_out = |p: &str| {
+                p.starts_with(['/', '\\', '~'])
+                    || p.as_bytes().get(1) == Some(&b':')
+                    || p.split(['/', '\\']).any(|part| part == "..")
+            };
+            let places = if name == "Glob" { vec![s("pattern"), s("glob")] } else { vec![s("glob")] };
+            let out = places.iter().flatten().any(|p| leads_out(p));
             let keys = [
                 "pattern",
                 "path",
@@ -372,7 +481,7 @@ fn tool_of(id: &str, name: &str, input: &Value) -> Tool {
                 "offset",
             ];
             let ours = if name == "Glob" { "glob" } else { "grep" };
-            (ours, ca_tools::Kind::Read, s("pattern"), s("pattern").is_some() && only(&keys))
+            (ours, ca_tools::Kind::Read, s("pattern"), s("pattern").is_some() && only(&keys) && !out)
         }
         _ => ("", ca_tools::Kind::Shell, None, false),
     };
@@ -395,44 +504,13 @@ impl Source for Claude {
         self.said.clear();
         self.streamed = false;
         self.cancelled = false;
-        let args = args(settings, self.session.as_deref());
-        let mut run = (self.spawn)(&args)?;
-        // The SDK's start: initialize, answered, before the person's message.
-        let id = self.request_id();
-        run.send(
-            &json!({"type": "control_request", "request_id": id, "request": {"subtype": "initialize", "hooks": null}}),
-        )?;
-        let answered = tokio::time::timeout(START_WAIT, async {
-            loop {
-                match run.next().await {
-                    None => return Err(()),
-                    Some(Incoming::Line(v)) if v["type"] == "control_response" && v["response"]["request_id"] == id => {
-                        return Ok(v["response"].clone());
-                    }
-                    Some(Incoming::Line(v)) => self.early.push_back(v),
-                    Some(Incoming::Unreadable(t)) => {
-                        if self.said.len() >= 5 {
-                            self.said.pop_front();
-                        }
-                        self.said.push_back(t);
-                    }
-                    Some(_) => {}
-                }
-            }
-        })
-        .await;
-        self.run = Some(run);
-        match answered {
-            Err(_) => return Err(AppError::Ended("Claude Code did not answer its start in time".into())),
-            Ok(Err(())) => return Err(self.ended().await),
-            Ok(Ok(r)) if r["subtype"] == "error" => {
-                let why = r["error"].as_str().unwrap_or("an error");
-                return Err(AppError::Refused(format!("Claude Code refused its start: {why}")));
-            }
-            Ok(Ok(_)) => {}
+        self.anew = false;
+        self.text = text.to_string();
+        self.settings = Some(settings.clone());
+        match self.open().await {
+            Err(e) if self.may_begin_anew(&e) => self.begin_anew().await,
+            r => r,
         }
-        self.send(&json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]},
-            "parent_tool_use_id": null, "session_id": self.session.clone().unwrap_or_default()}))
     }
 
     async fn next(&mut self) -> Result<Got, AppError> {
@@ -447,12 +525,12 @@ impl Source for Claude {
                 return Ok(g);
             }
             if let Some(v) = self.early.pop_front() {
-                self.take(v)?;
+                self.took(v).await?;
                 continue;
             }
             let Some(run) = self.run.as_mut() else { return Ok(Got::Done("ended".into())) };
             match run.next().await {
-                Some(Incoming::Line(v)) => self.take(v)?,
+                Some(Incoming::Line(v)) => self.took(v).await?,
                 Some(Incoming::Unreadable(t)) => {
                     if self.said.len() >= 5 {
                         self.said.pop_front();
@@ -463,6 +541,10 @@ impl Source for Claude {
                 None => {
                     let e = self.ended().await;
                     self.run = None;
+                    if self.may_begin_anew(&e) {
+                        self.begin_anew().await?;
+                        continue;
+                    }
                     return Err(e);
                 }
             }

@@ -3,7 +3,9 @@
 //! what is sent, one keeps the last lines of its stderr. Its answers go to the request that waits for each; its own
 //! requests and notifications (or, in plain lines, every line) are taken in order with [`Peer::next`], so that an ask
 //! is answered by the person, never here. It leads its own process group (Unix) or is put in a Job Object (Windows),
-//! and is ended whole, with what it started, when the peer is dropped.
+//! and is ended whole, with what it started, when the peer is dropped or closed (also after it ended by itself), and
+//! by [`kill_all`] on a way out of the program that drops nothing. Its end is heard when it comes, even while a
+//! child of its still holds its output open.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -18,8 +20,30 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::AppError;
 
-/// The longest line read whole, in bytes: past it the line is passed over (an app that says more at once is broken).
-const LONGEST_LINE: usize = 32 * 1024 * 1024;
+/// The longest line read, in bytes: an app that says more at once is broken, and is ended (a line passed over could
+/// have been an ask or an answer, which the turn would wait for). Never held whole past it.
+const LONGEST_LINE: usize = if cfg!(test) { 1024 * 1024 } else { 32 * 1024 * 1024 };
+/// Once the app has ended, how long what it said before is still waited for (a child of its may hold its output
+/// open, so that its end never comes).
+const EXIT_GRACE: Duration = Duration::from_secs(1);
+
+/// The apps this program started and has not ended, by their process ids (their groups'): what [`kill_all`] ends.
+static STARTED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+fn started() -> std::sync::MutexGuard<'static, Vec<u32>> {
+    STARTED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Ends every app this program started and has not ended, with what each started: for a way out of the program
+/// that drops nothing (`std::process::exit` on a hang-up, a TERM), which would leave them running in their own
+/// process groups (Unix). On Windows the system closes each one's Job Object as the program ends, which ends them.
+pub fn kill_all() {
+    for pid in started().drain(..) {
+        #[cfg(unix)]
+        ca_pty::contain::kill_group(pid);
+        let _ = pid;
+    }
+}
 /// How many lines of its stderr are kept.
 const STDERR_LINES: usize = 50;
 
@@ -64,17 +88,25 @@ pub struct Peer {
     stderr: Arc<Mutex<VecDeque<String>>>,
     stderr_done: Option<watch::Receiver<bool>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
-    child: Option<tokio::process::Child>,
+    /// Its process (none: over streams, or ended here already): its group is ended by this id, also once it has
+    /// ended by itself, for what it started.
+    pid: Option<u32>,
+    /// Becomes true when the process has ended.
+    exited: Option<watch::Receiver<bool>>,
+    /// Tells the task that waits for the process to end it.
+    end_it: Option<Arc<tokio::sync::Notify>>,
+    /// It ended, and what it said before was waited for: nothing more comes.
+    past_end: bool,
     #[cfg(windows)]
     job: Option<ca_pty::contain::Job>,
 }
 
 impl Drop for Peer {
     fn drop(&mut self) {
+        self.kill();
         for t in &self.tasks {
             t.abort();
         }
-        self.kill();
     }
 }
 
@@ -127,6 +159,10 @@ impl Peer {
         cmd.process_group(0);
         let mut child = spawn(&mut cmd)
             .map_err(|e| AppError::Ended(format!("{name} could not start ({}): {e}", program.display())))?;
+        let pid = child.id();
+        if let Some(pid) = pid {
+            started().push(pid);
+        }
         #[cfg(windows)]
         let job = child.id().and_then(|pid| {
             let job = ca_pty::contain::Job::kill_on_close().ok()?;
@@ -143,7 +179,7 @@ impl Peer {
             let (done, heard) = watch::channel(false);
             p.stderr_done = Some(heard);
             p.tasks.push(tokio::spawn(async move {
-                each_line(pipe, |line| {
+                each_line(pipe, true, |line| {
                     if let Ok(mut k) = kept.lock() {
                         if k.len() >= STDERR_LINES {
                             k.pop_front();
@@ -155,7 +191,29 @@ impl Peer {
                 let _ = done.send(true);
             }));
         }
-        p.child = Some(child);
+        // Its end, heard when it comes: the turn does not wait for the end of its output, which a child of its may
+        // hold open. A request still waiting is let go once what it said before has been read.
+        let (gone, exited) = watch::channel(false);
+        let end_it = Arc::new(tokio::sync::Notify::new());
+        let (told, ended, waiting) = (end_it.clone(), p.ended.clone(), p.waiting.clone());
+        p.tasks.push(tokio::spawn(async move {
+            tokio::select! {
+                _ = child.wait() => {}
+                _ = told.notified() => {
+                    let _ = child.start_kill();
+                    let _ = child.wait().await;
+                }
+            }
+            ended.store(true, Ordering::SeqCst);
+            let _ = gone.send(true);
+            tokio::time::sleep(EXIT_GRACE).await;
+            if let Ok(mut m) = waiting.lock() {
+                m.clear();
+            }
+        }));
+        p.pid = pid;
+        p.exited = Some(exited);
+        p.end_it = Some(end_it);
         #[cfg(windows)]
         {
             p.job = job;
@@ -174,6 +232,7 @@ impl Peer {
         let (tell, incoming) = mpsc::unbounded_channel();
         let waiting: Waiting = Arc::new(Mutex::new(HashMap::new()));
         let ended = Arc::new(AtomicBool::new(false));
+        let stderr: Arc<Mutex<VecDeque<String>>> = Arc::default();
         let e = ended.clone();
         let writer = tokio::spawn(async move {
             while let Some(l) = lines_out.recv().await {
@@ -185,9 +244,9 @@ impl Peer {
             // Every sender gone: its stdin is closed, which tells an app reading lines that nothing more comes.
             let _ = writer.shutdown().await;
         });
-        let (w, e) = (waiting.clone(), ended.clone());
+        let (w, e, kept) = (waiting.clone(), ended.clone(), stderr.clone());
         let reader = tokio::spawn(async move {
-            each_line(reader, |bytes| {
+            let end = each_line(reader, false, |bytes| {
                 let text = String::from_utf8_lossy(&bytes);
                 let text = text.trim_end_matches(['\n', '\r']);
                 if text.trim().is_empty() {
@@ -209,6 +268,11 @@ impl Peer {
                 let _ = tell.send(said);
             })
             .await;
+            if end == LinesEnd::TooLong
+                && let Ok(mut k) = kept.lock()
+            {
+                k.push_back(format!("it said a line longer than {} MiB, and was ended", LONGEST_LINE >> 20));
+            }
             e.store(true, Ordering::SeqCst);
             // Every request still waiting hears it ended.
             if let Ok(mut m) = w.lock() {
@@ -223,10 +287,13 @@ impl Peer {
             incoming,
             next_id: 1,
             ended,
-            stderr: Arc::default(),
+            stderr,
             stderr_done: None,
             tasks: vec![writer, reader],
-            child: None,
+            pid: None,
+            exited: None,
+            end_it: None,
+            past_end: false,
             #[cfg(windows)]
             job: None,
         }
@@ -320,9 +387,24 @@ impl Peer {
         self.out = None;
     }
 
-    /// What it says next; `None` once it has ended and all it said was taken.
+    /// What it says next; `None` once it has ended and all it said was taken (what it said before its process
+    /// ended is waited for a moment at most, since a child of its may hold its output open).
     pub async fn next(&mut self) -> Option<Incoming> {
-        self.incoming.recv().await
+        if self.past_end {
+            return self.incoming.try_recv().ok();
+        }
+        let Some(mut exited) = self.exited.clone() else { return self.incoming.recv().await };
+        tokio::select! {
+            biased;
+            said = self.incoming.recv() => said,
+            () = async { drop(exited.wait_for(|e| *e).await) } => match tokio::time::timeout(EXIT_GRACE, self.incoming.recv()).await {
+                Ok(said) => said,
+                Err(_) => {
+                    self.past_end = true;
+                    None
+                }
+            },
+        }
     }
 
     /// Whether it has ended (its stdout closed, or its stdin broke).
@@ -358,35 +440,35 @@ impl Peer {
         self.gone_error()
     }
 
-    /// Ends it, with what it started.
+    /// Ends it, with what it started: its group, by the id it was started with, also when it already ended by
+    /// itself (what it left running in the background is ended with it). Once.
     pub fn kill(&mut self) {
-        let pid = self.child.as_ref().and_then(tokio::process::Child::id);
-        #[cfg(unix)]
-        if let Some(pid) = pid {
+        if let Some(pid) = self.pid.take() {
+            #[cfg(unix)]
             ca_pty::contain::kill_group(pid);
+            started().retain(|&p| p != pid);
         }
         #[cfg(windows)]
         if let Some(job) = &self.job {
             job.kill();
         }
-        let _ = pid;
-        if let Some(c) = self.child.as_mut() {
-            let _ = c.start_kill();
+        if let Some(end) = &self.end_it {
+            end.notify_one();
         }
     }
 
-    /// Closes its stdin and gives it `wait` to end by itself; then ends it.
+    /// Closes its stdin and gives it `wait` to end by itself; then ends it, with what it started.
     pub async fn close(&mut self, wait: Duration) {
         self.close_input();
-        if let Some(c) = self.child.as_mut() {
-            let _ = tokio::time::timeout(wait, c.wait()).await;
+        if let Some(mut exited) = self.exited.clone() {
+            let _ = tokio::time::timeout(wait, exited.wait_for(|e| *e)).await;
         }
         self.kill();
     }
 
-    /// Where it runs (none: over streams).
+    /// Where it runs (none: over streams, or ended here).
     pub fn pid(&self) -> Option<u32> {
-        self.child.as_ref().and_then(tokio::process::Child::id)
+        self.pid
     }
 }
 
@@ -411,16 +493,53 @@ pub fn error_words(e: &Value) -> String {
     m.chars().take(500).collect()
 }
 
-/// Reads lines until the stream ends or fails; a line past [`LONGEST_LINE`] is passed over.
-async fn each_line(reader: impl AsyncRead + Unpin, mut take: impl FnMut(Vec<u8>)) {
+/// How a stream of lines ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinesEnd {
+    Closed,
+    /// A line ran past [`LONGEST_LINE`].
+    TooLong,
+}
+
+/// Reads lines until the stream ends or fails, never holding more than [`LONGEST_LINE`] of one: a longer line ends
+/// the reading, or with `skip_long` is passed over (its stderr's, which is only kept to be said).
+async fn each_line(reader: impl AsyncRead + Unpin, skip_long: bool, mut take: impl FnMut(Vec<u8>)) -> LinesEnd {
     let mut reader = BufReader::new(reader);
     let mut line = Vec::new();
+    let mut skipping = false;
     loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line).await {
-            Ok(0) | Err(_) => return,
-            Ok(_) if line.len() > LONGEST_LINE => {}
-            Ok(_) => take(std::mem::take(&mut line)),
+        let buf = match reader.fill_buf().await {
+            Ok(b) => b,
+            Err(_) => return LinesEnd::Closed,
+        };
+        if buf.is_empty() {
+            if !line.is_empty() && !skipping {
+                take(std::mem::take(&mut line));
+            }
+            return LinesEnd::Closed;
+        }
+        let (n, ends) = match buf.iter().position(|&b| b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (buf.len(), false),
+        };
+        if !skipping {
+            if line.len() + n > LONGEST_LINE {
+                if !skip_long {
+                    return LinesEnd::TooLong;
+                }
+                skipping = true;
+                line.clear();
+            } else {
+                line.extend_from_slice(&buf[..n]);
+            }
+        }
+        reader.consume(n);
+        if ends {
+            if !skipping {
+                take(std::mem::take(&mut line));
+            }
+            skipping = false;
+            line.clear();
         }
     }
 }

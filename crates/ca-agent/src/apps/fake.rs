@@ -30,6 +30,11 @@ impl App {
         v
     }
 
+    /// A line that is not JSON.
+    pub async fn out_line(&mut self, line: &str) {
+        self.out.write_all(format!("{line}\n").as_bytes()).await.expect("write");
+    }
+
     pub async fn say(&mut self, v: Value) {
         self.out.write_all(format!("{v}\n").as_bytes()).await.expect("write");
     }

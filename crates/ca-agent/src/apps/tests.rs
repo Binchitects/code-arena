@@ -69,3 +69,37 @@ fn an_app_is_found_where_path_has_it_and_only_when_it_can_run() {
     assert_eq!(find_program("claude", Some(&path)), None);
     assert_eq!(find_program("codex", None), None);
 }
+
+#[cfg(unix)]
+#[test]
+fn an_app_on_a_relative_path_entry_is_never_found() {
+    use std::os::unix::fs::PermissionsExt;
+    // A folder named relative to where this runs, as `.` or `./node_modules/.bin` on PATH would be: a project's.
+    let dir = tempfile::tempdir_in(".").expect("temp");
+    let p = dir.path().join("codex");
+    std::fs::write(&p, "#!/bin/sh\n").expect("write");
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let relative = std::path::PathBuf::from(dir.path().file_name().expect("a name"));
+    let path = std::env::join_paths([relative]).expect("join");
+    assert_eq!(find_program("codex", Some(&path)), None);
+    let whole = std::env::join_paths([std::fs::canonicalize(dir.path()).expect("real")]).expect("join");
+    assert!(find_program("codex", Some(&whole)).is_some());
+}
+
+#[test]
+fn a_model_named_like_an_app_is_a_providers_own_while_that_app_is_off() {
+    assert_eq!(source_app("codex:gpt-5", &[], ["codex"]), None, "the person's provider named codex");
+    assert_eq!(source_app("codex:gpt-5", &[AppKind::Codex], ["codex"]), Some(AppKind::Codex), "turned on: the app");
+    assert_eq!(source_app("codex", &[], ["openai"]), Some(AppKind::Codex), "off and no such provider: said off");
+    assert_eq!(source_app("gpt-5", &[AppKind::Codex], ["codex"]), None);
+}
+
+#[test]
+fn a_command_given_as_words_is_written_so_that_each_stays_whole() {
+    let words = |a: &[&str]| argv_line(&a.iter().map(|s| serde_json::json!(s)).collect::<Vec<_>>());
+    assert_eq!(words(&["cargo", "test"]), Some("cargo test".into()));
+    assert_eq!(words(&["bash", "-lc", "rm -rf x"]), Some("bash -lc 'rm -rf x'".into()));
+    assert_eq!(words(&["echo", "it's"]), Some(r"echo 'it'\''s'".into()));
+    assert_eq!(words(&["printf", ""]), Some("printf ''".into()));
+    assert_eq!(words(&[]), None);
+}
