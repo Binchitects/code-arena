@@ -73,11 +73,14 @@ See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a
   repository without the secret fails the release. New CI job: install-ps-test.ps1 under Windows PowerShell 5.1.
 - Unverified here: any PowerShell (no pwsh here; CI's install-scripts and install-ps51 jobs run them), the release
   workflow itself, a real Arena route (none exists yet), Windows and macOS runs of the Rust tests.
-- Left: the key pair and secret (signing-setup.md); the owners' route; whether to widen other_client or retire the
-  legacy route (v9.0 hazard, contract section 6).
+- Left: the key pair and secret (signing-setup.md); the Arena owners' route; whether to widen other_client or
+  retire the legacy route (the owners' answer).
 - Gate at 124e3fae (Docker): fmt --check 0, clippy --workspace --all-targets -D warnings 0, test --workspace
   --locked --no-fail-fast 0 (3,307 passed, 0 failed, 23 ignored); scripts/install-test.sh 0 in the build image
-  (with its stand-in curl). Release build, web and Windows not run.
+  (with its stand-in curl). Release build, web and Windows not run. After the review fixes (the PowerShell test's
+  helper no longer calls itself, keys made with ecparam prime256v1): fmt 0, ide_update tests 0 (47), install-test.sh
+  0. Each of the mirror's redirect refusal, its no-key guard, the newer-only check and GitHub's answer standing was
+  turned off once: its test failed (101) each time.
 
 ## 1.8.0: large files, the core without new crates (branch v18-bigfiles)
 - Study: parity-notes v18/study-large-files.md, steps 1, 2, 8, 3, 5 and 9 in its order. `read_file` reads up to 4 GB

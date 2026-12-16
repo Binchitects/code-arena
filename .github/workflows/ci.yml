@@ -49,7 +49,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # The release key's signature checked with Windows' own cryptography (CNG), as PowerShell 5.1 has it.
-      - run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-ps-test.ps1
+      - shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-ps-test.ps1
 
   lint:
     name: Lint

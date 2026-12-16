@@ -24,7 +24,7 @@ try {
     $python = (Get-Command python -ErrorAction SilentlyContinue)
     if (-not $python) { $python = Get-Command python3 }
 
-    function Openssl([string[]]$arguments) {
+    function Invoke-OpenSsl([string[]]$arguments) {
         $ErrorActionPreference = 'Continue'
         & openssl @arguments 2>$null | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "openssl $($arguments -join ' ') failed" }
@@ -34,8 +34,8 @@ try {
     $keys = Join-Path $work 'keys'
     New-Item -ItemType Directory -Path $keys | Out-Null
     foreach ($k in 'key', 'other') {
-        Openssl @('genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256', '-out', (Join-Path $keys "$k.pem"))
-        Openssl @('pkey', '-in', (Join-Path $keys "$k.pem"), '-pubout', '-out', (Join-Path $keys "$k.pub.pem"))
+        Invoke-OpenSsl @('ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', (Join-Path $keys "$k.pem"))
+        Invoke-OpenSsl @('pkey', '-in', (Join-Path $keys "$k.pem"), '-pubout', '-out', (Join-Path $keys "$k.pub.pem"))
     }
 
     # Release 1.6.0 for win-x64, in signed/ (with the key), badsig/ (with the other) and nosig/.
@@ -56,7 +56,7 @@ try {
     }
     foreach ($pair in @(@('signed', 'key'), @('badsig', 'other'))) {
         $dir = Join-Path $www $pair[0]
-        Openssl @('dgst', '-sha256', '-sign', (Join-Path $keys "$($pair[1]).pem"), '-out', (Join-Path $dir 'SHA256SUMS.sig'), (Join-Path $dir 'SHA256SUMS'))
+        Invoke-OpenSsl @('dgst', '-sha256', '-sign', (Join-Path $keys "$($pair[1]).pem"), '-out', (Join-Path $dir 'SHA256SUMS.sig'), (Join-Path $dir 'SHA256SUMS'))
     }
 
     # install.ps1 with the key put in, as scripts/release-keys.sh stamp puts it.

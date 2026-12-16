@@ -219,7 +219,7 @@ mod tests {
             let out = Command::new("openssl").args(args).current_dir(d).output().expect("openssl");
             assert!(out.status.success(), "openssl {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         };
-        run(&["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", "key.pem"]);
+        run(&["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", "key.pem"]);
         run(&["pkey", "-in", "key.pem", "-pubout", "-out", "pub.pem"]);
         let sums = b"abcd  code-arena-9.9.9-linux-x64.tar.gz\n";
         std::fs::write(d.join("SHA256SUMS"), sums).expect("write");

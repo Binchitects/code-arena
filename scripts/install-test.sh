@@ -86,7 +86,7 @@ sed 's/$/\r/' "$work/www/lf/SHA256SUMS" >"$work/www/crlf/SHA256SUMS"
 # Throwaway release keys, made for this run only: the project's (key) and another (other).
 mkdir -p "$work/keys"
 for k in key other; do
-  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$work/keys/$k.pem" 2>/dev/null
+  openssl ecparam -name prime256v1 -genkey -noout -out "$work/keys/$k.pem"
   openssl pkey -in "$work/keys/$k.pem" -pubout -out "$work/keys/$k.pub.pem"
 done
 : >"$work/keys/none.pem"
