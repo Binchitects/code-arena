@@ -31,6 +31,8 @@ See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a
   Asks go through Policy and the Approver; anything not recognised asks or is refused.
 - All tested against scripted fakes only; none run against a real app (none installed here). See
   docs/app-sources.md for what is unverified. Not built: direct OAuth sign-in, Google/Gemini (terms).
+- Gate at 13ff8a25 (Docker): fmt --check, clippy --workspace --all-targets -D warnings, test --workspace --locked:
+  exit 0, 3,264 passed, 0 failed, 23 ignored. Web, release build not run.
 - Open: the Claude plan terms question (to put to Anthropic in writing); pictures are not passed to apps; an app's
   own read-only tools in its default mode are shown, not decided.
 
