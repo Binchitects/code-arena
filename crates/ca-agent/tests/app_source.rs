@@ -329,9 +329,16 @@ async fn codex_runs_its_app_server_in_a_sandbox_by_the_mode_and_its_asks_are_the
     fake_codex(bin.path());
     a.model = "codex".into();
     a.apps.enabled = vec![AppKind::Codex];
-    let out = a.turn("run the tests", &mut Seen::default()).await.expect("turn");
+    let mut seen = Seen::default();
+    let out = a.turn("run the tests", &mut seen).await.expect("turn");
     assert_eq!(out.refused.len(), 1, "ask mode, and nobody to answer: refused");
     assert_eq!(out.refused[0].subject, "cargo test");
+    assert_eq!(
+        seen.0,
+        ["text Testing.", "waiting run_shell cargo test", "not run run_shell denied=true"],
+        "never shown begun"
+    );
+    assert_eq!(out.tool_calls, 0);
     let sent = std::fs::read_to_string(work.path().join("codex.log")).expect("log");
     assert!(sent.contains(r#""decision":"decline""#), "{sent}");
     assert!(sent.contains(r#""sandbox":"read-only""#) && sent.contains(r#""approvalPolicy":"untrusted""#), "{sent}");

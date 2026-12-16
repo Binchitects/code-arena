@@ -136,9 +136,20 @@ account it is, its email or plan, is never read into Code Arena.
 Read on 2026-12-16: OpenAI's app-server page (initialize, threads, turns, items, approvals, account). Unverified: no
 real Codex was run; the token-usage notice's shape is not documented there (read as `tokenUsage.last` with
 `inputTokens`, `cachedInputTokens`, `outputTokens`, `reasoningOutputTokens`), nor are the turn-level
-`sandboxPolicy` and `approvalPolicy` overrides beyond their names; a Codex that refuses them fails the turn rather
-than running looser. Whether "untrusted" asks before each change in a writable folder is Codex's rule, not ours:
-in auto-edit and yolo such a change may run without an ask, which those modes allow anyway.
+`sandboxPolicy` and `approvalPolicy` overrides beyond their names. A value Codex does not know fails the turn;
+a field name it does not know would be passed over, and the turn would run with the thread's own sandbox (the one
+of the session's mode at its first turn). Where Codex says what a thread runs with and it is looser than asked
+(another approval policy, full access), the thread is not used. Whether "untrusted" asks before each change in a
+writable folder is Codex's rule, not ours: in auto-edit and yolo such a change may run without an ask, which those
+modes allow anyway.
+
+## What the session's rules reach
+
+The session's mode, its rules and you decide what an app asks about, and nothing else. What the app runs without
+asking, by its own rules, never reaches them: your own Claude Code allow rules and the files it reads in its
+default mode, the commands Codex holds safe and the changes it makes in a writable folder, Copilot's own allowed
+tools. A deny rule here stops only a call the app asks about; in yolo, keep to the app's own settings for what it
+must never do.
 
 ## Usage
 

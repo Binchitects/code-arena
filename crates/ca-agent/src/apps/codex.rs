@@ -56,7 +56,8 @@ impl Codex {
 
     /// Over a peer already speaking (a test's).
     pub async fn over(mut peer: Peer, cwd: &Path, resume: Option<String>) -> Result<Codex, AppError> {
-        let info = json!({"clientInfo": {"name": "code_arena", "title": "Code Arena", "version": env!("CARGO_PKG_VERSION")}});
+        let info =
+            json!({"clientInfo": {"name": "code_arena", "title": "Code Arena", "version": env!("CARGO_PKG_VERSION")}});
         peer.call("initialize", info, WAIT).await?;
         peer.notify("initialized", json!({}))?;
         // Whether it is signed in (an account, or none needed): never what the account is.
@@ -105,7 +106,10 @@ impl Codex {
             let mut p = params.clone();
             p["threadId"] = json!(r);
             match self.peer.call_answer("thread/resume", p, WAIT).await? {
-                Ok(v) => id = v["thread"]["id"].as_str().map(str::to_string),
+                Ok(v) => {
+                    looser(&v)?;
+                    id = v["thread"]["id"].as_str().map(str::to_string);
+                }
                 Err(e) => self.pending.push_back(Got::Notice(format!(
                     "Codex CLI could not take up its thread ({}): a new one is begun",
                     error_words(&e)
@@ -116,6 +120,7 @@ impl Codex {
             Some(id) => id,
             None => {
                 let v = self.peer.call("thread/start", params, WAIT).await?;
+                looser(&v)?;
                 v["thread"]["id"]
                     .as_str()
                     .map(str::to_string)
@@ -135,10 +140,10 @@ impl Codex {
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
                 self.pending.push_back(Got::Thinking(p["delta"].as_str().unwrap_or_default().to_string()));
             }
+            // Kept until it is asked about or ends: one it asks about is shown begun only once allowed.
             "item/started" => {
                 if let Some(tool) = tool_of(&p["item"]) {
-                    self.calls.insert(tool.id.clone(), tool.clone());
-                    self.pending.push_back(Got::ToolStart(tool));
+                    self.calls.insert(tool.id.clone(), tool);
                 }
             }
             "item/completed" => {
@@ -149,11 +154,9 @@ impl Codex {
                 let is_error = status != "completed" || item["exitCode"].as_i64().is_some_and(|c| c != 0);
                 let text = match item["type"].as_str() {
                     Some("commandExecution") => item["aggregatedOutput"].as_str().unwrap_or_default().to_string(),
-                    Some("fileChange") => changes(item)
-                        .iter()
-                        .map(|(path, kind)| format!("{kind} {path}"))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
+                    Some("fileChange") => {
+                        changes(item).iter().map(|(path, kind)| format!("{kind} {path}")).collect::<Vec<_>>().join("\n")
+                    }
                     _ => item["result"].to_string(),
                 };
                 let wrote = if item["type"] == "fileChange" && !is_error {
@@ -161,6 +164,7 @@ impl Codex {
                 } else {
                     vec![]
                 };
+                self.pending.push_back(Got::ToolStart(tool));
                 self.pending.push_back(Got::ToolEnd { id, text, is_error, wrote });
             }
             "thread/tokenUsage/updated" => {
@@ -249,6 +253,22 @@ impl Codex {
             }
         }
     }
+}
+
+/// Where the app says what its thread runs with, and it is looser than asked (another approval policy, full
+/// access): refused, never run.
+fn looser(v: &Value) -> Result<(), AppError> {
+    let policy = v["approvalPolicy"].as_str();
+    let sandbox = v["sandbox"]["type"].as_str().or_else(|| v["sandbox"].as_str()).unwrap_or_default();
+    if policy.is_some_and(|p| p != APPROVAL)
+        || sandbox.to_ascii_lowercase().replace(['-', '_'], "") == "dangerfullaccess"
+    {
+        return Err(AppError::Refused(format!(
+            "Codex CLI runs its thread looser than asked (approval {}, sandbox {sandbox}): it is not used",
+            policy.unwrap_or("?")
+        )));
+    }
+    Ok(())
 }
 
 /// The paths and kinds of a file change.

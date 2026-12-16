@@ -53,7 +53,11 @@ async fn a_turn_starts_its_thread_bounded_streams_asks_and_ends_with_usage() {
     let script = tokio::spawn(async move {
         started(&mut app, signed_in()).await;
         let thread = app.expect("thread/start").await;
-        app.answer(&thread, json!({"thread": {"id": "th1"}})).await;
+        app.answer(
+            &thread,
+            json!({"thread": {"id": "th1"}, "approvalPolicy": "untrusted", "sandbox": {"type": "readOnly"}}),
+        )
+        .await;
         let turn = app.expect("turn/start").await;
         app.answer(&turn, json!({"turn": {"id": "tu1", "status": "inProgress"}})).await;
         app.say(note("item/reasoning/summaryTextDelta", json!({"itemId": "r1", "delta": "Look first."}))).await;
@@ -79,9 +83,11 @@ async fn a_turn_starts_its_thread_bounded_streams_asks_and_ends_with_usage() {
         app.say(note("item/completed", json!({"item": change}))).await;
         app.say(json!({"id": 9, "method": "item/tool/requestUserInput", "params": {}})).await;
         let refused = app.next().await;
-        let usage = |i: u64, c: u64, o: u64| json!({"threadId": "th1", "turnId": "tu1", "tokenUsage": {
+        let usage = |i: u64, c: u64, o: u64| {
+            json!({"threadId": "th1", "turnId": "tu1", "tokenUsage": {
             "last": {"inputTokens": i, "cachedInputTokens": c, "outputTokens": o, "reasoningOutputTokens": 1, "totalTokens": i + o},
-            "total": {"inputTokens": 999, "cachedInputTokens": 0, "outputTokens": 999, "reasoningOutputTokens": 0, "totalTokens": 1998}}});
+            "total": {"inputTokens": 999, "cachedInputTokens": 0, "outputTokens": 999, "reasoningOutputTokens": 0, "totalTokens": 1998}}})
+        };
         app.say(note("thread/tokenUsage/updated", usage(100, 60, 10))).await;
         app.say(note("thread/tokenUsage/updated", usage(50, 40, 5))).await;
         app.say(note("some/new/notice", json!({}))).await;
@@ -89,16 +95,24 @@ async fn a_turn_starts_its_thread_bounded_streams_asks_and_ends_with_usage() {
         (thread, turn, decided, decided_edit, refused)
     });
     let mut c = Codex::over(peer, Path::new("/w"), None).await.expect("started");
-    c.begin("fix it", &settings(Mode::Ask, Some("gpt-5.4"), ca_llm::Thinking::Level("high".into()))).await.expect("begun");
+    c.begin("fix it", &settings(Mode::Ask, Some("gpt-5.4"), ca_llm::Thinking::Level("high".into())))
+        .await
+        .expect("begun");
     let got = all(&mut c, true).await.expect("turn");
     let (thread, turn, decided, decided_edit, refused) = script.await.expect("script");
     assert_eq!(thread["params"]["cwd"], "/w");
     assert_eq!(thread["params"]["approvalPolicy"], "untrusted");
     assert_eq!(thread["params"]["sandbox"], "read-only", "in ask mode a write must ask");
     let p = &turn["params"];
-    assert_eq!((p["threadId"].as_str(), p["model"].as_str(), p["effort"].as_str()), (Some("th1"), Some("gpt-5.4"), Some("high")));
+    assert_eq!(
+        (p["threadId"].as_str(), p["model"].as_str(), p["effort"].as_str()),
+        (Some("th1"), Some("gpt-5.4"), Some("high"))
+    );
     assert_eq!(p["input"], json!([{"type": "text", "text": "fix it"}]));
-    assert_eq!((p["approvalPolicy"].as_str(), p["sandboxPolicy"]["type"].as_str()), (Some("untrusted"), Some("readOnly")));
+    assert_eq!(
+        (p["approvalPolicy"].as_str(), p["sandboxPolicy"]["type"].as_str()),
+        (Some("untrusted"), Some("readOnly"))
+    );
     assert_eq!(decided, json!({"id": 7, "result": {"decision": "accept"}}));
     assert_eq!(decided_edit, json!({"id": 8, "result": {"decision": "accept"}}));
     assert!(refused.get("error").is_some(), "{refused}");
@@ -126,13 +140,20 @@ async fn a_turn_starts_its_thread_bounded_streams_asks_and_ends_with_usage() {
             Got::Session("th1".into()),
             Got::Thinking("Look first.".into()),
             Got::Text("Testing.".into()),
-            Got::ToolStart(shell.clone()),
-            Got::Ask { ask: 1, tool: shell },
+            Got::Ask { ask: 1, tool: shell.clone() },
+            Got::ToolStart(shell),
             Got::ToolEnd { id: "c1".into(), text: "12 passed".into(), is_error: false, wrote: vec![] },
-            Got::ToolStart(edit.clone()),
-            Got::Ask { ask: 2, tool: edit },
-            Got::ToolEnd { id: "f1".into(), text: "update /w/src/lib.rs".into(), is_error: false, wrote: vec!["/w/src/lib.rs".into()] },
-            Got::Notice("Codex CLI asked for item/tool/requestUserInput, which this client does not offer: refused".into()),
+            Got::Ask { ask: 2, tool: edit.clone() },
+            Got::ToolStart(edit),
+            Got::ToolEnd {
+                id: "f1".into(),
+                text: "update /w/src/lib.rs".into(),
+                is_error: false,
+                wrote: vec!["/w/src/lib.rs".into()]
+            },
+            Got::Notice(
+                "Codex CLI asked for item/tool/requestUserInput, which this client does not offer: refused".into()
+            ),
             Got::Usage(ca_llm::Usage { prompt: 150, cached: 100, completion: 15, reasoning: 2 }),
             Got::Done("end_turn".into()),
         ]
@@ -156,7 +177,11 @@ async fn a_kept_thread_is_resumed_denials_decline_and_a_root_for_the_session_is_
             "params": {"itemId": "f9", "threadId": "th0", "turnId": "tu2", "grantRoot": "/"}}))
             .await;
         let root = app.next().await;
-        app.say(note("item/completed", json!({"item": {"type": "commandExecution", "id": "c9", "command": "rm -rf build", "status": "declined"}}))).await;
+        app.say(note(
+            "item/completed",
+            json!({"item": {"type": "commandExecution", "id": "c9", "command": "rm -rf build", "status": "declined"}}),
+        ))
+        .await;
         app.say(note("turn/completed", json!({"turn": {"id": "tu2", "status": "completed"}}))).await;
         (resume, turn, declined, root)
     });
@@ -207,7 +232,11 @@ async fn not_signed_in_a_cancel_and_a_failed_turn_end_as_they_should() {
         let turn = app.expect("turn/start").await;
         app.answer(&turn, json!({"turn": {"id": "tu2"}})).await;
         app.say(note("error", json!({"error": {"message": "stream disconnected"}, "willRetry": true}))).await;
-        app.say(note("turn/completed", json!({"turn": {"id": "tu2", "status": "failed", "error": {"message": "usage limit reached"}}}))).await;
+        app.say(note(
+            "turn/completed",
+            json!({"turn": {"id": "tu2", "status": "failed", "error": {"message": "usage limit reached"}}}),
+        ))
+        .await;
         (declined, interrupt)
     });
     let mut c = Codex::over(peer, Path::new("/w"), None).await.expect("started");
@@ -222,4 +251,23 @@ async fn not_signed_in_a_cancel_and_a_failed_turn_end_as_they_should() {
     let (declined, interrupt) = script.await.expect("script");
     assert_eq!(declined["result"]["decision"], "decline");
     assert_eq!(interrupt["params"], json!({"threadId": "th1", "turnId": "tu1"}));
+}
+
+#[tokio::test]
+async fn a_thread_the_app_says_runs_looser_is_not_used() {
+    let (peer, mut app) = pair(Wire::JsonRpc { header: false });
+    let script = tokio::spawn(async move {
+        started(&mut app, signed_in()).await;
+        let thread = app.expect("thread/start").await;
+        app.answer(
+            &thread,
+            json!({"thread": {"id": "th1"}, "approvalPolicy": "never", "sandbox": {"type": "dangerFullAccess"}}),
+        )
+        .await;
+        app
+    });
+    let mut c = Codex::over(peer, Path::new("/w"), None).await.expect("started");
+    let e = c.begin("go", &settings(Mode::Ask, None, ca_llm::Thinking::Default)).await.expect_err("looser");
+    assert!(e.to_string().contains("looser than asked"), "{e}");
+    drop(script.await);
 }
