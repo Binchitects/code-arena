@@ -1,6 +1,7 @@
 # Tests install.ps1's check of the release key's signature under the PowerShell that runs it (Windows PowerShell 5.1
 # in CI, whose .NET Framework has CNG but no PEM import): a release signed with the key installs, one with no
-# signature or another key's is refused. The keys are made here for this run only (openssl, Git for Windows' when
+# signature or another key's is refused, from a mirror and from GitHub (its address turned to 127.0.0.1); and a
+# release older than the code-arena.exe installed (a stand-in compiled here) is refused unless it is named. The keys are made here for this run only (openssl, Git for Windows' when
 # none is on PATH) and taken away with everything else; the release is served from 127.0.0.1 (python).
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-ps-test.ps1
@@ -48,13 +49,13 @@ try {
     $zip = Join-Path $work 'code-arena-1.6.0-win-x64.zip'
     Compress-Archive -Path $src -DestinationPath $zip
     $sum = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
-    foreach ($d in 'signed', 'badsig', 'nosig') {
+    foreach ($d in 'signed', 'badsig', 'nosig', 'gh\latest\download', 'gh-u\latest\download') {
         $dir = Join-Path $www $d
         New-Item -ItemType Directory -Path $dir | Out-Null
         Copy-Item -LiteralPath $zip -Destination $dir
         [System.IO.File]::WriteAllText((Join-Path $dir 'SHA256SUMS'), "$sum  code-arena-1.6.0-win-x64.zip`n")
     }
-    foreach ($pair in @(@('signed', 'key'), @('badsig', 'other'))) {
+    foreach ($pair in @(@('signed', 'key'), @('badsig', 'other'), @('gh\latest\download', 'key'))) {
         $dir = Join-Path $www $pair[0]
         Invoke-OpenSsl @('dgst', '-sha256', '-sign', (Join-Path $keys "$($pair[1]).pem"), '-out', (Join-Path $dir 'SHA256SUMS.sig'), (Join-Path $dir 'SHA256SUMS'))
     }
@@ -89,9 +90,19 @@ server.serve_forever()
     }
     $port = [System.IO.File]::ReadAllText($portFile).Trim()
 
+    # install.ps1 with the key, and its GitHub address turned to the releases here laid out as GitHub lays them out:
+    # signed (gh) and unsigned (gh-u).
+    $github = "`$releases = 'https://github.com/Binchitects/code-arena/releases'"
+    Check 'install.ps1 names GitHub once' (([regex]::Matches($stamped, [regex]::Escape($github))).Count -eq 1)
+    $keyedGh = Join-Path $work 'install-gh.ps1'
+    [System.IO.File]::WriteAllText($keyedGh, $stamped.Replace($github, "`$releases = 'http://127.0.0.1:$port/gh'"))
+    $keyedGhU = Join-Path $work 'install-gh-u.ps1'
+    [System.IO.File]::WriteAllText($keyedGhU, $stamped.Replace($github, "`$releases = 'http://127.0.0.1:$port/gh-u'"))
+
+    # $folder: the mirror's folder, or '' for GitHub's address in $file.
     function Install-From([string]$folder, [string]$into, [string]$file) {
         $ErrorActionPreference = 'Continue'
-        $env:CODE_ARENA_MIRROR = "http://127.0.0.1:$port/$folder"
+        if ($folder) { $env:CODE_ARENA_MIRROR = "http://127.0.0.1:$port/$folder" } else { $env:CODE_ARENA_MIRROR = $null }
         $env:CODE_ARENA_INSTALL_DIR = Join-Path $work $into
         $env:CODE_ARENA_PLATFORM = 'win-x64'
         $env:CODE_ARENA_NO_MODIFY_PATH = '1'
@@ -112,6 +123,32 @@ server.serve_forever()
     Check '  and nothing is installed' (-not (Test-Path -LiteralPath (Join-Path $r.Dir 'code-arena.exe')))
     $r = Install-From 'signed' 'd' (Join-Path $here 'install.ps1')
     Check 'an install.ps1 with no key installs as before, saying so' ($r.Code -eq 0 -and $r.Out -match 'carries no release key')
+
+    $r = Install-From '' 'g1' $keyedGh
+    Check "GitHub's release signed with the key is installed" ($r.Code -eq 0 -and $r.Out -match "signed with Code Arena's release key")
+    $r = Install-From '' 'g2' $keyedGhU
+    Check "GitHub's release with no signature is refused" ($r.Code -eq 1 -and $r.Out -match 'CODE_ARENA_ALLOW_UNSIGNED')
+    Check '  and nothing is installed' (-not (Test-Path -LiteralPath (Join-Path $r.Dir 'code-arena.exe')))
+    $env:CODE_ARENA_ALLOW_UNSIGNED = '1'
+    $r = Install-From '' 'g3' $keyedGhU
+    Check '  with CODE_ARENA_ALLOW_UNSIGNED it is installed, saying the signature was not checked' ($r.Code -eq 0 -and $r.Out -match 'signature is not checked')
+    $r = Install-From 'nosig' 'g4' $keyed
+    Check "  but a mirror's release with no signature is still refused" ($r.Code -eq 1 -and -not (Test-Path -LiteralPath (Join-Path $r.Dir 'code-arena.exe')))
+    $env:CODE_ARENA_ALLOW_UNSIGNED = $null
+
+    # A code-arena.exe 2.0.0 installed (a stand-in that prints its version as the real one does).
+    $fake = Join-Path $work 'fake.exe'
+    Add-Type -TypeDefinition 'public static class FakeCodeArena { public static void Main() { System.Console.WriteLine("code-arena 2.0.0"); } }' -OutputAssembly $fake -OutputType ConsoleApplication
+    $newer = Join-Path $work 'e'
+    New-Item -ItemType Directory -Path $newer | Out-Null
+    Copy-Item -LiteralPath $fake -Destination (Join-Path $newer 'code-arena.exe')
+    $r = Install-From 'signed' 'e' $keyed
+    Check 'the latest release older than the code-arena.exe installed is refused' ($r.Code -eq 1 -and $r.Out -match "CODE_ARENA_VERSION = '1.6.0'")
+    Check '  and the one installed is left' ((Get-FileHash -LiteralPath (Join-Path $newer 'code-arena.exe')).Hash -eq (Get-FileHash -LiteralPath $fake).Hash)
+    $env:CODE_ARENA_VERSION = '1.6.0'
+    $r = Install-From 'signed' 'e' $keyed
+    $env:CODE_ARENA_VERSION = $null
+    Check '  named by CODE_ARENA_VERSION, it is installed' ($r.Code -eq 0 -and [System.IO.File]::ReadAllText((Join-Path $newer 'README.txt')) -eq "1.6.0`n")
 } finally {
     if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

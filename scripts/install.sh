@@ -10,10 +10,16 @@
 # archive is checked against SHA256SUMS and refused when its line is missing or does not match.
 #
 # A released install.sh carries Code Arena's release key (put below by the release), and checks with openssl that
-# SHA256SUMS is signed with it: refused when the signature does not match; from CODE_ARENA_MIRROR, refused too when
-# there is no signature or no openssl. Without openssl or a signature on GitHub, it says the signature was not
-# checked, and SHA256SUMS (from the same place as the archive) catches a broken download only. A copy that carries no
-# key checks no signature, and says so.
+# SHA256SUMS is signed with it: refused when the signature does not match, and refused too when it cannot be checked
+# (no SHA256SUMS.sig could be had, for whatever reason, or there is no openssl). Releases made before releases were
+# signed have no signature: CODE_ARENA_ALLOW_UNSIGNED=1 installs one from GitHub checked against its SHA256SUMS only
+# (which catches a broken download, not a replaced release), never one from CODE_ARENA_MIRROR, and never one whose
+# signature does not match. A copy that carries no key checks no signature, and says so. The key protects only as
+# far as the install.sh holding it does: take install.sh from GitHub, or from a copy you trust, not from the place
+# that serves the release.
+#
+# Without CODE_ARENA_VERSION, a release older than the Code Arena already in the install folder (its code-arena
+# --version) is refused: CODE_ARENA_VERSION names it to install it anyway.
 #
 # The archive's files (code-arena, code-arena-ide, Code Arena.app on macOS, README.txt, LICENSE) go together into
 # CODE_ARENA_INSTALL_DIR (default ~/.code-arena/bin); other files there are left as they are. On Linux the build
@@ -80,9 +86,23 @@ try_fetch() {
   esac
 }
 
+# The signature cannot be checked ($1 says why): fails, unless CODE_ARENA_ALLOW_UNSIGNED is set and the release is
+# GitHub's (said then).
+unchecked() {
+  case ${CODE_ARENA_ALLOW_UNSIGNED:-} in
+    1 | yes | true)
+      if [ -z "$mirror" ]; then
+        say "$1: the release's signature is not checked (CODE_ARENA_ALLOW_UNSIGNED is set)."
+        return 0
+      fi
+      ;;
+  esac
+  [ -z "$mirror" ] || fail "$1, and a mirror's release must be signed with Code Arena's release key."
+  fail "$1, and this install.sh takes only releases signed with Code Arena's release key. Releases made before releases were signed have no signature: to install one checked against its SHA256SUMS only, run this again with CODE_ARENA_ALLOW_UNSIGNED=1."
+}
+
 # Whether SHA256SUMS ($tmp/SHA256SUMS, from $from) is signed with one of the release keys: $signed is yes when it is
-# checked and is, nothing when it could not be checked (said); a signature that does not match fails, and from a
-# mirror so does none at all.
+# checked and is. A signature that does not match fails, and so does one that cannot be checked (see unchecked).
 check_signature() {
   signed=""
   release_keys >"$tmp/keys.pem"
@@ -91,13 +111,11 @@ check_signature() {
     return 0
   fi
   if ! has openssl; then
-    [ -z "$mirror" ] || fail "it needs openssl to check that the release at $from is signed with Code Arena's release key."
-    say "openssl is not here: the release's signature is not checked."
+    unchecked "openssl is not here to check that the release at $from is signed with Code Arena's release key"
     return 0
   fi
   if ! try_fetch "$from/SHA256SUMS.sig" "$tmp/SHA256SUMS.sig"; then
-    [ -z "$mirror" ] || fail "$from has no SHA256SUMS.sig: a mirror's release must be signed with Code Arena's release key."
-    say "There is no SHA256SUMS.sig at $from: the release's signature is not checked."
+    unchecked "$from has no SHA256SUMS.sig, or it could not be downloaded"
     return 0
   fi
   mkdir "$tmp/keys"
@@ -109,6 +127,40 @@ check_signature() {
     fi
   done
   fail "SHA256SUMS at $from is not signed with Code Arena's release key: nothing was installed."
+}
+
+# Whether version $1 is newer than $2, as Code Arena compares them (up to four numbers, then a pre-release after a
+# -, which comes before its release); not when either is not a version.
+newer() {
+  LC_ALL=C awk -v a="$1" -v b="$2" '
+    function parse(v, n,   i, k, parts) {
+      sub(/^v/, "", v)
+      pre[n] = ""
+      i = index(v, "-")
+      if (i) { pre[n] = substr(v, i + 1); v = substr(v, 1, i - 1) }
+      k = split(v, parts, ".")
+      if (k == 0) return 0
+      for (i = 1; i <= k; i++) if (parts[i] !~ /^[0-9]+$/) return 0
+      for (i = 1; i <= 4; i++) num[n, i] = (i <= k) ? parts[i] + 0 : 0
+      return 1
+    }
+    BEGIN {
+      if (!parse(a, 1) || !parse(b, 2)) exit 1
+      for (i = 1; i <= 4; i++) {
+        if (num[1, i] > num[2, i]) exit 0
+        if (num[1, i] < num[2, i]) exit 1
+      }
+      if (pre[1] == "" && pre[2] != "") exit 0
+      if (pre[1] != "" && pre[2] != "" && pre[1] > pre[2]) exit 0
+      exit 1
+    }'
+}
+
+# The version of the code-arena in the install folder (the last word of the first line its --version prints), or
+# nothing when there is none or it does not run here.
+installed_version() {
+  [ -f "$dest/code-arena" ] && [ -x "$dest/code-arena" ] || return 0
+  "$dest/code-arena" --version </dev/null 2>/dev/null | awk 'NR == 1 { print $NF; exit }' || true
 }
 
 # The SHA-256 of a file, in lower case.
@@ -254,6 +306,12 @@ main() {
     name=$names
     version=${name#code-arena-}
     version=${version%-"$rid".tar.gz}
+    # A list served from anywhere signed with the key may be an older release's: not taken over a newer install
+    # unless it is named.
+    have=$(installed_version)
+    if [ -n "$have" ] && newer "$have" "$version"; then
+      fail "the release at $from is Code Arena $version, older than the $have in $dest. To install $version anyway, run this again with CODE_ARENA_VERSION=$version."
+    fi
   fi
 
   want=$(listed "$tmp/SHA256SUMS" "$name")

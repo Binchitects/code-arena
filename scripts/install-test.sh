@@ -367,6 +367,102 @@ cp "$work/www/badsig/SHA256SUMS.sig" "$work/badsig/"
 mirror_release rel verify "$work/badsig"
 check "verify refuses a signature by another key" refused_saying "not signed with Code Arena's release key"
 
+echo "install.sh from GitHub, with the release key"
+# The stamped install.sh with its GitHub address turned to the releases laid out here as GitHub lays them out:
+# signed (rel), unsigned (rel-u), and signed with another key (rel-bad).
+for d in latest/download download/v1.6.0; do
+  mkdir -p "$work/www/rel-bad/$d"
+  cp "$work/www/lf"/* "$work/www/rel-bad/$d/"
+  cp "$work/www/badsig/SHA256SUMS.sig" "$work/www/rel-bad/$d/"
+done
+for r in rel rel-u rel-bad; do
+  sed "s|^RELEASES=.*|RELEASES=\"http://127.0.0.1:$port/$r\"|" "$work/stamped/install.sh" >"$work/gh-$r.sh"
+  grep -q "^RELEASES=\"http://127.0.0.1:$port/$r\"$" "$work/gh-$r.sh" || { echo "install.sh's GitHub address was not replaced" >&2; exit 1; }
+done
+# A PATH that has every program the one here has, but openssl.
+mkdir -p "$work/nossl"
+old_ifs=$IFS
+IFS=:
+for d in $PATH; do
+  for f in "$d"/*; do
+    n=${f##*/}
+    [ "$n" = openssl ] || [ -e "$work/nossl/$n" ] || [ ! -x "$f" ] || ln -s "$f" "$work/nossl/$n"
+  done
+done
+IFS=$old_ifs
+nothing_in() { [ ! -e "$1/code-arena" ]; }
+
+dest=$work/g1
+script=$work/gh-rel.sh run_sh - Linux x86_64 CODE_ARENA_MIRROR= CODE_ARENA_INSTALL_DIR="$dest"
+check "a stamped install.sh installs GitHub's release signed with the key" [ "$rc" = 0 ]
+check "  and says it was checked" has_text "$work/out" "SHA256SUMS is signed with Code Arena's release key"
+[ "$rc" = 0 ] || show_out
+dest=$work/g2
+script=$work/gh-rel-u.sh run_sh - Linux x86_64 CODE_ARENA_MIRROR= CODE_ARENA_INSTALL_DIR="$dest"
+check "a stamped install.sh refuses GitHub's release when its signature cannot be had" [ "$rc" != 0 ]
+check "  saying how to take an older, unsigned one" has_text "$work/out" "CODE_ARENA_ALLOW_UNSIGNED=1"
+check "  and installs nothing" nothing_in "$dest"
+dest=$work/g3
+script=$work/gh-rel-u.sh run_sh - Linux x86_64 CODE_ARENA_MIRROR= CODE_ARENA_ALLOW_UNSIGNED=1 CODE_ARENA_INSTALL_DIR="$dest"
+check "  with CODE_ARENA_ALLOW_UNSIGNED=1 it installs it" [ "$rc" = 0 ]
+check "  saying the signature was not checked" has_text "$work/out" "signature is not checked"
+[ "$rc" = 0 ] || show_out
+dest=$work/g4
+script=$work/gh-rel-bad.sh run_sh - Linux x86_64 CODE_ARENA_MIRROR= CODE_ARENA_ALLOW_UNSIGNED=1 CODE_ARENA_INSTALL_DIR="$dest"
+check "  but never one signed with another key" [ "$rc" != 0 ]
+check "  saying why" has_text "$work/out" "is not signed with Code Arena's release key"
+check "  and installs nothing" nothing_in "$dest"
+dest=$work/g5
+script=$work/gh-rel.sh run_sh - Linux x86_64 PATH="$work/fake:$work/nossl" CODE_ARENA_MIRROR= CODE_ARENA_INSTALL_DIR="$dest"
+check "without openssl, a stamped install.sh refuses GitHub's release" [ "$rc" != 0 ]
+check "  saying why" has_text "$work/out" "openssl"
+check "  and installs nothing" nothing_in "$dest"
+dest=$work/g6
+script=$work/gh-rel.sh run_sh - Linux x86_64 PATH="$work/fake:$work/nossl" CODE_ARENA_MIRROR= CODE_ARENA_ALLOW_UNSIGNED=1 CODE_ARENA_INSTALL_DIR="$dest"
+check "  and with CODE_ARENA_ALLOW_UNSIGNED=1 installs it unchecked" [ "$rc" = 0 ]
+check "  saying so" has_text "$work/out" "signature is not checked"
+[ "$rc" = 0 ] || show_out
+dest=$work/g7
+script=$work/stamped/install.sh run_sh lf Linux x86_64 CODE_ARENA_ALLOW_UNSIGNED=1 CODE_ARENA_INSTALL_DIR="$dest"
+check "CODE_ARENA_ALLOW_UNSIGNED does not let a mirror's unsigned release in" [ "$rc" != 0 ]
+check "  and installs nothing" nothing_in "$dest"
+dest=$work/g8
+script=$work/stamped/install.sh run_sh signed Linux x86_64 PATH="$work/fake:$work/nossl" CODE_ARENA_ALLOW_UNSIGNED=1 CODE_ARENA_INSTALL_DIR="$dest"
+check "  nor a mirror's release without openssl" [ "$rc" != 0 ]
+check "  and installs nothing" nothing_in "$dest"
+script=""
+
+echo "install.sh and the version installed"
+dest=$work/v1
+installed "$dest" 2.0.0 linux-x64
+run_sh lf Linux x86_64 CODE_ARENA_INSTALL_DIR="$dest"
+check "the latest release older than the one installed is refused" [ "$rc" != 0 ]
+check "  saying how to take it anyway" has_text "$work/out" "CODE_ARENA_VERSION=1.6.0"
+check "  and the one installed is left" has_text "$dest/code-arena" "echo 2.0.0"
+run_sh lf Linux x86_64 CODE_ARENA_INSTALL_DIR="$dest" CODE_ARENA_VERSION=1.6.0
+check "  named by CODE_ARENA_VERSION, it is installed" [ "$rc" = 0 ]
+check "  in place of the newer one" has_text "$dest/code-arena" "echo 1.6.0"
+[ "$rc" = 0 ] || show_out
+dest=$work/v2
+installed "$dest" 1.6.1-rc.1 linux-x64
+printf '#!/bin/sh\necho code-arena 1.6.1-rc.1\n' >"$dest/code-arena"
+run_sh lf Linux x86_64 CODE_ARENA_INSTALL_DIR="$dest"
+check "the program's own --version is read (code-arena 1.6.1-rc.1 is newer than 1.6.0)" [ "$rc" != 0 ]
+check "  and it is left" has_text "$dest/code-arena" "1.6.1-rc.1"
+for have in 1.5.0 1.6.0 1.6.0-rc.2; do
+  dest=$work/v-$have
+  installed "$dest" "$have" linux-x64
+  run_sh lf Linux x86_64 CODE_ARENA_INSTALL_DIR="$dest"
+  check "$have installed: the latest (1.6.0) is installed" holds "$dest/README.txt" 1.6.0
+  [ "$rc" = 0 ] || show_out
+done
+dest=$work/v3
+installed "$dest" 2.0.0 linux-x64
+printf 'not a program\n' >"$dest/code-arena"
+run_sh lf Linux x86_64 CODE_ARENA_INSTALL_DIR="$dest"
+check "a code-arena there that does not run is replaced as before" holds "$dest/README.txt" 1.6.0
+[ "$rc" = 0 ] || show_out
+
 # A shell that runs its own uname and mv (busybox sh) is not told it is on macOS: those cases are left out.
 faked=$(env PATH="$work/fake:$PATH" FAKE_OS=Darwin FAKE_MACHINE=arm64 ${TEST_SH:-sh} -c 'uname -s')
 if [ "$faked" != Darwin ]; then
@@ -458,6 +554,29 @@ if command -v pwsh >/dev/null 2>&1; then
   psscript=""
   run_ps file "$work" CODE_ARENA_INSTALL_DIR="$work/p6" CODE_ARENA_MIRROR="http://127.0.0.1:$port/signed"
   check "an install.ps1 with no key installs as before, saying no signature was checked" has_text "$work/out" "carries no release key"
+
+  # From GitHub (its address turned to the releases laid out here as GitHub lays them out).
+  for r in rel rel-u; do
+    sed "s|^\(    \$releases = \).*|\1'http://127.0.0.1:$port/$r'|" "$work/stamped/install.ps1" >"$work/gh-$r.ps1"
+    grep -q "^    \$releases = 'http://127.0.0.1:$port/$r'$" "$work/gh-$r.ps1" || { echo "install.ps1's GitHub address was not replaced" >&2; exit 1; }
+  done
+  psscript=$work/gh-rel.ps1
+  run_ps file "$work" CODE_ARENA_INSTALL_DIR="$work/p7" CODE_ARENA_MIRROR=
+  check "a stamped install.ps1 installs GitHub's release signed with the key" [ "$rc" = 0 ]
+  [ "$rc" = 0 ] || show_out
+  psscript=$work/gh-rel-u.ps1
+  run_ps file "$work" CODE_ARENA_INSTALL_DIR="$work/p8" CODE_ARENA_MIRROR=
+  check "a stamped install.ps1 refuses GitHub's release when its signature cannot be had" [ "$rc" = 1 ]
+  check "  saying how to take an older, unsigned one" has_text "$work/out" "CODE_ARENA_ALLOW_UNSIGNED = '1'"
+  check "  and installs nothing" [ ! -e "$work/p8/code-arena.exe" ]
+  run_ps file "$work" CODE_ARENA_INSTALL_DIR="$work/p9" CODE_ARENA_MIRROR= CODE_ARENA_ALLOW_UNSIGNED=1
+  check "  with CODE_ARENA_ALLOW_UNSIGNED=1 it installs it" [ "$rc" = 0 ]
+  check "  saying the signature was not checked" has_text "$work/out" "signature is not checked"
+  [ "$rc" = 0 ] || show_out
+  psscript=$work/stamped/install.ps1
+  run_ps file "$work" CODE_ARENA_INSTALL_DIR="$work/p10" CODE_ARENA_ALLOW_UNSIGNED=1
+  check "CODE_ARENA_ALLOW_UNSIGNED does not let a mirror's unsigned release in" [ "$rc" = 1 ]
+  psscript=""
 else
   echo "install.ps1: not tested, there is no pwsh here"
 fi

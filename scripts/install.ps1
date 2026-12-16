@@ -11,10 +11,16 @@
 # or does not match.
 #
 # A released install.ps1 carries Code Arena's release key (put below by the release), and checks that SHA256SUMS is
-# signed with it (ECDSA P-256, with Windows' own cryptography): refused when the signature does not match, and from
-# $env:CODE_ARENA_MIRROR refused too when there is none. Without a signature on GitHub it says the signature was not
-# checked, and SHA256SUMS (from the same place as the archive) catches a broken download only. A copy that carries
-# no key checks no signature, and says so.
+# signed with it (ECDSA P-256, with Windows' own cryptography): refused when the signature does not match, and
+# refused too when no SHA256SUMS.sig can be had, for whatever reason. Releases made before releases were signed have
+# no signature: $env:CODE_ARENA_ALLOW_UNSIGNED = '1' installs one from GitHub checked against its SHA256SUMS only
+# (which catches a broken download, not a replaced release), never one from $env:CODE_ARENA_MIRROR, and never one
+# whose signature does not match. A copy that carries no key checks no signature, and says so. The key protects only
+# as far as the install.ps1 holding it does: take install.ps1 from GitHub, or from a copy you trust, not from the
+# place that serves the release.
+#
+# Without $env:CODE_ARENA_VERSION, a release older than the Code Arena already in the install folder (its
+# code-arena.exe --version) is refused: $env:CODE_ARENA_VERSION names it to install it anyway.
 #
 # The archive's files (code-arena.exe, code-arena-ide.exe, README.txt, LICENSE) go together into
 # $env:CODE_ARENA_INSTALL_DIR (default %LOCALAPPDATA%\Programs\code-arena); other files there are left as they are.
@@ -82,6 +88,67 @@ function Install-CodeArena {
             $ec = [System.Security.Cryptography.ECDsa]::Create($p)
         }
         try { return [bool]$ec.VerifyHash($hash, $sig) } catch { return $false }
+    }
+
+    # A version's numbers (four, the missing ones 0) and its pre-release (after a -), as Code Arena reads them; $null
+    # when it is not a version.
+    function Split-Version([string]$v) {
+        $v = $v.Trim().TrimStart('v')
+        $pre = ''
+        $dash = $v.IndexOf('-')
+        if ($dash -ge 0) {
+            $pre = $v.Substring($dash + 1)
+            $v = $v.Substring(0, $dash)
+        }
+        $numbers = New-Object 'decimal[]' 4
+        $parts = $v.Split('.')
+        for ($i = 0; $i -lt $parts.Length; $i++) {
+            if ($parts[$i] -notmatch '^[0-9]+$') { return $null }
+            if ($i -lt 4) { $numbers[$i] = [decimal]$parts[$i] }
+        }
+        return @{ Numbers = $numbers; Pre = $pre }
+    }
+
+    # Whether version $a is newer than $b (a pre-release comes before its release); not when either is not a version.
+    function Test-Newer([string]$a, [string]$b) {
+        $x = Split-Version $a
+        $y = Split-Version $b
+        if (-not $x -or -not $y) { return $false }
+        for ($i = 0; $i -lt 4; $i++) {
+            if ($x.Numbers[$i] -gt $y.Numbers[$i]) { return $true }
+            if ($x.Numbers[$i] -lt $y.Numbers[$i]) { return $false }
+        }
+        if (-not $x.Pre -and $y.Pre) { return $true }
+        if ($x.Pre -and $y.Pre) { return [string]::CompareOrdinal($x.Pre, $y.Pre) -gt 0 }
+        return $false
+    }
+
+    # The version of the code-arena.exe at $exe (the last word of the first line its --version prints, within 10
+    # seconds), or $null when there is none or it does not run here.
+    function Get-InstalledVersion([string]$exe) {
+        if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { return $null }
+        $p = $null
+        try {
+            $start = New-Object System.Diagnostics.ProcessStartInfo
+            $start.FileName = $exe
+            $start.Arguments = '--version'
+            $start.UseShellExecute = $false
+            $start.RedirectStandardOutput = $true
+            $start.CreateNoWindow = $true
+            $p = [System.Diagnostics.Process]::Start($start)
+            $read = $p.StandardOutput.ReadToEndAsync()
+            if (-not $p.WaitForExit(10000)) {
+                try { $p.Kill() } catch { }
+                return $null
+            }
+            $first = @("$($read.Result)" -split "`r?`n")[0].Trim()
+            $word = @($first -split '\s+')[-1]
+            if ($word -match '^[0-9][0-9A-Za-z.+-]*$') { return $word }
+        } catch {
+        } finally {
+            if ($p) { $p.Dispose() }
+        }
+        return $null
     }
 
     function Fetch([string]$url, [string]$file) {
@@ -173,8 +240,12 @@ function Install-CodeArena {
             $gotSig = $true
             try { Invoke-WebRequest -Uri "$from/SHA256SUMS.sig" -OutFile $sigFile -UseBasicParsing } catch { $gotSig = $false }
             if (-not $gotSig) {
-                if ($env:CODE_ARENA_MIRROR) { Fail "$from has no SHA256SUMS.sig: a mirror's release must be signed with Code Arena's release key." }
-                Write-Host "There is no SHA256SUMS.sig at ${from}: the release's signature is not checked."
+                $why = "$from has no SHA256SUMS.sig, or it could not be downloaded"
+                if ($env:CODE_ARENA_MIRROR) { Fail "$why, and a mirror's release must be signed with Code Arena's release key." }
+                if ("$env:CODE_ARENA_ALLOW_UNSIGNED" -notin @('1', 'yes', 'true')) {
+                    Fail "$why, and this install.ps1 takes only releases signed with Code Arena's release key. Releases made before releases were signed have no signature: to install one checked against its SHA256SUMS only, run this again after `$env:CODE_ARENA_ALLOW_UNSIGNED = '1'."
+                }
+                Write-Host "${why}: the release's signature is not checked (CODE_ARENA_ALLOW_UNSIGNED is set)."
             } else {
                 $sig = ConvertTo-P1363 ([System.IO.File]::ReadAllBytes($sigFile))
                 $data = [System.IO.File]::ReadAllBytes($sumsFile)
@@ -195,6 +266,12 @@ function Install-CodeArena {
             if ($names.Count -gt 1) { Fail "SHA256SUMS at $from lists more than one version for ${rid}: set CODE_ARENA_VERSION to the one to install." }
             $name = $names[0]
             $version = ([regex]::Match($name, $pattern)).Groups[1].Value
+            # A list served from anywhere signed with the key may be an older release's: not taken over a newer
+            # install unless it is named.
+            $have = Get-InstalledVersion (Join-Path $dest 'code-arena.exe')
+            if ($have -and (Test-Newer $have $version)) {
+                Fail "the release at $from is Code Arena $version, older than the $have in $dest. To install $version anyway, run this again after `$env:CODE_ARENA_VERSION = '$version'."
+            }
         }
 
         $want = @($sums | Where-Object { $_.Name -eq $name } | ForEach-Object { $_.Sum } | Sort-Object -Unique)
