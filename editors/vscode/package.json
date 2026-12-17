@@ -157,6 +157,6 @@
   },
   "scripts": {
     "build": "tsc -p .",
-    "test": "tsc -p . && node --test test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js"
+    "test": "tsc -p . && node --test --test-timeout=60000 test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js"
   }
 }

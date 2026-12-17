@@ -62,7 +62,7 @@ jobs:
           - { os: macos-15, target: darwin-arm64, exe: code-arena }
           - { os: windows-2025, target: win32-x64, exe: code-arena.exe }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 30
     # Every step runs in bash (Git for Windows' on the Windows runner), so one script serves all three systems.
     defaults:
       run:

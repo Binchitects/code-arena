@@ -79,7 +79,7 @@ test("view is wired, page ready gets status and state, out lines reach the drive
   assert.equal(f.vs.registered.o.webviewOptions.retainContextWhenHidden, true);
   f.resolve();
   assert.equal(f.webview.options.enableScripts, true);
-  assert.deepEqual(f.webview.options.localResourceRoots.map((u) => u.fsPath), ["/ext/media"]);
+  assert.deepEqual(f.webview.options.localResourceRoots.map((u) => u.fsPath.replace(/\\/g, "/")), ["/ext/media"]);
   assert.ok(f.webview.html.includes('src="wv:/ext/media/page/assets/a.js"'));
   assert.ok(f.webview.html.includes("default-src 'none'"));
   await until(() => f.posted.some((m) => m.t === "status" && m.state === "ready"));
