@@ -116,6 +116,8 @@ fn switch(ui: Ui, to: Mode, send: &Send, tell: bool) {
     });
     me.now.set(to);
     ui.restore_layout(&coming);
+    // A layout kept that draws no content (the chat hidden with no tab, Zen mode) is not left so.
+    ui.keep_content_shown();
     if tell {
         me.asked.update(|n| *n += 1);
         send(json!({"type": "workbench_mode", "mode": to.name()}));
@@ -388,6 +390,79 @@ mod tests {
         assert!(commands::run(ui, &send, WORKFLOW));
         ui.reset_dock();
         assert_eq!(ui.dock.get_untracked(), Dock::workflow(&crate::layout::ready()));
+        crate::layout::also_ready(&[]);
+    }
+
+    /// Every way into a switch: the mode it starts in, a file open or not, Zen mode, the chat (Workflow's centre) or
+    /// the editor's area hidden by the person; then several switches in a row, the second asked before the first's
+    /// answer. After each the content is drawn, and a tab can still be closed.
+    #[test]
+    fn no_switch_of_mode_in_any_state_leaves_the_content_not_drawn() {
+        crate::layout::also_ready(&[View::Automation]);
+        let mut cells = 0;
+        for start in ["coding", "workflow"] {
+            for tab in [false, true] {
+                for zen in [false, true] {
+                    for hide in 0..4 {
+                        let (ui, send, _) = window();
+                        ui.take(&json!({"type": "state", "workbench_mode": start, "view_state": {}}), &send);
+                        ui.loaded.set(true);
+                        if tab {
+                            ui.take(&json!({"type": "file", "path": "a.rs", "text": "a", "modified": 1}), &send);
+                        }
+                        // What the person hid in this mode: nothing, the chat's group, the editor's area, both.
+                        let chat = ui.dock.with_untracked(|d| d.group_of(View::Agent)).expect("the chat");
+                        ui.hidden.update(|h| {
+                            if hide & 1 != 0 {
+                                h.insert(chat);
+                            }
+                            if hide & 2 != 0 {
+                                h.insert(crate::dock::EDITOR);
+                            }
+                        });
+                        if zen {
+                            crate::layout_commands::toggle_zen(ui);
+                        }
+                        for n in 0..4 {
+                            assert!(commands::run(ui, &send, TOGGLE));
+                            let at = format!("start {start} tab {tab} zen {zen} hide {hide} after {} switches", n + 1);
+                            assert!(ui.content_shown(), "the content is not drawn: {at}");
+                            cells += 1;
+                        }
+                        if tab {
+                            ui.close_now("a.rs");
+                            assert!(ui.content_shown(), "after the tab closed: start {start} zen {zen} hide {hide}");
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cells, 128);
+        crate::layout::also_ready(&[]);
+    }
+
+    #[test]
+    fn closing_the_last_tab_in_zen_mode_in_workflow_mode_leaves_the_chat_and_a_layout_kept_with_it_hidden_gives_it_back() {
+        crate::layout::also_ready(&[View::Automation]);
+        let (ui, send, _) = window();
+        ui.take(&json!({"type": "state", "workbench_mode": "coding", "view_state": {}}), &send);
+        ui.loaded.set(true);
+        crate::layout_commands::toggle_zen(ui);
+        assert!(commands::run(ui, &send, TOGGLE));
+        let chat = ui.dock.with_untracked(|d| d.group_of(View::Agent)).expect("the chat");
+        assert!(!ui.hidden.get_untracked().contains(&chat), "Zen mode keeps the centre");
+        assert!(ui.content_shown());
+        // A Workflow layout kept with the chat hidden and no tab: the switch to it shows the chat.
+        let mut kept = ui.layout_state();
+        kept["hidden"] = json!([chat]);
+        assert!(commands::run(ui, &send, CODING));
+        ui.state::<Bench>().others.update(|o| {
+            o.insert(Mode::Workflow, kept);
+        });
+        crate::layout_commands::toggle_zen(ui);
+        assert!(commands::run(ui, &send, WORKFLOW));
+        assert!(ui.content_shown());
+        assert!(!ui.hidden(chat));
         crate::layout::also_ready(&[]);
     }
 }
