@@ -848,6 +848,7 @@ mod tests {
             folder: PathBuf::from("/w"),
             every: 86400,
             at: None,
+            cron: None,
             mode: "auto-edit".into(),
             model: None,
             added: 0,

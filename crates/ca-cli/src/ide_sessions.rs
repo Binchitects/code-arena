@@ -297,6 +297,7 @@ mod tests {
             folder: folder.path().to_path_buf(),
             every: 3600,
             at: None,
+            cron: None,
             mode: "plan".into(),
             model: None,
             added: schedules::now(),

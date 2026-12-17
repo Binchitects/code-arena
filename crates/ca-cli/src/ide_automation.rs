@@ -337,6 +337,9 @@ fn notice(of: &str, key: &Value, said: Result<String, String>) -> Value {
 
 /// A time (seconds since 1970) in local words: "2026-11-28 09:00".
 fn words(t: i64) -> String {
+    if t == i64::MAX {
+        return "never".to_string();
+    }
     chrono::DateTime::from_timestamp(t, 0)
         .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_default()
@@ -352,8 +355,9 @@ fn iso_words(t: &str) -> String {
 /// One schedule, as the view shows it.
 fn schedule_of(s: &Schedule) -> Value {
     let every = schedules::interval_words(s.every);
-    let timing = match &s.at {
-        Some(at) if s.every >= 86_400 => format!("every {every} at {at}"),
+    let timing = match (&s.cron, &s.at) {
+        (Some(_), _) => s.timing(),
+        (_, Some(at)) if s.every >= 86_400 => format!("every {every} at {at}"),
         _ => format!("every {every}"),
     };
     json!({
@@ -364,6 +368,7 @@ fn schedule_of(s: &Schedule) -> Value {
         "every_words": every,
         "timing": timing,
         "at": s.at,
+        "cron": s.cron,
         "mode": s.mode,
         "model": s.model,
         "on": !s.off,
@@ -398,16 +403,29 @@ fn loaded(config: &Path) -> Result<Vec<Schedule>, String> {
 
 /// A new schedule kept, or one changed (`edit`), from `schedule_save`: what was added or changed, or why not.
 fn saved(config: &Path, m: &Value) -> Result<String, String> {
-    let every = match &m["every"] {
-        Value::Number(n) => n.as_u64(),
-        Value::String(s) => schedules::interval(s),
-        _ => None,
-    }
-    .ok_or("How often: every 30m, 2h, 1d.")?;
     let text = |k: &str| m[k].as_str().unwrap_or("").to_string();
     let edit = m["edit"].as_bool() == Some(true);
     let mut all = loaded(config)?;
     let name = text("name");
+    // A cron in `cron` stands for the interval; a change that does not say one (the IDE's form has no cron field)
+    // and keeps the interval it had (a cron's is a minute) keeps the cron it has.
+    let cron = match &m["cron"] {
+        Value::String(c) if !c.trim().is_empty() => Some(c.clone()),
+        Value::Null if edit => all.iter().find(|s| s.name == name.trim()).and_then(|s| s.cron.clone()).filter(|_| {
+            m["every"].as_u64() == Some(60) || m["every"].as_str().and_then(schedules::interval) == Some(60)
+        }),
+        _ => None,
+    };
+    let every = if cron.is_some() {
+        60
+    } else {
+        match &m["every"] {
+            Value::Number(n) => n.as_u64(),
+            Value::String(s) => schedules::interval(s),
+            _ => None,
+        }
+        .ok_or("How often: every 30m, 2h, 1d, or a cron: 0 9 * * 1-5.")?
+    };
     // A change that does not say its model keeps the one it has (the IDE's form has none to say).
     let model = match &m["model"] {
         Value::Null if edit => all.iter().find(|s| s.name == name.trim()).and_then(|s| s.model.clone()),
@@ -420,7 +438,8 @@ fn saved(config: &Path, m: &Value) -> Result<String, String> {
             prompt: text("prompt"),
             folder: PathBuf::from(text("folder")),
             every,
-            at: m["at"].as_str().map(str::to_string),
+            at: if cron.is_some() { None } else { m["at"].as_str().map(str::to_string) },
+            cron,
             mode: text("mode"),
             model,
         },
@@ -899,6 +918,36 @@ mod tests {
             n,
             json!({"type": "notice", "text": "once failed.", "of": "schedule_run", "error": true, "key": "k"})
         );
+    }
+
+    #[test]
+    fn a_cron_schedule_is_saved_shown_and_kept_by_a_change_that_does_not_name_one() {
+        let (config, work) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("work"));
+        let c = config.path();
+        let mut m = save_msg(work.path(), "weekdays", "1d");
+        m["cron"] = json!("0 9 * * 1-5");
+        let said = saved(c, &m).expect("added");
+        assert!(said.contains("cron \"0 9 * * 1-5\""), "{said}");
+        let v = listed(c, None, &Value::Null)["schedules"][0].clone();
+        assert_eq!(
+            (v["cron"].clone(), v["timing"].clone(), v["at"].clone()),
+            (json!("0 9 * * 1-5"), json!("cron \"0 9 * * 1-5\""), json!(null))
+        );
+        // The form's change names no cron and its interval is the cron's minute: the cron stays.
+        let mut edit = save_msg(work.path(), "weekdays", "1m");
+        edit["edit"] = json!(true);
+        edit["mode"] = json!("auto-edit");
+        saved(c, &edit).expect("changed");
+        let v = listed(c, None, &Value::Null)["schedules"][0].clone();
+        assert_eq!((v["cron"].clone(), v["mode"].clone()), (json!("0 9 * * 1-5"), json!("auto-edit")));
+        // An interval in the change makes it an interval schedule again.
+        edit["every"] = json!("2h");
+        saved(c, &edit).expect("interval");
+        assert_eq!(listed(c, None, &Value::Null)["schedules"][0]["cron"], json!(null));
+        // A bad cron says its field.
+        let mut bad = save_msg(work.path(), "bad", "1d");
+        bad["cron"] = json!("0 24 * * *");
+        assert!(saved(c, &bad).expect_err("bad").contains("Cron field 2 (hour)"));
     }
 
     #[test]

@@ -481,3 +481,45 @@ async fn a_schedule_is_turned_off_and_on_and_the_output_of_its_runs_is_read_by_n
     let ghost = cmd(&["off", "ghost"]);
     assert!(!ghost.status.success() && err(&ghost).contains("no schedule ghost"), "{}", err(&ghost));
 }
+
+/// `schedule add --cron` keeps the cron beside the schedule, lists it with its next run, refuses a bad one by field,
+/// and leaves a schedule of an older file as it was.
+#[test]
+fn a_schedule_can_be_given_by_a_cron_and_a_bad_one_is_refused_by_field() {
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let add = |args: &[&str]| {
+        code_arena(home.path())
+            .args(["schedule", "add", "weekdays"])
+            .args(args)
+            .arg("-C")
+            .arg(folder.path())
+            .args(["look", "around"])
+            .output()
+            .expect("runs")
+    };
+    let said = ok(add(&["--cron", "0 9 * * mon-fri"]));
+    assert!(said.contains("cron \"0 9 * * mon-fri\"") && said.contains("next 20"), "{said}");
+    let f = config(home.path()).join("schedules.json");
+    let all: Value = serde_json::from_str(&std::fs::read_to_string(&f).expect("list")).expect("json");
+    assert_eq!((all[0]["cron"].clone(), all[0]["every"].clone()), (json!("0 9 * * mon-fri"), json!(60)));
+    assert!(
+        ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"))
+            .contains("cron \"0 9 * * mon-fri\"")
+    );
+    for (args, says) in [
+        (vec!["--cron", "0 25 * * *"], "cron field 2 (hour): 25 is out of 0-23"),
+        (vec!["--cron", "0 9 * *"], "five fields"),
+        (vec!["--cron", "0 9 * * *", "--every", "2h"], "give it alone"),
+        (vec!["--cron", "0 9 * * *", "--at", "09:00"], "give it alone"),
+    ] {
+        let out = add(&args);
+        assert!(!out.status.success(), "{args:?}");
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(err.contains(says), "{args:?}: {err}");
+    }
+    // An older file, with no cron in it, still lists as it did.
+    std::fs::write(&f, r#"[{"name":"old","prompt":"p","folder":"/r","every":7200,"mode":"plan","added":1000}]"#)
+        .expect("write");
+    let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
+    assert!(list.contains("old  every 2h  plan") && !list.contains("cron"), "{list}");
+}

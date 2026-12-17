@@ -7,12 +7,20 @@
 //! the system's timer, Run now), and has a record of its own, `schedules/NAME/RUN_ID.json`, with its output beside it
 //! in `RUN_ID.log`: its processes, when it started and ended, how it ended and its session.
 //!
+//! A schedule may name a cron (`--cron "0 9 * * 1-5"`; the parser and its rules are in `schedules/cron.rs`) in place of
+//! `--every`/`--at`: five fields, local time. The timer calls `schedule due` every 5 minutes (it does not wake each
+//! minute), so a cron's time is met at that look: the schedule runs at the first look at or after it, up to about 5
+//! minutes late, once however many of its times passed meanwhile (the computer off, asleep). Its record has `cron`
+//! and `every: 60`; a program before this one reads `every` only, so it would run such a schedule at every look.
+//!
 //! `code-arena schedule on NAME` and `off NAME` turn one on and off (off, it is not run when due); `logs NAME [RUN]`
 //! writes the output of its newest run (or of the run of that id) out, and says which run that is.
 //!
 //! A run is stopped (`code-arena schedule stop NAME`, the IDE's Stop) by leaving `RUN_ID.stop` beside its record and
 //! sending a TERM to its `code-arena -p`'s group: whichever process runs it records it stopped when its `-p` ends,
 //! and the one that stops it does so itself when that process has gone.
+
+mod cron;
 
 use std::path::{Path, PathBuf};
 
@@ -30,6 +38,10 @@ pub struct Schedule {
     /// For a day or more: the time of day it runs at (local, `09:00`).
     #[serde(default)]
     pub at: Option<String>,
+    /// A cron instead of `every`: five fields (minute hour day-of-month month day-of-week), local time, like
+    /// `0 9 * * 1-5`. Then `every` is 60, the least spacing; the system's timer delivers it (see `install`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron: Option<String>,
     /// plan (reads only), ask (each change refused: nobody is there to allow it), auto-edit or yolo.
     pub mode: String,
     #[serde(default)]
@@ -279,6 +291,10 @@ impl Schedule {
     pub fn next(&self) -> i64 {
         use chrono::{Local, TimeZone, Timelike};
         let from = self.last_run().unwrap_or(self.added);
+        if let Some(text) = &self.cron {
+            // A cron that cannot be read, or never comes (a hand-edited file), is never due.
+            return cron::Cron::parse(text).ok().and_then(|c| c.next_after(from, &cron::Local)).unwrap_or(i64::MAX);
+        }
         let mut next = from + self.every as i64;
         if let Some((h, m)) = self.at.as_deref().and_then(hhmm)
             && self.every >= 86_400
@@ -303,16 +319,31 @@ impl Schedule {
         self.last.as_ref().is_some_and(|r| r.live(now))
     }
 
+    /// How often, in words: "every 2h at 09:00", or `cron "0 9 * * 1-5"`.
+    pub fn timing(&self) -> String {
+        match &self.cron {
+            Some(c) => format!("cron \"{c}\""),
+            None => format!(
+                "every {}{}",
+                interval_words(self.every),
+                self.at.as_ref().map(|a| format!(" at {a}")).unwrap_or_default()
+            ),
+        }
+    }
+
     pub fn line(&self) -> String {
-        let when = chrono::DateTime::from_timestamp(self.next(), 0)
-            .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
-            .unwrap_or_default();
+        let when = if self.next() == i64::MAX {
+            "never".to_string()
+        } else {
+            chrono::DateTime::from_timestamp(self.next(), 0)
+                .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+                .unwrap_or_default()
+        };
         let when = if self.off { "off".to_string() } else { format!("next {when}") };
         format!(
-            "{}  every {}{}  {}  in {}  ({}; {when}): {}",
+            "{}  {}  {}  in {}  ({}; {when}): {}",
             self.name,
-            interval_words(self.every),
-            self.at.as_ref().map(|a| format!(" at {a}")).unwrap_or_default(),
+            self.timing(),
             self.mode,
             self.folder.display(),
             self.status(now()).unwrap_or_else(|| "not run yet".into()),
@@ -382,6 +413,8 @@ pub struct New {
     pub folder: PathBuf,
     pub every: u64,
     pub at: Option<String>,
+    /// A cron (`0 9 * * 1-5`) in place of `every` and `at`: they must then be left out (`every` 0 or 60).
+    pub cron: Option<String>,
     pub mode: String,
     pub model: Option<String>,
 }
@@ -404,13 +437,26 @@ pub fn checked(all: &[Schedule], n: New, editing: bool) -> anyhow::Result<Schedu
     {
         bail!("a schedule's name has no / or \\, does not start with a dot and does not end in .lock");
     }
-    if n.every < 60 {
-        bail!("a schedule runs at most every minute");
-    }
     let at = n.at.map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
-    if at.as_deref().is_some_and(|a| hhmm(a).is_none()) {
-        bail!("the time of day is like 09:00");
-    }
+    let cron = n.cron.map(|c| c.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|c| !c.is_empty());
+    let every = if let Some(text) = &cron {
+        if at.is_some() || !matches!(n.every, 0 | 60) {
+            bail!("a cron replaces the interval and the time of day: give it alone");
+        }
+        let c = cron::Cron::parse(text).map_err(|e| anyhow::anyhow!("{e}"))?;
+        if c.next_after(now(), &cron::Local).is_none() {
+            bail!("the cron {text:?} never comes (a day of the month the month does not have?)");
+        }
+        60
+    } else {
+        if n.every < 60 {
+            bail!("a schedule runs at most every minute");
+        }
+        if at.as_deref().is_some_and(|a| hhmm(a).is_none()) {
+            bail!("the time of day is like 09:00");
+        }
+        n.every
+    };
     if ca_agent::Mode::parse(&n.mode).is_none() {
         bail!("the mode is plan, ask, auto-edit or yolo");
     }
@@ -429,8 +475,9 @@ pub fn checked(all: &[Schedule], n: New, editing: bool) -> anyhow::Result<Schedu
         name: name.to_string(),
         prompt: prompt.to_string(),
         folder,
-        every: n.every,
+        every,
         at,
+        cron,
         mode: n.mode,
         model: n.model.filter(|m| !m.trim().is_empty()),
         added: was.map_or_else(now, |w| w.added),
@@ -1125,7 +1172,7 @@ fn told(out: impl std::io::Read, log: &mut impl std::io::Write, mut session: imp
 pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) -> anyhow::Result<i32> {
     use std::io::Write as _;
     let exe = std::env::current_exe().context("this program's own path")?;
-    let usage = "code-arena schedule add NAME --every 2h [--at 09:00] [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] PROMPT…; list; run NAME; stop NAME; on NAME; off NAME; logs NAME [RUN]; remove NAME; due; install; uninstall";
+    let usage = "code-arena schedule add NAME (--every 2h [--at 09:00] | --cron \"0 9 * * 1-5\") [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] PROMPT…; list; run NAME; stop NAME; on NAME; off NAME; logs NAME [RUN]; remove NAME; due; install; uninstall";
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         [] | ["list"] => {
@@ -1141,6 +1188,7 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
         ["add", name, rest @ ..] => {
             let mut every = None;
             let mut at = None;
+            let mut cron = None;
             let mut mode = "plan".to_string();
             let mut model = None;
             let mut folder = cwd.to_path_buf();
@@ -1154,6 +1202,12 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
                     "--every" => {
                         every =
                             Some(interval(&next(i)?).ok_or_else(|| anyhow::anyhow!("--every takes 90s, 30m, 2h, 1d"))?);
+                        i += 1;
+                    }
+                    "--cron" => {
+                        let c = next(i)?;
+                        cron::Cron::parse(&c).map_err(|e| anyhow::anyhow!("--cron: {e}"))?;
+                        cron = Some(c);
                         i += 1;
                     }
                     "--at" => {
@@ -1183,14 +1237,19 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
                 }
                 i += 1;
             }
-            let Some(every) = every else { bail!("how often: --every 2h") };
+            if cron.is_some() && (every.is_some() || at.is_some()) {
+                bail!("--cron stands for --every and --at: give it alone");
+            }
+            let Some(every) = every.or(cron.as_ref().map(|_| 60)) else {
+                bail!("how often: --every 2h, or --cron \"0 9 * * 1-5\"")
+            };
             if prompt.is_empty() {
                 bail!("what it does: the prompt, after the options");
             }
             let mut all = load(config)?;
             let s = checked(
                 &all,
-                New { name: name.to_string(), prompt: prompt.join(" "), folder, every, at, mode, model },
+                New { name: name.to_string(), prompt: prompt.join(" "), folder, every, at, cron, mode, model },
                 false,
             )?;
             println!("Added: {}", s.line());
@@ -1390,6 +1449,7 @@ mod tests {
             folder: "/r".into(),
             every,
             at: at.map(str::to_string),
+            cron: None,
             mode: "plan".into(),
             model: None,
             added,
@@ -1440,6 +1500,7 @@ mod tests {
             folder: dir.path().into(),
             every,
             at: at.map(str::to_string),
+            cron: None,
             mode: mode.into(),
             model: None,
         };
@@ -1475,6 +1536,7 @@ mod tests {
             folder: dir.path().into(),
             every,
             at: None,
+            cron: None,
             mode: mode.into(),
             model: None,
         };
@@ -1491,6 +1553,71 @@ mod tests {
         assert!(!load(config.path()).expect("load")[0].off, "saved");
         assert!(turn(config.path(), "n", false).expect("off").off);
         assert!(turn(config.path(), "x", true).expect_err("none").to_string().contains("no schedule x"));
+    }
+
+    #[test]
+    fn a_cron_is_kept_beside_the_interval_and_an_older_file_has_none() {
+        let old = r#"[{"name":"n","prompt":"p","folder":"/r","every":3600,"at":"09:00","mode":"plan","added":1000}]"#;
+        let all: Vec<Schedule> = serde_json::from_str(old).expect("old file");
+        assert_eq!(all[0].cron, None);
+        assert!(!serde_json::to_string(&all[0]).expect("json").contains("cron"), "none is not written");
+        assert_eq!(all[0].timing(), "every 1h at 09:00");
+
+        let dir = tempfile::tempdir().expect("dir");
+        let n = |every: u64, at: Option<&str>, cron: Option<&str>| New {
+            name: "weekdays".into(),
+            prompt: "Look.".into(),
+            folder: dir.path().into(),
+            every,
+            at: at.map(str::to_string),
+            cron: cron.map(str::to_string),
+            mode: "plan".into(),
+            model: None,
+        };
+        let c = checked(&[], n(0, None, Some("  0  9 * *   1-5 ")), false).expect("cron");
+        assert_eq!((c.every, c.cron.as_deref(), c.at.as_deref()), (60, Some("0 9 * * 1-5"), None));
+        assert_eq!(c.timing(), "cron \"0 9 * * 1-5\"");
+        assert!(c.line().contains("cron \"0 9 * * 1-5\"") && c.line().contains("next "), "{}", c.line());
+        let json = serde_json::to_string(&c).expect("json");
+        assert!(json.contains(r#""cron":"0 9 * * 1-5""#), "{json}");
+        assert_eq!(serde_json::from_str::<Schedule>(&json).expect("back"), c);
+        checked(&[], n(60, None, Some("*/5 * * * *")), false).expect("a minute's every is the cron's own");
+        for (bad, says) in [
+            (n(0, None, Some("0 25 * * *")), "cron field 2 (hour): 25 is out of 0-23"),
+            (n(0, None, Some("0 9 * *")), "five fields"),
+            (n(0, None, Some("0 0 31 2 *")), "never comes"),
+            (n(3600, None, Some("0 9 * * *")), "alone"),
+            (n(0, Some("09:00"), Some("0 9 * * *")), "alone"),
+        ] {
+            let e = checked(&[], bad, false).expect_err(says).to_string();
+            assert!(e.contains(says), "{e}");
+        }
+        // An empty cron is none: the interval counts.
+        assert_eq!(checked(&[], n(7200, None, Some("  ")), false).expect("interval").cron, None);
+    }
+
+    #[test]
+    fn a_cron_schedule_is_due_when_a_time_of_its_came_after_its_last_run() {
+        let at = |h: u32, m: u32| {
+            use chrono::TimeZone as _;
+            chrono::Local.with_ymd_and_hms(2026, 12, 17, h, m, 0).earliest().expect("local time").timestamp()
+        };
+        let c = Schedule { cron: Some("0 9 * * *".into()), every: 60, ..s(60, None, at(8, 0)) };
+        assert_eq!(c.next(), at(9, 0));
+        assert!(!c.due(at(8, 59)) && c.due(at(9, 0)) && c.due(at(9, 4)), "run by the timer's next look");
+        // Run at 9:04 (the timer's look): the next is tomorrow's, so it is not run again at 9:05.
+        let mut ran = c.clone();
+        ran.last =
+            Some(Run { started: at(9, 4), ..running(Proc { pid: u32::MAX, start: Some(1) }, at(9, 4), "/l".into()) });
+        ran.last.as_mut().expect("run").outcome = Outcome::Ok;
+        assert!(ran.next() > at(9, 4) && ran.next() - at(9, 0) >= 23 * 3600);
+        assert!(!ran.due(at(9, 5)));
+        // A cron that cannot be read (a file edited by hand) is never due, and does not stop the others.
+        let bad = Schedule { cron: Some("nonsense".into()), ..c };
+        assert_eq!(bad.next(), i64::MAX);
+        assert!(!bad.due(at(23, 0)));
+        assert!(bad.line().contains("cron \"nonsense\""));
+        assert!(bad.line().contains("next never"), "{}", bad.line());
     }
 
     #[test]
