@@ -1,0 +1,72 @@
+# Supply chain
+
+What is checked on the dependencies, how a release is built, and what is not done yet. Nothing here is a claim about
+a result that was not measured; where a check has not run yet, the page says so.
+
+## What is checked
+
+### Dependencies (`deny.toml`, the "Dependencies" job in `.github/workflows/ci.yml`)
+
+`cargo-deny` runs on every push and pull request, through the project's published GitHub Action. It checks four things:
+
+- **Advisories.** Packages in `Cargo.lock` against the RustSec advisory database; yanked versions are a warning.
+- **Licences.** Every package must offer at least one licence from the list in `deny.toml` (MIT, Apache-2.0, BSD-2-Clause,
+  BSD-3-Clause, BSL-1.0, CC0-1.0, ISC, MPL-2.0, Unicode-3.0, Zlib). The list was computed from the licence field of each
+  package in `Cargo.lock` as it stood when `deny.toml` was written (627 packages: 604 from crates.io, 23 from this
+  repository's own paths, among them `third_party/`). Two packages carry a copyleft licence as one choice among
+  several (`self_cell`: Apache-2.0 or GPL-2.0-only; `r-efi`: MIT, Apache-2.0 or LGPL-2.1-or-later), so those licences
+  are not allowed. MPL-2.0 is allowed because seven packages (among them `resvg`, `usvg`, `im`) carry it and nothing
+  else; it is file-level copyleft, which matters only to someone who changes those packages' files.
+- **Bans.** Two versions of one package are reported as a warning, not a failure.
+- **Sources.** Packages must come from crates.io or from a path in this repository. Git dependencies are refused.
+
+### Status of this check
+
+`deny.toml` was written and validated as TOML, but `cargo-deny` is not in the project's build image and could not run
+where it was written. The CI job is its first real run, so the job is set to `continue-on-error: true`: a finding is
+shown but does not fail the build. After the first green run, remove that line in `ci.yml`. Expect the first run to
+need small corrections (an advisory to review, a licence spelling such as `MPL-2.0+` in a package's metadata that the
+tool reads differently from this file).
+
+### Other checks that already exist
+
+- `Cargo.lock` is committed, and CI and the release build with `--locked`, so the versions built are the versions in
+  the file.
+- `web/package-lock.json` is committed and the web page is built with `npm ci`. The VS Code extension has no packages of
+  its own.
+- Crates copied into `third_party/` to carry a small fix each have a folder README that says what was changed and why.
+- Release downloads are checked by the installers against `SHA256SUMS` (see below).
+
+## How a release is built
+
+A tag `vX.Y.Z` starts `.github/workflows/release.yml` (steps in `docs/releasing.md`):
+
+1. Each target is built on a GitHub-hosted runner with `cargo build --release --locked`, with the toolchain named in
+   `rust-toolchain.toml`.
+2. The program's tests run in the same job, but a failing test is shown and does not stop the package from being built.
+   CI on the same commit is the gate, not the release job.
+3. The release job checks that `Cargo.toml` and the extension's `package.json` carry the tag's version, collects the
+   packages and the VS Code extension packages, and writes `SHA256SUMS` over them and the two installers.
+4. When `keys/release-keys.pem` holds a public key, `SHA256SUMS` is signed with the matching private key kept in a
+   repository secret (read through the protected `release` environment), and the signature is checked against the
+   public key before upload. The installers check that signature.
+5. The files are uploaded to the GitHub release.
+
+## What is not done yet
+
+- **No signing key is published.** `keys/release-keys.pem` is empty, so releases are currently not signed. The checksums
+  protect against a damaged download, not against someone who can replace both the archive and `SHA256SUMS`.
+- **No SBOM.** No software bill of materials is generated or attached to releases.
+- **No build provenance attestations.** Releases carry no attestation that links an archive to the commit and workflow
+  that built it.
+- **Actions are pinned by version tag, not by commit.** A moved tag would change what runs. Pinning by commit hash and
+  automated update pull requests (Dependabot) are not set up.
+- **The release does not wait for tests.** See step 2 above.
+- **Windows and macOS packages are not signed** with Authenticode or an Apple developer identity.
+- **No reproducibility claim.** Two builds of the same tag have not been compared byte for byte.
+- **The advisory check covers Rust packages only.** The npm packages of `web/` are not audited by this job.
+
+## Reporting a problem
+
+No security contact is published yet. Until `SECURITY.md` exists, open a GitHub issue that says only that you have a
+security report, without details, and a maintainer will arrange a private channel.
