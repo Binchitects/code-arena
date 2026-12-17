@@ -306,6 +306,13 @@ fn chip_view(ui: Ui, send: &Send, chip: Chip) -> impl IntoView {
     })
 }
 
+/// Its row of the Attach menu: the editor's lines (its selection, else its caret's line) over the box, only while
+/// there are lines to add.
+fn menu_rows(ui: Ui) -> Vec<crate::widgets::popup::Item> {
+    let Some(chip) = current(ui) else { return Vec::new() };
+    vec![crate::widgets::popup::entry(&format!("Add {} to Chat", name(&chip)), move || add_current(ui)).into()]
+}
+
 /// What it adds to the window's registries, once at start: the chips over the box and their share of the next
 /// message, the editor's commands (with their keys and places in its right-click menu), and the Explorer's.
 pub fn register(ui: Ui, _send: &Send) {
@@ -319,6 +326,7 @@ pub fn register(ui: Ui, _send: &Send) {
         chat_bridge::with(fill).more(|ui| ui.state::<Pieces>().list.with(|l| !l.is_empty())).back(back),
     );
     slots::add(Slot::BoxTop, "pieces", 20, |ui, send| chips(ui, send).into_any());
+    slots::add_menu(slots::Menu::Attach, "pieces", 20, |ui, _, _| menu_rows(ui));
     let offered = |ui: Ui| current(ui).is_some();
     commands::add(command(ADD, "Code Arena", "Add to chat", |ui, _| add_current(ui)).keys("Ctrl+L").when(offered));
     let asks = [(EXPLAIN, "Explain this"), (FIX, "Fix this"), (COMPLETE, "Complete this")];

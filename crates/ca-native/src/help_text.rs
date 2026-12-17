@@ -279,11 +279,13 @@ shell can: the mode guards the agent, not you.",
         "Chat with the agent",
         "modes",
         "Ask for an answer or a change. **Assistant**, at the top left, works as one of your assistants in Arena (its \
-instructions, model, tools and skills); the mode and the model are under the text in the box. **+** beside them (Tab \
-from the text reaches it) opens **Attach Files…**, **Tools…** (each group on or off; a wrench stays beside the pickers \
-while one is off), **Other Providers…** and **Team Mode** (for larger tasks the agent thinks at its highest level, plans, hands independent parts to \
+instructions, model, tools and skills); the mode and the model are under the text in the box. The box's toolbar has, from the left, a paperclip, a wrench and a key (each says its name when the pointer rests on it; Tab \
+from the text reaches the first). The paperclip, **Attach**, opens only what goes with the message: **Attach Files…** \
+and, while an editor shows a file, **Add (its lines) to Chat**. The wrench, **Tools**, opens only what the agent may \
+use: **Tools…** (each group on or off; a wrench with a count stays beside the pickers while one is off), **MCP \
+Servers…** and **Team Mode** (for larger tasks the agent thinks at its highest level, plans, hands independent parts to \
 helpers that work at once and has a read-only checker look for what is wrong before it answers; it takes longer and \
-uses many more tokens); the model's button opens its menu: the models (the five used last, **More models** for the rest, a search field past twelve) and, while the model thinks, how much it thinks; **Customize tools…** at the foot of Tools opens **Configure Tools** (each tool on or off, how it \
+uses many more tokens). The key, **Providers**, opens **Other Providers…**, where your own keys are added; the model's button opens its menu: the models (the five used last, **More models** for the rest, a search field past twelve) and, while the model thinks, how much it thinks; **Customize tools…** at the foot of Tools opens **Configure Tools** (each tool on or off, how it \
 asks you, what the model is told of it, its arguments fixed or given a default, for every project or this one; the \
 project's own tools and MCP servers to enable here). **Skip thinking** \
 beside a thinking still going makes the model answer at once (the rest of the turn does not think). A sub-agent the \

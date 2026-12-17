@@ -71,7 +71,7 @@ case $part in
   keys)
     send 'hello there'; sleep 4; away; s keys-00-answer
     $u click $box; sleep 0.3; away; s keys-01-box
-    # The toolbar's five stops ("+", mode, model, ring, Send), then out of the chat as far as 1.5's 14 went past its
+    # The toolbar's stops (Attach, Tools, Providers, mode, model, ring, Send), then out of the chat as far as 1.5's 14 went past its
     # eight.
     i=1; while [ $i -le "${TABS:-11}" ]; do $u key Tab; s "$(printf 'keys-tab-%02d' $i)"; i=$((i + 1)); done
     $u key Escape; $u click $box; sleep 0.3; away

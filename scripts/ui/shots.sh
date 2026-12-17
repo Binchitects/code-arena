@@ -6,7 +6,7 @@
 # Run from the checkout's root with the release build made (target/release/code-arena; UI_BIN names another).
 # The pictures are FOLDER/<theme>-NN-name.png; FOLDER is inside this checkout (the container sees only that),
 # target/ui/shots unless given. gpu-* draws with the GPU renderer on a software GPU. See scripts/ui-test.sh.
-# 21-30 are the chat's, in a second window (29-30: the box's "+" menu by the keys, its Team Mode row); 31-34 in a
+# 21-30 are the chat's, in a second window (29-30: the box's Attach menu and Tools menu by the keys); 31-34 in a
 # third: a shell block's bar at rest and under the pointer (UI_AT_CODE, on the first answer's block: Run in Terminal
 # beside Copy), a plan with every
 # step done (no bar over the box), a failed turn (fake-model.py refuses "bad request" with a 400).
@@ -15,7 +15,7 @@
 # (the box of an empty chat), UI_AT_BOX (once it has a message), UI_AT_ALLOW, UI_AT_DENY, UI_AT_ALWAYS (the permission
 # card's), UI_AT_MODEL, UI_AT_MODE (the box's pickers) and UI_AT_ANSWER (on the first answer, for its footer). 1.4's
 # and 1.5's: UI_AT_BOX='1090 693' UI_AT_ALLOW='961 565' UI_AT_DENY='1211 586' UI_AT_ALWAYS='1087 586'
-# UI_AT_MODEL='998 720' UI_AT_MODE='937 720' (29-30 then show no "+" menu).
+# UI_AT_MODEL='998 720' UI_AT_MODE='937 720' (29-30 then show no menu).
 # shellcheck disable=SC2086
 set -eu
 p=${1:-}
@@ -80,9 +80,9 @@ $u click ${UI_AT_ALWAYS:-1087 607}; sleep 5; s 25-always
 $u click $box; k shift+Tab; k shift+Tab; s 26-focus
 k ctrl+b; sleep 0.5; s 27-nobar
 $u drag 899 300 250 300; sleep 1; s 28-wide
-# Tab from the text to "+", Enter opens its menu, the arrows to Thinking and into its submenu.
-$u click $((${box% *} - 100)) ${box#* }; k Tab; k Return; s 29-plus-menu
-k Down Down Down Down; s 30-team-row; k Escape Escape
+# Tab from the text to Attach, Enter opens its menu; then Tab to Tools, Enter opens that one.
+$u click $((${box% *} - 100)) ${box#* }; k Tab; k Return; s 29-attach-menu
+k Escape; k Tab; k Return; s 30-tools-menu; k Escape
 $u log | grep -i panicked || true
 $u stop
 # A shell block's bar at rest and under the pointer, a finished plan, a failed turn.

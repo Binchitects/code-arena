@@ -5,8 +5,8 @@
 //! window's own lists when a session says none. The model's menu is a compact one (`model_menu.rs` makes its rows):
 //! the models, one row each with a muted line under the name when there is a word to say of it, a check by the one
 //! in force, "More models" past five, and the model's levels of thinking as one section while it thinks; nothing
-//! else (the other providers and Team Mode are in the "+" menu). A model that is not loaded and does not load when
-//! asked cannot be chosen. The model's button says its name and a chevron.
+//! else (Team Mode is in the Tools menu, the other providers in their own dialog). A model that is not loaded and
+//! does not load when asked cannot be chosen. The model's button says its name and a chevron.
 //!
 //! The pickers work while a turn runs. The mode is the session's at once, from the turn's next call (its `status`
 //! says so while the turn runs); the model and the thinking are taken when the turn ends (`deferred`), so until the
@@ -144,12 +144,12 @@ impl ModelRow {
 /// The pickers' own state: what the session offers, and what was chosen while a turn ran.
 #[derive(Clone, Copy)]
 pub struct Pickers {
-    infos: RwSignal<Vec<ModelRow>>,
+    pub(super) infos: RwSignal<Vec<ModelRow>>,
     levels: RwSignal<Vec<String>>,
     modes: RwSignal<Vec<(String, String)>>,
     /// Chosen while a turn ran, not yet in force: the session takes it when the turn ends.
     pending: RwSignal<Vec<(Picker, String)>>,
-    /// The first of the pills on screen: where Tab goes from the box when the toolbar has no "+".
+    /// The first of the pills on screen: where Tab goes from the box when the toolbar has no menu button.
     first: RwSignal<Option<ViewId>>,
     /// Team mode is on, as the session last said.
     team: RwSignal<bool>,
@@ -179,7 +179,7 @@ impl crate::ext::State for Pickers {
     }
 }
 
-/// Gives the keys to the pills: Tab from a box with no "+" goes to the first of them, and on from there as Tab does.
+/// Gives the keys to the pills: Tab from a box with no menu button goes to the first of them, and on from there as Tab does.
 pub fn focus_first(ui: Ui) -> bool {
     match ui.state::<Pickers>().first.get_untracked() {
         Some(id) => {
@@ -327,7 +327,7 @@ fn level_options(row: Option<&ModelRow>, theirs: &[String], now: &str) -> Vec<Op
 /// What turning team mode on tells: what it does, and what it costs.
 const TEAM_ON: &str = "Team mode: for larger tasks the agent plans, splits the work among helpers and checks the result before it answers. Takes longer and uses many more tokens.";
 
-/// The "+" menu's Team Mode: checked while it is on; turned on, it says what it costs.
+/// The Tools menu's Team Mode: checked while it is on; turned on, it says what it costs.
 fn team_rows(ui: Ui, send: &Send) -> Vec<popup::Item> {
     let on = ui.state::<Pickers>().team.get_untracked();
     let send = send.clone();
@@ -343,10 +343,9 @@ fn team_rows(ui: Ui, send: &Send) -> Vec<popup::Item> {
     ]
 }
 
-/// What it adds to the window's registries, once at start: Team Mode in the toolbar's "+" menu (the thinking is
-/// chosen in the model's menu).
+/// What it adds to the window's registries, once at start: Team Mode, in the toolbar's Tools menu.
 pub fn register(_ui: Ui, _send: &Send) {
-    slots::add_menu("team", 41, |ui, send, _| team_rows(ui, send));
+    slots::add_menu(slots::Menu::Tools, "team", 40, |ui, send, _| team_rows(ui, send));
 }
 
 /// The levels "Answer Again > With Thinking" offers: the model's, by their names (value, name).
@@ -1394,7 +1393,7 @@ mod tests {
     }
 
     #[test]
-    fn team_mode_is_turned_on_and_off_in_the_plus_menu() {
+    fn team_mode_is_turned_on_and_off_in_the_tools_menu() {
         let ui = Ui::new();
         let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
         let to = sent.clone();
