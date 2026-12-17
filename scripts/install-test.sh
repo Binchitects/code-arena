@@ -79,6 +79,13 @@ with zipfile.ZipFile(out, "w") as z:
     for name in sorted(os.listdir(os.path.join(src, top))):
         z.write(os.path.join(src, top, name), top + "/" + name)
 EOF
+# The extension's packages are in the release too (code-arena-vscode-VERSION-TARGET.vsix, listed in SHA256SUMS): the
+# installer, the mirror and the updater take archives by their names (code-arena-VERSION-RID.tar.gz or .zip) only.
+for t in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
+  printf 'PK vsix %s\n' "$t" >"$work/www/lf/code-arena-vscode-1.6.0-$t.vsix"
+done
+# A package of another version in the same SHA256SUMS must not read as a second release version.
+printf 'PK vsix other\n' >"$work/www/lf/code-arena-vscode-9.9.9-linux-x64.vsix"
 (cd "$work/www/lf" && sha256sum code-arena-* >SHA256SUMS)
 cp "$work/www/lf"/code-arena-* "$work/www/crlf/"
 sed 's/$/\r/' "$work/www/lf/SHA256SUMS" >"$work/www/crlf/SHA256SUMS"
@@ -335,6 +342,8 @@ check "fetch packs the latest signed release" packed
 mirror_release rel verify "$work/www/code-arena-releases-1.6.0"
 check "verify takes it where it is unpacked" [ "$rc" = 0 ]
 check "  saying its version" has_text "$work/out" "Code Arena 1.6.0"
+check "  with the extension's packages in the release, listed and kept" [ -f "$work/www/code-arena-releases-1.6.0/code-arena-vscode-1.6.0-linux-x64.vsix" ] \
+  && has_text "$work/www/code-arena-releases-1.6.0/SHA256SUMS" "code-arena-vscode-1.6.0-darwin-arm64.vsix"
 mr_keys=$work/keys/spaced.pem mirror_release rel verify "$work/www/code-arena-releases-1.6.0"
 check "  also with blank lines around the keys" [ "$rc" = 0 ]
 [ "$rc" = 0 ] || show_out

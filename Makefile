@@ -2,7 +2,7 @@
 CARGO ?= cargo
 VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
-.PHONY: ci fmt lint test build dist dist-all clean web vsix
+.PHONY: ci fmt lint test build dist dist-all clean web vsix vsix-all
 
 ci: fmt lint test
 
@@ -47,6 +47,12 @@ vsix:
 	@if [ -n "$(BINARY)$(TARGET)" ] && { [ -z "$(BINARY)" ] || [ -z "$(TARGET)" ]; }; then \
 		echo "make vsix: give both BINARY=<path to code-arena> and TARGET=<os>-<arch, like linux-x64>, or neither" >&2; exit 2; fi
 	editors/vscode/scripts/build-vsix.sh $(if $(BINARY),--binary $(BINARY) --target $(TARGET))
+
+# The extension's packages for every platform it ships (linux-x64, linux-arm64, darwin-x64, darwin-arm64), each with the
+# program from the release packages in dist/ (PACKAGES=dist, OUT=dist): dist/code-arena-vscode-VERSION-TARGET.vsix.
+# A platform with no package in dist/ is skipped with a warning. Needs the page: web/node_modules (npm ci).
+vsix-all:
+	scripts/vsix-all.sh $(if $(PACKAGES),$(PACKAGES),dist) $(if $(OUT),$(OUT),dist)
 
 clean:
 	$(CARGO) clean

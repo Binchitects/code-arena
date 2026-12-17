@@ -73,9 +73,52 @@ jobs:
             dist/*.zip
           if-no-files-found: error
 
+  # The VS Code extension, one package for each of linux-x64, linux-arm64, darwin-x64 and darwin-arm64, each carrying
+  # the program of the release package of its platform (the static ones on Linux). Not Windows: the --stdio stdout
+  # guard and the take-over signal do not exist there yet (docs/editor-protocol.md). Nothing is published to a registry
+  # here; the .vsix files go to the GitHub release with the rest (docs/releasing.md has the registries' steps). A
+  # platform whose package did not build is skipped with a warning, and the job still succeeds (also when none built).
+  vsix:
+    name: VS Code extension
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag matches the extension's version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          have=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("editors/vscode/package.json","utf8")).version)')
+          [ "$have" = "$version" ] || { echo "::error::editors/vscode/package.json's version ($have) is not $version"; exit 1; }
+      # The folder is there even when no build left a package (the job then warns for each platform and makes none).
+      - name: The packages' folder
+        run: mkdir -p packages
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: packages
+          merge-multiple: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: The page, once for every package
+        working-directory: web
+        run: npm ci && npx vite build --mode vscode --outDir dist-vscode
+      - name: The packages
+        run: scripts/vsix-all.sh --no-page-build packages vsix
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vsix-all
+          path: vsix/*.vsix
+          if-no-files-found: warn
+
   release:
     name: GitHub release
-    needs: build
+    needs: [build, vsix]
     # Released with the packages that built, also when a system failed (its package is missing then).
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
@@ -86,9 +129,24 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+      # Before anything is signed: the program's version (Cargo.toml) and the extension's are the tag's.
+      - name: The versions are the tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -q "^version = \"$version\"" Cargo.toml || { echo "Cargo.toml's version is not $version" >&2; exit 1; }
+          have=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("editors/vscode/package.json","utf8")).version)')
+          [ "$have" = "$version" ] || { echo "editors/vscode/package.json's version ($have) is not $version" >&2; exit 1; }
       - uses: actions/download-artifact@v8
         with:
           pattern: package-*
+          path: dist
+          merge-multiple: true
+      # The extension's packages (code-arena-vscode-VERSION-TARGET.vsix): listed in SHA256SUMS and signed with the
+      # rest. The installers and the updater take an archive by its name (code-arena-VERSION-RID.tar.gz or .zip), so
+      # these are never taken for a Code Arena package.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: vsix-*
           path: dist
           merge-multiple: true
       # The one-line installers, from the tagged commit: their own lines in SHA256SUMS do not change how a
@@ -108,10 +166,6 @@ jobs:
         env:
           CODE_ARENA_RELEASE_SIGNING_KEY: ${{ secrets.CODE_ARENA_RELEASE_SIGNING_KEY }}
         run: sh scripts/release-keys.sh sign keys/release-keys.pem dist
-      - name: The tag matches the version
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          grep -q "^version = \"$version\"" Cargo.toml || { echo "Cargo.toml's version is not $version" >&2; exit 1; }
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}

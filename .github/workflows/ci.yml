@@ -52,6 +52,56 @@ jobs:
       - shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-ps-test.ps1
 
+  vscode-extension:
+    name: VS Code extension (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: linux-x64 }
+          - { os: macos-15, target: darwin-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # The page twice: the IDE's own (built into the program) and the extension's (vite's vscode mode).
+      - name: The pages
+        working-directory: web
+        run: npm ci && npm run build && npx vite build --mode vscode --outDir dist-vscode
+      - name: Types and the extension's tests
+        working-directory: editors/vscode
+        run: PATH="${{ github.workspace }}/web/node_modules/.bin:$PATH" npm test
+      # A package with a dummy program (it is not run), and its listing checked.
+      - name: A package with a dummy program
+        shell: bash
+        run: |
+          printf '#!/bin/sh\necho dummy\n' > "$RUNNER_TEMP/code-arena"
+          chmod 755 "$RUNNER_TEMP/code-arena"
+          editors/vscode/scripts/build-vsix.sh --no-page-build --no-version-check --binary "$RUNNER_TEMP/code-arena" \
+            --target ${{ matrix.target }} --out "$RUNNER_TEMP/dummy.vsix"
+          sh scripts/vsix-check.sh "$RUNNER_TEMP/dummy.vsix" ${{ matrix.target }}
+          sh scripts/vsix-all-test.sh
+      - name: Toolchain (rust-toolchain.toml)
+        shell: bash
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal --no-self-update
+          rustup default "$toolchain"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: vscode-${{ matrix.os }}
+      # The program the extension bundles on Linux (static builds, no native window), run through the extension's
+      # smoke test: the real program over --stdio.
+      - name: The program
+        run: cargo build --locked -p ca-cli --no-default-features
+      - name: The smoke test
+        run: node editors/vscode/test/smoke.js "$PWD/target/debug/code-arena"
+
   lint:
     name: Lint
     runs-on: ubuntu-24.04
