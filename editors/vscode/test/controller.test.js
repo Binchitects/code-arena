@@ -15,7 +15,7 @@ const until = async (f, ms = 5000) => {
 };
 
 function fakeVscode(opts = {}) {
-  const cmds = {}, listeners = {}, posted = [];
+  const cmds = {}, listeners = {}, posted = [], warnings = [];
   const msgHandlers = [];
   const out = { lines: [], appendLine(s) { this.lines.push(s); }, show() { this.shown = true; }, dispose() {} };
   const bar = { text: "", show() {}, hide() {}, dispose() {} };
@@ -30,6 +30,7 @@ function fakeVscode(opts = {}) {
     Uri: { file: uri, joinPath: (b, ...p) => uri(path.join(b.fsPath, ...p)) },
     window: {
       createOutputChannel: () => out,
+      showWarningMessage: async (m) => { warnings.push(m); return undefined; },
       createStatusBarItem: () => bar,
       activeTextEditor: undefined, onDidChangeActiveTextEditor: none, onDidChangeTextEditorSelection: none,
       tabGroups: { all: [], onDidChangeTabs: none },
@@ -55,7 +56,7 @@ function fakeVscode(opts = {}) {
     onDidReceiveMessage: (fn) => { msgHandlers.push(fn); return { dispose() {} }; },
   };
   const view = { webview, visible: true, onDidDispose: () => ({}), onDidChangeVisibility: () => ({}) };
-  return { vs, cmds, listeners, posted, out, bar, view, webview, send: (m) => msgHandlers.forEach((f) => f(m)), resolve: () => provider.resolveWebviewView(view), cfg };
+  return { vs, cmds, listeners, posted, warnings, out, bar, view, webview, send: (m) => msgHandlers.forEach((f) => f(m)), resolve: () => provider.resolveWebviewView(view), cfg };
 }
 
 function deps(extra = {}) {
@@ -215,4 +216,46 @@ test("pageHtml: CSP replaced, assets through the webview, absolute URLs kept", (
   assert.ok(h.includes('href="#x"') && h.includes('href="https://e.com"'));
   assert.equal((h.match(/Content-Security-Policy/g) || []).length, 1);
   assert.equal(csp("CS"), "default-src 'none'; script-src CS; style-src CS 'unsafe-inline'; font-src CS; img-src CS data:; worker-src blob:");
+});
+
+const ctxOf = (f) => ({ extensionUri: f.vs.Uri.file("/ext"), extensionPath: "/ext", subscriptions: [] });
+
+test("bundled program without the execute bit is chmod'ed once; with it, not at all", async () => {
+  const calls = [];
+  let exec = false;
+  const f = fakeVscode();
+  const ext = createExtension(f.vs, ctxOf(f), deps({ chmodExec: (p) => { calls.push(p); }, isExecutable: () => exec }));
+  f.resolve();
+  await until(() => f.posted.some((m) => m.state === "ready"));
+  await f.cmds["codeArena.restart"]();
+  await until(() => f.posted.filter((m) => m.state === "ready").length >= 1);
+  assert.deepEqual(calls, ["/bundled/code-arena"], "once, although the program started twice");
+  assert.equal(f.warnings.length, 0);
+  await ext.stop();
+  const g = fakeVscode();
+  const calls2 = [];
+  const ext2 = createExtension(g.vs, ctxOf(g), deps({ chmodExec: (p) => { calls2.push(p); }, isExecutable: () => true }));
+  g.resolve();
+  await until(() => g.posted.some((m) => m.state === "ready"));
+  assert.equal(calls2.length, 0);
+  await ext2.stop();
+});
+
+test("chmod failure is shown in words and logged; on win32 or with cliPath nothing is touched", async () => {
+  const f = fakeVscode();
+  const ext = createExtension(f.vs, ctxOf(f), deps({ chmodExec: () => { throw new Error("EPERM: read-only file system"); }, isExecutable: () => false }));
+  f.resolve();
+  await until(() => f.warnings.length === 1);
+  assert.match(f.warnings[0], /could not make its bundled program executable \(EPERM/);
+  assert.ok(f.out.lines.some((l) => l.includes("could not make the bundled program executable")));
+  await ext.stop();
+  for (const [opts, extra] of [[{}, { platform: "win32" }], [{ cliPath: "/mine/code-arena" }, {}]]) {
+    const g = fakeVscode(opts);
+    let n = 0;
+    const e = createExtension(g.vs, ctxOf(g), deps({ chmodExec: () => { n++; }, isExecutable: () => false, ...extra }));
+    g.resolve();
+    await sleep(50);
+    assert.equal(n, 0);
+    await e.stop();
+  }
 });

@@ -34,6 +34,8 @@ declare module "node:child_process" {
 declare module "node:fs" {
   export function existsSync(p: string): boolean;
   export function chmodSync(p: string, mode: number): void;
+  export function accessSync(p: string, mode?: number): void;
+  export const constants: { X_OK: number };
   export function readFileSync(p: string, enc: "utf8"): string;
 }
 declare module "node:path" {

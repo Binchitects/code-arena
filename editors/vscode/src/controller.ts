@@ -14,6 +14,8 @@ export interface Deps {
   resolveCli(setting: string, extensionPath: string, platform: string, arch: string): string | null;
   readFile(path: string): string;
   chmodExec(path: string): void;
+  /** True when the file has an execute bit; when absent the program is always chmod'ed (the old behaviour). */
+  isExecutable?(path: string): boolean;
   platform: string;
   arch: string;
   clock?: Clock;
@@ -47,6 +49,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   let last: Status = { state: "starting", text: "" };
   let wasReady = false;
   let pageReady = false;
+  const chmodTried = new Set<string>();
   const pendingInserts: string[] = [];
 
   const sendLine = (o: Record<string, unknown>): boolean => (host ? host.fromPage(JSON.stringify(o), true) === null : false);
@@ -125,11 +128,26 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
       });
       return;
     }
-    if (setting.trim() === "" && deps.platform !== "win32") {
+    if (setting.trim() === "" && deps.platform !== "win32" && !chmodTried.has(cli)) {
+      // A zip or a file copy may drop the execute bit of the bundled program; put it back once, and say so if that fails.
+      chmodTried.add(cli);
+      let needs = true;
       try {
-        deps.chmodExec(cli);
+        needs = deps.isExecutable ? !deps.isExecutable(cli) : true;
       } catch {
-        /* the spawn will say what is wrong */
+        needs = true;
+      }
+      if (needs) {
+        try {
+          deps.chmodExec(cli);
+          log(`made the bundled program executable: ${cli}`);
+        } catch (e) {
+          const why = e instanceof Error ? e.message : String(e);
+          log(`could not make the bundled program executable (${cli}): ${why}`);
+          void vs.window.showWarningMessage(
+            `Code Arena could not make its bundled program executable (${why}). Run chmod +x on ${cli}, or set codeArena.cliPath.`,
+          );
+        }
       }
     }
     hostKey = `${cli}\n${folder.uri.fsPath}`;

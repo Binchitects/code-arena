@@ -1,13 +1,41 @@
 {
   "name": "code-arena",
   "displayName": "Code Arena",
-  "description": "Code Arena's chat in the side bar.",
+  "description": "Chat with a coding agent in the VS Code side bar. Runs the Code Arena program in your folder; your files, models and sessions stay with that program.",
+  "preview": true,
+  "icon": "resources/icon.png",
+  "galleryBanner": {
+    "color": "#1e1e1e",
+    "theme": "dark"
+  },
+  "keywords": [
+    "ai",
+    "agent",
+    "chat",
+    "coding agent",
+    "code arena",
+    "mcp",
+    "diff",
+    "terminal agent"
+  ],
+  "homepage": "https://github.com/Binchitects/code-arena#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Binchitects/code-arena.git",
+    "directory": "editors/vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/Binchitects/code-arena/issues"
+  },
   "version": "1.7.0",
   "publisher": "binchitects",
   "license": "MIT",
-  "private": true,
-  "engines": { "vscode": "^1.96.0" },
-  "extensionKind": ["workspace"],
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
@@ -15,7 +43,10 @@
     },
     "virtualWorkspaces": false
   },
-  "categories": ["AI", "Chat"],
+  "categories": [
+    "AI",
+    "Chat"
+  ],
   "main": "./out/extension.js",
   "activationEvents": [
     "onView:codeArena.chat",
@@ -29,32 +60,71 @@
   "contributes": {
     "viewsContainers": {
       "activitybar": [
-        { "id": "codeArena", "title": "Code Arena", "icon": "resources/icon.svg" }
+        {
+          "id": "codeArena",
+          "title": "Code Arena",
+          "icon": "resources/icon.svg"
+        }
       ]
     },
     "views": {
       "codeArena": [
-        { "type": "webview", "id": "codeArena.chat", "name": "Chat" }
+        {
+          "type": "webview",
+          "id": "codeArena.chat",
+          "name": "Chat"
+        }
       ]
     },
     "mcpServerDefinitionProviders": [
-      { "id": "codeArena.farzan", "label": "Code Arena (Farzan)" }
+      {
+        "id": "codeArena.farzan",
+        "label": "Code Arena (Farzan)"
+      }
     ],
     "commands": [
-      { "command": "codeArena.restart", "title": "Code Arena: Restart" },
-      { "command": "codeArena.openChat", "title": "Code Arena: Open Chat" },
-      { "command": "codeArena.showLog", "title": "Code Arena: Show Log" },
-      { "command": "codeArena.addSelection", "title": "Code Arena: Add Selection to Chat" },
-      { "command": "codeArena.addFile", "title": "Code Arena: Add File to Chat" },
-      { "command": "codeArena.refreshMcpServers", "title": "Code Arena: Refresh Farzan Tool Servers" }
+      {
+        "command": "codeArena.restart",
+        "title": "Code Arena: Restart"
+      },
+      {
+        "command": "codeArena.openChat",
+        "title": "Code Arena: Open Chat"
+      },
+      {
+        "command": "codeArena.showLog",
+        "title": "Code Arena: Show Log"
+      },
+      {
+        "command": "codeArena.addSelection",
+        "title": "Code Arena: Add Selection to Chat"
+      },
+      {
+        "command": "codeArena.addFile",
+        "title": "Code Arena: Add File to Chat"
+      },
+      {
+        "command": "codeArena.refreshMcpServers",
+        "title": "Code Arena: Refresh Farzan Tool Servers"
+      }
     ],
     "menus": {
       "editor/context": [
-        { "command": "codeArena.addSelection", "when": "editorHasSelection", "group": "codeArena@1" },
-        { "command": "codeArena.addFile", "group": "codeArena@2" }
+        {
+          "command": "codeArena.addSelection",
+          "when": "editorHasSelection",
+          "group": "codeArena@1"
+        },
+        {
+          "command": "codeArena.addFile",
+          "group": "codeArena@2"
+        }
       ],
       "commandPalette": [
-        { "command": "codeArena.addSelection", "when": "editorHasSelection" }
+        {
+          "command": "codeArena.addSelection",
+          "when": "editorHasSelection"
+        }
       ]
     },
     "configuration": {

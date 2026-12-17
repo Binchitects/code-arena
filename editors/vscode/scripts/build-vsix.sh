@@ -1,16 +1,21 @@
 #!/bin/sh
 # Builds the extension (and the page, through the web build's vscode mode) into a .vsix, with zip; no vsce.
 #   scripts/build-vsix.sh [--binary PATH --target linux-x64] [--out FILE] [--no-page-build] [--allow-stub]
+#                         [--no-version-check] [--allow-any-target]
 #   --binary PATH      the code-arena program to bundle, staged as bin/<target>/code-arena[.exe]; needs --target
-#   --target T         VS Code platform name, like linux-x64, linux-arm64, darwin-arm64, win32-x64; needs --binary
+#   --target T         one of the shipped VS Code platforms: linux-x64 linux-arm64 darwin-x64 darwin-arm64; needs --binary
+#                      (Windows is not shipped: the --stdio stdout guard and the take-over signal do not exist there yet)
+#   --allow-any-target also accept the other names VS Code knows (linux-armhf alpine-x64 alpine-arm64 win32-x64 win32-arm64 web); tests only
+#   --no-version-check do not run the program to compare its --version with package.json (dummy programs in tests)
 #   --out FILE         where to write the .vsix (a relative path is taken from the directory you run this in)
 #   --no-page-build    use an existing web/dist-vscode instead of building it
 #   --allow-stub       when the page is missing, ship a stub page (testing only; the package says so)
+# SOURCE_DATE_EPOCH (seconds) sets the time stamp of every file in the package; default 2020-01-01. The same inputs give the same bytes.
 # PAGE_DIR names another built page folder. TSC and VITE name other tools; by default web/node_modules/.bin/ is used. No downloads are made.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 repo=$(cd "$here/../.." && pwd)
-binary="" target="" out="" build_page=1 stub=0
+binary="" target="" out="" build_page=1 stub=0 vcheck=1 anytarget=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --binary) binary=${2:?--binary needs a path}; shift 2 ;;
@@ -18,15 +23,24 @@ while [ $# -gt 0 ]; do
     --out) out=${2:?--out needs a file}; case "$out" in /*) ;; *) out="$PWD/$out" ;; esac; shift 2 ;;
     --no-page-build) build_page=0; shift ;;
     --allow-stub) stub=1; shift ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    --no-version-check) vcheck=0; shift ;;
+    --allow-any-target) anytarget=1; shift ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "build-vsix: unknown argument $1" >&2; exit 2 ;;
   esac
 done
 case "$binary" in ""|/*) ;; *) binary="$PWD/$binary" ;; esac
 if [ -n "$binary" ] && [ -z "$target" ]; then echo "build-vsix: --binary needs --target (for example --target linux-x64)" >&2; exit 2; fi
 if [ -n "$target" ] && [ -z "$binary" ]; then echo "build-vsix: --target needs --binary (a package for one platform must carry that platform's program)" >&2; exit 2; fi
-if [ -n "$target" ] && ! printf '%s\n' "$target" | grep -Eq '^[a-z0-9]+-[a-z0-9]+$'; then
-  echo "build-vsix: bad --target '$target': expected <os>-<arch> in lower case, like linux-x64" >&2; exit 2
+if [ -n "$target" ]; then
+  case "$target" in
+    linux-x64|linux-arm64|darwin-x64|darwin-arm64) ;;
+    linux-armhf|alpine-x64|alpine-arm64|win32-x64|win32-arm64|web)
+      if [ "$anytarget" != 1 ]; then
+        echo "build-vsix: target '$target' is a VS Code platform but is not shipped (shipped: linux-x64 linux-arm64 darwin-x64 darwin-arm64; Windows lacks the stdio guard, see docs/vscode-publishing.md)" >&2; exit 2
+      fi ;;
+    *) echo "build-vsix: unknown --target '$target' (shipped: linux-x64 linux-arm64 darwin-x64 darwin-arm64)" >&2; exit 2 ;;
+  esac
 fi
 if [ -n "$binary" ] && [ ! -f "$binary" ]; then echo "build-vsix: no such file: $binary" >&2; exit 2; fi
 for t in zip node; do command -v "$t" >/dev/null 2>&1 || { echo "build-vsix: $t is not installed" >&2; exit 2; }; done
@@ -63,14 +77,24 @@ else
   exit 1
 fi
 
+if [ "$stub" != 1 ] && grep -q 'Stub page:' media/page/index.html; then
+  echo "build-vsix: the page is a stub; build the real page or pass --allow-stub" >&2; exit 1
+fi
+
 version=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("package.json","utf8")).version)')
-[ -n "$out" ] || out="$here/code-arena-$version${target:+-$target}.vsix"
+if [ -n "$binary" ] && [ "$vcheck" = 1 ]; then
+  got=$("$binary" --version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?' | head -n 1) || got=""
+  if [ "$got" != "$version" ]; then
+    echo "build-vsix: the program reports version '${got:-none}' but package.json says $version; the extension and the program must carry the same version" >&2; exit 1
+  fi
+fi
+[ -n "$out" ] || out="$here/code-arena-vscode-$version${target:+-$target}.vsix"
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 x="$stage/extension"
 mkdir -p "$x"
-cp package.json README.md .vscodeignore "$x/"
+cp package.json README.md "$x/"
 cp "$repo/LICENSE" "$x/LICENSE.txt"
 cp -R resources "$x/resources"
 mkdir -p "$x/out"
@@ -83,6 +107,21 @@ if [ -n "$binary" ]; then
   chmod 755 "$x/bin/$target/$exe"
 fi
 node scripts/vsix-manifest.js "$stage" "$target"
+# Same inputs, same bytes: fixed modes, fixed time stamps, sorted names, no extra fields.
+epoch=${SOURCE_DATE_EPOCH:-1577836800}
+node -e '
+const fs = require("fs"), path = require("path");
+const t = Number(process.argv[2]);
+(function walk(d) {
+  for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+    const p = path.join(d, e.name);
+    if (e.isDirectory()) { fs.chmodSync(p, 0o755); walk(p); }
+    else fs.chmodSync(p, e.name === "code-arena" || e.name === "code-arena.exe" ? 0o755 : 0o644);
+    fs.utimesSync(p, t, t);
+  }
+})(process.argv[1]);
+fs.utimesSync(process.argv[1], t, t);
+' "$stage" "$epoch"
 rm -f "$out"
-(cd "$stage" && zip -X -D -q -r "$out" '[Content_Types].xml' extension.vsixmanifest extension)
+(cd "$stage" && find '[Content_Types].xml' extension.vsixmanifest extension -type f | LC_ALL=C sort | TZ=UTC zip -X -D -q "$out" -@)
 echo "build-vsix: wrote $out"

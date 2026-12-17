@@ -3,6 +3,26 @@
 Code Arena's chat in the VS Code side bar. The extension is a thin client: it starts the `code-arena` program in your
 workspace folder and shows its chat page in a view. Your files, models and sessions stay with that program.
 
+## Install
+
+From a `.vsix` file (one per platform, attached to each release of Code Arena):
+
+```
+code --install-extension code-arena-vscode-<version>-<platform>.vsix
+```
+
+Platforms: `linux-x64`, `linux-arm64`, `darwin-x64` (Intel Mac), `darwin-arm64` (Apple silicon). Windows is not
+offered yet. The Linux packages carry a static program, so they run on any distribution. The program inside is the
+same version as the extension. On a remote window (SSH, WSL, container) install the package for the remote's platform;
+the extension runs where the folder is.
+
+What needs signing in: the extension itself needs nothing. The chat uses the models and sign-ins you set up in Code
+Arena (the same settings as in the terminal or the web page); until you do, the chat tells you what is missing.
+Farzan's tools need your Arena key (see `codeArena.registerMcpServers`, off by default).
+
+macOS: the bundled program is not signed or notarized yet, so Gatekeeper may stop it the first time. See
+`docs/vscode-publishing.md` in the repository for the workaround.
+
 ## Use
 
 1. Open a folder.
