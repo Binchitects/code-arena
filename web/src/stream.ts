@@ -8,6 +8,7 @@ import { type Item, answerCame, askCame, current, fromStored, lastAnswer, rated,
 import { Deltas } from "./deltas.ts";
 import { Asked, type Mode, modeOf } from "./mode.ts";
 import { listedModels } from "./models.ts";
+import type { Info } from "./model-menu.ts";
 import { PLAN_REPLIES, planReply } from "./replies.ts";
 import { type Status, VsCodeTransport, toHost, changeOf, inVsCode, onStatus, revertedNote } from "./host.ts";
 
@@ -26,6 +27,9 @@ export type Session = {
   connected: boolean;
   thinking: string;
   models: string[];
+  /** What the session says of each model (its levels of thinking, whether it is loaded), and the levels it lists for all. */
+  modelInfo: Info[];
+  thinkingLevels: string[];
   context?: Context;
   running: boolean;
   model: string;
@@ -48,6 +52,8 @@ export const [session, setSession] = createStore<Session>({
   connected: false,
   thinking: "default",
   models: [],
+  modelInfo: [],
+  thinkingLevels: [],
   running: false,
   model: "",
   mode: "",
@@ -180,6 +186,8 @@ export function onMessage(m: any): void {
         running: m.running,
         thinking: m.thinking,
         models: m.models ?? [],
+        modelInfo: Array.isArray(m.model_info) ? m.model_info : [],
+        thinkingLevels: Array.isArray(m.thinking_levels) ? m.thinking_levels : [],
         context: m.context,
         startedAt: m.running
           ? m.turn_started_at !== undefined
@@ -219,6 +227,7 @@ export function onMessage(m: any): void {
     case "settings_changed": {
       const listed = listedModels(m);
       if (listed) setSession("models", listed);
+      if (Array.isArray(m.model_info)) setSession("modelInfo", m.model_info);
       break;
     }
     case "workbench_mode":

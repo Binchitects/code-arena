@@ -1,17 +1,16 @@
-//! The input's pickers, as VS Code's chat input has them: the mode, the model and how much it thinks, each a pill
-//! opening a menu over itself.
+//! The input's pickers, as VS Code's chat input has them: the mode and the model, each a button opening a menu over
+//! itself.
 //!
 //! What they offer is the session's (`state`: `models` and `model_info`, `thinking_levels`, `modes`), with the
-//! window's own lists when a session says none. A model's row says what the gateway knows of it (its window, its
-//! longest answer, whether it calls tools, thinks, sees images); one that is not loaded and does not load when
-//! asked cannot be chosen. How much it thinks is chosen under the models in the model's menu, and in the toolbar's
-//! "+" menu (its Thinking submenu): the levels the model offers (its row's `levels`, by their names), Default first;
-//! none while the model does not think. The model's pill says the level beside its name (`qwen · Balanced`), and
-//! "Team" while team mode is on; the "+" menu turns team mode on and off.
+//! window's own lists when a session says none. The model's menu is a compact one (`model_menu.rs` makes its rows):
+//! the models, one row each with a muted line under the name when there is a word to say of it, a check by the one
+//! in force, "More models" past five, and the model's levels of thinking as one section while it thinks; nothing
+//! else (the other providers and Team Mode are in the "+" menu). A model that is not loaded and does not load when
+//! asked cannot be chosen. The model's button says its name and a chevron.
 //!
 //! The pickers work while a turn runs. The mode is the session's at once, from the turn's next call (its `status`
 //! says so while the turn runs); the model and the thinking are taken when the turn ends (`deferred`), so until the
-//! session's `status` says them the pill shows what was chosen and the menu says it applies to the next turn.
+//! session's `status` says them the button shows what was chosen and the menu says it applies to the next turn.
 
 use std::rc::Rc;
 
@@ -19,22 +18,24 @@ use floem::event::EventListener;
 use floem::keyboard::{Key, NamedKey};
 use floem::kurbo::Rect;
 use floem::peniko::Color;
-use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect};
+use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_memo};
 use floem::style::{CursorStyle, Position, TextOverflow};
-use floem::views::{Decorators, container, dyn_stack, empty, h_stack, label, scroll, stack, v_stack};
-use floem::{IntoView, View, ViewId};
+use floem::views::{Decorators, container, dyn_stack, empty, h_stack, label, scroll, stack, text_input, v_stack};
+use floem::{AnyView, IntoView, View, ViewId};
 use serde_json::{Value, json};
 
+use super::model_menu::{self, Row};
 use super::slots;
 use crate::icons::icon;
 use crate::state::{Picker, Send, Ui};
 use crate::widgets::look::{self, Lift};
 use crate::widgets::{popup, pressable, toast};
 
-/// A menu's width: the least, the thinking's, and the mode's and the model's, whose rows say more of each choice.
+/// A menu's width: the least, and the mode's and the model's, whose rows say more of each choice.
 const MENU_LEAST: f64 = 160.0;
-const MENU_SHORT: f64 = 180.0;
 const MENU_LONG: f64 = 300.0;
+/// How wide the other models' menu is, beside the first.
+const MENU_MORE: f64 = 260.0;
 /// How wide a pill's words may be before they are cut: a long model id's. A short name is never cut.
 const PILL_WORDS: f64 = 200.0;
 
@@ -63,14 +64,13 @@ const MODES: &[(&str, &str)] = &[
 ];
 pub(super) const THINKING: &[&str] = &["default", "off", "low", "medium", "high", "xhigh"];
 
-/// The value of a row that is a heading only (never a level or a model).
+/// The value of a row that is a heading only (never a level or a model), and of the one that opens the other models.
 const HEADING: &str = "\u{0}heading";
+const MORE: &str = "\u{0}more";
 
 /// What the menus say while a turn runs: of the model and the thinking, and of the mode.
 const NEXT_TURN: &str = "Applies to the next turn";
 const NEXT_CALL: &str = "Applies from the agent's next call";
-/// What the model menu says when there is no model.
-const NO_MODEL: &str = "The gateway lists no model.";
 /// What choosing Yolo warns of.
 const YOLO_WARNING: &str = "Yolo mode: edits and commands now run without asking. Choose Ask to be asked again.";
 
@@ -78,9 +78,8 @@ const YOLO_WARNING: &str = "Yolo mode: edits and commands now run without asking
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelRow {
     pub id: String,
-    /// Its window and its longest answer, in tokens.
-    pub context: Option<u64>,
-    pub max_output: Option<u64>,
+    /// The line the menu says under its name, when the session says one.
+    pub description: Option<String>,
     pub tools: bool,
     pub thinking: bool,
     pub vision: bool,
@@ -99,8 +98,7 @@ impl ModelRow {
         let flag = |k: &str, d: bool| v[k].as_bool().unwrap_or(d);
         Some(ModelRow {
             id: v["id"].as_str()?.to_string(),
-            context: v["context"].as_u64(),
-            max_output: v["max_output"].as_u64(),
+            description: v["description"].as_str().map(|d| d.trim().lines().next().unwrap_or("").to_string()),
             tools: flag("tools", true),
             thinking: flag("thinking", true),
             vision: flag("vision", false),
@@ -132,46 +130,14 @@ impl ModelRow {
         self.loaded != Some(false) || self.on_request
     }
 
-    /// What its row says of it, as the old Code Arena's badges.
-    fn badges(&self) -> String {
-        let mut said = Vec::new();
-        match self.loaded {
-            Some(false) if self.on_request => said.push("Loads when asked".to_string()),
-            Some(false) => said.push("Not loaded now".to_string()),
-            _ => {}
+    /// The line under its name in the menu: what the session says of it, else why it cannot be chosen now.
+    fn note(&self) -> String {
+        match (self.description.as_deref(), self.loaded) {
+            (Some(d), _) if !d.is_empty() => d.to_string(),
+            (_, Some(false)) if self.on_request => "Loads when asked".to_string(),
+            (_, Some(false)) => "Not loaded now".to_string(),
+            _ => String::new(),
         }
-        if let Some(c) = self.context {
-            said.push(format!("{} context", tokens(c)));
-        }
-        if let Some(o) = self.max_output {
-            said.push(format!("answers up to {}", tokens(o)));
-        }
-        for (has, word) in [(self.tools, "Tools"), (self.thinking, "Thinks"), (self.vision, "Sees images")] {
-            if has {
-                said.push(word.to_string());
-            }
-        }
-        said.join(" · ")
-    }
-}
-
-/// A count of tokens as a menu says it: 128K, 200K, 1M.
-fn tokens(n: u64) -> String {
-    const K: u64 = 1024;
-    let short = |n: u64, by: u64, unit: &str| {
-        let tenths = (n * 10 + by / 2) / by;
-        if tenths.is_multiple_of(10) {
-            format!("{}{unit}", tenths / 10)
-        } else {
-            format!("{}.{}{unit}", tenths / 10, tenths % 10)
-        }
-    };
-    match n {
-        n if n >= K * K && n.is_multiple_of(K * K) => format!("{}M", n / (K * K)),
-        n if n >= 1_000_000 => short(n, 1_000_000, "M"),
-        n if n >= K && n.is_multiple_of(K) => format!("{}K", n / K),
-        n if n >= 1000 => short(n, 1000, "K"),
-        n => n.to_string(),
     }
 }
 
@@ -187,6 +153,13 @@ pub struct Pickers {
     first: RwSignal<Option<ViewId>>,
     /// Team mode is on, as the session last said.
     team: RwSignal<bool>,
+    /// The models chosen last, the latest first.
+    recent: RwSignal<Vec<String>>,
+    /// The other models' menu is open beside the first, and the row lit in it.
+    more: RwSignal<bool>,
+    more_at: RwSignal<usize>,
+    /// What was typed in the model menu's search field.
+    query: RwSignal<String>,
 }
 
 impl crate::ext::State for Pickers {
@@ -198,6 +171,10 @@ impl crate::ext::State for Pickers {
             pending: ui.scope.create_rw_signal(Vec::new()),
             first: ui.scope.create_rw_signal(None),
             team: ui.scope.create_rw_signal(false),
+            recent: ui.scope.create_rw_signal(Vec::new()),
+            more: ui.scope.create_rw_signal(false),
+            more_at: ui.scope.create_rw_signal(0),
+            query: ui.scope.create_rw_signal(String::new()),
         }
     }
 }
@@ -255,6 +232,25 @@ struct Opt {
     /// The picker the row chooses for, when not the menu's own (the levels under the model menu's models); a row of
     /// a heading only is not enabled.
     of: Option<Picker>,
+    /// What the row is, when it is not a choice.
+    kind: Kind,
+    /// The whole name, for a row whose name is cut (its tooltip); none when it is whole.
+    tip: String,
+}
+
+/// What a row of a menu is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Kind {
+    /// A choice.
+    Choice,
+    /// A heading only.
+    Heading,
+    /// The line between two groups.
+    Line,
+    /// What an empty menu says.
+    Muted,
+    /// The row that opens the other models.
+    More,
 }
 
 /// A name with its first letter a capital, as a menu shows it.
@@ -312,7 +308,7 @@ fn level_options(row: Option<&ModelRow>, theirs: &[String], now: &str) -> Vec<Op
                 ("default", Some(d)) => {
                     format!("Arena's default: {}", row.map(|r| r.level_name(d)).unwrap_or_default())
                 }
-                ("default", None) => "The model's own".to_string(),
+                ("default", None) => String::new(),
                 _ => String::new(),
             };
             Opt {
@@ -321,34 +317,11 @@ fn level_options(row: Option<&ModelRow>, theirs: &[String], now: &str) -> Vec<Op
                 detail,
                 enabled: true,
                 of: Some(Picker::Thinking),
+                kind: Kind::Choice,
+                tip: String::new(),
             }
         })
         .collect()
-}
-
-/// The level in force as the model's pill says it beside the model: its name for the model ("Balanced"); Default by
-/// the level it sends when the session says one. None while the model does not think.
-fn level_shown(row: Option<&ModelRow>, now: &str) -> Option<String> {
-    if row.is_some_and(|r| !r.thinking) {
-        return None;
-    }
-    let level =
-        if now.is_empty() || now == "default" { row.and_then(|r| r.default_thinking.as_deref()) } else { Some(now) };
-    Some(match (level, row) {
-        (Some(l), Some(r)) => r.level_name(l),
-        (Some(l), None) => capital(l),
-        (None, _) => "Default".to_string(),
-    })
-}
-
-/// The model's pill: its id, the level beside it, and "Team" while team mode is on.
-fn model_pill(model: &str, level: Option<String>, team: bool) -> String {
-    let mut words = vec![model.to_string()];
-    words.extend(level);
-    if team {
-        words.push("Team".into());
-    }
-    words.join(" · ")
 }
 
 /// What turning team mode on tells: what it does, and what it costs.
@@ -370,43 +343,9 @@ fn team_rows(ui: Ui, send: &Send) -> Vec<popup::Item> {
     ]
 }
 
-/// The "+" menu's Thinking submenu: the levels, a dot by the one in force (or chosen and waiting); none while the
-/// model does not think. Choosing one is choosing it in the pill.
-fn thinking_rows(ui: Ui, send: &Send) -> Vec<popup::Item> {
-    let me = ui.state::<Pickers>();
-    let model = current(ui, Picker::Model);
-    if !me.infos.with_untracked(|i| thinks(i, &model)) {
-        return Vec::new();
-    }
-    let now = current(ui, Picker::Thinking);
-    let offered = options(ui, Picker::Thinking);
-    // Default alone (a model no level reaches): nothing to choose.
-    if offered.len() < 2 {
-        return Vec::new();
-    }
-    let levels = offered
-        .into_iter()
-        .map(|o| {
-            let send = send.clone();
-            let value = o.value.clone();
-            // Nothing in force said yet is the model's own.
-            let on = o.value == now || (now.is_empty() && o.value == "default");
-            popup::entry(&o.name, move || {
-                if value != current(ui, Picker::Thinking) {
-                    choose(ui, &send, Picker::Thinking, &value);
-                }
-            })
-            .radio(on)
-            .into()
-        })
-        .collect();
-    vec![popup::submenu("Thinking", levels).into()]
-}
-
-/// What it adds to the window's registries, once at start: the Thinking submenu of the toolbar's "+" menu, and Team
-/// Mode.
+/// What it adds to the window's registries, once at start: Team Mode in the toolbar's "+" menu (the thinking is
+/// chosen in the model's menu).
 pub fn register(_ui: Ui, _send: &Send) {
-    slots::add_menu("thinking", 40, |ui, send, _| thinking_rows(ui, send));
     slots::add_menu("team", 41, |ui, send, _| team_rows(ui, send));
 }
 
@@ -424,6 +363,8 @@ fn options(ui: Ui, which: Picker) -> Vec<Opt> {
         detail: detail.to_string(),
         enabled: true,
         of: None,
+        kind: Kind::Choice,
+        tip: String::new(),
     };
     match which {
         Picker::Mode => {
@@ -443,45 +384,95 @@ fn options(ui: Ui, which: Picker) -> Vec<Opt> {
                 .map(|o| Opt { of: None, ..o })
                 .collect()
         }
-        Picker::Model => {
-            let (mut all, now) = (ui.models.get_untracked(), current(ui, Picker::Model));
-            if !now.is_empty() && !all.contains(&now) {
-                all.insert(0, now.clone());
+        Picker::Model => match typed_search(ui) {
+            Some(words) => {
+                rows_of(&model_menu::found(&models_of(ui), &current(ui, Picker::Model), &recent_of(ui), &words))
             }
-            let infos = me.infos.get_untracked();
-            let mut rows = model_options(&all, &infos);
-            // Under the models, the levels of the one in force (none while it does not think).
-            if thinks(&infos, &now) {
-                let row = infos.iter().find(|m| m.id == now);
-                let levels = level_options(row, &me.levels.get_untracked(), &current(ui, Picker::Thinking));
-                if levels.len() > 1 {
-                    rows.push(Opt {
-                        value: HEADING.into(),
-                        name: "Thinking".into(),
-                        detail: String::new(),
-                        enabled: false,
-                        of: Some(Picker::Thinking),
-                    });
-                    rows.extend(levels);
-                }
-            }
-            rows
-        }
+            None => rows_of(&model_menu_of(ui).top),
+        },
     }
 }
 
-/// The model menu's rows: each model with what the session says of it.
-fn model_options(all: &[String], infos: &[ModelRow]) -> Vec<Opt> {
-    all.iter()
+/// The models as the menu takes them: the gateway's, the one in force too even when the gateway did not name it.
+fn models_of(ui: Ui) -> Vec<model_menu::Model> {
+    let (mut all, now) = (ui.models.get_untracked(), current(ui, Picker::Model));
+    if !now.is_empty() && !all.contains(&now) {
+        all.insert(0, now);
+    }
+    let infos = ui.state::<Pickers>().infos.get_untracked();
+    all.into_iter()
         .map(|id| {
-            let info = infos.iter().find(|m| &m.id == id);
-            Opt {
-                value: id.clone(),
-                name: id.clone(),
-                detail: info.map(ModelRow::badges).unwrap_or_default(),
+            let info = infos.iter().find(|m| m.id == id);
+            model_menu::Model {
+                note: info.map(ModelRow::note).unwrap_or_default(),
                 enabled: info.is_none_or(ModelRow::can_choose),
-                of: None,
+                id,
             }
+        })
+        .collect()
+}
+
+fn recent_of(ui: Ui) -> Vec<String> {
+    ui.state::<Pickers>().recent.get_untracked()
+}
+
+/// The model menu's rows: the models, and under them the levels of the model in force while it thinks.
+fn model_menu_of(ui: Ui) -> model_menu::Menu {
+    let me = ui.state::<Pickers>();
+    let (now, infos) = (current(ui, Picker::Model), me.infos.get_untracked());
+    let levels = thinks(&infos, &now).then(|| {
+        let level = current(ui, Picker::Thinking);
+        let rows = level_options(infos.iter().find(|m| m.id == now), &me.levels.get_untracked(), &level)
+            .into_iter()
+            .map(|o| model_menu::Level { value: o.value, name: o.name, note: o.detail })
+            .collect();
+        model_menu::Levels { rows, now: level }
+    });
+    model_menu::build(&models_of(ui), &now, &recent_of(ui), levels.as_ref())
+}
+
+/// The words typed in the model menu's search field, when it has one (a list of more than twelve) and they are not
+/// empty.
+fn typed_search(ui: Ui) -> Option<String> {
+    let typed = ui.state::<Pickers>().query.get_untracked();
+    (searchable(ui) && !typed.trim().is_empty()).then_some(typed)
+}
+
+/// Whether the model menu has a search field.
+fn searchable(ui: Ui) -> bool {
+    let (all, now) = (ui.models.get_untracked(), current(ui, Picker::Model));
+    all.len() + usize::from(!now.is_empty() && !all.contains(&now)) > model_menu::SEARCH_ABOVE
+}
+
+/// The models "More models" opens.
+fn more_options(ui: Ui) -> Vec<Opt> {
+    rows_of(&model_menu_of(ui).more)
+}
+
+/// The menu's rows as the pickers' own (the search field is drawn apart).
+fn rows_of(rows: &[Row]) -> Vec<Opt> {
+    let opt = |value: &str, name: &str, detail: &str, enabled: bool, kind: Kind| Opt {
+        value: value.to_string(),
+        name: name.to_string(),
+        detail: detail.to_string(),
+        enabled,
+        of: None,
+        kind,
+        tip: String::new(),
+    };
+    rows.iter()
+        .filter_map(|r| match r {
+            Row::Search => None,
+            Row::Model { id, name, tip, note, enabled, .. } => {
+                Some(Opt { tip: tip.clone(), ..opt(id, name, note, *enabled, Kind::Choice) })
+            }
+            Row::More { .. } => Some(opt(MORE, "More models", "", true, Kind::More)),
+            Row::Line => Some(opt("", "", "", false, Kind::Line)),
+            Row::Heading(h) => Some(Opt { of: Some(Picker::Thinking), ..opt(HEADING, h, "", false, Kind::Heading) }),
+            Row::Level { value, name, note, .. } => {
+                Some(Opt { of: Some(Picker::Thinking), ..opt(value, name, note, true, Kind::Choice) })
+            }
+            Row::Empty(words) => Some(opt("", words, "", false, Kind::Muted)),
         })
         .collect()
 }
@@ -499,6 +490,9 @@ fn chosen(which: Picker, v: &str) -> serde_json::Value {
 fn choose(ui: Ui, send: &Send, which: Picker, v: &str) {
     if which == Picker::Mode && v == "yolo" && current(ui, which) != "yolo" {
         toast::warning(ui, YOLO_WARNING);
+    }
+    if which == Picker::Model {
+        ui.state::<Pickers>().recent.update(|r| model_menu::remember(r, v));
     }
     // The mode is the session's at once: nothing waits for the turn's end.
     if ui.running.get_untracked() && which != Picker::Mode {
@@ -518,6 +512,21 @@ pub fn shown(ui: Ui, which: Picker) -> String {
 
 /// The rows a quick pick of a picker offers: its own that can be chosen (not the levels under the models).
 fn quick_rows(ui: Ui, which: Picker) -> Vec<Opt> {
+    if which == Picker::Model {
+        // Every model, in the order the menu lists them (the ones used last first).
+        let rows: Vec<Row> = model_menu::ordered(&models_of(ui), &current(ui, which), &recent_of(ui))
+            .into_iter()
+            .map(|m| Row::Model {
+                name: model_menu::clip(&m.id),
+                tip: String::new(),
+                id: m.id,
+                note: m.note,
+                checked: false,
+                enabled: m.enabled,
+            })
+            .collect();
+        return rows_of(&rows).into_iter().filter(|o| o.enabled).collect();
+    }
     options(ui, which).into_iter().filter(|o| o.enabled && o.of.is_none()).collect()
 }
 
@@ -575,12 +584,24 @@ fn picker_of(name: &str) -> Option<Picker> {
     }
 }
 
-/// One of the input's pickers, as VS Code's chat input has them: what is in force and a chevron, opening its menu
-/// over itself. They open while a turn runs too: the choice applies to the next turn. The thinking pill is there
-/// only as `thinking_shown` says; the mode that lets everything run is red, the read-only one in the accent.
+/// One of the input's pickers: what is in force and a chevron, opening its menu over itself. They open while a turn
+/// runs too: the choice applies to the next turn. The model's button is its name and a small chevron (the level of
+/// thinking is chosen in its menu); the name gives way on a narrow pane but is never cut below eight characters. The
+/// mode that lets everything run is red, the read-only one in the accent.
 pub(super) fn pill(ui: Ui, which: Picker, anchor: RwSignal<Rect>) -> impl IntoView {
     let t = ui.colors;
     let me = ui.state::<Pickers>();
+    // What the model's name always keeps: eight characters (or the whole name, when it is shorter), measured when the
+    // model changes and not when the button is drawn.
+    let least = create_memo(move |_| {
+        if which != Picker::Model {
+            return 0.0;
+        }
+        let eight = "n".repeat(model_menu::BUTTON_LEAST);
+        let name = model_menu::button_words(&current(ui, which));
+        let words = if name.chars().count() < model_menu::BUTTON_LEAST { name } else { eight };
+        crate::widgets::text_width(&words, look::TEXT_SM)
+    });
     let view = h_stack((
         label(move || {
             let now = current(ui, which);
@@ -588,15 +609,11 @@ pub(super) fn pill(ui: Ui, which: Picker, anchor: RwSignal<Rect>) -> impl IntoVi
                 Picker::Mode if now.is_empty() => "Agent".to_string(),
                 Picker::Thinking if now.is_empty() => "Thinking".to_string(),
                 Picker::Thinking => format!("Thinking: {}", capital(&now)),
-                Picker::Model => {
-                    let level =
-                        me.infos.with(|i| level_shown(i.iter().find(|m| m.id == now), &current(ui, Picker::Thinking)));
-                    model_pill(&now, level, me.team.get())
-                }
+                Picker::Model => model_menu::button_words(&now),
                 _ => named(which, &now),
             }
         })
-        .style(|s| s.min_width(0.0).max_width(PILL_WORDS).text_ellipsis()),
+        .style(move |s| s.min_width(least.get()).max_width(PILL_WORDS).text_ellipsis()),
         // Chosen while a turn runs: it waits for the next turn.
         icon("watch", 12.0)
             .style(move |s| s.apply_if(me.pending.with(|p| pending_of(p, which).is_none()), |s| s.hide())),
@@ -613,21 +630,22 @@ pub(super) fn pill(ui: Ui, which: Picker, anchor: RwSignal<Rect>) -> impl IntoVi
             return;
         }
         let now = current(ui, which);
-        ui.picker_at.set(options(ui, which).iter().position(|o| o.value == now).unwrap_or(0));
+        me.more.set(false);
+        me.query.set(String::new());
+        ui.picker_at.set(options(ui, which).iter().position(|o| o.value == now && o.kind == Kind::Choice).unwrap_or(0));
         anchor.set(id.layout_rect());
         ui.picker.set(Some(which));
     })
     .style(move |s| {
         let c = t.get();
         let now = current(ui, which);
-        // The level is said in the model's pill: the thinking's own is drawn only by a face that asks for it.
         let hidden = which == Picker::Thinking;
         let lit = ui.picker.get() == Some(which);
         let s = s
             .gap(2.0)
             .items_center()
-            // The toolbar wraps before a pill gives way: only one wider than the whole row is cut.
-            .min_width(0.0)
+            // The toolbar wraps before a pill gives way; the model's name is never cut below `least`.
+            .min_width(if which == Picker::Model { least.get() + 2.0 * 6.0 + 2.0 + 12.0 } else { 0.0 })
             .padding_horiz(6.0)
             .height(look::H_MD)
             .border_radius(look::R_MD)
@@ -647,19 +665,152 @@ fn named(which: Picker, v: &str) -> String {
     if which == Picker::Model { v.to_string() } else { capital(v) }
 }
 
-/// The open picker's menu, as VS Code's: 26 px items, a check by the one in force and what each is said of dimmed
-/// beside it, in a layer over the whole view (so every item is within the view's bounds and takes the pointer),
-/// placed over the pill that opened it, and a note under them while a turn runs. The menu takes the keys while it
-/// is open (the arrows, Enter, Escape) and closes on a press anywhere else: in the view, on the layer; elsewhere in
-/// the window, by losing the keys. `frame` is the view, whose place in the window is the layer's (a hidden layer
-/// has none), and `back` the input, which the keys go back to.
+/// A row of an open menu, drawn: the check's room, the name (bold for a model) with the line under it, and the arrow
+/// of the row that opens the other models. A divider, a heading and the words of an empty menu are not rows to
+/// choose. `fly` is a row of the other models' menu, which has its own lit row.
+fn row_view(ui: Ui, pick: Rc<dyn Fn(Picker, Opt)>, n: usize, which: Picker, o: Opt, fly: bool) -> AnyView {
+    let t = ui.colors;
+    let me = ui.state::<Pickers>();
+    match o.kind {
+        Kind::Line => {
+            return empty()
+                .style(move |s| {
+                    let c = t.get();
+                    s.height(1.0).margin_vert(4.0).margin_horiz(4.0).background(c.menu_separator)
+                })
+                .into_any();
+        }
+        Kind::Heading | Kind::Muted => {
+            let name = o.name.clone();
+            return label(move || name.clone())
+                .style(move |s| {
+                    let c = t.get();
+                    s.padding_horiz(14.0)
+                        .padding_vert(4.0)
+                        .font_size(look::TEXT_SM)
+                        .color(c.desc)
+                        .apply_if(o.kind == Kind::Muted, |s| s.padding_vert(6.0))
+                })
+                .into_any();
+        }
+        _ => {}
+    }
+    let at = if fly { me.more_at } else { ui.picker_at };
+    let (value, enabled, kind, tip) = (o.value.clone(), o.enabled, o.kind, o.tip.clone());
+    let (name, detail, tint) = (o.name.clone(), o.detail.clone(), tone(which, &o.value));
+    // A level under the models is checked as the thinking in force is.
+    let checks = o.of.unwrap_or(which);
+    let no_detail = o.detail.is_empty();
+    // A model's name is bold; a mode's or a level's is plain, and what is said of a mode wraps (read whole before it
+    // is chosen) while a model's line is one line.
+    let model = which == Picker::Model && o.of.is_none() && kind == Kind::Choice;
+    let one_line = which == Picker::Model;
+    let row = h_stack((
+        // The check's room is kept on every row, so the names stand level.
+        container(
+            icon("check", 16.0)
+                .style(move |s| s.apply_if(kind != Kind::Choice || current(ui, checks) != value, |s| s.hide())),
+        )
+        .style(|s| s.width(16.0).height(16.0).flex_shrink(0.0_f32)),
+        v_stack((
+            label(move || name.clone()).style(move |s| {
+                let c = t.get();
+                let lit = at.get() == n && enabled;
+                s.min_width(0.0)
+                    .text_ellipsis()
+                    .apply_if(model, |s| s.font_weight(floem::text::Weight::SEMIBOLD))
+                    .apply_if(!lit, |s| s.color(tone_color(&c, tint, c.menu_fg)))
+            }),
+            label(move || detail.clone()).style(move |s| {
+                let c = t.get();
+                let lit = at.get() == n && enabled;
+                s.width_full()
+                    .min_width(0.0)
+                    .font_size(look::TEXT_SM)
+                    .line_height(1.35)
+                    .apply_if(one_line, |s| s.text_ellipsis())
+                    .apply_if(!one_line, |s| s.text_overflow(TextOverflow::Wrap))
+                    .apply_if(!lit, |s| s.color(c.desc))
+                    .apply_if(no_detail, |s| s.hide())
+            }),
+        ))
+        .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0).gap(1.0)),
+        icon("chevron-right", 14.0).style(move |s| s.apply_if(kind != Kind::More, |s| s.hide())),
+    ))
+    // On the press: a press takes the keys from the menu, and so would close it before a click.
+    .on_event_stop(EventListener::PointerDown, {
+        let o = o.clone();
+        move |_| pick(which, o.clone())
+    })
+    .on_event_cont(EventListener::PointerEnter, move |_| {
+        if !fly {
+            // The other models' menu opens by the row that holds them, and closes as the pointer goes to another.
+            me.more.set(kind == Kind::More && enabled);
+        }
+        if enabled {
+            at.set(n)
+        }
+    })
+    .style(move |s| {
+        let c = t.get();
+        let s = s
+            .min_height(look::ROW_MENU)
+            .items_start()
+            .gap(6.0)
+            .padding_horiz(6.0)
+            .padding_vert(4.0)
+            .margin_horiz(4.0)
+            .border_radius(look::R_SM)
+            .color(c.menu_fg);
+        if enabled {
+            s.cursor(CursorStyle::Pointer)
+                .apply_if(at.get() == n, |s| s.background(c.menu_selected).color(c.menu_selected_fg))
+        } else {
+            s.color(crate::widgets::mix(c.menu_fg, c.menu_bg, 0.6))
+        }
+    });
+    // A name that is cut says itself whole when the pointer rests on its row.
+    if tip.is_empty() {
+        row.into_any()
+    } else {
+        crate::widgets::tip::tooltip(row, move || {
+            label({
+                let tip = tip.clone();
+                move || tip.clone()
+            })
+        })
+        .into_any()
+    }
+}
+
+/// The open picker's menu: 26 px items, a check by the one in force and what each is said of dimmed beside it, in a
+/// layer over the whole view (so every item is within the view's bounds and takes the pointer), placed over the
+/// button that opened it, and a note under them while a turn runs. The model's menu has a search field when its list
+/// is longer than twelve, and opens the models past five in a menu beside it. The menu takes the keys while it is
+/// open (the arrows, Enter, Escape; Right opens the other models and Left or Escape closes them) and closes on a press
+/// anywhere else: in the view, on the layer; elsewhere in the window, by losing the keys. `frame` is the view, whose
+/// place in the window is the layer's (a hidden layer has none), and `back` the input, which the keys go back to.
 pub(super) fn menu(ui: Ui, send: Send, anchor: RwSignal<Rect>, frame: ViewId, back: ViewId) -> impl IntoView {
     let t = ui.colors;
+    let me = ui.state::<Pickers>();
     let close = move || {
+        me.more.set(false);
+        me.query.set(String::new());
         ui.picker.set(None);
         back.request_focus();
     };
     let pick: Rc<dyn Fn(Picker, Opt)> = Rc::new(move |which, o| {
+        match o.kind {
+            Kind::More => {
+                if o.enabled {
+                    me.more_at.set(0);
+                    me.more.set(true);
+                }
+                return;
+            }
+            Kind::Heading | Kind::Line | Kind::Muted => return,
+            Kind::Choice => {}
+        }
         let which = o.of.unwrap_or(which);
         if o.enabled && o.value != current(ui, which) {
             close();
@@ -671,159 +822,224 @@ pub(super) fn menu(ui: Ui, send: Send, anchor: RwSignal<Rect>, frame: ViewId, ba
     // How wide the open menu is, and where it stands from the view's left.
     let place = move || {
         let (pill, view) = (anchor.get(), frame.layout_rect());
-        let want = match ui.picker.get() {
-            Some(Picker::Thinking) => MENU_SHORT,
-            _ => MENU_LONG,
-        };
-        placed(pill.x0 - view.x0, view.width(), want)
+        placed(pill.x0 - view.x0, view.width(), MENU_LONG)
     };
     let across = move || place().1;
-    let items = {
-        let pick = pick.clone();
+    let rows_of_menu = |fly: bool, pick: Rc<dyn Fn(Picker, Opt)>| {
         dyn_stack(
             move || {
                 let which = ui.picker.get();
-                let all = which.map(|w| options(ui, w)).unwrap_or_default();
+                // Typing in the search field makes the rows again.
+                let _ = me.query.get();
+                let all = match which {
+                    Some(Picker::Model) if fly => {
+                        if me.more.get() {
+                            more_options(ui)
+                        } else {
+                            Vec::new()
+                        }
+                    }
+                    Some(w) if !fly => options(ui, w),
+                    _ => Vec::new(),
+                };
                 all.into_iter().enumerate().filter_map(|(n, o)| Some((n, which?, o))).collect::<Vec<_>>()
             },
             |item: &(usize, Picker, Opt)| item.clone(),
-            move |(n, which, o): (usize, Picker, Opt)| {
-                let (pick, value, enabled) = (pick.clone(), o.value.clone(), o.enabled);
-                let (name, detail, tint) = (o.name.clone(), o.detail.clone(), tone(which, &o.value));
-                // A level under the models is checked as the thinking in force is.
-                let checks = o.of.unwrap_or(which);
-                let no_detail = o.detail.is_empty();
-                h_stack((
-                    // The check's room is kept on every row, so the names stand level.
-                    container(
-                        icon("check", 16.0).style(move |s| s.apply_if(current(ui, checks) != value, |s| s.hide())),
-                    )
-                    .style(|s| s.width(16.0).height(16.0).flex_shrink(0.0_f32)),
-                    v_stack((
-                        label(move || name.clone()).style(move |s| {
-                            let c = t.get();
-                            let lit = ui.picker_at.get() == n && enabled;
-                            s.apply_if(!lit, |s| s.color(tone_color(&c, tint, c.menu_fg)))
-                        }),
-                        // What a mode lets run is read whole before it is chosen: it wraps, never cut.
-                        label(move || detail.clone()).style(move |s| {
-                            let c = t.get();
-                            let lit = ui.picker_at.get() == n && enabled;
-                            s.width_full()
-                                .min_width(0.0)
-                                .font_size(look::TEXT_SM)
-                                .line_height(1.35)
-                                .text_overflow(TextOverflow::Wrap)
-                                .apply_if(!lit, |s| s.color(c.desc))
-                                .apply_if(no_detail, |s| s.hide())
-                        }),
-                    ))
-                    .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0).gap(1.0)),
-                ))
-                // On the press: a press takes the keys from the menu, and so would close it before a click.
-                .on_event_stop(EventListener::PointerDown, move |_| pick(which, o.clone()))
-                .on_event_cont(EventListener::PointerEnter, move |_| {
-                    if enabled {
-                        ui.picker_at.set(n)
-                    }
-                })
-                .style(move |s| {
-                    let c = t.get();
-                    let s = s
-                        .min_height(look::ROW_MENU)
-                        .items_start()
-                        .gap(6.0)
-                        .padding_horiz(6.0)
-                        .padding_vert(4.0)
-                        .margin_horiz(4.0)
-                        .border_radius(look::R_SM)
-                        .color(c.menu_fg);
-                    if enabled {
-                        s.cursor(CursorStyle::Pointer).apply_if(ui.picker_at.get() == n, |s| {
-                            s.background(c.menu_selected).color(c.menu_selected_fg)
-                        })
-                    } else {
-                        s.color(crate::widgets::mix(c.menu_fg, c.menu_bg, 0.6))
-                    }
-                })
-            },
+            move |(n, which, o): (usize, Picker, Opt)| row_view(ui, pick.clone(), n, which, o, fly),
         )
-        .style(move |s| s.flex_col().width(across() - 2.0).padding_vert(4.0))
+        .style(move |s| s.flex_col().width(if fly { MENU_MORE - 2.0 } else { across() - 2.0 }).padding_vert(4.0))
     };
+    let items = rows_of_menu(false, pick.clone());
+    let more_items = rows_of_menu(true, pick.clone());
+    // The row the arrows go to from the lit one, in the menu that has them (the other models', while it is open).
     let step = move |by: isize| {
-        let all = ui.picker.get_untracked().map(|w| options(ui, w)).unwrap_or_default();
-        let at = ui.picker_at.get_untracked();
-        if let Some(next) = stepped(&all, at, by) {
-            ui.picker_at.set(next);
+        let Some(which) = ui.picker.get_untracked() else { return };
+        let (all, at) = if which == Picker::Model && me.more.get_untracked() {
+            (more_options(ui), me.more_at)
+        } else {
+            (options(ui, which), ui.picker_at)
+        };
+        if let Some(next) = stepped(&all, at.get_untracked(), by) {
+            at.set(next);
         }
     };
-    // The note under the rows: there is no model, or when what is chosen now applies (the mode's from the next call,
-    // the rest's at the turn's end).
-    let foot = label(move || {
-        if ui.picker.get() == Some(Picker::Model) && ui.models.get().is_empty() {
-            NO_MODEL.to_string()
-        } else if ui.picker.get() == Some(Picker::Mode) {
-            NEXT_CALL.to_string()
-        } else {
-            NEXT_TURN.to_string()
-        }
-    })
+    // The search field: there only for a list of more than twelve models.
+    let search = text_input(me.query).placeholder("Search models").style(move |s| {
+        let c = t.get();
+        let on = ui.picker.get() == Some(Picker::Model) && ui.models.with(|m| m.len()) > model_menu::SEARCH_ABOVE;
+        let s = s
+            .margin_horiz(8.0)
+            .margin_top(4.0)
+            .margin_bottom(2.0)
+            .height(look::H_MD)
+            .padding_horiz(6.0)
+            .border(1.0)
+            .border_radius(look::R_SM)
+            .border_color(c.input_border)
+            .background(c.input_bg)
+            .color(c.input_fg)
+            .cursor_color(floem::peniko::Brush::Solid(c.cursor))
+            .apply_if(!on, |s| s.hide());
+        crate::widgets::steady_input(s, c.input_bg, Some(c.focus))
+    });
+    let search_id = search.id();
+    // Typing lights the first row found.
+    create_effect(move |_| {
+        let _ = me.query.get();
+        floem::reactive::untrack(|| {
+            if ui.picker.get_untracked() == Some(Picker::Model) {
+                let all = options(ui, Picker::Model);
+                ui.picker_at.set(stepped(&all, all.len().saturating_sub(1), 1).unwrap_or(0));
+            }
+        });
+    });
+    // The note under the rows while a turn runs: when what is chosen now applies (the mode's from the next call, the
+    // rest's at the turn's end).
+    let foot = label(
+        move || {
+            if ui.picker.get() == Some(Picker::Mode) { NEXT_CALL.to_string() } else { NEXT_TURN.to_string() }
+        },
+    )
     .style(move |s| {
         let c = t.get();
-        let none = ui.picker.get() == Some(Picker::Model) && ui.models.get().is_empty();
         s.padding_horiz(10.0)
             .padding_vert(5.0)
             .font_size(12.0)
             .color(c.desc)
             .border_top(1.0)
             .border_color(c.menu_separator)
-            .apply_if(!none && !ui.running.get(), |s| s.hide())
+            .apply_if(!ui.running.get(), |s| s.hide())
     });
     let behind = empty().on_event_stop(EventListener::PointerDown, move |_| close()).style(|s| s.size_full());
-    let list = v_stack((scroll(items).style(|s| s.min_height(0.0).flex_shrink(1.0_f32)), foot))
-        .keyboard_navigable()
-        .on_key_down(Key::Named(NamedKey::Escape), |_| true, move |_| close())
-        .on_key_down(Key::Named(NamedKey::ArrowDown), |_| true, move |_| step(1))
-        .on_key_down(Key::Named(NamedKey::ArrowUp), |_| true, move |_| step(-1))
-        .on_key_down(
-            Key::Named(NamedKey::Enter),
-            |_| true,
-            move |_| {
-                if let Some(which) = ui.picker.get_untracked()
-                    && let Some(o) = options(ui, which).get(ui.picker_at.get_untracked())
-                {
-                    pick(which, o.clone());
-                }
-            },
-        )
-        .on_event_cont(EventListener::FocusLost, move |_| ui.picker.set(None))
-        .style(move |s| {
-            let c = t.get();
-            let (pill, view) = (anchor.get(), frame.layout_rect());
-            let (left, width) = place();
-            let s = s
-                .position(Position::Absolute)
-                .inset_left(left)
-                .inset_bottom(view.y1 - pill.y0 + 4.0)
-                .width(width)
-                .max_height((pill.y0 - view.y0 - 12.0).clamp(60.0, 360.0))
-                .border(1.0)
-                .border_color(c.menu_border)
-                .border_radius(look::R_LG)
-                .background(c.menu_bg)
-                .font_size(look::TEXT)
-                .selectable(false);
-            look::lift(s, &c, Lift::Menu)
-        });
+    // The keys, for the menu and for its search field (which takes the keys of its own, so they are given to it too).
+    let keys = Keys {
+        down: Rc::new(move || step(1)),
+        up: Rc::new(move || step(-1)),
+        escape: Rc::new(move || {
+            // The other models' menu closes first, then this one.
+            if me.more.get_untracked() { me.more.set(false) } else { close() }
+        }),
+        right: Rc::new(move || {
+            if ui.picker.get_untracked() == Some(Picker::Model)
+                && !me.more.get_untracked()
+                && let Some(o) = options(ui, Picker::Model).get(ui.picker_at.get_untracked())
+                && o.kind == Kind::More
+            {
+                me.more_at.set(0);
+                me.more.set(true);
+            }
+        }),
+        left: Rc::new(move || me.more.set(false)),
+        enter: Rc::new(move || {
+            let Some(which) = ui.picker.get_untracked() else { return };
+            let (all, at) = if which == Picker::Model && me.more.get_untracked() {
+                (more_options(ui), me.more_at)
+            } else {
+                (options(ui, which), ui.picker_at)
+            };
+            if let Some(o) = all.get(at.get_untracked()) {
+                pick(which, o.clone());
+            }
+        }),
+    };
+    let search = with_keys(search, &keys);
+    let list = with_keys(
+        v_stack((search, scroll(items).style(|s| s.min_height(0.0).flex_shrink(1.0_f32)), foot)).keyboard_navigable(),
+        &keys,
+    )
+    .on_event_cont(EventListener::FocusLost, move |_| close())
+    .style(move |s| {
+        let c = t.get();
+        let (pill, view) = (anchor.get(), frame.layout_rect());
+        let (left, width) = place();
+        let s = s
+            .position(Position::Absolute)
+            .inset_left(left)
+            .inset_bottom(view.y1 - pill.y0 + 4.0)
+            .width(width)
+            .max_height((pill.y0 - view.y0 - 12.0).clamp(60.0, 360.0))
+            .border(1.0)
+            .border_color(c.menu_border)
+            .border_radius(look::R_LG)
+            .background(c.menu_bg)
+            .font_size(look::TEXT)
+            .selectable(false);
+        look::lift(s, &c, Lift::Menu)
+    });
     let id = list.id();
     create_effect(move |_| {
         if ui.picker.get().is_some() {
-            id.request_focus();
+            if ui.picker.get() == Some(Picker::Model) && ui.models.with(|m| m.len()) > model_menu::SEARCH_ABOVE {
+                search_id.request_focus();
+            } else {
+                id.request_focus();
+            }
         }
     });
-    stack((behind, list)).style(move |s| {
+    // The other models' menu: beside the first (at its left when there is no room at its right, over it when the
+    // pane is too narrow for both), its last row level with the first menu's.
+    let beside = scroll(more_items).style(move |s| {
+        let c = t.get();
+        let (pill, view) = (anchor.get(), frame.layout_rect());
+        let (left, width) = place();
+        let (x, wide) = fly_at(left, width, view.width());
+        let s = s
+            .position(Position::Absolute)
+            .inset_left(x)
+            .inset_bottom(view.y1 - pill.y0 + 4.0)
+            .width(wide)
+            .max_height((pill.y0 - view.y0 - 12.0).clamp(60.0, 360.0))
+            .border(1.0)
+            .border_color(c.menu_border)
+            .border_radius(look::R_LG)
+            .background(c.menu_bg)
+            .font_size(look::TEXT)
+            .selectable(false)
+            .apply_if(!(ui.picker.get() == Some(Picker::Model) && me.more.get()), |s| s.hide());
+        look::lift(s, &c, Lift::Menu)
+    });
+    stack((behind, list, beside)).style(move |s| {
         s.position(Position::Absolute).inset(0.0).z_index(100).apply_if(ui.picker.get().is_none(), |s| s.hide())
     })
+}
+
+/// What the keys of an open menu do.
+struct Keys {
+    up: Rc<dyn Fn()>,
+    down: Rc<dyn Fn()>,
+    left: Rc<dyn Fn()>,
+    right: Rc<dyn Fn()>,
+    enter: Rc<dyn Fn()>,
+    escape: Rc<dyn Fn()>,
+}
+
+/// A view that takes the menu's keys.
+fn with_keys<V: View + 'static>(view: V, keys: &Keys) -> V {
+    let k = |f: &Rc<dyn Fn()>| {
+        let f = f.clone();
+        move |_: &floem::event::Event| f()
+    };
+    view.on_key_down(Key::Named(NamedKey::Escape), |_| true, k(&keys.escape))
+        .on_key_down(Key::Named(NamedKey::ArrowDown), |_| true, k(&keys.down))
+        .on_key_down(Key::Named(NamedKey::ArrowUp), |_| true, k(&keys.up))
+        .on_key_down(Key::Named(NamedKey::ArrowRight), |_| true, k(&keys.right))
+        .on_key_down(Key::Named(NamedKey::ArrowLeft), |_| true, k(&keys.left))
+        .on_key_down(Key::Named(NamedKey::Enter), |_| true, k(&keys.enter))
+}
+
+/// Where the other models' menu stands, and how wide it is, from the view's left: beside the first menu (which stands
+/// at `left`, `width` across) at its right; at its left when there is no room at the right; over it when there is
+/// room at neither.
+fn fly_at(left: f64, width: f64, view: f64) -> (f64, f64) {
+    let wide = MENU_MORE.min(view - 2.0 * look::GAP_LG).max(MENU_LEAST);
+    let right = left + width - 2.0;
+    if right + wide <= view - look::GAP_LG {
+        (right, wide)
+    } else if left - wide + 2.0 >= look::GAP_LG {
+        (left - wide + 2.0, wide)
+    } else {
+        ((view - wide) / 2.0, wide)
+    }
 }
 
 /// Where a menu that wants to be `want` across stands in a view `view` across, from the view's left, and how wide it
@@ -923,37 +1139,36 @@ mod tests {
     }
 
     #[test]
-    fn a_count_of_tokens_is_said_short() {
-        assert_eq!(tokens(131072), "128K");
-        assert_eq!(tokens(200000), "200K");
-        assert_eq!(tokens(1048576), "1M");
-        assert_eq!(tokens(1_000_000), "1M");
-        assert_eq!(tokens(32768), "32K");
-        assert_eq!(tokens(8192), "8K");
-        assert_eq!(tokens(1500), "1.5K");
-        assert_eq!(tokens(512), "512");
-    }
-
-    #[test]
-    fn a_models_row_says_what_the_session_knows_of_it() {
-        let m = ModelRow::from_json(&json!({"id": "qwen", "context": 131072, "max_output": 16384, "vision": true}))
-            .expect("a row");
-        assert_eq!(m.badges(), "128K context · answers up to 16K · Tools · Thinks · Sees images");
+    fn a_models_line_is_what_the_session_says_of_it_or_why_it_cannot_be_chosen() {
+        let m =
+            ModelRow::from_json(&json!({"id": "qwen", "description": "  Fast and cheap\nsecond line", "vision": true}))
+                .expect("a row");
+        assert_eq!(m.note(), "Fast and cheap", "the first line, trimmed");
         assert!(m.can_choose());
         let cold = ModelRow::from_json(&json!({"id": "big", "tools": false, "thinking": false, "loaded": false}))
             .expect("a row");
-        assert_eq!((cold.badges().as_str(), cold.can_choose()), ("Not loaded now", false));
+        assert_eq!((cold.note().as_str(), cold.can_choose()), ("Not loaded now", false));
         let lazy = ModelRow { on_request: true, ..cold.clone() };
-        assert_eq!((lazy.badges().as_str(), lazy.can_choose()), ("Loads when asked", true));
+        assert_eq!((lazy.note().as_str(), lazy.can_choose()), ("Loads when asked", true));
+        let plain = ModelRow::from_json(&json!({"id": "x", "context": 131072, "max_output": 4096})).expect("a row");
+        assert_eq!(plain.note(), "", "what the window holds is not said under a name");
         assert!(ModelRow::from_json(&json!({"context": 1})).is_none(), "a row has an id");
     }
 
     #[test]
-    fn a_model_the_session_does_not_describe_has_no_badges_and_may_be_chosen() {
-        let infos = [ModelRow { id: "cold".into(), loaded: Some(false), ..Default::default() }];
-        let rows = model_options(&["cold".into(), "other".into()], &infos);
-        assert_eq!((rows[0].enabled, rows[0].detail.as_str()), (false, "Not loaded now"));
-        assert_eq!((rows[1].enabled, rows[1].detail.as_str()), (true, ""));
+    fn a_model_the_session_does_not_describe_has_no_line_and_may_be_chosen() {
+        let ui = Ui::new();
+        ui.state::<Pickers>().infos.set(vec![ModelRow {
+            id: "cold".into(),
+            loaded: Some(false),
+            ..Default::default()
+        }]);
+        ui.models.set(vec!["cold".into(), "other".into()]);
+        ui.model.set("other".into());
+        let rows = options(ui, Picker::Model);
+        let said: Vec<(&str, bool, &str)> =
+            rows[..2].iter().map(|o| (o.name.as_str(), o.enabled, o.detail.as_str())).collect();
+        assert_eq!(said, [("other", true, ""), ("cold", false, "Not loaded now")]);
     }
 
     #[test]
@@ -1019,27 +1234,18 @@ mod tests {
     }
 
     #[test]
-    fn the_model_pill_says_the_level_by_the_models_names_for_it_and_team_mode() {
-        let arena = ModelRow::from_json(&json!({"id": "qwen", "levels": [{"level": "xhigh", "label": "Deep think"},
-            {"level": "medium", "label": "Balanced"}, {"level": "off", "label": "No thinking"}],
-            "default_thinking": "medium"}))
+    fn the_models_button_is_its_name_whole_and_the_level_is_chosen_in_its_menu() {
+        assert_eq!(model_menu::button_words("qwen"), "qwen");
+        assert_eq!(model_menu::button_words(""), "Model");
+        let arena = ModelRow::from_json(&json!({"id": "qwen", "levels": [{"level": "xhigh", "label": "Deep think"}],
+            "default_thinking": "xhigh"}))
         .expect("a row");
-        assert_eq!(level_shown(Some(&arena), "default").as_deref(), Some("Balanced"), "Default by what it sends");
-        assert_eq!(level_shown(Some(&arena), "").as_deref(), Some("Balanced"));
-        assert_eq!(level_shown(Some(&arena), "xhigh").as_deref(), Some("Deep think"));
-        assert_eq!(level_shown(Some(&arena), "high").as_deref(), Some("High"), "a level it has no name for");
-        let own = ModelRow::from_json(&json!({"id": "claude", "levels": [{"level": "low"}]})).expect("a row");
-        assert_eq!(level_shown(Some(&own), "default").as_deref(), Some("Default"));
-        let plain = ModelRow::from_json(&json!({"id": "small", "thinking": false})).expect("a row");
-        assert_eq!(level_shown(Some(&plain), "high"), None, "a model that does not think says no level");
-        assert_eq!(level_shown(None, "low").as_deref(), Some("Low"));
-        assert_eq!(model_pill("qwen", Some("Balanced".into()), false), "qwen · Balanced");
-        assert_eq!(model_pill("qwen", Some("Balanced".into()), true), "qwen · Balanced · Team");
-        assert_eq!(model_pill("small", None, false), "small");
+        assert_eq!(arena.level_name("xhigh"), "Deep think");
+        assert_eq!(arena.level_name("high"), "High", "a level it has no name for");
     }
 
     #[test]
-    fn the_model_menu_lists_the_levels_of_the_model_in_force_under_the_models() {
+    fn the_arrows_pass_over_the_divider_and_the_heading_and_the_quick_pick_lists_models_only() {
         let ui = Ui::new();
         let me = ui.state::<Pickers>();
         me.infos.set(vec![
@@ -1052,32 +1258,139 @@ mod tests {
         ui.model.set("qwen".into());
         ui.thinking.set("off".into());
         let rows = options(ui, Picker::Model);
-        let said: Vec<(&str, bool, Option<Picker>)> = rows.iter().map(|o| (o.name.as_str(), o.enabled, o.of)).collect();
-        assert_eq!(
-            said,
-            [
-                ("qwen", true, None),
-                ("small", true, None),
-                ("Thinking", false, Some(Picker::Thinking)),
-                ("Default", true, Some(Picker::Thinking)),
-                ("Deep think", true, Some(Picker::Thinking)),
-                ("No thinking", true, Some(Picker::Thinking)),
-            ]
-        );
-        assert_eq!(rows[3].detail, "Arena's default: Deep think");
-        // The status bar's quick pick of the model offers the models alone.
+        assert_eq!(rows[4].detail, "Arena's default: Deep think");
         let quick: Vec<String> = quick_rows(ui, Picker::Model).into_iter().map(|o| o.value).collect();
-        assert_eq!(quick, ["qwen", "small"]);
-        // The arrows pass over the heading.
-        assert_eq!(stepped(&rows, 1, 1), Some(3));
-        ui.model.set("small".into());
-        assert_eq!(options(ui, Picker::Model).len(), 2, "no levels while the model does not think");
-        // A model that offers no level: Default alone, and no heading for it.
+        assert_eq!(quick, ["qwen", "small"], "the quick pick has the models alone");
+        // From the last model the arrows go to Default, over the divider and the heading.
+        assert_eq!(stepped(&rows, 1, 1), Some(4));
+        assert_eq!(stepped(&rows, 4, -1), Some(1));
+        // A model that offers no level: Default alone, and no section for it.
         me.infos.set(vec![ModelRow::from_json(&json!({"id": "deepseek:chat", "levels": []})).expect("a row")]);
         ui.model.set("deepseek:chat".into());
         ui.thinking.set("default".into());
         assert_eq!(options(ui, Picker::Model).len(), 3, "the two models and the one in force");
         assert_eq!(options(ui, Picker::Thinking).iter().map(|o| o.value.as_str()).collect::<Vec<_>>(), ["default"]);
+    }
+
+    #[test]
+    fn the_other_models_menu_stands_beside_the_first_or_over_it_in_a_narrow_pane() {
+        // Room at the right: beside it.
+        assert_eq!(fly_at(20.0, 300.0, 700.0), (318.0, MENU_MORE));
+        // No room at the right: at its left.
+        assert_eq!(fly_at(300.0, 300.0, 620.0), (42.0, MENU_MORE));
+        // A narrow pane: over it, inside the pane.
+        let (x, w) = fly_at(12.0, 300.0, 340.0);
+        assert!(x >= 12.0 && x + w <= 340.0 - 12.0 + 0.001, "{x} {w}");
+    }
+
+    #[test]
+    fn a_choice_made_in_the_model_menu_is_the_one_used_last_and_stands_first() {
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        let names: Vec<String> = (1..=8).map(|n| format!("m{n}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        menu_of(ui, &refs, "m1", names.iter().map(|n| plain(n)).collect());
+        choose(ui, &send, Picker::Model, "m7");
+        ui.model.set("m7".into());
+        assert_eq!(menu_shape(ui)[..3], ["\u{2713} m7", "m1", "m2"]);
+        let quick: Vec<String> = quick_rows(ui, Picker::Model).into_iter().map(|o| o.value).collect();
+        assert_eq!(quick, ["m7", "m1", "m2", "m3", "m4", "m5", "m6", "m8"]);
+    }
+
+    /// The model menu's rows as a person reads them: a check before the one in force, "---" for a divider, "#" for a
+    /// heading, "> " for the row that opens the other models, and the words of an empty menu.
+    fn menu_shape(ui: Ui) -> Vec<String> {
+        options(ui, Picker::Model)
+            .iter()
+            .map(|o| match o.kind {
+                Kind::Line => "---".to_string(),
+                Kind::Heading => format!("#{}", o.name),
+                Kind::Muted | Kind::More => o.name.clone(),
+                Kind::Choice => {
+                    let on = o.enabled && current(ui, o.of.unwrap_or(Picker::Model)) == o.value;
+                    format!("{}{}", if on { "\u{2713} " } else { "" }, o.name)
+                }
+            })
+            .collect()
+    }
+
+    fn more_shape(ui: Ui) -> Vec<String> {
+        more_options(ui).iter().map(|o| o.name.clone()).collect()
+    }
+
+    fn menu_of(ui: Ui, models: &[&str], now: &str, infos: Vec<ModelRow>) {
+        ui.models.set(models.iter().map(|m| m.to_string()).collect());
+        ui.model.set(now.to_string());
+        ui.thinking.set("default".into());
+        ui.state::<Pickers>().infos.set(infos);
+        ui.state::<Pickers>().recent.set(Vec::new());
+    }
+
+    fn plain(id: &str) -> ModelRow {
+        ModelRow { id: id.into(), thinking: false, ..Default::default() }
+    }
+
+    #[test]
+    fn the_model_menu_of_three_models_lists_them_and_nothing_else() {
+        let ui = Ui::new();
+        menu_of(ui, &["a", "b", "c"], "a", vec![plain("a"), plain("b"), plain("c")]);
+        assert_eq!(menu_shape(ui), ["\u{2713} a", "b", "c"]);
+    }
+
+    #[test]
+    fn the_model_menu_of_eight_models_lists_five_and_opens_the_rest_under_more_models() {
+        let ui = Ui::new();
+        let names: Vec<String> = (1..=8).map(|n| format!("m{n}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        menu_of(ui, &refs, "m1", names.iter().map(|n| plain(n)).collect());
+        assert_eq!(menu_shape(ui), ["\u{2713} m1", "m2", "m3", "m4", "m5", "---", "More models"]);
+        assert_eq!(more_shape(ui), ["m6", "m7", "m8"]);
+    }
+
+    #[test]
+    fn a_model_that_does_not_think_has_no_thinking_section() {
+        let ui = Ui::new();
+        menu_of(
+            ui,
+            &["qwen", "small"],
+            "small",
+            vec![ModelRow::from_json(&json!({"id": "qwen"})).expect("a row"), plain("small")],
+        );
+        assert_eq!(menu_shape(ui), ["\u{2713} small", "qwen"]);
+    }
+
+    #[test]
+    fn a_model_with_levels_has_one_thinking_section_under_a_divider() {
+        let ui = Ui::new();
+        let qwen = ModelRow::from_json(&json!({"id": "qwen", "levels": [{"level": "xhigh", "label": "Deep think"},
+            {"level": "off", "label": "No thinking"}], "default_thinking": "xhigh"}))
+        .expect("a row");
+        menu_of(ui, &["qwen", "small"], "qwen", vec![qwen, plain("small")]);
+        ui.thinking.set("off".into());
+        assert_eq!(
+            menu_shape(ui),
+            ["\u{2713} qwen", "small", "---", "#Thinking", "Default", "Deep think", "\u{2713} No thinking"]
+        );
+    }
+
+    #[test]
+    fn an_empty_model_list_says_so_in_one_muted_row() {
+        let ui = Ui::new();
+        menu_of(ui, &[], "", Vec::new());
+        assert_eq!(menu_shape(ui), ["No models"]);
+        assert!(!options(ui, Picker::Model)[0].enabled);
+    }
+
+    #[test]
+    fn a_very_long_model_name_is_cut_with_an_ellipsis_and_kept_whole_for_the_tooltip() {
+        let ui = Ui::new();
+        let long = "provider-with-a-long-name:an-even-longer-model-name-v2-instruct-2026-12-01";
+        menu_of(ui, &["short", long], "short", vec![plain("short"), plain(long)]);
+        let rows = options(ui, Picker::Model);
+        assert!(rows[1].name.ends_with('\u{2026}') && rows[1].name.chars().count() < long.chars().count());
+        assert_eq!(rows[1].tip, long);
+        assert_eq!(rows[1].value, long, "what is chosen is the whole name");
+        assert_eq!(rows[0].tip, "", "a name that fits needs no tooltip");
     }
 
     #[test]
@@ -1094,35 +1407,6 @@ mod tests {
         let popup::Item::Entry(e) = &rows[0] else { panic!("an entry") };
         (e.run.as_ref().expect("runs"))();
         assert_eq!(*sent.borrow(), [json!({"type": "team", "on": false})]);
-    }
-
-    #[test]
-    fn the_plus_menu_chooses_the_thinking_from_the_levels_offered() {
-        let ui = Ui::new();
-        let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let to = sent.clone();
-        let send: Send = Rc::new(move |m| to.borrow_mut().push(m));
-        let me = ui.state::<Pickers>();
-        me.infos.set(vec![
-            ModelRow { id: "deep".into(), thinking: true, ..Default::default() },
-            ModelRow { id: "quick".into(), thinking: false, ..Default::default() },
-        ]);
-        me.levels.set(vec!["default".into(), "low".into(), "high".into()]);
-        ui.model.set("deep".into());
-        let rows = thinking_rows(ui, &send);
-        assert_eq!(popup::said(&rows), ["Thinking > ✓ Default, Low, High"]);
-        let popup::Item::Entry(e) = &rows[0] else { panic!("a submenu") };
-        popup::choose(&e.sub, "High");
-        assert_eq!(*sent.borrow(), [json!({"type": "thinking", "level": "high"})]);
-        ui.thinking.set("high".into());
-        assert_eq!(popup::said(&thinking_rows(ui, &send)), ["Thinking > Default, Low, ✓ High"]);
-        // The one in force chosen again says nothing to the session.
-        let rows = thinking_rows(ui, &send);
-        let popup::Item::Entry(e) = &rows[0] else { panic!("a submenu") };
-        popup::choose(&e.sub, "High");
-        assert_eq!(sent.borrow().len(), 1);
-        ui.model.set("quick".into());
-        assert!(thinking_rows(ui, &send).is_empty(), "no submenu while the model does not think");
     }
 
     #[test]
@@ -1143,7 +1427,15 @@ mod tests {
 
     #[test]
     fn the_arrows_pass_over_what_cannot_be_chosen() {
-        let o = |enabled| Opt { value: String::new(), name: String::new(), detail: String::new(), enabled, of: None };
+        let o = |enabled| Opt {
+            value: String::new(),
+            name: String::new(),
+            detail: String::new(),
+            enabled,
+            of: None,
+            kind: Kind::Choice,
+            tip: String::new(),
+        };
         let all = [o(true), o(false), o(true)];
         assert_eq!(stepped(&all, 0, 1), Some(2));
         assert_eq!(stepped(&all, 2, 1), Some(0));

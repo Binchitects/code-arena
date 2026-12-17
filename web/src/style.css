@@ -2347,3 +2347,168 @@ code.inline {
     border: 1px solid CanvasText;
   }
 }
+
+/* The model's button and its popover: the models and nothing else (see model-menu.ts). */
+.mm {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+}
+
+.mm-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 220px;
+  /* The name is cut to fit a narrow pane but never below eight characters. */
+  min-width: calc(8ch + 22px);
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-sm);
+  padding: 2px 4px;
+  cursor: pointer;
+}
+
+.mm-button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.mm-button:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.mm-button-name {
+  min-width: 8ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mm-back {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+
+.mm-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 4px);
+  z-index: 41;
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  max-height: min(360px, 70vh);
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg, 8px);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.28);
+  outline: none;
+  font-size: 13px;
+}
+
+.mm-rows {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.mm-search {
+  margin: 2px 8px 6px;
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 3px 6px;
+}
+
+.mm-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 4px;
+  padding: 4px 6px;
+  min-height: 26px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+
+.mm-row.lit {
+  background: var(--selection);
+}
+
+.mm-row.off {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.mm-check {
+  width: 14px;
+  flex: none;
+}
+
+.mm-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.mm-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mm-note {
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mm-chevron {
+  color: var(--muted);
+}
+
+.mm-line {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--line);
+}
+
+.mm-heading,
+.mm-empty {
+  padding: 3px 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.mm-fly {
+  position: absolute;
+  left: calc(100% - 2px);
+  bottom: 0;
+  width: 260px;
+  max-height: min(360px, 70vh);
+  overflow-y: auto;
+  padding: 4px 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg, 8px);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.28);
+}
+
+@media (max-width: 640px) {
+  /* A narrow pane has no room beside the menu: the other models lie over it. */
+  .mm-fly {
+    left: 0;
+    width: 100%;
+  }
+}

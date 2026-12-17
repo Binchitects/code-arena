@@ -36,9 +36,9 @@ import {
   workbenchMode,
 } from "./stream";
 import { toHost, inserted, loaderShown } from "./host";
+import { ModelMenu } from "./model-menu-view";
 
 const MODES = ["ask", "auto-edit", "plan", "yolo"];
-const THINKING = ["default", "off", "low", "medium", "high", "xhigh"];
 
 /** What the box holds: Edit puts a question back in it. */
 const [draft, setDraft] = createSignal("");
@@ -714,20 +714,7 @@ function Status() {
   return (
     <footer class="status">
       <span class="dot" classList={{ on: session.connected }} title={session.connected ? "Connected" : "Connecting…"} />
-      <label class="pick" title="The model">
-        <span class="sr">Model</span>
-        <select value={session.model} disabled={session.running} onChange={(e) => send({ type: "model", model: e.currentTarget.value })}>
-          <For each={session.models.includes(session.model) ? session.models : [session.model, ...session.models]}>
-            {(m) => <option value={m}>{m}</option>}
-          </For>
-        </select>
-      </label>
-      <label class="pick" title="Thinking">
-        <span class="sr">Thinking</span>
-        <select value={session.thinking} disabled={session.running} onChange={(e) => send({ type: "thinking", level: e.currentTarget.value })}>
-          <For each={THINKING}>{(t) => <option value={t}>{t === "default" ? "thinking: default" : `thinking: ${t}`}</option>}</For>
-        </select>
-      </label>
+      <ModelMenu />
       <label class="pick" title="The mode: what runs without asking">
         <span class="sr">Mode</span>
         <select value={session.mode} onChange={(e) => send({ type: "mode", mode: e.currentTarget.value })}>

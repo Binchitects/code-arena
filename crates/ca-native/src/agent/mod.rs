@@ -34,6 +34,7 @@ pub mod header;
 pub mod jobs_bar;
 pub mod media;
 pub mod mentions;
+pub mod model_menu;
 pub mod pickers;
 pub mod pieces;
 pub mod plan_bar;
