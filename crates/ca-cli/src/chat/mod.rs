@@ -321,6 +321,7 @@ fn help() -> &'static str {
 /team [on|off]        team mode: plan, helpers at once, a checker; much more tokens\n\
 /route [KIND ...]     which model and thinking a kind of request takes: /route summary model=small thinking=off\n\
 /cost                 tokens spent in this session\n\
+/stats                this session's time, speed (tokens a second, first token, thinking) and tokens\n\
 /context              what fills the model's window, piece by piece\n\
 /compact              summarize the older part of the conversation now\n\
 /btw QUESTION         ask on the side: answered from the conversation, not kept in it\n\
@@ -1218,6 +1219,13 @@ pub(crate) async fn command(
             ui::thousands(usage.cached),
             ui::thousands(usage.completion)
         )),
+        "/stats" => {
+            let said = match p.store.lock() {
+                Ok(store) => crate::stats::session_text(&store, &p.session),
+                Err(_) => "The session's store is busy: try again.".to_string(),
+            };
+            ui.say(&said);
+        }
         "/clear" => {
             let opts = Opts {
                 cwd: Some(p.agent.ctx.workspace.cwd().to_path_buf()),
