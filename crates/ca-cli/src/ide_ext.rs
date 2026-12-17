@@ -755,6 +755,7 @@ macro_rules! listed {
             ide_chat,
             ide_complete,
             ide_dap,
+            ide_editor,
             ide_extensions,
             ide_folders,
             ide_format,

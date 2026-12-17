@@ -432,6 +432,16 @@ pub static PROJECT_MEMORY: Setting = Setting {
     section: "Memory",
 };
 
+pub static EDITOR_SHARE_CONTEXT: Setting = Setting {
+    key: "editor.shareContext",
+    kind: Kind::Bool,
+    default: "true",
+    description: "In an editor that drives Code Arena (the VS Code extension), each message you send carries a small note of what the editor shows: the active file, your selection and its text, that file's errors and warnings, and the names of the open files. Off: the model is sent none of it.",
+    scope: Scope::User,
+    env: None,
+    section: "Agent",
+};
+
 pub static BUILTIN_SKILLS: Setting = Setting {
     key: "skills.builtIn",
     kind: Kind::Bool,
@@ -757,6 +767,7 @@ pub static ALL: &[&Setting] = &[
     &SYNC_CHATS,
     &ARENA_PROJECT,
     &PROJECT_MEMORY,
+    &EDITOR_SHARE_CONTEXT,
     &BUILTIN_SKILLS,
     &PLAN_SECOND_READING,
     &HOOKS,

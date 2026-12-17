@@ -7,7 +7,8 @@
 //! The diffs of this run are kept by session and call id for a face that asks for the thread again, and at a
 //! turn's end with each call's result message in the session (its `details`), for the thread read back later.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -31,6 +32,28 @@ const MOST_BYTES: u64 = 2 * 1024 * 1024;
 /// How long a comparison may take before it settles for a coarser diff.
 const DEADLINE: Duration = Duration::from_millis(200);
 
+/// The most edits whose text before is kept for an editor to show or take back, and the most bytes of it: past
+/// either the oldest are forgotten.
+const MOST_EDITS: usize = 40;
+const MOST_EDIT_BYTES: usize = 16 * 1024 * 1024;
+
+/// An edit that ended, as an editor asks for it again (`diff_get`, `diff_revert`): the file, as it was before the
+/// call (none: the call made it) and what the call left in it, as its length and a hash (the text itself is not kept).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub real: PathBuf,
+    pub shown: String,
+    pub before: Option<std::sync::Arc<str>>,
+    pub after: (usize, u64),
+}
+
+/// A text as [`Edit::after`] keeps it.
+pub fn fingerprint(text: &str) -> (usize, u64) {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    (text.len(), h.finish())
+}
+
 /// The calls that write one file named by their `path`.
 fn is_edit(name: &str) -> bool {
     matches!(name, "write_file" | "edit_file")
@@ -46,6 +69,9 @@ struct Held {
     before: HashMap<(String, String), (PathBuf, String, Option<String>)>,
     /// By session and call id: the diff the call's end carried.
     done: HashMap<(String, String), Value>,
+    /// The edits that ended, oldest first, bounded by [`MOST_EDITS`] and [`MOST_EDIT_BYTES`] of their `before`.
+    edits: VecDeque<((String, String), Edit)>,
+    edit_bytes: usize,
 }
 
 impl Diffs {
@@ -92,6 +118,7 @@ impl Diffs {
         }
         let after = String::from_utf8(std::fs::read(&real).ok()?).ok()?;
         let diff = edit_diff(&shown, before.as_deref(), &after);
+        me.keep_edit(key.clone(), Edit { real, shown, before: before.map(Into::into), after: fingerprint(&after) });
         if let Ok(mut g) = me.0.lock() {
             if g.done.len() >= Self::MOST {
                 g.done.clear();
@@ -99,6 +126,38 @@ impl Diffs {
             g.done.insert(key, diff.clone());
         }
         Some(diff)
+    }
+
+    /// An edit that ended is kept for an editor to ask about; the oldest are forgotten past the bounds.
+    pub fn keep_edit(&self, key: (String, String), edit: Edit) {
+        let Ok(mut g) = self.0.lock() else { return };
+        if let Some(at) = g.edits.iter().position(|(k, _)| *k == key)
+            && let Some((_, old)) = g.edits.remove(at)
+        {
+            g.edit_bytes -= old.before.as_ref().map_or(0, |b| b.len());
+        }
+        g.edit_bytes += edit.before.as_ref().map_or(0, |b| b.len());
+        g.edits.push_back((key, edit));
+        while g.edits.len() > MOST_EDITS || g.edit_bytes > MOST_EDIT_BYTES {
+            let Some((_, old)) = g.edits.pop_front() else { break };
+            g.edit_bytes -= old.before.as_ref().map_or(0, |b| b.len());
+        }
+    }
+
+    /// An edit of this run, by its session and call id.
+    pub fn edit_of(&self, session: &str, id: &str) -> Option<Edit> {
+        let g = self.0.lock().ok()?;
+        g.edits.iter().rev().find(|(k, _)| k.0 == session && k.1 == id).map(|(_, e)| e.clone())
+    }
+
+    /// The edit is not asked about any more (taken back).
+    pub fn forget_edit(&self, session: &str, id: &str) {
+        let Ok(mut g) = self.0.lock() else { return };
+        if let Some(at) = g.edits.iter().position(|(k, _)| k.0 == session && k.1 == id)
+            && let Some((_, old)) = g.edits.remove(at)
+        {
+            g.edit_bytes -= old.before.as_ref().map_or(0, |b| b.len());
+        }
     }
 
     /// The diff a call of this run carried.
@@ -245,6 +304,48 @@ mod tests {
         assert_eq!(d["more"], 50);
         assert_eq!(d["added"], 250);
         assert_eq!(d["created"], false);
+    }
+
+    fn edit(before: &str) -> Edit {
+        Edit { real: PathBuf::from("/x"), shown: "x".into(), before: Some(before.into()), after: fingerprint("after") }
+    }
+
+    #[test]
+    fn at_most_forty_edits_are_kept_and_the_oldest_go_first() {
+        let d = Diffs::default();
+        for n in 0..45 {
+            d.keep_edit(("s".into(), format!("c{n}")), edit("b"));
+        }
+        assert!(d.edit_of("s", "c4").is_none() && d.edit_of("s", "c5").is_some() && d.edit_of("s", "c44").is_some());
+        assert_eq!(d.0.lock().expect("lock").edits.len(), MOST_EDITS);
+        assert!(d.edit_of("other", "c44").is_none(), "by session");
+    }
+
+    #[test]
+    fn the_text_kept_before_edits_is_bounded_to_sixteen_mebibytes() {
+        let d = Diffs::default();
+        let big = "a".repeat(2 * 1024 * 1024);
+        for n in 0..12 {
+            d.keep_edit(("s".into(), format!("c{n}")), edit(&big));
+        }
+        let g = d.0.lock().expect("lock");
+        assert!(g.edit_bytes <= MOST_EDIT_BYTES, "{}", g.edit_bytes);
+        assert_eq!(g.edits.len(), 8);
+        assert_eq!(g.edit_bytes, g.edits.iter().map(|(_, e)| e.before.as_ref().map_or(0, |b| b.len())).sum::<usize>());
+        drop(g);
+        assert!(d.edit_of("s", "c3").is_none() && d.edit_of("s", "c4").is_some());
+        d.forget_edit("s", "c4");
+        assert!(d.edit_of("s", "c4").is_none());
+        assert_eq!(d.0.lock().expect("lock").edit_bytes, 7 * big.len());
+    }
+
+    #[test]
+    fn an_edit_kept_again_replaces_itself_and_a_file_made_has_no_before() {
+        let d = Diffs::default();
+        d.keep_edit(("s".into(), "c".into()), edit("one"));
+        d.keep_edit(("s".into(), "c".into()), Edit { before: None, ..edit("") });
+        let g = d.0.lock().expect("lock");
+        assert_eq!((g.edits.len(), g.edit_bytes), (1, 0));
     }
 
     #[test]

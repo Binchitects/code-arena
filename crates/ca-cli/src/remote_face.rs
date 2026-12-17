@@ -201,6 +201,15 @@ pub fn serving() -> bool {
     SERVING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether the other end is an editor's client (`--client vscode`), which sends the editor's state and is shown the
+/// agent's changes in the editor: set once its hello was accepted.
+static EDITOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process is driven by an editor's client (`--client`), not a window on another computer or a page.
+pub fn editor() -> bool {
+    EDITOR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether a message's line says it is of `kind` near its start (its `type` is its first field, or second after
 /// `to_face`), read as bytes: the rest of a long line is not looked at. For lines this program wrote; a line of
 /// another's may say its type anywhere.
@@ -617,6 +626,7 @@ pub async fn serve(
         ca_agent::apps::set_shared_use(why);
     }
     SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
+    EDITOR.store(client == Client::Vscode, std::sync::atomic::Ordering::Relaxed);
     // Heard before any lock is taken: a driver that holds one is always one a take-over can stop with words.
     #[cfg(unix)]
     let taken = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1()).ok();

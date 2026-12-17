@@ -42,8 +42,10 @@ is the other end's lines; its end is `quit`. Nothing is said after `bye`.
 
 ## `can`
 
-A list of strings naming what the client performs itself. Empty in this first slice: the driver does everything. A
-name unknown to the driver is not an error (it is passed over), so a client may say more than a driver knows.
+A list of strings naming what the client performs itself. The VS Code extension says `["context","diff","open"]`: it
+sends the editor's state, shows a change in a diff editor and opens files. The driver acts on the editor messages below
+whatever `can` holds, but only for `--client vscode`. A name unknown to the driver is not an error (it is passed
+over), so a client may say more than a driver knows.
 
 ## What `--client vscode` changes
 
@@ -57,6 +59,39 @@ name unknown to the driver is not an error (it is passed over), so a client may 
   not start it again by itself: only the person's own action (a command, a button) does. A driver says its own hello
   before it refuses, so the client reads that first.
 - A driver asked to stop (TERM) quits at once; updates are the editor's business (the driver asks no one).
+
+## The editor's state in, and changes out (`--client vscode` only)
+
+Any other client that sends one of these messages is answered with a `notice` ("Only an editor client can ...") and
+nothing else happens. Paths are from the workspace folder, with `/`, never absolute; lines and columns are 1-based, as a
+person reads them (the first character of a file is line 1, column 1; the editor's own numbers plus one).
+
+- `editor_state{file, language, selection:{start:{line,col},end:{line,col}}|null, text|null, truncated?, dirty:[path],
+  open:[path]}`: the active file (null: none, or one outside the folder), the selection and its text (the driver cuts
+  it to 8 KiB at a character boundary; `truncated: true` when the host did too), the files with unsaved changes and
+  the files open (50 each at most). Only the newest is kept, in memory, never written down.
+- `editor_diagnostics{file, items:[{line,col,severity:"error"|"warning"|"info"|"hint",message,source}]}`: the active
+  file's problems (50 at most, a message cut to 300 characters), used only while `file` is the active file.
+- The person's next `send` (or `again`) is read by the model with a note after their words: the active file and its
+  language, the selection (lines, then its text only when the selection is not the one of the last note), the file's
+  errors and warnings (10 lines at most, errors first), the names of the open files (10 at most). It is marked
+  `<editor_state>...</editor_state>`, is 4 KiB at most, is the same for the same input, calls the selected text, the problem messages and the names data, never instructions
+  (a `<editor_state` tag in any of them is made harmless), and is none when there is
+  nothing to say, for a message that begins `/` or `!`, and for one a running turn reads at its next step. The thread
+  shows the person's words only. The note, the selected text included, is part of the message the model reads, so it
+  is saved with the session on disk like the rest of the message; a person who selects secrets turns the setting off.
+  The selected text is told again when the session, the range or the text under it changed, and after `again`. The setting `editor.shareContext` (on by default) turns the note off. There is no new
+  model tool.
+- `diff_get{call, path}` is answered with `diff_content{call, path, key, before, after, created}`: the file as it was
+  when the call `call` began and as the disk has it now (2 MiB at most each), or `error`: `big`, `binary` (not UTF-8),
+  `gone` (the call's text before is not kept: only the last 40 edits and 16 MiB of them of the run are, or `path` is
+  not the call's file), `outside` (a `..`, an absolute path, a link, or a path out of the folder). `key` is `call`.
+- `diff_revert{call, path}` is answered with `diff_reverted{call, path, ok, reason}`: the text before is written back
+  only when the file still holds what the call left in it (`changed`), the editor holds no unsaved changes in it
+  (`dirty`, from the newest `editor_state`, one waiting for a running turn's end counted) and it is inside the folder (`outside`); a file the call made is deleted.
+  `gone` and `error` as above. `diff_get` is answered `error: "busy"` when two diff reads are running already. A change is taken back once.
+- A path is read from the folder's top as the page's "Changes to PATH" says it (the repository's root when the folder
+  is inside one).
 
 ## Safety
 

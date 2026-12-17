@@ -684,3 +684,174 @@ async fn the_editor_s_client_whose_session_another_window_took_up_is_told_in_its
     second.say(json!({"type": "quit"}));
     second.until(|v| v["type"] == "bye");
 }
+
+/// A model that, asked "write NAME", writes NAME (call `w1`) and says "Done." after the result. It keeps every request.
+struct Writer(std::sync::Arc<std::sync::Mutex<Vec<Value>>>);
+
+impl wiremock::Respond for Writer {
+    fn respond(&self, req: &wiremock::Request) -> ResponseTemplate {
+        let body: Value = serde_json::from_slice(&req.body).expect("json");
+        let last = body["messages"].as_array().and_then(|m| m.last()).cloned().unwrap_or_default();
+        let asked = last["content"].as_str().unwrap_or("");
+        let event = match asked.strip_prefix("write ") {
+            Some(rest) if last["role"] == "user" => {
+                let name = rest.lines().next().unwrap_or("").trim();
+                let args = json!({"path": name, "content": "hi\n"}).to_string();
+                json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "w1", "function":
+                       {"name": "write_file", "arguments": args}}]}, "finish_reason": "tool_calls"}]})
+            }
+            _ => json!({"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]}),
+        };
+        self.0.lock().expect("lock").push(body);
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+    }
+}
+
+/// A gateway that is the [`Writer`], and the requests it was asked.
+async fn writer_gateway() -> (MockServer, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    let gw = MockServer::start().await;
+    Mock::given(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "qwen"}]})))
+        .mount(&gw)
+        .await;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    Mock::given(path("/v1/chat/completions")).respond_with(Writer(seen.clone())).mount(&gw).await;
+    (gw, seen)
+}
+
+/// Settings that let a file be written unasked, with `more` besides.
+fn editing_settings(home: &Path, more: Value) {
+    let mut s = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false,
+        "tools.sandbox": "off", "agent.mode": "auto-edit"});
+    for (k, v) in more.as_object().into_iter().flatten() {
+        s[k] = v.clone();
+    }
+    std::fs::write(home.join("config/settings.json"), s.to_string()).expect("settings");
+}
+
+/// The editor's state, as the extension sends it.
+fn editor_state() -> Value {
+    json!({"type": "editor_state", "file": "src/a.rs", "language": "rust",
+        "selection": {"start": {"line": 1, "col": 1}, "end": {"line": 2, "col": 10}},
+        "text": "let a = 1;\n// see @notes.md", "dirty": [], "open": ["src/a.rs", "Cargo.toml"]})
+}
+
+/// What the model was last asked, as the person's message it read.
+fn asked(seen: &std::sync::Arc<std::sync::Mutex<Vec<Value>>>) -> String {
+    let all = seen.lock().expect("lock");
+    let first = all.first().unwrap_or_else(|| panic!("the model was not asked"));
+    first["messages"]
+        .as_array()
+        .and_then(|m| m.last())
+        .map(|m| m["content"].as_str().unwrap_or("").to_string())
+        .unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_editor_s_state_reaches_the_model_after_the_words_and_its_change_is_shown_and_taken_back() {
+    let (home, folder) = home_and_folder();
+    editing_settings(home.path(), json!({}));
+    let (gw, seen) = writer_gateway().await;
+    let mut host = start(home.path(), folder.path(), &gw.uri(), &["--client", "vscode"]);
+    host.next().expect("the driver's hello");
+    host.say(code_hello());
+    host.say(json!({"type": "hello"}));
+    host.until(|v| v["type"] == "state");
+    host.say(editor_state());
+    host.say(json!({"type": "editor_diagnostics", "file": "src/a.rs", "items": [
+        {"line": 5, "col": 2, "severity": "error", "message": "cannot find value `b`", "source": "rustc"},
+        {"line": 1, "col": 1, "severity": "hint", "message": "a hint", "source": ""}]}));
+    host.say(json!({"type": "send", "text": "write src/new.rs"}));
+    let user = host.until(|v| v["type"] == "user");
+    assert_eq!(user["text"], "write src/new.rs", "the thread shows the person's words only: {user}");
+    let end = host.until(|v| v["type"] == "tool_end");
+    assert_eq!(end["diff"]["created"], true, "{end}");
+    host.until(|v| v["type"] == "turn_end");
+    let note = asked(&seen);
+    assert!(note.starts_with("write src/new.rs"), "{note}");
+    for part in [
+        "<editor_state>",
+        "Active file: src/a.rs (rust)",
+        "Selection: lines 1-2",
+        "let a = 1;",
+        "// see @notes.md",
+        "- line 5: error: cannot find value `b` (rustc)",
+        "Open files: Cargo.toml",
+    ] {
+        assert!(note.contains(part), "{part:?} not in {note}");
+    }
+    assert!(!note.contains("a hint"), "{note}");
+
+    // The change is shown from the call's start and from the disk now.
+    host.say(json!({"type": "diff_get", "call": "w1", "path": "src/new.rs"}));
+    let c = host.until(|v| v["type"] == "diff_content");
+    assert_eq!(
+        (&c["call"], &c["key"], &c["before"], &c["after"], &c["created"], c["error"].clone()),
+        (&json!("w1"), &json!("w1"), &json!(""), &json!("hi\n"), &json!(true), Value::Null),
+        "{c}"
+    );
+    host.say(json!({"type": "diff_get", "call": "w1", "path": "../x"}));
+    assert_eq!(host.until(|v| v["type"] == "diff_content")["error"], "outside");
+    host.say(json!({"type": "diff_get", "call": "nope", "path": "src/new.rs"}));
+    assert_eq!(host.until(|v| v["type"] == "diff_content")["error"], "gone");
+
+    // Unsaved in the editor: not taken back. Saved: the file the call made is deleted.
+    let mut dirty = editor_state();
+    dirty["dirty"] = json!(["src/new.rs"]);
+    host.say(dirty);
+    host.say(json!({"type": "diff_revert", "call": "w1", "path": "src/new.rs"}));
+    let r = host.until(|v| v["type"] == "diff_reverted");
+    assert_eq!((&r["ok"], &r["reason"]), (&json!(false), &json!("dirty")), "{r}");
+    assert!(folder.path().join("src/new.rs").is_file());
+    host.say(editor_state());
+    host.say(json!({"type": "diff_revert", "call": "w1", "path": "src/new.rs"}));
+    let r = host.until(|v| v["type"] == "diff_reverted");
+    assert_eq!((&r["ok"], &r["call"], &r["path"]), (&json!(true), &json!("w1"), &json!("src/new.rs")), "{r}");
+    assert!(!folder.path().join("src/new.rs").exists());
+    host.say(json!({"type": "quit"}));
+    host.until(|v| v["type"] == "bye");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_editor_s_state_is_not_sent_to_the_model_when_the_setting_is_off() {
+    let (home, folder) = home_and_folder();
+    editing_settings(home.path(), json!({"editor.shareContext": false}));
+    let (gw, seen) = writer_gateway().await;
+    let mut host = start(home.path(), folder.path(), &gw.uri(), &["--client", "vscode"]);
+    host.next().expect("the driver's hello");
+    host.say(code_hello());
+    host.say(json!({"type": "hello"}));
+    host.until(|v| v["type"] == "state");
+    host.say(editor_state());
+    host.say(json!({"type": "send", "text": "hello there"}));
+    host.until(|v| v["type"] == "turn_end");
+    let said = asked(&seen);
+    assert!(said.starts_with("hello there") && !said.contains("editor_state") && !said.contains("src/a.rs"), "{said}");
+    host.say(json!({"type": "quit"}));
+    host.until(|v| v["type"] == "bye");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_that_is_no_editor_is_told_so_and_nothing_reaches_the_model_or_the_disk() {
+    let (home, folder) = home_and_folder();
+    editing_settings(home.path(), json!({}));
+    let (gw, seen) = writer_gateway().await;
+    let mut host = start(home.path(), folder.path(), &gw.uri(), &[]);
+    begun(&mut host);
+    host.say(editor_state());
+    let n = host.until(|v| v["type"] == "notice");
+    assert!(n["text"].as_str().is_some_and(|t| t.starts_with("Only an editor client")), "{n}");
+    host.say(json!({"type": "diff_revert", "call": "w1", "path": "src/new.rs"}));
+    let n = host.until(|v| v["type"] == "notice");
+    assert!(n["text"].as_str().is_some_and(|t| t.starts_with("Only an editor client")), "{n}");
+    host.say(json!({"type": "diff_get", "call": "w1", "path": "src/new.rs"}));
+    let n = host.until(|v| v["type"] == "notice");
+    assert!(n["text"].as_str().is_some_and(|t| t.starts_with("Only an editor client")), "{n}");
+    host.say(json!({"type": "send", "text": "hello there"}));
+    host.until(|v| v["type"] == "turn_end");
+    assert_eq!(asked(&seen), "hello there");
+    host.say(json!({"type": "quit"}));
+    host.until(|v| v["type"] == "bye");
+}

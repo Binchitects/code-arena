@@ -5,6 +5,7 @@ A new, modern and robust look and feel for Code Arena: the web IDE, the native w
 
 ## Milestones
 - Editor protocol (v18): `ide --stdio --client vscode` (hello `client`/`can`, protocol still 2; provider apps stay usable, own take-over words, unknown client refused), docs/editor-protocol.md. Windows stdio path not run (see that doc).
+- Editor context and diffs (v18, slice 2, driver side): `editor_state`/`editor_diagnostics` in, a note after the person's words (setting `editor.shareContext`); `diff_get`/`diff_revert` out over the run's last 40 edits (16 MiB); `--client vscode` only, others get a notice. Tests: ide_editor, ide_diffs, ide_stdio. The extension and page halves are other lanes; not run against a real VS Code. Line and column are 1-based on the wire; the note is saved with the session.
 - Web design layer (`web/src/style.css`): tokens, hover/press/focus states, motion with reduced-motion, lifted overlays. Commit f484e5b9. Builds; rendered in light and dark.
 - Native design layer (`crates/ca-native/src/widgets/look.rs`) applied to actions, toggles, buttons, sashes, menus, quick pick, toasts, tips, tab dialog, composer, answer chips. Commit 06aeeb32.
 - Terminal: `Ui::accent` for the banner and the permission question. `make ci` passes in docker (2738 tests).
