@@ -665,14 +665,23 @@ async fn the_editor_s_client_may_use_a_provider_app_that_a_window_on_another_com
     host.say(code_hello());
     host.say(json!({"type": "hello"}));
     host.until(|v| v["type"] == "state");
-    host.say(json!({"type": "send", "text": "hello there"}));
     let mut said = String::new();
-    loop {
-        let v = host.next().unwrap_or_else(|| panic!("the host ended; it said: {}", host.said()));
-        said.push_str(&v.to_string());
-        if v["type"] == "turn_end" {
+    // Arena's answer about the person's own providers comes a moment after the state; a turn begun before it is
+    // refused (as it should be), so the words are sent again until it is there.
+    for _ in 0..50 {
+        said.clear();
+        host.say(json!({"type": "send", "text": "hello there"}));
+        loop {
+            let v = host.next().unwrap_or_else(|| panic!("the host ended; it said: {}", host.said()));
+            said.push_str(&v.to_string());
+            if v["type"] == "turn_end" {
+                break;
+            }
+        }
+        if !said.contains("has not yet said whether") {
             break;
         }
+        std::thread::sleep(std::time::Duration::from_millis(200));
     }
     host.say(json!({"type": "quit"}));
     host.until(|v| v["type"] == "bye");
