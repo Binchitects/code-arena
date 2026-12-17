@@ -7,6 +7,9 @@ import {
   footerLine,
   footerTip,
   rateRequest,
+  shortTime,
+  speedTip,
+  speedWords,
   ratingOf,
   runningWords,
   startedHere,
@@ -96,4 +99,45 @@ test("the rate asked says what the box says, shares only a chat kept in Arena, a
   });
   assert.deepEqual(rateRequest(2, true, "wrong", " ", true, false), { type: "rate", q: 2, key: "rate:2", up: true, share: false });
   assert.deepEqual(rateRequest(2, null), { type: "rate", q: 2, key: "rate:2", clear: true });
+});
+
+test("the footer says the speed where the calls measured it, and nothing where they did not", () => {
+  const u = {
+    prompt: 8_600,
+    cached: 6_278,
+    completion: 1_200,
+    ms: 12_000,
+    model: "qwen",
+    tok_s: 41,
+    first_ms: 800,
+    think_ms: 3_200,
+    think_tokens: 1_100,
+    gen_ms: 10_000,
+    gen_tokens: 410,
+  };
+  assert.equal(
+    footerLine(u),
+    "qwen · 12 s · 41 tok/s · first token 0.8 s · thinking 3.2 s (1.1K) · 8.6K in (73% cached) · 1.2K out",
+  );
+  assert.equal(
+    speedTip(u),
+    "41 tok/s over 10 s of writing (410 tokens); the first token took 0.8 s on average",
+  );
+  assert.ok(footerTip(u).includes("41 tok/s over 10 s"));
+  // A session from before, or a turn that measured nothing: the line is as it was.
+  const before = { prompt: 8_600, cached: 6_278, completion: 1_200, ms: 65_000, tools_ms: 20_000, wait_ms: 5_000, model: "qwen" };
+  assert.equal(footerLine(before), "qwen · 1 min 5 s · 8.6K in (73% cached) · 1.2K out");
+  assert.equal(speedTip(before), "");
+  // Each part alone: no speed (no generation time), thinking with tokens only, a slow model, tries.
+  assert.equal(footerLine({ first_ms: 12_000 }), "first token 12 s");
+  assert.equal(footerLine({ think_tokens: 500 }), "thinking (500)");
+  assert.equal(footerLine({ think_ms: 400 }), "thinking 0.4 s");
+  assert.equal(speedWords(3.46), "3.5 tok/s");
+  assert.equal(speedWords(9.96), "10 tok/s");
+  assert.equal(speedWords(120.4), "120 tok/s");
+  assert.equal(speedWords(0), "");
+  assert.equal(speedWords(undefined), "");
+  assert.equal(shortTime(800), "0.8 s");
+  assert.equal(shortTime(65_000), "1 min 5 s");
+  assert.equal(speedTip({ retries: 2 }), "2 tries again");
 });

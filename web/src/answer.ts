@@ -12,6 +12,14 @@ export type Usage = {
   wait_ms?: number;
   model?: string;
   cost?: number;
+  /** Speed of the model's calls, where they measured it (optional: sessions from before have none). */
+  first_ms?: number;
+  gen_ms?: number;
+  gen_tokens?: number;
+  tok_s?: number;
+  think_ms?: number;
+  think_tokens?: number;
+  retries?: number;
 };
 
 /** The person's rating of an answer, as the session keeps it. */
@@ -55,11 +63,42 @@ export function tokens(n: number): string {
   return short(n / 1_000_000, "M");
 }
 
-/** The footer's line: "qwen · 12 s · 8.6K in (73% cached) · 1.2K out · $0.012" (what is not said left out). */
+/** A short time, as the speed words say it: "0.8 s", "3.2 s" under ten seconds, then as the chat says it. */
+export function shortTime(ms: number): string {
+  if (ms >= 10_000) return duration(ms);
+  return `${(Math.max(ms, 0) / 1000).toFixed(1)} s`;
+}
+
+/** Tokens a second: "41 tok/s", "3.5 tok/s" under ten. Empty when not measured. */
+export function speedWords(tokS: number | undefined): string {
+  if (tokS === undefined || !(tokS > 0)) return "";
+  const tenth = Math.round(tokS * 10) / 10;
+  return `${tenth < 10 ? tenth.toFixed(1).replace(/\.0$/, "") : Math.round(tokS)} tok/s`;
+}
+
+/** The speed's part of the footer: "41 tok/s · first token 0.8 s · thinking 3.2 s (1.1K)" (what was not measured
+ * left out, so a session from before says nothing here). */
+export function speedParts(u: Usage): string[] {
+  const parts: string[] = [];
+  const speed = speedWords(u.tok_s);
+  if (speed) parts.push(speed);
+  if (u.first_ms !== undefined) parts.push(`first token ${shortTime(u.first_ms)}`);
+  const [tms, ttok] = [u.think_ms ?? 0, u.think_tokens ?? 0];
+  if (tms > 0 || ttok > 0) {
+    const time = tms > 0 ? shortTime(tms) : "";
+    const count = ttok > 0 ? `(${tokens(ttok)})` : "";
+    parts.push(["thinking", time, count].filter(Boolean).join(" "));
+  }
+  return parts;
+}
+
+/** The footer's line: "qwen · 12 s · 41 tok/s · first token 0.8 s · thinking 3.2 s (1.1K) · 8.6K in (73% cached) ·
+ * 1.2K out · $0.012" (what is not said left out). */
 export function footerLine(u: Usage): string {
   const parts: string[] = [];
   if (u.model) parts.push(u.model);
   if (u.ms) parts.push(duration(u.ms));
+  parts.push(...speedParts(u));
   const [prompt, cached, completion] = [u.prompt ?? 0, u.cached ?? 0, u.completion ?? 0];
   if (prompt + completion > 0) {
     const share = cached > 0 && prompt > 0 ? ` (${Math.floor((cached * 100) / prompt)}% cached)` : "";
@@ -113,7 +152,20 @@ export function storedEndLine(m: { role: string; ended?: string | null; error?: 
   return endLine(m.ended ?? "", m.error, m.role !== "assistant" ? m.usage?.ms : undefined);
 }
 
-/** The footer's tooltip: where the time went, then the tokens exactly. */
+/** What the speed was measured over: "41 tok/s over 10 s of writing (410 tokens); the first token took 0.8 s on
+ * average; 2 tries again". Empty when nothing was measured. */
+export function speedTip(u: Usage): string {
+  const parts: string[] = [];
+  if (u.tok_s !== undefined && u.gen_ms && u.gen_tokens) {
+    parts.push(`${speedWords(u.tok_s)} over ${shortTime(u.gen_ms)} of writing (${u.gen_tokens.toLocaleString("en-US")} tokens)`);
+  }
+  if (u.first_ms !== undefined) parts.push(`the first token took ${shortTime(u.first_ms)} on average`);
+  if (u.retries) parts.push(`${u.retries} ${u.retries === 1 ? "try" : "tries"} again`);
+  const said = parts.join("; ");
+  return said ? said[0].toUpperCase() + said.slice(1) : "";
+}
+
+/** The footer's tooltip: where the time went, the speed, then the tokens exactly. */
 export function footerTip(u: Usage): string {
   const [prompt, cached, completion] = [u.prompt ?? 0, u.cached ?? 0, u.completion ?? 0];
   const exact = (n: number) => n.toLocaleString("en-US");
@@ -121,7 +173,7 @@ export function footerTip(u: Usage): string {
     prompt + completion > 0
       ? `${exact(prompt)} tokens in${cached > 0 ? `, ${exact(cached)} of them cached` : ""}; ${exact(completion)} tokens out`
       : "";
-  return [timeTip(u), tokensSaid].filter(Boolean).join("\n");
+  return [timeTip(u), speedTip(u), tokensSaid].filter(Boolean).join("\n");
 }
 
 /** What `state.rating` says: whether answers can be rated, and whether the chat is kept in Arena (the box offers
