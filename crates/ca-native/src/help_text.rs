@@ -281,11 +281,9 @@ shell can: the mode guards the agent, not you.",
         "Ask for an answer or a change. **Assistant**, at the top left, works as one of your assistants in Arena (its \
 instructions, model, tools and skills); the mode and the model are under the text in the box. **+** beside them (Tab \
 from the text reaches it) opens **Attach Files…**, **Tools…** (each group on or off; a wrench stays beside the pickers \
-while one is off), **Other Providers…**, **Thinking** (how much the model thinks: the levels the model offers, by \
-their names; they are also under the models in the model's menu, and the model's pill says the level beside its name) \
-and **Team Mode** (for larger tasks the agent thinks at its highest level, plans, hands independent parts to \
+while one is off), **Other Providers…** and **Team Mode** (for larger tasks the agent thinks at its highest level, plans, hands independent parts to \
 helpers that work at once and has a read-only checker look for what is wrong before it answers; it takes longer and \
-uses many more tokens, and the pill says Team while it is on); **Customize tools…** at the foot of Tools opens **Configure Tools** (each tool on or off, how it \
+uses many more tokens); the model's button opens its menu: the models (the five used last, **More models** for the rest, a search field past twelve) and, while the model thinks, how much it thinks; **Customize tools…** at the foot of Tools opens **Configure Tools** (each tool on or off, how it \
 asks you, what the model is told of it, its arguments fixed or given a default, for every project or this one; the \
 project's own tools and MCP servers to enable here). **Skip thinking** \
 beside a thinking still going makes the model answer at once (the rest of the turn does not think). A sub-agent the \
