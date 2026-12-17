@@ -21,6 +21,8 @@ use crate::ui::{self, Ui};
 /// The exit code of a run that refused a call because it could not ask: the call waits for the person's decision.
 /// (1 is an error, 2 a command given wrongly.)
 pub const NEEDS_DECISION: i32 = 3;
+/// A limit (`--max-turns`, `--max-seconds`) ended the run before the model answered.
+pub const LIMIT: i32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFormat {
@@ -79,6 +81,10 @@ pub struct RunArgs {
     pub goal: Option<String>,
     /// `--allow-once 'TOOL SUBJECT'`: the call a run before this one could not ask about, allowed once.
     pub allow_once: Option<String>,
+    /// `--max-turns N`: the run ends after N requests to the model.
+    pub max_turns: Option<usize>,
+    /// `--max-seconds S`: the run ends after S seconds.
+    pub max_seconds: Option<u64>,
 }
 
 /// What a run that cannot ask answers: no, but for the call the person allowed (`--allow-once`), the first time
@@ -287,9 +293,25 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             None => std::future::pending().await,
         }
     };
+    let (output, limit) = (args.output, args.max_seconds);
+    let late = async {
+        match limit {
+            Some(s) => tokio::time::sleep(std::time::Duration::from_secs(s)).await,
+            None => std::future::pending().await,
+        }
+    };
     tokio::select! {
         r = run(app, args) => r,
         Some(sig) = asked => Ok(128 + sig),
+        () = late => {
+            let said = format!("the run was ended after {} seconds (--max-seconds)", limit.unwrap_or_default());
+            if output == OutputFormat::Text {
+                eprintln!("{said}");
+            } else {
+                print_result(output, &said, true, None, None, Default::default(), limit.map(|s| s * 1000), &[], "max_seconds", None);
+            }
+            Ok(LIMIT)
+        }
     }
 }
 
@@ -362,6 +384,8 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let mut result;
     // Every turn's calls that could not ask (a goal run has several turns).
     let mut refused: Vec<ca_agent::Refused> = vec![];
+    // Requests and tool calls over the run's turns, and whether `--max-turns` ended it.
+    let (mut steps, mut tool_calls, mut limited) = (0usize, 0usize, false);
     // The run's time, said with what it used.
     let began = std::time::Instant::now();
     loop {
@@ -371,7 +395,7 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         if args.goal.is_some() {
             crate::goals::budget_turn(&mut p);
         } else {
-            p.agent.step_budget = None;
+            p.agent.step_budget = args.max_turns;
         }
         result = if args.output == OutputFormat::StreamJson {
             p.agent.turn(&prompt, &mut Lines).await
@@ -379,6 +403,11 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             p.agent.turn(&prompt, &mut progress).await
         };
         crate::session::keep_window(app, &p);
+        if let Ok(o) = &result {
+            steps += o.steps;
+            tool_calls += o.tool_calls;
+            limited |= args.max_turns.is_some() && o.budget_spent;
+        }
         let error = result.as_ref().err().map(ToString::to_string).unwrap_or_default();
         let ended = if result.is_ok() { crate::session::Ended::Ok } else { crate::session::Ended::Failed(&error) };
         if let Ok(store) = p.store.lock() {
@@ -437,8 +466,15 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     crate::servers::close(&p.servers, std::time::Duration::from_secs(2)).await;
     let code = match &result {
         Err(_) => 1,
+        Ok(_) if limited => LIMIT,
         Ok(_) if !refused.is_empty() => NEEDS_DECISION,
         Ok(_) => 0,
+    };
+    let reason = match code {
+        0 => "completed",
+        NEEDS_DECISION => "needs_decision",
+        LIMIT => "max_turns",
+        _ => "error",
     };
     match (args.output, result) {
         (OutputFormat::Text, Ok(out)) => {
@@ -458,7 +494,18 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
                 Err(e) => (e.to_string(), true, Default::default()),
             };
             let ms = Some(began.elapsed().as_millis() as u64);
-            print_result(args.output, &result, is_error, Some(&p.session), Some(&model), usage, ms, &refused);
+            print_result(
+                args.output,
+                &result,
+                is_error,
+                Some(&p.session),
+                Some(&model),
+                usage,
+                ms,
+                &refused,
+                reason,
+                Some((steps, tool_calls)),
+            );
         }
     }
     Ok(code)
@@ -520,6 +567,8 @@ fn print_result(
     usage: ca_llm::Usage,
     ms: Option<u64>,
     refused: &[ca_agent::Refused],
+    exit_reason: &str,
+    counts: Option<(usize, usize)>,
 ) {
     let waiting: Vec<serde_json::Value> =
         refused.iter().map(|r| json!({"tool": r.tool, "subject": r.subject, "title": r.title})).collect();
@@ -532,6 +581,11 @@ fn print_result(
         "usage": {"input_tokens": usage.prompt, "cached_tokens": usage.cached, "output_tokens": usage.completion},
         // How long the run took (none: it failed before its session began).
         "duration_ms": ms,
+        // Why the run ended: completed, error, needs_decision, max_turns or max_seconds (exit 0, 1, 3, 4, 4).
+        "exit_reason": exit_reason,
+        // Requests to the model and tool calls (none: it failed before its session began).
+        "steps": counts.map(|c| c.0),
+        "tool_calls": counts.map(|c| c.1),
     });
     if output == OutputFormat::StreamJson {
         body["type"] = json!("result");
@@ -543,7 +597,7 @@ fn print_result(
 /// error is the result object too, with no session, so a script reads one shape.
 pub fn print_failure(output: OutputFormat, error: &str) {
     if output != OutputFormat::Text {
-        print_result(output, error, true, None, None, Default::default(), None, &[]);
+        print_result(output, error, true, None, None, Default::default(), None, &[], "error", None);
     }
 }
 
