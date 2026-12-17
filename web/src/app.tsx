@@ -16,6 +16,7 @@ import {
   chooseMode,
   commandsOpen,
   detail,
+  hostStatus,
   items,
   jobOutput,
   lastOfQuestion,
@@ -27,8 +28,10 @@ import {
   setItems,
   tasks,
   toolCalls,
+  vscode,
   workbenchMode,
 } from "./stream";
+import { loaderShown } from "./host";
 
 const MODES = ["ask", "auto-edit", "plan", "yolo"];
 const THINKING = ["default", "off", "low", "medium", "high", "xhigh"];
@@ -1063,7 +1066,8 @@ function ThemePicker() {
   );
 }
 
-const Coder = lazy(() => import("./coder"));
+// Not in the VS Code build: its chat is the whole page, and Monaco and the terminals are never fetched.
+const Coder = import.meta.env.MODE === "vscode" ? undefined : lazy(() => import("./coder"));
 
 export function App() {
   // No face until the session's first `state` says the folder's mode (and the folder the Coding layout is of).
@@ -1073,7 +1077,7 @@ export function App() {
   // Workflow mode shows the chat alone (one chat at a time: the one of the face shown).
   const [coderShown, setCoderShown] = createSignal(false);
   createEffect(() => {
-    if (coding()) setCoderShown(true);
+    if (coding() && Coder) setCoderShown(true);
   });
   // The turn's time moves on once a second while it runs, and nothing ticks between turns.
   createEffect(() => {
@@ -1084,6 +1088,7 @@ export function App() {
   });
   // Ctrl+K then Ctrl+T, as VS Code: the colour theme picker.
   onMount(() => {
+    if (vscode) return;
     let chord = 0;
     const keys = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -1101,6 +1106,12 @@ export function App() {
   });
   return (
     <div class="app">
+      <Show when={vscode && hostStatus().state !== "ready"}>
+        <div class="host-status" role="status">
+          {hostStatus().text || (hostStatus().state === "starting" ? "Starting Code Arena…" : "Code Arena is not connected.")}
+        </div>
+      </Show>
+      <Show when={!vscode}>
       <header class="top">
         <Show when={pickerOpen()}>
           <ThemePicker />
@@ -1118,7 +1129,8 @@ export function App() {
           Theme
         </button>
       </header>
-      <Show when={!workbenchMode()}>
+      </Show>
+      <Show when={!workbenchMode() && (!vscode || loaderShown(hostStatus().state))}>
         <div class="loading muted">Connecting…</div>
       </Show>
       <Show when={workflow()}>
@@ -1129,7 +1141,7 @@ export function App() {
       <Show when={coderShown()}>
         <div class="coder-face" classList={{ hidden: !coding() }}>
           <Suspense fallback={<div class="loading muted">Opening the editor…</div>}>
-            <Coder agent={() => <Show when={coding()}><Agent /></Show>} />
+            {Coder && <Coder agent={() => <Show when={coding()}><Agent /></Show>} />}
           </Suspense>
         </div>
       </Show>

@@ -9,6 +9,7 @@ import { Deltas } from "./deltas";
 import { Asked, type Mode, modeOf } from "./mode";
 import { listedModels } from "./models";
 import { PLAN_REPLIES, planReply } from "./replies";
+import { type Status, VsCodeTransport, inVsCode, onStatus } from "./host";
 
 export type { Item, Tool };
 export { lastOfQuestion, lastOfTurn } from "./thread";
@@ -73,6 +74,8 @@ export const [workbenchMode, setWorkbenchMode] = createSignal<Mode | undefined>(
 
 /** Workflow or Coding mode chosen here: shown at once, and the session told (it tells the other faces). */
 export function chooseMode(m: Mode): void {
+  // In VS Code the chat is the whole page: there is no other face.
+  if (vscode) return;
   setWorkbenchMode(m);
   if (send({ type: "workbench_mode", mode: m })) asked.asked();
 }
@@ -105,9 +108,17 @@ export const [jobOutput, setJobOutput] = createStore<Record<string, string>>({})
 
 let socket: WebSocket | undefined;
 let wait = 500;
+let host: VsCodeTransport | undefined;
+
+/** Whether the page runs in a VS Code webview (the transport is postMessage, the layout the chat alone). */
+export const vscode = inVsCode();
+
+/** What the extension host says of the driver (starting, ready, dropped, refused, nofolder, nocli) and its words. */
+export const [hostStatus, setHostStatus] = createSignal<Status>({ state: "starting", text: "" });
 
 /** Whether it was sent: not while the page is away from the session. */
 export function send(v: Record<string, unknown>): boolean {
+  if (host) return host.send(v);
   if (socket?.readyState !== WebSocket.OPEN) return false;
   socket.send(JSON.stringify(v));
   return true;
@@ -158,7 +169,7 @@ function onMessage(m: any): void {
       });
       setItems(fromStored(m.messages ?? [], !!m.running));
       asked.state();
-      setWorkbenchMode(modeOf(m.workbench_mode) ?? "coding");
+      setWorkbenchMode(vscode ? "workflow" : (modeOf(m.workbench_mode) ?? "coding"));
       if (m.view_state_problem && !lookTold) {
         lookTold = true;
         setItems(produce((l) => void l.push({ kind: "notice", text: m.view_state_problem })));
@@ -173,7 +184,7 @@ function onMessage(m: any): void {
       break;
     }
     case "workbench_mode":
-      if (asked.answered() && modeOf(m.mode)) setWorkbenchMode(modeOf(m.mode)!);
+      if (!vscode && asked.answered() && modeOf(m.mode)) setWorkbenchMode(modeOf(m.mode)!);
       break;
     case "status":
       // Said while a turn runs (the mode changed), it leaves out the window and the branch: those stay as they are.
@@ -303,7 +314,25 @@ function answers(list: Item[]): Tool[][] {
   return out;
 }
 
+function connectVsCode(): void {
+  const api = (globalThis as any).acquireVsCodeApi();
+  let was = "starting";
+  host = new VsCodeTransport(api, window, {
+    message: onMessage,
+    status: (s) => {
+      setHostStatus(s);
+      const d = onStatus(was, s.state);
+      was = s.state;
+      setSession("connected", d.connected);
+      // Ready (again after a restart): the driver is greeted and the settings are asked for, as when a socket opens.
+      for (const t of d.send) send({ type: t });
+    },
+  });
+  host.ready();
+}
+
 export function connect(): void {
+  if (vscode) return connectVsCode();
   socket = new WebSocket(`ws://${location.host}/ws`);
   socket.onopen = () => {
     wait = 500;
