@@ -1,8 +1,10 @@
 // The VS Code glue: view, commands, status, log. The host core does the work; this wires it to the editor.
 import type * as VS from "vscode";
-import { Child, Clock, HostCore, Status } from "./host";
+import { EditorActions } from "./editor-actions";
+import { Tracker } from "./editor";
+import { Child, Clock, HostCore, Status, realClock } from "./host";
 import { noPageHtml, pageHtml } from "./html";
-import { redact } from "./protocol";
+import { isHelloLine, redact } from "./protocol";
 
 export interface Deps {
   spawn(cli: string, args: string[], cwd: string): Child;
@@ -41,6 +43,18 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   let restarting: Promise<void> | null = null;
   let stopped = false;
   let last: Status = { state: "starting", text: "" };
+  let wasReady = false;
+  let pageReady = false;
+  const pendingInserts: string[] = [];
+
+  const sendLine = (o: Record<string, unknown>): boolean => (host ? host.fromPage(JSON.stringify(o)) === null : false);
+  const tracker = new Tracker(vs, (o) => void sendLine(o), deps.clock ?? realClock);
+  const postInsert = (text: string): void => {
+    void vs.commands.executeCommand("codeArena.chat.focus");
+    if (view && pageReady) void view.webview.postMessage({ t: "insert", text });
+    else if (pendingInserts.length < 5) pendingInserts.push(text);
+  };
+  const actions = new EditorActions(vs, { send: sendLine, log: (t) => log(t), insert: postInsert });
 
   const post = (m: unknown): void => {
     if (view) void view.webview.postMessage(m);
@@ -50,6 +64,12 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     bar.text = `$(comment-discussion) Code Arena${LABEL[s.state] ? ": " + LABEL[s.state] : ""}`;
     bar.tooltip = s.text || undefined;
     bar.show();
+    // The driver takes editor_* silently before the page's hello, so a (re)ready sends both at once; the page's
+    // hello sends them again (below), which is what a driver that waits for the hello needs.
+    const ready = s.state === "ready";
+    tracker.setReady(ready);
+    if (ready && !wasReady) tracker.resend();
+    wasReady = ready;
     if (s.text) log(`${s.state}: ${s.text}`);
     post({ t: "status", state: s.state, text: s.text });
   };
@@ -97,6 +117,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
       getVersion: deps.getVersion,
       onLine: (line) => post({ t: "in", line }),
       onStatus,
+      onDiffContent: (m) => actions.onDiffContent(m),
       log,
       logDriverOutput: () => config().logDriverOutput,
       clock: deps.clock,
@@ -144,15 +165,23 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
         const msg = m as { t?: unknown; line?: unknown } | null;
         if (!msg || typeof msg !== "object") return;
         if (msg.t === "ready") {
+          pageReady = true;
           if (host) host.replay();
           else post({ t: "status", state: last.state, text: last.text });
+          for (const text of pendingInserts.splice(0)) post({ t: "insert", text });
         } else if (msg.t === "out") {
           const why = host ? host.fromPage(msg.line) : "not connected";
           if (why) log(`dropped a line from the page: ${why}`);
+          else if (isHelloLine(msg.line)) tracker.resend();
+        } else {
+          actions.fromPage(msg as { t?: unknown });
         }
       });
       v.onDidDispose(() => {
-        if (view === v) view = null;
+        if (view === v) {
+          view = null;
+          pageReady = false;
+        }
       });
       if (!host) startHost();
     },
@@ -169,6 +198,10 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     }),
     vs.commands.registerCommand("codeArena.openChat", () => vs.commands.executeCommand("codeArena.chat.focus")),
     vs.commands.registerCommand("codeArena.showLog", () => out.show(true)),
+    vs.commands.registerCommand("codeArena.addSelection", () => actions.addSelection()),
+    vs.commands.registerCommand("codeArena.addFile", (arg) => actions.addFile(arg)),
+    ...actions.register(),
+    ...tracker.start(),
     vs.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("codeArena.cliPath")) void restart();
     }),
@@ -188,6 +221,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   return {
     stop: async () => {
       stopped = true;
+      tracker.dispose();
       if (restarting) await restarting;
       const h = host;
       host = null;

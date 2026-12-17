@@ -4,10 +4,17 @@ export const PROTOCOL = 2;
 export const MAX_OUT_LINE = 1024 * 1024;
 export const MAX_IN_LINE = 64 * 1024 * 1024;
 
+export const CAN = ["context", "diff", "open"];
+export const MAX_SELECTION_BYTES = 8 * 1024;
+export const MAX_LIST = 50;
+export const MAX_DIAGNOSTICS = 50;
+export const MAX_DIAG_MESSAGE = 300;
+export const MAX_DOC_BYTES = 2 * 1024 * 1024;
+
 export type HostState = "starting" | "ready" | "dropped" | "refused" | "nofolder" | "nocli";
 
 export function helloLine(version: string): string {
-  return JSON.stringify({ type: "remote_hello", protocol: PROTOCOL, version, client: "vscode", can: [] });
+  return JSON.stringify({ type: "remote_hello", protocol: PROTOCOL, version, client: "vscode", can: CAN });
 }
 
 /** Last word of the last non-empty line of `<cli> --version`; null when it does not look like a version. */
@@ -27,8 +34,10 @@ const typeRe = (t: string): RegExp => new RegExp(`^\\{\\s*(?:"to_face"\\s*:\\s*\
 const STATE_RE = typeRe("state");
 const ALIVE_RE = typeRe("alive");
 const REFUSED_RE = typeRe("remote_refused");
+const DIFF_CONTENT_RE = typeRe("diff_content");
 export const isStateLine = (l: string): boolean => STATE_RE.test(l.slice(0, HEAD));
 export const isAliveLine = (l: string): boolean => ALIVE_RE.test(l.slice(0, HEAD));
+export const isDiffContentLine = (l: string): boolean => DIFF_CONTENT_RE.test(l.slice(0, HEAD));
 export const isRefusedLine = (l: string): boolean => REFUSED_RE.test(l.slice(0, HEAD));
 
 /**
@@ -90,4 +99,64 @@ export function redact(s: string): string {
     .replace(/("(?:[A-Za-z_]*(?:key|token|secret|password|authorization)[A-Za-z_]*)"\s*:\s*")[^"]*/gi, "$1***")
     .replace(/\b(sk|pk|key|tok)-[A-Za-z0-9_-]{8,}/g, "$1-***")
     .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1***");
+}
+
+/** `s` cut to at most `max` bytes of UTF-8 at a character boundary. */
+export function capUtf8(s: string, max: number): { text: string; truncated: boolean } {
+  if (s.length * 3 <= max || Buffer.byteLength(s, "utf8") <= max) return { text: s, truncated: false };
+  let bytes = 0;
+  let end = 0;
+  for (const ch of s) {
+    const c = ch.codePointAt(0) as number;
+    const n = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+    if (bytes + n > max) break;
+    bytes += n;
+    end += ch.length;
+  }
+  return { text: s.slice(0, end), truncated: true };
+}
+
+const isAbs = (p: string): boolean => p.startsWith("/") || /^[A-Za-z]:\//.test(p);
+
+/**
+ * `file` relative to `folder`, with `/` separators; null when it is not inside the folder. Both may use `\\` (Windows);
+ * a drive letter compares without case.
+ */
+export function relPath(folder: string, file: string): string | null {
+  const f = folder.replace(/\\/g, "/").replace(/\/+$/, "");
+  const p = file.replace(/\\/g, "/");
+  const win = /^[A-Za-z]:(\/|$)/.test(f);
+  const head = f + "/";
+  if (p.length <= head.length) return null;
+  const same = win ? p.slice(0, head.length).toLowerCase() === head.toLowerCase() : p.startsWith(head);
+  if (!same) return null;
+  const rest = p.slice(head.length);
+  return safeRel(rest);
+}
+
+/** A relative path with `/` separators and no `.`/`..`/empty parts; null when `p` is not one (absolute and `..` refused). */
+export function safeRel(p: unknown): string | null {
+  if (typeof p !== "string" || p === "" || p.length > 1024 || p.includes("\0")) return null;
+  const q = p.replace(/\\/g, "/");
+  if (isAbs(q)) return null;
+  const parts = q.split("/");
+  if (parts.some((x) => x === "" || x === "." || x === "..")) return null;
+  return parts.join("/");
+}
+
+/** A page's path: relative as it is, or absolute and inside `folder` (made relative); null otherwise. */
+export function pagePath(folder: string, p: unknown): string | null {
+  if (typeof p !== "string") return null;
+  const q = p.replace(/\\/g, "/");
+  return isAbs(q) ? relPath(folder, q) : safeRel(q);
+}
+
+/** Whether a line from the page is its `{"type":"hello"}` (short lines only are parsed). */
+export function isHelloLine(line: unknown): boolean {
+  if (typeof line !== "string" || line.length > 200) return false;
+  try {
+    return (JSON.parse(line) as { type?: unknown } | null)?.type === "hello";
+  } catch {
+    return false;
+  }
 }

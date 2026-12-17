@@ -7,8 +7,53 @@ declare module "vscode" {
   export class Uri {
     static file(path: string): Uri;
     static joinPath(base: Uri, ...parts: string[]): Uri;
+    static from(c: { scheme: string; path: string }): Uri;
+    readonly scheme: string;
+    readonly path: string;
     readonly fsPath: string;
     toString(): string;
+  }
+  export class Position {
+    constructor(line: number, character: number);
+    readonly line: number;
+    readonly character: number;
+  }
+  export class Range {
+    constructor(start: Position, end: Position);
+    readonly start: Position;
+    readonly end: Position;
+    readonly isEmpty: boolean;
+  }
+  export interface TextDocument {
+    readonly uri: Uri;
+    readonly languageId: string;
+    readonly isDirty: boolean;
+    getText(range?: Range): string;
+  }
+  export interface TextEditor {
+    readonly document: TextDocument;
+    readonly selection: Range;
+  }
+  export interface TextDocumentContentProvider {
+    provideTextDocumentContent(uri: Uri): string;
+  }
+  export interface Tab {
+    readonly input: unknown;
+  }
+  export interface TabGroup {
+    readonly tabs: readonly Tab[];
+  }
+  export enum DiagnosticSeverity {
+    Error = 0,
+    Warning = 1,
+    Information = 2,
+    Hint = 3,
+  }
+  export interface Diagnostic {
+    readonly range: Range;
+    readonly message: string;
+    readonly severity: DiagnosticSeverity;
+    readonly source?: string;
   }
   export interface WorkspaceFolder {
     readonly uri: Uri;
@@ -71,6 +116,13 @@ declare module "vscode" {
     ): Disposable;
     function createOutputChannel(name: string): OutputChannel;
     function createStatusBarItem(a?: StatusBarAlignment, priority?: number): StatusBarItem;
+    const activeTextEditor: TextEditor | undefined;
+    const onDidChangeActiveTextEditor: Event<unknown>;
+    const onDidChangeTextEditorSelection: Event<unknown>;
+    const tabGroups: { readonly all: readonly TabGroup[]; readonly onDidChangeTabs: Event<unknown> };
+    function showTextDocument(d: TextDocument, o?: { selection?: Range; preview?: boolean }): PromiseLike<TextEditor>;
+    function showWarningMessage(message: string, ...items: (string | { modal?: boolean })[]): PromiseLike<string | undefined>;
+    function showInformationMessage(message: string, ...items: (string | { modal?: boolean })[]): PromiseLike<string | undefined>;
   }
   export namespace commands {
     function registerCommand(id: string, fn: (...a: unknown[]) => unknown): Disposable;
@@ -81,5 +133,16 @@ declare module "vscode" {
     function getConfiguration(section?: string): WorkspaceConfiguration;
     const onDidChangeConfiguration: Event<ConfigurationChangeEvent>;
     const onDidChangeWorkspaceFolders: Event<unknown>;
+    const isTrusted: boolean;
+    const textDocuments: readonly TextDocument[];
+    const onDidChangeTextDocument: Event<{ readonly document: TextDocument }>;
+    const onDidSaveTextDocument: Event<TextDocument>;
+    const onDidCloseTextDocument: Event<TextDocument>;
+    function registerTextDocumentContentProvider(scheme: string, p: TextDocumentContentProvider): Disposable;
+    function openTextDocument(u: Uri): PromiseLike<TextDocument>;
+  }
+  export namespace languages {
+    function getDiagnostics(u: Uri): Diagnostic[];
+    const onDidChangeDiagnostics: Event<{ readonly uris: readonly Uri[] }>;
   }
 }

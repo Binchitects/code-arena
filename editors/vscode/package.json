@@ -21,7 +21,9 @@
     "onView:codeArena.chat",
     "onCommand:codeArena.restart",
     "onCommand:codeArena.openChat",
-    "onCommand:codeArena.showLog"
+    "onCommand:codeArena.showLog",
+    "onCommand:codeArena.addSelection",
+    "onCommand:codeArena.addFile"
   ],
   "contributes": {
     "viewsContainers": {
@@ -37,8 +39,19 @@
     "commands": [
       { "command": "codeArena.restart", "title": "Code Arena: Restart" },
       { "command": "codeArena.openChat", "title": "Code Arena: Open Chat" },
-      { "command": "codeArena.showLog", "title": "Code Arena: Show Log" }
+      { "command": "codeArena.showLog", "title": "Code Arena: Show Log" },
+      { "command": "codeArena.addSelection", "title": "Code Arena: Add Selection to Chat" },
+      { "command": "codeArena.addFile", "title": "Code Arena: Add File to Chat" }
     ],
+    "menus": {
+      "editor/context": [
+        { "command": "codeArena.addSelection", "when": "editorHasSelection", "group": "codeArena@1" },
+        { "command": "codeArena.addFile", "group": "codeArena@2" }
+      ],
+      "commandPalette": [
+        { "command": "codeArena.addSelection", "when": "editorHasSelection" }
+      ]
+    },
     "configuration": {
       "title": "Code Arena",
       "properties": {
@@ -63,6 +76,6 @@
   },
   "scripts": {
     "build": "tsc -p .",
-    "test": "tsc -p . && node --test test/host.test.js test/controller.test.js"
+    "test": "tsc -p . && node --test test/host.test.js test/controller.test.js test/editor.test.js"
   }
 }

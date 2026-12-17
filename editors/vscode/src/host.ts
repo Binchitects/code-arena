@@ -1,6 +1,6 @@
 // The host core: starts the CLI, does the hello exchange, relays lines, watches for silence, restarts with
 // back-off, quits. Everything outside the process is passed in, so it runs without VS Code.
-import { HostState, LineSplitter, checkOutgoing, helloLine, isAliveLine, isRefusedLine, isStateLine, redact } from "./protocol";
+import { HostState, LineSplitter, checkOutgoing, helloLine, isAliveLine, isDiffContentLine, isRefusedLine, isStateLine, redact } from "./protocol";
 
 export interface Child {
   write(s: string): void;
@@ -30,6 +30,8 @@ export interface HostOptions {
   /** Asks the CLI its version (`<cli> --version`); rejects when it cannot run. */
   getVersion(cli: string): Promise<string>;
   onLine(line: string): void;
+  /** A parsed `diff_content` message (the line is also passed to onLine). */
+  onDiffContent?(m: Record<string, unknown>): void;
   onStatus(s: Status): void;
   log(text: string): void;
   /** Whether the driver's stderr is written to the log; read on each line. Default: no. */
@@ -40,7 +42,7 @@ export interface HostOptions {
   quitMs?: number;
 }
 
-const realClock: Clock = {
+export const realClock: Clock = {
   now: () => Date.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (h) => clearTimeout(h),
@@ -271,6 +273,14 @@ export class HostCore {
     if (this.phase !== "ready") return;
     if (isAliveLine(line)) return;
     if (isStateLine(line)) this.lastState = line;
+    else if (this.o.onDiffContent && isDiffContentLine(line)) {
+      try {
+        const m = JSON.parse(line) as unknown;
+        if (typeof m === "object" && m !== null && !Array.isArray(m)) this.o.onDiffContent(m as Record<string, unknown>);
+      } catch {
+        /* the page still gets the line */
+      }
+    }
     this.o.onLine(line);
   }
 

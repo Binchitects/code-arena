@@ -23,12 +23,16 @@ function fakeVscode(opts = {}) {
   const uri = (p) => ({ fsPath: p, toString: () => "vsc://" + p });
   const folders = opts.folders === undefined ? [{ uri: uri(os.tmpdir()), name: "t" }] : opts.folders;
   const cfg = { cliPath: opts.cliPath ?? "", startOnOpen: opts.startOnOpen ?? true };
+  const none = () => ({ dispose() {} });
   const vs = {
+    languages: { getDiagnostics: () => [], onDidChangeDiagnostics: none },
     StatusBarAlignment: { Left: 1, Right: 2 },
     Uri: { file: uri, joinPath: (b, ...p) => uri(path.join(b.fsPath, ...p)) },
     window: {
       createOutputChannel: () => out,
       createStatusBarItem: () => bar,
+      activeTextEditor: undefined, onDidChangeActiveTextEditor: none, onDidChangeTextEditorSelection: none,
+      tabGroups: { all: [], onDidChangeTabs: none },
       registerWebviewViewProvider: (id, p, o) => { vs.registered = { id, o }; provider = p; return { dispose() {} }; },
     },
     commands: {
@@ -39,6 +43,8 @@ function fakeVscode(opts = {}) {
       get workspaceFolders() { return folders; },
       getConfiguration: () => ({ get: (k) => cfg[k] }),
       onDidChangeConfiguration: (fn) => { listeners.config = fn; return { dispose() {} }; },
+      textDocuments: [], onDidChangeTextDocument: none, onDidSaveTextDocument: none, onDidCloseTextDocument: none,
+      registerTextDocumentContentProvider: none,
       onDidChangeWorkspaceFolders: (fn) => { listeners.folders = fn; return { dispose() {} }; },
     },
   };

@@ -65,8 +65,8 @@ test("hello exchange, relay, alive swallowed, state replay", async () => {
   await r.h.quit();
 });
 
-test("the hello carries the CLI's version, protocol 2, client vscode, can []", async () => {
-  assert.deepEqual(JSON.parse(P.helloLine("1.2.3")), { type: "remote_hello", protocol: 2, version: "1.2.3", client: "vscode", can: [] });
+test("the hello carries the CLI's version, protocol 2, client vscode, can context, diff, open", async () => {
+  assert.deepEqual(JSON.parse(P.helloLine("1.2.3")), { type: "remote_hello", protocol: 2, version: "1.2.3", client: "vscode", can: ["context", "diff", "open"] });
   assert.equal(P.parseVersion("code-arena 1.8.0\n"), "1.8.0");
   assert.equal(P.parseVersion("junk\ncode-arena v1.8.0-rc.1"), "1.8.0-rc.1");
   assert.equal(P.parseVersion("nothing here"), null);
