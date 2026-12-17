@@ -1,0 +1,48 @@
+name: Bug report
+description: Something does not work as the documents say
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. If it is a security problem, do not file it here: see SECURITY.md.
+        Please remove keys, tokens and private paths from anything you paste.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `code-arena version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [Linux x64, Linux arm64, macOS, Windows, Other]
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where it happens
+      options: [Terminal, IDE in a browser, Native window, VS Code extension, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest steps that show it. Name the model or provider and the permission mode if they matter.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output or logs
+      render: text

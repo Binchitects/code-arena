@@ -1,0 +1,27 @@
+name: Feature request
+description: Ask for something new or better
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what stops you? A problem is easier to weigh than a solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do now, or other ways to solve it
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Help
+      options:
+        - label: I could work on this and send a pull request

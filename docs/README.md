@@ -1,0 +1,47 @@
+# Documents
+
+What is written down about Code Arena, by what it is for. The [README](../README.md) in the root tells how to install
+and start. Each page says what it covers and, where it matters, what it has not been tested on.
+
+## Using Code Arena
+
+| Page | What it is |
+|---|---|
+| [browser.md](browser.md) | The browser the agent opens, drives, reads and measures, and the Browser view |
+| [web-fetch.md](web-fetch.md) | The `web_fetch` tool: what it reads, which addresses it refuses, how it asks |
+| [run-code-safe-mode.md](run-code-safe-mode.md) | What a safe `run_code` run may and may not do, per system, with its limits |
+| [app-sources.md](app-sources.md) | Using the sign-in of a provider's own app as a chat's source |
+
+## Building on Code Arena
+
+| Page | What it is |
+|---|---|
+| [editor-protocol.md](editor-protocol.md) | `code-arena ide --stdio`: the JSON protocol an editor extension speaks |
+| [vscode-publishing.md](vscode-publishing.md) | The VS Code extension: what is built, what a publisher does, what to test first |
+
+## Releasing and maintaining
+
+| Page | What it is |
+|---|---|
+| [releasing.md](releasing.md) | The versions to bump, what a release holds and how it is signed and published |
+| [downloads.md](downloads.md) | Downloads a milestone needs, with sizes, listed so that each can be asked for first |
+
+## Measurements
+
+[measurements/](measurements/) holds the size and speed figures of each release from 0.1 to 0.5: the machine, the
+command and the numbers. Later releases have no page there yet.
+
+## Project history
+
+These are working notes of the project, kept for those who read the history. They are not a reference and may be out
+of date.
+
+| Page | What it is |
+|---|---|
+| [plan.md](plan.md) | The plan the Rust version was started from, with its parity checklist |
+| [PROGRESS.md](PROGRESS.md) | A log of what was done in each slice and what was not run |
+
+## Elsewhere in the repository
+
+[SECURITY.md](../SECURITY.md) (reporting a vulnerability), [CONTRIBUTING.md](../CONTRIBUTING.md),
+[CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) and the [CHANGELOG](../CHANGELOG.md).
