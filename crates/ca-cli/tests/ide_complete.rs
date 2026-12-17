@@ -15,7 +15,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 type Page = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// How long the model takes over a completion it does answer.
-const SLOW: Duration = Duration::from_millis(1500);
+/// Long enough that a turn, which a slow runner (Windows) takes over two seconds to begin, still begins before it.
+const SLOW: Duration = Duration::from_millis(5000);
 
 struct Kill(std::process::Child);
 

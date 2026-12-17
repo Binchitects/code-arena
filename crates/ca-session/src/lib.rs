@@ -1974,7 +1974,9 @@ mod tests {
         let big = "a line of the output\n".repeat(10);
         assert_eq!(s.keep_result_past(&id, &big, 10).expect("keep"), "r2");
         let file = s.result_file(&id, "r2").expect("read").expect("a file");
-        assert_eq!(file, d.path().join("results").join(format!("{id}-r2.txt")));
+        // A temp folder on macOS is /var/..., which the store reports as /private/var/...: compare by their real paths.
+        let real = |p: &std::path::Path| p.canonicalize().expect("real path");
+        assert_eq!(real(&file), real(&d.path().join("results")).join(format!("{id}-r2.txt")));
         assert_eq!(std::fs::read_to_string(&file).expect("file"), big);
         assert_eq!(s.result(&id, "r2").expect("read").as_deref(), Some(big.as_str()));
         assert_eq!(s.result_len(&id, "r2").expect("len"), Some(big.len()));
