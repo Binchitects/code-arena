@@ -6,7 +6,12 @@ const os = require("node:os");
 const path = require("node:path");
 const { Tracker } = require("../out/editor.js");
 const { EditorActions } = require("../out/editor-actions.js");
-const { createExtension } = require("../out/controller.js");
+const { createExtension: realCreate } = require("../out/controller.js");
+// Whatever a test leaves running (a failed assertion skips its own stop) is ended after it, so a failure cannot hang the file.
+const live = [];
+const createExtension = (...a) => { const e = realCreate(...a); live.push(e); return e; };
+test.afterEach(async () => { await Promise.all(live.splice(0).map((e) => e.stop().catch(() => undefined))); });
+
 const { nodeSpawn } = require("../out/node-host.js");
 const P = require("../out/protocol.js");
 const { fakeVscode, Position, Range } = require("./fake-vscode.js");
@@ -256,7 +261,7 @@ test("diff flow: page asks, driver answers, a virtual document and vscode.diff o
   const [id, left, right, title] = s.f.st.executed[0];
   assert.equal(id, "vscode.diff");
   assert.equal(left.toString(), "code-arena-before:/c1/src/a.ts");
-  assert.equal(right.fsPath, path.join(tmp, "src/a.ts"));
+  assert.equal(right.fsPath.replace(/\\/g, "/"), path.join(tmp, "src/a.ts").replace(/\\/g, "/"));
   assert.equal(title, "src/a.ts (Code Arena change)");
   assert.equal(s.f.st.providers["code-arena-before"].provideTextDocumentContent(left), "before of src/a.ts");
   assert.ok(s.posted.some((m) => m.t === "in" && m.line.includes('"diff_content"')), "the page still gets it");

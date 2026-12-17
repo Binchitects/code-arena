@@ -3,7 +3,12 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const os = require("node:os");
 const path = require("node:path");
-const { createExtension } = require("../out/controller.js");
+const { createExtension: realCreate } = require("../out/controller.js");
+// Whatever a test leaves running (a failed assertion skips its own stop) is ended after it, so a failure cannot hang the file.
+const live = [];
+const createExtension = (...a) => { const e = realCreate(...a); live.push(e); return e; };
+test.afterEach(async () => { await Promise.all(live.splice(0).map((e) => e.stop().catch(() => undefined))); });
+
 const { nodeSpawn } = require("../out/node-host.js");
 const { pageHtml, csp } = require("../out/html.js");
 
@@ -51,7 +56,7 @@ function fakeVscode(opts = {}) {
   };
   const webview = {
     options: null, html: "", cspSource: "vsc-cs:",
-    asWebviewUri: (u) => ({ toString: () => "wv:" + u.fsPath }),
+    asWebviewUri: (u) => ({ toString: () => "wv:" + u.fsPath.replace(/\\/g, "/") }),
     postMessage: async (m) => { posted.push(m); return true; },
     onDidReceiveMessage: (fn) => { msgHandlers.push(fn); return { dispose() {} }; },
   };

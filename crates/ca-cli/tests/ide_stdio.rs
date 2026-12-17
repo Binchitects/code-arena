@@ -517,7 +517,16 @@ async fn a_window_on_another_computer_never_drives_a_provider_app_on_the_host() 
     let bin = tempfile::tempdir().expect("bin");
     let started = bin.path().join("started");
     let fake = bin.path().join("copilot");
-    std::fs::write(&fake, format!("#!/bin/sh\ntouch {}\nexit 1\n", started.display())).expect("write");
+    // A shell of its own writes the program, not this process: a file this process held open for writing is open too
+    // in every child another test's thread forks meanwhile (the other hosts), until that child execs, and starting
+    // the program then fails with "Text file busy" (seen once on a slow arm64 runner: the app never ran).
+    let wrote = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"printf '%s\n' "$2" > "$1""#, "sh"])
+        .arg(&fake)
+        .arg(format!("#!/bin/sh\ntouch {}\nexit 1", started.display()))
+        .status()
+        .expect("sh");
+    assert!(wrote.success(), "{wrote}");
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let path = format!("{}:/usr/local/bin:/usr/bin:/bin", bin.path().display());
     let gw = gateway().await;
@@ -637,7 +646,16 @@ async fn the_editor_s_client_may_use_a_provider_app_that_a_window_on_another_com
     let bin = tempfile::tempdir().expect("bin");
     let started = bin.path().join("started");
     let fake = bin.path().join("copilot");
-    std::fs::write(&fake, format!("#!/bin/sh\ntouch {}\nexit 1\n", started.display())).expect("write");
+    // A shell of its own writes the program, not this process: a file this process held open for writing is open too
+    // in every child another test's thread forks meanwhile (the other hosts), until that child execs, and starting
+    // the program then fails with "Text file busy" (seen once on a slow arm64 runner: the app never ran).
+    let wrote = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"printf '%s\n' "$2" > "$1""#, "sh"])
+        .arg(&fake)
+        .arg(format!("#!/bin/sh\ntouch {}\nexit 1", started.display()))
+        .status()
+        .expect("sh");
+    assert!(wrote.success(), "{wrote}");
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let path = format!("{}:/usr/local/bin:/usr/bin:/bin", bin.path().display());
     let gw = gateway().await;
@@ -659,7 +677,14 @@ async fn the_editor_s_client_may_use_a_provider_app_that_a_window_on_another_com
     host.say(json!({"type": "quit"}));
     host.until(|v| v["type"] == "bye");
     assert!(!said.contains("driven by a window on another computer"), "{said}");
-    assert!(started.exists(), "the app was started");
+    // The app touches the file before it exits and the turn ends after that; asked for up to 10 s all the same.
+    for _ in 0..200 {
+        if started.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(started.exists(), "the app was started; the host said: {said}; stderr: {}", host.said());
 }
 
 #[tokio::test(flavor = "multi_thread")]

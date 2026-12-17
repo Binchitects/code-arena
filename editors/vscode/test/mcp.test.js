@@ -6,7 +6,12 @@ const os = require("node:os");
 const path = require("node:path");
 const { McpBroker } = require("../out/mcp.js");
 const { HostCore } = require("../out/host.js");
-const { createExtension } = require("../out/controller.js");
+const { createExtension: realCreate } = require("../out/controller.js");
+// Whatever a test leaves running (a failed assertion skips its own stop) is ended after it, so a failure cannot hang the file.
+const live = [];
+const createExtension = (...a) => { const e = realCreate(...a); live.push(e); return e; };
+test.afterEach(async () => { await Promise.all(live.splice(0).map((e) => e.stop().catch(() => undefined))); });
+
 const { nodeSpawn } = require("../out/node-host.js");
 const P = require("../out/protocol.js");
 const { fakeVscode } = require("./fake-vscode.js");

@@ -18,6 +18,9 @@ const until = async (f, ms = 5000) => {
   }
 };
 
+const hosts = [];
+test.afterEach(async () => { await Promise.all(hosts.splice(0).map((h) => h.quit().catch(() => undefined))); });
+
 function make(env = {}, extra = {}) {
   const lines = [], statuses = [], logs = [];
   const spawnArgs = [];
@@ -38,6 +41,7 @@ function make(env = {}, extra = {}) {
     checkMs: 20, silenceMs: 150, quitMs: 300,
     ...extra,
   });
+  hosts.push(h);
   return { h, lines, statuses, logs, spawnArgs };
 }
 const states = (r) => r.statuses.map((s) => s.state);
@@ -73,7 +77,13 @@ test("the hello carries the CLI's version, protocol 2, client vscode, can contex
   assert.equal(P.parseVersion(""), null);
 });
 
-test("nodeVersion asks the program --version", async () => {
+test("nodeVersion asks the program --version (any system: node itself answers)", async () => {
+  assert.equal(await nodeVersion(process.execPath), process.version.replace(/^v/, ""));
+  await assert.rejects(nodeVersion(process.execPath + "-missing"));
+});
+
+// A script file is executed directly, which Windows does not do for a script (only a program).
+test("nodeVersion reads the last word of a script's answer", { skip: process.platform === "win32" }, async () => {
   const sh = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cav-")), "cli");
   fs.writeFileSync(sh, '#!/bin/sh\necho "code-arena 4.5.6"\n', { mode: 0o755 });
   assert.equal(await nodeVersion(sh), "4.5.6");
@@ -304,9 +314,11 @@ test("stderr is line-buffered before redaction and logged only when asked", asyn
 });
 
 test("resolveCli: setting wins, then bin/<platform>-<arch>, then bin/", () => {
+  // the program joins with this system's separator, so the expectations are joined the same way
+  const j = (...p) => path.join(...p);
   const has = (set) => (p) => set.includes(p);
   assert.equal(resolveCli(" /x/ca ", "/e", "linux", "x64", has([])), "/x/ca");
-  assert.equal(resolveCli("", "/e", "linux", "x64", has(["/e/bin/linux-x64/code-arena"])), "/e/bin/linux-x64/code-arena");
-  assert.equal(resolveCli("", "/e", "win32", "x64", has(["/e/bin/code-arena.exe"])), "/e/bin/code-arena.exe");
+  assert.equal(resolveCli("", "/e", "linux", "x64", has([j("/e", "bin", "linux-x64", "code-arena")])), j("/e", "bin", "linux-x64", "code-arena"));
+  assert.equal(resolveCli("", "/e", "win32", "x64", has([j("/e", "bin", "code-arena.exe")])), j("/e", "bin", "code-arena.exe"));
   assert.equal(resolveCli("", "/e", "linux", "arm64", has([])), null);
 });
