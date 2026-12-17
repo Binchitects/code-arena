@@ -1,0 +1,1 @@
+{"id": "word-count", "instruction": "Write wc.py: a program that reads text from standard input and prints the number of words in it (words are separated by any whitespace), followed by a newline, and nothing else.", "check": "test \"$(printf 'a b\\n  c\\td\\n' | python3 wc.py)\" = 4 && test \"$(printf '' | python3 wc.py)\" = 0", "timeout_s": 300, "max_turns": 15}

@@ -1,0 +1,1 @@
+{"id": "off-by-one", "instruction": "The tests in test_calc.py fail. Fix the bug in calc.py. Do not change the tests.", "check": "python3 -m unittest test_calc", "timeout_s": 300, "max_turns": 20}
