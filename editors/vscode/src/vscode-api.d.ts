@@ -5,6 +5,7 @@ declare module "vscode" {
   }
   export type Event<T> = (listener: (e: T) => unknown) => Disposable;
   export class Uri {
+    static parse(value: string): Uri;
     static file(path: string): Uri;
     static joinPath(base: Uri, ...parts: string[]): Uri;
     static from(c: { scheme: string; path: string }): Uri;
@@ -144,5 +145,28 @@ declare module "vscode" {
   export namespace languages {
     function getDiagnostics(u: Uri): Diagnostic[];
     const onDidChangeDiagnostics: Event<{ readonly uris: readonly Uri[] }>;
+  }
+  export interface CancellationToken {
+    readonly isCancellationRequested: boolean;
+  }
+  export class EventEmitter<T> {
+    readonly event: Event<T>;
+    fire(data: T): void;
+    dispose(): void;
+  }
+  export class McpHttpServerDefinition {
+    constructor(label: string, uri: Uri, headers?: Record<string, string>, version?: string);
+    readonly label: string;
+    readonly uri: Uri;
+    headers: Record<string, string>;
+    version?: string;
+  }
+  export interface McpServerDefinitionProvider {
+    onDidChangeMcpServerDefinitions?: Event<void>;
+    provideMcpServerDefinitions(token: CancellationToken): PromiseLike<McpHttpServerDefinition[]>;
+    resolveMcpServerDefinition?(server: McpHttpServerDefinition, token: CancellationToken): PromiseLike<McpHttpServerDefinition | undefined>;
+  }
+  export namespace lm {
+    function registerMcpServerDefinitionProvider(id: string, provider: McpServerDefinitionProvider): Disposable;
   }
 }

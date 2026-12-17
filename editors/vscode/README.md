@@ -25,6 +25,8 @@ No usage data is collected by the extension.
   shown or when you run **Code Arena: Restart**.
 - `codeArena.logDriverOutput`: write the program's own error output to the log, with keys masked (default off; for problem reports).
 
+- `codeArena.registerMcpServers`: offer Farzan's tools (Arena's tools and Core Intel's tools, as far as your Code Arena settings and sign-in enable them) to this editor's own agent and to other extensions that use MCP servers (default off; machine scope). **Read this before turning it on:** the agent then receives your Arena key and sends what those tools return to whatever model it uses, which is not the model chosen in Code Arena. When off, nothing is registered and the program is not asked. The key is held in memory only, passed to the editor when a server starts, and never written to settings, state or the log. This needs a VS Code that has the MCP server provider API (1.101 or later); on an older one the setting does nothing and the log says so. **Code Arena: Refresh Farzan Tool Servers** asks again.
+
 The extension needs a trusted workspace and runs where the folder is (it is not offered for virtual workspaces). If Code Arena refuses the connection, the reason is shown and nothing restarts by itself; run **Code Arena: Restart** after fixing it.
 
 ## How it works

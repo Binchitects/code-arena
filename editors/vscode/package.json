@@ -23,7 +23,8 @@
     "onCommand:codeArena.openChat",
     "onCommand:codeArena.showLog",
     "onCommand:codeArena.addSelection",
-    "onCommand:codeArena.addFile"
+    "onCommand:codeArena.addFile",
+    "onCommand:codeArena.refreshMcpServers"
   ],
   "contributes": {
     "viewsContainers": {
@@ -36,12 +37,16 @@
         { "type": "webview", "id": "codeArena.chat", "name": "Chat" }
       ]
     },
+    "mcpServerDefinitionProviders": [
+      { "id": "codeArena.farzan", "label": "Code Arena (Farzan)" }
+    ],
     "commands": [
       { "command": "codeArena.restart", "title": "Code Arena: Restart" },
       { "command": "codeArena.openChat", "title": "Code Arena: Open Chat" },
       { "command": "codeArena.showLog", "title": "Code Arena: Show Log" },
       { "command": "codeArena.addSelection", "title": "Code Arena: Add Selection to Chat" },
-      { "command": "codeArena.addFile", "title": "Code Arena: Add File to Chat" }
+      { "command": "codeArena.addFile", "title": "Code Arena: Add File to Chat" },
+      { "command": "codeArena.refreshMcpServers", "title": "Code Arena: Refresh Farzan Tool Servers" }
     ],
     "menus": {
       "editor/context": [
@@ -66,6 +71,12 @@
           "default": false,
           "markdownDescription": "Write the program's own error output to the **Code Arena** log, line by line, with keys masked. For problem reports only."
         },
+        "codeArena.registerMcpServers": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "markdownDescription": "Offer Farzan's tools (Arena's and Core Intel's) to this editor's own agent and other extensions that use MCP servers. **Off by default**: when on, the agent receives your Arena key and sends what those tools return to the model it uses."
+        },
         "codeArena.startOnOpen": {
           "type": "boolean",
           "default": true,
@@ -76,6 +87,6 @@
   },
   "scripts": {
     "build": "tsc -p .",
-    "test": "tsc -p . && node --test test/host.test.js test/controller.test.js test/editor.test.js"
+    "test": "tsc -p . && node --test test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js"
   }
 }

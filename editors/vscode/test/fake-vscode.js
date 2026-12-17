@@ -21,6 +21,15 @@ const mkUri = (scheme, p) => ({
   toString: () => `${scheme}:${p}`,
 });
 
+class EventEmitter {
+  constructor() { const fns = []; this.fns = fns; this.event = (fn) => { fns.push(fn); return { dispose() { const i = fns.indexOf(fn); if (i >= 0) fns.splice(i, 1); } }; }; }
+  fire(d) { this.fns.slice().forEach((f) => f(d)); }
+  dispose() { this.fns.length = 0; }
+}
+class McpHttpServerDefinition {
+  constructor(label, uri, headers = {}, version) { this.label = label; this.uri = uri; this.headers = headers; this.version = version; }
+}
+
 function fakeVscode(opts = {}) {
   const root = opts.root ?? "/work/proj";
   const ev = {
@@ -30,7 +39,7 @@ function fakeVscode(opts = {}) {
   const st = {
     activeTextEditor: undefined, textDocuments: [], tabGroups: { all: [], onDidChangeTabs: ev.tabs },
     diagnostics: new Map(), warnings: [], infos: [], executed: [], shown: [], opened: [], providers: {},
-    warnAnswer: undefined, isTrusted: true, throwOpen: false, posted: [], cmds: {},
+    warnAnswer: undefined, config: { ...(opts.config ?? {}) }, mcp: [], isTrusted: true, throwOpen: false, posted: [], cmds: {},
   };
   const doc = (fsPath, text, extra = {}) => ({
     uri: mkUri(extra.scheme ?? "file", fsPath), languageId: extra.languageId ?? "typescript", isDirty: !!extra.isDirty,
@@ -43,16 +52,18 @@ function fakeVscode(opts = {}) {
     },
   });
   const vs = {
-    Position, Range,
+    Position, Range, EventEmitter,
+    ...(opts.noMcp ? {} : { McpHttpServerDefinition }),
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
     StatusBarAlignment: { Left: 1, Right: 2 },
     Uri: {
+      parse: (v) => { const u = mkUri("https", v); u.toString = () => v; return u; },
       file: (p) => mkUri("file", p),
       from: ({ scheme, path: p }) => mkUri(scheme, p),
       joinPath: (b, ...p) => mkUri(b.scheme, path.posix.join(b.fsPath, ...p)),
     },
     window: {
-      createOutputChannel: () => ({ lines: [], appendLine(s) { this.lines.push(s); }, show() {}, dispose() {} }),
+      createOutputChannel: () => (st.out ??= { lines: [], appendLine(s) { this.lines.push(s); }, show() {}, dispose() {} }),
       createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }),
       registerWebviewViewProvider: (id, p) => { st.view = p; return { dispose() {} }; },
       get activeTextEditor() { return st.activeTextEditor; },
@@ -67,6 +78,7 @@ function fakeVscode(opts = {}) {
       registerCommand: (id, fn) => { st.cmds[id] = fn; return { dispose() {} }; },
       executeCommand: async (id, ...a) => { st.executed.push([id, ...a]); },
     },
+    lm: opts.noMcp ? undefined : { registerMcpServerDefinitionProvider: (id, p) => { const r = { id, p, disposed: false }; st.mcp.push(r); return { dispose() { r.disposed = true; } }; } },
     languages: {
       getDiagnostics: (u) => st.diagnostics.get(u.fsPath) ?? [],
       onDidChangeDiagnostics: ev.diagnostics,
@@ -75,7 +87,7 @@ function fakeVscode(opts = {}) {
       get workspaceFolders() { return opts.folders === undefined ? [{ uri: mkUri("file", root), name: "p" }] : opts.folders; },
       get isTrusted() { return st.isTrusted; },
       get textDocuments() { return st.textDocuments; },
-      getConfiguration: () => ({ get: (k) => ({ cliPath: opts.cliPath ?? "", startOnOpen: true })[k] }),
+      getConfiguration: () => ({ get: (k) => ({ cliPath: opts.cliPath ?? "", startOnOpen: true, ...st.config })[k] }),
       onDidChangeConfiguration: ev.config,
       onDidChangeWorkspaceFolders: ev.folders,
       onDidChangeTextDocument: ev.change,
@@ -88,4 +100,4 @@ function fakeVscode(opts = {}) {
   return { vs, ev, st, root, doc, Position, Range };
 }
 
-module.exports = { fakeVscode, Position, Range };
+module.exports = { fakeVscode, Position, Range, McpHttpServerDefinition };

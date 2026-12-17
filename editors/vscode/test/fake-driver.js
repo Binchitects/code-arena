@@ -8,6 +8,10 @@
 // FAKE_LOG names, when set), diff_get is answered with a to_face-prefixed diff_content (before = "before of PATH",
 // after = "after of PATH"; path "gone.txt" -> error "gone", "big.txt" -> "big"), diff_revert with diff_reverted; for
 // another client every such message is answered with a notice "Only an editor client can ...".
+// editor_mcp / editor_mcp_resolve: answered (to_face-prefixed) only when the hello's can has "mcp", else a notice;
+// editor_mcp -> items arena + coreIntel (scope "scope-1"), FAKE_MCP=off -> items [] with a reason; resolve{id} ->
+// headers carrying the fake key sk-fakekey0000test (FAKE_MCP=nope lists an item "nope" whose resolve is answered by an error line; id "mute" -> no answer).
+// FAKE_MCP_LOG names a file that gets one line {type,id,can} per such message (never FAKE_LOG).
 // FAKE_COUNT names a file that counts starts. FAKE_LOUD_STDERR=1 writes a long line to stderr in two parts.
 "use strict";
 const fs = require("node:fs");
@@ -28,6 +32,7 @@ const face = (o) => out({ to_face: 1, ...o });
 process.stderr.write(`args=${process.argv.slice(2).join(" ")} cwd=${process.cwd()}\n`);
 let buf = "";
 let got = false;
+let can = [];
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (d) => {
   buf += d;
@@ -38,6 +43,7 @@ process.stdin.on("data", (d) => {
     const m = JSON.parse(line);
     if (!got) {
       got = true;
+      can = m.can || [];
       out({ type: "remote_hello", protocol: 2, home: "/home/x", seen: m });
       if (mode === "refuse" || m.version !== "9.9.9") {
         out({ type: "remote_refused", error: `version ${m.version} does not match` });
@@ -52,6 +58,20 @@ process.stdin.on("data", (d) => {
     }
     if (m.type === "quit" && mode !== "deaf") process.exit(0);
     if (m.type === "hello") { face({ type: "state", n: 1 }); continue; }
+    if (m.type === "editor_mcp" || m.type === "editor_mcp_resolve") {
+      if (process.env.FAKE_MCP_LOG) fs.appendFileSync(process.env.FAKE_MCP_LOG, JSON.stringify({ type: m.type, id: m.id, can }) + "\n");
+      if (client !== "vscode" || !can.includes("mcp")) { face({ type: "notice", text: `Only an editor client can send ${m.type}` }); continue; }
+      if (m.type === "editor_mcp") {
+        if (process.env.FAKE_MCP === "off") face({ type: "editor_mcp", items: [], reason: "Not signed in" });
+        else if (process.env.FAKE_MCP === "nope") face({ type: "editor_mcp", items: [{ id: "nope", label: "Nope", url: "https://nope.test/mcp", scope: null }], reason: null });
+        else face({ type: "editor_mcp", items: [
+          { id: "arena", label: "Arena tools", url: "https://arena.test/mcp", scope: null },
+          { id: "coreIntel", label: "Core Intel tools", url: "https://core.test/mcp", scope: "scope-1" },
+        ], reason: null });
+      } else if (m.id === "nope") face({ type: "error", of: "editor_mcp_resolve", id: m.id, text: "No Arena key" });
+      else if (m.id !== "mute") face({ type: "editor_mcp_resolve", id: m.id, headers: { Authorization: "Bearer sk-fakekey0000test", ...(m.id === "coreIntel" ? { "Core-Intel-Scope": "scope-1" } : {}) } });
+      continue;
+    }
     if (/^(editor|diff)_/.test(m.type)) {
       if (client !== "vscode") { face({ type: "notice", text: `Only an editor client can send ${m.type}` }); continue; }
       if (process.env.FAKE_LOG) fs.appendFileSync(process.env.FAKE_LOG, line + "\n");

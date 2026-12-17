@@ -1,6 +1,6 @@
 // The host core: starts the CLI, does the hello exchange, relays lines, watches for silence, restarts with
 // back-off, quits. Everything outside the process is passed in, so it runs without VS Code.
-import { HostState, LineSplitter, checkOutgoing, helloLine, isAliveLine, isDiffContentLine, isRefusedLine, isStateLine, redact } from "./protocol";
+import { HostState, LineSplitter, checkOutgoing, helloLine, isAliveLine, isDiffContentLine, isMcpLine, isMcpType, isRefusedLine, isStateLine, redact } from "./protocol";
 
 export interface Child {
   write(s: string): void;
@@ -32,6 +32,10 @@ export interface HostOptions {
   onLine(line: string): void;
   /** A parsed `diff_content` message (the line is also passed to onLine). */
   onDiffContent?(m: Record<string, unknown>): void;
+  /** Takes an `editor_mcp*` reply line (it may carry a key): such a line is never passed to onLine nor logged. */
+  onMcpLine?(line: string): void;
+  /** Whether the hello says `mcp` in `can`; read at each start. Default: no. */
+  mcp?: () => boolean;
   onStatus(s: Status): void;
   log(text: string): void;
   /** Whether the driver's stderr is written to the log; read on each line. Default: no. */
@@ -97,9 +101,10 @@ export class HostCore {
   }
 
   /** A line from the page. Returns why it was not written, or null when it was. */
-  fromPage(line: unknown): string | null {
+  fromPage(line: unknown, own = false): string | null {
     const why = checkOutgoing(line);
     if (why !== null) return why;
+    if (!own && isMcpType((JSON.parse(line as string) as { type: string }).type)) return "editor_mcp lines are the host's own";
     if (this.phase !== "ready" || !this.child) return "not connected";
     this.child.write((line as string) + "\n");
     return null;
@@ -223,7 +228,7 @@ export class HostCore {
       if (alive()) this.drop(`the process failed: ${e.message}`);
     });
     try {
-      c.write(helloLine(version) + "\n");
+      c.write(helloLine(version, this.o.mcp?.() === true) + "\n");
     } catch (e) {
       this.drop(`could not write to the process: ${String((e as Error)?.message ?? e)}`);
       return;
@@ -272,6 +277,10 @@ export class HostCore {
     }
     if (this.phase !== "ready") return;
     if (isAliveLine(line)) return;
+    if (isMcpLine(line)) {
+      this.o.onMcpLine?.(line);
+      return;
+    }
     if (isStateLine(line)) this.lastState = line;
     else if (this.o.onDiffContent && isDiffContentLine(line)) {
       try {

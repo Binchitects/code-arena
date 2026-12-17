@@ -4,7 +4,9 @@ import { EditorActions } from "./editor-actions";
 import { Tracker } from "./editor";
 import { Child, Clock, HostCore, Status, realClock } from "./host";
 import { noPageHtml, pageHtml } from "./html";
-import { isHelloLine, redact } from "./protocol";
+import { McpBroker } from "./mcp";
+import { MCP_MISSING, McpProvider, hasMcpApi, registerMcpProvider } from "./mcp-provider";
+import { isErrorLine, isHelloLine, redact } from "./protocol";
 
 export interface Deps {
   spawn(cli: string, args: string[], cwd: string): Child;
@@ -47,7 +49,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   let pageReady = false;
   const pendingInserts: string[] = [];
 
-  const sendLine = (o: Record<string, unknown>): boolean => (host ? host.fromPage(JSON.stringify(o)) === null : false);
+  const sendLine = (o: Record<string, unknown>): boolean => (host ? host.fromPage(JSON.stringify(o), true) === null : false);
   const tracker = new Tracker(vs, (o) => void sendLine(o), deps.clock ?? realClock);
   const postInsert = (text: string): void => {
     void vs.commands.executeCommand("codeArena.chat.focus");
@@ -55,6 +57,24 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     else if (pendingInserts.length < 5) pendingInserts.push(text);
   };
   const actions = new EditorActions(vs, { send: sendLine, log: (t) => log(t), insert: postInsert });
+
+  const broker = new McpBroker(sendLine, deps.clock ?? realClock, log);
+  let mcpProvider: McpProvider | null = null;
+  let mcpWarned = false;
+  /** Registers the Farzan provider while the setting is on (and VS Code has the API), drops it when off. */
+  const syncMcp = (): void => {
+    const want = config().registerMcpServers;
+    if (!want && mcpProvider) {
+      mcpProvider.dispose();
+      mcpProvider = null;
+    } else if (want && !mcpProvider) {
+      if (hasMcpApi(vs)) mcpProvider = registerMcpProvider(vs, broker, log);
+      else if (!mcpWarned) {
+        mcpWarned = true;
+        log(MCP_MISSING);
+      }
+    }
+  };
 
   const post = (m: unknown): void => {
     if (view) void view.webview.postMessage(m);
@@ -68,18 +88,21 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     // hello sends them again (below), which is what a driver that waits for the hello needs.
     const ready = s.state === "ready";
     tracker.setReady(ready);
+    broker.setReady(ready);
+    if (ready !== wasReady) mcpProvider?.changed();
     if (ready && !wasReady) tracker.resend();
     wasReady = ready;
     if (s.text) log(`${s.state}: ${s.text}`);
     post({ t: "status", state: s.state, text: s.text });
   };
 
-  const config = (): { cliPath: string; startOnOpen: boolean; logDriverOutput: boolean } => {
+  const config = (): { cliPath: string; startOnOpen: boolean; logDriverOutput: boolean; registerMcpServers: boolean } => {
     const c = vs.workspace.getConfiguration("codeArena");
     return {
       cliPath: c.get<string>("cliPath") ?? "",
       startOnOpen: c.get<boolean>("startOnOpen") !== false,
       logDriverOutput: c.get<boolean>("logDriverOutput") === true,
+      registerMcpServers: c.get<boolean>("registerMcpServers") === true,
     };
   };
 
@@ -115,7 +138,12 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
       cwd: folder.uri.fsPath,
       spawn: deps.spawn,
       getVersion: deps.getVersion,
-      onLine: (line) => post({ t: "in", line }),
+      onLine: (line) => {
+        if (isErrorLine(line) && broker.onError(line)) return;
+        post({ t: "in", line });
+      },
+      onMcpLine: (line) => broker.onLine(line),
+      mcp: () => config().registerMcpServers && hasMcpApi(vs),
       onStatus,
       onDiffContent: (m) => actions.onDiffContent(m),
       log,
@@ -197,6 +225,10 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
       else await restart();
     }),
     vs.commands.registerCommand("codeArena.openChat", () => vs.commands.executeCommand("codeArena.chat.focus")),
+    vs.commands.registerCommand("codeArena.refreshMcpServers", () => {
+      broker.invalidate();
+      mcpProvider?.changed();
+    }),
     vs.commands.registerCommand("codeArena.showLog", () => out.show(true)),
     vs.commands.registerCommand("codeArena.addSelection", () => actions.addSelection()),
     vs.commands.registerCommand("codeArena.addFile", (arg) => actions.addFile(arg)),
@@ -204,6 +236,11 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     ...tracker.start(),
     vs.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("codeArena.cliPath")) void restart();
+      if (e.affectsConfiguration("codeArena.registerMcpServers")) {
+        // The hello says what the client can do, so the program starts again with the new answer.
+        syncMcp();
+        void restart().then(() => mcpProvider?.changed());
+      }
     }),
     vs.workspace.onDidChangeWorkspaceFolders(() => {
       if (!host || hostKey !== currentKey()) void restart();
@@ -216,11 +253,14 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     return folder && cli ? `${cli}\n${folder.uri.fsPath}` : "";
   }
 
+  syncMcp();
   if (config().startOnOpen) startHost();
 
   return {
     stop: async () => {
       stopped = true;
+      mcpProvider?.dispose();
+      mcpProvider = null;
       tracker.dispose();
       if (restarting) await restarting;
       const h = host;

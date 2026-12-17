@@ -13,8 +13,8 @@ export const MAX_DOC_BYTES = 2 * 1024 * 1024;
 
 export type HostState = "starting" | "ready" | "dropped" | "refused" | "nofolder" | "nocli";
 
-export function helloLine(version: string): string {
-  return JSON.stringify({ type: "remote_hello", protocol: PROTOCOL, version, client: "vscode", can: CAN });
+export function helloLine(version: string, mcp = false): string {
+  return JSON.stringify({ type: "remote_hello", protocol: PROTOCOL, version, client: "vscode", can: mcp ? [...CAN, "mcp"] : CAN });
 }
 
 /** Last word of the last non-empty line of `<cli> --version`; null when it does not look like a version. */
@@ -35,6 +35,22 @@ const STATE_RE = typeRe("state");
 const ALIVE_RE = typeRe("alive");
 const REFUSED_RE = typeRe("remote_refused");
 const DIFF_CONTENT_RE = typeRe("diff_content");
+const MCP_RE = new RegExp(`^\\{\\s*(?:"to_face"\\s*:\\s*\\d{1,9}\\s*,\\s*)?"type"\\s*:\\s*"editor_mcp(?:_resolve)?"`);
+/** A line of the two `editor_mcp*` kinds (the one for `editor_mcp_resolve` carries the key, so it never goes to the page). */
+export const isMcpType = (t: string): boolean => t === "editor_mcp" || t === "editor_mcp_resolve";
+export const isMcpLine = (l: string): boolean => {
+  if (MCP_RE.test(l.slice(0, HEAD))) return true;
+  // Any order of members: a line that names one of the two kinds by `type` is one, whatever comes first.
+  if (!/"editor_mcp/.test(l)) return false;
+  try {
+    const m: unknown = JSON.parse(l);
+    return typeof m === "object" && m !== null && typeof (m as { type?: unknown }).type === "string" && /^editor_mcp(_resolve)?$/.test((m as { type: string }).type);
+  } catch {
+    return false;
+  }
+};
+const ERROR_RE = typeRe("error");
+export const isErrorLine = (l: string): boolean => ERROR_RE.test(l.slice(0, HEAD));
 export const isStateLine = (l: string): boolean => STATE_RE.test(l.slice(0, HEAD));
 export const isAliveLine = (l: string): boolean => ALIVE_RE.test(l.slice(0, HEAD));
 export const isDiffContentLine = (l: string): boolean => DIFF_CONTENT_RE.test(l.slice(0, HEAD));
