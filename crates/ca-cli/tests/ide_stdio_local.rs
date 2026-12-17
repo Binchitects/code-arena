@@ -180,12 +180,14 @@ const TAKEN_UP_EDITOR: &str =
     "Another window took this session up on this computer: Restart Code Arena takes it back here.";
 
 /// The driver told its client its session was taken up, and ended with `bye`.
-fn ended_taken_up(driver: &Driver) {
+fn ended_taken_up(driver: &mut Driver) {
     let said = driver.to_the_end();
     let kinds: Vec<&str> = said.iter().map(|v| v["type"].as_str().unwrap_or("")).collect();
     let refused = said.iter().find(|v| v["type"] == "remote_refused").unwrap_or_else(|| panic!("{kinds:?}"));
     assert_eq!(refused["error"], TAKEN_UP_EDITOR);
     assert_eq!(kinds.last(), Some(&"bye"), "{kinds:?}");
+    // The process is gone, so its files are free (on Windows a store one holds is not, for a moment after its output ends).
+    let _ = driver._child.0.wait();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -217,7 +219,7 @@ async fn a_request_file_beside_the_lock_ends_the_driver_that_holds_it_and_the_ne
     let request = home.path().join("data/drivers").join(format!("{session}.take"));
     assert!(request.parent().is_some_and(Path::is_dir), "the lock's folder is there");
     std::fs::write(&request, "1").expect("request");
-    ended_taken_up(&first);
+    ended_taken_up(&mut first);
     assert!(!request.exists(), "the request is deleted once seen");
     // The lock went with the process: the next driver takes the session up with no wait.
     let mut second = start(home.path(), folder.path(), &gw.uri(), &["--resume", &session]);
@@ -227,7 +229,7 @@ async fn a_request_file_beside_the_lock_ends_the_driver_that_holds_it_and_the_ne
     // A third asks as a driver does, and the second is stopped the same way.
     let mut third = start(home.path(), folder.path(), &gw.uri(), &["--resume", &session]);
     assert_eq!(third.begun()["session"], session.as_str());
-    ended_taken_up(&second);
+    ended_taken_up(&mut second);
     third.say(json!({"type": "quit"}));
     third.until(|v| v["type"] == "bye");
 }

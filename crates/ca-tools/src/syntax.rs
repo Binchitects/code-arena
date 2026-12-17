@@ -184,7 +184,8 @@ mod tests {
     }
 
     async fn of(name: &str, after: &str, before: Option<&str>) -> Option<String> {
-        problems(Path::new(name), name, after, before).await
+        // Longer than the limit a person waits: a slow runner (Windows on arm64) takes over two seconds to start node.
+        problems_with(Path::new(name), name, after, before, PROGRAMS, Duration::from_secs(30)).await
     }
 
     #[tokio::test]

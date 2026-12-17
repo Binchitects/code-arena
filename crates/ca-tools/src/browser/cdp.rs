@@ -327,7 +327,7 @@ mod tests {
             let cdp = Cdp::over_pipe(from, to);
             drop(theirs);
             let call = cdp.call(None, "Browser.getVersion", json!({}), Duration::from_secs(30));
-            let r = tokio::time::timeout(Duration::from_secs(5), call).await;
+            let r = tokio::time::timeout(Duration::from_secs(30), call).await;
             assert_eq!(r, Ok(Err("the browser closed".to_string())));
         }
     }

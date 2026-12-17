@@ -89,7 +89,7 @@ refused() { # refused CODE TEXT ARGS...: build-vsix exits with CODE and says TEX
 check "linux-armhf is refused (not shipped)" refused 2 "not shipped" --binary "$prog" --target linux-armhf
 check "win32-x64 is taken (the version check is skipped off Windows, with a note)" sh -c "PAGE_DIR='$work/page' sh '$bv' --no-page-build --binary '$prog' --target win32-x64 --out '$work/w.vsix' >'$work/w.log' 2>&1 && sh '$here/vsix-check.sh' '$work/w.vsix' win32-x64 >/dev/null && case \"\$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) true ;; *) grep -q 'cannot run on this machine' '$work/w.log' ;; esac"
 # a Windows path (drive or UNC) is absolute: it must not get the current directory put in front (git-bash on a runner passes D:\a\_temp as is)
-check "a Windows drive path is not prefixed with the current directory" refused 2 "no such file: D:.a._temp" --binary 'D:\a\_temp\code-arena.exe' --target win32-x64
+check "a Windows drive path is not prefixed with the current directory" refused 2 "no such file: D:.a._temp.nothing-here" --binary 'D:\a\_temp\nothing-here\code-arena.exe' --target win32-x64
 check "a UNC path is not prefixed with the current directory" refused 2 "no such file: ..host" --binary '\\host\share\code-arena.exe' --target win32-x64
 check "an unknown target is refused" refused 2 "unknown --target" --binary "$prog" --target plan9-x64
 mkdir -p "$work/stubpage"
