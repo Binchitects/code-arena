@@ -425,17 +425,18 @@ fn host(ui: Ui, send: Send) -> AnyView {
     )
 }
 
-/// Its row of the chat box's "+" menu: the dialog has no state to show at rest, so it has no button of its own.
-fn menu_rows(ui: Ui, send: &Send) -> Vec<crate::widgets::popup::Item> {
-    let send = send.clone();
-    vec![crate::widgets::popup::entry("Other Providers…", move || open(ui, &send)).into()]
+/// The toolbar's providers button: an icon alone, its name in the tooltip; it opens the dialog.
+fn button(ui: Ui, send: Send) -> impl IntoView {
+    tooltip(action(ui.colors, "key", move || open(ui, &send)), || label(|| "Providers"))
+        .style(|s| s.flex_shrink(0.0_f32))
 }
 
-/// Its command, its rows in the chat's More menu and the box's "+" menu, and the dialog's layer, once at start.
+/// Its command, its row in the chat's More menu, its button in the box's toolbar (a menu has no row of it) and the
+/// dialog's layer, once at start.
 pub fn register(_ui: Ui, _send: &Send) {
     commands::add(command(OPEN, "Chat", "Other Providers…", open));
     menus::add(Menu::AgentMore, menus::item(OPEN).group("3_models").order(10));
-    slots::add_menu("providers", 30, |ui, send, _| menu_rows(ui, send));
+    slots::add(slots::Slot::BoxLead, "providers", 30, |ui, send| button(ui, send).into_any());
     layers::add(Place::Over, "providers", 30, |ui, send| host(ui, send).into_any());
 }
 

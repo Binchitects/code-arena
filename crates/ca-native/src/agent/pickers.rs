@@ -4,10 +4,9 @@
 //! What they offer is the session's (`state`: `models` and `model_info`, `thinking_levels`, `modes`), with the
 //! window's own lists when a session says none. A model's row says what the gateway knows of it (its window, its
 //! longest answer, whether it calls tools, thinks, sees images); one that is not loaded and does not load when
-//! asked cannot be chosen. How much it thinks is chosen under the models in the model's menu, and in the toolbar's
-//! "+" menu (its Thinking submenu): the levels the model offers (its row's `levels`, by their names), Default first;
+//! asked cannot be chosen. How much it thinks is chosen under the models in the model's menu: the levels the model offers (its row's `levels`, by their names), Default first;
 //! none while the model does not think. The model's pill says the level beside its name (`qwen · Balanced`), and
-//! "Team" while team mode is on; the "+" menu turns team mode on and off.
+//! "Team" while team mode is on; the Tools menu turns team mode on and off.
 //!
 //! The pickers work while a turn runs. The mode is the session's at once, from the turn's next call (its `status`
 //! says so while the turn runs); the model and the thinking are taken when the turn ends (`deferred`), so until the
@@ -178,12 +177,12 @@ fn tokens(n: u64) -> String {
 /// The pickers' own state: what the session offers, and what was chosen while a turn ran.
 #[derive(Clone, Copy)]
 pub struct Pickers {
-    infos: RwSignal<Vec<ModelRow>>,
+    pub(super) infos: RwSignal<Vec<ModelRow>>,
     levels: RwSignal<Vec<String>>,
     modes: RwSignal<Vec<(String, String)>>,
     /// Chosen while a turn ran, not yet in force: the session takes it when the turn ends.
     pending: RwSignal<Vec<(Picker, String)>>,
-    /// The first of the pills on screen: where Tab goes from the box when the toolbar has no "+".
+    /// The first of the pills on screen: where Tab goes from the box when the toolbar has no menu button.
     first: RwSignal<Option<ViewId>>,
     /// Team mode is on, as the session last said.
     team: RwSignal<bool>,
@@ -202,7 +201,7 @@ impl crate::ext::State for Pickers {
     }
 }
 
-/// Gives the keys to the pills: Tab from a box with no "+" goes to the first of them, and on from there as Tab does.
+/// Gives the keys to the pills: Tab from a box with no menu button goes to the first of them, and on from there as Tab does.
 pub fn focus_first(ui: Ui) -> bool {
     match ui.state::<Pickers>().first.get_untracked() {
         Some(id) => {
@@ -354,7 +353,7 @@ fn model_pill(model: &str, level: Option<String>, team: bool) -> String {
 /// What turning team mode on tells: what it does, and what it costs.
 const TEAM_ON: &str = "Team mode: for larger tasks the agent plans, splits the work among helpers and checks the result before it answers. Takes longer and uses many more tokens.";
 
-/// The "+" menu's Team Mode: checked while it is on; turned on, it says what it costs.
+/// The Tools menu's Team Mode: checked while it is on; turned on, it says what it costs.
 fn team_rows(ui: Ui, send: &Send) -> Vec<popup::Item> {
     let on = ui.state::<Pickers>().team.get_untracked();
     let send = send.clone();
@@ -370,44 +369,9 @@ fn team_rows(ui: Ui, send: &Send) -> Vec<popup::Item> {
     ]
 }
 
-/// The "+" menu's Thinking submenu: the levels, a dot by the one in force (or chosen and waiting); none while the
-/// model does not think. Choosing one is choosing it in the pill.
-fn thinking_rows(ui: Ui, send: &Send) -> Vec<popup::Item> {
-    let me = ui.state::<Pickers>();
-    let model = current(ui, Picker::Model);
-    if !me.infos.with_untracked(|i| thinks(i, &model)) {
-        return Vec::new();
-    }
-    let now = current(ui, Picker::Thinking);
-    let offered = options(ui, Picker::Thinking);
-    // Default alone (a model no level reaches): nothing to choose.
-    if offered.len() < 2 {
-        return Vec::new();
-    }
-    let levels = offered
-        .into_iter()
-        .map(|o| {
-            let send = send.clone();
-            let value = o.value.clone();
-            // Nothing in force said yet is the model's own.
-            let on = o.value == now || (now.is_empty() && o.value == "default");
-            popup::entry(&o.name, move || {
-                if value != current(ui, Picker::Thinking) {
-                    choose(ui, &send, Picker::Thinking, &value);
-                }
-            })
-            .radio(on)
-            .into()
-        })
-        .collect();
-    vec![popup::submenu("Thinking", levels).into()]
-}
-
-/// What it adds to the window's registries, once at start: the Thinking submenu of the toolbar's "+" menu, and Team
-/// Mode.
+/// What it adds to the window's registries, once at start: Team Mode, in the toolbar's Tools menu.
 pub fn register(_ui: Ui, _send: &Send) {
-    slots::add_menu("thinking", 40, |ui, send, _| thinking_rows(ui, send));
-    slots::add_menu("team", 41, |ui, send, _| team_rows(ui, send));
+    slots::add_menu(slots::Menu::Tools, "team", 40, |ui, send, _| team_rows(ui, send));
 }
 
 /// The levels "Answer Again > With Thinking" offers: the model's, by their names (value, name).
@@ -1081,7 +1045,7 @@ mod tests {
     }
 
     #[test]
-    fn team_mode_is_turned_on_and_off_in_the_plus_menu() {
+    fn team_mode_is_turned_on_and_off_in_the_tools_menu() {
         let ui = Ui::new();
         let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
         let to = sent.clone();
@@ -1094,35 +1058,6 @@ mod tests {
         let popup::Item::Entry(e) = &rows[0] else { panic!("an entry") };
         (e.run.as_ref().expect("runs"))();
         assert_eq!(*sent.borrow(), [json!({"type": "team", "on": false})]);
-    }
-
-    #[test]
-    fn the_plus_menu_chooses_the_thinking_from_the_levels_offered() {
-        let ui = Ui::new();
-        let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let to = sent.clone();
-        let send: Send = Rc::new(move |m| to.borrow_mut().push(m));
-        let me = ui.state::<Pickers>();
-        me.infos.set(vec![
-            ModelRow { id: "deep".into(), thinking: true, ..Default::default() },
-            ModelRow { id: "quick".into(), thinking: false, ..Default::default() },
-        ]);
-        me.levels.set(vec!["default".into(), "low".into(), "high".into()]);
-        ui.model.set("deep".into());
-        let rows = thinking_rows(ui, &send);
-        assert_eq!(popup::said(&rows), ["Thinking > ✓ Default, Low, High"]);
-        let popup::Item::Entry(e) = &rows[0] else { panic!("a submenu") };
-        popup::choose(&e.sub, "High");
-        assert_eq!(*sent.borrow(), [json!({"type": "thinking", "level": "high"})]);
-        ui.thinking.set("high".into());
-        assert_eq!(popup::said(&thinking_rows(ui, &send)), ["Thinking > Default, Low, ✓ High"]);
-        // The one in force chosen again says nothing to the session.
-        let rows = thinking_rows(ui, &send);
-        let popup::Item::Entry(e) = &rows[0] else { panic!("a submenu") };
-        popup::choose(&e.sub, "High");
-        assert_eq!(sent.borrow().len(), 1);
-        ui.model.set("quick".into());
-        assert!(thinking_rows(ui, &send).is_empty(), "no submenu while the model does not think");
     }
 
     #[test]

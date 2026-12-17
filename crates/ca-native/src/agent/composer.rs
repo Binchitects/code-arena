@@ -1,9 +1,10 @@
 //! The chat's input, as the old Code Arena's: a box of several lines that grows with what is typed (to 280 px), with
 //! its toolbar under the text, and a line of hints under the box before the first message where there is room for it.
-//! The toolbar has few controls: "+" (a menu of what the chat's parts add, asked as it opens: attaching files, the
-//! tools, other providers, the thinking), the mode and model pickers, what says a state that is not the usual one (the
-//! thinking pill, the wrench while a tool group is off), the context ring, Stop, and a round button that sends. Tab
-//! from the text goes to "+", then on along the toolbar. Enter sends, Shift+Enter begins a new line; while an answer is
+//! The toolbar has few controls: Attach (a paperclip: a menu of what goes with the message) and Tools (a wrench: a
+//! menu of what the agent may use), each of the rows the chat's parts add, asked as it opens; the providers' button;
+//! the mode and model pickers, what says a state that is not the usual one (the wrench with a count while a tool group
+//! is off), the context ring, Stop, and a round button that sends. Tab from the text goes to Attach, then on along the
+//! toolbar. Enter sends, Shift+Enter begins a new line; while an answer is
 //! written the message waits for it ("Queue"). ↑ and ↓ bring back what was sent before: this session's messages, then
 //! what this folder sent (the terminal's too). Escape goes back to what was being typed, then stops the turn.
 //!
@@ -46,7 +47,7 @@ use serde_json::{Value, json};
 
 use super::control;
 use super::pickers::pill;
-use super::slots::{self, Slot};
+use super::slots::{self, Menu, Slot};
 use crate::chat_bridge::{self, Bridge, Caret, Piece};
 use crate::commands::{self, command};
 use crate::icons::icon;
@@ -167,8 +168,9 @@ pub struct Composer {
     window: RwSignal<u64>,
     /// What is typed as it was last kept for the folder.
     kept: RwSignal<String>,
-    /// The toolbar's "+" button: where Tab from the text goes.
-    plus: RwSignal<Option<ViewId>>,
+    /// The toolbar's Attach and Tools buttons (Attach is where Tab from the text goes).
+    attach: RwSignal<Option<ViewId>>,
+    tools: RwSignal<Option<ViewId>>,
 }
 
 impl crate::ext::State for Composer {
@@ -195,7 +197,8 @@ impl crate::ext::State for Composer {
             next: s.create_rw_signal(1),
             window: s.create_rw_signal(window & 0xff_ffff),
             kept: s.create_rw_signal(String::new()),
-            plus: s.create_rw_signal(None),
+            attach: s.create_rw_signal(None),
+            tools: s.create_rw_signal(None),
         }
     }
 }
@@ -542,11 +545,11 @@ fn key_in_box(ui: Ui, send: &Send, map: &KeypressMap, editor: &Editor, press: &K
                     return true;
                 }
                 // A tab is no part of a message: the menus over the box had it first, and else it takes the keys on
-                // to the toolbar's controls, "+" first (the box otherwise keeps them for ever).
+                // to the toolbar's controls, Attach first (the box otherwise keeps them for ever).
                 Key::Named(NamedKey::Tab) => {
-                    match me.plus.get_untracked() {
+                    match me.attach.get_untracked().or(me.tools.get_untracked()) {
                         // As Tab moves them: its ring shows.
-                        Some(plus) => plus.request_focus_within(),
+                        Some(first) => first.request_focus_within(),
                         None => {
                             super::pickers::focus_first(ui);
                         }
@@ -668,29 +671,41 @@ fn round(
     })
 }
 
-/// The toolbar's "+" button, once built: where the keys go when what they would go back to is gone.
-pub(super) fn plus_button(ui: Ui) -> Option<ViewId> {
-    ui.state::<Composer>().plus.get_untracked()
+/// A toolbar menu's button, once built: where the keys go when what they would go back to is gone.
+pub(super) fn menu_button(ui: Ui, which: Menu) -> Option<ViewId> {
+    let me = ui.state::<Composer>();
+    match which {
+        Menu::Attach => me.attach.get_untracked(),
+        Menu::Tools => me.tools.get_untracked(),
+    }
 }
 
-/// The toolbar's "+": a menu of the rows the chat's parts add (`slots::add_menu`), asked for as it opens; none when
-/// no part adds any. Opened by the pointer, the keys go back to the box (`back`) once it closes; by the keys, to
-/// it.
-fn plus(ui: Ui, send: &Send, back: ViewId) -> AnyView {
-    if !slots::has_menu() {
+/// A toolbar button that opens a menu of the rows the chat's parts add to it (`slots::add_menu`), asked for as it
+/// opens; none when no part adds any. An icon alone, as the toolbar's other buttons, with its name in the tooltip.
+/// Opened by the pointer, the keys go back to the box (`back`) once it closes; by the keys, to it.
+fn menu_of_button(ui: Ui, send: &Send, back: ViewId, which: Menu) -> AnyView {
+    if !slots::has_menu(which) {
         return empty().style(|s| s.hide()).into_any();
     }
     let me = ui.state::<Composer>();
+    let own = match which {
+        Menu::Attach => me.attach,
+        Menu::Tools => me.tools,
+    };
     let send = send.clone();
-    let button = crate::widgets::action_by(ui.colors, "add", move |by| {
-        let Some(id) = me.plus.get_untracked() else { return };
+    let button = crate::widgets::action_by(ui.colors, which.glyph(), move |by| {
+        let Some(id) = own.get_untracked() else { return };
         let back = if by == By::Pointer { back } else { id };
         let at = slots::Opened { button: id, back };
-        crate::widgets::popup::open(ui, crate::widgets::popup::At::under(id).back(back), slots::menu(ui, &send, at));
+        crate::widgets::popup::open(
+            ui,
+            crate::widgets::popup::At::under(id).back(back),
+            slots::menu(ui, &send, at, which),
+        );
     })
     .into_view();
-    me.plus.set(Some(button.id()));
-    tooltip(button, || label(|| "Attach, Tools and More…")).style(|s| s.flex_shrink(0.0_f32)).into_any()
+    own.set(Some(button.id()));
+    tooltip(button, move || label(move || which.tip())).style(|s| s.flex_shrink(0.0_f32)).into_any()
 }
 
 /// The cards under the box while there is no thread: each sends its words at once.
@@ -953,9 +968,11 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
         tooltip(button, move || label(move || if running.get() { "Queue" } else { "Send" }))
             .style(move |s| if running.get() && !can_send.get() { s.hide() } else { s })
     };
-    // The toolbar: "+", the pickers, then what other parts add after them, the room between, what they add before
+    // The toolbar: Attach, Tools, what the parts add before the pickers, the pickers, then what other parts add after them, the room between, what they add before
     // the buttons, and they. Where one row has no room for all of it, the pickers keep a row and the rest goes under.
-    let plus = plus(ui, &send, back);
+    let attach = menu_of_button(ui, &send, back, Menu::Attach);
+    let tools_menu = menu_of_button(ui, &send, back, Menu::Tools);
+    let lead = slots::row(ui, &send, Slot::BoxLead).map(|v| v.style(|s| s.flex_shrink(0.0_f32)).into_any());
     let pickers =
         // The level of thinking is said in the model's pill, and chosen in its menu.
         h_stack((pill(ui, Picker::Mode, anchor), pill(ui, Picker::Model, anchor)))
@@ -969,7 +986,11 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
     tools.push(whole(go.into_any()));
     let tools = h_stack_from_iter(tools).style(|s| s.flex_grow(1.0_f32).gap(2.0).items_center().min_width(0.0));
     // The toolbar's own font: the pills' words were otherwise at times drawn in the editor's.
-    let toolbar = h_stack((plus, pickers, tools)).style(|s| {
+    let mut head: Vec<AnyView> = vec![attach, tools_menu];
+    head.extend(lead);
+    head.push(pickers.into_any());
+    head.push(tools.into_any());
+    let toolbar = h_stack_from_iter(head).style(|s| {
         s.font_family(UI_FONT.clone()).flex_wrap(FlexWrap::Wrap).gap(2.0).items_center().width_full().min_width(0.0)
     });
     let dropping = send.clone();
@@ -1566,6 +1587,72 @@ mod tests {
             assert!(commands::run(ui, &send, &mode_command(mode)));
             assert_eq!(*said.borrow().last().expect("sent"), json!({"type": "mode", "mode": mode}));
         }
+    }
+
+    /// The rows each toolbar menu holds, as the window's parts register them (all of them, as at start).
+    fn menus_of(ui: Ui, send: &Send) -> (Vec<String>, Vec<String>) {
+        crate::ext::register(ui, send);
+        let at = slots::Opened { button: ViewId::new(), back: ViewId::new() };
+        let said = |m| crate::widgets::popup::said(&slots::menu(ui, send, at, m));
+        (said(Menu::Attach), said(Menu::Tools))
+    }
+
+    #[test]
+    fn the_toolbar_has_an_attach_menu_and_a_tools_menu_each_with_its_own_rows_only() {
+        let ui = Ui::new();
+        let (send, _) = sender();
+        ui.state::<crate::agent::attach::Attach>().arena.set(true);
+        ui.state::<crate::agent::tools_picker::Tools>().groups.set(vec![
+            crate::agent::tools_picker::Group { id: "own".into(), on: true, locked: true, ..Default::default() },
+            crate::agent::tools_picker::Group { id: "a".into(), on: false, ..Default::default() },
+        ]);
+        let (attach, tools) = menus_of(ui, &send);
+        assert_eq!(attach, ["Attach Files…"]);
+        assert_eq!(tools, ["Tools… (1 of 2 on)", "MCP Servers…", "Team Mode (many more tokens)"]);
+        assert_eq!(slots::menu_ids(Menu::Attach), ["attach", "pieces"]);
+        assert_eq!(slots::menu_ids(Menu::Tools), ["tools", "mcp", "team"]);
+        // Separate concerns: no part adds to both, and neither menu offers providers or thinking.
+        for id in slots::menu_ids(Menu::Attach) {
+            assert!(!slots::menu_ids(Menu::Tools).contains(&id), "{id} is in both menus");
+        }
+        for row in attach.iter().chain(&tools) {
+            assert!(!row.contains("Provider") && !row.contains("Thinking"), "{row}");
+        }
+        assert!(attach.iter().all(|r| !tools.contains(r)));
+        // The providers have the button of their own, beside the menus' buttons and not in them.
+        assert_eq!(slots::ids(Slot::BoxLead), ["providers"]);
+        assert_eq!(slots::ids(Slot::BoxLeft), ["tools.picker"]);
+    }
+
+    #[test]
+    fn the_attach_menu_is_never_empty_and_the_tools_menu_has_no_tool_row_while_the_model_calls_no_tools() {
+        let ui = Ui::new();
+        let (send, _) = sender();
+        let (attach, _) = menus_of(ui, &send);
+        assert_eq!(attach, ["Attach Files… (needs Arena) (dimmed)"]);
+        ui.model.set("plain".into());
+        ui.state::<crate::agent::pickers::Pickers>().infos.set(vec![crate::agent::pickers::ModelRow {
+            id: "plain".into(),
+            tools: false,
+            ..Default::default()
+        }]);
+        ui.state::<crate::agent::tools_picker::Tools>().groups.set(vec![crate::agent::tools_picker::Group {
+            id: "a".into(),
+            on: true,
+            ..Default::default()
+        }]);
+        let (_, tools) = menus_of(ui, &send);
+        assert_eq!(tools, ["MCP Servers…", "Team Mode (many more tokens)"]);
+    }
+
+    #[test]
+    fn the_two_buttons_are_a_paperclip_named_attach_and_a_wrench_named_tools_and_the_old_plus_is_gone() {
+        assert_eq!(Menu::ALL.map(|m| (m.glyph(), m.tip())), [("attach", "Attach"), ("tools", "Tools")]);
+        // No toolbar button draws the "add" glyph, and the composer keeps no "+" button's state.
+        let source = include_str!("composer.rs");
+        let (add, plus) = (format!("action_by(ui.colors, \"{}\"", "add"), format!("fn {}(", "plus"));
+        assert!(!source.contains(&add) && !source.contains(&plus));
+        assert!(!source.contains(&format!("{}: RwSignal", "plus")));
     }
 
     #[test]

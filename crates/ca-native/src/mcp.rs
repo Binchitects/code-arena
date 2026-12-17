@@ -143,6 +143,7 @@ pub fn open(ui: Ui, send: &Send) {
 /// command.
 pub fn register(_ui: Ui, _send: &Send) {
     statusbar::add("status.mcp", Side::Right, 292, item);
+    crate::agent::slots::add_menu(crate::agent::slots::Menu::Tools, "mcp", 30, |ui, send, _| menu_rows(ui, send));
     layers::add(Place::Over, "mcp.servers", 30, layer);
     commands::add(commands::command(LIST, "MCP", "List Servers", open));
 }
@@ -161,6 +162,15 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         _ => {}
     }
     false
+}
+
+/// Its row of the chat box's Tools menu: the servers' dialog, with how many are connected.
+fn menu_rows(ui: Ui, send: &Send) -> Vec<crate::widgets::popup::Item> {
+    let (on, all, _) = ui.state::<Mcp>().servers.with_untracked(|all| tally(all));
+    let label =
+        if all == 0 { "MCP Servers…".to_string() } else { format!("MCP Servers… ({on} of {all} connected)") };
+    let send = send.clone();
+    vec![crate::widgets::popup::entry(&label, move || open(ui, &send)).into()]
 }
 
 /// The status bar's plug: connected/total, hidden while there is no server.

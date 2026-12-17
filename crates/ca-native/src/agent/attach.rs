@@ -1,4 +1,4 @@
-//! Files attached to a message, as Arena's web chat attaches them: "Attach Files…" in the box's "+" menu (the system's
+//! Files attached to a message, as Arena's web chat attaches them: "Attach Files…" in the toolbar's Attach menu (the system's
 //! own dialog), a file dropped on the box from the system, or files copied in a file manager and pasted (Ctrl+V). A
 //! drag from the Explorer stays a path in the box. Each file is sent to Arena as soon as it is added; over the box's
 //! text it is a chip: a picture as itself, another file by its name with "Uploading N%" and a bar while it goes, then
@@ -132,11 +132,11 @@ fn unescape(s: &str) -> String {
 
 /// The part's state in a window.
 #[derive(Clone, Copy)]
-struct Attach {
+pub(super) struct Attach {
     uploads: RwSignal<Vec<Upload>>,
     /// What the last message took, to put back if the session refuses it.
     taken: RwSignal<Vec<Upload>>,
-    arena: RwSignal<bool>,
+    pub(super) arena: RwSignal<bool>,
     most: RwSignal<u64>,
     /// A line under the chips: too many files, the dialog not found.
     note: RwSignal<String>,
@@ -400,13 +400,13 @@ fn pick(ui: Ui, send: &Send) {
     send(json!({"type": "attach_pick", "key": key}));
 }
 
-/// Its row of the box's "+" menu, only with Arena (which reads Word, Excel, PowerPoint, PDF, text, code and
-/// pictures; a model that sees gets the pictures).
+/// Its row of the Attach menu: with Arena (which reads Word, Excel, PowerPoint, PDF, text, code and pictures; a model
+/// that sees gets the pictures), else the row dimmed and saying why, so the button is never an empty menu.
 fn menu_rows(ui: Ui, send: &Send) -> Vec<crate::widgets::popup::Item> {
-    if !ui.state::<Attach>().arena.get_untracked() {
-        return Vec::new();
-    }
     let send = send.clone();
+    if !ui.state::<Attach>().arena.get_untracked() {
+        return vec![crate::widgets::popup::entry("Attach Files… (needs Arena)", || {}).enabled(false).into()];
+    }
     vec![crate::widgets::popup::entry("Attach Files…", move || pick(ui, &send)).into()]
 }
 
@@ -499,11 +499,11 @@ fn paste_key(ui: Ui, send: &Send, key: &Key, mods: Modifiers) -> bool {
     true
 }
 
-/// What it adds to the window's registries, once at start: the chips over the box, its "+" row, what goes with a
+/// What it adds to the window's registries, once at start: the chips over the box, its Attach row, what goes with a
 /// message, a drop on the box, the paste of files, and the files under a question.
 pub fn register(_ui: Ui, _send: &Send) {
     slots::add(Slot::BoxTop, "attachments", 30, |ui, _| chips(ui).into_any());
-    slots::add_menu("attach", 10, |ui, send, _| menu_rows(ui, send));
+    slots::add_menu(slots::Menu::Attach, "attach", 10, |ui, send, _| menu_rows(ui, send));
     slots::add_item(ItemSlot::QuestionFoot, "attachments", 20, |ui, _, item| match &item.kind {
         Kind::User(q) if !q.attachments.is_empty() => sent_files(ui, q.attachments.clone()).into_any(),
         _ => empty().style(|s| s.hide()).into_any(),
@@ -603,13 +603,13 @@ mod tests {
     }
 
     #[test]
-    fn the_plus_menu_attaches_files_only_with_arena() {
+    fn the_attach_menu_attaches_files_only_with_arena() {
         let ui = Ui::new();
         let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
         let to = sent.clone();
         let send: Send = Rc::new(move |m| to.borrow_mut().push(m));
         ui.state::<Attach>().arena.set(false);
-        assert!(menu_rows(ui, &send).is_empty());
+        assert_eq!(crate::widgets::popup::said(&menu_rows(ui, &send)), ["Attach Files… (needs Arena) (dimmed)"]);
         ui.state::<Attach>().arena.set(true);
         let rows = menu_rows(ui, &send);
         assert_eq!(crate::widgets::popup::said(&rows), ["Attach Files…"]);

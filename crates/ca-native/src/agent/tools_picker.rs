@@ -1,4 +1,4 @@
-//! The input's tools picker: "Tools… (N of M on)" in the toolbar's "+" menu, and the wrench in the toolbar with how
+//! The input's tools picker: "Tools… (N of M on)" in the toolbar's Tools menu, and the wrench in the toolbar with how
 //! many of the session's tool groups are on while one is off (or a switch waits for the turn's end), so that a state
 //! other than the usual one is seen at rest (neither is there while the model calls no tools). Either opens its popover
 //! over the box, standing on what opened it, "Tools: N of M on": each group (Code Arena's own, the Arena project's,
@@ -82,7 +82,7 @@ impl Group {
 }
 
 /// Whether the tools are as they are by default: every group on, and no switch waiting for the turn's end. Only then
-/// is the wrench left out of the toolbar (the "+" menu has them).
+/// is the wrench left out of the toolbar (the Tools button has them).
 pub fn at_rest(groups: &[Group], waiting: &BTreeSet<String>) -> bool {
     let (on, all) = counted(groups);
     on == all && waiting.is_empty()
@@ -100,7 +100,7 @@ fn open_from(ui: Ui, anchor: ViewId, back: Option<ViewId>) {
     st.open.set(true);
 }
 
-/// The "+" menu's row: "Tools… (N of M on)", while the model calls tools and there are groups.
+/// The Tools menu's row: "Tools… (N of M on)", while the model calls tools and there are groups.
 fn menu_rows(ui: Ui, at: slots::Opened) -> Vec<popup::Item> {
     let st = ui.state::<Tools>();
     let (on, all) = st.groups.with_untracked(|g| counted(g));
@@ -120,7 +120,7 @@ pub fn counted(groups: &[Group]) -> (usize, usize) {
 pub struct Tools {
     pub groups: RwSignal<Vec<Group>>,
     pub open: RwSignal<bool>,
-    /// What opened the popover (the wrench, the "+" button): where it stands.
+    /// What opened the popover (the wrench, the Tools button): where it stands.
     anchor: RwSignal<Option<ViewId>>,
     /// The view the keys go back to when it closes.
     back: RwSignal<Option<ViewId>>,
@@ -163,10 +163,10 @@ fn set(ui: Ui, send: &Send, id: &str, on: bool) {
     send(json!({"type": "tools_set", "group": id, "on": on, "key": id}));
 }
 
-/// What it adds to the window's registries, once at start: its row of the "+" menu, the wrench and the popover.
+/// What it adds to the window's registries, once at start: its row of the Tools menu, the wrench and the popover.
 /// Customize's command is the Configure Tools dialog's (`tools_dialog`).
 pub fn register(_ui: Ui, _send: &Send) {
-    slots::add_menu("tools", 20, |ui, _, at| menu_rows(ui, at));
+    slots::add_menu(slots::Menu::Tools, "tools", 10, |ui, _, at| menu_rows(ui, at));
     slots::add(Slot::BoxLeft, "tools.picker", 10, |ui, send| button(ui, send).into_any());
     layers::add(Place::Over, "tools.popover", 40, |ui, send| popover(ui, &send));
 }
@@ -500,13 +500,17 @@ fn popover(ui: Ui, send: &Send) -> AnyView {
             ask(&asked);
             id.request_focus();
         }
-        // However it closed (Escape, a press outside, Customize), the keys go back to what opened it; to "+" when
+        // However it closed (Escape, a press outside, Customize), the keys go back to what opened it; to the Tools button when
         // that was the wrench and it went with the last group switched back on.
         if !open
             && was == Some(true)
             && let Some(back) = st.back.get_untracked()
         {
-            let to = if back.is_hidden_recursive() { super::composer::plus_button(ui).unwrap_or(back) } else { back };
+            let to = if back.is_hidden_recursive() {
+                super::composer::menu_button(ui, slots::Menu::Tools).unwrap_or(back)
+            } else {
+                back
+            };
             to.request_focus();
         }
         open
@@ -568,7 +572,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plus_menu_says_how_many_groups_are_on_and_opens_the_popover_there() {
+    fn the_tools_menu_says_how_many_groups_are_on_and_opens_the_popover_there() {
         let ui = Ui::new();
         let at = slots::Opened { button: ViewId::new(), back: ViewId::new() };
         assert!(menu_rows(ui, at).is_empty(), "no groups: no row");
