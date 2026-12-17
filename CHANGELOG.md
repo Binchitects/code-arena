@@ -15,10 +15,45 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## v1.8.0 (unreleased)
+## v1.8.0 (2026-12-17)
+
+### :rocket: Epics and highlights
+
+- **Code Arena in VS Code.** An extension shows the chat in a side bar, gives the model your open file, selection and
+  problems, opens its changes as VS Code diffs, and can offer Arena's tools to the editor's own agent. One package
+  for each of Linux, macOS and (a preview) Windows, with the program inside.
+- **Very large files.** `read_file`, `grep` and `read_result` work on files of any size up to 4 GB a page at a time,
+  and `read_file` can outline a log, CSV or JSON file in one pass.
+- **A web_fetch tool and cron schedules.** The model reads a web page as text without an Arena (private addresses
+  refused), and a schedule can be written as a cron line.
+- **Sign-in through your own installed apps (off by default).** GitHub Copilot CLI, Claude Code and Codex CLI can be
+  a chat's source, signed in inside their own app, which Code Arena never sees into.
+- **Updates from the Arena's mirror, and signed releases.** Updates and installers check a release key's signature
+  once the project adds its key (see Known limits).
 
 ### :sparkles: New features & Enhancements
 
+- **A VS Code extension.** `editors/vscode` shows Code Arena's chat in the activity bar, over
+  `code-arena ide --stdio --client vscode` (one JSON line each way; docs/editor-protocol.md). It starts the program
+  in your folder, restarts it after 15 s of silence, and bundles the program of its platform
+  (`codeArena.cliPath` takes another). It needs a trusted workspace and a real folder. Commands: Open Chat, Restart,
+  Show Log (no keys or chat text in it), Add Selection and Add File to the chat. Packages
+  `code-arena-vscode-VERSION-TARGET.vsix` for linux-x64, linux-arm64, darwin-x64, darwin-arm64 and, as a preview,
+  win32-x64 and win32-arm64 come with each release, are listed in `SHA256SUMS`, and are not published to a registry
+  (steps in docs/vscode-publishing.md). The extension's version equals the program's, checked when it is built. The
+  Linux ones carry the static program.
+- **The editor's file, selection and problems reach the model; its changes open as diffs.** With `editor.shareContext` (on by default),
+  a small note of the open file, the selection and the problems goes after your words (kept with the session).
+  A change the run made opens in VS Code's diff view, or is taken back, over the run's last 40 edits (16 MiB); a path
+  in the chat opens its file. Only for an editor client.
+- **Farzan's tools for the editor's own agent (off by default).** `codeArena.registerMcpServers` offers Arena's and
+  Core Intel's tool servers, as far as your settings and sign-in enable them, to the editor's agent and to other
+  extensions that use MCP servers; this sends your Arena key to that agent and what the tools return to whatever model
+  it uses, so read the setting's note first. The key is held in memory only and is not in settings, state or the log.
+  The command Refresh Farzan Tool Servers asks the editor to list the servers again. This feature needs VS Code 1.101 or
+  later; the rest of the extension needs 1.96.
+- **`ide --stdio` on Windows.** The program keeps its standard input and output for the protocol, and a session
+  is taken over through a request file (`drivers/SESSION.take`, polled every 500 ms; Unix still uses a signal).
 - **A web_fetch tool of its own.** The model can read one web address as text without an Arena: `web_fetch(url,
   max_bytes?)` gives HTML as readable text (headings, lists, links, tables; scripts, styles, navigation and hidden
   parts left out) and text, JSON and XML as they are, with a first line that says the address, status, type, size and
@@ -145,6 +180,14 @@ Sections used:
 - Not in this version: SQL or table operations over CSV and JSON (no DuckDB; the bundled SQLite is not used for it
   yet), PDF text read locally, `.gz` and `.zst` logs, a map-reduce summary of a whole file, `since`/`until` time
   windows in grep, multi-line grep, and a large-file viewer in the IDE (it still opens files up to 5 MB).
+- The Windows `--stdio` guard and the Windows VS Code packages were compiled for Windows but not yet run on one; the
+  first run is CI. The extension has not been run in a real VS Code or on macOS. The Windows packages are not signed
+  (Authenticode) and the macOS program is not notarized yet.
+- `web_fetch` was tested only against local servers, not a real site, a proxy or https.
+- The provider apps (Copilot CLI, Claude Code, Codex CLI) were written from their documents and never run against the
+  real ones.
+- Releases are signed only once the project adds its release key to `keys/release-keys.pem`; the file is empty
+  now, so this release's updates and installers take GitHub's releases on their `SHA256SUMS` as before.
 - A UTF-16 or UTF-32 file is still read whole, and not at all past 64 MB. A page shows bytes that are not UTF-8 as
   "�" (a file under 4 MB with them is refused as before).
 - No tool keeps a result over 8 MB yet (a command's output is kept to its first and last 256 KB): the file a big

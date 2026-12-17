@@ -135,7 +135,7 @@ See the 'Next' line of the 1.6.0 section. Still to do: run the web IDE against a
   Spill files are never deleted (nothing deletes a session); a same-length rewrite within one clock tick can still
   be read by stale notes; non-UTF-8 bytes in a paged file show as � (a small file is refused), by design.
 
-## 1.7.0 (branch v17, unreleased)
+## 1.7.0 (branch v17, released 2026-12-16)
 - Plugins: a project's files turn on no plugin and no longer decide which manifests name one (read with the person's own `compat.agents`).
 - Hooks: a guard that does not answer blocks; output bounded. Hooks written for Claude Code or Codex get `tool_input.file_path` and `last_assistant_message`, comma-listed matchers; other handler types are said (and block with `onFailure: "block"`); `if` and `async` are said as not read.
 - Farzan projects: a session on Arena's models needs one before anything is sent (gateway and chat sync hold; IDE, terminal, `-p` and schedules refuse and ask). Kept per session and folder in the data folder; `arena.project` / `ARENA_PROJECT` for unattended runs.

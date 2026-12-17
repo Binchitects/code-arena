@@ -28,7 +28,7 @@ stops when `package.json`'s or `Cargo.toml`'s version is not the tag's. So a ver
 Build one (from the repository root; the page is built by `vite build --mode vscode`, which needs `npm ci` in `web/`):
 
 ```
-editors/vscode/scripts/build-vsix.sh --binary dist/.../code-arena --target linux-x64 --out dist/code-arena-vscode-1.7.0-linux-x64.vsix
+editors/vscode/scripts/build-vsix.sh --binary dist/.../code-arena --target linux-x64 --out dist/code-arena-vscode-1.8.0-linux-x64.vsix
 ```
 
 The package is reproducible: file order, modes and time stamps are fixed (`SOURCE_DATE_EPOCH` or 2020-01-01), and the
@@ -61,7 +61,7 @@ to a registry.
 ```
 export OVSX_PAT=...        # in your shell only
 for t in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
-  npx ovsx publish --packagePath code-arena-vscode-1.7.0-$t.vsix -p "$OVSX_PAT"
+  npx ovsx publish --packagePath code-arena-vscode-1.8.0-$t.vsix -p "$OVSX_PAT"
 done
 ```
 
@@ -76,7 +76,7 @@ done
 ```
 export VSCE_PAT=...
 for t in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
-  npx @vscode/vsce publish --packagePath code-arena-vscode-1.7.0-$t.vsix
+  npx @vscode/vsce publish --packagePath code-arena-vscode-1.8.0-$t.vsix
 done
 ```
 
