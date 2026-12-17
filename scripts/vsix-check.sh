@@ -18,7 +18,8 @@ want 'extension.vsixmanifest'
 want 'extension/package.json'
 want 'extension/out/extension.js'
 want 'extension/media/page/index.html'
-want "extension/bin/$target/code-arena"
+case "$target" in win32-*) exe=code-arena.exe ;; *) exe=code-arena ;; esac
+want "extension/bin/$target/$exe"
 none '^extension/src/' "sources"
 none '^extension/test/' "tests"
 none '^extension/scripts/' "scripts"

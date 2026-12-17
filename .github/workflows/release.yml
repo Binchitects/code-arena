@@ -73,9 +73,10 @@ jobs:
             dist/*.zip
           if-no-files-found: error
 
-  # The VS Code extension, one package for each of linux-x64, linux-arm64, darwin-x64 and darwin-arm64, each carrying
-  # the program of the release package of its platform (the static ones on Linux). Not Windows: the --stdio stdout
-  # guard and the take-over signal do not exist there yet (docs/editor-protocol.md). Nothing is published to a registry
+  # The VS Code extension, one package for each of linux-x64, linux-arm64, darwin-x64, darwin-arm64, win32-x64 and
+  # win32-arm64, each carrying the program of the release package of its platform (the static ones on Linux; the
+  # .zip packages on Windows, taken apart with unzip). Windows is a preview: its --stdio guard is proven only by CI
+  # on Windows (docs/editor-protocol.md). Nothing is published to a registry
   # here; the .vsix files go to the GitHub release with the rest (docs/releasing.md has the registries' steps). A
   # platform whose package did not build is skipped with a warning, and the job still succeeds (also when none built).
   vsix:

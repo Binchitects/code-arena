@@ -41,7 +41,7 @@ dist-all: web
 	scripts/package.sh aarch64-unknown-linux-musl linux-arm64-static $(VERSION)
 	scripts/package.sh x86_64-pc-windows-gnu win-x64 $(VERSION)
 
-# The VS Code extension (editors/vscode) as a .vsix; not part of ci.
+# The VS Code extension (editors/vscode) as a .vsix; not part of ci. TARGET may be win32-x64 or win32-arm64 (the program then is a code-arena.exe).
 # Bundling a program takes both: make vsix BINARY=<path to code-arena> TARGET=<os>-<arch, like linux-x64>.
 vsix:
 	@if [ -n "$(BINARY)$(TARGET)" ] && { [ -z "$(BINARY)" ] || [ -z "$(TARGET)" ]; }; then \

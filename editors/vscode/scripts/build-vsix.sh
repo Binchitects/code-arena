@@ -3,10 +3,12 @@
 #   scripts/build-vsix.sh [--binary PATH --target linux-x64] [--out FILE] [--no-page-build] [--allow-stub]
 #                         [--no-version-check] [--allow-any-target]
 #   --binary PATH      the code-arena program to bundle, staged as bin/<target>/code-arena[.exe]; needs --target
-#   --target T         one of the shipped VS Code platforms: linux-x64 linux-arm64 darwin-x64 darwin-arm64; needs --binary
-#                      (Windows is not shipped: the --stdio stdout guard and the take-over signal do not exist there yet)
-#   --allow-any-target also accept the other names VS Code knows (linux-armhf alpine-x64 alpine-arm64 win32-x64 win32-arm64 web); tests only
-#   --no-version-check do not run the program to compare its --version with package.json (dummy programs in tests)
+#   --target T         one of the shipped VS Code platforms: linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm64
+#                      (win32-* bundle the program as bin/<target>/code-arena.exe; Windows is a preview, see docs/vscode-publishing.md); needs --binary
+#   --allow-any-target also accept the other names VS Code knows (linux-armhf alpine-x64 alpine-arm64 web); tests only
+#   --no-version-check do not run the program to compare its --version with package.json (dummy programs in tests).
+#                      Without it a win32-* program is run only where it can run (Windows shells; win32-arm64 only on an arm64
+#                      Windows); anywhere else the check is skipped with a note
 #   --out FILE         where to write the .vsix (a relative path is taken from the directory you run this in)
 #   --no-page-build    use an existing web/dist-vscode instead of building it
 #   --allow-stub       when the page is missing, ship a stub page (testing only; the package says so)
@@ -20,29 +22,30 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --binary) binary=${2:?--binary needs a path}; shift 2 ;;
     --target) target=${2:?--target needs a name}; shift 2 ;;
-    --out) out=${2:?--out needs a file}; case "$out" in /*) ;; *) out="$PWD/$out" ;; esac; shift 2 ;;
+    --out) out=${2:?--out needs a file}; case "$out" in /*|[A-Za-z]:*|\\*) ;; *) out="$PWD/$out" ;; esac; shift 2 ;;
     --no-page-build) build_page=0; shift ;;
     --allow-stub) stub=1; shift ;;
     --no-version-check) vcheck=0; shift ;;
     --allow-any-target) anytarget=1; shift ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "build-vsix: unknown argument $1" >&2; exit 2 ;;
   esac
 done
-case "$binary" in ""|/*) ;; *) binary="$PWD/$binary" ;; esac
+# absolute: unix /x, a Windows drive (D:\a, D:/a) or a UNC path (\\host); git-bash on a runner passes those unchanged
+case "$binary" in ""|/*|[A-Za-z]:*|\\*) ;; *) binary="$PWD/$binary" ;; esac
 if [ -n "$binary" ] && [ -z "$target" ]; then echo "build-vsix: --binary needs --target (for example --target linux-x64)" >&2; exit 2; fi
 if [ -n "$target" ] && [ -z "$binary" ]; then echo "build-vsix: --target needs --binary (a package for one platform must carry that platform's program)" >&2; exit 2; fi
 if [ -n "$target" ]; then
   case "$target" in
-    linux-x64|linux-arm64|darwin-x64|darwin-arm64) ;;
-    linux-armhf|alpine-x64|alpine-arm64|win32-x64|win32-arm64|web)
+    linux-x64|linux-arm64|darwin-x64|darwin-arm64|win32-x64|win32-arm64) ;;
+    linux-armhf|alpine-x64|alpine-arm64|web)
       if [ "$anytarget" != 1 ]; then
-        echo "build-vsix: target '$target' is a VS Code platform but is not shipped (shipped: linux-x64 linux-arm64 darwin-x64 darwin-arm64; Windows lacks the stdio guard, see docs/vscode-publishing.md)" >&2; exit 2
+        echo "build-vsix: target '$target' is a VS Code platform but is not shipped (shipped: linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm64)" >&2; exit 2
       fi ;;
-    *) echo "build-vsix: unknown --target '$target' (shipped: linux-x64 linux-arm64 darwin-x64 darwin-arm64)" >&2; exit 2 ;;
+    *) echo "build-vsix: unknown --target '$target' (shipped: linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm64)" >&2; exit 2 ;;
   esac
 fi
-if [ -n "$binary" ] && [ ! -f "$binary" ]; then echo "build-vsix: no such file: $binary" >&2; exit 2; fi
+if [ -n "$binary" ] && [ ! -f "$binary" ]; then printf 'build-vsix: no such file: %s\n' "$binary" >&2; exit 2; fi
 for t in zip node; do command -v "$t" >/dev/null 2>&1 || { echo "build-vsix: $t is not installed" >&2; exit 2; }; done
 page=${PAGE_DIR:-$repo/web/dist-vscode}
 tsc=${TSC:-$repo/web/node_modules/.bin/tsc}
@@ -82,6 +85,20 @@ if [ "$stub" != 1 ] && grep -q 'Stub page:' media/page/index.html; then
 fi
 
 version=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("package.json","utf8")).version)')
+# A Windows program can be run only on Windows (git bash: MINGW/MSYS/CYGWIN), and an arm64 one only on arm64 Windows.
+if [ -n "$binary" ] && [ "$vcheck" = 1 ]; then
+  case "$target" in
+    win32-*)
+      host_os=$(uname -s 2>/dev/null || echo unknown)
+      host_arch=$(uname -m 2>/dev/null || echo unknown)
+      case "$host_os" in
+        MINGW*|MSYS*|CYGWIN*)
+          if [ "$target" = win32-arm64 ]; then case "$host_arch" in aarch64|arm64|ARM64) ;; *) vcheck=0 ;; esac; fi ;;
+        *) vcheck=0 ;;
+      esac
+      [ "$vcheck" = 1 ] || echo "build-vsix: the $target program cannot run on this machine ($host_os $host_arch); its version is not checked here" >&2 ;;
+  esac
+fi
 if [ -n "$binary" ] && [ "$vcheck" = 1 ]; then
   got=$("$binary" --version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?' | head -n 1) || got=""
   if [ "$got" != "$version" ]; then

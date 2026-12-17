@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { Child } from "./host";
 import { parseVersion } from "./protocol";
 
+// No shell is used, so a program path with spaces (C:/Users/Ann Lee/.../code-arena.exe) needs no quoting, and
+// windowsHide keeps a console window from flashing. kill() ends a Windows process by its handle (TerminateProcess);
+// nothing here needs a POSIX signal.
 export function nodeSpawn(cmd: string, args: string[], cwd: string): Child {
   const p = spawn(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   p.stdout?.setEncoding("utf8");

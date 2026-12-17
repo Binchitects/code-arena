@@ -13,8 +13,10 @@ One `.vsix` per VS Code platform, each with that platform's `code-arena` program
 | `linux-arm64` | rid `linux-arm64-static` | same |
 | `darwin-x64` | the release build of rid `osx-x64` | not signed or notarized |
 | `darwin-arm64` | the release build of rid `osx-arm64` | not signed or notarized |
+| `win32-x64` | `code-arena.exe` from the release package of rid `win-x64` (a `.zip`) | preview; not signed (Authenticode) |
+| `win32-arm64` | `code-arena.exe` from rid `win-arm64` | preview; the same |
 
-Not shipped: Windows (`win32-x64`, `win32-arm64`), `linux-armhf`, `alpine-*`, `web`. `build-vsix.sh` refuses those
+Not shipped: `linux-armhf`, `alpine-*`, `web`. `build-vsix.sh` refuses those
 names unless `--allow-any-target` is given (for tests).
 
 The extension version must equal the program's version and the release tag without the `v`. Run by hand,
@@ -88,18 +90,21 @@ agreement and its name/branding rules; the Open VSX publisher agreement and its 
 bundled native binaries and on extensions that run another program; the licence of everything in the package (the
 program is MIT, see `LICENSE.txt` inside). The extension collects no usage data, which the listing may state.
 
-## Windows: the gap
+## Windows (preview)
 
-Windows is not shipped because the stdio path is built but not run there (details in `docs/editor-protocol.md`, section
-Windows). To ship `win32-x64` and `win32-arm64` it needs:
+`win32-x64` and `win32-arm64` are built by `vsix-all.sh` from the `.zip` release packages (extracted with `unzip`) and
+carry `bin/win32-<arch>/code-arena.exe`. `build-vsix.sh` runs the program for `--version` only where it can run (a
+Windows shell; `win32-arm64` only on arm64 Windows) and says so when it skips the check. The extension host starts the
+`.exe` without a shell (a path with spaces is fine), hides its window, sends `quit` and then kills it by its handle after
+3 seconds; it uses no POSIX signal and does not chmod on Windows.
 
-1. A stdout guard: today a child that inherits stdout can write into the protocol on Windows (no fd move).
-2. A take-over signal replacing USR1 (a named event or a lock-file poll), so a second window can take a session.
-3. A stop that ends the program with a `bye` (the extension kills by handle today).
-4. The ide_stdio tests running on Windows (they use a fake ssh script and are Linux-only), and the sharing-free lock file tested.
-5. A `win-x64` / `win-arm64` rid built in release.yml (it is), `code-arena.exe` bundled as `bin/win32-<arch>/code-arena.exe`
-   (the script and `resolveCli` already know that name), and Windows added to the shipped list in `build-vsix.sh`.
-6. Authenticode signing, or a plan for SmartScreen and antivirus warnings.
+What the program does on Windows is in `docs/editor-protocol.md`, section Windows (stdout and stdin guard, take-over by a
+`.take` file, end by handle). What only CI proves: the `windows-2025` entry of the `vscode-extension` job builds a
+debug program and runs `editors/vscode/test/smoke.js` on it; nothing else here has run on Windows, and the `.vsix` is
+not tried in a real VS Code on Windows (do that before you publish; see below). Still open:
+
+1. Authenticode signing, or a plan for SmartScreen and antivirus warnings.
+2. `win32-arm64` is built on `windows-11-arm` in the release but has no CI run of the smoke test.
 
 ## Test in a real VS Code before publishing
 

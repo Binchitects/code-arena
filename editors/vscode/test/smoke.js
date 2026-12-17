@@ -1,6 +1,7 @@
 // Runs a real code-arena program through the extension's host core (out/host.js) and checks the editor protocol.
-//   node test/smoke.js <path to the code-arena program>     (run `tsc -p .` first so out/ exists)
-// Uses a throwaway HOME and folder; needs no network and no sign-in. Exit 0: all passed; 1: a check failed; 2: error.
+//   node test/smoke.js <path to the code-arena program>     (run `tsc -p .` first so out/ exists; on Windows the .exe)
+// Runs on Linux, macOS and Windows (the program's stdio guard on Windows is proven only by this test in CI there).
+// Uses a throwaway HOME (USERPROFILE, APPDATA, LOCALAPPDATA and CODE_ARENA_HOME too) and folder; needs no network and no sign-in. Exit 0: all passed; 1: a check failed; 2: error.
 "use strict";
 const path = require("node:path");
 const fs = require("node:fs");
@@ -9,7 +10,8 @@ const { spawn } = require("node:child_process");
 const { HostCore } = require("../out/host.js");
 const { nodeSpawn, nodeVersion } = require("../out/node-host.js");
 
-const bin = process.argv[2] ? path.resolve(process.argv[2]) : "";
+let bin = process.argv[2] ? path.resolve(process.argv[2]) : "";
+if (bin && !fs.existsSync(bin) && process.platform === "win32" && fs.existsSync(bin + ".exe")) bin += ".exe";
 if (!bin || !fs.existsSync(bin)) {
   console.log("smoke: usage: node test/smoke.js <path to the code-arena program>");
   console.log("SMOKE FAILED: no program given");
@@ -29,11 +31,14 @@ const parse = (l) => { try { return JSON.parse(l); } catch { return null; } };
 
 const ws = fs.mkdtempSync(path.join(os.tmpdir(), "smoke-ws-"));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "smoke-home-"));
+// Best effort: on Windows a file the program still holds cannot be removed, and that is not a failure of the test.
+process.on("exit", () => { for (const d of [ws, home]) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* left behind */ } } });
+const sub = (n) => path.join(home, n);
 Object.assign(process.env, {
-  HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home + "/c", XDG_DATA_HOME: home + "/d",
-  XDG_STATE_HOME: home + "/s", XDG_CACHE_HOME: home + "/k",
+  HOME: home, USERPROFILE: home, APPDATA: sub("appdata"), LOCALAPPDATA: sub("localappdata"), CODE_ARENA_HOME: sub("ca"),
+  XDG_CONFIG_HOME: sub("c"), XDG_DATA_HOME: sub("d"), XDG_STATE_HOME: sub("s"), XDG_CACHE_HOME: sub("k"),
 });
-for (const k of ["CODE_ARENA_HOME", "ARENA_URL", "ARENA_API_KEY", "ARENA_CORE_INTEL_URL"]) delete process.env[k];
+for (const k of ["ARENA_URL", "ARENA_API_KEY", "ARENA_CORE_INTEL_URL"]) delete process.env[k];
 fs.writeFileSync(path.join(ws, "a.txt"), "one\ntwo\n");
 
 /** Starts a host over the real program; `version` is what the host says in its hello. */
@@ -56,7 +61,8 @@ function open(version) {
 
 /** A bare driver process, to speak the protocol by hand. */
 async function raw(args, hello, msgs) {
-  const p = spawn(bin, args, { cwd: ws, stdio: ["pipe", "pipe", "pipe"], env: process.env });
+  const p = spawn(bin, args, { cwd: ws, stdio: ["pipe", "pipe", "pipe"], env: process.env, windowsHide: true });
+  p.stdin.on("error", () => {}); // a write after the program ended (EPIPE) must not end the test
   const out = [];
   let buf = "";
   p.stdout.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { out.push(buf.slice(0, i)); buf = buf.slice(i + 1); } });
@@ -72,7 +78,8 @@ async function raw(args, hello, msgs) {
   await sleep(1500);
   const got = out.slice(n).map(parse).filter((m) => m && m.type !== "alive");
   p.stdin.write(JSON.stringify({ type: "quit" }) + "\n");
-  await new Promise((r) => { p.on("close", r); setTimeout(() => { p.kill(); r(); }, 5000); });
+  // The program ends on quit; if it does not, it is killed by its handle (no POSIX signal is needed).
+  await new Promise((r) => { p.on("close", r); setTimeout(() => { p.kill(); r(); }, 5000).unref(); });
   return got;
 }
 

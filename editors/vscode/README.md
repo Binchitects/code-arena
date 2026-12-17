@@ -11,8 +11,8 @@ From a `.vsix` file (one per platform, attached to each release of Code Arena):
 code --install-extension code-arena-vscode-<version>-<platform>.vsix
 ```
 
-Platforms: `linux-x64`, `linux-arm64`, `darwin-x64` (Intel Mac), `darwin-arm64` (Apple silicon). Windows is not
-offered yet. The Linux packages carry a static program, so they run on any distribution. The program inside is the
+Platforms: `linux-x64`, `linux-arm64`, `darwin-x64` (Intel Mac), `darwin-arm64` (Apple silicon), and `win32-x64` and `win32-arm64` (Windows, a preview: the program's guard that keeps
+its output clean for the editor is proven only by the tests CI runs on Windows, not by hand). The Linux packages carry a static program, so they run on any distribution. The program inside is the
 same version as the extension. On a remote window (SSH, WSL, container) install the package for the remote's platform;
 the extension runs where the folder is.
 

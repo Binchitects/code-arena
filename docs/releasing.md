@@ -17,9 +17,10 @@ platform and starts it, and the two speak one protocol.
 
 - `code-arena-VERSION-RID.tar.gz` (`.zip` on Windows) for each system: what `install.sh`, `install.ps1`, `code-arena
   update` and `scripts/mirror-release.sh` take, by that name only.
-- `code-arena-vscode-VERSION-TARGET.vsix` for linux-x64, linux-arm64, darwin-x64 and darwin-arm64: the VS Code
+- `code-arena-vscode-VERSION-TARGET.vsix` for linux-x64, linux-arm64, darwin-x64, darwin-arm64, win32-x64 and win32-arm64: the VS Code
   extension with the program inside (the Linux ones carry the static build, `--no-default-features`, which runs on
-  any Linux; the macOS ones the release build of the same system). They are listed in `SHA256SUMS` and signed with
+  any Linux; the macOS and Windows ones the release build of the same system, the Windows ones from the `.zip`
+  packages). They are listed in `SHA256SUMS` and signed with
   it like the rest, and no installer or updater takes one for a Code Arena package (`scripts/install-test.sh` has them
   in its made-up release).
 - `install.sh`, `install.ps1`, `SHA256SUMS`, `SHA256SUMS.sig`.
@@ -29,9 +30,10 @@ job still succeeds, also when no system built).
 
 ### Windows
 
-No `.vsix` for Windows is made. The `--stdio` stdout guard and the take-over signal do not exist on Windows yet (see
-"Windows" in `editor-protocol.md`), so the extension cannot run the program there safely. Add `win32-x64` and
-`win32-arm64` to `scripts/vsix-all.sh` and `editors/vscode/scripts/build-vsix.sh` when they do.
+The Windows `.vsix` files (`win32-x64`, `win32-arm64`) are a preview. The `vsix` job takes the `win-x64` and
+`win-arm64` `.zip` packages apart with `unzip` and bundles `code-arena.exe`. The program's `--stdio` guard (stdout and
+stdin kept for the protocol, take-over by a request file) is proven only by CI on Windows (the `vscode-extension` job's
+`windows-2025` entry); read that job's result before you publish them. They are not signed (Authenticode).
 
 ## Packages by hand
 
