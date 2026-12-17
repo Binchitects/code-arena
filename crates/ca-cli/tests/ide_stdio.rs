@@ -855,3 +855,81 @@ async fn a_window_that_is_no_editor_is_told_so_and_nothing_reaches_the_model_or_
     host.say(json!({"type": "quit"}));
     host.until(|v| v["type"] == "bye");
 }
+
+/// The editor's hello with `can` saying `mcp`, and the Arena key forwarded (a fake one, for this run).
+fn mcp_hello(arena: &str, key: &str) -> Value {
+    let mut h = code_hello();
+    h["can"] = json!(["mcp"]);
+    h["arena"] = json!({"url": arena, "key": key});
+    h
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_editor_is_told_which_tool_servers_are_on_and_is_given_the_key_only_when_it_resolves_one() {
+    let key = "sk-fake-mcp-test-only-9f3a";
+    let (home, folder) = home_and_folder();
+    editing_settings(
+        home.path(),
+        json!({"mcp.arenaTools": true, "mcp.coreIntelTools": true, "coreIntel.scope": "shop"}),
+    );
+    let gw = gateway().await;
+    // A fake Arena base: its tool server answers nothing useful, and the session goes on.
+    let arena = MockServer::start().await;
+    let mut host = start(home.path(), folder.path(), &gw.uri(), &["--client", "vscode"]);
+    host.next().expect("the driver's hello");
+    host.say(mcp_hello(&arena.uri(), key));
+    host.say(json!({"type": "hello"}));
+    host.until(|v| v["type"] == "state");
+
+    host.say(json!({"type": "editor_mcp", "id": "l1"}));
+    let list = host.until(|v| v["type"] == "editor_mcp");
+    assert!(!list.to_string().contains(key), "no key in the list: {list}");
+    assert_eq!(list["id"], "l1");
+    let first = &list["items"][0];
+    assert_eq!((&first["id"], &first["scope"]), (&json!("arena"), &json!("shop")), "{list}");
+    assert_eq!(first["url"], format!("{}/mcp", arena.uri()), "{list}");
+
+    host.say(json!({"type": "editor_mcp_resolve", "id": "arena"}));
+    let r = host.until(|v| v["type"] == "editor_mcp_resolve" || v["type"] == "error");
+    assert_eq!(r["type"], "editor_mcp_resolve", "{r}");
+    assert_eq!(r["headers"]["Authorization"], format!("Bearer {key}"));
+    assert_eq!(r["headers"]["Core-Intel-Scope"], "shop");
+    host.say(json!({"type": "editor_mcp_resolve", "id": "nope"}));
+    assert_eq!(host.until(|v| v["type"] == "error")["of"], "editor_mcp_resolve");
+    host.say(json!({"type": "quit"}));
+    host.until(|v| v["type"] == "bye");
+    assert!(!host.said().contains(key), "the key is not on the host's stderr");
+    let credentials = std::fs::read_to_string(home.path().join("config/credentials.json")).unwrap_or_default();
+    assert!(!credentials.contains(key), "the key was not kept on the host");
+    for f in std::fs::read_dir(home.path().join("data/logs")).into_iter().flatten().flatten() {
+        let text = std::fs::read_to_string(f.path()).unwrap_or_default();
+        assert!(!text.contains(key), "the key is in the host's log {}", f.path().display());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_did_not_say_mcp_or_is_no_editor_gets_a_notice_and_no_server() {
+    let (home, folder) = home_and_folder();
+    editing_settings(home.path(), json!({"mcp.arenaTools": true}));
+    let gw = gateway().await;
+    let mut host = start(home.path(), folder.path(), &gw.uri(), &["--client", "vscode"]);
+    host.next().expect("the driver's hello");
+    host.say(code_hello());
+    host.say(json!({"type": "hello"}));
+    host.until(|v| v["type"] == "state");
+    for ty in ["editor_mcp", "editor_mcp_resolve"] {
+        host.say(json!({"type": ty, "id": "arena"}));
+        let n = host.until(|v| v["type"] == "notice");
+        assert!(n["text"].as_str().is_some_and(|t| t.contains("can: mcp")), "{n}");
+    }
+    host.say(json!({"type": "quit"}));
+    host.until(|v| v["type"] == "bye");
+
+    let mut host = start(home.path(), folder.path(), &gw.uri(), &[]);
+    begun(&mut host);
+    host.say(json!({"type": "editor_mcp"}));
+    let n = host.until(|v| v["type"] == "notice");
+    assert!(n["text"].as_str().is_some_and(|t| t.starts_with("Only an editor client")), "{n}");
+    host.say(json!({"type": "quit"}));
+    host.until(|v| v["type"] == "bye");
+}

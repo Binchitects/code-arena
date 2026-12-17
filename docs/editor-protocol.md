@@ -93,6 +93,23 @@ person reads them (the first character of a file is line 1, column 1; the editor
 - A path is read from the folder's top as the page's "Changes to PATH" says it (the repository's root when the folder
   is inside one).
 
+## Arena's tools for the editor's own agent (`can` holds "mcp")
+
+Off unless the client's hello says `"mcp"` in `can` (the VS Code extension does so only when its setting
+`codeArena.registerMcpServers` is on: the editor's own agent then sends Arena's tool results to its own model). Without
+it, or from any other client, both messages are answered with a `notice` and nothing else. Both replies go to the face
+that asked (`to_face`) and carry the request's `id` when it had one; the servers are the ones the session itself uses
+(same address, key and `Core-Intel-Scope` header).
+
+- `editor_mcp{}` is answered with `editor_mcp{items:[{id:"arena"|"coreIntel", label, url, scope|null}], reason|null}`:
+  only what the settings (`mcp.arenaTools`, `mcp.coreIntelTools`) and the sign-in leave on. `url` is without user,
+  password, query or fragment. No key and no header value is in it. None on: `items: []` and `reason` in words.
+- `editor_mcp_resolve{id}` is answered with `editor_mcp_resolve{id, headers:{Authorization:"Bearer ...", "Core-Intel-Scope"?}}`,
+  or `error{of:"editor_mcp_resolve", id, text}` for a server that is off or unknown. This is the one line that holds the
+  key. The driver blanks the key in its log and writes nothing of the line elsewhere. The client keeps it in memory, never
+  logs it or writes it down, passes it only to the editor's MCP definition at resolve time, and must not relay the line to
+  a page.
+
 ## Safety
 
 - Standard output carries the protocol and nothing else; the key in the hello is held in memory and kept out of the log

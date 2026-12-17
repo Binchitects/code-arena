@@ -18,6 +18,8 @@
 //!   The setting `editor.shareContext` (on by default) turns it off. The note goes in the message's attached section,
 //!   so the thread shows the person's words only and a `@` in it is no mention.
 //!
+//! Arena's tools for the editor's own agent: `editor_mcp` and `editor_mcp_resolve` [Turn], in `ide_editor_mcp`.
+//!
 //! Changes out (what the page's "Changes to PATH" is about, kept by `ide_diffs` for the run):
 //! - `diff_get{call, path}` [Turn] is answered with `diff_content{call, path, before, after, created, key}`: the file
 //!   as it was when the call began and as it is on disk now, each at most 2 MiB (`error: "big"`; `"binary"` for text
@@ -82,9 +84,15 @@ impl Area for Here {
         ("editor_diagnostics", Rule::Latest),
         ("diff_get", Rule::Turn),
         ("diff_revert", Rule::Queue),
+        ("editor_mcp", Rule::Turn),
+        ("editor_mcp_resolve", Rule::Turn),
     ];
 
     fn shared(sh: &Shared, m: &Value) -> bool {
+        if matches!(kind(m), "editor_mcp" | "editor_mcp_resolve") {
+            crate::ide_editor_mcp::handle(sh, m);
+            return true;
+        }
         if kind(m) != "diff_get" {
             return false;
         }

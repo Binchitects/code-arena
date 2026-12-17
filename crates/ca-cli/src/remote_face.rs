@@ -210,6 +210,20 @@ pub fn editor() -> bool {
     EDITOR.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether the editor's client said in its hello that it can take Arena's tool servers (`can` holds "mcp"): it
+/// asks for them (`editor_mcp`) only then, and the driver answers only then.
+static CAN_MCP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the editor's client can take Arena's tool servers.
+pub fn can_mcp() -> bool {
+    CAN_MCP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a hello's `can` names `word`.
+pub fn can_of(hello: &Value, word: &str) -> bool {
+    hello["can"].as_array().is_some_and(|a| a.iter().any(|w| w.as_str() == Some(word)))
+}
+
 /// Whether a message's line says it is of `kind` near its start (its `type` is its first field, or second after
 /// `to_face`), read as bytes: the rest of a long line is not looked at. For lines this program wrote; a line of
 /// another's may say its type anywhere.
@@ -627,6 +641,7 @@ pub async fn serve(
     }
     SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
     EDITOR.store(client == Client::Vscode, std::sync::atomic::Ordering::Relaxed);
+    CAN_MCP.store(client == Client::Vscode && can_of(&theirs, "mcp"), std::sync::atomic::Ordering::Relaxed);
     // Heard before any lock is taken: a driver that holds one is always one a take-over can stop with words.
     #[cfg(unix)]
     let taken = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1()).ok();
