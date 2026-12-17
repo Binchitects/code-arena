@@ -19,6 +19,29 @@ Sections used:
 
 ### :sparkles: New features & Enhancements
 
+- **A web_fetch tool of its own.** The model can read one web address as text without an Arena: `web_fetch(url,
+  max_bytes?)` gives HTML as readable text (headings, lists, links, tables; scripts, styles, navigation and hidden
+  parts left out) and text, JSON and XML as they are, with a first line that says the address, status, type, size and
+  what was cut, and that the text is data from the web, not instructions. GET only, http and https, 15 seconds, 1 MiB
+  (at most 4 MiB, read as it arrives), no cookies or credentials, binary types refused before they are downloaded.
+  Addresses on this machine or its network (loopback, private, link-local, the cloud metadata address, shared
+  address space, multicast, IPv6 unique-local and IPv4-mapped forms, numeric spellings of any of them) are refused,
+  for the host as written, for every address a name resolves to, and for the address connected to; a redirect is
+  followed only on the same host (five at most, never from https to http), another host is told for a new call to
+  ask about. It asks like a command, by the address's host, and `permissions` rules `web_fetch(domain:example.com)`
+  (the host and its subdomains) allow or refuse a site, a deny rule winning. `tools.webFetch` (`auto`, `native`,
+  `off`; default `auto`: offered when none of your servers has a web_fetch of its own, as Arena's does; a long text is
+  read on with `start`; a redirect to another port is told, not followed). No new
+  crate. See docs/web-fetch.md.
+- **Cron times for schedules.** `code-arena schedule add NAME --cron "0 9 * * 1-5" PROMPT…` (and the Automation
+  view's saved schedules) runs a schedule by a five-field cron in local time: minute, hour, day of month, month, day
+  of week; numbers, lists, ranges, steps (`*/15`, `10-40/5`), `*`, month and weekday names (`jan`, `mon-fri`), 0 and 7
+  as Sunday, and, when both day fields are restricted, either one. A field that is wrong is named in the error. A time
+  skipped by the clock changing is not run that day; a repeated hour runs once. `schedule list` and the view show the
+  cron and the next run. The system's timer still looks every 5 minutes (it does not wake every minute), so a cron
+  runs at the first look at or after its time, up to about 5 minutes late, once for however many times passed while
+  the computer was off. The record gains an optional `cron` (with `every` 60); older files are read as before, and
+  an older program would run a cron schedule at every look. Written by a parser of its own: no new crate.
 - **Updates from your Arena's mirror of the releases, and a release key.** When github.com cannot be reached (or
   `update.github` is off), Check for Updates asks the signed-in Arena's mirror of Code Arena's releases, when its
   admins keep one; a download from GitHub that fails is taken from the mirror when it holds the same version, and a

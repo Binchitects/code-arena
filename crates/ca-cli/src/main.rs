@@ -79,6 +79,7 @@ mod session;
 mod session_tools;
 mod statusline;
 mod ui;
+mod web_fetch;
 /// The Windows icon resource: build.rs writes it; here for its tests.
 #[cfg(test)]
 mod winres;
@@ -193,7 +194,7 @@ enum Command {
         /// A message to start with.
         prompt: Option<String>,
     },
-    /// Prompts Code Arena runs on its own, on a schedule: add NAME --every 2h [--at 09:00] [--mode M] PROMPT…, list,
+    /// Prompts Code Arena runs on its own, on a schedule: add NAME (--every 2h [--at 09:00] | --cron "0 9 * * 1-5") [--mode M] PROMPT…, list,
     /// run NAME, stop NAME (its run, whichever process runs it), on NAME, off NAME, logs NAME [RUN] (a run's output),
     /// remove NAME, due (what a timer of the system's calls), install, uninstall.
     Schedule {

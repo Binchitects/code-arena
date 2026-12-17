@@ -312,6 +312,14 @@ fn sub_agent_tools(app: &App, root: &std::path::Path) -> Vec<String> {
         .map(|t| t.def().name)
         .filter(|n| n != "plan")
         .chain(SESSION_TOOLS.iter().map(|n| n.to_string()))
+        // The native fetch goes to sub-agents where `tools.webFetch` offers it.
+        .chain(
+            ca_tools::web::offered(
+                app.settings.string(&ca_settings::schema::WEB_FETCH).as_deref().unwrap_or("auto"),
+                &[],
+            )
+            .then(|| ca_tools::web::NAME.to_string()),
+        )
         .collect()
 }
 

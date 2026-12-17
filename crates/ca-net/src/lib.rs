@@ -1,6 +1,8 @@
 //! The HTTP client every part of Code Arena uses: the system's CAs and the company's (`--ca`), TCP keep-alive so a
 //! server gone without a word is found out, Code Arena's User-Agent, and errors in words a person can act on.
 
+pub mod fetch;
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -67,7 +69,7 @@ pub fn client_with_cookies(ca: Option<&Path>) -> Result<reqwest::Client, NetErro
     builder(ca).map(|b| b.cookie_store(true)).and_then(|b| b.build().map_err(|e| NetError::Other(e.to_string())))
 }
 
-fn builder(ca: Option<&Path>) -> Result<reqwest::ClientBuilder, NetError> {
+pub(crate) fn builder(ca: Option<&Path>) -> Result<reqwest::ClientBuilder, NetError> {
     let mut b = reqwest::Client::builder()
         .user_agent(ca_core::user_agent())
         .connect_timeout(Duration::from_secs(15))

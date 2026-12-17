@@ -10,6 +10,9 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-settings/src/env.rs", "std::env::var("),
     // `${NAME}` in the person's own MCP servers' settings: a variable they name there.
     ("ca-settings/src/env.rs", "std::env::var(name).ok()"),
+    // The system's proxies, as the HTTP client reads them itself: the fetch tool names the proxy's host so that it alone
+    // is not held to the resolver's address rules.
+    ("ca-net/src/fetch.rs", "std::env::var(v)"),
     // Finding a program on PATH is the system's business, not a setting.
     ("ca-tools/src/shell.rs", "std::env::var_os(\"PATH\")"),
     ("ca-tools/src/sandbox.rs", "std::env::var_os(\"PATH\")"),

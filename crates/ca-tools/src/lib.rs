@@ -21,6 +21,7 @@ pub mod stamps;
 mod syntax;
 pub mod text;
 pub mod vm;
+pub mod web;
 
 use std::path::PathBuf;
 use std::sync::Arc;

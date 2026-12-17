@@ -402,6 +402,16 @@ pub static TOOL_MODE: Setting = Setting {
     section: "Tools",
 };
 
+pub static WEB_FETCH: Setting = Setting {
+    key: "tools.webFetch",
+    kind: Kind::Enum(&["auto", "native", "off"]),
+    default: r#""auto""#,
+    description: "Code Arena's own web_fetch tool (one http or https address read as text, GET only, 1 MiB by default, 15 s, no cookies, nothing on this machine or its network; it asks like a command, by the address's host). auto: offered when no server of yours (Arena's web_fetch) already has one. native: always offered. off: never. A rule web_fetch(domain:example.com) under permissions allows or refuses one site and its subdomains.",
+    scope: Scope::User,
+    env: None,
+    section: "Tools",
+};
+
 pub static SYNC_CHATS: Setting = Setting {
     key: "arena.syncChats",
     kind: Kind::Bool,
@@ -763,6 +773,7 @@ pub static ALL: &[&Setting] = &[
     &CORE_INTEL_SCOPE,
     &TOOL_CHARS,
     &TOOL_MODE,
+    &WEB_FETCH,
     &SERVER_WAIT,
     &SYNC_CHATS,
     &ARENA_PROJECT,
@@ -811,6 +822,16 @@ mod tests {
             assert!(s.accepts(&s.default_value()), "{}'s default is not of its kind", s.key);
             assert!(!s.description.is_empty(), "{} says nothing", s.key);
         }
+    }
+
+    #[test]
+    fn web_fetch_is_auto_by_default_and_takes_three_words() {
+        assert_eq!(WEB_FETCH.key, "tools.webFetch");
+        assert_eq!(WEB_FETCH.default_value(), Value::from("auto"));
+        for w in ["auto", "native", "off"] {
+            assert_eq!(WEB_FETCH.parse_env(w), Some(Value::from(w)));
+        }
+        assert_eq!(WEB_FETCH.parse_env("always"), None);
     }
 
     #[test]

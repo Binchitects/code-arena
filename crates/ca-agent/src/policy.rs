@@ -128,6 +128,9 @@ impl Rule {
             return false;
         }
         let Some(p) = &self.pattern else { return true };
+        if tool == ca_tools::web::NAME {
+            return web_pattern(p, subject, DENY);
+        }
         if tool == crate::code_mode::RUN_CODE {
             return [subject, crate::code_mode::without_mark(subject), crate::code_mode::code_of(subject)]
                 .iter()
@@ -153,6 +156,9 @@ impl Rule {
             return false;
         }
         let Some(p) = &self.pattern else { return true };
+        if tool == ca_tools::web::NAME {
+            return web_pattern(p, subject, !DENY);
+        }
         if tool == crate::code_mode::RUN_CODE {
             use crate::code_mode::{MarkLed, begins_with_a_mark, code_of, mark_led, without_mark};
             // A pattern written for the mark is matched against the subject whole: a full run whose program begins
@@ -178,6 +184,33 @@ impl Rule {
             || (wanted.parts.len() == s.parts.len()
                 && wanted.ops == s.ops
                 && wanted.parts.iter().zip(&s.parts).all(|(w, part)| wildcard(w, part)))
+    }
+}
+
+const DENY: bool = true;
+
+/// A `web_fetch` rule's pattern against the host of the address (its subject): `domain:example.com` is that host and
+/// every subdomain of it (`domain:*.example.com` and other wildcards as everywhere); a pattern with no `domain:` is
+/// matched against the host whole.
+/// A pattern written as an address (`https://evil.com/*`) has a scheme and a path the subject, the host, does not have:
+/// a deny rule reads the host out of it (it must not do nothing), an allow rule never passes by it (it must not allow
+/// more than was written).
+fn web_pattern(pattern: &str, host: &str, deny: bool) -> bool {
+    let mut p = pattern.trim().to_ascii_lowercase();
+    if !p.starts_with("domain:") && (p.contains("://") || p.contains('/')) {
+        if !deny {
+            return false;
+        }
+        let rest = p.split_once("://").map_or(p.as_str(), |(_, r)| r);
+        p = rest.split('/').next().unwrap_or("").rsplit('@').next().unwrap_or("").to_string();
+    }
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    match p.strip_prefix("domain:") {
+        Some(d) => {
+            let d = d.trim().trim_end_matches('.');
+            host == d || host.strip_suffix(d).is_some_and(|front| front.ends_with('.')) || wildcard(d, &host)
+        }
+        None => wildcard(&p, &host),
     }
 }
 
@@ -1246,6 +1279,7 @@ impl Policy {
             }
             _ if self.secret_read(tool, subject) => format!("about reading {subject}"),
             _ if self.safe(tool, subject) => format!("for {tool} in safe mode"),
+            _ if tool == ca_tools::web::NAME => format!("for {tool} on {subject}"),
             _ => match ca_tools::browser::site(subject) {
                 Some(site) if tool.starts_with("browser_") => format!("for {tool} on {site}"),
                 _ => format!("for {tool}"),
@@ -1278,6 +1312,8 @@ impl Policy {
             ("run_code", _) if !self.contained => None,
             // A browser call by its site, as its question is per address: none for what is no web address.
             _ if tool.starts_with("browser_") => ca_tools::browser::site(subject).map(|s| format!("{tool}:{s}")),
+            // A fetch by its host, as its question is per host: "always" for one site does not cover another.
+            _ if tool == ca_tools::web::NAME => Some(format!("{tool}:{subject}")),
             _ => Some(tool.to_string()),
         }
     }
@@ -1511,6 +1547,85 @@ mod tests {
         assert_eq!(waits("[no time limit] make"), (true, false, "make"));
         assert_eq!(waits("[in the background] npm run dev"), (false, true, "npm run dev"));
         assert_eq!(title("run_shell", Kind::Shell), "Run this command?");
+    }
+
+    #[test]
+    fn a_fetch_asks_by_default_and_is_ruled_by_its_host() {
+        let rules = |v: serde_json::Value| Policy::new(Mode::Ask, Rules::from_setting(&v));
+        let fetch = |p: &Policy, host: &str| p.decide("web_fetch", Kind::Shell, host);
+        let p = rules(json!({}));
+        assert_eq!(fetch(&p, "example.com"), Decision::Ask, "asks by default");
+        assert_eq!(
+            Policy::new(Mode::AutoEdit, Rules::default()).decide("web_fetch", Kind::Shell, "example.com"),
+            Decision::Ask
+        );
+        assert!(matches!(
+            Policy::new(Mode::Plan, Rules::default()).decide("web_fetch", Kind::Shell, "example.com"),
+            Decision::Refuse(_)
+        ));
+        // An allow rule by domain: the host and its subdomains, no other.
+        let p = rules(json!({"allow": ["web_fetch(domain:example.com)"]}));
+        assert_eq!(fetch(&p, "example.com"), Decision::Run);
+        assert_eq!(fetch(&p, "docs.example.com"), Decision::Run);
+        assert_eq!(fetch(&p, "EXAMPLE.com."), Decision::Run);
+        for other in ["evil.com", "notexample.com", "example.com.evil.com", "example.org", "localhost"] {
+            assert_eq!(fetch(&p, other), Decision::Ask, "{other}");
+        }
+        // The subject is the parsed host, so a user part in the address does not pass for the rule's site.
+        let t = ca_tools::web::tool(std::sync::Arc::new(NoNet));
+        assert_eq!(fetch(&p, &t.subject(&json!({"url": "http://example.com@evil.com/"}))), Decision::Ask);
+        // A deny rule wins over an allow, in every mode, for the host and its subdomains.
+        for mode in [Mode::Ask, Mode::AutoEdit, Mode::Yolo] {
+            let p = Policy::new(
+                mode,
+                Rules::from_setting(&json!({"allow": ["web_fetch"], "deny": ["web_fetch(domain:evil.com)"]})),
+            );
+            assert!(matches!(fetch(&p, "evil.com"), Decision::Refuse(_)), "{mode:?}");
+            assert!(matches!(fetch(&p, "a.b.evil.com"), Decision::Refuse(_)), "{mode:?}");
+            assert_eq!(fetch(&p, "good.com"), Decision::Run);
+        }
+        let all = Policy::new(Mode::Yolo, Rules::from_setting(&json!({"deny": ["web_fetch"]})));
+        assert!(matches!(fetch(&all, "example.com"), Decision::Refuse(_)));
+        let wild = rules(json!({"deny": ["web_fetch(domain:*.corp.example)"]}));
+        assert!(matches!(fetch(&wild, "wiki.corp.example"), Decision::Refuse(_)));
+        assert_eq!(fetch(&wild, "corp.example"), Decision::Ask);
+    }
+
+    #[test]
+    fn a_fetch_rule_written_as_an_address_is_read_by_its_host() {
+        let rules = |v: serde_json::Value| Policy::new(Mode::Yolo, Rules::from_setting(&v));
+        let fetch = |p: &Policy, host: &str| p.decide("web_fetch", Kind::Shell, host);
+        for pattern in ["https://evil.com/*", "web*://evil.com/x", "evil.com/*", "http://evil.com"] {
+            let p = rules(json!({"deny": [format!("web_fetch({pattern})")]}));
+            assert!(matches!(fetch(&p, "evil.com"), Decision::Refuse(_)), "{pattern}");
+            assert_eq!(fetch(&p, "good.com"), Decision::Run, "{pattern}");
+        }
+        // An allow rule with a path allows nothing: it cannot be kept to the path.
+        let p = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["web_fetch(https://a.com/docs/*)"]})));
+        assert_eq!(fetch(&p, "a.com"), Decision::Ask);
+    }
+
+    #[test]
+    fn always_for_a_fetch_is_kept_by_its_host() {
+        let p = Policy::new(Mode::Ask, Rules::default());
+        assert_eq!(
+            p.always_text("web_fetch", Kind::Shell, "example.com").as_deref(),
+            Some("Always for this session: no more questions for web_fetch on example.com.")
+        );
+        p.remember("web_fetch", Kind::Shell, "example.com");
+        assert_eq!(p.decide("web_fetch", Kind::Shell, "example.com"), Decision::Run);
+        assert_eq!(p.decide("web_fetch", Kind::Shell, "other.example"), Decision::Ask, "another host asks");
+        assert_eq!(p.decide("web_fetch", Kind::Shell, "sub.example.com"), Decision::Ask);
+    }
+
+    /// A tool that reads nowhere, to ask the tool its subject.
+    struct NoNet;
+
+    #[async_trait::async_trait]
+    impl ca_tools::web::Transport for NoNet {
+        async fn get(&self, _: &str, _: usize) -> Result<ca_tools::web::Page, String> {
+            Err("no network in a test".into())
+        }
     }
 
     #[test]

@@ -2356,7 +2356,21 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
             keep: Arc::new(move |text| store.lock().ok()?.keep_result(&id, text).ok()),
         }
     });
-    let (joined, later) = connecting.join(local, Duration::from_secs(wait), on_demand, media_dir, room).await;
+    let (mut joined, mut later) = connecting.join(local, Duration::from_secs(wait), on_demand, media_dir, room).await;
+    // Code Arena's own web_fetch (tools.webFetch): listed, not sent whole; with `auto` only where none of the servers
+    // that joined has a fetch of its own (Arena's).
+    let theirs: Vec<String> =
+        joined.iter().flat_map(|j| j.tools.iter().chain(&j.deferred)).map(|t| t.def().name).collect();
+    if ca_tools::web::offered(app.settings.string(&schema::WEB_FETCH).as_deref().unwrap_or("auto"), &theirs) {
+        // Arena's tool is called `web_fetch` too: the model gets one tool of the name, this one (`native` asks for it,
+        // and `auto` never offers it where Arena's has joined). One that joins later is kept out the same way.
+        for j in &mut joined {
+            crate::web_fetch::one_of_a_name(&mut j.tools);
+            crate::web_fetch::one_of_a_name(&mut j.deferred);
+        }
+        later = crate::web_fetch::later_without_the_name(later);
+        agent.deferred.push(crate::web_fetch::tool(app.ca().map(std::path::Path::to_path_buf)));
+    }
     for j in joined {
         agent.tools.extend(j.tools);
         agent.deferred.extend(j.deferred);
@@ -2489,11 +2503,15 @@ fn own_tool_names(app: &App, root: &std::path::Path, memory: &Arc<ca_memory::Mem
         "arena_agents",
         "run_arena_agent",
     ];
+    // Kept for its own only where it is offered: a server of that name is skipped otherwise.
+    let web = ca_tools::web::offered(app.settings.string(&schema::WEB_FETCH).as_deref().unwrap_or("auto"), &[])
+        .then(|| ca_tools::web::NAME.to_string());
     tools
         .iter()
         .map(|t| t.def().name)
         .filter(|n| project_memory || n != "remember_project")
         .chain(later.map(String::from))
+        .chain(web)
         .collect()
 }
 
