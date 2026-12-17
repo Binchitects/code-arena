@@ -506,6 +506,10 @@ impl Ui {
             let rest = self.tabs.get_untracked();
             self.active.set(rest.get(at.min(rest.len().saturating_sub(1))).map(|t| t.path.clone()));
         }
+        // The last tab closed with the content's other part hidden would leave a window with nothing drawn.
+        if self.tabs.with_untracked(Vec::is_empty) {
+            self.keep_content_shown();
+        }
     }
 
     pub fn save(&self, send: &Send) {

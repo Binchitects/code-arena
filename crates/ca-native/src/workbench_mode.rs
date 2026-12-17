@@ -442,7 +442,8 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_last_tab_in_zen_mode_in_workflow_mode_leaves_the_chat_and_a_layout_kept_with_it_hidden_gives_it_back() {
+    fn closing_the_last_tab_in_zen_mode_in_workflow_mode_leaves_the_chat_and_a_layout_kept_with_it_hidden_gives_it_back()
+     {
         crate::layout::also_ready(&[View::Automation]);
         let (ui, send, _) = window();
         ui.take(&json!({"type": "state", "workbench_mode": "coding", "view_state": {}}), &send);
