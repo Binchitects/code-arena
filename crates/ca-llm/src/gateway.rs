@@ -621,7 +621,22 @@ impl Gateway {
                     };
                     return Err(Failed { error, another });
                 }
-                Ok((c, said, first)) => {
+                Ok((c, said, first, think)) => {
+                    // Its speed, for the turn's stored usage (the session it is for; a call of a sub-agent is its own).
+                    if let (Some(session), None) = (self.session.as_deref(), self.agent.as_deref()) {
+                        let thought = if said.reasoning { c.usage.reasoning } else { 0 };
+                        crate::metrics::record(
+                            session,
+                            crate::metrics::Timing::of_call(
+                                tried.elapsed(),
+                                first,
+                                think,
+                                c.usage.completion,
+                                thought,
+                                tries,
+                            ),
+                        );
+                    }
                     if let Some(log) = &self.usage_log {
                         let taken = Taken {
                             session: self.session.as_deref(),
@@ -724,7 +739,7 @@ impl Gateway {
         body: &Value,
         names: &[String],
         sink: &mut dyn Sink,
-    ) -> Result<(Completion, Said, Option<Duration>), Attempt> {
+    ) -> Result<(Completion, Said, Option<Duration>, Option<Duration>), Attempt> {
         let url = url.to_string();
         let r = self.http.post(&url).json(body);
         let r = match auth {
@@ -777,6 +792,8 @@ impl Gateway {
         let mut reader = SseReader::default();
         let mut stream = res.bytes_stream();
         let mut shown = false;
+        // When its thinking began to stream and when it last did.
+        let mut think: Option<(std::time::Instant, std::time::Instant)> = None;
         loop {
             let next = match tokio::time::timeout(self.stall, stream.next()).await {
                 Err(_) => return Err(Attempt::Fail(LlmError::Stalled(self.stall.as_secs()))),
@@ -795,10 +812,15 @@ impl Gateway {
                 }
             };
             for data in reader.feed(&String::from_utf8_lossy(&chunk)) {
+                let thought_before = answer.reasoning.len();
                 let took = match anth.as_mut() {
                     Some(a) => answer.take_anthropic(a, &data, sink),
                     None => answer.take(&data, sink),
                 };
+                if answer.reasoning.len() > thought_before {
+                    let now = std::time::Instant::now();
+                    think = Some((think.map_or(now, |(s, _)| s), now));
+                }
                 match took {
                     Ok(true) => {
                         shown = true;
@@ -835,7 +857,8 @@ impl Gateway {
             answer.said = Said { cached: true, reasoning: false };
         }
         let said = answer.said;
-        Ok((answer.done(), said, first))
+        let think = think.map(|(s, e)| e.duration_since(s));
+        Ok((answer.done(), said, first, think))
     }
 }
 
@@ -1704,6 +1727,33 @@ mod tests {
         let (ms, first) = (l["ms"].as_u64().expect("ms"), l["first_ms"].as_u64().expect("first_ms"));
         assert!(ms >= first, "{l}");
         assert_eq!((l["tries"].as_u64(), l["waited_ms"].is_u64()), (Some(0), true));
+    }
+
+    #[tokio::test]
+    async fn a_call_leaves_its_speed_for_its_session_and_a_subagents_call_leaves_none() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(sse(&[
+                        r#"{"choices":[{"delta":{"reasoning_content":"hm"}}]}"#,
+                        r#"{"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}"#,
+                        r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":40,"completion_tokens_details":{"reasoning_tokens":5}}}"#,
+                        "[DONE]",
+                    ]))
+                    .set_delay(Duration::from_millis(60)),
+            )
+            .mount(&server)
+            .await;
+        let mut g = gateway(&server);
+        g.session = Some("timing-s-1".into());
+        let r = Request { model: "m".into(), messages: vec![Message::user("hi")], ..Default::default() };
+        g.complete(&r, &mut Quiet).await.expect("completes");
+        g.agent = Some("sub-1".into());
+        g.complete(&r, &mut Quiet).await.expect("completes");
+        let t = crate::metrics::take("timing-s-1");
+        assert_eq!((t.calls, t.gen_tokens, t.think_tokens, t.retries), (1, 40, 5, 0));
+        assert!(t.first_ms >= 60, "{t:?}");
     }
 
     #[tokio::test]

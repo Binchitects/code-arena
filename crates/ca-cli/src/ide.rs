@@ -2124,7 +2124,8 @@ async fn turn(
         Some(Ok(o)) => o.usage,
         _ => ca_llm::Usage::default(),
     };
-    let used = usage(&tokens, ms, &spent, &model);
+    let mut used = usage(&tokens, ms, &spent, &model);
+    ca_llm::metrics::take(&p.session).put(&mut used);
     if let Ok(store) = p.store.lock() {
         session::keep_usage(&store, &p.session, request, &used);
     }
