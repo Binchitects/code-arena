@@ -239,6 +239,10 @@ pub fn begins_as(line: &str, kind: &str) -> bool {
 /// The lock of the driver that runs a session (see the module's words).
 pub struct Driving {
     pub session: String,
+    /// The request file of another driver that wants this session ([`ask_to_stop`]).
+    take: std::path::PathBuf,
+    /// When the lock was taken: a request older than that was for the driver before.
+    since: std::time::SystemTime,
     #[cfg(unix)]
     _held: nix::fcntl::Flock<std::fs::File>,
     #[cfg(not(unix))]
@@ -250,16 +254,13 @@ pub struct Driving {
 pub const TAKE_OVER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long a driver asked to stop by a take-over is given to end as `quit` ends it, before its process ends.
-#[cfg(unix)]
 const TAKEN_UP_END: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// What a driver whose session an editor's client had took up says to it as it ends (`remote_refused`).
-#[cfg(unix)]
 pub const TAKEN_UP_EDITOR: &str =
     "Another window took this session up on this computer: Restart Code Arena takes it back here.";
 
 /// What a driver whose session another window took up says to its window as it ends (`remote_refused`).
-#[cfg(unix)]
 pub const TAKEN_UP: &str = "Another window took this session up on the host: Reconnect takes it back here.";
 
 /// The lock's file of `session`: its id as it is when it is a plain word, else its SHA-256.
@@ -274,6 +275,77 @@ fn driver_file(data: &std::path::Path, session: &str) -> std::path::PathBuf {
         sha2::Sha256::digest(session.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
     };
     data.join("drivers").join(format!("{name}.lock"))
+}
+
+/// How often a driver looks for a request to stop (see [`ask_to_stop`]).
+const TAKE_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The file in which a driver that wants `session` asks the one that runs it to stop: beside the lock, named as it
+/// is with `.take`, and holding the asking process's number. A signal cannot be sent on every system (Windows has
+/// none), a file can: the driver that holds the lock looks for it every [`TAKE_POLL`] ([`watch_requests`]) and
+/// deletes it when it sees it.
+fn take_file(lock: &std::path::Path) -> std::path::PathBuf {
+    lock.with_extension("take")
+}
+
+/// A request to stop written for whoever holds `session`'s lock; the file's path.
+fn ask_to_stop(data: &std::path::Path, session: &str) -> std::io::Result<std::path::PathBuf> {
+    let file = take_file(&driver_file(data, session));
+    std::fs::write(&file, std::process::id().to_string())?;
+    Ok(file)
+}
+
+/// The request at `file` taken back, when it is this process's own (it was heard, or the asker gave up).
+fn withdraw(file: &std::path::Path) {
+    if std::fs::read_to_string(file).is_ok_and(|n| n.trim() == std::process::id().to_string()) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// How far behind a file's time may be the clock that wrote it and still be a request made after `since`: the
+/// system's timestamps are coarse (an NTFS file's is up to some milliseconds behind, a FAT or a network share's up to
+/// two seconds), and a request heard late is better than one lost; the taker writes it again every 50 ms besides.
+const MTIME_SLACK: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether a request file last written at `modified` is from before the lock was taken at `since`.
+fn stale(modified: std::time::SystemTime, since: std::time::SystemTime) -> bool {
+    modified + MTIME_SLACK < since
+}
+
+impl Driving {
+    /// Whether another driver asked this one to stop since it took the lock. The request is deleted once seen. A
+    /// file from before the lock was taken was for the driver before: it is deleted and not heard. One this
+    /// process wrote itself is not a request to it.
+    fn asked(&self) -> bool {
+        let Ok(modified) = std::fs::metadata(&self.take).and_then(|m| m.modified()) else { return false };
+        if stale(modified, self.since) {
+            let _ = std::fs::remove_file(&self.take);
+            return false;
+        }
+        // A file that vanished between the two reads (its taker withdrew it) was not heard.
+        let Ok(note) = std::fs::read_to_string(&self.take) else { return false };
+        if note.trim() == std::process::id().to_string() {
+            return false;
+        }
+        let _ = std::fs::remove_file(&self.take);
+        true
+    }
+}
+
+/// Starts a thread that tells `taken` once when another driver has asked any lock `held` holds to stop.
+fn watch_requests(held: Held, taken: tokio::sync::mpsc::UnboundedSender<()>) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(TAKE_POLL);
+            if taken.is_closed() {
+                return;
+            }
+            if locked(&held).iter().any(Driving::asked) {
+                let _ = taken.send(());
+                return;
+            }
+        }
+    });
 }
 
 /// The lock of `session`, when no other driver holds it; this process's number written in it.
@@ -306,7 +378,13 @@ pub fn drive(data: &std::path::Path, session: &str) -> std::io::Result<Option<Dr
     held.set_len(0)?;
     held.rewind()?;
     held.write_all(std::process::id().to_string().as_bytes())?;
-    Ok(Some(Driving { session: session.to_string(), _held: held }))
+    // A request left behind (by a driver that ended before it heard, or one that gave up) was for the driver before.
+    let take = take_file(&file);
+    let since = std::time::SystemTime::now();
+    if std::fs::metadata(&take).and_then(|m| m.modified()).is_ok_and(|m| stale(m, since)) {
+        let _ = std::fs::remove_file(&take);
+    }
+    Ok(Some(Driving { session: session.to_string(), take, since, _held: held }))
 }
 
 /// The process that holds `session`'s lock, as its file says. Read only while the lock is held by another: a number
@@ -323,11 +401,24 @@ pub fn take_over(data: &std::path::Path, session: &str, within: std::time::Durat
     let end = std::time::Instant::now() + within;
     #[cfg(unix)]
     let mut asked = None;
+    let mut request = None::<std::path::PathBuf>;
     loop {
         match drive(data, session) {
-            Ok(Some(d)) => return Ok(d),
+            Ok(Some(d)) => {
+                if let Some(r) = &request {
+                    withdraw(r);
+                }
+                return Ok(d);
+            }
             Ok(None) => {}
             Err(e) => return Err(format!("The session's lock could not be taken on this host: {e}")),
+        }
+        // Asked in a file as well as by signal (Windows has none): written again when the driver that heard it
+        // deleted it, since the lock may have gone on to another driver that is to hear it too.
+        if request.as_ref().is_none_or(|r| !r.exists())
+            && let Ok(r) = ask_to_stop(data, session)
+        {
+            request = Some(r);
         }
         // Never this process: a lock of its own is not another driver's.
         #[cfg(unix)]
@@ -339,6 +430,9 @@ pub fn take_over(data: &std::path::Path, session: &str, within: std::time::Durat
             asked = Some(pid);
         }
         if std::time::Instant::now() >= end {
+            if let Some(r) = &request {
+                withdraw(r);
+            }
             #[cfg(unix)]
             let who = asked.map(|p| format!(" (process {p})")).unwrap_or_default();
             #[cfg(not(unix))]
@@ -455,10 +549,11 @@ fn take_stdio() -> std::io::Result<(std::fs::File, std::fs::File)> {
     Ok((std::fs::File::from(input), std::fs::File::from(output)))
 }
 
-/// Elsewhere (a Windows host): the process's own input and output, with what a program it starts writes left to it.
+/// Elsewhere (a Windows host): private, not inheritable duplicates of the process's input and output, which are
+/// the null device and the standard error from now on (see `ca_pty::take_stdio`).
 #[cfg(not(unix))]
-fn take_stdio() -> std::io::Result<(Box<dyn std::io::Read + Send>, Box<dyn Write + Send>)> {
-    Ok((Box::new(std::io::stdin()), Box::new(std::io::stdout())))
+fn take_stdio() -> std::io::Result<(std::fs::File, std::fs::File)> {
+    ca_pty::take_stdio()
 }
 
 /// The window's lines become its messages to the driver (as the in-process window's face, 0); its end, or one
@@ -643,8 +738,16 @@ pub async fn serve(
     EDITOR.store(client == Client::Vscode, std::sync::atomic::Ordering::Relaxed);
     CAN_MCP.store(client == Client::Vscode && can_of(&theirs, "mcp"), std::sync::atomic::Ordering::Relaxed);
     // Heard before any lock is taken: a driver that holds one is always one a take-over can stop with words.
+    let (taken_tx, mut taken) = tokio::sync::mpsc::unbounded_channel::<()>();
     #[cfg(unix)]
-    let taken = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1()).ok();
+    if let Ok(mut signal) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1()) {
+        let tx = taken_tx.clone();
+        tokio::spawn(async move {
+            if signal.recv().await.is_some() {
+                let _ = tx.send(());
+            }
+        });
+    }
     // A session taken up (a link that dropped, the folder's latest) is this driver's alone: the one that runs it is
     // stopped first.
     let data = app.paths.data.clone();
@@ -689,16 +792,17 @@ pub async fn serve(
     // while the session is still being stopped): a driver of the next link waits for this one's end.
     let held: Held = std::sync::Arc::new(std::sync::Mutex::new(held));
     let _ = DRIVER.set((data.clone(), held.clone()));
+    watch_requests(held.clone(), taken_tx);
     let seen = follow_session(data, held.clone());
     std::thread::spawn(move || {
         lines_out(recv, output, quit, seen);
         let _ = wrote.send(());
     });
     alive(to_ui.downgrade(), ALIVE_EVERY);
-    // Another window took the session up: this one is told so, then the session ends as `quit` ends it (the process
-    // ends by itself a while later all the same, so its lock goes). Held weakly: the lines end with the session.
-    #[cfg(unix)]
-    if let Some(mut taken) = taken {
+    // Another window took the session up (by signal, or by a request file where there is none): this one is told so,
+    // then the session ends as `quit` ends it (the process ends by itself a while later all the same, so its lock
+    // goes). Held weakly: the lines end with the session.
+    {
         let (told, quit) = (to_ui.downgrade(), to_driver.downgrade());
         let words = if client == Client::Window { TAKEN_UP } else { TAKEN_UP_EDITOR };
         tokio::spawn(async move {
@@ -1029,6 +1133,90 @@ mod tests {
         assert_eq!(replies[0]["entries"], json!([{"name": "app", "dir": true}]));
         assert_eq!(replies[1]["type"], "recent_folders");
         assert_eq!(replies[1]["key"], 7);
+    }
+
+    /// A request file as another process wrote it (`pid`), modified at `at`.
+    fn requested(data: &std::path::Path, session: &str, pid: &str, at: std::time::SystemTime) -> std::path::PathBuf {
+        let file = take_file(&driver_file(data, session));
+        std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
+        std::fs::write(&file, pid).expect("request");
+        std::fs::File::options().write(true).open(&file).expect("open").set_modified(at).expect("time");
+        file
+    }
+
+    #[test]
+    fn another_drivers_request_in_the_file_beside_the_lock_is_heard_once_and_deleted() {
+        let data = tempfile::tempdir().expect("data");
+        let held = drive(data.path(), "s1").expect("lock").expect("free");
+        assert!(!held.asked(), "no request yet");
+        let file = requested(data.path(), "s1", "1", std::time::SystemTime::now() + std::time::Duration::from_secs(1));
+        assert!(held.asked());
+        assert!(!file.exists(), "deleted when seen");
+        assert!(!held.asked(), "heard once");
+    }
+
+    #[test]
+    fn a_time_a_little_behind_the_lock_is_not_stale_because_file_times_are_coarse() {
+        let now = std::time::SystemTime::now();
+        assert!(!stale(now - std::time::Duration::from_millis(500), now));
+        assert!(stale(now - std::time::Duration::from_secs(5), now));
+    }
+
+    #[test]
+    fn a_request_older_than_the_lock_was_for_the_driver_before_and_a_request_of_its_own_process_is_not_one() {
+        let data = tempfile::tempdir().expect("data");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        // Left behind by a driver that ended before it heard: deleted as the next driver takes the lock.
+        let left = requested(data.path(), "s1", "1", old);
+        let held = drive(data.path(), "s1").expect("lock").expect("free");
+        assert!(!left.exists(), "a stale request is deleted at the lock's taking");
+        assert!(!held.asked());
+        // One that appears later but is older than the lock (a clock that is behind) is not heard either.
+        let late = requested(data.path(), "s1", "1", old);
+        assert!(!held.asked() && !late.exists());
+        // The process's own request (it asks for a session another driver holds) is not for itself.
+        let own = std::process::id().to_string();
+        let mine = requested(data.path(), "s1", &own, std::time::SystemTime::now() + std::time::Duration::from_secs(1));
+        assert!(!held.asked());
+        assert!(mine.exists(), "and it is left to its writer");
+    }
+
+    #[test]
+    fn a_driver_that_waits_for_a_lock_asks_in_the_file_and_takes_the_request_back_when_it_gives_up_or_gets_it() {
+        let data = tempfile::tempdir().expect("data");
+        // The holder is a lock of this process, which does not hear its own request: the wait ends unheard.
+        let held = drive(data.path(), "s1").expect("lock").expect("free");
+        let file = take_file(&driver_file(data.path(), "s1"));
+        let waited = take_over(data.path(), "s1", std::time::Duration::from_millis(300));
+        assert!(waited.is_err_and(|e| e.contains("did not end when asked")));
+        assert!(!file.exists(), "the request is taken back when the wait is given up");
+        // A request that the driver before did not delete is no one else's: it goes when the lock is had.
+        drop(held);
+        let got = take_over(data.path(), "s1", std::time::Duration::from_secs(1)).expect("free");
+        assert!(!file.exists());
+        drop(got);
+        // Another's request is not taken back by this process.
+        let theirs = requested(data.path(), "s1", "1", std::time::SystemTime::now());
+        withdraw(&theirs);
+        assert!(theirs.exists());
+    }
+
+    #[test]
+    fn the_request_watcher_tells_once_when_any_held_lock_is_asked_for() {
+        let data = tempfile::tempdir().expect("data");
+        let held: Held = std::sync::Arc::new(std::sync::Mutex::new(vec![
+            drive(data.path(), "s1").expect("lock").expect("free"),
+            drive(data.path(), "s2").expect("lock").expect("free"),
+        ]));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        watch_requests(held, tx);
+        assert!(rx.try_recv().is_err());
+        requested(data.path(), "s2", "1", std::time::SystemTime::now() + std::time::Duration::from_secs(1));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while rx.try_recv().is_err() {
+            assert!(std::time::Instant::now() < end, "not told");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     #[test]

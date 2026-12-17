@@ -1,7 +1,8 @@
 //! A program on a pseudo-terminal: its output read as it comes, what is typed written to it, its size changed, and it
 //! stopped when the terminal is closed: openpty on Unix, the pseudo console (ConPTY) on Windows ([`conpty`]). And
 //! the little Windows asks of a program that has no console: [`message_box`]. And a program held to limits and
-//! stopped whole ([`contain`]), for `run_code`'s safe mode.
+//! stopped whole ([`contain`]), for `run_code`'s safe mode. And a Windows process's standard input and output taken
+//! for a protocol ([`take_stdio`]).
 //!
 //! The only `unsafe` in Code Arena is here, each with why: the child's new session and controlling terminal (between
 //! fork and exec, where only such calls are safe), the terminal's size, a contained program's limits, and Windows'
@@ -12,6 +13,10 @@ use std::path::Path;
 
 mod conpty;
 pub mod contain;
+mod stdio_guard;
+
+#[cfg(windows)]
+pub use stdio_guard::take_stdio;
 
 /// A program running on a pseudo-terminal.
 pub struct Pty {

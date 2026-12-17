@@ -125,9 +125,31 @@ reader of an older build could not work with is a new protocol number.
 
 ## Windows
 
-The stdio path builds on Windows (`cfg(not(unix))` forks) but is not run there. What is missing: the stdout guard
-(no fd move, so a child that inherits the process's stdout can write into the protocol); the take-over by USR1 (no
-signal; `take_over` only waits for the lock, which the other driver never hears of, so it refuses after 30 s), and so
-`TAKEN_UP`, `TAKEN_UP_EDITOR` and `--resume` of a session another driver runs; a TERM-like stop (the extension kills
-by handle: no `bye`, the lock is let go by the process's end). The lock itself (a file opened with no sharing) is
-written but untested. Run the ide_stdio tests on Windows (they are Linux-only today: they use the fake ssh script).
+What holds by construction (compiled and linted for `x86_64-pc-windows-gnu` here, run only by CI on Windows):
+
+- **Standard output guard.** Before anything runs, the driver takes private duplicates of the process's standard input
+  and output for the protocol (`ca_pty::take_stdio`: `DuplicateHandle`, not inheritable), clears the inherit flag of
+  the originals (`SetHandleInformation`), points `STD_INPUT_HANDLE` at `NUL` and `STD_OUTPUT_HANDLE` at the standard
+  error (`NUL` when there is none). A tool, hook, shell or tool server started from the driver gets neither the
+  protocol's handles nor a way to write to them. The C runtime's descriptor 1 is not moved: the Rust standard library
+  does not use it, and a program is started with the process's handle table, not with descriptors.
+- **Take-over without a signal.** A driver that wants a session another driver holds writes `drivers/<session>.take`
+  (its process number in it) beside the lock and waits for the lock as on Linux (30 s). The holder looks for the
+  file every 500 ms, deletes it, tells its client `remote_refused` with the same words as on Linux (`TAKEN_UP`,
+  `TAKEN_UP_EDITOR`), ends as `quit` ends it, and its process ends by itself 25 s later at the latest. The file is
+  written again when the holder deleted it and the lock has not come yet (a third driver may hold it by then), and
+  taken back when the wait is given up or the lock is had. This is used on every system; Linux and macOS also still
+  send USR1. The file logic is portable and unit-tested on Linux (`remote_face` tests, `ide_stdio_local`).
+- **Stale requests.** A request is heard only when it is newer than the lock the holder took, and not when it is the
+  process's own. A request older than that, left by a driver that ended before it heard, is deleted when the next
+  lock is taken, so it never makes a new driver quit.
+- **End.** The extension kills the driver by handle: there is no `bye`. The lock file is opened with no sharing and
+  not inheritable (Rust's default), so a tool the driver started does not keep it open, and the operating system
+  closes it as the process ends: the next driver can take it at once. Nothing deletes the lock file; a number left in
+  it names nobody until a driver holds it.
+
+Only CI on Windows proves: that the guard's calls succeed on the handle kinds a spawned stdio pipe has, that a child
+really gets no protocol handle, that the sharing-violation lock is freed at once by the kill, that a `.take` file's
+modification time compares as intended on NTFS, and the `ide_stdio_local` tests themselves. Processes the driver
+started (tool servers) are not stopped by a kill of the driver by handle; they end when their pipes close. The
+`ide_stdio` tests stay Linux-only (they use the fake ssh).
