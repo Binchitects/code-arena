@@ -1,0 +1,68 @@
+{
+  "name": "code-arena",
+  "displayName": "Code Arena",
+  "description": "Code Arena's chat in the side bar.",
+  "version": "1.7.0",
+  "publisher": "binchitects",
+  "license": "MIT",
+  "private": true,
+  "engines": { "vscode": "^1.96.0" },
+  "extensionKind": ["workspace"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Code Arena runs a program and lets the model read and change files in the folder, so it only runs in a trusted workspace."
+    },
+    "virtualWorkspaces": false
+  },
+  "categories": ["AI", "Chat"],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onView:codeArena.chat",
+    "onCommand:codeArena.restart",
+    "onCommand:codeArena.openChat",
+    "onCommand:codeArena.showLog"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "codeArena", "title": "Code Arena", "icon": "resources/icon.svg" }
+      ]
+    },
+    "views": {
+      "codeArena": [
+        { "type": "webview", "id": "codeArena.chat", "name": "Chat" }
+      ]
+    },
+    "commands": [
+      { "command": "codeArena.restart", "title": "Code Arena: Restart" },
+      { "command": "codeArena.openChat", "title": "Code Arena: Open Chat" },
+      { "command": "codeArena.showLog", "title": "Code Arena: Show Log" }
+    ],
+    "configuration": {
+      "title": "Code Arena",
+      "properties": {
+        "codeArena.cliPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Path to the `code-arena` program. Empty uses the one bundled with the extension."
+        },
+        "codeArena.logDriverOutput": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Write the program's own error output to the **Code Arena** log, line by line, with keys masked. For problem reports only."
+        },
+        "codeArena.startOnOpen": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Start Code Arena when the extension loads. When off, it starts when the chat view is first shown or when you run **Code Arena: Restart**."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "tsc -p . && node --test test/host.test.js test/controller.test.js"
+  }
+}

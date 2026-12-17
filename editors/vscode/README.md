@@ -1,0 +1,45 @@
+# Code Arena for VS Code
+
+Code Arena's chat in the VS Code side bar. The extension is a thin client: it starts the `code-arena` program in your
+workspace folder and shows its chat page in a view. Your files, models and sessions stay with that program.
+
+## Use
+
+1. Open a folder.
+2. Pick the Code Arena icon in the activity bar. The chat opens and the program starts.
+
+The extension bundles a `code-arena` program for its platform. To use another one, set `codeArena.cliPath`.
+No usage data is collected by the extension.
+
+## Commands
+
+- **Code Arena: Open Chat** shows the chat view.
+- **Code Arena: Restart** stops the program and starts it again.
+- **Code Arena: Show Log** opens the log. It holds status lines and the program's messages on stderr; keys and
+  chat text are never written to it.
+
+## Settings
+
+- `codeArena.cliPath`: path to the `code-arena` program. Empty uses the bundled one. Machine scope.
+- `codeArena.startOnOpen`: start when the extension loads (default). When off, it starts when the chat view is first
+  shown or when you run **Code Arena: Restart**.
+- `codeArena.logDriverOutput`: write the program's own error output to the log, with keys masked (default off; for problem reports).
+
+The extension needs a trusted workspace and runs where the folder is (it is not offered for virtual workspaces). If Code Arena refuses the connection, the reason is shown and nothing restarts by itself; run **Code Arena: Restart** after fixing it.
+
+## How it works
+
+The extension runs `code-arena ide --stdio --client vscode` and exchanges one JSON line each way over its
+stdin and stdout. It first asks the program for its version (`code-arena --version`) and sends that back in its hello,
+so a bundled program always matches. The program sends a sign of life every 5 seconds; after 15 seconds of silence the
+extension restarts it, waiting 1 s, 2 s, 4 s, up to 30 s between tries. The protocol is described in
+`docs/editor-protocol.md` of the Code Arena repository.
+
+## Build
+
+```
+make vsix                                         # without a bundled program, for testing
+editors/vscode/scripts/build-vsix.sh --binary path/to/code-arena --target linux-x64
+```
+
+The script builds the page with `vite build --mode vscode`, compiles the extension, and zips the `.vsix` with `zip`.

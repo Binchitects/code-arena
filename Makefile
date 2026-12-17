@@ -2,7 +2,7 @@
 CARGO ?= cargo
 VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
-.PHONY: ci fmt lint test build dist dist-all clean web
+.PHONY: ci fmt lint test build dist dist-all clean web vsix
 
 ci: fmt lint test
 
@@ -41,6 +41,13 @@ dist-all: web
 	scripts/package.sh aarch64-unknown-linux-musl linux-arm64-static $(VERSION)
 	scripts/package.sh x86_64-pc-windows-gnu win-x64 $(VERSION)
 
+# The VS Code extension (editors/vscode) as a .vsix; not part of ci.
+# Bundling a program takes both: make vsix BINARY=<path to code-arena> TARGET=<os>-<arch, like linux-x64>.
+vsix:
+	@if [ -n "$(BINARY)$(TARGET)" ] && { [ -z "$(BINARY)" ] || [ -z "$(TARGET)" ]; }; then \
+		echo "make vsix: give both BINARY=<path to code-arena> and TARGET=<os>-<arch, like linux-x64>, or neither" >&2; exit 2; fi
+	editors/vscode/scripts/build-vsix.sh $(if $(BINARY),--binary $(BINARY) --target $(TARGET))
+
 clean:
 	$(CARGO) clean
-	rm -rf dist web/dist
+	rm -rf dist web/dist web/dist-vscode
