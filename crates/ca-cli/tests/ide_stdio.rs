@@ -538,3 +538,149 @@ async fn a_window_on_another_computer_never_drives_a_provider_app_on_the_host() 
     assert!(said.contains("driven by a window on another computer"), "{said}");
     assert!(!started.exists(), "the app was never started");
 }
+
+/// The hello of the editor's client.
+fn code_hello() -> Value {
+    json!({"type": "remote_hello", "protocol": PROTOCOL, "version": env!("CARGO_PKG_VERSION"),
+        "client": "vscode", "can": []})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_editor_s_client_is_said_in_both_hellos_and_runs_the_session() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    let mut host = start(home.path(), folder.path(), &gw.uri(), &["--client", "vscode"]);
+    let theirs = host.next().expect("the driver's hello");
+    assert_eq!(theirs["type"], "remote_hello");
+    assert_eq!(theirs["client"], "vscode");
+    host.say(code_hello());
+    host.say(json!({"type": "hello"}));
+    let state = host.until(|v| v["type"] == "state");
+    assert!(state["session"].is_string());
+    host.say(json!({"type": "send", "text": "hello there"}));
+    host.until(|v| v["type"] == "turn_end");
+    host.say(json!({"type": "quit"}));
+    host.until(|v| v["type"] == "bye");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_the_driver_does_not_know_is_refused_with_words() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    let mut host = start(home.path(), folder.path(), &gw.uri(), &["--client", "emacs"]);
+    host.next().expect("the driver's hello");
+    // The peer's hello is read before the refusal, so what it writes does not meet a closed pipe.
+    host.say(code_hello());
+    let refused = host.until(|v| v["type"] == "remote_refused");
+    let e = refused["error"].as_str().expect("why");
+    assert!(e.contains("\"emacs\"") && e.contains("\"vscode\""), "{e}");
+    assert!(host.next().is_none(), "nothing after the refusal");
+    let mut child = host._child;
+    assert_eq!(child.0.wait().expect("ended").code(), Some(2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_client_is_refused_also_when_the_peer_ends_without_a_hello_and_nothing_raw_is_echoed() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    // The name carries an escape and a line break: neither reaches the refusal or stderr.
+    let name = r#""$(printf 'evil\033[31m\nname')""#;
+    let host = start(home.path(), folder.path(), &gw.uri(), &["--client", name]);
+    host.next().expect("the driver's hello");
+    let Host { stdin, lines, said, _child } = host;
+    drop(stdin);
+    let refused: Value =
+        serde_json::from_str(&lines.recv_timeout(std::time::Duration::from_secs(20)).expect("line")).expect("json");
+    assert_eq!(refused["type"], "remote_refused");
+    let e = refused["error"].as_str().expect("why");
+    assert!(e.contains("evil") && !e.chars().any(char::is_control), "{e:?}");
+    let mut child = _child;
+    assert_eq!(child.0.wait().expect("ended").code(), Some(2));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let err = said.lock().expect("said").clone();
+    assert!(!err.contains('\x1b'), "{err:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hello_that_names_another_client_than_the_driver_was_started_for_is_refused() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    // Started for the editor, the other end says nothing of it, or another.
+    for hello in [
+        hello(env!("CARGO_PKG_VERSION")),
+        json!({"type": "remote_hello", "protocol": PROTOCOL,
+        "version": env!("CARGO_PKG_VERSION"), "client": "emacs"}),
+    ] {
+        let mut host = start(home.path(), folder.path(), &gw.uri(), &["--client", "vscode"]);
+        host.next().expect("the driver's hello");
+        host.say(hello);
+        let refused = host.until(|v| v["type"] == "remote_refused");
+        assert!(refused["error"].as_str().expect("why").contains("do not work together"), "{refused}");
+        assert!(host.next().is_none(), "nothing after the refusal");
+    }
+    // Started with no client, a hello that says it is the editor's is a window that was not started for it.
+    let mut host = start(home.path(), folder.path(), &gw.uri(), &[]);
+    host.next().expect("the driver's hello");
+    host.say(code_hello());
+    let refused = host.until(|v| v["type"] == "remote_refused");
+    assert!(refused["error"].as_str().expect("why").contains("\"vscode\""), "{refused}");
+    assert!(host.next().is_none(), "nothing after the refusal");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_editor_s_client_may_use_a_provider_app_that_a_window_on_another_computer_may_not() {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, folder) = home_and_folder();
+    let settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false,
+        "apps.enabled": ["copilot"]});
+    std::fs::write(home.path().join("config/settings.json"), settings.to_string()).expect("settings");
+    let bin = tempfile::tempdir().expect("bin");
+    let started = bin.path().join("started");
+    let fake = bin.path().join("copilot");
+    std::fs::write(&fake, format!("#!/bin/sh\ntouch {}\nexit 1\n", started.display())).expect("write");
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let path = format!("{}:/usr/local/bin:/usr/bin:/bin", bin.path().display());
+    let gw = gateway().await;
+    let vars = [("PATH", path), ("ARENA_MODEL", "copilot".to_string())];
+    let mut host = start_with(home.path(), folder.path(), &gw.uri(), &["--client", "vscode"], &vars);
+    host.next().expect("the driver's hello");
+    host.say(code_hello());
+    host.say(json!({"type": "hello"}));
+    host.until(|v| v["type"] == "state");
+    host.say(json!({"type": "send", "text": "hello there"}));
+    let mut said = String::new();
+    loop {
+        let v = host.next().unwrap_or_else(|| panic!("the host ended; it said: {}", host.said()));
+        said.push_str(&v.to_string());
+        if v["type"] == "turn_end" {
+            break;
+        }
+    }
+    host.say(json!({"type": "quit"}));
+    host.until(|v| v["type"] == "bye");
+    assert!(!said.contains("driven by a window on another computer"), "{said}");
+    assert!(started.exists(), "the app was started");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_editor_s_client_whose_session_another_window_took_up_is_told_in_its_own_words() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    let mut first = start(home.path(), folder.path(), &gw.uri(), &["--client", "vscode"]);
+    first.next().expect("the driver's hello");
+    first.say(code_hello());
+    first.say(json!({"type": "hello"}));
+    let session = first.until(|v| v["type"] == "state")["session"].as_str().expect("a session").to_string();
+    first.say(json!({"type": "send", "text": "hello there"}));
+    first.until(|v| v["type"] == "turn_end");
+    let mut second = start(home.path(), folder.path(), &gw.uri(), &["--resume", &session]);
+    assert_eq!(begun(&mut second)["session"], session.as_str());
+    let said = to_the_end(&first);
+    let refused = said.iter().find(|v| v["type"] == "remote_refused").expect("told");
+    let e = refused["error"].as_str().expect("why");
+    assert_ne!(e, TAKEN_UP);
+    assert!(e.contains("took this session up") && e.contains("Restart Code Arena"), "{e}");
+    assert_eq!(said.last().map(|v| v["type"].clone()), Some(json!("bye")));
+    second.say(json!({"type": "quit"}));
+    second.until(|v| v["type"] == "bye");
+}

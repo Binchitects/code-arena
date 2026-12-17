@@ -35,6 +35,72 @@ use serde_json::{Value, json};
 /// 2: the driver says `alive` every [`ALIVE_EVERY`], and the window takes a link it hears nothing on for a while as
 /// dropped (a build of 1 would be cut off at every quiet while).
 pub const PROTOCOL: u64 = 2;
+/// What a `--stdio` driver is spoken to by, when it is not a window on another computer (`--client`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Client {
+    /// A window of this program on another computer (no `--client`): provider apps are never run.
+    Window,
+    /// The VS Code extension, on this computer: provider apps stay as usable as in any session of the person's own.
+    Vscode,
+}
+
+impl Client {
+    /// The name `--client` and the hello's `client` give it (None: the window on another computer).
+    pub fn name(self) -> Option<&'static str> {
+        match self {
+            Client::Window => None,
+            Client::Vscode => Some("vscode"),
+        }
+    }
+
+    /// The client `--client` names, or why there is none.
+    pub fn of(flag: Option<&str>) -> Result<Client, String> {
+        match flag {
+            None => Ok(Client::Window),
+            Some("vscode") => Ok(Client::Vscode),
+            Some(other) => Err(format!(
+                "This Code Arena does not know a client named \"{}\" (--client): the one it knows is \"vscode\".",
+                plain(other)
+            )),
+        }
+    }
+
+    /// Why the other end's hello does not fit this client, if it does not: its `client` must be the one this driver
+    /// was started for, and its `can` (what it performs itself) a list of words.
+    pub fn check(self, theirs: &Value) -> Result<(), String> {
+        let said = match &theirs["client"] {
+            Value::Null => None,
+            Value::String(s) => Some(s.as_str()),
+            _ => return Err("The window's hello names its client in a way this Code Arena cannot read.".into()),
+        };
+        if said != self.name() {
+            let side =
+                |c: Option<&str>| c.map_or("a window on another computer".to_string(), |c| format!("\"{}\"", plain(c)));
+            return Err(format!(
+                "The other end says it is {} and this driver was started for {}: they do not work together.",
+                side(said),
+                side(self.name())
+            ));
+        }
+        match &theirs["can"] {
+            Value::Null => Ok(()),
+            Value::Array(a) if a.iter().all(Value::is_string) => Ok(()),
+            _ => Err("The window's hello says what it can do (can) in a way this Code Arena cannot read.".into()),
+        }
+    }
+
+    /// Why no provider app runs in this process, when the client is one of another computer.
+    fn shared_use(self) -> Option<&'static str> {
+        (self == Client::Window).then_some("this session is driven by a window on another computer")
+    }
+}
+
+/// A string the other end supplied, fit to be echoed in a refusal or on stderr: control characters (escapes, line
+/// breaks) dropped and the length bounded.
+pub fn plain(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).take(80).collect()
+}
+
 /// The hello's name.
 pub const HELLO: &str = "remote_hello";
 /// How many lines a side reads before it gives up on the other's hello (a host's login may print some first).
@@ -65,8 +131,9 @@ pub fn check(theirs: &Value, protocol: u64, version: &str, we_are: &str, they_ar
     if their_protocol == protocol && their_version == version {
         return Ok(());
     }
-    // Builds of one version made at different times may speak different protocols.
     let same = if their_version == version { "build" } else { "version" };
+    let their_version = plain(their_version);
+    // Builds of one version made at different times may speak different protocols.
     Err(format!(
         "The {they_are} runs Code Arena {their_version} (protocol {their_protocol}) and the {we_are} Code Arena \
          {version} (protocol {protocol}): they do not work together. Both must be the same {same}."
@@ -162,6 +229,11 @@ pub const TAKE_OVER_WAIT: std::time::Duration = std::time::Duration::from_secs(3
 /// How long a driver asked to stop by a take-over is given to end as `quit` ends it, before its process ends.
 #[cfg(unix)]
 const TAKEN_UP_END: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// What a driver whose session an editor's client had took up says to it as it ends (`remote_refused`).
+#[cfg(unix)]
+pub const TAKEN_UP_EDITOR: &str =
+    "Another window took this session up on this computer: Restart Code Arena takes it back here.";
 
 /// What a driver whose session another window took up says to its window as it ends (`remote_refused`).
 #[cfg(unix)]
@@ -489,9 +561,25 @@ pub async fn run(
     opts: crate::session::Opts,
     resume: crate::session::Resume,
     folders_only: bool,
+    client: Option<&str>,
 ) -> anyhow::Result<i32> {
     let (input, output) = take_stdio()?;
-    serve(app, opts, resume, folders_only, input, output).await
+    serve(app, opts, resume, folders_only, client, input, output).await
+}
+
+/// `e` said to the other end (`remote_refused`) and to the standard error; the exit code of a refusal.
+fn refuse_with(mut output: Box<dyn Write>, e: String) -> anyhow::Result<i32> {
+    let _ = write_line(&mut output, &json!({"type": "remote_refused", "error": e}).to_string());
+    let _ = output.flush();
+    eprintln!("{e}");
+    Ok(2)
+}
+
+/// The refusal of an unknown client, said after the peer's hello is read when it can be (so what the peer writes
+/// meanwhile does not meet a closed pipe): a peer that ends or says no hello is refused all the same.
+fn refuse_after_hello(input: &mut impl BufRead, output: Box<dyn Write>, e: String) -> anyhow::Result<i32> {
+    let _ = tokio::task::block_in_place(|| read_hello(input));
+    refuse_with(output, e)
 }
 
 /// The hello said and heard on `input` and `output`, then the folder picker (`folders_only`) or the IDE's session
@@ -502,23 +590,31 @@ pub async fn serve(
     opts: crate::session::Opts,
     resume: crate::session::Resume,
     folders_only: bool,
+    client: Option<&str>,
     input: impl std::io::Read + Send + 'static,
     mut output: impl Write + Send + 'static,
 ) -> anyhow::Result<i32> {
     let mut input = std::io::BufReader::new(input);
     let home = app.home.clone().or_else(dirs::home_dir);
-    let ours = hello(PROTOCOL, ca_core::VERSION, json!({"home": home.as_ref().map(|h| h.display().to_string())}));
+    let mut ours = hello(PROTOCOL, ca_core::VERSION, json!({"home": home.as_ref().map(|h| h.display().to_string())}));
+    if let (Some(name), Some(o)) = (client.filter(|c| Client::of(Some(c)).is_ok()), ours.as_object_mut()) {
+        o.insert("client".into(), json!(name));
+    }
     write_line(&mut output, &ours.to_string()).and_then(|()| output.flush())?;
-    let theirs = tokio::task::block_in_place(|| read_hello(&mut input))
-        .map_err(|e| anyhow::anyhow!("the window's hello: {e}"))?;
-    let refuse = |mut output: Box<dyn Write>, e: String| -> anyhow::Result<i32> {
-        let _ = write_line(&mut output, &json!({"type": "remote_refused", "error": e}).to_string());
-        let _ = output.flush();
-        eprintln!("{e}");
-        Ok(2)
+    // An unknown client is refused right after the hello, with words the other end shows as they are.
+    let client = match Client::of(client) {
+        Ok(c) => c,
+        Err(e) => return refuse_after_hello(&mut input, Box::new(output), e),
     };
-    if let Err(e) = check(&theirs, PROTOCOL, ca_core::VERSION, "host", "window") {
+    let theirs = tokio::task::block_in_place(|| read_hello(&mut input))
+        .map_err(|e| anyhow::anyhow!("the window's hello: {}", plain(&e)))?;
+    let refuse = refuse_with;
+    if let Err(e) = check(&theirs, PROTOCOL, ca_core::VERSION, "host", "window").and_then(|()| client.check(&theirs)) {
         return refuse(Box::new(output), e);
+    }
+    // Shared with a window on another computer: no provider app runs. The editor's client is the person's own.
+    if let Some(why) = client.shared_use() {
+        ca_agent::apps::set_shared_use(why);
     }
     SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
     // Heard before any lock is taken: a driver that holds one is always one a take-over can stop with words.
@@ -579,13 +675,14 @@ pub async fn serve(
     #[cfg(unix)]
     if let Some(mut taken) = taken {
         let (told, quit) = (to_ui.downgrade(), to_driver.downgrade());
+        let words = if client == Client::Window { TAKEN_UP } else { TAKEN_UP_EDITOR };
         tokio::spawn(async move {
             if taken.recv().await.is_none() {
                 return;
             }
             crate::log::line("another window took the session up: this driver ends");
             if let Some(t) = told.upgrade() {
-                let _ = t.send(json!({"type": "remote_refused", "error": TAKEN_UP}).to_string());
+                let _ = t.send(json!({"type": "remote_refused", "error": words}).to_string());
             }
             if let Some(q) = quit.upgrade() {
                 let _ = q.send((0, json!({"type": "quit"})));
@@ -657,6 +754,90 @@ mod tests {
         assert!(e.ends_with("Both must be the same build."), "{e}");
         assert!(check(&got, 1, "1.2.3", "host", "window").is_err(), "a window of protocol 1 is refused by a host too");
         assert!(read_hello(&mut std::io::Cursor::new(b"motd\n".to_vec())).is_err());
+    }
+
+    #[test]
+    fn a_client_is_a_known_name_and_the_hello_must_say_the_one_the_driver_was_started_for() {
+        assert_eq!(Client::of(None), Ok(Client::Window));
+        assert_eq!(Client::of(Some("vscode")), Ok(Client::Vscode));
+        let e = Client::of(Some("emacs")).expect_err("unknown");
+        assert!(e.contains("\"emacs\"") && e.contains("\"vscode\""), "{e}");
+        let plain = hello(PROTOCOL, ca_core::VERSION, json!({}));
+        let code = hello(PROTOCOL, ca_core::VERSION, json!({"client": "vscode", "can": []}));
+        assert_eq!(Client::Window.check(&plain), Ok(()));
+        assert_eq!(Client::Vscode.check(&code), Ok(()));
+        assert_eq!(Client::Vscode.check(&hello(PROTOCOL, ca_core::VERSION, json!({"client": "vscode"}))), Ok(()));
+        // Neither says too little nor too much of itself.
+        assert!(Client::Vscode.check(&plain).expect_err("no client").contains("a window on another computer"));
+        assert!(Client::Window.check(&code).expect_err("not a window").contains("\"vscode\""));
+        let other = hello(PROTOCOL, ca_core::VERSION, json!({"client": "emacs"}));
+        assert!(Client::Vscode.check(&other).is_err() && Client::Window.check(&other).is_err());
+        assert!(Client::Window.check(&hello(PROTOCOL, ca_core::VERSION, json!({"client": 3}))).is_err());
+        assert!(
+            Client::Vscode.check(&hello(PROTOCOL, ca_core::VERSION, json!({"client": "vscode", "can": "x"}))).is_err()
+        );
+        assert!(
+            Client::Vscode.check(&hello(PROTOCOL, ca_core::VERSION, json!({"client": "vscode", "can": [1]}))).is_err()
+        );
+    }
+
+    #[test]
+    fn what_the_peer_supplies_is_plain_where_it_is_echoed() {
+        let bad = "ab\x1b[31m\r\ncd\u{7}\u{85}";
+        assert_eq!(plain(bad), "ab[31mcd");
+        assert_eq!(plain(&"x".repeat(500)).len(), 80);
+        let no = |e: &str| assert!(!e.chars().any(char::is_control), "{e:?}");
+        no(&Client::of(Some(bad)).expect_err("unknown"));
+        no(&Client::Vscode.check(&hello(PROTOCOL, ca_core::VERSION, json!({"client": bad}))).expect_err("other"));
+        no(&check(&hello(PROTOCOL, bad, json!({})), PROTOCOL, ca_core::VERSION, "host", "window")
+            .expect_err("version"));
+    }
+
+    #[test]
+    fn an_unknown_client_is_refused_after_its_hello_is_read_and_also_when_there_is_none() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        struct Probe(Arc<AtomicBool>, Arc<AtomicBool>, Vec<u8>);
+        impl Write for Probe {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.1.store(self.0.load(Ordering::SeqCst), Ordering::SeqCst);
+                self.2.extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        struct Reads(Arc<AtomicBool>, std::io::Cursor<Vec<u8>>);
+        impl std::io::Read for Reads {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.1.read(b)?;
+                if n > 0 {
+                    self.0.store(true, Ordering::SeqCst);
+                }
+                Ok(n)
+            }
+        }
+        for peer in [format!("{}\n", hello(PROTOCOL, ca_core::VERSION, json!({}))), String::new()] {
+            let (read, after) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+            let mut input =
+                std::io::BufReader::new(Reads(read.clone(), std::io::Cursor::new(peer.clone().into_bytes())));
+            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
+            let out = Probe(read, after.clone(), Vec::new());
+            let code =
+                rt.block_on(async { refuse_after_hello(&mut input, Box::new(out), "no".into()) }).expect("refused");
+            assert_eq!(code, 2);
+            // With a hello to read, the refusal is written only after it was read.
+            assert_eq!(after.load(Ordering::SeqCst), !peer.is_empty());
+        }
+    }
+
+    #[test]
+    fn only_a_window_on_another_computer_shares_the_session_with_no_provider_app() {
+        assert!(Client::Window.shared_use().is_some_and(|w| w.contains("another computer")));
+        assert_eq!(Client::Vscode.shared_use(), None);
     }
 
     #[test]

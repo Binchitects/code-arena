@@ -223,6 +223,10 @@ enum Command {
         /// With --stdio: the window's folder picker only, no session.
         #[arg(long, hide = true, requires = "stdio")]
         folders: bool,
+        /// With --stdio: what the other end is, when it is not a window on another computer ("vscode": the editor
+        /// extension; see docs/editor-protocol.md). Any other value is refused with words.
+        #[arg(long, hide = true, requires = "stdio", value_name = "NAME")]
+        client: Option<String>,
     },
     /// Your agents in Arena (Agent Studio, 8.1 on): list, run NAME [TEXT…] [--field K=V]… (waits for its answer).
     Agents {
@@ -462,14 +466,13 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             // A timer of the system's goes in the system's own home, whatever CODE_ARENA_HOME says.
             schedules::command(&app.paths.config, dirs::home_dir().as_deref(), &cwd, &args)
         }
-        Some(Command::Ide { browser, port, no_open, connect, ssh, stdio, folders }) => {
+        Some(Command::Ide { browser, port, no_open, connect, ssh, stdio, folders, client }) => {
             let (opts, resume) = (cli_opts(&cli_common), resume_of(&cli_common));
             // Shared with Arena's Code Studio, or driven by a window on another computer: no provider app runs.
             if connect {
                 ca_agent::apps::set_shared_use("this session is shared with Arena's Code Studio");
-            } else if stdio {
-                ca_agent::apps::set_shared_use("this session is driven by a window on another computer");
             }
+            // With --stdio it is `remote_face`'s to say, once the other end's hello says what it is.
             if log::open(&app.paths.data).is_some() {
                 log::on_panic();
                 if let Some(k) = &app.connection.api_key {
@@ -478,7 +481,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             }
             // The host's side of a window elsewhere: stdout is the protocol's from here on (`remote_face`).
             if stdio {
-                return remote_face::run(&mut app, opts, resume, folders).await;
+                return remote_face::run(&mut app, opts, resume, folders, client.as_deref()).await;
             }
             #[cfg(feature = "native")]
             if let Some(host) = ssh {
