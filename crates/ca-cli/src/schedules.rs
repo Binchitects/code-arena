@@ -13,6 +13,14 @@
 //! minutes late, once however many of its times passed meanwhile (the computer off, asleep). Its record has `cron`
 //! and `every: 60`; a program before this one reads `every` only, so it would run such a schedule at every look.
 //!
+//! Since 2.0 a schedule may also carry conditions (a guard command, changes in the folder, hours), a retry, a run time
+//! limit, an overlap and a catch-up policy, a dry first run the person confirms, and variables in its prompt (see
+//! [`Ext`], `schedules/conditions.rs` and `schedules/templates.rs`). They are optional fields, so a file from before
+//! reads as it did. A program from before them would ignore them and run the schedule without them, so a schedule
+//! that uses any is written with `off: true` and its real state in `paused`: that program leaves it alone, and this
+//! one reads `paused` in its place. (A program from before that saves the list drops these fields: change schedules
+//! with one version of the program.)
+//!
 //! `code-arena schedule on NAME` and `off NAME` turn one on and off (off, it is not run when due); `logs NAME [RUN]`
 //! writes the output of its newest run (or of the run of that id) out, and says which run that is.
 //!
@@ -20,7 +28,11 @@
 //! sending a TERM to its `code-arena -p`'s group: whichever process runs it records it stopped when its `-p` ends,
 //! and the one that stops it does so itself when that process has gone.
 
+mod conditions;
 mod cron;
+mod templates;
+
+use templates::Timing;
 
 use std::path::{Path, PathBuf};
 
@@ -51,10 +63,183 @@ pub struct Schedule {
     /// Turned off: kept, but not run when due (it may still be run by hand).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
+    /// What 2.0 added: conditions, retries, policies. All optional.
+    #[serde(default, flatten)]
+    pub ext: Ext,
     /// Its newest run, read from its records (`schedules/NAME/`), never from this file: a run writes only its own
     /// record, so it cannot undo a change made to the list meanwhile.
     #[serde(skip)]
     pub last: Option<Run>,
+}
+
+/// What a schedule does when a run is due while the one before it runs still.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Overlap {
+    /// The new run is not made (it is due again at its next time).
+    #[default]
+    Skip,
+    /// It waits (up to [`QUEUE_WAIT`], less than the timer's gap) for the earlier run to end, then runs.
+    Queue,
+    /// A policy a newer program wrote: this one does not run the schedule.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a schedule does when its time passed unnoticed (the computer off or asleep).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CatchUp {
+    /// It runs once, late, however many of its times passed.
+    #[default]
+    Once,
+    /// A time passed more than [`LATE_AFTER`] ago is not run: it waits for its next.
+    Skip,
+    /// A policy a newer program wrote: this one does not run the schedule.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A run that was not made, and why: `schedules/NAME.skip`. It counts as the schedule's last time, so it goes on from
+/// there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Skip {
+    pub at: i64,
+    pub why: String,
+}
+
+/// What 2.0 added to a schedule. Every field is optional and left out of the file when it is not set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ext {
+    /// A command that must exit 0 for a due run to be made (run through the shell, in the folder, 60 seconds at most):
+    /// a cheap look before any model is asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<String>,
+    /// Run only when the folder has changes (git).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_if_changes: bool,
+    /// Run only inside these hours, `09:00-17:30` (local; `22:00-06:00` spans midnight).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hours: Option<String>,
+    /// How many more times a failed run is tried.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub retries: u32,
+    /// Seconds between a failed run and its retry.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub retry_delay: u64,
+    /// Seconds a run may last: a run that lasts longer is stopped and fails with exit code 124.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub timeout: u64,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub overlap: Overlap,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub catch_up: CatchUp,
+    /// Its first run is a dry run (plan mode, whatever its mode is); it is not run again until the person confirms
+    /// (`schedule confirm NAME`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_first: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirmed: bool,
+    /// Read from a file written with `off: true` for programs from before 2.0: whether it is really off.
+    #[serde(default, skip_serializing)]
+    pub paused: Option<bool>,
+    /// The run most lately not made, read from `schedules/NAME.skip`, never from `schedules.json`.
+    #[serde(skip)]
+    pub skipped: Option<Skip>,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+/// The most retries a schedule may have.
+pub const MAX_RETRIES: u32 = 10;
+
+/// The longest a retry's delay or a run's time limit may be (a day).
+pub const MAX_SECS: u64 = 86_400;
+
+/// How long a queued run waits for the one before it: less than the timer's 5 minutes, so that the next look finds
+/// this one ended.
+pub const QUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(240);
+
+/// With catch-up `skip`, a run due more than this long ago (two looks of the timer) is not made.
+pub const LATE_AFTER: i64 = 600;
+
+impl Ext {
+    /// Whether it sets anything a program from before 2.0 would ignore.
+    fn any(&self) -> bool {
+        Ext { paused: None, skipped: None, ..self.clone() } != Ext::default()
+    }
+
+    /// Whether this program knows every policy it names.
+    fn understood(&self) -> bool {
+        self.overlap != Overlap::Unknown && self.catch_up != CatchUp::Unknown
+    }
+
+    /// Why it cannot be, when it cannot.
+    pub fn checked(&self) -> anyhow::Result<()> {
+        if self.guard.as_deref().is_some_and(|g| g.trim().is_empty()) {
+            bail!("the guard command is empty");
+        }
+        if let Some(h) = &self.hours {
+            conditions::Hours::parse(h).map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
+        if self.retries > MAX_RETRIES {
+            bail!("a schedule is retried {MAX_RETRIES} times at most");
+        }
+        if self.retry_delay > MAX_SECS || self.timeout > MAX_SECS {
+            bail!("the delay between tries and the run time limit are a day at most");
+        }
+        if !self.understood() {
+            bail!("the overlap policy is skip or queue, the catch-up policy once or skip");
+        }
+        if self.confirmed && !self.dry_first {
+            bail!("only a schedule with a dry first run is confirmed");
+        }
+        Ok(())
+    }
+
+    /// The conditions in words ("only if `test -f x`; only when the folder has changes; only 09:00-17:00"), or none.
+    fn notes(&self) -> Vec<String> {
+        let mut n = Vec::new();
+        if let Some(g) = &self.guard {
+            n.push(format!("only if `{g}` exits 0"));
+        }
+        if self.only_if_changes {
+            n.push("only with changes".into());
+        }
+        if let Some(h) = &self.hours {
+            n.push(format!("only {h}"));
+        }
+        if self.retries > 0 {
+            n.push(format!("{} retries", self.retries));
+        }
+        if self.timeout > 0 {
+            n.push(format!("limit {}", interval_words(self.timeout)));
+        }
+        if self.overlap == Overlap::Queue {
+            n.push("queues".into());
+        }
+        if self.catch_up == CatchUp::Skip {
+            n.push("no catch-up".into());
+        }
+        if self.dry_first {
+            n.push(if self.confirmed { "confirmed".into() } else { "dry first run".into() });
+        }
+        if !self.understood() {
+            n.push("needs a newer Code Arena".into());
+        }
+        n
+    }
 }
 
 /// Where a run's `-p`, left by a runner that ended, cannot be told from a later process given its id (Windows, where
@@ -203,6 +388,12 @@ pub struct Run {
     /// Allowed: the run that took it up again. A run that takes one up: the run it takes up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_up: Option<String>,
+    /// A schedule with retries: which try this run is (1 is the first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u32>,
+    /// A dry run: the first run of a schedule whose first run is to be confirmed, made in plan mode.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry: bool,
 }
 
 impl Run {
@@ -286,11 +477,17 @@ impl Schedule {
         self.last.as_ref().map(|r| r.words(now))
     }
 
+    /// Where its next time is counted from: its newest run or the newest time it was not run (a condition did not
+    /// hold, a time passed), or when it was added.
+    fn counted_from(&self) -> i64 {
+        self.last_run().max(self.ext.skipped.as_ref().map(|k| k.at)).unwrap_or(self.added)
+    }
+
     /// When it runs next (seconds since 1970): from its last run (or when it was added) every so often; for a day or
     /// more at its time of day.
     pub fn next(&self) -> i64 {
         use chrono::{Local, TimeZone, Timelike};
-        let from = self.last_run().unwrap_or(self.added);
+        let from = self.counted_from();
         if let Some(text) = &self.cron {
             // A cron that cannot be read, or never comes (a hand-edited file), is never due.
             return cron::Cron::parse(text).ok().and_then(|c| c.next_after(from, &cron::Local)).unwrap_or(i64::MAX);
@@ -311,7 +508,45 @@ impl Schedule {
     }
 
     pub fn due(&self, now: i64) -> bool {
-        !self.off && !self.running(now) && self.next() <= now
+        self.runnable() && (!self.running(now) || self.ext.overlap == Overlap::Queue) && self.next() <= now
+    }
+
+    /// Whether the timer may run it at all: on, every policy of its understood, and not held for a confirmation.
+    fn runnable(&self) -> bool {
+        !self.off && self.ext.understood() && !self.held()
+    }
+
+    /// Whether it waits for the person: its dry first run was made and is not confirmed.
+    pub fn held(&self) -> bool {
+        self.ext.dry_first && !self.ext.confirmed && self.last.as_ref().is_some_and(|r| r.dry)
+    }
+
+    /// Whether a program from before 2.0 would run it wrongly: it sets what that program ignores, or its prompt names
+    /// variables that program would send as they stand.
+    fn newer(&self) -> bool {
+        self.ext.any() || templates::uses_variables(&self.prompt)
+    }
+
+    /// Why a due run is not to be made, when a condition of the schedule does not hold at `at`.
+    fn unmet(&self, at: i64) -> Option<String> {
+        if let Some(h) = &self.ext.hours {
+            match conditions::Hours::parse(h) {
+                Ok(w) if !w.holds_at(at) => return Some(format!("outside its hours {h}")),
+                Ok(_) => {}
+                Err(e) => return Some(e),
+            }
+        }
+        if self.ext.only_if_changes {
+            match conditions::has_changes(&self.folder) {
+                Ok(true) => {}
+                Ok(false) => return Some("the folder has no changes".into()),
+                Err(e) => return Some(e),
+            }
+        }
+        if let Some(g) = &self.ext.guard {
+            return conditions::guard(g, &self.folder, conditions::GUARD_LIMIT).err();
+        }
+        None
     }
 
     /// Whether its newest run is at work still.
@@ -339,7 +574,18 @@ impl Schedule {
                 .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
                 .unwrap_or_default()
         };
-        let when = if self.off { "off".to_string() } else { format!("next {when}") };
+        let when = if self.off {
+            "off".to_string()
+        } else if self.held() {
+            "waits for `schedule confirm`".to_string()
+        } else {
+            format!("next {when}")
+        };
+        let mut notes = self.ext.notes();
+        if let Some(k) = &self.ext.skipped {
+            notes.push(format!("last time not run: {}", k.why));
+        }
+        let when = if notes.is_empty() { when } else { format!("{when}; {}", notes.join("; ")) };
         format!(
             "{}  {}  {}  in {}  ({}; {when}): {}",
             self.name,
@@ -382,6 +628,11 @@ pub fn load(config: &Path) -> anyhow::Result<Vec<Schedule>> {
     };
     for s in &mut all {
         s.last = s.since_added(last(config, &s.name));
+        // Written off for programs from before 2.0; what it really is is `paused`.
+        if let Some(p) = s.ext.paused.take() {
+            s.off = p;
+        }
+        s.ext.skipped = skip_read(config, &s.name).filter(|k| k.at >= s.added);
     }
     Ok(all)
 }
@@ -397,9 +648,45 @@ pub fn save(config: &Path, all: &[Schedule]) -> anyhow::Result<()> {
         load(config)?;
     }
     let tmp = f.with_extension(format!("json.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_string_pretty(all)?)?;
+    std::fs::write(&tmp, json(all)?)?;
     std::fs::rename(tmp, f)?;
     Ok(())
+}
+
+/// The list as it is written: a schedule that sets what a program from before 2.0 would ignore is written `off`, its
+/// real state in `paused`, so that program does not run it without those settings.
+fn json(all: &[Schedule]) -> anyhow::Result<String> {
+    let mut v = serde_json::to_value(all)?;
+    for (s, v) in all.iter().zip(v.as_array_mut().into_iter().flatten()) {
+        if s.newer()
+            && let Some(o) = v.as_object_mut()
+        {
+            o.insert("off".into(), true.into());
+            o.insert("paused".into(), s.off.into());
+        }
+    }
+    Ok(serde_json::to_string_pretty(&v)?)
+}
+
+/// `schedules/NAME.skip`: the run most lately not made.
+fn skip_file(config: &Path, name: &str) -> PathBuf {
+    config.join("schedules").join(format!("{name}.skip"))
+}
+
+fn skip_read(config: &Path, name: &str) -> Option<Skip> {
+    serde_json::from_str(&std::fs::read_to_string(skip_file(config, name)).ok()?).ok()
+}
+
+/// A run not made, recorded as the schedule's last time: it goes on from `at`.
+fn skip_write(config: &Path, name: &str, at: i64, why: &str) {
+    let f = skip_file(config, name);
+    let _ = std::fs::create_dir_all(config.join("schedules"));
+    let tmp = f.with_extension(format!("skip.{}.tmp", std::process::id()));
+    if let Ok(text) = serde_json::to_string(&Skip { at, why: why.to_string() })
+        && std::fs::write(&tmp, text).is_ok()
+    {
+        let _ = std::fs::rename(tmp, f);
+    }
 }
 
 pub(crate) fn now() -> i64 {
@@ -415,8 +702,11 @@ pub struct New {
     pub at: Option<String>,
     /// A cron (`0 9 * * 1-5`) in place of `every` and `at`: they must then be left out (`every` 0 or 60).
     pub cron: Option<String>,
+    /// Empty: plan, the safe default.
     pub mode: String,
     pub model: Option<String>,
+    /// Conditions and policies; none when changing a schedule: it keeps the ones it has.
+    pub ext: Option<Ext>,
 }
 
 /// A new schedule checked against those there are: its name (its runs' folder's name too), how often, its time of
@@ -429,13 +719,14 @@ pub fn checked(all: &[Schedule], n: New, editing: bool) -> anyhow::Result<Schedu
     if name.is_empty() {
         bail!("a schedule needs a name");
     }
-    // Not `….lock` either: its runs' folder would be another's lock.
+    // Not `….lock` or `….skip` either: its runs' folder would be another's lock or mark.
     if name.starts_with('.')
         || name.ends_with(".lock")
+        || name.ends_with(".skip")
         || name.contains(['/', '\\'])
         || name.chars().any(char::is_control)
     {
-        bail!("a schedule's name has no / or \\, does not start with a dot and does not end in .lock");
+        bail!("a schedule's name has no / or \\, does not start with a dot and does not end in .lock or .skip");
     }
     let at = n.at.map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
     let cron = n.cron.map(|c| c.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|c| !c.is_empty());
@@ -457,7 +748,8 @@ pub fn checked(all: &[Schedule], n: New, editing: bool) -> anyhow::Result<Schedu
         }
         n.every
     };
-    if ca_agent::Mode::parse(&n.mode).is_none() {
+    let mode = if n.mode.trim().is_empty() { "plan".to_string() } else { n.mode.clone() };
+    if ca_agent::Mode::parse(&mode).is_none() {
         bail!("the mode is plan, ask, auto-edit or yolo");
     }
     let prompt = n.prompt.trim();
@@ -471,6 +763,14 @@ pub fn checked(all: &[Schedule], n: New, editing: bool) -> anyhow::Result<Schedu
         (None, true) => bail!("there is no schedule {name}"),
         _ => {}
     }
+    // A new one has what it was given; a change that gives none keeps what it has (its confirmation too).
+    let ext = match (n.ext, was) {
+        (Some(e), Some(w)) => Ext { confirmed: e.confirmed || (w.ext.confirmed && e.dry_first), ..e },
+        (Some(e), None) => e,
+        (None, Some(w)) => w.ext.clone(),
+        (None, None) => Ext::default(),
+    };
+    ext.checked()?;
     Ok(Schedule {
         name: name.to_string(),
         prompt: prompt.to_string(),
@@ -478,10 +778,11 @@ pub fn checked(all: &[Schedule], n: New, editing: bool) -> anyhow::Result<Schedu
         every,
         at,
         cron,
-        mode: n.mode,
+        mode,
         model: n.model.filter(|m| !m.trim().is_empty()),
         added: was.map_or_else(now, |w| w.added),
         off: was.is_some_and(|w| w.off),
+        ext: Ext { skipped: was.and_then(|w| w.ext.skipped.clone()), paused: None, ..ext },
         last: was.and_then(|w| w.last.clone()),
     })
 }
@@ -494,6 +795,33 @@ pub fn turn(config: &Path, name: &str, on: bool) -> anyhow::Result<Schedule> {
     let s = s.clone();
     save(config, &all)?;
     Ok(s)
+}
+
+/// A schedule whose first run was a dry run is confirmed: from now on its runs are real. Refused when it asked for no
+/// dry run, or has not made it yet (there would be nothing the person had seen).
+pub fn confirm(config: &Path, name: &str) -> anyhow::Result<Schedule> {
+    let mut all = load(config)?;
+    let s = all.iter_mut().find(|s| s.name == name).ok_or_else(|| anyhow::anyhow!("there is no schedule {name}"))?;
+    if !s.ext.dry_first {
+        bail!("{name} asked for no dry first run: there is nothing to confirm");
+    }
+    if s.ext.confirmed {
+        bail!("{name} is confirmed already");
+    }
+    if !s.last.as_ref().is_some_and(|r| r.dry) {
+        bail!(
+            "{name} has not made its dry run yet: run it first (code-arena schedule run {name}), read its output, then confirm"
+        );
+    }
+    s.ext.confirmed = true;
+    let s = s.clone();
+    save(config, &all)?;
+    Ok(s)
+}
+
+/// "30s", "5m", "2h", "1d", or "0": seconds.
+fn seconds(text: &str) -> Option<u64> {
+    if text.trim() == "0" { Some(0) } else { interval(text) }
 }
 
 /// A schedule's runs: their records and their logs.
@@ -744,6 +1072,12 @@ struct Stop {
 /// The signal a run is stopped with (on Windows its processes are ended).
 const TERM: i32 = 15;
 
+/// The signal that ends what did not stop (a run past its time limit that ignored the TERM).
+const KILL: i32 = 9;
+
+/// The exit code a run that lasted past its time limit fails with, as `timeout(1)` gives it.
+pub const TIMED_OUT: i32 = 124;
+
 static STOP: std::sync::Mutex<Stop> = std::sync::Mutex::new(Stop { asked: None, pids: Vec::new(), runs: 0 });
 
 /// Told each time a run's end is recorded.
@@ -884,8 +1218,22 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
         load(config)?.into_iter().find(|s| s.name == name).ok_or_else(|| anyhow::anyhow!("no schedule {name}"))
     };
     // Looked for before its lock is taken, so that a name that is no schedule's leaves no lock behind.
-    find()?;
-    let Some(_held) = claim(config, name)? else { return Ok(None) };
+    let first = find()?;
+    // A run due while the one before it runs still waits for it, when its schedule queues them.
+    let mut queued = false;
+    let _held = match claim(config, name)? {
+        Some(held) => held,
+        None if when == When::Due && first.ext.overlap == Overlap::Queue => {
+            match claim_within(config, name, QUEUE_WAIT)? {
+                Some(held) => {
+                    queued = true;
+                    held
+                }
+                None => return Ok(None),
+            }
+        }
+        None => return Ok(None),
+    };
     let mut s = find()?;
     // Its newest record, though it began before the schedule was added: a `-p` of a schedule removed and added again
     // may run on, and the new one is not run beside it.
@@ -896,8 +1244,22 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
         s.last = s.since_added(last(config, name));
     }
     let t = now();
-    if when == When::Due && !s.due(t) {
-        return Ok(None);
+    if when == When::Due {
+        // A run that waited its turn is due still: the earlier run ended, which put its next time ahead.
+        if queued {
+            if !s.runnable() {
+                return Ok(None);
+            }
+        } else if !s.due(t) {
+            return Ok(None);
+        } else if s.ext.catch_up == CatchUp::Skip && t - s.next() > LATE_AFTER {
+            skip_write(config, name, t, "its time passed while nothing ran it, and it does not catch up");
+            return Ok(None);
+        }
+        if let Some(why) = s.unmet(t) {
+            skip_write(config, name, t, &why);
+            return Ok(None);
+        }
     }
     let dir = runs_folder(config, name);
     // Read under the lock, so that an answer given twice takes it up once.
@@ -906,48 +1268,100 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
         _ => None,
     };
     std::fs::create_dir_all(&dir)?;
-    let id = run_id(&dir);
-    let mut r = Run {
-        runner: Proc::of(std::process::id()),
-        pid: None,
-        started: t,
-        ended: None,
-        outcome: Outcome::Running,
-        session: waited.as_ref().map(|w| w.session.clone()),
-        log: dir.join(format!("{id}.log")),
-        question: None,
-        mode: Some(waited.as_ref().and_then(|w| w.run.mode.clone()).unwrap_or_else(|| s.mode.clone())),
-        folder: Some(waited.as_ref().and_then(|w| w.run.folder.clone()).unwrap_or_else(|| s.folder.clone())),
-        calls: vec![],
-        taken_up: waited.as_ref().map(|w| w.run.id.clone()),
-        id,
-    };
-    let _begun = Begun::new();
-    record(&dir, &r)?;
+    // Before it is confirmed, a schedule that asked for a dry first run runs in plan mode, however it is run.
+    let dry = waited.is_none() && s.ext.dry_first && !s.ext.confirmed;
+    let tries = if waited.is_some() { 1 } else { 1 + s.ext.retries.min(MAX_RETRIES) };
     let mut began = Some(began);
     let mut begin = || {
         if let Some(b) = began.take() {
             b();
         }
     };
-    if waited.is_none() {
+    let mut done = None;
+    for n in 1..=tries {
+        if n > 1 {
+            // Waits its delay; not for a program asked to stop, or a schedule turned off or removed meanwhile.
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(s.ext.retry_delay);
+            while std::time::Instant::now() < end && asked().is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            match find() {
+                Ok(fresh) if asked().is_none() && !fresh.off => s = Schedule { last: s.last.clone(), ..fresh },
+                _ => break,
+            }
+        }
+        let r = attempt(config, exe, &s, &dir, waited.as_ref(), (n, dry), &mut begin)?;
+        let retry = matches!(r.outcome, Outcome::Failed { .. });
+        done = Some(r);
+        if !retry {
+            break;
+        }
+        s.last = done.clone();
+    }
+    prune(&dir);
+    Ok(done)
+}
+
+/// One run of `s`, recorded: its record is written running and again when it ends. `try` is which try it is (1 is the
+/// first) and whether it is a dry run.
+fn attempt(
+    config: &Path,
+    exe: &Path,
+    s: &Schedule,
+    dir: &Path,
+    waited: Option<&Waited>,
+    (n, dry): (u32, bool),
+    begin: &mut dyn FnMut(),
+) -> anyhow::Result<Run> {
+    let id = run_id(dir);
+    // Its words, with the variables of its prompt filled in (the output of the run before it, when it names it).
+    let prompt = if templates::uses_variables(&s.prompt) {
+        let previous = last(config, &s.name).and_then(|p| templates::summary(&std::fs::read_to_string(p.log).ok()?));
+        templates::expand(&s.prompt, &templates::Context { folder: &s.folder, now: chrono::Local::now(), previous })
+    } else {
+        s.prompt.clone()
+    };
+    let mode = match (waited, dry) {
+        (Some(w), _) => w.run.mode.clone().unwrap_or_else(|| s.mode.clone()),
+        (None, true) => "plan".to_string(),
+        (None, false) => s.mode.clone(),
+    };
+    let mut r = Run {
+        runner: Proc::of(std::process::id()),
+        pid: None,
+        started: now(),
+        ended: None,
+        outcome: Outcome::Running,
+        session: waited.map(|w| w.session.clone()),
+        log: dir.join(format!("{id}.log")),
+        question: None,
+        mode: Some(mode),
+        folder: Some(waited.and_then(|w| w.run.folder.clone()).unwrap_or_else(|| s.folder.clone())),
+        calls: vec![],
+        taken_up: waited.map(|w| w.run.id.clone()),
+        attempt: (s.ext.retries > 0).then_some(n),
+        dry,
+        id,
+    };
+    let _begun = Begun::new();
+    record(dir, &r)?;
+    if waited.is_none() && n == 1 {
         begin();
     }
     // Recorded running: from here on, whatever happens, how it ended is recorded.
-    let (again, mut allowed) = (waited.as_ref().map(|w| w.call.as_str()), waited.as_ref());
+    let (again, mut allowed) = (waited.map(|w| w.call.as_str()), waited);
     let goes_on = |r: &Run| {
         // Its session goes on: the run it takes up is answered.
         if let Some(w) = allowed.take() {
-            let _ = record(&dir, &Run { outcome: Outcome::Allowed, taken_up: Some(r.id.clone()), ..w.run.clone() });
+            let _ = record(dir, &Run { outcome: Outcome::Allowed, taken_up: Some(r.id.clone()), ..w.run.clone() });
             begin();
         }
     };
-    r.outcome = started(exe, &s, &dir, &mut r, again, goes_on).unwrap_or(Outcome::Failed { code: None });
+    r.outcome = started(exe, s, &prompt, dir, &mut r, again, goes_on).unwrap_or(Outcome::Failed { code: None });
     r.ended = Some(now());
-    record(&dir, &r)?;
-    let _ = std::fs::remove_file(stop_file(&dir, &r.id));
-    prune(&dir);
-    Ok(Some(r))
+    record(dir, &r)?;
+    let _ = std::fs::remove_file(stop_file(dir, &r.id));
+    Ok(r)
 }
 
 /// How long [`stop`] waits for the process that runs a run to record its end.
@@ -1019,6 +1433,7 @@ pub fn stop(config: &Path, name: &str, id: Option<&str>, within: std::time::Dura
 fn started(
     exe: &Path,
     s: &Schedule,
+    prompt: &str,
     dir: &Path,
     r: &mut Run,
     again: Option<&str>,
@@ -1034,7 +1449,7 @@ fn started(
             cmd.arg("-p").arg(AGAIN).arg("--resume").arg(session).arg("--allow-once").arg(call);
         }
         _ => {
-            cmd.arg("-p").arg(&s.prompt);
+            cmd.arg("-p").arg(prompt);
         }
     }
     if let Some(m) = &s.model {
@@ -1058,6 +1473,22 @@ fn started(
     if stop_asked(dir, &r.id) {
         end_group(child.id(), TERM);
     }
+    // A run time limit: past it the run is asked to stop, and ended if it does not.
+    let timed_out = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (done, limit) = std::sync::mpsc::channel::<()>();
+    let watcher = (s.ext.timeout > 0).then(|| {
+        let (pid, flag, secs) = (child.id(), timed_out.clone(), s.ext.timeout);
+        std::thread::spawn(move || {
+            use std::sync::mpsc::RecvTimeoutError::Timeout;
+            if limit.recv_timeout(std::time::Duration::from_secs(secs)) == Err(Timeout) {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                end_group(pid, TERM);
+                if limit.recv_timeout(std::time::Duration::from_secs(10)) == Err(Timeout) {
+                    end_group(pid, KILL);
+                }
+            }
+        })
+    });
     let mut waiting = Vec::new();
     if let Some(out) = child.stdout.take() {
         waiting = told(out, &mut log, |said| {
@@ -1067,12 +1498,22 @@ fn started(
         });
     }
     let ended = child.wait();
+    drop(done);
+    if let Some(w) = watcher {
+        let _ = w.join();
+    }
     let asked = unfollow(child.id());
+    let timed_out = timed_out.load(std::sync::atomic::Ordering::SeqCst);
+    if timed_out {
+        let _ = writeln!(log, "\nStopped: it ran longer than its time limit of {}.", interval_words(s.ext.timeout));
+    }
     Ok(match ended.ok().map(|st| st.code()) {
         // Stopped by the person, however it then ended.
         _ if stop_asked(dir, &r.id) => Outcome::Stopped,
         // Asked to stop, however it then ended.
         _ if asked => Outcome::Interrupted,
+        // Past its time limit, as `timeout` says it.
+        _ if timed_out => Outcome::Failed { code: Some(TIMED_OUT) },
         Some(Some(0)) => Outcome::Ok,
         Some(Some(crate::run::NEEDS_DECISION)) => {
             r.question = Some(question(&waiting));
@@ -1172,7 +1613,7 @@ fn told(out: impl std::io::Read, log: &mut impl std::io::Write, mut session: imp
 pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) -> anyhow::Result<i32> {
     use std::io::Write as _;
     let exe = std::env::current_exe().context("this program's own path")?;
-    let usage = "code-arena schedule add NAME (--every 2h [--at 09:00] | --cron \"0 9 * * 1-5\") [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] PROMPT…; list; run NAME; stop NAME; on NAME; off NAME; logs NAME [RUN]; remove NAME; due; install; uninstall";
+    let usage = "code-arena schedule add NAME (--every 2h [--at 09:00] | --cron \"0 9 * * 1-5\" | --template T) [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] [--only-if COMMAND] [--only-if-changes] [--between 09:00-17:00] [--retries N] [--retry-delay 5m] [--timeout 30m] [--overlap skip|queue] [--catch-up once|skip] [--dry-first] PROMPT…; templates; confirm NAME; list; run NAME; stop NAME; on NAME; off NAME; logs NAME [RUN]; remove NAME; due; install; uninstall";
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         [] | ["list"] => {
@@ -1189,10 +1630,12 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
             let mut every = None;
             let mut at = None;
             let mut cron = None;
-            let mut mode = "plan".to_string();
+            let mut mode = None;
             let mut model = None;
             let mut folder = cwd.to_path_buf();
             let mut prompt = Vec::new();
+            let mut ext = Ext::default();
+            let mut template = None;
             let mut i = 0;
             while i < rest.len() {
                 let next = |i: usize| {
@@ -1219,10 +1662,59 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
                         i += 1;
                     }
                     "--mode" => {
-                        mode = next(i)?;
-                        if ca_agent::Mode::parse(&mode).is_none() {
+                        let m = next(i)?;
+                        if ca_agent::Mode::parse(&m).is_none() {
                             bail!("--mode is plan, ask, auto-edit or yolo");
                         }
+                        mode = Some(m);
+                        i += 1;
+                    }
+                    "--only-if" => {
+                        ext.guard = Some(next(i)?);
+                        i += 1;
+                    }
+                    "--only-if-changes" => ext.only_if_changes = true,
+                    "--between" => {
+                        ext.hours = Some(next(i)?);
+                        i += 1;
+                    }
+                    "--retries" => {
+                        ext.retries = next(i)?.parse().map_err(|_| anyhow::anyhow!("--retries takes a number"))?;
+                        i += 1;
+                    }
+                    "--retry-delay" => {
+                        ext.retry_delay =
+                            seconds(&next(i)?).ok_or_else(|| anyhow::anyhow!("--retry-delay takes 30s, 5m, 1h"))?;
+                        i += 1;
+                    }
+                    "--timeout" => {
+                        ext.timeout =
+                            seconds(&next(i)?).ok_or_else(|| anyhow::anyhow!("--timeout takes 30s, 5m, 1h"))?;
+                        i += 1;
+                    }
+                    "--overlap" => {
+                        ext.overlap = match next(i)?.as_str() {
+                            "skip" => Overlap::Skip,
+                            "queue" => Overlap::Queue,
+                            _ => bail!("--overlap is skip or queue"),
+                        };
+                        i += 1;
+                    }
+                    "--catch-up" => {
+                        ext.catch_up = match next(i)?.as_str() {
+                            "once" => CatchUp::Once,
+                            "skip" => CatchUp::Skip,
+                            _ => bail!("--catch-up is once or skip"),
+                        };
+                        i += 1;
+                    }
+                    "--dry-first" => ext.dry_first = true,
+                    "--template" => {
+                        let t = next(i)?;
+                        template = Some(templates::find(&t).ok_or_else(|| {
+                            let names: Vec<&str> = templates::TEMPLATES.iter().map(|t| t.name).collect();
+                            anyhow::anyhow!("no template {t}; the templates: {}", names.join(", "))
+                        })?);
                         i += 1;
                     }
                     "--model" => {
@@ -1240,6 +1732,17 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
             if cron.is_some() && (every.is_some() || at.is_some()) {
                 bail!("--cron stands for --every and --at: give it alone");
             }
+            let mut prompt = prompt.join(" ");
+            // A template gives what the person did not: its timing, its mode, its condition; its prompt comes first.
+            if let Some(t) = template {
+                if every.is_none() && cron.is_none() && at.is_none() {
+                    let Timing::Cron(c) = t.timing;
+                    cron = Some(c.to_string());
+                }
+                mode = mode.or_else(|| Some(t.mode.to_string()));
+                ext.only_if_changes |= t.only_if_changes;
+                prompt = if prompt.is_empty() { t.prompt.to_string() } else { format!("{}\n\n{prompt}", t.prompt) };
+            }
             let Some(every) = every.or(cron.as_ref().map(|_| 60)) else {
                 bail!("how often: --every 2h, or --cron \"0 9 * * 1-5\"")
             };
@@ -1249,15 +1752,47 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
             let mut all = load(config)?;
             let s = checked(
                 &all,
-                New { name: name.to_string(), prompt: prompt.join(" "), folder, every, at, cron, mode, model },
+                New {
+                    name: name.to_string(),
+                    prompt,
+                    folder,
+                    every,
+                    at,
+                    cron,
+                    mode: mode.unwrap_or_default(),
+                    model,
+                    ext: Some(ext),
+                },
                 false,
             )?;
             println!("Added: {}", s.line());
+            let dry = s.ext.dry_first;
             all.push(s);
             save(config, &all)?;
+            if dry {
+                println!(
+                    "Its first run is a dry run (plan mode): run it with `code-arena schedule run {name}` or let the timer, read its output with `logs {name}`, then `code-arena schedule confirm {name}` lets it run for real."
+                );
+            }
             println!(
                 "It runs when `code-arena schedule due` runs: `code-arena schedule install` sets a timer of the system's for it."
             );
+            Ok(0)
+        }
+        ["templates"] => {
+            for t in &templates::TEMPLATES {
+                let Timing::Cron(c) = t.timing;
+                println!("{}  cron \"{c}\"  {}  {}", t.name, t.mode, t.about);
+            }
+            println!(
+                "Start one with `code-arena schedule add NAME --template T [-C FOLDER]`. Prompts may name {}.",
+                templates::VARIABLES.iter().map(|v| format!("{{{v}}}")).collect::<Vec<_>>().join(", ")
+            );
+            Ok(0)
+        }
+        ["confirm", name] => {
+            let s = confirm(config, name)?;
+            println!("Confirmed: {}", s.line());
             Ok(0)
         }
         [on @ ("on" | "off"), name] => {
@@ -1334,7 +1869,12 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
                 }
                 match run(config, &exe, &s.name, When::Due, || {}) {
                     Ok(Some(_)) => ran += 1,
-                    Ok(None) => {}
+                    // Not run because a condition did not hold, or its time passed: said.
+                    Ok(None) => {
+                        if let Some(k) = skip_read(config, &s.name).filter(|k| k.at >= t) {
+                            println!("{}: not run: {}.", s.name, k.why);
+                        }
+                    }
                     Err(e) => eprintln!("{}: {e:#}", s.name),
                 }
             }
@@ -1454,6 +1994,7 @@ mod tests {
             model: None,
             added,
             off: false,
+            ext: Ext::default(),
             last: None,
         }
     }
@@ -1474,6 +2015,8 @@ mod tests {
             folder: None,
             calls: vec![],
             taken_up: None,
+            attempt: None,
+            dry: false,
         }
     }
 
@@ -1503,6 +2046,7 @@ mod tests {
             cron: None,
             mode: mode.into(),
             model: None,
+            ext: None,
         };
         let ok = checked(&[], n(" nightly ", 86_400, Some("09:00"), "plan", " tests "), false).expect("ok");
         assert_eq!((ok.name.as_str(), ok.prompt.as_str(), ok.at.as_deref()), ("nightly", "tests", Some("09:00")));
@@ -1539,6 +2083,7 @@ mod tests {
             cron: None,
             mode: mode.into(),
             model: None,
+            ext: None,
         };
         let was = Schedule { off: true, folder: dir.path().into(), ..s(86_400, Some("09:00"), 1000) };
         let all = [was.clone()];
@@ -1573,6 +2118,7 @@ mod tests {
             cron: cron.map(str::to_string),
             mode: "plan".into(),
             model: None,
+            ext: None,
         };
         let c = checked(&[], n(0, None, Some("  0  9 * *   1-5 ")), false).expect("cron");
         assert_eq!((c.every, c.cron.as_deref(), c.at.as_deref()), (60, Some("0 9 * * 1-5"), None));
@@ -2118,5 +2664,246 @@ mod tests {
         assert_eq!(p.alive(), Some(false));
         child.wait().expect("reaped");
         assert_eq!(p.alive(), Some(false));
+    }
+
+    fn ext(f: impl FnOnce(&mut Ext)) -> Ext {
+        let mut e = Ext::default();
+        f(&mut e);
+        e
+    }
+
+    #[test]
+    fn a_schedule_without_2_0_settings_is_written_as_before_and_one_with_them_is_written_off_for_older_programs() {
+        let plain = s(3600, None, 1000);
+        let text = json(std::slice::from_ref(&plain)).expect("json");
+        for key in ["off", "paused", "guard", "retries", "timeout", "overlap", "catchUp", "dryFirst", "confirmed"] {
+            assert!(!text.contains(&format!("\"{key}\"")), "{key}: {text}");
+        }
+        let guarded = Schedule { ext: ext(|e| e.guard = Some("true".into())), ..s(3600, None, 1000) };
+        let v: serde_json::Value =
+            serde_json::from_str(&json(std::slice::from_ref(&guarded)).expect("json")).expect("v");
+        assert_eq!(
+            (v[0]["off"].as_bool(), v[0]["paused"].as_bool(), v[0]["guard"].as_str()),
+            (Some(true), Some(false), Some("true"))
+        );
+        // What a program from before reads: the fields it knows only, and `off` set.
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Before {
+            #[serde(default)]
+            off: bool,
+        }
+        let before: Vec<Before> = serde_json::from_value(v.clone()).expect("older program reads it");
+        assert!(before[0].off, "it leaves the schedule alone");
+        // Variables in the prompt count as well (an older program would send them as they stand).
+        let vars = Schedule { prompt: "on {date}".into(), ..s(3600, None, 1000) };
+        assert!(json(&[vars]).expect("json").contains("\"paused\""));
+        // A schedule that is really off keeps that.
+        let off = Schedule { off: true, ..guarded };
+        let v: serde_json::Value = serde_json::from_str(&json(&[off]).expect("json")).expect("v");
+        assert_eq!(v[0]["paused"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn the_list_is_read_back_with_its_real_off_and_its_skip_and_a_policy_of_a_newer_program_is_not_run() {
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let a = Schedule {
+            name: "a".into(),
+            folder: folder.path().into(),
+            ext: ext(|e| e.guard = Some("true".into())),
+            ..s(3600, None, 1000)
+        };
+        let b = Schedule { name: "b".into(), off: true, ext: ext(|e| e.retries = 2), ..a.clone() };
+        save(config.path(), &[a, b]).expect("save");
+        skip_write(config.path(), "a", 5000, "the folder has no changes");
+        skip_write(config.path(), "b", 500, "before it was added");
+        let all = load(config.path()).expect("load");
+        assert_eq!((all[0].off, all[1].off), (false, true));
+        assert_eq!(all[0].ext.skipped.as_ref().map(|k| k.at), Some(5000));
+        assert_eq!(all[1].ext.skipped, None, "a mark from before it was added is not its");
+        assert_eq!(all[0].next(), 5000 + 3600, "it goes on from the time it was not run");
+        // A policy this program does not know: the file reads, and the schedule is not run.
+        let newer = r#"[{"name":"n","prompt":"p","folder":"/r","every":60,"mode":"plan","added":1000,"off":true,"paused":false,"overlap":"replace","catchUp":"all","triggers":["x"]}]"#;
+        let all: Vec<Schedule> = serde_json::from_str(newer).expect("a newer file still reads");
+        assert!(!all[0].ext.understood() && !all[0].due(i64::MAX / 2));
+        assert!(all[0].line().contains("needs a newer Code Arena"), "{}", all[0].line());
+        assert!(all[0].ext.checked().is_err());
+    }
+
+    #[test]
+    fn a_new_schedule_is_in_plan_mode_by_default_and_what_2_0_adds_is_checked() {
+        let dir = tempfile::tempdir().expect("dir");
+        let n = |mode: &str, e: Option<Ext>| New {
+            name: "x".into(),
+            prompt: "Look.".into(),
+            folder: dir.path().into(),
+            every: 3600,
+            at: None,
+            cron: None,
+            mode: mode.into(),
+            model: None,
+            ext: e,
+        };
+        assert_eq!(checked(&[], n("", None), false).expect("default").mode, "plan");
+        assert_eq!(checked(&[], n("  ", None), false).expect("default").mode, "plan");
+        assert!(checked(&[], n("sudo", None), false).is_err());
+        for bad in [
+            ext(|e| e.guard = Some("  ".into())),
+            ext(|e| e.hours = Some("9-5".into())),
+            ext(|e| e.retries = MAX_RETRIES + 1),
+            ext(|e| e.timeout = MAX_SECS + 1),
+            ext(|e| e.retry_delay = MAX_SECS + 1),
+            ext(|e| e.overlap = Overlap::Unknown),
+            ext(|e| e.confirmed = true),
+        ] {
+            assert!(checked(&[], n("plan", Some(bad.clone())), false).is_err(), "{bad:?}");
+        }
+        let good = ext(|e| {
+            e.guard = Some("test -f x".into());
+            e.hours = Some("22:00-06:00".into());
+            e.retries = 3;
+            e.dry_first = true;
+        });
+        let made = checked(&[], n("plan", Some(good.clone())), false).expect("good");
+        assert_eq!(made.ext, good);
+        // A change that gives none keeps what it has, including its confirmation and when it was not run.
+        let was = Schedule {
+            ext: Ext { confirmed: true, skipped: Some(Skip { at: 7, why: "w".into() }), ..good.clone() },
+            folder: dir.path().into(),
+            name: "x".into(),
+            ..s(3600, None, 1000)
+        };
+        let kept = checked(std::slice::from_ref(&was), n("plan", None), true).expect("kept");
+        assert_eq!(kept.ext, was.ext);
+        // A change that gives its own keeps the confirmation while a dry first run is still asked for.
+        let changed = checked(std::slice::from_ref(&was), n("plan", Some(good)), true).expect("changed");
+        assert!(changed.ext.confirmed);
+        let gone = checked(std::slice::from_ref(&was), n("plan", Some(Ext::default())), true).expect("changed");
+        assert!(!gone.ext.confirmed && !gone.ext.dry_first);
+        // The names the skip marks and the locks use are not a schedule's.
+        let mut x = n("plan", None);
+        x.name = "a.skip".into();
+        assert!(checked(&[], x, false).is_err());
+    }
+
+    #[test]
+    fn a_schedule_that_queues_is_due_while_its_run_runs_and_one_that_skips_is_not() {
+        let t0 = 10_000_000;
+        let run = Run { outcome: Outcome::Running, ..running(Proc::of(std::process::id()), t0, "l".into()) };
+        let base = Schedule { last: Some(run), ..s(3600, None, 1000) };
+        assert!(base.running(t0 + 4000));
+        assert!(!base.due(t0 + 4000), "skip: not made beside the one running");
+        let queue = Schedule { ext: ext(|e| e.overlap = Overlap::Queue), ..base.clone() };
+        assert!(queue.due(t0 + 4000) && !queue.due(t0 + 100), "queue: made once its time has come");
+    }
+
+    #[test]
+    fn a_skipped_time_counts_as_the_last_and_a_dry_run_waits_for_its_confirmation() {
+        let t0 = 10_000_000;
+        let mut x = s(3600, None, 1000);
+        x.ext.skipped = Some(Skip { at: t0, why: "w".into() });
+        assert_eq!(x.next(), t0 + 3600);
+        x.last = Some(Run { started: t0 + 10, outcome: Outcome::Ok, ..running(GONE, t0 + 10, "l".into()) });
+        assert_eq!(x.next(), t0 + 10 + 3600, "the newer of the two");
+        let mut d = Schedule { ext: ext(|e| e.dry_first = true), ..s(3600, None, 1000) };
+        assert!(!d.held() && d.due(t0), "its dry run is still to be made");
+        d.last = Some(Run { dry: true, outcome: Outcome::Ok, ..running(GONE, t0, "l".into()) });
+        assert!(d.held() && !d.due(t0 + 7200), "made, and it waits");
+        d.ext.confirmed = true;
+        assert!(!d.held() && d.due(t0 + 7200));
+        assert!(d.line().contains("confirmed"));
+    }
+
+    #[test]
+    fn conditions_that_do_not_hold_say_why_and_a_schedule_without_any_has_none() {
+        let dir = tempfile::tempdir().expect("dir");
+        let at = 1_800_000_000;
+        let x = |e: Ext| Schedule { folder: dir.path().into(), ext: e, ..s(3600, None, 1000) };
+        assert_eq!(x(Ext::default()).unmet(at), None);
+        // A window that is not the hour of `at`, and one that is.
+        use chrono::Timelike as _;
+        let local = chrono::DateTime::from_timestamp(at, 0).expect("t").with_timezone(&chrono::Local);
+        let (h, other) = (local.hour(), (local.hour() + 12) % 24);
+        let out = x(ext(|e| e.hours = Some(format!("{other:02}:00-{other:02}:30"))));
+        assert!(out.unmet(at).expect("why").starts_with("outside its hours"));
+        let inside = x(ext(|e| e.hours = Some(format!("{h:02}:00-{h:02}:59"))));
+        assert_eq!(inside.unmet(at), None);
+        assert!(
+            x(ext(|e| e.hours = Some("nonsense".into()))).unmet(at).is_some(),
+            "a window that cannot be read holds nothing"
+        );
+        assert!(x(ext(|e| e.only_if_changes = true)).unmet(at).is_some(), "not a git folder");
+        #[cfg(unix)]
+        {
+            assert_eq!(x(ext(|e| e.guard = Some("exit 0".into()))).unmet(at), None);
+            assert!(x(ext(|e| e.guard = Some("exit 7".into()))).unmet(at).expect("why").contains("code 7"));
+            // The hours are looked at first: a guard is not run outside them.
+            let marker = dir.path().join("ran");
+            let both = x(ext(|e| {
+                e.hours = Some(format!("{other:02}:00-{other:02}:30"));
+                e.guard = Some(format!("touch {}", marker.display()));
+            }));
+            assert!(both.unmet(at).is_some() && !marker.exists());
+        }
+    }
+
+    #[test]
+    fn a_time_limit_ends_a_run_that_ignores_the_term_and_a_run_within_it_is_left_alone() {
+        // `started` is driven with a program that ignores TERM: the limit asks, then ends it.
+        #[cfg(unix)]
+        {
+            let (config, dir) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("dir"));
+            let script = dir.path().join("fake");
+            std::fs::write(&script, "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n").expect("script");
+            std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+            let x = Schedule { ext: ext(|e| e.timeout = 1), folder: dir.path().into(), ..s(3600, None, 1000) };
+            let runs = runs_folder(config.path(), "n");
+            std::fs::create_dir_all(&runs).expect("runs");
+            let mut r = Run { log: runs.join("r.log"), ..running(Proc::of(std::process::id()), now(), "r".into()) };
+            let began = std::time::Instant::now();
+            let outcome = started(&script, &x, "p", &runs, &mut r, None, |_| {}).expect("started");
+            assert_eq!(outcome, Outcome::Failed { code: Some(TIMED_OUT) });
+            assert!(began.elapsed() < std::time::Duration::from_secs(30));
+            let log = std::fs::read_to_string(&r.log).expect("log");
+            assert!(log.contains("time limit of 1s"), "{log}");
+            // Within the limit, and none.
+            std::fs::write(&script, "#!/bin/sh\nexit 0\n").expect("script");
+            for secs in [0, 30] {
+                let x = Schedule { ext: ext(|e| e.timeout = secs), ..x.clone() };
+                let outcome = started(&script, &x, "p", &runs, &mut r, None, |_| {}).expect("started");
+                assert_eq!(outcome, Outcome::Ok, "limit {secs}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_not_made_is_recorded_beside_the_locks_and_read_back() {
+        let config = tempfile::tempdir().expect("config");
+        assert_eq!(skip_read(config.path(), "n"), None);
+        skip_write(config.path(), "n", 42, "outside its hours 09:00-17:00");
+        assert_eq!(skip_read(config.path(), "n"), Some(Skip { at: 42, why: "outside its hours 09:00-17:00".into() }));
+        assert!(skip_file(config.path(), "n").ends_with("schedules/n.skip"));
+    }
+
+    #[test]
+    fn a_dry_run_is_confirmed_once_it_was_made_and_not_before() {
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let c = config.path();
+        let x = Schedule { folder: folder.path().into(), ext: ext(|e| e.dry_first = true), ..s(3600, None, 1000) };
+        let plain = Schedule { name: "plain".into(), ..x.clone() };
+        let plain = Schedule { ext: Ext::default(), ..plain };
+        save(c, &[x.clone(), plain]).expect("save");
+        assert!(confirm(c, "n").expect_err("no dry run yet").to_string().contains("dry run yet"));
+        assert!(confirm(c, "plain").expect_err("asked for none").to_string().contains("nothing to confirm"));
+        assert!(confirm(c, "none").is_err());
+        let dir = runs_folder(c, "n");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let r = Run { dry: true, outcome: Outcome::Ok, started: 2000, ..running(GONE, 2000, dir.join("r.log")) };
+        record(&dir, &r).expect("record");
+        assert!(load(c).expect("load")[0].held());
+        let done = confirm(c, "n").expect("confirmed");
+        assert!(done.ext.confirmed && !done.held());
+        assert!(load(c).expect("load")[0].ext.confirmed, "saved");
+        assert!(confirm(c, "n").is_err(), "once");
     }
 }

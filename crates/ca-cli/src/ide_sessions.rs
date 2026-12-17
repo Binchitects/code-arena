@@ -302,6 +302,7 @@ mod tests {
             model: None,
             added: schedules::now(),
             off: false,
+            ext: Default::default(),
             last: None,
         };
         schedules::save(c, &[s]).expect("save");
@@ -321,6 +322,8 @@ mod tests {
             folder: None,
             calls: vec![],
             taken_up: None,
+            attempt: None,
+            dry: false,
         };
         let write = |r: &schedules::Run| {
             std::fs::write(dir.join(format!("{}.json", r.id)), serde_json::to_string(r).expect("json")).expect("write")
