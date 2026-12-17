@@ -29,9 +29,13 @@ import {
   tasks,
   toolCalls,
   vscode,
+  ask,
+  reverted,
+  revert,
+  onInsert,
   workbenchMode,
 } from "./stream";
-import { loaderShown } from "./host";
+import { toHost, inserted, loaderShown } from "./host";
 
 const MODES = ["ask", "auto-edit", "plan", "yolo"];
 const THINKING = ["default", "off", "low", "medium", "high", "xhigh"];
@@ -195,6 +199,31 @@ function CallHead(props: { tool: Tool; running: boolean }) {
       <span class="tool-name">{props.tool.name}</span>
       <code class="subject">{props.tool.subject}</code>
       <span class="muted">{lineOf(props.tool, props.running).split(" · ").slice(1).join(" · ")}</span>
+    </div>
+  );
+}
+
+/** In the editor: what a call changed in its file, with the buttons that open it there or put it back. */
+function Changes(props: { tool: Tool }) {
+  const c = () => props.tool.change!;
+  const id = () => props.tool.id;
+  return (
+    <div class="changes">
+      <button class="link" title="Open the file" onClick={() => ask(toHost.open(c().path))}>{c().path}</button>
+      <span class="muted">{c().created ? "new file" : ""} +{c().added} −{c().removed}</span>
+      <Show when={id()}>
+        {(call) => (
+          <>
+            <button onClick={() => ask(toHost.diff(call(), c().path))}>Open in editor</button>
+            <Show when={!reverted[call()]?.ok}>
+              <button onClick={() => revert(call(), c().path)}>Revert</button>
+            </Show>
+            <Show when={reverted[call()]}>
+              <span class="muted" role="status">{reverted[call()]?.text}</span>
+            </Show>
+          </>
+        )}
+      </Show>
     </div>
   );
 }
@@ -401,6 +430,9 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
         <ul class="tools pinned" aria-label="Failed calls">
           <For each={pins()}>{(t) => <li><CallHead tool={t} running={turn()} /></li>}</For>
         </ul>
+      </Show>
+      <Show when={vscode}>
+        <For each={props.item.tools.filter((t) => t.change)}>{(t) => <Changes tool={t} />}</For>
       </Show>
       <Show when={alone().length}>
         <ul class="tools">
@@ -618,6 +650,15 @@ function Box() {
     queueMicrotask(grow);
   };
   onMount(() => area.focus());
+  // The editor asked for text in the box (an added selection or file): it goes at the end, and the box takes the focus.
+  onMount(() => {
+    if (!vscode) return;
+    const off = onInsert((add) => {
+      setText(inserted(text(), String(add)));
+      area.focus();
+    });
+    onCleanup(off);
+  });
   // A question put back by Edit: the box grows to it and takes the focus.
   createEffect(() => {
     draft();

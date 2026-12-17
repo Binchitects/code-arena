@@ -11,6 +11,8 @@ export type Hooks = {
   /** One line from the driver, parsed. */
   message(m: unknown): void;
   status(s: Status): void;
+  /** Text the host toHost to put in the message box (`codeArena.addSelection`, `codeArena.addFile`). */
+  insert?(text: string): void;
 };
 
 /** Whether this page runs in a VS Code webview. */
@@ -55,12 +57,19 @@ export class VsCodeTransport {
     return true;
   }
 
+  /** A request to the host itself (not a line to the driver): it is not held back while the driver is not ready. */
+  post(m: Record<string, unknown>): void {
+    this.#api.postMessage(m);
+  }
+
   #in(d: unknown): void {
     if (typeof d !== "object" || d === null) return;
     const m = d as { t?: unknown; line?: unknown; state?: unknown; text?: unknown };
     if (m.t === "status" && typeof m.state === "string") {
       this.state = m.state;
       this.#hooks.status({ state: m.state, text: typeof m.text === "string" ? m.text : "" });
+    } else if (m.t === "insert" && typeof m.text === "string") {
+      this.#hooks.insert?.(m.text);
     } else if (m.t === "in" && typeof m.line === "string") {
       try {
         this.#hooks.message(JSON.parse(m.line));
@@ -69,4 +78,46 @@ export class VsCodeTransport {
       }
     }
   }
+}
+
+/** The diff a `tool_end` carries (`diff{path, added, removed, created, ...}`), as the page keeps it; none when it has none. */
+export type Change = { path: string; added: number; removed: number; created: boolean };
+
+export function changeOf(m: unknown): Change | undefined {
+  const d = (m as { diff?: unknown } | null)?.diff;
+  if (typeof d !== "object" || d === null) return undefined;
+  const x = d as { path?: unknown; added?: unknown; removed?: unknown; created?: unknown };
+  if (typeof x.path !== "string" || !x.path) return undefined;
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  return { path: x.path, added: n(x.added), removed: n(x.removed), created: x.created === true };
+}
+
+/** What the page tells the host about a change and a file: the host does the rest (it writes the driver's lines itself). */
+export const toHost = {
+  diff: (call: string, path: string) => ({ t: "diff", call, path }),
+  revert: (call: string, path: string) => ({ t: "revert", call, path }),
+  changed: (path: string) => ({ t: "changed", path }),
+  open: (path: string, line?: number) => (line === undefined ? { t: "open", path } : { t: "open", path, line }),
+};
+
+/** The words under a change block for a `diff_reverted` message; none when the message is not one or has no call. */
+export function revertedNote(m: unknown): { call: string; text: string } | undefined {
+  const x = m as { type?: unknown; call?: unknown; ok?: unknown; reason?: unknown } | null;
+  if (x?.type !== "diff_reverted" || typeof x.call !== "string") return undefined;
+  if (x.ok === true) return { call: x.call, text: "Reverted." };
+  const why: Record<string, string> = {
+    changed: "Not reverted: the file changed since.",
+    dirty: "Not reverted: the file has unsaved changes in the editor.",
+    outside: "Not reverted: the file is outside the folder.",
+    gone: "Not reverted: the earlier text is gone.",
+  };
+  const r = typeof x.reason === "string" ? x.reason : "";
+  return { call: x.call, text: why[r] ?? "Not reverted." };
+}
+
+/** The box's text with `add` put at its end, on a line of its own when the box holds words. */
+export function inserted(box: string, add: string): string {
+  if (!add) return box;
+  if (!box) return add;
+  return box.endsWith("\n") ? box + add : `${box}\n${add}`;
 }

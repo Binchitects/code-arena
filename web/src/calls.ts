@@ -3,6 +3,7 @@
 // edited cart.rs · 1 failed", or one call's own "Ran cargo test · exit 1 · 12.4s"), the call that runs said live, the
 // failures pinned under the line, and the Commands list (the commands run, with the session's jobs).
 import { plain } from "./ask.ts";
+import { changeOf } from "./host.ts";
 
 /** A call of a tool, as the session says it (`tool_waiting`, `tool_start`, `tool_end`, a kept step's `tool_calls`). */
 export type Tool = {
@@ -19,6 +20,8 @@ export type Tool = {
   ms?: number;
   /** When it began to run on this page (ms since the page's start), for its seconds. */
   began?: number;
+  /** The change the call made to its file (kept only where the page offers to open or revert it). */
+  change?: { path: string; added: number; removed: number; created: boolean };
 };
 
 /** How the chat shows its calls: `codeArena.chat.toolCalls`. */
@@ -219,8 +222,8 @@ export function liveLine(tools: Tool[], running: boolean, now = 0): string | und
 }
 
 /** A kept step's calls: each as the session kept it (`tool_calls`), else by their names alone (`tools`). In a turn
- * that ended, one not ended was interrupted. */
-export function storedCalls(m: { tools?: string[]; tool_calls?: Record<string, unknown>[] }, running = false): Tool[] {
+ * that ended, one not ended was interrupted. `withChange` (the editor): the change a call made is kept with it. */
+export function storedCalls(m: { tools?: string[]; tool_calls?: Record<string, unknown>[] }, running = false, withChange = false): Tool[] {
   if (Array.isArray(m.tool_calls)) {
     return m.tool_calls.map((c) => {
       const t: Tool = {
@@ -234,6 +237,7 @@ export function storedCalls(m: { tools?: string[]; tool_calls?: Record<string, u
         text: typeof c.text === "string" ? c.text : undefined,
         cut: c.cut === true,
         ms: typeof c.ms === "number" ? c.ms : undefined,
+        change: withChange ? changeOf(c) : undefined,
       };
       return running || t.done ? t : { ...t, done: true, ok: false, status: "skipped" };
     });

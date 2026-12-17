@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Status, VsCodeTransport, inVsCode, loaderShown, onStatus } from "./host.ts";
+import { type Status, VsCodeTransport, toHost, changeOf, inVsCode, inserted, loaderShown, onStatus, revertedNote } from "./host.ts";
 
 function setup() {
   const posted: any[] = [];
@@ -68,4 +68,58 @@ test("a status that turns ready from not-ready sends hello and settings, again a
 test("the connecting loader is hidden for the states that are a banner only", () => {
   for (const s of ["nofolder", "nocli", "refused"]) assert.equal(loaderShown(s), false);
   for (const s of ["starting", "ready", "dropped"]) assert.equal(loaderShown(s), true);
+});
+
+test("the host's insert reaches the page, and only text does", () => {
+  const posted: any[] = [];
+  const got: string[] = [];
+  let fire: (e: { data: unknown }) => void = () => {};
+  new VsCodeTransport(
+    { postMessage: (m) => void posted.push(m) },
+    { addEventListener: (_k, f) => void (fire = f) },
+    { message: () => {}, status: () => {}, insert: (t) => void got.push(t) },
+  );
+  fire({ data: { t: "insert", text: "@a.rs" } });
+  fire({ data: { t: "insert", text: 5 } });
+  assert.deepEqual(got, ["@a.rs"]);
+});
+
+test("a request to the host is posted as it is, driver ready or not", () => {
+  const s = setup();
+  s.t.post(toHost.diff("c1", "a.rs"));
+  assert.deepEqual(s.posted, [{ t: "diff", call: "c1", path: "a.rs" }]);
+});
+
+test("the requests have the contract's shapes", () => {
+  assert.deepEqual(toHost.revert("c", "p"), { t: "revert", call: "c", path: "p" });
+  assert.deepEqual(toHost.changed("p"), { t: "changed", path: "p" });
+  assert.deepEqual(toHost.open("p"), { t: "open", path: "p" });
+  assert.deepEqual(toHost.open("p", 3), { t: "open", path: "p", line: 3 });
+});
+
+test("a tool_end's diff is read, and what is not one is none", () => {
+  assert.deepEqual(changeOf({ diff: { path: "a.rs", added: 2, removed: 1, created: true, lines: [] } }), {
+    path: "a.rs", added: 2, removed: 1, created: true,
+  });
+  assert.deepEqual(changeOf({ diff: { path: "a.rs" } }), { path: "a.rs", added: 0, removed: 0, created: false });
+  assert.equal(changeOf({}), undefined);
+  assert.equal(changeOf({ diff: { path: "" } }), undefined);
+  assert.equal(changeOf({ diff: 3 }), undefined);
+  assert.equal(changeOf(null), undefined);
+});
+
+test("a revert's result says what happened", () => {
+  assert.deepEqual(revertedNote({ type: "diff_reverted", call: "c", path: "p", ok: true }), { call: "c", text: "Reverted." });
+  assert.match(revertedNote({ type: "diff_reverted", call: "c", ok: false, reason: "changed" })!.text, /changed since/);
+  assert.match(revertedNote({ type: "diff_reverted", call: "c", ok: false, reason: "dirty" })!.text, /unsaved/);
+  assert.equal(revertedNote({ type: "diff_reverted", call: "c", ok: false, reason: "zzz" })!.text, "Not reverted.");
+  assert.equal(revertedNote({ type: "other", call: "c" }), undefined);
+  assert.equal(revertedNote({ type: "diff_reverted" }), undefined);
+});
+
+test("inserted puts text at the end on its own line", () => {
+  assert.equal(inserted("", "@a"), "@a");
+  assert.equal(inserted("look", "@a"), "look\n@a");
+  assert.equal(inserted("look\n", "@a"), "look\n@a");
+  assert.equal(inserted("look", ""), "look");
 });

@@ -2,17 +2,17 @@
 // one JSON message at a time; the thread is a store, so a streamed token changes one text node.
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
-import { type Mode as CallsMode, type Tool, callOf, modeOf as callsModeOf } from "./calls";
-import { canRate, endLine, ratingOf, startedHere } from "./answer";
-import { type Item, answerCame, askCame, current, fromStored, lastAnswer, rated, request } from "./thread";
-import { Deltas } from "./deltas";
-import { Asked, type Mode, modeOf } from "./mode";
-import { listedModels } from "./models";
-import { PLAN_REPLIES, planReply } from "./replies";
-import { type Status, VsCodeTransport, inVsCode, onStatus } from "./host";
+import { type Mode as CallsMode, type Tool, callOf, modeOf as callsModeOf } from "./calls.ts";
+import { canRate, endLine, ratingOf, startedHere } from "./answer.ts";
+import { type Item, answerCame, askCame, current, fromStored, lastAnswer, rated, request } from "./thread.ts";
+import { Deltas } from "./deltas.ts";
+import { Asked, type Mode, modeOf } from "./mode.ts";
+import { listedModels } from "./models.ts";
+import { PLAN_REPLIES, planReply } from "./replies.ts";
+import { type Status, VsCodeTransport, toHost, changeOf, inVsCode, onStatus, revertedNote } from "./host.ts";
 
 export type { Item, Tool };
-export { lastOfQuestion, lastOfTurn } from "./thread";
+export { lastOfQuestion, lastOfTurn } from "./thread.ts";
 
 export type Context = { used: number; size: number; compact_at?: number | null };
 
@@ -116,6 +116,20 @@ export const vscode = inVsCode();
 /** What the extension host says of the driver (starting, ready, dropped, refused, nofolder, nocli) and its words. */
 export const [hostStatus, setHostStatus] = createSignal<Status>({ state: "starting", text: "" });
 
+/** The words of a revert, by the call whose change it was (vscode mode). */
+export const [reverted, setReverted] = createStore<Record<string, { text: string; ok: boolean }>>({});
+
+/** A revert is asked for: the words of an earlier one are dropped, then the host is asked. */
+export function revert(call: string, path: string): void {
+  setReverted(call, undefined as never);
+  ask(toHost.revert(call, path));
+}
+
+/** A request to the editor host (open, diff, revert, changed); nothing in the normal page. */
+export function ask(m: ReturnType<(typeof toHost)[keyof typeof toHost]>): void {
+  host?.post(m);
+}
+
 /** Whether it was sent: not while the page is away from the session. */
 export function send(v: Record<string, unknown>): boolean {
   if (host) return host.send(v);
@@ -126,6 +140,13 @@ export function send(v: Record<string, unknown>): boolean {
 
 type Listener = (m: any) => void;
 const listeners = new Set<Listener>();
+const inserts = new Set<(text: string) => void>();
+
+/** The editor's text for the box (an added selection or file); apart from the driver's lines, which cannot make one. */
+export function onInsert(f: (text: string) => void): () => void {
+  inserts.add(f);
+  return () => inserts.delete(f);
+}
 
 /** Every message from Code Arena, for the parts of the page that load later (Coder mode). */
 export function listen(f: Listener): () => void {
@@ -140,7 +161,7 @@ const words = new Deltas(
   (id) => (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame(id) : clearTimeout(id)),
 );
 
-function onMessage(m: any): void {
+export function onMessage(m: any): void {
   // What is not a word is shown after the words that came before it.
   if (m.type !== "text" && m.type !== "reasoning") words.flush();
   for (const f of listeners) f(m);
@@ -167,7 +188,24 @@ function onMessage(m: any): void {
           : undefined,
         rating: canRate(m.rating),
       });
-      setItems(fromStored(m.messages ?? [], !!m.running));
+      {
+        const known = new Set(items.flatMap((x) => (x.kind === "assistant" ? x.tools.filter((t) => t.change && t.id).map((t) => t.id) : [])));
+        const next = fromStored(m.messages ?? [], !!m.running, vscode);
+        setItems(next);
+        if (vscode) {
+          // A change seen again (the thread read anew) is told to the host once; a revert's words go with its call.
+          const ids = new Set<string>();
+          for (const x of next) {
+            if (x.kind !== "assistant") continue;
+            for (const t of x.tools) {
+              if (!t.change) continue;
+              if (t.id) ids.add(t.id);
+              if (!t.id || !known.has(t.id)) host?.post(toHost.changed(t.change.path));
+            }
+          }
+          for (const k of Object.keys(reverted)) if (!ids.has(k)) setReverted(k, undefined as never);
+        }
+      }
       asked.state();
       setWorkbenchMode(vscode ? "workflow" : (modeOf(m.workbench_mode) ?? "coding"));
       if (m.view_state_problem && !lookTold) {
@@ -230,16 +268,25 @@ function onMessage(m: any): void {
         }),
       );
       break;
-    case "tool_end":
+    case "tool_end": {
+      // In the editor: a change shown is told to the host, which warns when the file is open with unsaved changes.
+      const change = vscode ? changeOf(m) : undefined;
+      if (change) host?.post(toHost.changed(change.path));
       setItems(
         produce((l) => {
-          const ended = { done: true, ok: m.ok, text: m.text, cut: m.cut, status: m.status, ms: m.ms };
+          const ended = { done: true as const, ok: m.ok, text: m.text, cut: m.cut, status: m.status, ms: m.ms, change };
           const t = callOf(answers(l), m, true);
           if (t) Object.assign(t, ended);
           else current(l).tools.push({ id: m.id, name: m.name, subject: m.subject ?? "", arguments: m.arguments, ...ended });
         }),
       );
       break;
+    }
+    case "diff_reverted": {
+      const n = vscode ? revertedNote(m) : undefined;
+      if (n) setReverted(n.call, { text: n.text, ok: m.ok === true });
+      break;
+    }
     case "job_output":
       setJobOutput(String(m.id), m.text ?? "");
       break;
@@ -319,6 +366,7 @@ function connectVsCode(): void {
   let was = "starting";
   host = new VsCodeTransport(api, window, {
     message: onMessage,
+    insert: (text) => inserts.forEach((f) => f(text)),
     status: (s) => {
       setHostStatus(s);
       const d = onStatus(was, s.state);

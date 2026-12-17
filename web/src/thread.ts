@@ -146,7 +146,7 @@ export function rated(list: Item[], q: number, rating: Rating | undefined, befor
 /** The thread read again: each request, the answers of each turn (a turn a note of Code Arena's began an answer of
  * its own, part of the answer of the question before it, as it was shown when it came), and how each turn ended. A
  * note within a turn is the model's, not shown. */
-export function fromStored(messages: Stored[], running = false): Item[] {
+export function fromStored(messages: Stored[], running = false, withChange = false): Item[] {
   const out: Item[] = [];
   let turn: number | undefined;
   for (const m of messages) {
@@ -157,7 +157,7 @@ export function fromStored(messages: Stored[], running = false): Item[] {
     } else if (m.role === "assistant") {
       const a = current(out);
       if (m.text) a.text += (a.text ? "\n\n" : "") + m.text;
-      a.tools.push(...storedCalls(m, running));
+      a.tools.push(...storedCalls(m, running, withChange));
       if (m.usage) a.usage = m.usage;
       const r = ratingOf(m.rating);
       if (r) a.rating = r;
