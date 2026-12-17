@@ -197,11 +197,12 @@ pub fn panel_moved(d: &Dock, place: Place) -> Option<(Dock, u32)> {
     Some((d.group_moved(g, side), g))
 }
 
-/// The groups hidden in Zen mode: all of them.
+/// The groups hidden in Zen mode: all of them but the centre (Workflow mode's chat is the content, as the editor's
+/// area is Coding mode's; with it hidden and no tab, a switch of mode in Zen mode left the window empty, bars too).
 pub fn zen_hidden(d: &Dock) -> HashSet<u32> {
     let mut groups = Vec::new();
     d.root.groups(&mut groups);
-    groups.into_iter().collect()
+    groups.into_iter().filter(|g| *g != d.centre).collect()
 }
 
 /// How far into the Konami code a key takes the keys typed before it (at `at`); the code is whole at 10.

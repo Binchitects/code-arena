@@ -353,6 +353,30 @@ impl Ui {
         });
     }
 
+    /// Whether the window's content is drawn: the centre part (the chat in Workflow mode) shown, or the editor's area
+    /// with a tab. Zen mode, a layout kept with the chat hidden, and an editor with no tab could leave neither: the
+    /// window then drew nothing (and in Zen mode, no bar either), so no switch of mode may leave it so
+    /// ([`Ui::keep_content_shown`]).
+    pub fn content_shown(&self) -> bool {
+        let d = self.drawn().get_untracked();
+        let editor = !self.hidden.with_untracked(|h| h.contains(&EDITOR)) && !self.editor_idle();
+        let centre = d.centre != EDITOR && d.find(d.centre).is_some() && !self.hidden(d.centre);
+        editor || centre
+    }
+
+    /// After a switch of mode put a layout in place: the content shown at least (the centre group given back, else
+    /// the editor's area), and the layout the mode starts with when the layout kept has no part to show. Run once
+    /// per switch, not as a window is drawn.
+    pub fn keep_content_shown(&self) {
+        if !self.content_shown() {
+            let (centre, has) = self.dock.with_untracked(|d| (d.centre, d.find(d.centre).is_some()));
+            self.unhide(if has { centre } else { EDITOR });
+        }
+        if !self.content_shown() || !self.drawn().with_untracked(|d| drawn(*self, &d.root)()) {
+            self.reset_dock();
+        }
+    }
+
     /// The keys given to a part of the dock (a group, or `EDITOR`), shown first if it is hidden: to the first view
     /// in it that takes them (a group's under its title; the editor's group with the keys), once it is drawn. It is
     /// then the part F6 goes on from, though nothing in it takes them. The parts are in the main window: asked from
