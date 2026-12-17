@@ -18,7 +18,7 @@ use floem::event::EventListener;
 use floem::keyboard::{Key, NamedKey};
 use floem::kurbo::Rect;
 use floem::peniko::Color;
-use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect};
+use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_memo};
 use floem::style::{CursorStyle, Position, TextOverflow};
 use floem::views::{Decorators, container, dyn_stack, empty, h_stack, label, scroll, stack, text_input, v_stack};
 use floem::{AnyView, IntoView, View, ViewId};
@@ -308,7 +308,7 @@ fn level_options(row: Option<&ModelRow>, theirs: &[String], now: &str) -> Vec<Op
                 ("default", Some(d)) => {
                     format!("Arena's default: {}", row.map(|r| r.level_name(d)).unwrap_or_default())
                 }
-                ("default", None) => "The model's own".to_string(),
+                ("default", None) => String::new(),
                 _ => String::new(),
             };
             Opt {
@@ -591,12 +591,17 @@ fn picker_of(name: &str) -> Option<Picker> {
 pub(super) fn pill(ui: Ui, which: Picker, anchor: RwSignal<Rect>) -> impl IntoView {
     let t = ui.colors;
     let me = ui.state::<Pickers>();
-    // What the model's name always keeps: eight characters, measured once.
-    let least = if which == Picker::Model {
-        crate::widgets::text_width(&"n".repeat(model_menu::BUTTON_LEAST), look::TEXT_SM)
-    } else {
-        0.0
-    };
+    // What the model's name always keeps: eight characters (or the whole name, when it is shorter), measured when the
+    // model changes and not when the button is drawn.
+    let least = create_memo(move |_| {
+        if which != Picker::Model {
+            return 0.0;
+        }
+        let eight = "n".repeat(model_menu::BUTTON_LEAST);
+        let name = model_menu::button_words(&current(ui, which));
+        let words = if name.chars().count() < model_menu::BUTTON_LEAST { name } else { eight };
+        crate::widgets::text_width(&words, look::TEXT_SM)
+    });
     let view = h_stack((
         label(move || {
             let now = current(ui, which);
@@ -608,7 +613,7 @@ pub(super) fn pill(ui: Ui, which: Picker, anchor: RwSignal<Rect>) -> impl IntoVi
                 _ => named(which, &now),
             }
         })
-        .style(move |s| s.min_width(least).max_width(PILL_WORDS).text_ellipsis()),
+        .style(move |s| s.min_width(least.get()).max_width(PILL_WORDS).text_ellipsis()),
         // Chosen while a turn runs: it waits for the next turn.
         icon("watch", 12.0)
             .style(move |s| s.apply_if(me.pending.with(|p| pending_of(p, which).is_none()), |s| s.hide())),
@@ -640,7 +645,7 @@ pub(super) fn pill(ui: Ui, which: Picker, anchor: RwSignal<Rect>) -> impl IntoVi
             .gap(2.0)
             .items_center()
             // The toolbar wraps before a pill gives way; the model's name is never cut below `least`.
-            .min_width(if least > 0.0 { least + 2.0 * 6.0 + 2.0 + 12.0 } else { 0.0 })
+            .min_width(if which == Picker::Model { least.get() + 2.0 * 6.0 + 2.0 + 12.0 } else { 0.0 })
             .padding_horiz(6.0)
             .height(look::H_MD)
             .border_radius(look::R_MD)
@@ -906,67 +911,61 @@ pub(super) fn menu(ui: Ui, send: Send, anchor: RwSignal<Rect>, frame: ViewId, ba
             .apply_if(!ui.running.get(), |s| s.hide())
     });
     let behind = empty().on_event_stop(EventListener::PointerDown, move |_| close()).style(|s| s.size_full());
-    let list = v_stack((search, scroll(items).style(|s| s.min_height(0.0).flex_shrink(1.0_f32)), foot))
-        .keyboard_navigable()
-        .on_key_down(
-            Key::Named(NamedKey::Escape),
-            |_| true,
-            move |_| {
-                // The other models' menu closes first, then this one.
-                if me.more.get_untracked() { me.more.set(false) } else { close() }
-            },
-        )
-        .on_key_down(Key::Named(NamedKey::ArrowDown), |_| true, move |_| step(1))
-        .on_key_down(Key::Named(NamedKey::ArrowUp), |_| true, move |_| step(-1))
-        .on_key_down(
-            Key::Named(NamedKey::ArrowRight),
-            |_| true,
-            move |_| {
-                if ui.picker.get_untracked() == Some(Picker::Model)
-                    && !me.more.get_untracked()
-                    && let Some(o) = options(ui, Picker::Model).get(ui.picker_at.get_untracked())
-                    && o.kind == Kind::More
-                {
-                    me.more_at.set(0);
-                    me.more.set(true);
-                }
-            },
-        )
-        .on_key_down(Key::Named(NamedKey::ArrowLeft), |_| true, move |_| me.more.set(false))
-        .on_key_down(
-            Key::Named(NamedKey::Enter),
-            |_| true,
-            move |_| {
-                let Some(which) = ui.picker.get_untracked() else { return };
-                let (all, at) = if which == Picker::Model && me.more.get_untracked() {
-                    (more_options(ui), me.more_at)
-                } else {
-                    (options(ui, which), ui.picker_at)
-                };
-                if let Some(o) = all.get(at.get_untracked()) {
-                    pick(which, o.clone());
-                }
-            },
-        )
-        .on_event_cont(EventListener::FocusLost, move |_| close())
-        .style(move |s| {
-            let c = t.get();
-            let (pill, view) = (anchor.get(), frame.layout_rect());
-            let (left, width) = place();
-            let s = s
-                .position(Position::Absolute)
-                .inset_left(left)
-                .inset_bottom(view.y1 - pill.y0 + 4.0)
-                .width(width)
-                .max_height((pill.y0 - view.y0 - 12.0).clamp(60.0, 360.0))
-                .border(1.0)
-                .border_color(c.menu_border)
-                .border_radius(look::R_LG)
-                .background(c.menu_bg)
-                .font_size(look::TEXT)
-                .selectable(false);
-            look::lift(s, &c, Lift::Menu)
-        });
+    // The keys, for the menu and for its search field (which takes the keys of its own, so they are given to it too).
+    let keys = Keys {
+        down: Rc::new(move || step(1)),
+        up: Rc::new(move || step(-1)),
+        escape: Rc::new(move || {
+            // The other models' menu closes first, then this one.
+            if me.more.get_untracked() { me.more.set(false) } else { close() }
+        }),
+        right: Rc::new(move || {
+            if ui.picker.get_untracked() == Some(Picker::Model)
+                && !me.more.get_untracked()
+                && let Some(o) = options(ui, Picker::Model).get(ui.picker_at.get_untracked())
+                && o.kind == Kind::More
+            {
+                me.more_at.set(0);
+                me.more.set(true);
+            }
+        }),
+        left: Rc::new(move || me.more.set(false)),
+        enter: Rc::new(move || {
+            let Some(which) = ui.picker.get_untracked() else { return };
+            let (all, at) = if which == Picker::Model && me.more.get_untracked() {
+                (more_options(ui), me.more_at)
+            } else {
+                (options(ui, which), ui.picker_at)
+            };
+            if let Some(o) = all.get(at.get_untracked()) {
+                pick(which, o.clone());
+            }
+        }),
+    };
+    let search = with_keys(search, &keys);
+    let list = with_keys(
+        v_stack((search, scroll(items).style(|s| s.min_height(0.0).flex_shrink(1.0_f32)), foot)).keyboard_navigable(),
+        &keys,
+    )
+    .on_event_cont(EventListener::FocusLost, move |_| close())
+    .style(move |s| {
+        let c = t.get();
+        let (pill, view) = (anchor.get(), frame.layout_rect());
+        let (left, width) = place();
+        let s = s
+            .position(Position::Absolute)
+            .inset_left(left)
+            .inset_bottom(view.y1 - pill.y0 + 4.0)
+            .width(width)
+            .max_height((pill.y0 - view.y0 - 12.0).clamp(60.0, 360.0))
+            .border(1.0)
+            .border_color(c.menu_border)
+            .border_radius(look::R_LG)
+            .background(c.menu_bg)
+            .font_size(look::TEXT)
+            .selectable(false);
+        look::lift(s, &c, Lift::Menu)
+    });
     let id = list.id();
     create_effect(move |_| {
         if ui.picker.get().is_some() {
@@ -1002,6 +1001,30 @@ pub(super) fn menu(ui: Ui, send: Send, anchor: RwSignal<Rect>, frame: ViewId, ba
     stack((behind, list, beside)).style(move |s| {
         s.position(Position::Absolute).inset(0.0).z_index(100).apply_if(ui.picker.get().is_none(), |s| s.hide())
     })
+}
+
+/// What the keys of an open menu do.
+struct Keys {
+    up: Rc<dyn Fn()>,
+    down: Rc<dyn Fn()>,
+    left: Rc<dyn Fn()>,
+    right: Rc<dyn Fn()>,
+    enter: Rc<dyn Fn()>,
+    escape: Rc<dyn Fn()>,
+}
+
+/// A view that takes the menu's keys.
+fn with_keys<V: View + 'static>(view: V, keys: &Keys) -> V {
+    let k = |f: &Rc<dyn Fn()>| {
+        let f = f.clone();
+        move |_: &floem::event::Event| f()
+    };
+    view.on_key_down(Key::Named(NamedKey::Escape), |_| true, k(&keys.escape))
+        .on_key_down(Key::Named(NamedKey::ArrowDown), |_| true, k(&keys.down))
+        .on_key_down(Key::Named(NamedKey::ArrowUp), |_| true, k(&keys.up))
+        .on_key_down(Key::Named(NamedKey::ArrowRight), |_| true, k(&keys.right))
+        .on_key_down(Key::Named(NamedKey::ArrowLeft), |_| true, k(&keys.left))
+        .on_key_down(Key::Named(NamedKey::Enter), |_| true, k(&keys.enter))
 }
 
 /// Where the other models' menu stands, and how wide it is, from the view's left: beside the first menu (which stands

@@ -36,6 +36,7 @@
 # another or is gone.
 import http.server
 import json
+import os
 import re
 import sys
 import time
@@ -236,7 +237,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        out = json.dumps({"data": [{"id": "qwen"}, {"id": "qwen-large"}]}).encode()
+        # FAKE_MODELS=8 lists that many models (qwen, qwen-large, then model-3 ...), for the model menu's pictures.
+        count = int(os.environ.get("FAKE_MODELS", "2"))
+        ids = ["qwen", "qwen-large"] + [f"model-{n}" for n in range(3, count + 1)]
+        out = json.dumps({"data": [{"id": i} for i in ids[: max(count, 2)]]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out)))

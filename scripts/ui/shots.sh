@@ -6,7 +6,7 @@
 # Run from the checkout's root with the release build made (target/release/code-arena; UI_BIN names another).
 # The pictures are FOLDER/<theme>-NN-name.png; FOLDER is inside this checkout (the container sees only that),
 # target/ui/shots unless given. gpu-* draws with the GPU renderer on a software GPU. See scripts/ui-test.sh.
-# 21-30 are the chat's, in a second window (29-30: the box's "+" menu by the keys, its Thinking submenu); 31-34 in a
+# 21-30 are the chat's, in a second window (29-30: the box's "+" menu by the keys, its Team Mode row); 31-34 in a
 # third: a shell block's bar at rest and under the pointer (UI_AT_CODE, on the first answer's block: Run in Terminal
 # beside Copy), a plan with every
 # step done (no bar over the box), a failed turn (fake-model.py refuses "bad request" with a 400).
@@ -82,7 +82,7 @@ k ctrl+b; sleep 0.5; s 27-nobar
 $u drag 899 300 250 300; sleep 1; s 28-wide
 # Tab from the text to "+", Enter opens its menu, the arrows to Thinking and into its submenu.
 $u click $((${box% *} - 100)) ${box#* }; k Tab; k Return; s 29-plus-menu
-k Down Down Down Down Right; s 30-thinking-menu; k Escape Escape
+k Down Down Down Down; s 30-team-row; k Escape Escape
 $u log | grep -i panicked || true
 $u stop
 # A shell block's bar at rest and under the pointer, a finished plan, a failed turn.
