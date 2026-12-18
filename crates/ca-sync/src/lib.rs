@@ -139,6 +139,10 @@ pub struct ChatSync {
     project_on_make: Mutex<Option<String>>,
     /// The project Arena last took the chat into.
     placed: Mutex<Option<String>>,
+    /// The next read of the chat has not been made yet (it goes without the stamp).
+    first_read: std::sync::atomic::AtomicBool,
+    /// The person was told that messages of the web chat could not be shown.
+    told_skipped: std::sync::atomic::AtomicBool,
 }
 
 /// How a push ended.
@@ -191,6 +195,8 @@ impl ChatSync {
             held: Mutex::new(None),
             project_on_make: Mutex::new(None),
             placed: Mutex::new(None),
+            first_read: std::sync::atomic::AtomicBool::new(true),
+            told_skipped: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -822,3 +828,6 @@ impl ChatSync {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod old_shapes;

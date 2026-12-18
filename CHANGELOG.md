@@ -74,6 +74,12 @@ Sections used:
 
 - **Benchmark mode read this machine's memory into the prompt** during its development; it does not. Schedule
   webhooks follow no redirect and refuse a name that resolves to this machine or a private address.
+- **Older chats and sessions load whole.** A web chat of more than 200 messages stopped at the first 200 (Arena
+  answered "nothing moved" to the page after it), and chats a person had before such a stop never went on. A null, a
+  missing field, an id that is a number or one message that is no message in what Arena sends no longer drops the
+  chat: the rest is shown, and you are told once how many messages could not be shown. The list of Arena's chats asks
+  for older ones when Arena has more than 200, and a stored session with a message in an older or odd shape opens,
+  resumes and pages (the message is left out of what is shown, and never changed in the store).
 
 ### :boom: Breaking changes & Deprecations
 

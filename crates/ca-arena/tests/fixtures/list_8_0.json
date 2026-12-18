@@ -1,0 +1,5 @@
+{"chats":[
+ {"id":"6f0c1c2e-3b52-4d87-9a53-0d1a4a1d2b11","title":"Fix the parser","origin":"code-arena","originRef":"20261001-101010-abc123","originPlace":"/work/r","model":"qwen","updatedAt":"2026-10-02T08:14:03.1234567+00:00","messages":3,"codeArena":false},
+ {"id":"6f0c1c2e-3b52-4d87-9a53-0d1a4a1d2b12","title":null,"origin":null,"originRef":null,"originPlace":null,"model":null,"updatedAt":"2026-09-30T08:14:03+00:00","messages":0,"codeArena":null},
+ {"title":"no id here","updatedAt":"2026-09-29T08:14:03+00:00"}
+ ],"more":true,"me":{"email":null,"name":"Sara"}}

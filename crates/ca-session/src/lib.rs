@@ -409,6 +409,9 @@ pub struct Page {
     pub messages: Vec<Stored>,
     pub first_turn: i64,
     pub turns_before: i64,
+    /// How many messages of these turns could not be read (their stored text is no message): left out here, and
+    /// left as they are in the store.
+    pub skipped: usize,
 }
 
 /// What the model reads: the last summary, then the messages after what it covers.
@@ -585,11 +588,15 @@ impl Store {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
         })?;
         let mut messages = Vec::new();
+        let mut skipped = 0;
         for row in rows {
             let (seq, turn, body) = row?;
-            messages.push(Stored { seq, turn, message: serde_json::from_str(&body)? });
+            match Message::from_stored(&body) {
+                Some(message) => messages.push(Stored { seq, turn, message }),
+                None => skipped += 1,
+            }
         }
-        Ok(Page { messages, first_turn: first.max(1), turns_before: (first - 1).max(0) })
+        Ok(Page { messages, first_turn: first.max(1), turns_before: (first - 1).max(0), skipped })
     }
 
     /// The latest compaction: the last message it covers and its summary (none: never compacted).
@@ -612,7 +619,8 @@ impl Store {
         let rows = q.query_map(params![id, from], |r| r.get::<_, String>(0))?;
         let mut messages = Vec::new();
         for b in rows {
-            messages.push(serde_json::from_str(&b?)?);
+            // A message that cannot be read is not the model's to read; the session goes on without it.
+            messages.extend(Message::from_stored(&b?));
         }
         Ok(ModelView { through: last.as_ref().map(|(t, _)| *t), summary: last.map(|(_, s)| s), messages })
     }
@@ -1111,7 +1119,9 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let (seq, turn, body) = row?;
-            out.push(Stored { seq, turn, message: serde_json::from_str(&body)? });
+            if let Some(message) = Message::from_stored(&body) {
+                out.push(Stored { seq, turn, message });
+            }
         }
         Ok(out)
     }
@@ -1138,7 +1148,7 @@ impl Store {
         )?;
         let rows = q.query_map(params![id, before], |r| r.get::<_, String>(0))?;
         for b in rows {
-            let m: Message = serde_json::from_str(&b?)?;
+            let Some(m) = Message::from_stored(&b?) else { continue };
             if let Some(c) = m.tool_calls.iter().find(|c| c.id == call) {
                 return Ok(Some(c.name.clone()));
             }

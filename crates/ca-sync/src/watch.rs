@@ -86,7 +86,7 @@ impl ChatSync {
         match self.arena.read_chat(&chat, since.as_deref(), stamp.as_deref(), 1).await {
             Ok(Some(r)) => {
                 self.scoped(r.scope_id.as_deref());
-                !r.unchanged && (!r.messages.is_empty() || r.fork)
+                !r.unchanged && (r.messages.iter().any(|m| crate::from_arena(m).is_some()) || r.fork)
             }
             _ => false,
         }

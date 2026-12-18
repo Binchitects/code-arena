@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ca_arena::ArenaError;
 use ca_arena::chats::{self, SyncRead};
 use ca_llm::{Message, Role};
 
@@ -39,6 +40,11 @@ pub struct Taken {
     pub rebuilt: bool,
     /// Lines to tell the person.
     pub said: Vec<String>,
+    /// How many of the web's messages could not be shown (no id, no role, nothing to read them by).
+    pub skipped: usize,
+    /// Why the web chat could not be read, in plain words, when Arena answered with something that is not a chat (not
+    /// when it is out of reach, or the chat is gone: those have their own words).
+    pub problem: Option<String>,
 }
 
 impl Taken {
@@ -65,6 +71,7 @@ impl ChatSync {
         let mut taken = Taken::default();
         let mut pending = self.take_behind();
         loop {
+            let had = self.store.lock().ok().and_then(|s| s.last_sent(&self.session).ok().flatten());
             let read = match pending.take() {
                 Some(r) => r,
                 None => {
@@ -74,6 +81,10 @@ impl ChatSync {
                         let stamp = s.chat_link(&self.session).ok().and_then(|l| l.stamp);
                         (since, stamp)
                     };
+                    // The first read of a run goes without the stamp: Arena answers "nothing moved" to a stamp it
+                    // knows whatever the messages asked for, and a session that stopped short in an older version
+                    // (the stamp kept before its last pages came) would never go on.
+                    let stamp = if self.first_read.swap(false, Ordering::AcqRel) { None } else { stamp };
                     // Asked with the stamp only while nothing is waiting here: a fresh read otherwise.
                     // Given up when another part of Code Arena finds meanwhile that Arena does not answer.
                     let read = tokio::select! {
@@ -92,6 +103,11 @@ impl ChatSync {
                             self.gone();
                             return taken;
                         }
+                        Err(ArenaError::Parse { message, .. }) => {
+                            taken.problem =
+                                Some(format!("Arena's answer was not a chat that could be read ({message})"));
+                            return self.told(taken);
+                        }
                         Err(_) => return taken,
                     }
                 }
@@ -101,15 +117,39 @@ impl ChatSync {
                 return taken;
             }
             let more = read.more;
+            taken.skipped += read.skipped;
+            let added = taken.added.len();
             if !self.write_in(&read, &mut taken) {
                 break;
             }
             if !more {
                 break;
             }
+            // Pages go on after the last message kept: a page that kept nothing (an old Arena that ignores the
+            // paging, messages that are not read) would be asked for again for ever.
+            let now = self.store.lock().ok().and_then(|s| s.last_sent(&self.session).ok().flatten());
+            if now == had && taken.added.len() == added && !read.fork {
+                break;
+            }
         }
         // What waited here goes after what came in.
         self.poke();
+        self.told(taken)
+    }
+
+    /// Says once, in plain words, that some of the web chat's messages could not be shown.
+    fn told(&self, taken: Taken) -> Taken {
+        if taken.skipped > 0 && !self.told_skipped.swap(true, Ordering::AcqRel) {
+            let n = taken.skipped;
+            (self.notice)(
+                false,
+                if n == 1 {
+                    "1 message of this web chat could not be shown here: the rest is.".into()
+                } else {
+                    format!("{n} messages of this web chat could not be shown here: the rest are.")
+                },
+            );
+        }
         taken
     }
 
@@ -175,7 +215,12 @@ impl ChatSync {
             taken.rebuilt = true;
         }
         for m in &read.messages {
-            let (Some(arena), Some(msg)) = (&m.id, from_arena(m)) else { continue };
+            let (Some(arena), Some(msg)) = (&m.id, from_arena(m)) else {
+                if !crate::convert::unread_role(&m.role) {
+                    taken.skipped += 1;
+                }
+                continue;
+            };
             if s.seq_by_arena(id, arena).ok().flatten().is_some() {
                 continue;
             }
@@ -203,7 +248,9 @@ impl ChatSync {
                 taken.rebuilt = true;
             }
         }
-        let _ = s.set_chat_stamp(id, Some(&read.stamp));
+        // The stamp says the session has all of the chat: not while pages are still to come (a read with it would be
+        // answered "nothing moved", and they would never come).
+        let _ = s.set_chat_stamp(id, (!read.more).then_some(read.stamp.as_str()));
         true
     }
 
