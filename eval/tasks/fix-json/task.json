@@ -1,0 +1,1 @@
+{"id": "fix-json", "instruction": "config.json is not valid JSON. Make it valid without changing any key or value.", "check": "python3 -c \"import json; d=json.load(open('config.json')); assert d=={'name':'demo','ports':[80,443],'debug':False}\"", "timeout_s": 300, "max_turns": 15}

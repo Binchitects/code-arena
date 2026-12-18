@@ -1,0 +1,1 @@
+{"id": "rename-fn", "instruction": "Rename the function old_name to double everywhere in this folder (definition, imports and uses, including the comment). Keep the behaviour.", "check": "! grep -rq old_name . && python3 -c \"import b; assert b.run() == 42\"", "timeout_s": 300, "max_turns": 20}

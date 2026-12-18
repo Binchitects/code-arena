@@ -1,0 +1,5 @@
+{
+  "name": "demo",
+  "ports": [80, 443,],
+  "debug": false,
+}

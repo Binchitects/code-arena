@@ -117,6 +117,12 @@ struct Cli {
     /// its tool and subject only: an edit allowed by its path may write any content there.
     #[arg(long = "allow-once", value_name = "CALL", requires = "print")]
     allow_once: Option<String>,
+    /// With -p: end the run after N requests to the model. Exits 4 (limit), exit_reason "max_turns" in the result.
+    #[arg(long = "max-turns", value_name = "N", requires = "print", conflicts_with = "goal")]
+    max_turns: Option<usize>,
+    /// With -p: end the run after this many seconds. Exits 4 (limit), exit_reason "max_seconds" in the result.
+    #[arg(long = "max-seconds", value_name = "S", requires = "print")]
+    max_seconds: Option<u64>,
     /// Start the conversation in one of your chats in Arena: its number in /web's list, or its id.
     #[arg(long, value_name = "N|ID")]
     web: Option<String>,
@@ -375,6 +381,8 @@ struct Common {
     web: Option<String>,
     goal: Option<String>,
     allow_once: Option<String>,
+    max_turns: Option<usize>,
+    max_seconds: Option<u64>,
 }
 
 fn cli_opts(c: &Common) -> session::Opts {
@@ -462,6 +470,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         web: cli.web,
         goal: cli.goal,
         allow_once: cli.allow_once,
+        max_turns: cli.max_turns,
+        max_seconds: cli.max_seconds,
     };
     match cli.command {
         Some(Command::Login { provider, kind, url, user, gateway, ca }) => {
@@ -636,6 +646,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                         carry_plan: cli_common.carry_plan,
                         goal: cli_common.goal.clone(),
                         allow_once: cli_common.allow_once.clone(),
+                        max_turns: cli_common.max_turns,
+                        max_seconds: cli_common.max_seconds,
                     },
                 )
                 .await
