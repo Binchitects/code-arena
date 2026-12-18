@@ -37,6 +37,7 @@ mod ide_lsp;
 mod ide_matchers;
 mod ide_media;
 mod ide_memory;
+mod ide_metrics;
 mod ide_notebook;
 mod ide_places;
 mod ide_plan;
