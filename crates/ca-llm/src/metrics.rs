@@ -27,7 +27,7 @@ pub struct Timing {
 }
 
 /// A generation shorter than this says nothing of speed (a tool call written in one chunk).
-const SHORTEST_GENERATION_MS: u64 = 20;
+pub const SHORTEST_GENERATION_MS: u64 = 20;
 
 impl Timing {
     /// One call's: `total` is the attempt that answered, `first` where its first token came and `think` how long its
@@ -148,6 +148,26 @@ mod tests {
         assert_eq!((t.calls, t.first_token_ms(), t.gen_ms, t.gen_tokens), (2, Some(750), 3500, 150));
         assert_eq!((t.think_ms, t.think_tokens, t.retries), (300, 20, 1));
         assert_eq!(Timing::default().first_token_ms(), None);
+    }
+
+    #[test]
+    fn a_provider_that_says_no_reasoning_count_leaves_no_thinking_fields_and_a_cached_answer_no_speed() {
+        // Thinking streamed but the provider counted none: the time is kept, the tokens are not invented.
+        let mut u = serde_json::json!({"ms": 3000});
+        Timing::of_call(ms(3000), Some(ms(500)), Some(ms(400)), 100, 0, 0).put(&mut u);
+        assert_eq!(u["think_ms"], 400);
+        assert!(u.get("think_tokens").is_none(), "{u}");
+        // An answer replayed from a cache streams nothing a first token could be told of: no speed, no fields.
+        let mut cached = serde_json::json!({"ms": 40});
+        Timing::of_call(ms(40), None, None, 100, 0, 0).put(&mut cached);
+        assert_eq!(cached, serde_json::json!({"ms": 40}));
+    }
+
+    #[test]
+    fn a_generation_just_over_the_floor_is_a_speed_and_just_under_it_is_not() {
+        let at = |took: u64| Timing::of_call(ms(100 + took), Some(ms(100)), None, 10, 0, 0).tokens_per_second();
+        assert_eq!(at(SHORTEST_GENERATION_MS - 1), None);
+        assert_eq!(at(SHORTEST_GENERATION_MS), Some(500.0));
     }
 
     #[test]

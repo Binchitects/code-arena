@@ -54,10 +54,8 @@ impl Totals {
             self.first_ms += n("first_ms");
             self.gen_ms += n("gen_ms");
             self.gen_tokens += n("gen_tokens");
-            let rate = u["tok_s"].as_f64().or_else(|| {
-                (n("gen_ms") > 0 && n("gen_tokens") > 0).then(|| n("gen_tokens") as f64 * 1000.0 / n("gen_ms") as f64)
-            });
-            self.rates.extend(rate.filter(|r| *r > 0.0));
+            let rate = u["tok_s"].as_f64().or_else(|| rate_of(n("gen_tokens"), n("gen_ms")));
+            self.rates.extend(rate.filter(|r| r.is_finite() && *r > 0.0));
         }
     }
 
@@ -68,7 +66,7 @@ impl Totals {
 
     /// Tokens a second over all the writing measured (not the mean of the turns' rates).
     pub fn tokens_per_second(&self) -> Option<f64> {
-        (self.gen_ms > 0 && self.gen_tokens > 0).then(|| self.gen_tokens as f64 * 1000.0 / self.gen_ms as f64)
+        rate_of(self.gen_tokens, self.gen_ms)
     }
 
     /// The median of the turns' rates.
@@ -109,6 +107,12 @@ impl Totals {
     }
 }
 
+/// Tokens a second over a generation time: none for no tokens or a time too short to say a speed (the same floor a
+/// call is measured with, so a turn that kept no `tok_s` is not given a speed the call itself would not have).
+fn rate_of(tokens: u64, gen_ms: u64) -> Option<f64> {
+    (gen_ms >= ca_llm::metrics::SHORTEST_GENERATION_MS && tokens > 0).then(|| tokens as f64 * 1000.0 / gen_ms as f64)
+}
+
 /// The `p`th percentile (nearest rank) of some rates; none for none.
 fn percentile(rates: &[f64], p: usize) -> Option<f64> {
     if rates.is_empty() {
@@ -143,10 +147,22 @@ pub fn project_mark(folder: &str) -> String {
     d.iter().take(4).map(|b| format!("{b:02x}")).collect()
 }
 
+/// A model's name as the stats keep it. A model served from a file may be named by its path: only the file's name
+/// is kept, so no folder of the person's is in an export.
+pub fn model_name(name: &str) -> String {
+    let b = name.as_bytes();
+    let drive = b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\');
+    let pathlike = name.starts_with(['/', '~', '.', '\\']) || name.contains('\\') || drive;
+    if !pathlike {
+        return name.to_string();
+    }
+    name.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("model").to_string()
+}
+
 pub fn report(turns: &[TurnUsage], tool_calls: u64) -> Report {
     let mut r = Report { tool_calls, ..Report::default() };
     for t in turns {
-        let model = t.usage["model"].as_str().filter(|m| !m.is_empty()).unwrap_or(&t.model).to_string();
+        let model = model_name(t.usage["model"].as_str().filter(|m| !m.is_empty()).unwrap_or(&t.model));
         let day = day_of(t.at);
         r.total.add(&t.usage);
         r.days.entry(day.clone()).or_default().add(&t.usage);
@@ -270,6 +286,9 @@ pub fn render_text(r: &Report, projects: bool) -> String {
     out.join("\n")
 }
 
+/// The JSON export's version: it changes only when a key is renamed or taken away (a key added does not change it).
+pub const EXPORT_VERSION: u32 = 1;
+
 /// The JSON export: numbers, days, models and project marks only.
 pub fn render_json(r: &Report) -> String {
     let group = |m: &BTreeMap<String, Totals>, key: &str| -> Vec<Value> {
@@ -291,7 +310,7 @@ pub fn render_json(r: &Report) -> String {
         })
         .collect();
     let v = json!({
-        "total": r.total.to_json(), "tool_calls": r.tool_calls,
+        "version": EXPORT_VERSION, "total": r.total.to_json(), "tool_calls": r.tool_calls,
         "by_day": group(&r.days, "day"), "by_model": group(&r.models, "model"), "by_project": projects,
     });
     serde_json::to_string_pretty(&v).unwrap_or_default()
@@ -300,7 +319,7 @@ pub fn render_json(r: &Report) -> String {
 /// The CSV export: a row for each day, model and project mark.
 pub fn render_csv(r: &Report) -> String {
     let mut out = String::from(
-        "day,model,project,turns,ms,work_ms,wait_ms,tools_ms,prompt,cached,completion,cost,first_token_ms,gen_ms,gen_tokens,tok_s,think_ms,think_tokens\n",
+        "day,model,project,turns,ms,work_ms,wait_ms,tools_ms,prompt,cached,completion,cost,first_token_ms,gen_ms,gen_tokens,tok_s,think_ms,think_tokens,measured_turns,tok_s_median,tok_s_p95,retries\n",
     );
     let cell = |v: Option<String>| v.unwrap_or_default();
     for ((day, model, project), t) in &r.rows {
@@ -310,7 +329,7 @@ pub fn render_csv(r: &Report) -> String {
             model.clone()
         };
         out.push_str(&format!(
-            "{day},{model},{project},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{day},{model},{project},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             t.turns,
             t.ms,
             t.work_ms(),
@@ -325,7 +344,11 @@ pub fn render_csv(r: &Report) -> String {
             t.gen_tokens,
             cell(t.tokens_per_second().map(|v| format!("{v:.1}"))),
             t.think_ms,
-            t.think_tokens
+            t.think_tokens,
+            t.measured,
+            cell(t.rate_median().map(|v| format!("{v:.1}"))),
+            cell(t.rate_p95().map(|v| format!("{v:.1}"))),
+            t.retries
         ));
     }
     out
@@ -514,6 +537,92 @@ mod tests {
         assert!(rows.iter().any(|l| l.starts_with("1970-01-02,qwen,") && l.contains(",10.0,")), "{csv}");
         assert_eq!(project_mark("/w"), project_mark("/w"));
         assert_ne!(project_mark("/w"), project_mark("/x"));
+    }
+
+    #[test]
+    fn a_turn_with_no_kept_speed_is_given_none_for_a_generation_too_short_to_say_one() {
+        let mut t = Totals::default();
+        t.add(&json!({"gen_ms": 5, "gen_tokens": 50}));
+        assert_eq!((t.rate_median(), t.rate_p95(), t.tokens_per_second()), (None, None, None));
+        t.add(&json!({"gen_ms": 0, "gen_tokens": 50}));
+        t.add(&json!({"gen_ms": 1000, "gen_tokens": 0}));
+        t.add(&json!({"gen_ms": 1000, "gen_tokens": 10, "tok_s": f64::NAN}));
+        assert_eq!(t.rate_median(), Some(10.0));
+        assert_eq!((t.measured, t.turns), (4, 4));
+    }
+
+    #[test]
+    fn a_model_named_by_a_path_is_kept_by_its_file_name_and_a_vendors_name_as_it_is() {
+        for (given, kept) in [
+            ("qwen/qwen3-coder", "qwen/qwen3-coder"),
+            ("deepseek-r1:7b", "deepseek-r1:7b"),
+            ("/home/me/models/llama.gguf", "llama.gguf"),
+            ("~/models/llama.gguf", "llama.gguf"),
+            ("./llama.gguf", "llama.gguf"),
+            ("C:\\Users\\me\\llama.gguf", "llama.gguf"),
+            ("C:/Users/me/llama.gguf", "llama.gguf"),
+            ("/", "model"),
+        ] {
+            assert_eq!(model_name(given), kept, "{given}");
+        }
+        let r = report(&[turn("/w", DAY, json!({"ms": 1, "model": "/home/me/private/x.gguf"}))], 0);
+        assert!(!render_json(&r).contains("/home/me") && !render_csv(&r).contains("private"));
+    }
+
+    #[test]
+    fn the_exports_have_a_fixed_set_of_keys_and_columns() {
+        let r = sample();
+        let v: Value = serde_json::from_str(&render_json(&r)).expect("json");
+        let keys = |v: &Value| {
+            let mut k = v.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+            k.sort_unstable();
+            k
+        };
+        assert_eq!(keys(&v), ["by_day", "by_model", "by_project", "tool_calls", "total", "version"]);
+        assert_eq!(v["version"], EXPORT_VERSION);
+        let want = [
+            "cached",
+            "completion",
+            "cost",
+            "first_token_ms",
+            "gen_ms",
+            "gen_tokens",
+            "measured_turns",
+            "ms",
+            "prompt",
+            "retries",
+            "think_ms",
+            "think_tokens",
+            "thinking_percent",
+            "tok_s",
+            "tok_s_median",
+            "tok_s_p95",
+            "tools_ms",
+            "turns",
+            "wait_ms",
+            "work_ms",
+        ];
+        assert_eq!(keys(&v["total"]), want);
+        let mut group = want.to_vec();
+        group.push("day");
+        group.sort_unstable();
+        assert_eq!(keys(&v["by_day"][0]), group);
+        let csv = render_csv(&r);
+        assert_eq!(
+            csv.lines().next(),
+            Some(
+                "day,model,project,turns,ms,work_ms,wait_ms,tools_ms,prompt,cached,completion,cost,first_token_ms,gen_ms,gen_tokens,tok_s,think_ms,think_tokens,measured_turns,tok_s_median,tok_s_p95,retries"
+            )
+        );
+        let width = csv.lines().next().map_or(0, |h| h.split(',').count());
+        assert!(csv.lines().all(|l| l.split(',').count() == width), "{csv}");
+        // A day with a first row measured: golden cells.
+        assert!(
+            csv.lines().any(|l| l
+                == "1970-01-02,qwen,{MARK},1,10000,10000,0,0,100,0,40,,500,4000,40,10.0,0,0,1,10.0,10.0,0"
+                    .replace("{MARK}", &project_mark("/home/me/secret-project"))),
+            "{csv}"
+        );
     }
 
     #[test]
