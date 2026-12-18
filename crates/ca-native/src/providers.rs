@@ -20,7 +20,6 @@ use floem::views::{Decorators, dyn_stack, h_stack, label, scroll, v_stack};
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
 
-use crate::agent::slots;
 use crate::commands::{self, command};
 use crate::layers::{self, Place};
 use crate::menus::{self, Menu};
