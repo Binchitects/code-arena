@@ -587,6 +587,9 @@ fn print_result(
         "steps": counts.map(|c| c.0),
         "tool_calls": counts.map(|c| c.1),
     });
+    if crate::bench::on() {
+        body["benchmark"] = crate::bench::record();
+    }
     if output == OutputFormat::StreamJson {
         body["type"] = json!("result");
     }

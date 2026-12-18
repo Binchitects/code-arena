@@ -3,6 +3,7 @@
 mod account;
 mod app;
 mod automation;
+mod bench;
 mod chat;
 mod checklist;
 mod commit;
@@ -123,6 +124,10 @@ struct Cli {
     /// With -p: end the run after this many seconds. Exits 4 (limit), exit_reason "max_seconds" in the result.
     #[arg(long = "max-seconds", value_name = "S", requires = "print")]
     max_seconds: Option<u64>,
+    /// With -p: benchmark mode. No web tools, no memory, no Arena sync, no update check; CODE_ARENA_SEED and
+    /// CODE_ARENA_TEMPERATURE go to the model where its provider takes them (CODE_ARENA_BENCHMARK=1 does the same).
+    #[arg(long, requires = "print")]
+    benchmark: bool,
     /// Start the conversation in one of your chats in Arena: its number in /web's list, or its id.
     #[arg(long, value_name = "N|ID")]
     web: Option<String>,
@@ -454,6 +459,7 @@ fn end_on_hang_up() {
 
 async fn go(cli: Cli) -> anyhow::Result<i32> {
     let mut app = app::App::load(None)?;
+    bench::set(cli.benchmark);
     let cli_common = Common {
         print: cli.print,
         prompt: cli.prompt,
