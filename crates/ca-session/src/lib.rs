@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod legacy;
 mod spill;
 pub use spill::{SpillPolicy, SpillReport};
 
@@ -156,13 +157,19 @@ const ADDED: &[(&str, &str, &str)] = &[
     // A result past `SPILL_BYTES`: the file in `results/` beside the store that holds it, its row's text then a
     // line saying where it is (what a build before it reads), so the store stays small and a read of it is a page.
     ("results", "file", "TEXT"),
+    // Where a session came from when it was not begun here: `dotnet 7.8.3` (the older .NET Code Arena's, brought
+    // over by `code-arena import legacy`). Absent for a session begun here.
+    ("sessions", "origin", "TEXT"),
 ];
 
 /// A kept result past this goes to a file of its own beside the store, not into its row.
 pub const SPILL_BYTES: usize = 8 * 1024 * 1024;
 
 /// What `add_missing` adds beside the columns: their index.
-const ADDED_INDEXES: &str = "CREATE INDEX IF NOT EXISTS results_by_text ON results(session, len, hash);";
+const ADDED_INDEXES: &str = "CREATE INDEX IF NOT EXISTS results_by_text ON results(session, len, hash);
+-- Each old session brought over, by its source (`dotnet:<file's name>`): brought over once, whatever happens to the
+-- session after (a session the person deletes is not brought again).
+CREATE TABLE IF NOT EXISTS imports (source TEXT PRIMARY KEY, session TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;";
 
 /// Writes `text` to a file only its owner reads (it is a tool's output, which may hold secrets).
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
@@ -423,6 +430,15 @@ pub struct ModelView {
     pub messages: Vec<Message>,
 }
 
+/// What bringing an old session over came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Imported {
+    /// Written, under this id.
+    New(String),
+    /// Brought over before, as this session (which may be gone since).
+    Already(String),
+}
+
 pub struct Store {
     db: Connection,
 }
@@ -480,7 +496,123 @@ impl Store {
     pub fn in_memory() -> Result<Self> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(CREATE)?;
+        add_missing(&db)?;
         Ok(Self { db })
+    }
+
+    /// An old session (the .NET Code Arena's) written as a session of this store, in one transaction, with its own
+    /// times (so that it is listed where it belongs, not as new), its compactions, its tokens and ratings. `source`
+    /// names it (`dotnet:<file>`): one already brought over is not brought again, whatever became of it. It is kept
+    /// apart from Arena (`chat_off`) so that bringing it over sends nothing; the chat it was kept with, and the ids
+    /// Arena had of its messages, are kept so that turning the sync on again continues that chat.
+    pub fn import_legacy(&self, source: &str, folder: &str, mode: &str, s: &legacy::LegacySession) -> Result<Imported> {
+        self.write(|db| {
+            if let Some(id) = db
+                .query_row("SELECT session FROM imports WHERE source = ?1", [source], |r| r.get::<_, String>(0))
+                .optional()?
+            {
+                return Ok(Imported::Already(id));
+            }
+            // The old id when it is free (it says when the session began), else one of today's.
+            let free = |db: &Connection, id: &str| -> Result<bool> {
+                Ok(db.query_row("SELECT COUNT(*) FROM sessions WHERE id = ?1", [id], |r| r.get::<_, i64>(0))? == 0)
+            };
+            let id = if !s.id.is_empty() && free(db, &s.id)? {
+                s.id.clone()
+            } else {
+                let mut id = insert_session(db, folder, &s.model, mode)?;
+                db.execute("DELETE FROM sessions WHERE id = ?1", [&id])?;
+                while !free(db, &id)? {
+                    id.push('i');
+                }
+                id
+            };
+            let title = s.messages.iter().find(|m| m.begins_turn).map(|m| title_of(&m.message.content)).unwrap_or_default();
+            let origin = format!("dotnet{}", s.version.as_deref().map(|v| format!(" {v}")).unwrap_or_default());
+            let linked = s.chat.is_some();
+            db.execute(
+                "INSERT INTO sessions (id, folder, title, model, mode, created, updated, chat, chat_off, origin)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9)",
+                params![id, folder, title, s.model, mode, s.created, s.updated, s.chat, origin],
+            )?;
+            let (mut turn, mut count) = (0i64, 0i64);
+            // What each turn used goes on its last answer: the sum of its requests'.
+            struct Used<'a> {
+                last: i64,
+                list: Vec<(&'a legacy::Usage, Option<&'a str>)>,
+            }
+            let mut used: std::collections::BTreeMap<i64, Used> = std::collections::BTreeMap::new();
+            for m in &s.messages {
+                if m.begins_turn {
+                    turn += 1;
+                } else {
+                    turn = turn.max(1);
+                }
+                let role = serde_json::to_value(m.message.role)?.as_str().unwrap_or("user").to_string();
+                let rating = m.rating.as_ref().map(|r| r.to_string());
+                let details = match m.kind.as_deref() {
+                    Some("note") => Some(r#"{"note":true}"#.to_string()),
+                    Some("meanwhile") => Some(r#"{"takenIn":true}"#.to_string()),
+                    _ => None,
+                };
+                let arena = m.arena.as_ref().filter(|_| linked);
+                db.execute(
+                    "INSERT INTO messages (session, seq, turn, role, body, at, arena, rating, rating_sent, details)
+                       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)",
+                    params![id, count, turn, role, serde_json::to_string(&m.message)?, m.at, arena, rating, details],
+                )?;
+                if !m.message.content.is_empty() {
+                    db.execute(
+                        "INSERT INTO messages_text (text, session, seq) VALUES (?1, ?2, ?3)",
+                        params![m.message.content, id, count],
+                    )?;
+                }
+                if m.message.role == ca_llm::Role::Assistant {
+                    let entry = used.entry(turn).or_insert(Used { last: count, list: Vec::new() });
+                    entry.last = count;
+                    if let Some(u) = &m.usage {
+                        entry.list.push((u, m.model.as_deref()));
+                    }
+                }
+                count += 1;
+            }
+            for u in used.values().filter(|u| !u.list.is_empty()) {
+                db.execute(
+                    "UPDATE messages SET usage = ?3 WHERE session = ?1 AND seq = ?2",
+                    params![id, u.last, legacy::turn_usage(&u.list).to_string()],
+                )?;
+            }
+            for (through, summary) in &s.compactions {
+                db.execute(
+                    "INSERT OR REPLACE INTO compactions (session, through, summary, at, sent) VALUES (?1, ?2, ?3, ?4, 1)",
+                    params![id, through, summary, s.messages.get(*through as usize).map_or(s.updated, |m| m.at)],
+                )?;
+            }
+            db.execute("UPDATE sessions SET messages = ?2, turns = ?3 WHERE id = ?1", params![id, count, turn])?;
+            db.execute("INSERT INTO imports (source, session, at) VALUES (?1, ?2, ?3)", params![source, id, now()])?;
+            Ok(Imported::New(id))
+        })
+    }
+
+    /// The sources already brought over (`import_legacy`), whatever became of their sessions.
+    pub fn imported_sources(&self) -> Result<std::collections::HashSet<String>> {
+        let mut q = self.db.prepare("SELECT source FROM imports")?;
+        Ok(q.query_map([], |r| r.get::<_, String>(0))?.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Where a session came from, when it was not begun here (`dotnet 7.8.3`).
+    pub fn origin(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row("SELECT origin FROM sessions WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten())
+    }
+
+    /// The sessions of the store that were brought over, with where from.
+    pub fn origins(&self) -> Result<std::collections::HashMap<String, String>> {
+        let mut q = self.db.prepare("SELECT id, origin FROM sessions WHERE origin IS NOT NULL")?;
+        Ok(q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<std::result::Result<_, _>>()?)
     }
 
     /// A new session in `folder`. Its id says when it began (`20261126-091530-3f2a1c`).
