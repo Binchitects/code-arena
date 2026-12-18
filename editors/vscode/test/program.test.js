@@ -54,13 +54,16 @@ test("the real file test: a folder called code-arena on PATH is not a program", 
   const os = require("node:os");
   const { nodeFindProgram, isFile } = require("../out/node-host.js");
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "ca-find-"));
-  fs.mkdirSync(path.join(d, "dir", "code-arena"), { recursive: true });
+  // The finder is asked for this machine's own platform: on Windows it looks for code-arena.exe and splits PATH at
+  // ";" (a ":" would cut "C:\..."), so the files, the name and the separator here follow the platform that runs.
+  const exe = process.platform === "win32" ? "code-arena.exe" : "code-arena";
+  fs.mkdirSync(path.join(d, "dir", exe), { recursive: true });
   fs.mkdirSync(path.join(d, "file"));
-  fs.writeFileSync(path.join(d, "file", "code-arena"), "x");
-  assert.equal(isFile(path.join(d, "dir", "code-arena")), false);
-  assert.equal(isFile(path.join(d, "file", "code-arena")), true);
-  const found = nodeFindProgram("", "linux", { PATH: `${path.join(d, "dir")}:${path.join(d, "file")}` });
-  assert.equal(found && found.path, path.join(d, "file", "code-arena"));
+  fs.writeFileSync(path.join(d, "file", exe), "x");
+  assert.equal(isFile(path.join(d, "dir", exe)), false);
+  assert.equal(isFile(path.join(d, "file", exe)), true);
+  const found = nodeFindProgram("", process.platform, { PATH: [path.join(d, "dir"), path.join(d, "file")].join(path.delimiter) });
+  assert.equal(found && found.path, path.join(d, "file", exe));
 });
 
 test("version contract: the oldest driver is a declared constant, and older ones are told apart", () => {
