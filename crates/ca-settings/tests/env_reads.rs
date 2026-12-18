@@ -31,6 +31,9 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/tests/sandbox_hide.rs", "std::env::var(\"SAFE_TESTS_REQUIRED\")"),
     ("ca-cli/src/ide_files.rs", "std::env::var_os(\"PATH\")"),
     ("ca-cli/src/ide_format.rs", "std::env::var_os(\"PATH\")"),
+    // Where the older .NET Code Arena kept its chats: its own variables (XDG_DATA_HOME, LOCALAPPDATA, CODE_ARENA_HOME,
+    // ARENA_CODE_HOME), read only to find those files, which are not a setting of this program.
+    ("ca-cli/src/import_legacy.rs", "std::env::var_os(k)"),
     // Windows' own command shell, the last a terminal falls back to there.
     ("ca-cli/src/ide_files.rs", "std::env::var(\"COMSPEC\")"),
     // Windows' own folder, where Hyper-V's PowerShell module is looked for: the system's business, not a setting.

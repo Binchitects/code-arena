@@ -1,0 +1,6 @@
+{"type":"session","id":"20261202-120000-e5e5e5","cwd":"/synthetic/project-b","model":"synthetic-model","created":"2026-12-02T12:00:00+00:00","version":"8.0.0"}
+{"type":"message","at":"2026-12-02T12:00:01+00:00","n":0,"message":{"role":"user","content":"A synthetic question before damage."}}
+damaged line that is not json
+{"type":"message","at":"2026-12-02T12:00:02+00:00","n":1,"message":"not an object"}
+{"type":"message","at":"2026-12-02T12:00:03+00:00","n":2,"message":{"role":"assistant","content":"A synthetic answer after damage."}}
+{"type":"message","at":"2026-12-02T12:00:04+00:00","n":3,"message":{"role":"user","content":"cut short

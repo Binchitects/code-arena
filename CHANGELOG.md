@@ -72,6 +72,14 @@ Sections used:
 
 ### :bug: Bugs fixed
 
+- **Chats of the older .NET Code Arena (the one released with Arena 5.x to 8.x, before this program) load in Code
+  Arena 2.0.** `code-arena import legacy` (`--from FOLDER_OR_FILE`, `--dry-run`) reads the old data folder's
+  `sessions/*.jsonl` and brings each chat over as a session with its whole history (messages, tool calls and their
+  results, pictures, thinking, tokens, ratings, compactions), its own times and its folder, so that it is listed,
+  searched, opened and resumed like any other, with any model. The old files are only read; a chat comes over once;
+  a message or line that cannot be read is left out and counted, never the chat. The terminal says once that old chats
+  were found, and the IDE (the window, the web page, and the VS Code extension with a notification and **Bring Over
+  Older Chats…**) offers to bring them over; nothing is imported or sent to Arena unasked. See docs/import-legacy.md.
 - **Benchmark mode read this machine's memory into the prompt** during its development; it does not. Schedule
   webhooks follow no redirect and refuse a name that resolves to this machine or a private address.
 - **Older chats and sessions load whole.** A web chat of more than 200 messages stopped at the first 200 (Arena

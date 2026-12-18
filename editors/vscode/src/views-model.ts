@@ -9,7 +9,7 @@ const TYPE_RE = /^\{\s*(?:"to_face"\s*:\s*\d{1,9}\s*,\s*)?"type"\s*:\s*"([a-z_]+
 /** Lines this large are not parsed for a view (a `state` with a very long thread is the page's to read). */
 const MAX_PARSE = 16 * 1024 * 1024;
 
-const WATCHED = new Set(["state", "status", "projects", "sessions", "tools", "servers", "plugins", "hooks", "turn_start", "turn_end", "project_needed", "notice", "session_found", "tool_settings"]);
+const WATCHED = new Set(["state", "status", "projects", "sessions", "tools", "servers", "plugins", "hooks", "turn_start", "turn_end", "project_needed", "notice", "session_found", "tool_settings", "legacy_found", "legacy_done"]);
 
 /** The kind of a driver line when a view reads it, else null. */
 export function watchedType(line: string): string | null {
@@ -17,7 +17,7 @@ export function watchedType(line: string): string | null {
   return m && WATCHED.has(m[1]) ? m[1] : null;
 }
 
-export type Kind = "gate" | "toolinfo" | "projects" | "sessions" | "tools" | "servers" | "plugins" | "hooks" | "mode" | "found";
+export type Kind = "gate" | "toolinfo" | "projects" | "sessions" | "tools" | "servers" | "plugins" | "hooks" | "mode" | "found" | "legacy";
 
 /** What a line tells the views: which data changed, and what to ask the driver for again. */
 export interface Update {
@@ -42,6 +42,14 @@ export interface SessionItem {
   messages: number;
   chat: boolean;
   current: boolean;
+  /** Brought over from the older .NET Code Arena (`code-arena import legacy`). */
+  imported: boolean;
+}
+/** Old chats waiting to be brought over: how many, the words to say, and whether the driver is offering them (`offer`: unasked). */
+export interface LegacyOffer {
+  count: number;
+  said: string;
+  offer: boolean;
 }
 export interface ToolGroup {
   id: string;
@@ -118,6 +126,9 @@ export class ViewModel {
   projects: { items: ProjectItem[] | null; problem: string | null; suggested: string | null; canCreate: boolean } | null = null;
   sessions: SessionItem[] | null = null;
   found: { words: string; items: Found[] } | null = null;
+  /** Chats of the older .NET Code Arena that wait to be brought over (null: none, or not said), and the words of the last report. */
+  legacy: LegacyOffer | null = null;
+  legacyDone: string | null = null;
   tools: ToolGroup[] | null = null;
   servers: ServerItem[] | null = null;
   plugins: PluginItem[] | null = null;
@@ -153,6 +164,11 @@ export class ViewModel {
         this.projectField(m.project, u);
         u.changed.add("mode");
         u.ask.add("sessions");
+        if (obj(m.legacy_chats).said !== undefined && str(obj(m.legacy_chats).said) !== "") {
+          const l = obj(m.legacy_chats);
+          this.legacy = { count: num(l.count), said: str(l.said), offer: true };
+          u.changed.add("legacy");
+        }
         break;
       case "status":
         this.running = m.running === true;
@@ -202,10 +218,23 @@ export class ViewModel {
         this.sessions = arr(m.items).flatMap((x) => {
           const o = obj(x);
           return typeof o.id === "string" && o.id !== ""
-            ? [{ id: o.id, title: str(o.title), days: num(o.days), messages: num(o.messages), chat: o.chat === true, current: o.current === true }]
+            ? [{ id: o.id, title: str(o.title), days: num(o.days), messages: num(o.messages), chat: o.chat === true, current: o.current === true, imported: o.imported === true }]
             : [];
         });
         u.changed.add("sessions");
+        break;
+      case "legacy_found": {
+        const said = str(m.said);
+        this.legacy = num(m.count) > 0 && said ? { count: num(m.count), said, offer: m.offer === true } : null;
+        u.changed.add("legacy");
+        break;
+      }
+      case "legacy_done":
+        this.legacy = null;
+        this.legacyDone = str(m.said) || "The chats were brought over.";
+        // The sessions brought over are in the list now.
+        if (m.dry_run !== true && num(m.imported) > 0) u.ask.add("sessions");
+        u.changed.add("legacy");
         break;
       case "session_found":
         this.found = {
@@ -321,6 +350,7 @@ export const VIEW_COMMAND_IDS = [
   "resumeSession",
   "searchSessions",
   "refreshSessions",
+  "importLegacy",
   "refreshTools",
   "chooseMode",
   "enableTool",

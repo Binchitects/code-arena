@@ -1098,6 +1098,11 @@ fn show_last_turns(p: &Prepared, ui: Ui) {
     }
 }
 
+/// ", from the older Code Arena" for a session brought over by `import legacy`.
+fn imported_tag(store: &ca_session::Store, id: &str) -> &'static str {
+    if store.origin(id).ok().flatten().is_some() { ", from the older Code Arena" } else { "" }
+}
+
 fn choose_session(app: &App, opts: &Opts) -> anyhow::Result<Resume> {
     let store = session::open_store(app)?;
     let folder = opts.cwd.clone().map(Ok).unwrap_or_else(std::env::current_dir)?;
@@ -1116,7 +1121,7 @@ fn choose_session(app: &App, opts: &Opts) -> anyhow::Result<Resume> {
             i + 1,
             app.ui.dim(&when),
             s.title,
-            app.ui.dim(&format!("({} messages)", s.messages))
+            app.ui.dim(&format!("({} messages{})", s.messages, imported_tag(&store, &s.id)))
         ));
     }
     let pick = ui::ask_line("Which one (a number, Enter for the newest)? ")?;
@@ -1347,10 +1352,12 @@ pub(crate) async fn command(
             offer_plan_left(p, ui);
         }
         "/resume" if rest.is_empty() => {
-            let list = p.store.lock().map_err(|_| anyhow::anyhow!("the store"))?.list(&p.folder, 20)?;
-            for s in list {
-                ui.say(&format!("{}  {}  {}", s.id, s.title, ui.dim(&format!("({} messages)", s.messages))));
+            let store = p.store.lock().map_err(|_| anyhow::anyhow!("the store"))?;
+            for s in store.list(&p.folder, 20)? {
+                let tag = imported_tag(&store, &s.id);
+                ui.say(&format!("{}  {}  {}", s.id, s.title, ui.dim(&format!("({} messages{tag})", s.messages))));
             }
+            drop(store);
             ui.say(&ui.dim("/resume ID switches to one."));
         }
         "/resume" => {

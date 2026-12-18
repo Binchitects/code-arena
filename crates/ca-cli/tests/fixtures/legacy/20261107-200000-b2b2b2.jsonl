@@ -1,0 +1,11 @@
+{"type":"session","id":"20261107-200000-b2b2b2","cwd":"/synthetic/project-a","model":"synthetic-model","created":"2026-11-07T20:00:00.0000000+00:00","version":"7.8.3"}
+{"type":"sync","conversation":"synthetic-chat-1"}
+{"type":"message","at":"2026-11-07T20:00:01.0000000+00:00","n":0,"message":{"role":"user","content":"Read the synthetic file."}}
+{"type":"message","at":"2026-11-07T20:00:05.0000000+00:00","n":1,"model":"synthetic-model","ms":3000,"usage":{"prompt":200,"cached":50,"completion":40},"context":{"files":10},"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"synthetic.txt\"}"}}]}}
+{"type":"message","at":"2026-11-07T20:00:06.0000000+00:00","n":2,"message":{"role":"tool","tool_call_id":"call_1","content":"synthetic file text"}}
+{"type":"message","at":"2026-11-07T20:00:09.0000000+00:00","n":3,"model":"synthetic-model","usage":{"prompt":260,"cached":60,"completion":20},"message":{"role":"assistant","content":"The file says synthetic."}}
+{"type":"message","at":"2026-11-07T20:01:00.0000000+00:00","from":"web","id":"web-4","n":4,"message":{"role":"user","content":"A synthetic follow-up from the web."}}
+{"type":"sent","sent":[[0,"arena-0"],[1,"arena-1"],[2,"arena-2"],[3,"arena-3"]],"summary":null}
+{"type":"rated","key":3,"rating":{"up":true}}
+{"type":"project","id":"synthetic-project","name":"Synthetic"}
+{"type":"tools","off":[],"loaded":["web"]}

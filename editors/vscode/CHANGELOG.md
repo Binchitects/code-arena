@@ -25,6 +25,9 @@
 - **Tools**: the permission mode (**Set Permission Mode…**), built-in tools, MCP servers with their tools and state
   (**Retry Server**), other tool groups and plugins (turn on and off), and hooks (read only).
 - A program that does not send a list is said so in the view, with a button to refresh.
+- **Chats of the older .NET Code Arena.** When the program finds them on the machine where your folder is, a notification
+  says how many and offers **Bring over** or **Not now** (said once); **Bring Over Older Chats…** (the Command Palette,
+  the Sessions menu) does it later. The sessions brought over say "older Code Arena" in the Sessions view.
 
 ## 1.8.1
 

@@ -21,6 +21,8 @@ import {
   items,
   jobOutput,
   lastOfQuestion,
+  legacyChats,
+  setLegacyChats,
   lastOfTurn,
   send,
   session,
@@ -1162,6 +1164,33 @@ export function App() {
       <Show when={vscode && hostStatus().state !== "ready"}>
         <div class="host-status" role="status">
           {hostStatus().text || (hostStatus().state === "starting" ? "Starting Code Arena…" : "Code Arena is not connected.")}
+        </div>
+      </Show>
+      <Show when={!vscode && (legacyChats().offer || legacyChats().done)}>
+        <div class="legacy-banner" role="status">
+          <Show when={legacyChats().offer}>
+            {(said) => (
+              <>
+                <span class="grow">{said()}</span>
+                <button class="small" onClick={() => send({ type: "legacy_import" })}>
+                  Bring over
+                </button>
+                <button class="quiet small" onClick={() => { setLegacyChats({ ...legacyChats(), offer: null }); send({ type: "legacy_dismiss" }); }}>
+                  Not now
+                </button>
+              </>
+            )}
+          </Show>
+          <Show when={!legacyChats().offer && legacyChats().done}>
+            {(said) => (
+              <>
+                <span class="grow">{said()}</span>
+                <button class="quiet small" aria-label="Close" onClick={() => setLegacyChats({ offer: null, done: null })}>
+                  Close
+                </button>
+              </>
+            )}
+          </Show>
         </div>
       </Show>
       <Show when={!vscode}>

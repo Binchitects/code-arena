@@ -18,7 +18,7 @@ const until = async (f, ms = 5000) => {
 const live = [];
 test.afterEach(async () => {
   await Promise.all(live.splice(0).map((e) => e.stop().catch(() => undefined)));
-  for (const k of ["FAKE_VIEWS", "FAKE_PROJECT", "FAKE_REQ_LOG"]) delete process.env[k];
+  for (const k of ["FAKE_VIEWS", "FAKE_PROJECT", "FAKE_REQ_LOG", "FAKE_LEGACY"]) delete process.env[k];
 });
 
 // ---- the model (pure) ----
@@ -473,4 +473,57 @@ test("a tool's own settings show on its leaf, read only; every node of every tre
     assert.ok(ids.length > 3, `${id}: ${ids.join(" ")}`);
     assert.equal(new Set(ids).size, ids.length, `${id}: ${ids.join(" ")}`);
   }
+});
+
+// ---- chats of the older .NET Code Arena ----
+
+test("the model reads the offer of the older Code Arena's chats, their report, and which sessions were brought over", () => {
+  const m = new ViewModel();
+  assert.equal(watchedType(face({ type: "legacy_found", count: 1 })), "legacy_found");
+  let u = m.apply(face({ type: "state", session: "s1", root: "proj", mode: "ask", running: false, legacy_chats: { count: 3, said: "Found 3 chats" } }));
+  assert.ok(u.changed.has("legacy"));
+  assert.deepEqual(m.legacy, { count: 3, said: "Found 3 chats", offer: true });
+  u = m.apply(face({ type: "legacy_found", count: 0 }));
+  assert.equal(m.legacy, null, "put away");
+  m.apply(face({ type: "legacy_found", count: 2, said: "Found 2 chats" }));
+  assert.deepEqual(m.legacy, { count: 2, said: "Found 2 chats", offer: false }, "asked for: not the driver's own offer");
+  u = m.apply(face({ type: "legacy_done", dry_run: false, imported: 2, said: "Brought over 2 chats (9 messages)." }));
+  assert.ok(u.changed.has("legacy") && u.ask.has("sessions"), "the list is asked again");
+  assert.equal(m.legacy, null);
+  assert.equal(m.legacyDone, "Brought over 2 chats (9 messages).");
+  m.apply(face({ type: "sessions", items: [{ id: "a", title: "T", days: 3, messages: 2, imported: true }, { id: "b", title: "U", days: 0, messages: 1 }] }));
+  assert.deepEqual(m.sessions.map((s) => s.imported), [true, false]);
+});
+
+test("the driver's own offer is made once, and closing it is Not now: nothing is brought over unasked", async () => {
+  const { f, sent } = await setup({ FAKE_PROJECT: "none", FAKE_LEGACY: "offer" });
+  await until(() => sent("legacy_dismiss").length === 1);
+  assert.match(f.infos[0], /Found 2 chats from the older Code Arena/);
+  assert.equal(sent("legacy_import").length, 0);
+  await f.cmds["codeArena.refreshSessions"]();
+  await until(() => sent("sessions").length >= 2);
+  assert.equal(f.infos.filter((i) => /Found 2 chats/.test(i)).length, 1, "said once, however many states follow");
+});
+
+test("the Command Palette's Bring Over Older Chats asks the driver, offers what waits, and brings it over when told to", async () => {
+  const { f, sent } = await setup({ FAKE_PROJECT: "none", FAKE_LEGACY: "offer" });
+  await until(() => sent("legacy_dismiss").length === 1);
+  f.answers.info.push("Bring over");
+  await f.cmds["codeArena.importLegacy"]();
+  await until(() => sent("legacy_import").length === 1);
+  await until(() => f.infos.some((i) => /Brought over 2 chats \(9 messages\)/.test(i)));
+  // The list is asked again for the sessions brought over, which say where they came from.
+  await until(() => sent("sessions").length >= 2);
+  const days = await f.kids("codeArena.sessions");
+  const yesterday = f.item("codeArena.sessions", (await f.kids("codeArena.sessions", days[1]))[0]);
+  assert.match(yesterday.description, /older Code Arena/);
+});
+
+test("the command says plainly when no old chats wait", async () => {
+  const { f, sent } = await setup({ FAKE_PROJECT: "none", FAKE_LEGACY: "none" });
+  await until(() => f.contexts["codeArena.sessionsState"] === "ok");
+  await f.cmds["codeArena.importLegacy"]();
+  await until(() => sent("legacy_scan").length === 1);
+  await until(() => f.infos.some((i) => /No chats of the older Code Arena/.test(i)));
+  assert.equal(sent("legacy_import").length, 0);
 });

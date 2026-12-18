@@ -765,6 +765,7 @@ macro_rules! listed {
             ide_harness,
             ide_import,
             ide_jobs,
+            ide_legacy,
             ide_lsp,
             ide_media,
             ide_memory,

@@ -8,7 +8,7 @@ function fakeVscode(opts = {}) {
   const clipboard = [], terminals = [], infos = [];
   const cmds = {}, listeners = {}, posted = [], warnings = [], executed = [], errors = [], updates = [], opened = [], contexts = {};
   const tree = { description: undefined };
-  const trees = {}, bars = [], quick = [], inputs = [], answers = { quick: [], input: [], warn: [] };
+  const trees = {}, bars = [], quick = [], inputs = [], answers = { quick: [], input: [], warn: [], info: [] };
   class Emitter { constructor() { const fns = []; this.fns = fns; this.event = (fn) => { fns.push(fn); return { dispose() {} }; }; } fire(d) { this.fns.slice().forEach((f) => f(d)); } dispose() {} }
   const msgHandlers = [];
   const out = { lines: [], appendLine(s) { this.lines.push(s); }, show() { this.shown = true; }, dispose() {} };
@@ -32,7 +32,7 @@ function fakeVscode(opts = {}) {
     window: {
       createOutputChannel: () => out,
       createTerminal: (o) => { const t = { o, sent: [], shown: false, show() { this.shown = true; }, sendText(text, nl) { this.sent.push([text, nl]); } }; terminals.push(t); return t; },
-      showInformationMessage: async (m) => { infos.push(m); return undefined; },
+      showInformationMessage: async (m, ...items) => { infos.push(m); return answers.info.length ? answers.info.shift() : undefined; },
       showWarningMessage: async (m, ...items) => { warnings.push(m); return answers.warn.length ? answers.warn.shift() : undefined; },
       showQuickPick: async (items, o) => { quick.push({ items, o }); const a = answers.quick.shift(); return a ? a(items) : undefined; },
       showInputBox: async (o) => { inputs.push(o); return answers.input.shift(); },
