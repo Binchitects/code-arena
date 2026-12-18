@@ -285,7 +285,7 @@ and, while an editor shows a file, **Add (its lines) to Chat**. The wrench, **To
 use: **Tools…** (each group on or off; a wrench with a count stays beside the pickers while one is off), **MCP \
 Servers…** and **Team Mode** (for larger tasks the agent thinks at its highest level, plans, hands independent parts to \
 helpers that work at once and has a read-only checker look for what is wrong before it answers; it takes longer and \
-uses many more tokens). The key, **Providers**, opens **Other Providers…**, where your own keys are added; the model's button opens its menu: the models (the five used last, **More models** for the rest, a search field past twelve) and, while the model thinks, how much it thinks; **Customize tools…** at the foot of Tools opens **Configure Tools** (each tool on or off, how it \
+uses many more tokens). **Other Providers…**, in the chat's More menu, is where your own keys are added; the model's button opens its menu: the models (the five used last, **More models** for the rest, a search field past twelve) and, while the model thinks, how much it thinks; **Customize tools…** at the foot of Tools opens **Configure Tools** (each tool on or off, how it \
 asks you, what the model is told of it, its arguments fixed or given a default, for every project or this one; the \
 project's own tools and MCP servers to enable here). **Skip thinking** \
 beside a thinking still going makes the model answer at once (the rest of the turn does not think). A sub-agent the \

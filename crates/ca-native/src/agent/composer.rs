@@ -1619,8 +1619,8 @@ mod tests {
             assert!(!row.contains("Provider") && !row.contains("Thinking"), "{row}");
         }
         assert!(attach.iter().all(|r| !tools.contains(r)));
-        // The providers have the button of their own, beside the menus' buttons and not in them.
-        assert_eq!(slots::ids(Slot::BoxLead), ["providers"]);
+        // The providers have no button in the toolbar: their row is in the More menu and their command in the palette.
+        assert!(slots::ids(Slot::BoxLead).is_empty());
         assert_eq!(slots::ids(Slot::BoxLeft), ["tools.picker"]);
     }
 

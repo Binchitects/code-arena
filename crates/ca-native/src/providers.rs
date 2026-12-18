@@ -425,18 +425,11 @@ fn host(ui: Ui, send: Send) -> AnyView {
     )
 }
 
-/// The toolbar's providers button: an icon alone, its name in the tooltip; it opens the dialog.
-fn button(ui: Ui, send: Send) -> impl IntoView {
-    tooltip(action(ui.colors, "key", move || open(ui, &send)), || label(|| "Providers"))
-        .style(|s| s.flex_shrink(0.0_f32))
-}
-
-/// Its command, its row in the chat's More menu, its button in the box's toolbar (a menu has no row of it) and the
-/// dialog's layer, once at start.
+/// Its command, its row in the chat's More menu and the dialog's layer, once at start (no button in the toolbar: the
+/// providers are set up once, not used while writing).
 pub fn register(_ui: Ui, _send: &Send) {
     commands::add(command(OPEN, "Chat", "Other Providers…", open));
     menus::add(Menu::AgentMore, menus::item(OPEN).group("3_models").order(10));
-    slots::add(slots::Slot::BoxLead, "providers", 30, |ui, send| button(ui, send).into_any());
     layers::add(Place::Over, "providers", 30, |ui, send| host(ui, send).into_any());
 }
 
