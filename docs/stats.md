@@ -15,7 +15,8 @@ Where they are shown: under each answer (`qwen · 12 s · 41 tok/s · first toke
 1.2K out`), in `/stats` in the chat for the session, and in `code-arena stats [--project DIR] [--since 7d] [--json |
 --csv]` for the sessions kept on this machine.
 
-Privacy: the numbers stay on this machine, in the session store. Nothing here is sent to Arena or any server. An export
+Privacy (see [trust.md](trust.md)): the numbers stay on this machine, in the session store. The program sends them to no
+server; only a page on another machine that you use the program through (Code Studio, an SSH host) is shown them, as it is the chat. An export
 (`--json`, `--csv`) holds numbers, days, model names and a short mark of each project's folder; it holds no prompt, no
 message and no path.
 
@@ -23,7 +24,8 @@ message and no path.
 
 Every face shows a live line beside the clock: the tokens written so far in the turn and the speed now, as `~1.2K
 tokens · ~38 tok/s`. The session counts them from the words as they stream (four characters to a token), so they are
-about right and the line says so with `~`; the exact numbers are the footer's, once the turn has ended. The speed is
+about right and the line says so with `~` (the arguments of a call the model writes, a whole file for one, are not counted, so a turn
+that writes files is counted short); the exact numbers are the footer's, once the turn has ended. The speed is
 over the time of writing only: it is left out while the model waits for its first words, while a call runs and while a
 question waits for you, and for the first second of writing. The session says the line at most about once a second to
 every face (the window's status bar, the page, the editor extension's page).

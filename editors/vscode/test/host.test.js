@@ -69,7 +69,7 @@ test("hello exchange, relay, alive swallowed, state replay", async () => {
   await r.h.quit();
 });
 
-test("the Metrics view's lines pass both ways like any other: the page asks, the program's metrics and live lines come back", async () => {
+test("the Metrics view's request passes to the program like any other line and what the program says of it comes back", async () => {
   const r = make();
   r.h.start();
   await until(() => states(r).includes("ready"));

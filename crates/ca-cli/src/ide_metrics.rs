@@ -76,17 +76,23 @@ impl Scope {
     }
 }
 
+/// Which turns a scope counts: this session's, this folder's sessions (the folder as the session was created with it),
+/// or all, from `since` on.
+pub fn filter_of(scope: Scope, folder: &str, session: &str, since: Option<i64>) -> StatsFilter {
+    StatsFilter {
+        folder: (scope == Scope::Project).then(|| folder.to_string()),
+        session: (scope == Scope::Session).then(|| session.to_string()),
+        since,
+    }
+}
+
 fn answer(sh: &Shared, scope: Scope, since: Option<&str>, key: Value) -> Value {
     let now = chrono::Utc::now().timestamp_millis();
     let since_ms = match since.map(|s| parse_since(s, now)).transpose() {
         Ok(v) => v,
         Err(e) => return json!({"type": "metrics", "key": key, "scope": scope.word(), "error": e.to_string()}),
     };
-    let filter = StatsFilter {
-        folder: (scope == Scope::Project).then(|| sh.folder.clone()),
-        session: (scope == Scope::Session).then(|| sh.session.clone()),
-        since: since_ms,
-    };
+    let filter = filter_of(scope, &sh.folder, &sh.session, since_ms);
     let read = sh.store.lock().map_err(|_| "the session store is busy".to_string()).and_then(|store| {
         let turns = store.turn_usages(&filter).map_err(|e| e.to_string())?;
         let calls = store.tool_calls(&filter).map_err(|e| e.to_string())?;
@@ -413,6 +419,27 @@ mod tests {
         live.words(at(t0, 0), 4);
         let soon = live.words(at(t0, 800), 400).expect("said");
         assert_eq!(soon["tok_s"], Value::Null);
+    }
+
+    #[test]
+    fn each_scope_counts_its_own_turns_and_a_project_is_the_sessions_of_its_folder() {
+        let store = ca_session::Store::in_memory().expect("store");
+        let (mine, other, elsewhere) = (
+            store.create("/w", "m", "ask").expect("mine"),
+            store.create("/w", "m", "ask").expect("other"),
+            store.create("/x", "m", "ask").expect("elsewhere"),
+        );
+        for id in [&mine, &other, &elsewhere] {
+            let r = store.append(id, &ca_llm::Message::user("q"), true).expect("user");
+            store.append(id, &ca_llm::Message::assistant("a"), false).expect("assistant");
+            store.set_usage(id, r, &json!({"ms": 1000})).expect("usage");
+        }
+        let count = |scope| {
+            let f = filter_of(scope, "/w", &mine, None);
+            view(&store.turn_usages(&f).expect("turns"), 0)["total"]["turns"].as_u64()
+        };
+        assert_eq!((count(Scope::Session), count(Scope::Project), count(Scope::All)), (Some(1), Some(2), Some(3)));
+        assert_eq!(filter_of(Scope::All, "/w", &mine, Some(5)).since, Some(5));
     }
 
     #[test]

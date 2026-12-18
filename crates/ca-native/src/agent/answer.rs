@@ -882,6 +882,48 @@ mod tests {
         assert_eq!(speed_tip(&Usage { retries: Some(2), ..Usage::default() }).as_deref(), Some("2 tries again"));
     }
 
+    #[test]
+    fn golden_footers_for_the_edge_cases_of_the_measuring() {
+        // A cached answer: no first token, no speed.
+        let cached = Usage { prompt: 900, cached: 900, completion: 50, ms: 40, ..Usage::default() };
+        assert_eq!(footer_line("qwen", &cached), "qwen \u{b7} 1 s \u{b7} 900 in (100% cached) \u{b7} 50 out");
+        assert!(speed_parts(&cached).is_empty());
+        // A provider that counts no reasoning tokens: the thinking time is said, no tokens of it.
+        let no_count = Usage {
+            prompt: 10,
+            completion: 99,
+            ms: 9_000,
+            first_ms: Some(400),
+            tok_s: Some(12.34),
+            think_ms: Some(2_500),
+            gen_ms: Some(8_000),
+            gen_tokens: Some(99),
+            ..Usage::default()
+        };
+        assert_eq!(
+            footer_line("glm", &no_count),
+            "glm \u{b7} 9 s \u{b7} 12 tok/s \u{b7} first token 0.4 s \u{b7} thinking 2.5 s \u{b7} 10 in \u{b7} 99 out"
+        );
+        // A speed under ten has a decimal; retries are in the tooltip, not the footer.
+        assert_eq!(
+            footer_line("m", &Usage { tok_s: Some(0.5), completion: 1, ..Usage::default() }),
+            "m \u{b7} 0.5 tok/s \u{b7} 0 in \u{b7} 1 out"
+        );
+        let tries = Usage {
+            retries: Some(2),
+            tok_s: Some(20.0),
+            gen_ms: Some(4_000),
+            gen_tokens: Some(80),
+            first_ms: Some(900),
+            ..Usage::default()
+        };
+        assert!(!footer_line("m", &tries).contains("tries"));
+        assert_eq!(
+            speed_tip(&tries).as_deref(),
+            Some("20 tok/s over 4.0 s of writing (80 tokens); the first token took 0.9 s on average; 2 tries again")
+        );
+    }
+
     /// The last answer's thinking, how long it took, and its footer's line.
     fn last(ui: Ui) -> (String, Option<Thought>, String) {
         let a = last_answer(ui).expect("an answer");

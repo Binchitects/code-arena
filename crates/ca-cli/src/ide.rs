@@ -236,13 +236,16 @@ struct PageEvents {
     times: Option<Arc<TurnTimes>>,
     /// How long each tool's calls ran in the turn, for the Metrics view's slowest tools.
     tool_times: crate::ide_metrics::ToolTimes,
-    /// What the turn has written so far and how fast, for the live line.
+    /// What the turn has written so far and how fast, for the live line (said only for the session's own turn: not
+    /// for a compaction's summary).
     live: crate::ide_metrics::Live,
+    says_live: bool,
 }
 
 impl PageEvents {
     fn new(out: broadcast::Sender<String>, tasks: Option<Shared>) -> Self {
         let times = tasks.as_ref().map(|sh| sh.kept.of::<TurnTimes>());
+        let has_session = tasks.is_some();
         PageEvents {
             out,
             tasks,
@@ -252,6 +255,7 @@ impl PageEvents {
             times,
             tool_times: Default::default(),
             live: Default::default(),
+            says_live: has_session,
         }
     }
 
@@ -275,6 +279,9 @@ impl PageEvents {
 
     /// Words of the answer or of its thinking came: the live line is said when it is time.
     fn written(&mut self, delta: &str) {
+        if !self.says_live {
+            return;
+        }
         if let Some(line) = self.live.words(std::time::Instant::now(), delta.chars().count()) {
             send(&self.out, line);
         }
@@ -2597,6 +2604,41 @@ mod tests {
         };
         assert_eq!(drawn(&CallFacts::default()), want((Value::Null, Value::Null)), "after a start");
         assert_eq!(drawn(&live), want((json!(true), json!("done"))), "as this run saw them");
+    }
+
+    #[test]
+    fn a_turn_says_its_live_line_and_its_slowest_tools_and_a_compaction_says_no_live_line() {
+        let drain = |rx: &mut broadcast::Receiver<String>| {
+            let mut got = Vec::new();
+            while let Ok(l) = rx.try_recv() {
+                got.push(serde_json::from_str::<Value>(&l).expect("json"));
+            }
+            got
+        };
+        let (out, mut rx) = broadcast::channel(64);
+        let mut ev = PageEvents::new(out.clone(), None);
+        ev.text(&"a".repeat(400));
+        assert!(drain(&mut rx).iter().all(|v| v["type"] != "live"), "a summary is no turn: no live line");
+        // As the session's own turn (it has handles; here only the flag, which they set).
+        let mut ev = PageEvents::new(out, None);
+        ev.says_live = true;
+        ev.text(&"a".repeat(400));
+        let live: Vec<Value> = drain(&mut rx).into_iter().filter(|v| v["type"] == "live").collect();
+        assert_eq!((live.len(), live[0]["tokens"].as_u64(), live[0]["approx"].as_bool()), (1, Some(100), Some(true)));
+        // A call's end keeps its time under its tool's name; two reads and a command.
+        let args = json!({});
+        for (name, ms) in [("read_file", 40_u64), ("run_shell", 5000), ("read_file", 60)] {
+            let call = Call { id: "c", name, subject: "s", arguments: &args };
+            ev.tool_start(&call);
+            ev.tool_end(&call, &Output::ok("fine"), std::time::Duration::from_millis(ms));
+        }
+        let mut used = json!({"ms": 6000});
+        ev.tool_times.put(&mut used);
+        assert_eq!(
+            used["slow_tools"],
+            json!([{"tool": "run_shell", "ms": 5000, "calls": 1}, {"tool": "read_file", "ms": 100, "calls": 2}])
+        );
+        assert!(!used.to_string().contains("\"s\""), "no call's subject: {used}");
     }
 
     #[test]

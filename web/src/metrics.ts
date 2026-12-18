@@ -123,7 +123,8 @@ export function onMetricsMessage(m: any): void {
       break;
     case "turn_end":
       setLive({ tokens: undefined, tokS: undefined });
-      if (metrics.open) ask();
+      // Only the session's own numbers: the project's and all time's are a scan of the store, asked for by hand.
+      if (metrics.open && metrics.scope === "session") ask();
       break;
     case "state":
       if (m.running !== true) setLive({ tokens: undefined, tokS: undefined });

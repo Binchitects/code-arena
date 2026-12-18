@@ -348,7 +348,8 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         "turn_start" => clear(),
         "turn_end" => {
             clear();
-            if st.views.get_untracked() > 0 {
+            // Only the session's own numbers: the project's and all time's are a scan of the store, asked for by hand.
+            if st.views.get_untracked() > 0 && st.scope.get_untracked() == "session" {
                 ask(ui, send);
             }
         }
@@ -440,6 +441,11 @@ mod tests {
         take(ui, &json!({"type": "live", "tokens": 5}), &send);
         take(ui, &json!({"type": "turn_end", "ok": true}), &send);
         assert_eq!(said.borrow().as_slice(), [request("session")]);
+        // The project's and all time's numbers are a scan: not asked again at every turn's end.
+        st.scope.set("project");
+        take(ui, &json!({"type": "turn_end", "ok": true}), &send);
+        assert_eq!(said.borrow().len(), 1);
+        st.scope.set("session");
         take(ui, &json!({"type": "live", "tokens": 5}), &send);
         take(ui, &json!({"type": "turn_start"}), &send);
         assert_eq!(st.live.get_untracked(), None);

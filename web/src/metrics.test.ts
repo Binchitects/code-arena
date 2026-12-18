@@ -87,7 +87,11 @@ test("a turn that ends asks again only while the view is open", () => {
   m.setMetrics("open", true);
   m.onMetricsMessage({ type: "turn_end", ok: true });
   assert.equal(posted.length, 1);
-  m.setMetrics("open", false);
+  // The project's and all time's numbers are a scan of the store: not asked again at every turn's end.
+  m.setMetrics("scope", "project");
+  m.onMetricsMessage({ type: "turn_end", ok: true });
+  assert.equal(posted.length, 1);
+  m.setMetrics({ open: false, scope: "session" });
 });
 
 test("money is not known rather than nothing, and the totals read as a line", () => {
