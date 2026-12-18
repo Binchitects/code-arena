@@ -1,0 +1,70 @@
+/* The Metrics view and the live line. The panel takes the Context panel's box (.context-panel). */
+.metrics-panel .pick select {
+  max-width: 140px;
+}
+
+.metrics-panel .totals {
+  margin: 0 0 8px;
+}
+
+.metrics-panel .timeline,
+.metrics-panel .rows {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+
+.metrics-panel .timeline li {
+  height: 8px;
+  margin-bottom: 2px;
+}
+
+.metrics-panel .bar {
+  display: flex;
+  height: 100%;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--line);
+}
+
+.metrics-panel .bar .m {
+  background: var(--accent);
+}
+
+.metrics-panel .bar .t {
+  background: var(--ok);
+}
+
+.metrics-panel .bar .w {
+  background: var(--warning);
+}
+
+.metrics-panel .rows li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+}
+
+.metrics-panel .rows .num {
+  min-width: 64px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.metrics-panel .spark {
+  display: block;
+  color: var(--accent);
+  margin-bottom: 8px;
+}
+
+.live {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.metrics-button {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+}
