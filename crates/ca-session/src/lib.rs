@@ -4,6 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
+mod spill;
+pub use spill::{SpillPolicy, SpillReport};
+
 use ca_llm::Message;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;

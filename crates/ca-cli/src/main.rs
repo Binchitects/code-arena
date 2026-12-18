@@ -11,6 +11,7 @@ mod desktop;
 mod edition;
 mod export;
 mod goals;
+mod hook_trust;
 mod ide;
 mod ide_account;
 mod ide_agents;

@@ -71,20 +71,39 @@ impl Mode {
 /// sub-agents at work, a loop's run) and whoever changes it (the IDE's driver, the terminal's keys) hold the same
 /// one, so a change applies to the next call at once, and a question that waits is decided again.
 #[derive(Debug)]
-pub struct LiveMode(tokio::sync::watch::Sender<Mode>);
+pub struct LiveMode {
+    tx: tokio::sync::watch::Sender<Mode>,
+    /// Why the mode cannot be changed (the managed settings file locks it), once it is locked.
+    lock: std::sync::OnceLock<String>,
+}
 
 impl LiveMode {
     pub fn new(mode: Mode) -> Arc<Self> {
-        Arc::new(LiveMode(tokio::sync::watch::Sender::new(mode)))
+        Arc::new(LiveMode { tx: tokio::sync::watch::Sender::new(mode), lock: std::sync::OnceLock::new() })
     }
 
     pub fn get(&self) -> Mode {
-        *self.0.borrow()
+        *self.tx.borrow()
     }
 
-    /// The mode changed; `false` when it was that already.
+    /// The mode is `mode` and stays so: every `set` after this changes nothing. `why` is what is said when someone
+    /// tries.
+    pub fn lock(&self, mode: Mode, why: String) {
+        self.tx.send_if_modified(|m| std::mem::replace(m, mode) != mode);
+        let _ = self.lock.set(why);
+    }
+
+    /// Why the mode cannot be changed, when it is locked.
+    pub fn locked(&self) -> Option<&str> {
+        self.lock.get().map(String::as_str)
+    }
+
+    /// The mode changed; `false` when it was that already, or when it is locked.
     pub fn set(&self, mode: Mode) -> bool {
-        self.0.send_if_modified(|m| {
+        if self.lock.get().is_some() {
+            return false;
+        }
+        self.tx.send_if_modified(|m| {
             let changed = *m != mode;
             *m = mode;
             changed
@@ -93,7 +112,7 @@ impl LiveMode {
 
     /// Told of each change from now on.
     pub fn watch(&self) -> tokio::sync::watch::Receiver<Mode> {
-        self.0.subscribe()
+        self.tx.subscribe()
     }
 }
 
@@ -1056,6 +1075,9 @@ pub struct Policy {
     /// Its mode was forced (a research step's plan, a worker's auto-edit, a loop's run): the session's mode makes it
     /// stricter at once, never looser.
     forced: bool,
+    /// Why the mode cannot be changed, when the managed settings file locks it: [`Policy::set_mode`] changes
+    /// nothing then.
+    mode_lock: Option<String>,
     /// Where `read_file`'s paths are opened from, so that a link is judged by where it leads.
     files: Option<Arc<ca_workspace::Workspace>>,
     /// The mode the system prompt says: the one it was made with (or forced).
@@ -1084,6 +1106,7 @@ impl Policy {
             mode,
             live: None,
             forced: false,
+            mode_lock: None,
             files: None,
             prompted: mode,
             rules,
@@ -1108,6 +1131,9 @@ impl Policy {
     /// The session's mode changed: the live one too, which its copies and a running turn read at their next call. A
     /// copy with a mode forced on it is only made stricter, and leaves the session's alone.
     pub fn set_mode(&mut self, mode: Mode) {
+        if self.mode_lock.is_some() {
+            return;
+        }
         if self.forced {
             self.mode = self.mode.stricter(mode);
             return;
@@ -1116,6 +1142,22 @@ impl Policy {
         if let Some(l) = &self.live {
             l.set(mode);
         }
+    }
+
+    /// The mode is `mode` for good (the managed settings file says so): no later change takes, and `why` is what
+    /// is said to whoever tries. Call it once the session's live mode is followed.
+    pub fn lock_mode(&mut self, mode: Mode, why: String) {
+        self.mode = mode;
+        self.prompted = mode;
+        if let Some(l) = &self.live {
+            l.lock(mode, why.clone());
+        }
+        self.mode_lock = Some(why);
+    }
+
+    /// Why the mode cannot be changed, when it is locked.
+    pub fn mode_locked(&self) -> Option<&str> {
+        self.mode_lock.as_deref()
     }
 
     /// The session's mode from now on is `live`, set to this one's: the session's agent, before its copies are made.
@@ -1424,6 +1466,27 @@ mod tests {
         let p = Policy::new(Mode::Ask, rules);
         assert_eq!(p.decide("run_shell", Kind::Shell, "npm test -- --watch=false"), Decision::Run);
         assert_eq!(p.decide("run_shell", Kind::Shell, "npm install"), Decision::Ask);
+    }
+
+    #[test]
+    fn a_locked_mode_is_kept_by_every_way_of_setting_it_and_says_why() {
+        let mut session = Policy::new(Mode::Yolo, Rules::default());
+        session.follow(LiveMode::new(Mode::Yolo));
+        session.lock_mode(Mode::Plan, "agent.mode is locked by the managed settings file /m.json.".into());
+        let copy = session.clone();
+        assert_eq!((session.mode(), copy.mode(), session.prompted()), (Mode::Plan, Mode::Plan, Mode::Plan));
+        // The policy's own change (a plan's approval, /mode) and the live mode's (Shift+Tab, the pill) change nothing.
+        session.set_mode(Mode::Yolo);
+        assert!(!session.live().expect("live").set(Mode::Yolo));
+        assert_eq!((session.mode(), copy.mode()), (Mode::Plan, Mode::Plan));
+        assert!(matches!(copy.decide("write_file", Kind::Edit, "a"), Decision::Refuse(_)));
+        assert!(session.mode_locked().is_some_and(|w| w.contains("/m.json")));
+        assert!(session.live().expect("live").locked().is_some_and(|w| w.contains("/m.json")));
+        // A session with no lock changes as before.
+        let mut free = Policy::new(Mode::Ask, Rules::default());
+        free.follow(LiveMode::new(Mode::Ask));
+        free.set_mode(Mode::Yolo);
+        assert_eq!((free.mode(), free.mode_locked()), (Mode::Yolo, None));
     }
 
     #[test]

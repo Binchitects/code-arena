@@ -10,10 +10,12 @@ pub mod connection;
 pub mod env;
 pub mod ide_schema;
 pub mod jsonc;
+pub mod managed;
 pub mod schema;
 pub mod settings;
 
 pub use connection::{CaSource, Connection, Edition, KEPT_CA, ProviderEntry};
 pub use env::Env;
+pub use managed::Managed;
 pub use schema::{Kind, Scope, Setting};
 pub use settings::{Layer, Problem, Settings, Source};

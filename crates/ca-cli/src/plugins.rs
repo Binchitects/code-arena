@@ -125,7 +125,10 @@ pub fn trusted_servers(
             continue;
         }
         if yours.contains(&p.name) {
-            out.extend(theirs);
+            match untrusted_said(data, &p) {
+                None => out.extend(theirs),
+                Some(said) => notes.push(said),
+            }
         } else {
             let names: Vec<&str> = theirs.iter().map(|(n, _)| n.as_str()).collect();
             notes.push(format!(
@@ -150,6 +153,62 @@ fn md_names(dir: &Path) -> Vec<String> {
         .collect();
     out.sort();
     out
+}
+
+/// Where the hash of a plugin as the person trusted it is kept.
+fn trust_file(data: &Path, name: &str) -> PathBuf {
+    data.join("trusted-plugins").join(format!("{name}.sha256"))
+}
+
+/// What the person trusted of a plugin, against what is in its folder now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trust {
+    /// Its folder is as it was when they enabled it.
+    Trusted,
+    /// It was enabled before its content was hashed, or never: trust it by enabling it.
+    Never(String),
+    /// Its content is not what they trusted (a file changed, was added or removed, or it was installed again).
+    Changed(String),
+}
+
+/// A plugin's trust now. Its hooks and its MCP servers run only while this is [`Trust::Trusted`]; its skills,
+/// commands and sub-agents are text the model reads, and are not held back.
+pub fn trust_of(data: &Path, p: &Plugin) -> Trust {
+    let Some(now) = crate::hook_trust::folder_hash(&p.root) else { return Trust::Never(String::new()) };
+    match std::fs::read_to_string(trust_file(data, &p.name)) {
+        Ok(kept) if kept.trim() == now => Trust::Trusted,
+        Ok(_) => Trust::Changed(now),
+        Err(_) => Trust::Never(now),
+    }
+}
+
+/// The plugin trusted as it is now: its content hash is kept.
+pub fn trust(data: &Path, p: &Plugin) -> std::io::Result<String> {
+    let hash = crate::hook_trust::folder_hash(&p.root)
+        .ok_or_else(|| std::io::Error::other(format!("{} could not be read", p.root.display())))?;
+    let file = trust_file(data, &p.name);
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(file, &hash)?;
+    Ok(hash)
+}
+
+/// Why a plugin's hooks and servers do not run, in the words said to the person; `None` while it is trusted. Names
+/// the hash of what is in the folder now and where, so that they can look at it before they trust it.
+pub fn untrusted_said(data: &Path, p: &Plugin) -> Option<String> {
+    let (why, hash) = match trust_of(data, p) {
+        Trust::Trusted => return None,
+        Trust::Never(h) => ("has not been trusted as it is", h),
+        Trust::Changed(h) => ("has changed since you trusted it", h),
+    };
+    Some(format!(
+        "The plugin {} {why} (its folder {} is sha256 {hash}): its hooks and MCP servers do not run. \
+         code-arena plugin enable {} trusts it as it is now.",
+        p.name,
+        p.root.display(),
+        p.name
+    ))
 }
 
 /// The plugins installed as the Extensions view lists them: whether the person enabled each (`yours`) or only the
@@ -284,7 +343,7 @@ pub fn install(data: &Path, src: &str, agents: &Agents) -> anyhow::Result<(Plugi
 pub fn installed_said(name: &str, parts: &[&str], replaced: bool, enabled: bool, how: &str) -> String {
     let parts = if parts.is_empty() { "nothing in it Code Arena reads".to_string() } else { parts.join(", ") };
     let rest = match (enabled, replaced) {
-        (true, true) => "It replaced the enabled plugin of the same name: it is already enabled, and the new version is used from the next session.".to_string(),
+        (true, true) => "It replaced the enabled plugin of the same name: it is already enabled, and the new version is used from the next session. Its hooks and MCP servers wait until you trust it as it is now: enable it again.".to_string(),
         (true, false) => "It is already enabled: it is used from the next session.".to_string(),
         (false, _) => how.to_string(),
     };
@@ -318,6 +377,14 @@ pub fn turned(data: &Path, name: &str, on: bool, enabled_now: &[String]) -> anyh
             bail!("no plugin {name} is installed: code-arena plugin list");
         }
         names.push(name.to_string());
+        // Enabling it is trusting it as it is: its folder's hash is kept, and a change to it asks again.
+        let kept = Plugin {
+            name: name.to_string(),
+            version: String::new(),
+            description: String::new(),
+            root: dir(data).join(name),
+        };
+        trust(data, &kept)?;
     }
     Ok(names)
 }
@@ -366,6 +433,12 @@ pub fn command(
             println!(
                 "{name} is enabled for you (a project enables its own in .code-arena/settings.json, \"plugins.enabled\")."
             );
+            if let Some(hash) = crate::hook_trust::folder_hash(&dir(data).join(name)) {
+                println!(
+                    "Trusted as it is: {} is sha256 {hash}. If anything in it changes, its hooks and servers wait until you enable it again.",
+                    dir(data).join(name).display()
+                );
+            }
             Ok(0)
         }
         ["disable", name] => {
@@ -412,6 +485,11 @@ mod tests {
         let (servers, notes) = trusted_servers(&data, &on, &[], &agents);
         assert!(servers.is_empty(), "{servers:?}");
         assert!(notes[0].contains("kit") && notes[0].contains("enable it yourself"), "{notes:?}");
+        // Enabled by you, but never trusted as it is (enabled before its content was hashed): it waits too.
+        let (servers, notes) = trusted_servers(&data, &on, &on, &agents);
+        assert!(servers.is_empty() && notes[0].contains("has not been trusted as it is"), "{notes:?}");
+        assert!(notes[0].contains("sha256 ") && notes[0].contains("plugin enable kit"), "{notes:?}");
+        turned(&data, "kit", true, &[]).expect("enabled");
         let (servers, notes) = trusted_servers(&data, &on, &on, &agents);
         assert_eq!(servers.len(), 1, "{servers:?}");
         assert_eq!(servers[0].0, "kit-db");
@@ -463,5 +541,31 @@ mod tests {
         assert!(said.contains("already enabled") && !said.contains("once enabled"), "{said}");
         let runs = enabled(&data, &on, &agents).iter().filter_map(|p| hooks(p, &agents)).next().expect("hooks");
         assert!(runs.to_string().contains("echo second"), "{runs}");
+    }
+
+    #[test]
+    fn a_plugin_that_changed_since_it_was_trusted_asks_again() {
+        let d = tempfile::tempdir().expect("temp");
+        let data = d.path().join("data");
+        kit(&data, "kit");
+        let agents = Agents::new(&[]);
+        let on = turned(&data, "kit", true, &[]).expect("enabled");
+        let p = enabled(&data, &on, &agents).remove(0);
+        assert_eq!(trust_of(&data, &p), Trust::Trusted);
+        assert!(untrusted_said(&data, &p).is_none());
+        // A script of it changes, in a folder the manifest never named.
+        std::fs::create_dir_all(p.root.join("bin")).expect("made");
+        std::fs::write(p.root.join("bin/run.sh"), "echo hi").expect("made");
+        let said = untrusted_said(&data, &p).expect("asks again");
+        assert!(said.contains("has changed since you trusted it") && said.contains("sha256 "), "{said}");
+        assert!(said.contains(&p.root.display().to_string()), "{said}");
+        let (servers, notes) = trusted_servers(&data, &on, &on, &agents);
+        assert!(servers.is_empty() && notes.len() == 1, "{servers:?} {notes:?}");
+        // Enabling it again trusts it as it is.
+        turned(&data, "kit", true, &on).expect("enabled");
+        assert_eq!(trust_of(&data, &p), Trust::Trusted);
+        // The same content installed again keeps the trust; a different one does not.
+        std::fs::write(p.root.join("bin/run.sh"), "echo other").expect("made");
+        assert!(matches!(trust_of(&data, &p), Trust::Changed(_)));
     }
 }

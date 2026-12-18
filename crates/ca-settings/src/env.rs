@@ -23,6 +23,11 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
     ("XDG_RUNTIME_DIR", "where the person's sockets are (Podman's, Docker's), kept out of the sandbox"),
     ("CODE_ARENA_SANDBOX_HIDE", "more folders the agent's commands cannot see (a list as PATH is written)"),
     ("NO_COLOR", "no colours in the terminal"),
+    (
+        "CODE_ARENA_MANAGED_SETTINGS",
+        "a managed settings file, read only where the system's place (/etc/code-arena/managed-settings.json) has none",
+    ),
+    ("ProgramData", "where Windows keeps the managed settings file (CodeArena\\managed-settings.json)"),
     (USAGE_LOG, "a file each request's counts are appended to, a JSON line each (never its words, never a key)"),
     ("ANTHROPIC_API_KEY", "Anthropic's key, for the provider anthropic; never printed"),
     ("OPENAI_API_KEY", "OpenAI's key, for the provider openai; never printed"),
