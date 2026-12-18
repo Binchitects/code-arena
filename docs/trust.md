@@ -23,7 +23,8 @@ The file is JSON (comments allowed), shaped as `settings.json`. It may hold thes
 said at the start and left out):
 
 - `agent.mode`: the mode every session starts in and keeps. `--mode`, `CODE_ARENA_MODE`, `/mode`, Shift+Tab, the
-  IDE's mode pill and a plan's approval cannot change it; each says which file locks it.
+  IDE's mode pill and a plan's approval cannot change it. `--mode`, `/mode` and the pill say which file locks it;
+  `CODE_ARENA_MODE` and a plan's approval are held without a message.
 - `permissions`: `allow`, when the file gives it, replaces the person's own; `deny` is added to the person's and the
   project's, so no rule of theirs lifts what the file denies. A rule that allows, said in a session
   (`/permissions allow`), is refused; one that denies is taken. An "always" said to a question is not a rule and
