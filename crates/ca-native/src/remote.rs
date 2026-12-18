@@ -125,6 +125,8 @@ const ASKED_BY_THE_PERSON: &[&str] = &[
     "checklist_delete",
     "schedule_save",
     "schedule_remove",
+    "schedule_trigger",
+    "schedule_confirm",
     "review_start",
     "review_stop",
     "security_review",

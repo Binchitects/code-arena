@@ -28,9 +28,13 @@
 //! sending a TERM to its `code-arena -p`'s group: whichever process runs it records it stopped when its `-p` ends,
 //! and the one that stops it does so itself when that process has gone.
 
-mod conditions;
-mod cron;
-mod templates;
+pub mod actions;
+pub mod conditions;
+pub mod cron;
+pub mod history;
+pub mod templates;
+pub mod triggers;
+pub mod words;
 
 use templates::Timing;
 
@@ -141,6 +145,13 @@ pub struct Ext {
     pub dry_first: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirmed: bool,
+    /// What starts it besides its time: `files:GLOB`, `git:commit`, `git:tag`, `after:NAME`, `signal` (see
+    /// `schedules/triggers.rs`). A schedule with these and no time (`every` 0) runs only when one is met.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<String>,
+    /// What it does after a run ends (see `schedules/actions.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<actions::Action>,
     /// Read from a file written with `off: true` for programs from before 2.0: whether it is really off.
     #[serde(default, skip_serializing)]
     pub paused: Option<bool>,
@@ -160,6 +171,9 @@ fn is_zero_u64(n: &u64) -> bool {
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
+
+/// The most actions a schedule may have after its runs.
+pub const MAX_ACTIONS: usize = 8;
 
 /// The most retries a schedule may have.
 pub const MAX_RETRIES: u32 = 10;
@@ -182,7 +196,10 @@ impl Ext {
 
     /// Whether this program knows every policy it names.
     fn understood(&self) -> bool {
-        self.overlap != Overlap::Unknown && self.catch_up != CatchUp::Unknown
+        self.overlap != Overlap::Unknown
+            && self.catch_up != CatchUp::Unknown
+            && self.triggers.iter().all(|t| triggers::Trigger::parse(t).is_ok())
+            && self.actions.iter().all(|a| a.checked().is_ok())
     }
 
     /// Why it cannot be, when it cannot.
@@ -205,11 +222,18 @@ impl Ext {
         if self.confirmed && !self.dry_first {
             bail!("only a schedule with a dry first run is confirmed");
         }
+        triggers::checked(&self.triggers).map_err(|e| anyhow::anyhow!("{e}"))?;
+        if self.actions.len() > MAX_ACTIONS {
+            bail!("a schedule has {MAX_ACTIONS} actions at most");
+        }
+        for a in &self.actions {
+            a.checked().map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
         Ok(())
     }
 
     /// The conditions in words ("only if `test -f x`; only when the folder has changes; only 09:00-17:00"), or none.
-    fn notes(&self) -> Vec<String> {
+    pub fn notes(&self) -> Vec<String> {
         let mut n = Vec::new();
         if let Some(g) = &self.guard {
             n.push(format!("only if `{g}` exits 0"));
@@ -234,6 +258,12 @@ impl Ext {
         }
         if self.dry_first {
             n.push(if self.confirmed { "confirmed".into() } else { "dry first run".into() });
+        }
+        for t in &self.triggers {
+            n.push(format!("on {t}"));
+        }
+        for a in &self.actions {
+            n.push(format!("then {}", a.text()));
         }
         if !self.understood() {
             n.push("needs a newer Code Arena".into());
@@ -394,6 +424,15 @@ pub struct Run {
     /// A dry run: the first run of a schedule whose first run is to be confirmed, made in plan mode.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dry: bool,
+    /// What it came to: time, tokens, speed, cost, files changed and a line (see `schedules/history.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<history::Stats>,
+    /// What its schedule's actions did after it, one line each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acted: Vec<String>,
+    /// Its answer (the model's last words), for the actions: never written to the record.
+    #[serde(skip)]
+    pub answer: Option<String>,
 }
 
 impl Run {
@@ -488,6 +527,10 @@ impl Schedule {
     pub fn next(&self) -> i64 {
         use chrono::{Local, TimeZone, Timelike};
         let from = self.counted_from();
+        // Only triggers: no time of its own.
+        if self.every == 0 && self.cron.is_none() {
+            return i64::MAX;
+        }
         if let Some(text) = &self.cron {
             // A cron that cannot be read, or never comes (a hand-edited file), is never due.
             return cron::Cron::parse(text).ok().and_then(|c| c.next_after(from, &cron::Local)).unwrap_or(i64::MAX);
@@ -558,6 +601,7 @@ impl Schedule {
     pub fn timing(&self) -> String {
         match &self.cron {
             Some(c) => format!("cron \"{c}\""),
+            None if self.every == 0 => "on triggers".to_string(),
             None => format!(
                 "every {}{}",
                 interval_words(self.every),
@@ -576,6 +620,10 @@ impl Schedule {
         };
         let when = if self.off {
             "off".to_string()
+        } else if self.next() == i64::MAX && self.ext.triggers.is_empty() {
+            "next never".to_string()
+        } else if self.next() == i64::MAX && self.every == 0 {
+            "waits for a trigger".to_string()
         } else if self.held() {
             "waits for `schedule confirm`".to_string()
         } else {
@@ -728,6 +776,13 @@ pub fn checked(all: &[Schedule], n: New, editing: bool) -> anyhow::Result<Schedu
     {
         bail!("a schedule's name has no / or \\, does not start with a dot and does not end in .lock or .skip");
     }
+    let was = all.iter().find(|s| s.name == name);
+    // The triggers it will have: those given, or those it keeps.
+    let has_triggers = match (&n.ext, was) {
+        (Some(e), _) => !e.triggers.is_empty(),
+        (None, Some(w)) => !w.ext.triggers.is_empty(),
+        (None, None) => false,
+    };
     let at = n.at.map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
     let cron = n.cron.map(|c| c.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|c| !c.is_empty());
     let every = if let Some(text) = &cron {
@@ -739,6 +794,9 @@ pub fn checked(all: &[Schedule], n: New, editing: bool) -> anyhow::Result<Schedu
             bail!("the cron {text:?} never comes (a day of the month the month does not have?)");
         }
         60
+    } else if n.every == 0 && has_triggers && at.is_none() {
+        // Only triggers: it has no time of its own.
+        0
     } else {
         if n.every < 60 {
             bail!("a schedule runs at most every minute");
@@ -757,7 +815,6 @@ pub fn checked(all: &[Schedule], n: New, editing: bool) -> anyhow::Result<Schedu
         bail!("what it does: the prompt");
     }
     let folder = std::fs::canonicalize(&n.folder).with_context(|| format!("the folder {}", n.folder.display()))?;
-    let was = all.iter().find(|s| s.name == name);
     match (was, editing) {
         (Some(_), false) => bail!("there is a schedule {name} already: remove it first, or change it"),
         (None, true) => bail!("there is no schedule {name}"),
@@ -771,6 +828,7 @@ pub fn checked(all: &[Schedule], n: New, editing: bool) -> anyhow::Result<Schedu
         (None, None) => Ext::default(),
     };
     ext.checked()?;
+    follows_itself(all, name, &ext)?;
     Ok(Schedule {
         name: name.to_string(),
         prompt: prompt.to_string(),
@@ -785,6 +843,41 @@ pub fn checked(all: &[Schedule], n: New, editing: bool) -> anyhow::Result<Schedu
         ext: Ext { skipped: was.and_then(|w| w.ext.skipped.clone()), paused: None, ..ext },
         last: was.and_then(|w| w.last.clone()),
     })
+}
+
+/// Refuses triggers and actions that would make schedules start one another for ever: `after:b` on `a` and `after:a`
+/// on `b`, or a chain of them, and an action that runs the schedule itself.
+fn follows_itself(all: &[Schedule], name: &str, ext: &Ext) -> anyhow::Result<()> {
+    let follows = |ext: &Ext| -> Vec<String> {
+        let mut v: Vec<String> = ext
+            .triggers
+            .iter()
+            .filter_map(|t| match triggers::Trigger::parse(t) {
+                Ok(triggers::Trigger::After(n)) => Some(n),
+                _ => None,
+            })
+            .collect();
+        v.extend(ext.actions.iter().filter(|a| a.kind == actions::Kind::Run).map(|a| a.arg.clone()));
+        v
+    };
+    let mut seen: Vec<String> = Vec::new();
+    let mut todo = follows(ext);
+    while let Some(n) = todo.pop() {
+        if n == name {
+            bail!(
+                "{name} would start itself again through {}: a schedule that follows one that follows it is refused",
+                seen.last().map_or("itself", String::as_str)
+            );
+        }
+        if seen.contains(&n) {
+            continue;
+        }
+        if let Some(o) = all.iter().find(|s| s.name == n) {
+            todo.extend(follows(&o.ext));
+        }
+        seen.push(n);
+    }
+    Ok(())
 }
 
 /// A schedule turned on or off, and the list saved. The schedule as it now is.
@@ -1016,6 +1109,9 @@ fn run_id(dir: &Path) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum When {
     Due,
+    /// A trigger of its was met (`schedule trigger NAME`, a file, a commit, another schedule's end): the words say
+    /// which. Looked at again under its lock, so that two processes start one run.
+    Triggered(String),
     Now,
     Again(String),
 }
@@ -1204,6 +1300,30 @@ fn own_group(cmd: &mut std::process::Command) {
     }
 }
 
+/// How a schedule that is looked at starts, if it does: by its time ([`When::Due`]), or because a trigger of its is
+/// met ([`When::Triggered`], its words). A trigger is looked at only when the schedule could run (on, not held for its
+/// confirmation, not running unless it queues).
+pub fn look(config: &Path, s: &Schedule, t: i64) -> Option<When> {
+    if s.due(t) {
+        return Some(When::Due);
+    }
+    if s.ext.triggers.is_empty() || !s.runnable() || (s.running(t) && s.ext.overlap != Overlap::Queue) {
+        return None;
+    }
+    triggers::met(config, s, t).map(When::Triggered)
+}
+
+/// Leaves a signal for the schedule: its `signal` trigger is met at the next look. Refused when it has none.
+pub fn signal(config: &Path, name: &str) -> anyhow::Result<()> {
+    let all = load(config)?;
+    let s = all.iter().find(|s| s.name == name).ok_or_else(|| anyhow::anyhow!("no schedule {name}"))?;
+    if !s.ext.triggers.iter().any(|t| t == "signal") {
+        bail!("{name} has no `signal` trigger: add one with `--on signal`");
+    }
+    triggers::signal(config, name)?;
+    Ok(())
+}
+
 /// Runs it, in its folder, as its own session, unless another process runs it now (or, for `When::Due`, it is no
 /// longer due when its lock is held): its record is `schedules/NAME/RUN_ID.json`, its output `RUN_ID.log` beside
 /// it, and the last KEEP runs are kept. `began` once it is recorded running. Its record, when it ran.
@@ -1223,7 +1343,7 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
     let mut queued = false;
     let _held = match claim(config, name)? {
         Some(held) => held,
-        None if when == When::Due && first.ext.overlap == Overlap::Queue => {
+        None if matches!(when, When::Due | When::Triggered(_)) && first.ext.overlap == Overlap::Queue => {
             match claim_within(config, name, QUEUE_WAIT)? {
                 Some(held) => {
                     queued = true;
@@ -1244,9 +1364,17 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
         s.last = s.since_added(last(config, name));
     }
     let t = now();
-    if when == When::Due {
+    if matches!(when, When::Due | When::Triggered(_)) {
         // A run that waited its turn is due still: the earlier run ended, which put its next time ahead.
-        if queued {
+        if matches!(when, When::Triggered(_)) {
+            // Its trigger, looked at again: spent by the one that starts the run.
+            if !s.runnable()
+                || (s.running(t) && s.ext.overlap != Overlap::Queue)
+                || triggers::take(config, &s, t).is_none()
+            {
+                return Ok(None);
+            }
+        } else if queued {
             if !s.runnable() {
                 return Ok(None);
             }
@@ -1298,6 +1426,21 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
         }
         s.last = done.clone();
     }
+    // What its own run changed is no trigger of its; then what its schedule does after a run.
+    if let Some(r) = done.as_mut() {
+        triggers::settle(config, &s, now());
+        if matches!(r.outcome, Outcome::Ok | Outcome::Failed { .. } | Outcome::Denied) && !s.ext.actions.is_empty() {
+            let said = actions::perform(&actions::After { config, exe, schedule: &s, run: r });
+            if !said.is_empty() {
+                use std::io::Write as _;
+                if let Ok(mut log) = std::fs::OpenOptions::new().append(true).open(&r.log) {
+                    let _ = writeln!(log, "\nAfter the run:\n  {}", said.join("\n  "));
+                }
+                r.acted = said;
+                let _ = record(&dir, r);
+            }
+        }
+    }
     prune(&dir);
     Ok(done)
 }
@@ -1341,6 +1484,9 @@ fn attempt(
         taken_up: waited.map(|w| w.run.id.clone()),
         attempt: (s.ext.retries > 0).then_some(n),
         dry,
+        stats: None,
+        acted: vec![],
+        answer: None,
         id,
     };
     let _begun = Begun::new();
@@ -1357,11 +1503,38 @@ fn attempt(
             begin();
         }
     };
+    let folder = r.folder.clone().unwrap_or_else(|| s.folder.clone());
+    let before = history::snapshot(&folder);
     r.outcome = started(exe, s, &prompt, dir, &mut r, again, goes_on).unwrap_or(Outcome::Failed { code: None });
     r.ended = Some(now());
+    r.stats = Some(finished_stats(
+        config,
+        &r,
+        before.zip(history::snapshot(&folder)).map(|(b, a)| history::changed(&folder, &b, &a)),
+    ));
     record(dir, &r)?;
     let _ = std::fs::remove_file(stop_file(dir, &r.id));
     Ok(r)
+}
+
+/// What a run that ended came to: its own result line's numbers, those of its session in the store where they are
+/// kept (more exact: its cost and its speed), the files it changed and its summary line.
+fn finished_stats(config: &Path, r: &Run, files: Option<u32>) -> history::Stats {
+    let mut st = r.stats.clone().unwrap_or_default();
+    if let Some((prompt, cached, completion, cost, tok_s)) =
+        r.session.as_deref().and_then(|s| history::of_session(config, s))
+    {
+        // A run that takes a session up again adds to the turns of the runs before it: only its own result line counts.
+        if r.taken_up.is_none() {
+            (st.prompt, st.cached, st.completion) = (prompt, cached, completion);
+            st.cost = cost.map(history::Num);
+            st.tok_s = tok_s.map(history::Num);
+        }
+    }
+    st.took_ms = st.took_ms.or(r.ended.map(|e| ((e - r.started).max(0) as u64) * 1000));
+    st.files = files;
+    st.summary = history::summary_line(r.answer.as_deref(), &r.log);
+    st
 }
 
 /// How long [`stop`] waits for the process that runs a run to record its end.
@@ -1491,11 +1664,23 @@ fn started(
     });
     let mut waiting = Vec::new();
     if let Some(out) = child.stdout.take() {
-        waiting = told(out, &mut log, |said| {
+        let (calls, result) = told_all(out, &mut log, |said| {
             r.session = Some(said.to_string());
             let _ = record(dir, r);
             session(r);
         });
+        waiting = calls;
+        if let Some(v) = result {
+            r.answer = v["result"].as_str().filter(|t| !t.is_empty()).map(str::to_string);
+            let n = |k: &str| v["usage"][k].as_u64().unwrap_or(0);
+            r.stats = Some(history::Stats {
+                took_ms: v["duration_ms"].as_u64(),
+                prompt: n("input_tokens"),
+                cached: n("cached_tokens"),
+                completion: n("output_tokens"),
+                ..history::Stats::default()
+            });
+        }
     }
     let ended = child.wait();
     drop(done);
@@ -1549,10 +1734,21 @@ fn question(calls: &[String]) -> String {
 /// with the first line of its result, its notices and its error. `session` with the session's id once it is said.
 /// A line that is not an event (an error said before the run began) is written as it is. The calls that wait for a
 /// decision, each as its tool and its whole subject.
-fn told(out: impl std::io::Read, log: &mut impl std::io::Write, mut session: impl FnMut(&str)) -> Vec<String> {
+#[cfg(test)]
+fn told(out: impl std::io::Read, log: &mut impl std::io::Write, session: impl FnMut(&str)) -> Vec<String> {
+    told_all(out, log, session).0
+}
+
+/// [`told`], and the run's `result` event as it came (its answer, its usage and how long it took), when there was one.
+fn told_all(
+    out: impl std::io::Read,
+    log: &mut impl std::io::Write,
+    mut session: impl FnMut(&str),
+) -> (Vec<String>, Option<serde_json::Value>) {
     use std::io::BufRead as _;
     let mut at_start = true;
     let mut calls = Vec::new();
+    let mut result = None;
     for line in std::io::BufReader::new(out).lines() {
         let Ok(line) = line else { break };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
@@ -1578,6 +1774,7 @@ fn told(out: impl std::io::Read, log: &mut impl std::io::Write, mut session: imp
             "notice" => s("text"),
             "tool_end" => format!("● {} {}\n  └ {}", s("name"), first(s("subject"), 100), first(s("output"), 160)),
             "result" => {
+                result = Some(v.clone());
                 let mut said = vec![];
                 // An error before the session (not signed in) is on stderr, which is this log already.
                 if v["is_error"].as_bool() == Some(true) && !v["session"].is_null() {
@@ -1606,14 +1803,14 @@ fn told(out: impl std::io::Read, log: &mut impl std::io::Write, mut session: imp
         let _ = writeln!(log, "{}{said}", if at_start { "" } else { "\n" });
         at_start = true;
     }
-    calls
+    (calls, result)
 }
 
 /// `code-arena schedule …`.
 pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) -> anyhow::Result<i32> {
     use std::io::Write as _;
     let exe = std::env::current_exe().context("this program's own path")?;
-    let usage = "code-arena schedule add NAME (--every 2h [--at 09:00] | --cron \"0 9 * * 1-5\" | --template T) [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] [--only-if COMMAND] [--only-if-changes] [--between 09:00-17:00] [--retries N] [--retry-delay 5m] [--timeout 30m] [--overlap skip|queue] [--catch-up once|skip] [--dry-first] PROMPT…; templates; confirm NAME; list; run NAME; stop NAME; on NAME; off NAME; logs NAME [RUN]; remove NAME; due; install; uninstall";
+    let usage = "code-arena schedule add NAME (--every 2h [--at 09:00] | --cron \"0 9 * * 1-5\" | --template T) [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] [--only-if COMMAND] [--only-if-changes] [--between 09:00-17:00] [--retries N] [--retry-delay 5m] [--timeout 30m] [--overlap skip|queue] [--catch-up once|skip] [--dry-first] [--on TRIGGER]… [--then WHEN:ACTION[:ARG]]… PROMPT…; --when \"every weekday at 9\" instead of --every/--cron; triggers are files:GLOB, git:commit, git:tag, after:NAME, signal; actions are success|failure|always:run:NAME, prompt:TEXT, write:FILE, notify, webhook:URL; trigger NAME; history NAME [--json]; when WORDS…; templates; confirm NAME; list; run NAME; stop NAME; on NAME; off NAME; logs NAME [RUN]; remove NAME; due; install; uninstall";
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         [] | ["list"] => {
@@ -1709,6 +1906,21 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
                         i += 1;
                     }
                     "--dry-first" => ext.dry_first = true,
+                    "--on" => {
+                        let t = next(i)?;
+                        triggers::Trigger::parse(&t).map_err(|e| anyhow::anyhow!("--on: {e}"))?;
+                        ext.triggers.push(t);
+                        i += 1;
+                    }
+                    "--then" => {
+                        ext.actions
+                            .push(actions::Action::parse(&next(i)?).map_err(|e| anyhow::anyhow!("--then: {e}"))?);
+                        i += 1;
+                    }
+                    "--when" => {
+                        cron = Some(words::parse(&next(i)?).map_err(|e| anyhow::anyhow!("--when: {e}"))?.cron);
+                        i += 1;
+                    }
                     "--template" => {
                         let t = next(i)?;
                         template = Some(templates::find(&t).ok_or_else(|| {
@@ -1743,8 +1955,8 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
                 ext.only_if_changes |= t.only_if_changes;
                 prompt = if prompt.is_empty() { t.prompt.to_string() } else { format!("{}\n\n{prompt}", t.prompt) };
             }
-            let Some(every) = every.or(cron.as_ref().map(|_| 60)) else {
-                bail!("how often: --every 2h, or --cron \"0 9 * * 1-5\"")
+            let Some(every) = every.or(cron.as_ref().map(|_| 60)).or((!ext.triggers.is_empty()).then_some(0)) else {
+                bail!("how often: --every 2h, --cron \"0 9 * * 1-5\", --when \"every weekday at 9\", or --on a trigger")
             };
             if prompt.is_empty() {
                 bail!("what it does: the prompt, after the options");
@@ -1788,6 +2000,47 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
                 "Start one with `code-arena schedule add NAME --template T [-C FOLDER]`. Prompts may name {}.",
                 templates::VARIABLES.iter().map(|v| format!("{{{v}}}")).collect::<Vec<_>>().join(", ")
             );
+            Ok(0)
+        }
+        ["trigger", name] => {
+            signal(config, name)?;
+            // Not left to the next look of a timer: a `due` of its own starts the run now, apart from this command.
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.args(["schedule", "due"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            own_group(&mut cmd);
+            match cmd.spawn() {
+                Ok(_) => println!("Signalled {name}: it starts now if it can (see `code-arena schedule logs {name}`)."),
+                Err(e) => println!("Signalled {name}: it starts at the next look of the IDE or the timer ({e})."),
+            }
+            Ok(0)
+        }
+        ["history", name, rest @ ..] if rest.len() <= 1 && rest.first().is_none_or(|a| *a == "--json") => {
+            let s = load(config)?
+                .into_iter()
+                .find(|s| s.name == *name)
+                .ok_or_else(|| anyhow::anyhow!("no schedule {name}"))?;
+            let kept: Vec<Run> = runs(config, name).into_iter().filter(|r| r.started >= s.added).collect();
+            if rest.is_empty() {
+                print!("{}", history::render(name, &kept, now()));
+            } else {
+                println!("{}", history::json(&kept, now()));
+            }
+            Ok(0)
+        }
+        ["when", text @ ..] if !text.is_empty() => {
+            let said = words::parse(&text.join(" ")).map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("{}  (cron \"{}\")", said.words, said.cron);
+            for t in words::next_times(&said.cron, now(), 3).map_err(|e| anyhow::anyhow!("{e}"))? {
+                println!(
+                    "  next: {}",
+                    chrono::DateTime::from_timestamp(t, 0)
+                        .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+                        .unwrap_or_default()
+                );
+            }
             Ok(0)
         }
         ["confirm", name] => {
@@ -1862,12 +2115,12 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
             sweep(config);
             let t = now();
             let mut ran = 0;
-            for s in load(config)?.into_iter().filter(|s| s.due(t)) {
+            for (s, how) in load(config)?.into_iter().filter_map(|s| look(config, &s, t).map(|w| (s, w))) {
                 // Asked to stop: none of the others begins.
                 if asked().is_some() {
                     break;
                 }
-                match run(config, &exe, &s.name, When::Due, || {}) {
+                match run(config, &exe, &s.name, how, || {}) {
                     Ok(Some(_)) => ran += 1,
                     // Not run because a condition did not hold, or its time passed: said.
                     Ok(None) => {
@@ -1979,6 +2232,9 @@ fn uninstall(home: Option<&Path>) -> anyhow::Result<i32> {
 }
 
 #[cfg(test)]
+mod second;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2017,6 +2273,9 @@ mod tests {
             taken_up: None,
             attempt: None,
             dry: false,
+            stats: None,
+            acted: vec![],
+            answer: None,
         }
     }
 

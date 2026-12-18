@@ -1,0 +1,183 @@
+/* The schedules panel: a sheet over the page, in the page's own colours (VS Code's through vscode.css). */
+.sched-back {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 6vh;
+  background: rgb(0 0 0 / 0.25);
+}
+
+.sched {
+  width: min(760px, calc(100vw - 24px));
+  max-height: 86vh;
+  overflow: auto;
+  padding: 12px 16px 14px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg, 10px);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.3);
+}
+
+.sched-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.sched-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.sched .grow {
+  flex: 1;
+}
+
+.sched-notice {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: var(--r-md, 6px);
+  background: var(--user);
+}
+
+.sched-error {
+  color: var(--danger);
+  margin: 4px 0;
+}
+
+.sched-late {
+  margin: 12px 0 0;
+  font-size: 12px;
+}
+
+.sched-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sched-row {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.sched-row.off .sched-main strong {
+  opacity: 0.6;
+}
+
+.sched-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sched-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: flex-end;
+  flex: none;
+}
+
+.sched-summary {
+  font-style: italic;
+}
+
+.sched-log {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--code);
+  border-radius: var(--r-md, 6px);
+}
+
+.sched-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sched-form fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md, 6px);
+}
+
+.sched-form legend {
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.sched-field {
+  display: grid;
+  grid-template-columns: 11em 1fr;
+  gap: 8px;
+  align-items: center;
+}
+
+.sched-field textarea {
+  font: inherit;
+  resize: vertical;
+}
+
+.sched-check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.sched-seg {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.sched-seg button.on {
+  background: var(--selection);
+}
+
+.sched-preview {
+  min-height: 1.4em;
+  font-size: 12px;
+}
+
+.sched-rowline {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.sched-rowline input {
+  flex: 1;
+  min-width: 0;
+}
+
+.sched-foot {
+  display: flex;
+  gap: 8px;
+}
+
+.sched-foot .danger {
+  margin-left: auto;
+}

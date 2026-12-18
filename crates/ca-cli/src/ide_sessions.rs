@@ -324,6 +324,9 @@ mod tests {
             taken_up: None,
             attempt: None,
             dry: false,
+            stats: None,
+            acted: vec![],
+            answer: None,
         };
         let write = |r: &schedules::Run| {
             std::fs::write(dir.join(format!("{}.json", r.id)), serde_json::to_string(r).expect("json")).expect("write")

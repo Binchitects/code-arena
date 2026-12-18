@@ -25,6 +25,7 @@ mod agent;
 mod anim;
 mod assistants;
 mod automation;
+mod automation_opts;
 mod badges;
 mod banners;
 mod bidi;

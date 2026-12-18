@@ -37,6 +37,7 @@ use floem::views::{
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
 
+use crate::automation_opts::{self as opts, Fields, Timing, Values};
 use crate::icons::icon;
 use crate::jobs::{Job, Jobs};
 use crate::layers::{self, Place};
@@ -74,8 +75,9 @@ const MODES: [(&str, &str, &str); 4] = [
 ];
 
 /// The note under the schedules.
-const NOTE: &str = "Schedules run while this IDE is open, and with it closed once `code-arena schedule install` has \
-                    set up a timer of the system's.";
+const NOTE: &str = "Schedules start on the minute while this IDE is open. With it closed they run only once \
+                    `code-arena schedule install` has set up a timer of the system's, which looks every 5 minutes, \
+                    so a run may start up to 5 minutes late.";
 
 /// How often the agent's run opened is asked for while it goes on, however long; less often once it has been
 /// followed FOLLOW_LONG, and while it waits for its owner's answer in Arena (which may take hours).
@@ -123,6 +125,24 @@ pub struct Sched {
     pub last_status: Option<String>,
     /// What its newest run, which ended waiting, waits to be told.
     pub last_question: Option<String>,
+    /// What 2.0 added: its cron and the words for it, whether it waits for its dry run to be confirmed, its
+    /// conditions and policies in words, the line its newest run ended with, and what the form edits.
+    pub cron: Option<String>,
+    pub cron_words: Option<String>,
+    pub held: bool,
+    pub notes: Vec<String>,
+    pub last_summary: Option<String>,
+    pub triggers: Vec<String>,
+    pub actions: Vec<String>,
+    pub guard: String,
+    pub hours: String,
+    pub only_changes: bool,
+    pub retries: u32,
+    pub retry_delay: u64,
+    pub timeout: u64,
+    pub queue: bool,
+    pub catch_up_skip: bool,
+    pub dry_first: bool,
 }
 
 impl Sched {
@@ -143,7 +163,39 @@ impl Sched {
             last_words: v["last_words"].as_str().map(str::to_string),
             last_status: v["last_status"].as_str().map(str::to_string),
             last_question: v["last_question"].as_str().map(str::to_string),
+            cron: v["cron"].as_str().map(str::to_string),
+            cron_words: v["cron_words"].as_str().map(str::to_string),
+            held: v["held"].as_bool().unwrap_or(false),
+            notes: strings(&v["notes"]),
+            last_summary: v["last_summary"].as_str().map(str::to_string),
+            triggers: v["triggers"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|t| t["text"].as_str().map(str::to_string)).collect())
+                .unwrap_or_default(),
+            actions: v["actions"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|t| t["text"].as_str().map(str::to_string)).collect())
+                .unwrap_or_default(),
+            guard: s("guard"),
+            hours: s("hours"),
+            only_changes: v["only_if_changes"].as_bool().unwrap_or(false),
+            retries: v["retries"].as_u64().unwrap_or(0) as u32,
+            retry_delay: v["retry_delay"].as_u64().unwrap_or(0),
+            timeout: v["timeout"].as_u64().unwrap_or(0),
+            queue: v["overlap"].as_str() == Some("queue"),
+            catch_up_skip: v["catch_up"].as_str() == Some("skip"),
+            dry_first: v["dry_first"].as_bool().unwrap_or(false),
         }
+    }
+
+    /// Its timing in words: a cron's own words ("every weekday at 09:00") when it has them.
+    pub fn when_words(&self) -> String {
+        self.cron_words.clone().unwrap_or_else(|| self.timing.clone())
+    }
+
+    /// "only if `test -f x` exits 0 · on a new tag": its conditions, triggers and actions in words, one line.
+    pub fn notes_line(&self) -> String {
+        self.notes.join(" \u{b7} ")
     }
 
     /// Whether its newest run went badly: it failed, or was cut short (drawn alike).
@@ -159,7 +211,11 @@ impl Sched {
     /// How often, its time of day and its mode, as the form shows them to change it: as it has them (an interval the
     /// form does not offer too), and no time of day when it has none, so that a change sends none back.
     pub fn form_fields(&self) -> (String, String, &'static str) {
-        let every = if self.every_words.is_empty() { "1d".to_string() } else { self.every_words.clone() };
+        let every = if self.every_words.is_empty() || (self.every == 0 && !self.triggers.is_empty()) {
+            "1d".to_string()
+        } else {
+            self.every_words.clone()
+        };
         let mode = MODES.iter().find(|m| m.0 == self.mode).map_or("plan", |m| m.0);
         (every, self.at.clone().unwrap_or_default(), mode)
     }
@@ -763,6 +819,11 @@ fn is_hhmm(at: &str) -> bool {
     })
 }
 
+/// The strings of a JSON array.
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+
 /// A list from Arena: its items, or why there are none to show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listed<T> {
@@ -801,6 +862,40 @@ struct Auto {
     mode: RwSignal<&'static str>,
     dir: RwSignal<String>,
     prompt: RwSignal<String>,
+    /// How its time is said, what that means (the driver's preview), and the cron.
+    timing: RwSignal<Timing>,
+    words: RwSignal<String>,
+    cron: RwSignal<String>,
+    preview: RwSignal<String>,
+    /// Counts the previews asked for: only the last one asked, a moment after typing stopped, is sent.
+    asked: RwSignal<u32>,
+    /// The second form: conditions, triggers, actions and policies.
+    more: Form,
+    guard: RwSignal<String>,
+    hours: RwSignal<String>,
+    only_changes: RwSignal<bool>,
+    retries: RwSignal<String>,
+    retry_delay: RwSignal<String>,
+    timeout: RwSignal<String>,
+    queue: RwSignal<bool>,
+    catch_up_skip: RwSignal<bool>,
+    dry_first: RwSignal<bool>,
+    commit: RwSignal<bool>,
+    tag: RwSignal<bool>,
+    signal: RwSignal<bool>,
+    files: RwSignal<String>,
+    after: RwSignal<String>,
+    run_ok: RwSignal<String>,
+    run_fail: RwSignal<String>,
+    write: RwSignal<String>,
+    notify: RwSignal<&'static str>,
+    hook: RwSignal<String>,
+    /// The triggers and actions the fields are not for, kept as they are.
+    rest: RwSignal<(Vec<String>, Vec<String>)>,
+    /// A schedule's history, as words, and whose.
+    hist: Form,
+    hist_name: RwSignal<String>,
+    hist_text: RwSignal<String>,
     /// The form for what an agent is given, and the agent it runs.
     give: Form,
     given: RwSignal<String>,
@@ -835,6 +930,35 @@ impl crate::ext::State for Auto {
             mode: s.create_rw_signal("plan"),
             dir: s.create_rw_signal(String::new()),
             prompt: s.create_rw_signal(String::new()),
+            timing: s.create_rw_signal(Timing::Words),
+            words: s.create_rw_signal("every weekday at 9".to_string()),
+            cron: s.create_rw_signal(String::new()),
+            preview: s.create_rw_signal(String::new()),
+            asked: s.create_rw_signal(0),
+            more: Form::new(ui),
+            guard: s.create_rw_signal(String::new()),
+            hours: s.create_rw_signal(String::new()),
+            only_changes: s.create_rw_signal(false),
+            retries: s.create_rw_signal("0".to_string()),
+            retry_delay: s.create_rw_signal(String::new()),
+            timeout: s.create_rw_signal(String::new()),
+            queue: s.create_rw_signal(false),
+            catch_up_skip: s.create_rw_signal(false),
+            dry_first: s.create_rw_signal(false),
+            commit: s.create_rw_signal(false),
+            tag: s.create_rw_signal(false),
+            signal: s.create_rw_signal(false),
+            files: s.create_rw_signal(String::new()),
+            after: s.create_rw_signal(String::new()),
+            run_ok: s.create_rw_signal(String::new()),
+            run_fail: s.create_rw_signal(String::new()),
+            write: s.create_rw_signal(String::new()),
+            notify: s.create_rw_signal("none"),
+            hook: s.create_rw_signal(String::new()),
+            rest: s.create_rw_signal((Vec::new(), Vec::new())),
+            hist: Form::new(ui),
+            hist_name: s.create_rw_signal(String::new()),
+            hist_text: s.create_rw_signal(String::new()),
             give: Form::new(ui),
             given: s.create_rw_signal(String::new()),
             agent: s.create_rw_signal(None),
@@ -862,6 +986,97 @@ fn afresh(st: Auto) {
     st.every.set("1d".into());
     st.at.set("09:00".into());
     st.mode.set("plan");
+    st.timing.set(Timing::Words);
+    st.words.set("every weekday at 9".into());
+    st.cron.set(String::new());
+    st.preview.set(String::new());
+    set_options(st, &Sched::default());
+}
+
+/// The second form's fields as a schedule has them (a new one: none of them set).
+fn set_options(st: Auto, s: &Sched) {
+    let f = Fields::of(&s.triggers, &s.actions);
+    st.guard.set(s.guard.clone());
+    st.hours.set(s.hours.clone());
+    st.only_changes.set(s.only_changes);
+    st.retries.set(s.retries.to_string());
+    st.retry_delay.set(opts::seconds_words(s.retry_delay));
+    st.timeout.set(opts::seconds_words(s.timeout));
+    st.queue.set(s.queue);
+    st.catch_up_skip.set(s.catch_up_skip);
+    st.dry_first.set(s.dry_first);
+    st.commit.set(f.commit);
+    st.tag.set(f.tag);
+    st.signal.set(f.signal);
+    st.files.set(f.files);
+    st.after.set(f.after);
+    st.run_ok.set(f.run_ok);
+    st.run_fail.set(f.run_fail);
+    st.write.set(f.write);
+    st.notify.set(f.notify);
+    st.hook.set(f.hook);
+    st.rest.set((f.rest_triggers, f.rest_actions));
+}
+
+/// What the forms hold besides the basics, as the driver is told it.
+fn values(st: Auto) -> Values {
+    let (rest_triggers, rest_actions) = st.rest.get_untracked();
+    Values {
+        timing: st.timing.get_untracked(),
+        words: st.words.get_untracked(),
+        cron: st.cron.get_untracked(),
+        guard: st.guard.get_untracked(),
+        hours: st.hours.get_untracked(),
+        only_changes: st.only_changes.get_untracked(),
+        retries: st.retries.get_untracked(),
+        retry_delay: st.retry_delay.get_untracked(),
+        timeout: st.timeout.get_untracked(),
+        queue: st.queue.get_untracked(),
+        catch_up_skip: st.catch_up_skip.get_untracked(),
+        dry_first: st.dry_first.get_untracked(),
+        fields: Fields {
+            commit: st.commit.get_untracked(),
+            tag: st.tag.get_untracked(),
+            signal: st.signal.get_untracked(),
+            files: st.files.get_untracked(),
+            after: st.after.get_untracked(),
+            run_ok: st.run_ok.get_untracked(),
+            run_fail: st.run_fail.get_untracked(),
+            write: st.write.get_untracked(),
+            notify: st.notify.get_untracked(),
+            hook: st.hook.get_untracked(),
+            rest_triggers,
+            rest_actions,
+        },
+    }
+}
+
+/// Asks the driver what the time typed means, once typing has stopped for a moment.
+fn ask_preview(ui: Ui, send: &Send) {
+    let st = state(ui);
+    let n = st.asked.get_untracked() + 1;
+    st.asked.set(n);
+    let send = send.clone();
+    exec_after(Duration::from_millis(300), move |_| {
+        if st.asked.try_get_untracked() != Some(n) {
+            return;
+        }
+        let m = match st.timing.get_untracked() {
+            Timing::Words if !st.words.get_untracked().trim().is_empty() => {
+                json!({"type": "schedule_words", "text": st.words.get_untracked().trim()})
+            }
+            Timing::Cron if !st.cron.get_untracked().trim().is_empty() => {
+                json!({"type": "schedule_words", "cron": st.cron.get_untracked().trim()})
+            }
+            Timing::Every => json!({"type": "schedule_words", "every": st.every.get_untracked(),
+                                    "at": st.at.get_untracked()}),
+            _ => {
+                st.preview.set(String::new());
+                return;
+            }
+        };
+        send(m);
+    });
 }
 
 /// The New schedule form opened, its folder the session's.
@@ -891,6 +1106,15 @@ fn edit_schedule(ui: Ui, s: &Sched) {
     st.mode.set(mode);
     st.dir.set(s.folder.clone());
     st.prompt.set(s.prompt.clone());
+    st.timing.set(match (&s.cron, s.every) {
+        (Some(_), _) => Timing::Cron,
+        (None, 0) => Timing::Triggers,
+        _ => Timing::Every,
+    });
+    st.cron.set(s.cron.clone().unwrap_or_default());
+    st.words.set(s.cron_words.clone().unwrap_or_default());
+    st.preview.set(String::new());
+    set_options(st, s);
     st.form.show(None);
 }
 
@@ -908,8 +1132,15 @@ fn save(ui: Ui, send: &Send) {
         &st.prompt.get_untracked(),
         editing.is_some(),
     );
+    let v = values(st);
     match m {
-        Ok(m) => send(m),
+        Ok(_) if v.problem().is_some() => {
+            toast::error(ui, v.problem().unwrap_or(""));
+        }
+        Ok(mut m) => {
+            v.put(&mut m);
+            send(m);
+        }
         Err(why) => {
             toast::error(ui, why);
         }
@@ -1040,18 +1271,35 @@ fn schedule_row(ui: Ui, send: Send, s: Sched) -> AnyView {
     let on = s.on;
     let (glyph1, tip1, first) = s.first_act();
     let edited = s.clone();
-    let acts = vec![
-        act(t, glyph1, tip1, move || s1(first.clone())),
+    let (s4, s5, s6) = (s1.clone(), s1.clone(), s1.clone());
+    let (n4, n5, n6) = (s.name.clone(), s.name.clone(), s.name.clone());
+    let mut acts = vec![act(t, glyph1, tip1, move || s1(first.clone()))];
+    if s.held {
+        acts.push(act(t, "check", "Confirm its dry run", move || s4(json!({"type": "schedule_confirm", "name": n4}))));
+    }
+    if s.triggers.iter().any(|x| x == "signal") {
+        acts.push(act(t, "zap", "Signal it", move || s5(json!({"type": "schedule_trigger", "name": n5}))));
+    }
+    acts.extend([
+        act(t, "history", "History", move || {
+            let st = state(ui);
+            st.hist_name.set(n6.clone());
+            st.hist_text.set("Reading its history\u{2026}".into());
+            st.hist.show(None);
+            s6(json!({"type": "schedule_history", "name": n6}));
+        }),
         act(t, "edit", "Edit\u{2026}", move || edit_schedule(ui, &edited)),
         if on {
-            act(t, "circle-slash", "Turn off", move || s2(json!({"type": "schedule_on", "name": n2, "on": false})))
+            act(t, "circle-slash", "Pause", move || s2(json!({"type": "schedule_on", "name": n2, "on": false})))
         } else {
-            act(t, "pass", "Turn on", move || s2(json!({"type": "schedule_on", "name": n2, "on": true})))
+            act(t, "pass", "Resume", move || s2(json!({"type": "schedule_on", "name": n2, "on": true})))
         },
         act(t, "trash", "Remove", move || remove(ui, &s3, &n3)),
-    ];
+    ]);
     let (timing, mode, prompt, last, folder) =
-        (s.timing.clone(), s.mode_line(), s.prompt.clone(), s.last_line(), s.folder.clone());
+        (s.when_words(), s.mode_line(), s.prompt.clone(), s.last_line(), s.folder.clone());
+    let (notes, summary) = (s.notes_line(), s.last_summary.clone().unwrap_or_default());
+    let (no_notes, no_summary) = (notes.is_empty(), summary.is_empty());
     let (badly, waits) = (s.went_badly(), s.waits());
     let question = s.last_question.clone().filter(|_| waits);
     let no_question = question.is_none();
@@ -1059,6 +1307,9 @@ fn schedule_row(ui: Ui, send: Send, s: Sched) -> AnyView {
         desc(t, move || timing.clone()).into_any(),
         desc(t, move || mode.clone()).into_any(),
         desc(t, move || format!("In {folder}")).into_any(),
+        desc(t, move || notes.clone())
+            .style(move |s| s.text_overflow(TextOverflow::Wrap).min_width(0.0).apply_if(no_notes, |s| s.hide()))
+            .into_any(),
         label(move || prompt.clone())
             .style(move |s| {
                 s.font_size(12.0).line_height(1.4).color(t.get().fg).text_overflow(TextOverflow::Wrap).min_width(0.0)
@@ -1076,6 +1327,9 @@ fn schedule_row(ui: Ui, send: Send, s: Sched) -> AnyView {
                 };
                 s.font_size(12.0).line_height(1.4).color(tone).min_width(0.0)
             })
+            .into_any(),
+        desc(t, move || format!("\u{201c}{summary}\u{201d}"))
+            .style(move |s| s.text_overflow(TextOverflow::Wrap).min_width(0.0).apply_if(no_summary, |s| s.hide()))
             .into_any(),
         label(move || question.clone().unwrap_or_default())
             .style(move |s| {
@@ -1580,11 +1834,58 @@ fn schedule_form(ui: Ui, send: Send) -> AnyView {
             })
     }))
     .style(|s| s.gap(4.0).flex_wrap(FlexWrap::Wrap));
-    let every = f.named(ui, "Every", chips.into_any());
+    let every_on = move || st.timing.get() == Timing::Every;
+    let every = container(f.named(ui, "Every", chips.into_any()))
+        .style(move |s| s.width_full().apply_if(!every_on(), |s| s.hide()))
+        .into_any();
     let daily = create_memo(move |_| st.editing.with(|own| st.every.with(|e| Sched::by_day(own.as_ref(), e))));
     let at = container(f.named(ui, "At", f.input(ui, st.at, "09:00", go.clone())))
-        .style(move |s| s.width_full().apply_if(!daily.get(), |s| s.hide()))
+        .style(move |s| s.width_full().apply_if(!daily.get() || !every_on(), |s| s.hide()))
         .into_any();
+    // When: in plain words (read by the driver, which shows what it makes of them), every so often, a cron, or only
+    // when a trigger is met.
+    let kinds = floem::views::v_stack_from_iter(
+        [
+            (
+                Timing::Words,
+                "In words",
+                "Like \u{201c}every weekday at 9\u{201d} or \u{201c}every monday and friday at 18:30\u{201d}.",
+            ),
+            (Timing::Every, "Every so often", "An interval, and for a day or more a time of day."),
+            (Timing::Cron, "A cron", "Five fields in local time: minute hour day month weekday."),
+            (Timing::Triggers, "Only on triggers", "No time of its own: a trigger of the second form starts it."),
+        ]
+        .into_iter()
+        .map(|(k, words, hint)| f.radio(ui, st.timing, k, words, hint)),
+    )
+    .style(|s| s.gap(6.0));
+    let when_send = send.clone();
+    let typed_words = f.input(ui, st.words, "every weekday at 9", go.clone());
+    let typed_cron = f.input(ui, st.cron, "0 9 * * 1-5", go.clone());
+    floem::reactive::create_effect(move |_| {
+        st.words.track();
+        st.cron.track();
+        st.timing.track();
+        st.every.track();
+        st.at.track();
+        ask_preview(ui, &when_send);
+    });
+    let words_field = container(typed_words)
+        .style(move |s| s.width_full().apply_if(st.timing.get() != Timing::Words, |s| s.hide()))
+        .into_any();
+    let cron_field = container(typed_cron)
+        .style(move |s| s.width_full().apply_if(st.timing.get() != Timing::Cron, |s| s.hide()))
+        .into_any();
+    let said = desc(ui.colors, move || st.preview.get())
+        .style(move |s| {
+            s.apply_if(st.timing.get() == Timing::Triggers || st.preview.with(String::is_empty), |s| s.hide())
+        })
+        .into_any();
+    let when = f.named(
+        ui,
+        "When",
+        v_stack((kinds, words_field, cron_field, said)).style(|s| s.gap(8.0).width_full()).into_any(),
+    );
     let modes = floem::views::v_stack_from_iter(
         MODES.iter().map(|&(value, words, hint)| f.radio(ui, st.mode, value, words, hint)),
     )
@@ -1599,6 +1900,7 @@ fn schedule_form(ui: Ui, send: Send) -> AnyView {
     let ready = move || st.name.with(|n| !n.trim().is_empty()) && st.prompt.with(|p| !p.trim().is_empty());
     let buttons = form::buttons(vec![
         form::button(ui, || "Cancel".into(), false, || true, move || f.close()),
+        form::button(ui, || "Conditions, Triggers, Actions\u{2026}".into(), false, || true, move || st.more.show(None)),
         form::button(
             ui,
             move || if st.editing.with(Option::is_some) { "Save the Changes" } else { "Add the Schedule" }.into(),
@@ -1615,7 +1917,111 @@ fn schedule_form(ui: Ui, send: Send) -> AnyView {
              what it may do is its mode's, in that folder."
                 .into()
         },
-        vec![name, every, at, mode, dir, prompt],
+        vec![name, when, every, at, mode, dir, prompt],
+        buttons,
+    )
+}
+
+/// The second form of a schedule: what must hold for a run, what else starts it, what follows a run and how a run
+/// that goes wrong or overlaps is handled. Its fields are kept in the window's state and sent with the first form's.
+fn more_form(ui: Ui, send: Send) -> AnyView {
+    let st = state(ui);
+    let f = st.more;
+    let go = {
+        let send = send.clone();
+        move || save(ui, &send)
+    };
+    let text = |name: &'static str, sig: RwSignal<String>, hint: &'static str| {
+        f.named(ui, name, f.input(ui, sig, hint, go.clone()))
+    };
+    let notify = floem::views::v_stack_from_iter(
+        [
+            ("none", "No message", ""),
+            ("failure", "When it fails", ""),
+            ("success", "When it succeeds", ""),
+            ("always", "Each time it ends", "A message on the desktop, where the system has a tool for it."),
+        ]
+        .into_iter()
+        .map(|(v, w, h)| f.radio(ui, st.notify, v, w, h)),
+    )
+    .style(|s| s.gap(6.0));
+    let fields = vec![
+        text("Only run if this command succeeds", st.guard, "test -f build.lock"),
+        f.checkbox(
+            ui,
+            st.only_changes,
+            "Only when the folder has changes",
+            "Looked at with git before any model is asked.",
+        ),
+        text("Only between these hours", st.hours, "09:00-17:30"),
+        f.checkbox(ui, st.commit, "Also run on a new commit", ""),
+        f.checkbox(ui, st.tag, "Also run on a new tag", ""),
+        f.checkbox(
+            ui,
+            st.signal,
+            "Also run when I signal it",
+            "The row's Signal button, or code-arena schedule trigger NAME.",
+        ),
+        text("Also run when a file changes in", st.files, "src/**/*.rs"),
+        text("Also run after this schedule ends", st.after, "nightly"),
+        text("On success, run the schedule", st.run_ok, "report"),
+        text("On failure, run the schedule", st.run_fail, "alert"),
+        text("Write the answer to the file", st.write, "notes/answer.md"),
+        f.named(ui, "Tell me on the desktop", notify.into_any()),
+        text("Post to this web address", st.hook, "https://hooks.example.com/x"),
+        text("Tries again", st.retries, "0"),
+        text("Wait between tries", st.retry_delay, "5m"),
+        text("Stop a run after", st.timeout, "30m"),
+        f.checkbox(ui, st.queue, "A time that comes while it runs waits for it", "Otherwise that run is skipped."),
+        f.checkbox(
+            ui,
+            st.catch_up_skip,
+            "A time that passed while nothing ran it is not run",
+            "Otherwise it runs once, late.",
+        ),
+        f.checkbox(ui, st.dry_first, "Its first run is a dry run I confirm", "Plan mode; confirm it from its row."),
+    ];
+    let buttons = form::buttons(vec![
+        form::button(ui, || "Back".into(), false, || true, move || f.close()),
+        form::button(
+            ui,
+            move || if st.editing.with(Option::is_some) { "Save the Changes" } else { "Add the Schedule" }.into(),
+            true,
+            || true,
+            go,
+        ),
+    ]);
+    f.host(
+        ui,
+        || "Conditions, Triggers and Actions".into(),
+        || {
+            "What must hold for a run, what else starts it, and what follows it. A web address is posted to only when your permission rules allow its host (web_fetch(domain:\u{2026})): nobody is there to ask."
+                .into()
+        },
+        fields,
+        buttons,
+    )
+}
+
+/// A schedule's history: its runs with what each came to.
+fn history_form(ui: Ui) -> AnyView {
+    let (t, st) = (ui.colors, state(ui));
+    let f = st.hist;
+    let body = scroll(label(move || st.hist_text.get()).style(move |s| {
+        s.font_size(12.0)
+            .line_height(1.5)
+            .color(t.get().fg)
+            .text_overflow(TextOverflow::Wrap)
+            .min_width(0.0)
+            .width_full()
+    }))
+    .style(|s| s.width_full().max_height(320.0));
+    let buttons = form::buttons(vec![form::button(ui, || "Close".into(), true, || true, move || f.close())]);
+    f.host(
+        ui,
+        move || format!("History of {}", st.hist_name.get()),
+        || "The runs it kept, with the time, tokens, speed, cost and files each came to.".into(),
+        vec![body.into_any()],
         buttons,
     )
 }
@@ -1664,6 +2070,8 @@ pub fn register(_ui: Ui, _send: &Send) {
     crate::menus::add(Menu::ViewTitle(View::Automation), item(NEW).icon("add").group("navigation").order(1));
     crate::menus::add(Menu::ViewTitle(View::Automation), item(REFRESH).icon("refresh").group("navigation").order(2));
     layers::add(Place::Over, "automation.schedule", 30, |ui, send| schedule_form(ui, send));
+    layers::add(Place::Over, "automation.more", 31, |ui, send| more_form(ui, send));
+    layers::add(Place::Over, "automation.history", 31, |ui, _| history_form(ui));
     layers::add(Place::Over, "automation.give", 30, |ui, send| give_form(ui, send));
 }
 
@@ -1729,6 +2137,16 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 });
             }
             false
+        }
+        "schedule_words" => {
+            st.preview.set(opts::preview_text(m));
+            true
+        }
+        "schedule_history" => {
+            if st.hist_name.with_untracked(|n| m["name"].as_str() == Some(n.as_str())) {
+                st.hist_text.set(opts::history_text(m));
+            }
+            true
         }
         "schedule_log" => {
             if !st.tail.with_untracked(|x| x.as_ref().is_some_and(|x| x.fits(m))) {
@@ -2263,5 +2681,28 @@ mod tests {
         assert_eq!(elsewhere(&j, "/w").as_deref(), Some("Open Session works in /other"));
         assert_eq!(elsewhere(&j, "/other/"), None, "the folder open");
         assert_eq!(elsewhere(&job("schedule", "failed"), "/w"), None, "no folder said: as before");
+    }
+    #[test]
+    fn a_schedule_of_2_0_reads_its_time_in_words_its_conditions_triggers_and_what_follows_a_run() {
+        let s = Sched::of(&json!({"name": "n", "timing": "cron \"0 9 * * 1-5\"", "cron": "0 9 * * 1-5",
+            "cron_words": "every weekday at 09:00", "held": true, "notes": ["only 09:00-17:00", "on signal"],
+            "last_summary": "Two files", "triggers": [{"text": "signal", "words": "it is signalled"}],
+            "actions": [{"text": "failure:notify", "words": "when it fails, tell me"}], "guard": "test -f x",
+            "hours": "09:00-17:00", "only_if_changes": true, "retries": 2, "retry_delay": 300, "timeout": 1800,
+            "overlap": "queue", "catch_up": "skip", "dry_first": true}));
+        assert_eq!(s.when_words(), "every weekday at 09:00");
+        assert_eq!(s.notes_line(), "only 09:00-17:00 \u{b7} on signal");
+        assert!(s.held && s.queue && s.catch_up_skip && s.dry_first && s.only_changes);
+        assert_eq!(
+            (s.triggers.as_slice(), s.actions.as_slice()),
+            (&["signal".to_string()][..], &["failure:notify".to_string()][..])
+        );
+        assert_eq!((s.retries, s.retry_delay, s.timeout, s.guard.as_str()), (2, 300, 1800, "test -f x"));
+        // One of before 2.0, and one with no time of its own.
+        let old = Sched::of(&json!({"name": "o", "timing": "every 2h", "every": 7200, "every_words": "2h"}));
+        assert_eq!((old.when_words().as_str(), old.notes_line().as_str(), old.held), ("every 2h", "", false));
+        let triggers = Sched::of(&json!({"name": "t", "timing": "on triggers", "every": 0, "every_words": "0d",
+            "triggers": [{"text": "signal"}]}));
+        assert_eq!(triggers.form_fields().0, "1d", "an interval it does not have is not offered as 0d");
     }
 }

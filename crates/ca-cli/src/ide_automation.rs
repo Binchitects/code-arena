@@ -59,8 +59,22 @@ use serde_json::{Value, json};
 use crate::ide_ext::{Area, Kept, Rule, Shared, kind, send};
 use crate::schedules::{self, New, Schedule};
 
-/// How often the due schedules are looked for while the driver runs.
+// The form's fields and replies (see its own header): the messages `schedule_history`, `schedule_words`,
+// `schedule_trigger` and `schedule_confirm`.
+#[path = "ide_schedule_form.rs"]
+mod form;
+
+/// How often the due schedules are looked for while the driver runs: each minute, on the minute (a second after, so
+/// that the minute a cron names has begun), not a minute after the driver started. Its time is met at that look: a
+/// cron's minute is kept to within a second while the IDE is open; the system's timer, which looks every 5 minutes,
+/// is the fallback with it closed, up to 5 minutes late.
 const TICK: Duration = Duration::from_secs(60);
+
+/// How long until the next look: to a second past the next whole minute of `now` (seconds since 1970).
+fn until_next_look(now: i64, sub_second_ms: u32) -> Duration {
+    let into = (now.rem_euclid(60)) as u64 * 1000 + u64::from(sub_second_ms);
+    Duration::from_millis(if into < 1000 { 1000 - into } else { 61_000 - into })
+}
 
 /// Said when no Arena is signed in to.
 /// How long the IDE, as it ends, waits for the runs it started to have stopped and been recorded.
@@ -125,6 +139,10 @@ impl Area for Here {
         ("schedule_on", Rule::Turn),
         ("schedule_remove", Rule::Turn),
         ("schedule_log", Rule::Turn),
+        ("schedule_history", Rule::Turn),
+        ("schedule_words", Rule::Turn),
+        ("schedule_trigger", Rule::Turn),
+        ("schedule_confirm", Rule::Turn),
         ("arena_agents", Rule::Turn),
         ("arena_agent_run", Rule::Turn),
         ("arena_agent_run_get", Rule::Turn),
@@ -157,12 +175,17 @@ impl Area for Here {
         }
         let (config, out) = (sh.paths.config.clone(), sh.out.clone());
         let Ok(exe) = std::env::current_exe() else { return };
+        RESIDENT.store(true, Ordering::SeqCst);
         tokio::spawn(async move {
             // Runs left marked running by a process that ended are recorded interrupted.
             let c = config.clone();
             let _ = tokio::task::spawn_blocking(move || schedules::sweep(&c)).await;
             loop {
-                tokio::time::sleep(TICK).await;
+                let t = chrono::Utc::now();
+                tokio::time::sleep(
+                    until_next_look(t.timestamp(), t.timestamp_subsec_millis()).min(TICK + Duration::from_secs(1)),
+                )
+                .await;
                 let (c, e) = (config.clone(), exe.clone());
                 // One look at a time: the next waits for this one's runs to end.
                 let (ran, failed) = tokio::task::spawn_blocking(move || run_due(&c, &e)).await.unwrap_or_default();
@@ -220,6 +243,39 @@ impl Area for Here {
                         send(&out, listed(&config, Some(&folder), &Value::Null));
                     });
                     send(&out, notice("schedule_run", &key, said));
+                    send(&out, listed(&config, Some(&folder), &Value::Null));
+                });
+            }
+            "schedule_history" => {
+                tokio::task::spawn_blocking(move || send(&out, keyed(form::history_of(&config, &name), &key)));
+            }
+            "schedule_words" => {
+                let v = form::words_of(m);
+                send(&out, keyed(v, &key));
+            }
+            "schedule_trigger" => {
+                let Ok(exe) = std::env::current_exe() else {
+                    send(&out, notice("schedule_trigger", &key, Err("This program's own path is not known.".into())));
+                    return true;
+                };
+                tokio::task::spawn_blocking(move || {
+                    let said = schedules::signal(&config, &name)
+                        .map(|()| format!("Signalled {name}: it runs at once if it can"))
+                        .map_err(|e| capital(&format!("{e:#}")));
+                    let ok = said.is_ok();
+                    send(&out, notice("schedule_trigger", &key, said));
+                    if ok {
+                        run_due(&config, &exe);
+                    }
+                    send(&out, listed(&config, Some(&folder), &Value::Null));
+                });
+            }
+            "schedule_confirm" => {
+                change(&sh.kept, move || {
+                    let said = schedules::confirm(&config, &name)
+                        .map(|s| format!("{} is confirmed: its runs are real from now on", s.name))
+                        .map_err(|e| capital(&format!("{e:#}")));
+                    send(&out, notice("schedule_confirm", &key, said));
                     send(&out, listed(&config, Some(&folder), &Value::Null));
                 });
             }
@@ -357,10 +413,11 @@ fn schedule_of(s: &Schedule) -> Value {
     let every = schedules::interval_words(s.every);
     let timing = match (&s.cron, &s.at) {
         (Some(_), _) => s.timing(),
+        _ if s.every == 0 => s.timing(),
         (_, Some(at)) if s.every >= 86_400 => format!("every {every} at {at}"),
         _ => format!("every {every}"),
     };
-    json!({
+    let mut v = json!({
         "name": s.name,
         "prompt": s.prompt,
         "folder": s.folder.to_string_lossy(),
@@ -379,7 +436,18 @@ fn schedule_of(s: &Schedule) -> Value {
         "last_words": s.last_run().map(words),
         "last_status": s.status(schedules::now()),
         "last_question": s.last.as_ref().and_then(|r| r.question.clone()),
-    })
+    });
+    if let (Some(o), Value::Object(f)) = (v.as_object_mut(), form::fields(s)) {
+        o.extend(f);
+    }
+    v
+}
+
+/// Whether this process looks for the due schedules each minute (the IDE's own scheduler, running).
+static RESIDENT: AtomicBool = AtomicBool::new(false);
+
+fn resident() -> bool {
+    RESIDENT.load(Ordering::SeqCst)
 }
 
 /// The `automation` reply; with `error` when the schedules cannot be read.
@@ -387,7 +455,7 @@ fn listed(config: &Path, folder: Option<&str>, key: &Value) -> Value {
     match schedules::load(config) {
         Ok(all) => {
             let all: Vec<Value> = all.iter().map(schedule_of).collect();
-            keyed(json!({"type": "automation", "folder": folder, "schedules": all}), key)
+            keyed(json!({"type": "automation", "folder": folder, "schedules": all, "resident": resident()}), key)
         }
         Err(e) => keyed(
             json!({"type": "automation", "folder": folder, "schedules": [], "error": capital(&format!("{e:#}"))}),
@@ -407,24 +475,45 @@ fn saved(config: &Path, m: &Value) -> Result<String, String> {
     let edit = m["edit"].as_bool() == Some(true);
     let mut all = loaded(config)?;
     let name = text("name");
+    // The form's conditions, triggers and actions; none when it names none (a change then keeps those it has).
+    let ext = form::ext_of(m)?;
+    let only_triggers = ext.as_ref().is_some_and(|e| !e.triggers.is_empty())
+        || (ext.is_none()
+            && edit
+            && all.iter().find(|s| s.name == name.trim()).is_some_and(|s| !s.ext.triggers.is_empty()));
+    // A timing in plain words ("every weekday at 9") is read as the cron it stands for.
+    let said_cron = match m["when"].as_str().map(str::trim).filter(|w| !w.is_empty()) {
+        Some(w) => Some(schedules::words::parse(w)?.cron),
+        None => None,
+    };
     // A cron in `cron` stands for the interval; a change that does not say one (the IDE's form has no cron field)
     // and keeps the interval it had (a cron's is a minute) keeps the cron it has.
-    let cron = match &m["cron"] {
-        Value::String(c) if !c.trim().is_empty() => Some(c.clone()),
-        Value::Null if edit => all.iter().find(|s| s.name == name.trim()).and_then(|s| s.cron.clone()).filter(|_| {
-            m["every"].as_u64() == Some(60) || m["every"].as_str().and_then(schedules::interval) == Some(60)
-        }),
+    let cron = match (&said_cron, &m["cron"]) {
+        (Some(c), _) => Some(c.clone()),
+        (None, Value::String(c)) if !c.trim().is_empty() => Some(c.clone()),
+        (None, Value::Null) if edit => {
+            all.iter().find(|s| s.name == name.trim()).and_then(|s| s.cron.clone()).filter(|_| {
+                m["every"].as_u64() == Some(60) || m["every"].as_str().and_then(schedules::interval) == Some(60)
+            })
+        }
         _ => None,
     };
     let every = if cron.is_some() {
         60
     } else {
-        match &m["every"] {
+        let every = match &m["every"] {
             Value::Number(n) => n.as_u64(),
+            Value::String(s) if s.trim().is_empty() || s.trim() == "0" => Some(0),
             Value::String(s) => schedules::interval(s),
+            Value::Null => Some(0),
             _ => None,
+        };
+        match every {
+            // No time of its own: only its triggers start it.
+            Some(0) if only_triggers => 0,
+            Some(e) if e > 0 => e,
+            _ => return Err("How often: every 30m, 2h, 1d, a cron: 0 9 * * 1-5, plain words like \"every weekday at 9\", or a trigger.".into()),
         }
-        .ok_or("How often: every 30m, 2h, 1d, or a cron: 0 9 * * 1-5.")?
     };
     // A change that does not say its model keeps the one it has (the IDE's form has none to say).
     let model = match &m["model"] {
@@ -442,17 +531,21 @@ fn saved(config: &Path, m: &Value) -> Result<String, String> {
             cron,
             mode: text("mode"),
             model,
-            ext: None,
+            ext,
         },
         edit,
     )
     .map_err(|e| capital(&format!("{e:#}")))?;
+    let when = if s.every == 0 && s.cron.is_none() {
+        "when a trigger is met".to_string()
+    } else {
+        format!("next {}", words(s.next()))
+    };
     let said = format!(
-        "Schedule {} {}: it runs {}, next {}",
+        "Schedule {} {}: it runs {}, {when}",
         s.name,
         if edit { "changed" } else { "added" },
         schedule_of(&s)["timing"].as_str().unwrap_or(""),
-        words(s.next())
     );
     // A change takes the place of the schedule it changes, where it was in the list.
     match all.iter().position(|x| x.name == s.name) {
@@ -657,12 +750,12 @@ fn run_due(config: &Path, exe: &Path) -> (usize, Vec<String>) {
     let Ok(all) = schedules::load(config) else { return (0, Vec::new()) };
     let t = schedules::now();
     let (mut ran, mut failed) = (0, Vec::new());
-    for s in all.into_iter().filter(|s| s.due(t)) {
+    for (s, how) in all.into_iter().filter_map(|s| schedules::look(config, &s, t).map(|w| (s, w))) {
         // The IDE ends: none begins.
         if schedules::asked().is_some() {
             break;
         }
-        match schedules::run(config, exe, &s.name, schedules::When::Due, || {}) {
+        match schedules::run(config, exe, &s.name, how, || {}) {
             Ok(Some(_)) => ran += 1,
             Ok(None) => {}
             Err(e) => failed.push(format!("{} could not run: {}", s.name, capital(&format!("{e:#}")))),
@@ -829,6 +922,16 @@ async fn tasks_listed(paths: &ca_core::Paths, arena: Option<&ArenaClient>) -> Va
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_resident_scheduler_looks_a_second_past_each_minute() {
+        let m = 1_700_000_000 - 1_700_000_000 % 60;
+        assert_eq!(super::until_next_look(m, 0).as_millis(), 1_000);
+        assert_eq!(super::until_next_look(m, 1_000).as_millis(), 60_000);
+        assert_eq!(super::until_next_look(m + 30, 0).as_millis(), 31_000);
+        assert_eq!(super::until_next_look(m + 59, 500).as_millis(), 1_500);
+        assert_eq!(super::until_next_look(-1, 0).as_millis(), 2_000, "before 1970 too");
+    }
+
     use super::*;
     use ca_core::Secret;
     use wiremock::matchers::{body_json, method, path};
