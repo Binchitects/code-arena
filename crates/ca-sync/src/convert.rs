@@ -44,34 +44,67 @@ pub fn to_arena(store: &Store, session: &str, m: &Stored, model: &str) -> SyncMe
     }
 }
 
+/// Whether a role is one the model does not read, left out on purpose (not counted as a message that could not be
+/// shown).
+pub(crate) fn unread_role(role: &str) -> bool {
+    matches!(role.trim().to_ascii_lowercase().as_str(), "system" | "developer")
+}
+
+/// The calls of an assistant message as the web (or an older one) wrote them: OpenAI's list, a single call, or the list
+/// as text. A call with no id is given one from its message; one with no name is left out.
+fn calls_of(raw: &Value, message_id: Option<&str>) -> Vec<ToolCall> {
+    let parsed;
+    let list: Vec<&Value> = match raw {
+        Value::Array(l) => l.iter().collect(),
+        Value::Object(_) => vec![raw],
+        Value::String(s) => {
+            parsed = serde_json::from_str::<Value>(s).unwrap_or(Value::Null);
+            match &parsed {
+                Value::Array(l) => l.iter().collect(),
+                Value::Object(_) => vec![&parsed],
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    };
+    list.into_iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            let f = c.get("function").filter(|f| f.is_object()).unwrap_or(c);
+            let name = f.get("name")?.as_str().filter(|n| !n.is_empty())?.to_string();
+            let id = match c.get("id") {
+                Some(Value::String(s)) if !s.is_empty() => s.clone(),
+                Some(Value::Number(n)) => n.to_string(),
+                _ => format!("call_{}_{i}", message_id.unwrap_or("web")),
+            };
+            Some(ToolCall {
+                id,
+                name,
+                arguments: match f.get("arguments") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(Value::Null) | None => "{}".into(),
+                    Some(v) => v.to_string(),
+                },
+            })
+        })
+        .collect()
+}
+
 /// A message the web added, as the session keeps it; `None` for one the model does not read.
 pub fn from_arena(m: &SyncMessage) -> Option<Message> {
     let text = m.text();
-    let msg = match m.role.as_str() {
+    let msg = match m.role.trim().to_ascii_lowercase().as_str() {
         "user" => Message::user(text),
         "assistant" => {
             let mut a = Message::assistant(text);
             a.reasoning = m.reasoning.clone().filter(|r| !r.is_empty());
-            if let Some(Value::Array(calls)) = &m.tool_calls {
-                a.tool_calls = calls
-                    .iter()
-                    .filter_map(|c| {
-                        let f = c.get("function")?;
-                        Some(ToolCall {
-                            id: c.get("id")?.as_str()?.to_string(),
-                            name: f.get("name")?.as_str()?.to_string(),
-                            arguments: match f.get("arguments") {
-                                Some(Value::String(s)) => s.clone(),
-                                Some(v) => v.to_string(),
-                                None => "{}".into(),
-                            },
-                        })
-                    })
-                    .collect();
+            if let Some(calls) = &m.tool_calls {
+                a.tool_calls = calls_of(calls, m.id.as_deref());
             }
             a
         }
-        "tool" => Message::tool(m.tool_call_id.clone().unwrap_or_default(), text),
+        // "function" is OpenAI's older name for a tool's result.
+        "tool" | "function" => Message::tool(m.tool_call_id.clone().unwrap_or_default(), text),
         _ => return None,
     };
     Some(msg)

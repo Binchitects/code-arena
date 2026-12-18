@@ -811,6 +811,7 @@ const PAGE_TURNS: i64 = 30;
 
 /// A page of the session's thread as the faces draw it: the messages of the turns before `before_turn` (the last
 /// ones when none), with how many turns come before them and the first turn they hold.
+#[cfg(test)]
 fn thread_page(
     store: &ca_session::Store,
     session: &str,
@@ -819,13 +820,26 @@ fn thread_page(
     facts: &CallFacts,
     of_run: &dyn Fn(&str) -> Option<Value>,
 ) -> (Vec<Value>, i64, i64) {
+    let (messages, earlier, first, _) = thread_page_told(store, session, before_turn, tools, facts, of_run);
+    (messages, earlier, first)
+}
+
+/// [`thread_page`], and how many of the page's messages could not be read (left out, never changed in the store).
+fn thread_page_told(
+    store: &ca_session::Store,
+    session: &str,
+    before_turn: Option<i64>,
+    tools: &[ToolOf],
+    facts: &CallFacts,
+    of_run: &dyn Fn(&str) -> Option<Value>,
+) -> (Vec<Value>, i64, i64, usize) {
     let questions = session::questions_in(store, session).unwrap_or_default();
     let numbers: HashMap<i64, usize> = questions.iter().map(|(n, seq, _)| (*seq, *n)).collect();
     let schemas: Vec<(String, Value)> = tools.iter().map(|(n, s, _)| (n.clone(), s.clone())).collect();
     let read = |call: &ca_llm::ToolCall| read_call(call, tools, &schemas);
     let fact = |id: &str| facts.of(session, id);
     let subject_of_run = |id: &str| facts.subject(session, id);
-    let Ok(page) = store.page(session, PAGE_TURNS, before_turn) else { return (Vec::new(), 0, 1) };
+    let Ok(page) = store.page(session, PAGE_TURNS, before_turn) else { return (Vec::new(), 0, 1, 0) };
     let from = page.messages.first().map_or(0, |m| m.seq);
     let used = store.usages(session, from).unwrap_or_default();
     let rated = store.ratings(session, from).unwrap_or_default();
@@ -879,7 +893,7 @@ fn thread_page(
         let mark = crate::ide_chat::compaction::Mark { through, after_q, summary };
         crate::ide_chat::compaction::mark(&mut messages, &seqs, &mark, before_turn.is_none());
     }
-    (messages, page.turns_before, page.first_turn)
+    (messages, page.turns_before, page.first_turn, page.skipped)
 }
 
 /// How each turn ended (`ended`, `error`), kept with its request, said with the turn's last message instead: where
@@ -920,6 +934,32 @@ fn write_look(sh: &Shared) {
     });
 }
 
+/// What was said of the messages a session kept that could not be read: by session, how many (said again only when
+/// more are found).
+#[derive(Default)]
+struct Unreadable(Mutex<HashMap<String, usize>>);
+
+/// Says once, in plain words, that some of a session's messages could not be shown (they are kept as they were).
+fn told_unreadable(sh: &Shared, session: &str, skipped: usize) {
+    if skipped == 0 {
+        return;
+    }
+    let kept = sh.kept.of::<Unreadable>();
+    let Ok(mut said) = kept.0.lock() else { return };
+    if said.get(session).is_some_and(|n| *n >= skipped) {
+        return;
+    }
+    said.insert(session.to_string(), skipped);
+    let words = if skipped == 1 {
+        "1 message of this session could not be shown: the rest is. It is still kept as it was.".to_string()
+    } else {
+        format!(
+            "{skipped} messages of this session could not be shown: the rest are. They are still kept as they were."
+        )
+    };
+    ide_ext::say(&sh.out, &words);
+}
+
 /// An earlier page of the thread (`older{before_turn}`), read off the loop: `older{messages, earlier, first_turn,
 /// before_turn}`.
 fn older(sh: &Shared, m: &Value) {
@@ -929,8 +969,10 @@ fn older(sh: &Shared, m: &Value) {
         let facts = sh.kept.of::<CallFacts>();
         let Ok(store) = sh.store.lock() else { return };
         let of_run = |id: &str| crate::ide_diffs::Diffs::of(&sh, &sh.session, id);
-        let (messages, earlier, first) = thread_page(&store, &sh.session, before, &tools, &facts, &of_run);
+        let (messages, earlier, first, skipped) =
+            thread_page_told(&store, &sh.session, before, &tools, &facts, &of_run);
         drop(store);
+        told_unreadable(&sh, &sh.session, skipped);
         send(
             &sh.out,
             json!({"type": "older", "messages": messages, "earlier": earlier, "first_turn": first,
@@ -944,15 +986,16 @@ pub(crate) fn state(p: &Prepared, app: &App, sh: &Shared, running: bool) -> Valu
     let tools = sh.kept.of::<Tools>();
     tools.take_from(p);
     let facts = sh.kept.of::<CallFacts>();
-    let (messages, earlier, first_turn) = p
+    let (messages, earlier, first_turn, skipped) = p
         .store
         .lock()
         .ok()
         .map(|s| {
             let of_run = |id: &str| crate::ide_diffs::Diffs::of(sh, &p.session, id);
-            thread_page(&s, &p.session, None, &tools.all(), &facts, &of_run)
+            thread_page_told(&s, &p.session, None, &tools.all(), &facts, &of_run)
         })
-        .unwrap_or((Vec::new(), 0, 1));
+        .unwrap_or((Vec::new(), 0, 1, 0));
+    told_unreadable(sh, &p.session, skipped);
     let mut v = json!({
         "type": "state",
         "session": p.session,

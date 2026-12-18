@@ -8,8 +8,10 @@ use serde_json::{Value, json};
 
 use crate::client::{ArenaClient, ArenaError, refusal};
 
-/// A message as Code Arena and Arena exchange it: the model's own shape, with its model, tokens and time.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// A message as Code Arena and Arena exchange it: the model's own shape, with its model, tokens and time. Read
+/// leniently (see [`SyncMessage::lenient`]): a field that is null, missing or of another type than today's is left
+/// out, not a reason to refuse the message.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncMessage {
     pub role: String,
@@ -62,17 +64,108 @@ pub struct SyncMessage {
     pub ms: Option<i64>,
 }
 
+/// A field of a JSON object by its name, whatever the case it is written in (Arena writes camelCase; an older or
+/// other server may write PascalCase).
+fn field<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
+    let o = v.as_object()?;
+    o.get(name)
+        .or_else(|| o.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v))
+        .filter(|v| !v.is_null())
+}
+
+/// Text, from a string or from a number (an id that is an integer there, a guid here).
+fn text_field(v: &Value, name: &str) -> Option<String> {
+    match field(v, name)? {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// A count, from an integer, a float or a string.
+fn number_field(v: &Value, name: &str) -> Option<i64> {
+    match field(v, name)? {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn flag_field(v: &Value, name: &str) -> bool {
+    match field(v, name) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => s.eq_ignore_ascii_case("true"),
+        Some(Value::Number(n)) => n.as_i64().is_some_and(|n| n != 0),
+        _ => false,
+    }
+}
+
 impl SyncMessage {
+    /// A message from what a server wrote, as far as it can be read: `None` only for what is no message (not an
+    /// object, or with no role). Every other field that is missing, null or of another type is left out.
+    pub fn lenient(v: &Value) -> Option<SyncMessage> {
+        let role = text_field(v, "role")?.trim().to_ascii_lowercase();
+        if role.is_empty() {
+            return None;
+        }
+        let attachments = field(v, "attachments").and_then(Value::as_array).map(|list| {
+            list.iter()
+                .filter_map(|a| {
+                    Some(SyncAttachment {
+                        id: text_field(a, "id")?,
+                        name: text_field(a, "name").unwrap_or_default(),
+                        kind: text_field(a, "kind").unwrap_or_else(|| "file".into()),
+                        content_type: text_field(a, "contentType").unwrap_or_default(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        Some(SyncMessage {
+            role,
+            content: field(v, "content").cloned().unwrap_or(Value::Null),
+            reasoning: text_field(v, "reasoning"),
+            tool_calls: field(v, "toolCalls").cloned(),
+            tool_call_id: text_field(v, "toolCallId"),
+            name: text_field(v, "name"),
+            model: text_field(v, "model"),
+            prompt_tokens: number_field(v, "promptTokens"),
+            cached_tokens: number_field(v, "cachedTokens"),
+            completion_tokens: number_field(v, "completionTokens"),
+            at: text_field(v, "at"),
+            reference: text_field(v, "ref"),
+            id: text_field(v, "id"),
+            status: text_field(v, "status"),
+            kind: text_field(v, "kind"),
+            attachments: attachments.filter(|a| !a.is_empty()),
+            quote: text_field(v, "quote"),
+            context: field(v, "context").cloned(),
+            details: field(v, "details").cloned(),
+            ms: number_field(v, "ms"),
+        })
+    }
+
     /// Its text, whatever form the content came in.
     pub fn text(&self) -> String {
         match &self.content {
             Value::String(s) => s.clone(),
             Value::Null => String::new(),
-            Value::Array(parts) => {
-                parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")
-            }
+            Value::Array(parts) => parts
+                .iter()
+                .filter_map(|p| match p {
+                    Value::String(s) => Some(s.as_str()),
+                    p => p.get("text").and_then(Value::as_str),
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
             other => other.to_string(),
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for SyncMessage {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        SyncMessage::lenient(&v).ok_or_else(|| serde::de::Error::custom("a message with no role"))
     }
 }
 
@@ -97,75 +190,121 @@ pub struct SyncSummary {
 }
 
 /// The branch on screen as Code Arena reads it: the messages after `base` (the last message both have), `fork` when
-/// what Code Arena last had is not on it any more, its last summary, and whether more follow.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// what Code Arena last had is not on it any more, its last summary, and whether more follow. Read leniently (a
+/// null, a missing field, an id that is a number: all the same as today's); a message that is no message is left out
+/// and counted in `skipped`.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SyncRead {
-    #[serde(default)]
     pub id: String,
-    #[serde(default)]
     pub title: String,
-    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
     pub count: i64,
-    #[serde(default)]
     pub stamp: String,
-    #[serde(default)]
     pub base: Option<String>,
-    #[serde(default)]
     pub fork: bool,
-    #[serde(default)]
     pub more: bool,
-    #[serde(default)]
     pub summary: Option<SyncSummary>,
-    #[serde(default)]
     pub messages: Vec<SyncMessage>,
     /// "behind", in a refused append.
-    #[serde(default)]
     pub status: Option<String>,
     /// In a refused append: the ids of those it had already (sent before, their answer lost).
-    #[serde(default)]
     pub ids: Option<Vec<String>>,
     /// Only "nothing moved since the stamp given".
-    #[serde(default)]
     pub unchanged: bool,
     /// The Core Intel scope the chat is locked to now (a lock made on the web moves no message: an unchanged read says
     /// it too); none when it is not, or Arena is older than 8.4.2.
-    #[serde(default)]
     pub scope_id: Option<String>,
+    /// How many of the messages Arena gave could not be read at all.
+    pub skipped: usize,
+}
+
+impl SyncRead {
+    /// A read from what a server wrote; `None` when it is no object.
+    pub fn lenient(v: &Value) -> Option<SyncRead> {
+        v.as_object()?;
+        let given = field(v, "messages").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let messages: Vec<SyncMessage> = given.iter().filter_map(SyncMessage::lenient).collect();
+        let summary = field(v, "summary")
+            .and_then(|s| Some(SyncSummary { up_to: text_field(s, "upTo")?, text: text_field(s, "text") }));
+        Some(SyncRead {
+            id: text_field(v, "id").unwrap_or_default(),
+            title: text_field(v, "title").unwrap_or_default(),
+            model: text_field(v, "model"),
+            count: number_field(v, "count").unwrap_or(0),
+            stamp: text_field(v, "stamp").unwrap_or_default(),
+            base: text_field(v, "base"),
+            fork: flag_field(v, "fork"),
+            more: flag_field(v, "more"),
+            summary,
+            skipped: given.len() - messages.len(),
+            messages,
+            status: text_field(v, "status"),
+            ids: field(v, "ids").and_then(Value::as_array).map(|l| {
+                l.iter()
+                    .filter_map(|i| i.as_str().map(str::to_string).or_else(|| Some(i.as_i64()?.to_string())))
+                    .collect()
+            }),
+            unchanged: flag_field(v, "unchanged"),
+            scope_id: text_field(v, "scopeId"),
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for SyncRead {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        SyncRead::lenient(&v).ok_or_else(|| serde::de::Error::custom("a read that is no object"))
+    }
 }
 
 /// A chat of the person's, as the list gives it.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChatItem {
     pub id: String,
-    #[serde(default)]
     pub title: String,
-    #[serde(default)]
     pub origin: Option<String>,
-    #[serde(default)]
     pub origin_ref: Option<String>,
-    #[serde(default)]
     pub origin_place: Option<String>,
-    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
     pub updated_at: Option<String>,
-    #[serde(default)]
     pub messages: i64,
     /// Code Arena's turn holds it now.
-    #[serde(default)]
     pub code_arena: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+impl ChatItem {
+    /// A chat from what a server wrote; `None` when it has no id (it could not be opened).
+    pub fn lenient(v: &Value) -> Option<ChatItem> {
+        Some(ChatItem {
+            id: text_field(v, "id")?,
+            title: text_field(v, "title").unwrap_or_default(),
+            origin: text_field(v, "origin"),
+            origin_ref: text_field(v, "originRef"),
+            origin_place: text_field(v, "originPlace"),
+            model: text_field(v, "model"),
+            updated_at: text_field(v, "updatedAt"),
+            messages: number_field(v, "messages").unwrap_or(0),
+            code_arena: flag_field(v, "codeArena"),
+        })
+    }
+}
+
+/// The person's chats, a page of them: `more` says Arena has older ones than these; `skipped` how many it gave that
+/// could not be read (no id).
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChatList {
-    #[serde(default)]
     pub chats: Vec<ChatItem>,
-    #[serde(default)]
     pub more: bool,
+    pub skipped: usize,
+}
+
+impl<'de> Deserialize<'de> for ChatList {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        let given = field(&v, "chats").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let chats: Vec<ChatItem> = given.iter().filter_map(ChatItem::lenient).collect();
+        Ok(ChatList { skipped: given.len() - chats.len(), chats, more: flag_field(&v, "more") })
+    }
 }
 
 /// The chat made (or found again by the session's ref).
@@ -224,13 +363,22 @@ pub enum Append {
 }
 
 /// A message the person queued on the web while Code Arena's turn worked.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Queued {
     pub id: String,
-    #[serde(default)]
     pub content: String,
-    #[serde(default)]
     pub quote: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for Queued {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        Ok(Queued {
+            id: text_field(&v, "id").ok_or_else(|| serde::de::Error::custom("a queued message with no id"))?,
+            content: text_field(&v, "content").unwrap_or_default(),
+            quote: text_field(&v, "quote"),
+        })
+    }
 }
 
 /// Whether Arena's answer is its 409 "the web chat is answering".
@@ -244,11 +392,55 @@ pub fn gone(e: &ArenaError) -> bool {
 }
 
 const API: &str = "/api/code-arena";
+/// The most chats Arena gives in one page of its list.
+const PAGE: usize = 200;
 
 impl ArenaClient {
-    /// The person's chats, newest first.
+    /// The person's chats, newest first: one page, at most 200 (Arena's own limit, whatever is asked), of those
+    /// updated before `before` (Arena's own timestamp, as a chat gave it) when it is given.
+    pub async fn chats_page(&self, limit: usize, before: Option<&str>) -> Result<ChatList, ArenaError> {
+        let mut path = format!("{API}/chats?limit={limit}");
+        if let Some(b) = before {
+            path.push_str(&format!(
+                "&before={}",
+                url::form_urlencoded::byte_serialize(b.as_bytes()).collect::<String>()
+            ));
+        }
+        self.get(&path).await
+    }
+
+    /// The person's chats, newest first (one page: see [`ArenaClient::chats_upto`] for more than Arena gives at once).
     pub async fn chats(&self, limit: usize) -> Result<ChatList, ArenaError> {
-        self.get(&format!("{API}/chats?limit={limit}")).await
+        self.chats_page(limit, None).await
+    }
+
+    /// Up to `most` of the person's chats, newest first, as many pages as that takes (Arena gives 200 at most at a
+    /// time and says when it has older ones). `more` is whether Arena has chats beyond those given.
+    pub async fn chats_upto(&self, most: usize) -> Result<ChatList, ArenaError> {
+        let mut all = ChatList::default();
+        let mut before: Option<String> = None;
+        loop {
+            let page = self.chats_page(PAGE.min(most.max(1)), before.as_deref()).await?;
+            all.skipped += page.skipped;
+            let next = page.chats.iter().rev().find_map(|c| c.updated_at.clone());
+            let progressed = next.is_some() && next != before;
+            for c in page.chats {
+                if !all.chats.iter().any(|x| x.id == c.id) {
+                    all.chats.push(c);
+                }
+            }
+            all.more = page.more;
+            // Stops when Arena has no more, when enough are had, or when a page says nothing of where to go on.
+            if !page.more || all.chats.len() >= most || !progressed {
+                break;
+            }
+            before = next;
+        }
+        if all.chats.len() > most {
+            all.chats.truncate(most);
+            all.more = true;
+        }
+        Ok(all)
     }
 
     /// The chat for a session: made the first time, the same one after (found by its ref).

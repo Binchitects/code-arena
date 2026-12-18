@@ -1,0 +1,17 @@
+{"id":"6f0c1c2e-3b52-4d87-9a53-0d1a4a1d2b11","title":null,"model":null,"origin":null,"originPlace":null,
+ "count":null,"stamp":null,"base":null,"fork":null,"more":null,"summary":null,"status":null,"ids":null,
+ "messages":[
+  {"role":"user","content":"explain the parser","reasoning":null,"toolCalls":null,"toolCallId":null,"name":null,
+   "model":null,"promptTokens":null,"cachedTokens":null,"completionTokens":null,
+   "at":"2026-10-02T08:14:03.1234567+00:00","ref":null,"id":"11111111-0000-4000-8000-000000000001","status":null,
+   "kind":null,"attachments":[{"id":"22222222-0000-4000-8000-000000000001","name":null,"kind":"text","contentType":null}],
+   "quote":null},
+  {"role":"assistant","content":null,"reasoning":"look at the file","toolCalls":[{"id":"call_0_0","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"p.rs\"}"}}],
+   "toolCallId":null,"name":null,"model":"qwen","promptTokens":120.0,"cachedTokens":null,"completionTokens":8,
+   "at":"2026-10-02T08:14:05+00:00","ref":null,"id":"11111111-0000-4000-8000-000000000002","status":null,"kind":null,"attachments":null,"quote":null},
+  {"role":"tool","content":"fn parse() {}","toolCallId":"call_0_0","name":"read_file","id":"11111111-0000-4000-8000-000000000003"},
+  {"role":"assistant","content":[{"type":"text","text":"It parses."}],"id":"11111111-0000-4000-8000-000000000004","status":"stopped"},
+  "not a message",
+  {"content":"no role at all","id":"11111111-0000-4000-8000-000000000005"},
+  {"role":"user","content":"and the tests?","id":42,"at":null,"promptTokens":"7"}
+ ]}

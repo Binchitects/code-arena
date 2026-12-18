@@ -1,0 +1,100 @@
+//! What an Arena of 8.0 on writes, as its C# says it (CodeArenaSync.cs at v8.0.0: `SyncRead`, `SyncMessage`, the
+//! list's anonymous object): nulls for what is not there, `summary` an object, ids as guids (an older or other one
+//! may write numbers), 200 chats a page at most however many are asked for. Hand-written; no real chat in them.
+
+use ca_arena::ArenaClient;
+use ca_arena::chats::{ChatList, SyncRead};
+use ca_core::Secret;
+use serde_json::json;
+use wiremock::matchers::{method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const READ: &str = include_str!("fixtures/read_8_0_nulls.json");
+const LIST: &str = include_str!("fixtures/list_8_0.json");
+
+#[test]
+fn a_read_full_of_nulls_and_odd_messages_gives_what_can_be_read() {
+    let r: SyncRead = serde_json::from_str(READ).expect("a read is a read");
+    assert_eq!((r.title.as_str(), r.stamp.as_str(), r.count, r.more, r.fork), ("", "", 0, false, false));
+    // The two that are no messages (a string; no role) are left out; the five others stay, in order.
+    assert_eq!(r.messages.len(), 5);
+    assert_eq!(r.skipped, 2);
+    let ids: Vec<_> = r.messages.iter().map(|m| m.id.as_deref().unwrap_or("")).collect();
+    assert_eq!(
+        ids[..4],
+        [
+            "11111111-0000-4000-8000-000000000001",
+            "11111111-0000-4000-8000-000000000002",
+            "11111111-0000-4000-8000-000000000003",
+            "11111111-0000-4000-8000-000000000004"
+        ]
+    );
+    assert_eq!(ids[4], "42", "an id that is a number is its digits");
+    // A file with no name or type still comes with the message.
+    let file = &r.messages[0].attachments.as_ref().expect("attached")[0];
+    assert_eq!((file.name.as_str(), file.kind.as_str(), file.content_type.as_str()), ("", "text", ""));
+    // Null content is no text; parts are their texts; a float count is a count; a count as text is one.
+    assert_eq!(r.messages[1].text(), "");
+    assert_eq!(r.messages[1].prompt_tokens, Some(120));
+    assert_eq!(r.messages[3].text(), "It parses.");
+    assert_eq!(r.messages[3].status.as_deref(), Some("stopped"));
+    assert_eq!(r.messages[4].prompt_tokens, Some(7));
+}
+
+#[test]
+fn what_is_no_read_is_an_error_not_an_empty_chat() {
+    assert!(serde_json::from_str::<SyncRead>("[1, 2]").is_err());
+}
+
+#[test]
+fn a_list_with_a_chat_without_an_id_gives_the_others() {
+    let l: ChatList = serde_json::from_str(LIST).expect("a list");
+    assert_eq!(l.chats.len(), 2);
+    assert_eq!(l.skipped, 1);
+    assert!(l.more);
+    assert_eq!(l.chats[1].title, "");
+    assert_eq!(l.chats[1].messages, 0);
+    assert!(!l.chats[1].code_arena);
+}
+
+fn page(first: usize, n: usize, more: bool) -> serde_json::Value {
+    let chats: Vec<_> = (first..first + n)
+        .map(|i| json!({"id": format!("c{i}"), "title": format!("t{i}"), "updatedAt": format!("2026-10-{:02}T08:00:00.0000000+00:00", 30 - i), "messages": 1}))
+        .collect();
+    json!({"chats": chats, "more": more})
+}
+
+#[tokio::test]
+async fn more_chats_than_arena_gives_at_once_are_asked_for_by_date() {
+    let server = MockServer::start().await;
+    // The oldest of the first page is where the second begins ("+" in a date is "%2B" in a query).
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/chats"))
+        .and(query_param("before", "2026-10-28T08:00:00.0000000+00:00"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(3, 2, false)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/chats"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(0, 3, true)))
+        .mount(&server)
+        .await;
+    let c = ArenaClient::new(&server.uri(), Some(Secret::new("sk-test")), None).expect("client");
+    let all = c.chats_upto(500).await.expect("chats");
+    assert_eq!(all.chats.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c0", "c1", "c2", "c3", "c4"]);
+    assert!(!all.more);
+}
+
+#[tokio::test]
+async fn an_arena_that_says_more_without_saying_where_is_not_asked_for_ever() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/chats"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"chats": [], "more": true})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let c = ArenaClient::new(&server.uri(), Some(Secret::new("sk-test")), None).expect("client");
+    assert!(c.chats_upto(500).await.expect("chats").chats.is_empty());
+}

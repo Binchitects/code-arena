@@ -54,6 +54,74 @@ impl Message {
         Message { role, content: text.into(), tool_calls: vec![], tool_call_id: None, reasoning: None, images: vec![] }
     }
 
+    /// A message as a session kept it, as far as it can be read: its own shape first, then what an older or
+    /// another writer could have kept (a null where text is, content as parts, a call's arguments as an object, a
+    /// role in capitals, OpenAI's wire form of a call). `None` only when no role can be found.
+    pub fn from_stored(body: &str) -> Option<Message> {
+        if let Ok(m) = serde_json::from_str::<Message>(body) {
+            return Some(m);
+        }
+        let v: Value = serde_json::from_str(body).ok()?;
+        let role = match v.get("role")?.as_str()?.trim().to_ascii_lowercase().as_str() {
+            "system" | "developer" => Role::System,
+            "user" => Role::User,
+            "assistant" => Role::Assistant,
+            "tool" | "function" => Role::Tool,
+            _ => return None,
+        };
+        let text = |x: &Value| -> Option<String> {
+            match x {
+                Value::String(s) => Some(s.clone()),
+                Value::Array(parts) => Some(
+                    parts
+                        .iter()
+                        .filter_map(|p| p.as_str().or_else(|| p.get("text").and_then(Value::as_str)))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                _ => None,
+            }
+        };
+        let tool_calls = v
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .map(|calls| {
+                calls
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| {
+                        let f = c.get("function").filter(|f| f.is_object()).unwrap_or(c);
+                        Some(ToolCall {
+                            id: match c.get("id") {
+                                Some(Value::String(s)) => s.clone(),
+                                Some(Value::Number(n)) => n.to_string(),
+                                _ => format!("call_{i}"),
+                            },
+                            name: f.get("name")?.as_str()?.to_string(),
+                            arguments: match f.get("arguments") {
+                                Some(Value::String(s)) => s.clone(),
+                                Some(Value::Null) | None => "{}".into(),
+                                Some(a) => a.to_string(),
+                            },
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Message {
+            role,
+            content: v.get("content").and_then(text).unwrap_or_default(),
+            tool_calls,
+            tool_call_id: v.get("tool_call_id").and_then(Value::as_str).map(str::to_string),
+            reasoning: v.get("reasoning").and_then(Value::as_str).map(str::to_string),
+            images: v
+                .get("images")
+                .and_then(Value::as_array)
+                .map(|l| l.iter().filter_map(|i| i.as_str().map(str::to_string)).collect())
+                .unwrap_or_default(),
+        })
+    }
+
     /// As OpenAI's chat completions take it.
     pub fn to_wire(&self) -> Value {
         let mut m = json!({"role": self.role, "content": self.content});

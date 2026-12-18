@@ -157,7 +157,7 @@ pub fn chats(sh: &Shared, m: &Value) {
         let cached = lock(&kept.chats).clone().filter(|(at, _)| !query.is_empty() && at.elapsed() < FRESH);
         let list = match cached {
             Some((_, l)) => l,
-            None => match arena.chats(ASKED).await {
+            None => match arena.chats_upto(ASKED).await {
                 Ok(l) => {
                     *lock(&kept.chats) = Some((Instant::now(), l.chats.clone()));
                     l.chats
@@ -221,10 +221,15 @@ async fn continue_here(ctx: &mut Ctx<'_>, id: &str) -> Result<(), String> {
     if session != ctx.p.session {
         super::switch_session(ctx, Resume::Id(session)).await?;
     }
-    if let Some(s) = ctx.p.sync.clone()
-        && s.take_in().await.any()
-    {
-        session::reload_history(ctx.p);
+    if let Some(s) = ctx.p.sync.clone() {
+        let taken = s.take_in().await;
+        if taken.any() {
+            session::reload_history(ctx.p);
+        }
+        // Said, not left as an empty chat: the web chat's history could not be read.
+        if let Some(why) = &taken.problem {
+            notice(&ctx.sh.out, true, &format!("The web chat's messages could not be read: {why}."));
+        }
     }
     let chat = id.to_string();
     tokio::spawn(async move {
