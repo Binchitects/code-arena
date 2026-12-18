@@ -97,6 +97,8 @@ pub struct Gateway {
     arena_thinking: Option<std::sync::Arc<crate::thinking::Arena>>,
     /// Arena's models held, and why (a Farzan project still to be chosen): shared by every clone, a sub-agent's too.
     held: std::sync::Arc<std::sync::RwLock<Option<String>>>,
+    /// A temperature and a seed asked of every model (benchmark mode); none by default, and then no request changes.
+    pub sampling: Option<crate::sampling::Sampling>,
 }
 
 impl std::fmt::Debug for Gateway {
@@ -127,6 +129,7 @@ impl Gateway {
             router: Default::default(),
             arena_thinking: None,
             held: Default::default(),
+            sampling: None,
         })
     }
 
@@ -494,7 +497,7 @@ impl Gateway {
         if let Some(why) = self.held_for(&request.model) {
             return Err(Failed { error: LlmError::Refused(why), another: Another::No });
         }
-        let (url, auth, body) = match self.route(&request.model) {
+        let (url, auth, mut body) = match self.route(&request.model) {
             Some((p, key, model)) => match p.kind {
                 Kind::OpenAi => (
                     format!("{}/v1/chat/completions", p.url),
@@ -532,6 +535,13 @@ impl Gateway {
             }
         };
         let provider = self.route(&request.model).map(|(p, _, _)| p);
+        if let Some(s) = self.sampling.filter(|s| !s.is_empty()) {
+            if provider.is_some_and(|p| p.kind == Kind::Anthropic) {
+                s.apply_anthropic(&mut body);
+            } else {
+                s.apply_openai(&mut body);
+            }
+        }
         // The tools a call written as text may name: none when the tools are offered but not to be called.
         let names: Vec<String> = if request.tool_choice.as_deref() == Some("none") {
             vec![]
@@ -2420,6 +2430,40 @@ mod tests {
         let c = gateway(&server).complete(&req, &mut Quiet).await.expect("completes");
         assert_eq!(c.finish, Finish::Dropped);
         assert_eq!(c.message.content, "half an ans");
+    }
+
+    #[tokio::test]
+    async fn a_temperature_and_a_seed_are_sent_only_when_asked_and_a_request_without_them_is_unchanged() {
+        let server = MockServer::start().await;
+        let ev = serde_json::json!({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]});
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse(&[&ev.to_string(), "[DONE]"])),
+            )
+            .mount(&server)
+            .await;
+        let req = Request { model: "m".into(), messages: vec![Message::user("hi")], ..Default::default() };
+        let plain = gateway(&server);
+        plain.complete(&req, &mut Quiet).await.expect("plain");
+        let mut asked = gateway(&server);
+        asked.sampling = Some(crate::sampling::Sampling { temperature: Some(0.0), seed: Some(42) });
+        asked.complete(&req, &mut Quiet).await.expect("asked");
+        let sent: Vec<Value> = server
+            .received_requests()
+            .await
+            .expect("recorded")
+            .iter()
+            .map(|r| serde_json::from_slice(&r.body).expect("json"))
+            .collect();
+        assert_eq!(sent[0], req.to_wire(), "no sampling: the request is the one it always was");
+        assert!(sent[0].get("temperature").is_none() && sent[0].get("seed").is_none());
+        let mut want = req.to_wire();
+        want["temperature"] = serde_json::json!(0.0);
+        want["seed"] = serde_json::json!(42);
+        assert_eq!(sent[1], want);
     }
 
     /// A provider of OpenAI's kind that refuses what it does not know, as Mistral and others do.
