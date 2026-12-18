@@ -1,0 +1,59 @@
+# The VS Code extension's Projects, Sessions and Tools views
+
+What the native IDE, the web page and the extension offered for each, what the driver already says, and what the
+extension's three views read and send. Everything here is on the existing editor protocol (`docs/editor-protocol.md`);
+the one addition is an optional `project` field.
+
+## Audit (before the views)
+
+| | Native IDE (`crates/ca-native`) | Web page (`web/src`) | Extension before | Driver messages |
+|---|---|---|---|---|
+| Sessions | list, new, resume, fork, search, Arena chats | none in the vscode layout | none | `sessions`, `session_new`, `session_resume`, `session_fork`, `session_search`/`session_found`, `arena_chats` |
+| Rename, delete | no | no | no | none (the store has no such call), so the views have none |
+| Tools | tools picker by group, tool settings, MCP servers, permission mode, hooks, plugins | permission mode select only | none | `tools`, `tools_set`, `servers`, `servers_retry`, `tool_settings`, `tool_mode`, `mode`, `plugins`, `plugin_set`, `hooks`, `permissions` |
+| Projects | Project submenu ("In no project" and the projects the session may be put in), project page | none (no picker) | none | `projects`, `project_set`, `project_new`, `project_view`, `project_put_session`; refusal `refused{of:"send"}` + `project_needed` |
+
+The rule (`crates/ca-cli/src/projects.rs`): signed in to Arena (managed edition) on an Arena that has projects, a
+session on Arena's models needs a project before anything is asked of the model or sent to Arena (`refusal`). It is
+checked when a turn starts (`ide.rs`, `turn`), so every message that starts one is refused: `send`, `again`, goals,
+plan review and resume, loops. The words are `NEEDED`. A session on the person's own provider's model, signed out, or
+on an Arena without projects needs none. The page ignored `project_needed`; the extension did not know of the rule.
+
+## Driver side (additive)
+
+`state` and `status` say `project{needed, held, current}` when the session is at rest (`ide_arena.rs`):
+`held` is `projects::refusal(p).is_some()`, i.e. the next message would be refused for this model. The `projects`
+said after `project_set` / `project_new` carries `held`. Nothing else changed. A driver without the field is taken to
+ask for no project.
+
+## What the views read and send
+
+| View | Asked (once ready, and again when stale) | Read | Sent on a command |
+|---|---|---|---|
+| Projects | `projects` | `projects{items,current,suggested,problem,can_create}`, `state/status.project`, `project_needed`, `notice{of:project_*}` | `project_set{id}`, `project_new{name}` |
+| Sessions | `sessions` (after `state`, `turn_end`) | `sessions{items}`, `session_found` | `session_new`, `session_resume{id}`, `session_search{words}` |
+| Tools | `tools`, `servers`, `plugins`, `hooks` | the same names, `state/status.mode`, `turn_start`/`turn_end` | `tools_set{group,on}`, `servers_retry{name}`, `plugin_set{name,on}`, `mode{mode}` |
+
+When the program is ready without the chat page open, the extension itself says `hello` (the driver answers the lists
+before it, which `ide_stdio_local` tests). A list not answered in 8 s is said to be unsent by the program (the view's
+welcome content: an older program ignores a message it does not know).
+
+## The project gate
+
+- `codeArena.projectHeld` is true while the driver says `held` (or has refused for want of a project). The Projects
+  tree is then empty, so its welcome content shows with **Choose Project**; the status bar item warns.
+- The page gets `{t:"gate", held, text}`: its box and Send button are off and a line with a **Choose project** button
+  shows. The button asks the host for the command by name (`chooseProject`), as the other buttons do.
+- The host does not write a request-starting line (`send`, `again`, `goal_set`, `goal_resume`, `goal_next`,
+  `plan_review`, `plan_resume`, `loop_add`) while held: it logs it, tells the page and shows a warning with a
+  **Choose Project** button. Lines such as `stop` and `answer` pass.
+- A driver that refuses without having said `project` (the field is absent): its `project_needed` holds the gate from
+  then on. The driver's own sentence, which names `/project N`, still shows in the thread; the editor's sentence is the
+  one in the warning and the page.
+- Choosing: a Quick Pick of the non-archived Arena projects (the one suggested for the folder marked) then
+  `project_set`. Signed out of Arena: the view lists the folder and says the driver's reason; nothing is held.
+
+## Not verified
+
+A real VS Code was never run. Checked by the fake driver and fake editor tests, and for the driver by the real binary
+in `ide_stdio_local`.

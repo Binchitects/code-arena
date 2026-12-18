@@ -121,6 +121,23 @@ that asked (`to_face`) and carry the request's `id` when it had one; the servers
   logs it or writes it down, passes it only to the editor's MCP definition at resolve time, and must not relay the line to
   a page.
 
+## The editor's lists and the project rule
+
+The extension's Projects, Sessions and Tools views (`docs/vscode-views.md`) ask the lists the in-process window has:
+`sessions`, `tools`, `servers`, `plugins`, `hooks`, `projects`, and act with `session_new`, `session_resume{id}`,
+`session_search{words}`, `tools_set{group,on}`, `servers_retry{name}`, `plugin_set{name,on}`, `mode{mode}`,
+`project_set{id}` and `project_new{name}`. They are answered whether or not a `hello` was said, and are described in
+the areas' own documentation (`ide_sessions`, `ide_tools`, `ide_harness`, `ide_arena`). A driver that does not know one
+passes over it, so a client takes a list not answered in a few seconds for "this program does not send it".
+
+One field is added, optional: `state.project` and `status.project` = `{needed, held, current: {id, name} | null}`, said
+when the session is at rest. `needed`: signed in to Arena on an Arena that has projects; `held`: the next request would
+be refused for want of a project (Arena's models only: one of the person's own providers' needs none); `current`: the
+project the session counts to. The `projects` said after `project_set`, `project_new` or `project_put_session` carries
+`held`. The refusal itself is as before: `refused{of:"send", reason}` then `project_needed{text}`. A client that holds
+requests back while `held` writes none of `send`, `again`, `goal_set`, `goal_resume`, `goal_next`, `plan_review`,
+`plan_resume`, `loop_add`; a client that finds no `project` field holds nothing and lets the driver refuse.
+
 ## Safety
 
 - Standard output carries the protocol and nothing else; the key in the hello is held in memory and kept out of the log
