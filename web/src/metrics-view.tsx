@@ -3,6 +3,7 @@
 import { For, Show, createMemo } from "solid-js";
 import { duration, shortTime, speedWords, tokens } from "./answer.ts";
 import { barOf, live, liveWords, metrics, moneyWords, ask, sparkline, toggle, totalsLine, type Scope } from "./metrics.ts";
+import { Glyph } from "./glyph";
 import "./metrics.css";
 
 const SCOPES: [Scope, string][] = [
@@ -57,7 +58,7 @@ export function MetricsPanel() {
           Refresh
         </button>
         <button class="quiet small" aria-label="Close" onClick={toggle}>
-          ✕
+          <Glyph c="✕" />
         </button>
       </header>
       <Show when={metrics.error}>

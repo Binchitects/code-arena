@@ -8,6 +8,7 @@ import { asks, choices, mark, more, riskLine, said, shownArguments, waits } from
 import { percentShown, planShown } from "./shown";
 import { openAsks, showsRow } from "./thread";
 import { editorStatus } from "./editor-status";
+import { Glyph } from "./glyph";
 import { allThemes, choice, custom, pickerOpen, setChoice, setPickerOpen, setPreview } from "./theme-store";
 import { BUILT_IN } from "./themes";
 import {
@@ -196,7 +197,7 @@ function CallHead(props: { tool: Tool; running: boolean }) {
   const mark = () => ({ done: "✓", failed: "✗", denied: "⊘", interrupted: "⊘", waiting: "?", running: "" })[state()];
   return (
     <div class="tool-head" classList={{ failed: state() === "failed" || state() === "denied" }}>
-      <Show when={state() === "running"} fallback={<span class="mark" aria-hidden="true">{mark()}</span>}>
+      <Show when={state() === "running"} fallback={<span class="mark" aria-hidden="true"><Glyph c={mark()} /></span>}>
         <span class="spinner" aria-hidden="true" />
       </Show>
       <span class="tool-name">{props.tool.name}</span>
@@ -321,8 +322,8 @@ function Answered(props: { item: Extract<Item, { kind: "ask" }>; answer: string 
     <Show when={showsRow(items, props.item)}>
       <div class="answered">
         <button class="ask-row" classList={{ denied: props.answer === "no" }} aria-expanded={open()} onClick={() => setOpen(!open())}>
-          <span class="chevron">{open() ? "▾" : "▸"}</span>
-          <span class="mark" aria-hidden="true">{{ check: "✓", denied: "⊘", info: "ℹ" }[mark(props.answer)]}</span>
+          <span class="chevron"><Glyph c={open() ? "▾" : "▸"} /></span>
+          <span class="mark" aria-hidden="true"><Glyph c={{ check: "✓", denied: "⊘", info: "ℹ" }[mark(props.answer)]} /></span>
           <span class="said">{said(props.answer)}</span>
           <code class="subject">{props.item.subject.split("\n")[0]}</code>
         </button>
@@ -404,7 +405,7 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
             )
           }
         >
-          <span class="chevron">{open() ? "▾" : "▸"}</span>
+          <span class="chevron"><Glyph c={open() ? "▾" : "▸"} /></span>
           {summary(line(), turn())}
           <Show when={liveLine(line(), turn(), callsNow())}>
             {(l) => (
@@ -597,7 +598,7 @@ function ContextPanel() {
           Compact now
         </button>
         <button class="quiet small" aria-label="Close" onClick={() => setDetail("open", false)}>
-          ✕
+          <Glyph c="✕" />
         </button>
       </header>
       <Show when={detail.data} fallback={<p class="muted">Counting…</p>}>
@@ -716,7 +717,7 @@ function Box() {
 function Status() {
   return (
     <footer class="status">
-      <span class="dot" classList={{ on: session.connected }} title={session.connected ? "Connected" : "Connecting…"} />
+      <span class="dot" classList={{ on: session.connected }} role="img" aria-label={session.connected ? "Connected" : "Connecting"} title={session.connected ? "Connected" : "Connecting…"} />
       <ModelMenu />
       <label class="pick" title="The mode: what runs without asking">
         <span class="sr">Mode</span>
@@ -728,7 +729,7 @@ function Status() {
       <SchedulesButton />
       <span class="folder" title={session.folder}>{session.folder.split("/").pop()}</span>
       <Show when={session.branch}>
-        {(b) => <span title="The git branch">⎇ {b()}</span>}
+        {(b) => <span class="branch" title="The git branch"><Glyph c="⎇" /> {b()}</span>}
       </Show>
       <Show when={editorStatus.shown}>
         <span class="editor-status">
@@ -830,7 +831,7 @@ function Bars() {
         {(plan) => (
           <div class="bar">
             <button class="bar-line" aria-expanded={planOpen()} onClick={() => setPlanOpen(!planOpen())}>
-              <span class="chevron">{planOpen() ? "▾" : "▸"}</span>
+              <span class="chevron"><Glyph c={planOpen() ? "▾" : "▸"} /></span>
               <strong>Plan</strong> {plan().title}
               <span class="muted">
                 {" "}
@@ -845,7 +846,7 @@ function Bars() {
                 <For each={plan().steps}>
                   {(s) => (
                     <li classList={{ [s.status]: true }}>
-                      <span class="mark">{STEP_MARK[s.status] ?? "○"}</span> {s.title}
+                      <span class="mark" aria-hidden="true"><Glyph c={STEP_MARK[s.status] ?? "○"} /></span> {s.title}
                     </li>
                   )}
                 </For>
@@ -878,7 +879,7 @@ function Bars() {
         {(c) => (
           <div class="bar">
             <button class="bar-line" aria-expanded={listOpen()} onClick={() => setListOpen(!listOpen())}>
-              <span class="chevron">{listOpen() ? "▾" : "▸"}</span>
+              <span class="chevron"><Glyph c={listOpen() ? "▾" : "▸"} /></span>
               <strong>Checklist</strong> {c().name}
               <span class="muted">
                 {" "}
@@ -956,7 +957,7 @@ function Commands() {
     <Show when={all().length}>
       <div class="bar">
         <button class="bar-line" aria-expanded={commandsOpen()} onClick={() => setCommandsOpen(!commandsOpen())}>
-          <span class="chevron">{commandsOpen() ? "▾" : "▸"}</span>
+          <span class="chevron"><Glyph c={commandsOpen() ? "▾" : "▸"} /></span>
           <strong>Commands</strong>
           <span class="muted">
             {" "}
@@ -983,7 +984,7 @@ function Commands() {
                         if (opening && job) send({ type: "job_output", id: job.id });
                       }}
                     >
-                      <Show when={c().state === "running"} fallback={<span class="mark" aria-hidden="true">{mark(c())}</span>}>
+                      <Show when={c().state === "running"} fallback={<span class="mark" aria-hidden="true"><Glyph c={mark(c())} /></span>}>
                         <span class="spinner" aria-hidden="true" />
                       </Show>
                       <code class="subject">{c().command}</code>
@@ -1143,7 +1144,7 @@ export function App() {
   });
   const panel = () => (vscode ? panelOf(hostStatus()) : null);
   return (
-    <div class="app">
+    <div class="app" classList={{ waiting: vscode && !workbenchMode() }}>
       <Show when={panel()}>{(p) => <StatePanel panel={p()} />}</Show>
       <Show when={!panel()}>
       <Show when={vscode && hostStatus().state !== "ready"}>
