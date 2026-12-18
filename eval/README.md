@@ -37,8 +37,14 @@ cost, and the path of its trajectory. `trajectories/<task>-<run>.jsonl` holds th
 Exit codes of `-p`: 0 the model answered; 1 an error; 3 a call that would ask was not run (it waits for a decision);
 4 a limit ended the run; 128 plus a number for a signal.
 
-Not there yet: a token or cost cap inside the agent (the runner caps cost between runs only), a switch for benchmark
-mode, and trajectory export in a standard format. Those touch the agent's core and are listed in the v2.0 plan.
+`--benchmark` (or `CODE_ARENA_BENCHMARK=1`) is benchmark mode: no web tools, no memory, no update check, a seed and a
+temperature from `CODE_ARENA_SEED` and `CODE_ARENA_TEMPERATURE` sent where the provider takes them. `eval/run.py
+--benchmark` passes it on. `code-arena export --trajectory [--session ID] [--out FILE] [--spill DIR]` writes a
+session as JSON lines with every tool result's whole output; open it, or a run's stream-json lines, in
+`eval/viewer.html` (no network, no build). `eval/harbor/` is the adapter for external-agent benchmarks and its dry run
+(`python3 eval/harbor/dry_run.py`, which uses only an image already on the machine). See `docs/benchmarks.md`.
+
+Not there yet: a token or cost cap inside the agent (the runner caps cost between runs only).
 
 ## Tasks
 

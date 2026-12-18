@@ -65,8 +65,10 @@ def cost_usd(prices, model, usage):
     )
 
 
-def agent_args(task, model, limits):
+def agent_args(task, model, limits, benchmark=False):
     a = ["-p", task["instruction"], "--mode", "yolo", "--output", "stream-json", "--model", model]
+    if benchmark:
+        a.append("--benchmark")
     turns = limits.get("max_turns") or task.get("max_turns")
     if turns:
         a += ["--max-turns", str(turns)]
@@ -115,7 +117,7 @@ def run_one(task, n, a, prices, outdir):
         ARENA_URL=env.get("ARENA_URL", "https://arena.invalid"),
         CODE_ARENA_HOME=home,
     )
-    args = agent_args(task, a.model, {"max_turns": a.max_turns, "max_seconds": a.max_seconds})
+    args = agent_args(task, a.model, {"max_turns": a.max_turns, "max_seconds": a.max_seconds}, a.benchmark)
     names = ["ARENA_GATEWAY_URL", "ARENA_MODEL", "ARENA_API_KEY", "ARENA_URL"]
     if a.agent_cmd:  # tests and local debugging: the agent runs on this machine in the task's folder
         cmd = a.agent_cmd.split() + args
@@ -211,6 +213,7 @@ def main(argv=None):
     ap.add_argument("--max-seconds", type=int, help="override the tasks' time limit")
     ap.add_argument("--max-cost-usd", type=float, help="stop starting runs once the suite has cost this (needs --prices)")
     ap.add_argument("--agent-cmd", help="run this command on this machine instead of Docker (tests, debugging)")
+    ap.add_argument("--benchmark", action="store_true", help="run the agent in benchmark mode (see docs/benchmarks.md)")
     ap.add_argument("--list", action="store_true", help="list the tasks and exit")
     a = ap.parse_args(argv)
     a.model = os.environ.get("EVAL_MODEL")

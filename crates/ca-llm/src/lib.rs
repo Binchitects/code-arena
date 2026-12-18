@@ -7,6 +7,7 @@ pub mod metrics;
 pub mod overflow;
 pub mod providers;
 pub mod route;
+pub mod sampling;
 mod sse;
 mod textcalls;
 pub mod thinking;

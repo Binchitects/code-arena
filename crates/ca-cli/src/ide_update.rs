@@ -314,7 +314,8 @@ pub enum Look {
 /// Asks the Arena; when it answers 404 or none is signed in, GitHub when `policy` lets it; and when GitHub is not
 /// asked or not reached, the Arena's mirror of the releases when `policy` lets it.
 pub async fn look(sources: &Sources<'_>, policy: Policy, wait: Duration) -> Look {
-    if policy.serving || (!policy.check && !policy.asked) {
+    // A benchmark run asks no one, unless a person ran `code-arena update` themselves.
+    if policy.serving || (!policy.check && !policy.asked) || (crate::bench::on() && !policy.asked) {
         return Look::Off;
     }
     let none_served = match sources.arena {

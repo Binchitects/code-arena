@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>Trajectory viewer</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --dim: #888; --user: #2a6; --tool: #a60; --bad: #c33; }
+  body { font: 14px/1.45 system-ui, sans-serif; margin: 0 auto; max-width: 62rem; padding: 1rem; }
+  h1 { font-size: 1.1rem; margin: 0 0 .5rem; }
+  #drop { border: 2px dashed var(--line); border-radius: 8px; padding: 1rem; text-align: center; }
+  #drop.over { border-color: var(--user); }
+  #head, #summary { color: var(--dim); margin: .75rem 0; }
+  .step { border-left: 3px solid var(--line); margin: .5rem 0; padding: .25rem .75rem; }
+  .step.user { border-color: var(--user); }
+  .step.tool { border-color: var(--tool); }
+  .step.error { border-color: var(--bad); }
+  .role { font-weight: 600; font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; }
+  .meta { color: var(--dim); font-size: .8rem; margin-left: .5rem; font-weight: 400; text-transform: none; }
+  pre { white-space: pre-wrap; word-break: break-word; margin: .25rem 0; font: 12.5px/1.4 ui-monospace, monospace; }
+  details > summary { cursor: pointer; color: var(--dim); }
+  .call { margin: .25rem 0; }
+  .call b { color: var(--tool); }
+  .note { color: var(--dim); font-size: .85rem; }
+  button { font: inherit; }
+</style>
+</head>
+<body>
+<h1>Trajectory viewer</h1>
+<div id="drop">
+  Drop a trajectory file here, or <input type="file" id="file" accept=".jsonl,.json,.txt">
+  <div class="note">Reads a file made by <code>code-arena export --trajectory</code>, or a run's stream-json lines. The file is read in this page only: nothing is sent anywhere.</div>
+</div>
+<div id="head"></div>
+<div id="summary"></div>
+<div id="steps"></div>
+<script>
+"use strict";
+// No network, no build step, no library. Everything is drawn with textContent, so a trajectory's own text is never
+// taken for markup.
+var MAX_SHOWN = 20000; // characters of one text drawn before "show all"
+
+function el(tag, cls, text) {
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function parseLines(text) {
+  var out = [], bad = 0;
+  text.split("\n").forEach(function (l) {
+    l = l.trim();
+    if (!l) return;
+    try { out.push(JSON.parse(l)); } catch (e) { bad++; }
+  });
+  return { lines: out, bad: bad };
+}
+
+// A stream-json run (start, text, tool_start, tool_end, step_end, result) as the same steps an export has.
+function fromStream(lines) {
+  var steps = [], head = null, result = null, text = "", think = "", calls = [];
+  function flush() {
+    if (!text && !think && !calls.length) return;
+    steps.push({ role: "assistant", content: text, reasoning: think, calls: calls });
+    text = ""; think = ""; calls = [];
+  }
+  lines.forEach(function (l) {
+    switch (l.type) {
+      case "start": head = l; break;
+      case "text": text += l.text || ""; break;
+      case "thinking": think += l.text || ""; break;
+      case "tool_start": calls.push({ id: l.id, name: l.name, arguments: l.subject || "" }); break;
+      case "tool_end":
+        steps.push({ role: "tool", content: "", call: l.id, name: l.name, subject: l.subject, error: !!l.is_error,
+          note: "A stream records that the call ended, not its output; export the session for the output." });
+        break;
+      case "step_end": flush(); break;
+      case "result": flush(); result = l; break;
+    }
+  });
+  flush();
+  return { head: head, steps: steps, result: result };
+}
+
+function fromExport(lines) {
+  var head = null, steps = [];
+  lines.forEach(function (l) {
+    if (l.type === "session") head = l;
+    else if (l.type === "step") {
+      steps.push({
+        role: l.role, content: l.content || "", reasoning: l.reasoning || "", calls: l.tool_calls || [],
+        call: l.tool_call_id, usage: l.usage, full: l.output_full, seq: l.seq, turn: l.turn
+      });
+    }
+  });
+  return { head: head, steps: steps, result: null };
+}
+
+function kind(lines) {
+  return lines.some(function (l) { return l.type === "step" || l.type === "session"; }) ? "export" : "stream";
+}
+
+function text(parent, s, label) {
+  s = String(s);
+  var pre = el("pre", "", s.length > MAX_SHOWN ? s.slice(0, MAX_SHOWN) : s);
+  parent.appendChild(pre);
+  if (s.length > MAX_SHOWN) {
+    var b = el("button", "", "show all " + s.length + " characters");
+    b.onclick = function () { pre.textContent = s; b.remove(); };
+    parent.appendChild(b);
+  }
+}
+
+function drawStep(s, n) {
+  var box = el("div", "step " + (s.role || "") + (s.error ? " error" : ""));
+  var role = el("div", "role", (s.role || "?"));
+  var meta = ["#" + n];
+  if (s.name) meta.push(s.name);
+  if (s.usage && (s.usage.prompt || s.usage.completion)) meta.push((s.usage.prompt || 0) + " in, " + (s.usage.completion || 0) + " out");
+  if (s.usage && s.usage.ms) meta.push((s.usage.ms / 1000).toFixed(1) + " s");
+  role.appendChild(el("span", "meta", meta.join(" · ")));
+  box.appendChild(role);
+  if (s.reasoning) {
+    var d = el("details"); d.appendChild(el("summary", "", "thinking (" + s.reasoning.length + " characters)"));
+    text(d, s.reasoning); box.appendChild(d);
+  }
+  if (s.content) text(box, s.content);
+  (s.calls || []).forEach(function (c) {
+    var p = el("div", "call");
+    p.appendChild(el("b", "", c.name || "call"));
+    p.appendChild(document.createTextNode(" "));
+    var a = c.arguments;
+    if (typeof a !== "string") a = JSON.stringify(a);
+    p.appendChild(el("code", "", a.length > 300 ? a.slice(0, 300) + "…" : a));
+    box.appendChild(p);
+  });
+  if (s.full) {
+    var f = el("details");
+    var what = s.full.kept === false ? "the whole output is not kept" : "whole output, " + s.full.bytes + " bytes";
+    f.appendChild(el("summary", "", what));
+    if (s.full.text !== undefined) text(f, s.full.text);
+    else if (s.full.file) f.appendChild(el("div", "note", "in the file " + s.full.file + " of the spill folder"));
+    else if (s.full.omitted) f.appendChild(el("div", "note", s.full.omitted));
+    box.appendChild(f);
+  }
+  if (s.note) box.appendChild(el("div", "note", s.note));
+  return box;
+}
+
+function show(parsed, bad) {
+  var head = document.getElementById("head"), sum = document.getElementById("summary"), list = document.getElementById("steps");
+  head.textContent = ""; sum.textContent = ""; list.textContent = "";
+  var h = parsed.head || {};
+  var bits = [];
+  if (h.model) bits.push("model " + h.model);
+  if (h.session) bits.push("session " + h.session);
+  if (h.mode) bits.push("mode " + h.mode);
+  head.textContent = bits.join(" · ");
+  var calls = 0, inTok = 0, outTok = 0;
+  parsed.steps.forEach(function (s) {
+    calls += (s.calls || []).length;
+    if (s.usage) { inTok += s.usage.prompt || 0; outTok += s.usage.completion || 0; }
+  });
+  var parts = [parsed.steps.length + " steps", calls + " tool calls"];
+  if (inTok || outTok) parts.push(inTok + " tokens in, " + outTok + " out");
+  if (parsed.result) {
+    var r = parsed.result;
+    if (r.exit_reason) parts.push("ended: " + r.exit_reason);
+    if (r.duration_ms != null) parts.push((r.duration_ms / 1000).toFixed(1) + " s");
+  }
+  if (bad) parts.push(bad + " lines could not be read");
+  sum.textContent = parts.join(" · ");
+  var frag = document.createDocumentFragment();
+  parsed.steps.forEach(function (s, i) { frag.appendChild(drawStep(s, i + 1)); });
+  list.appendChild(frag);
+}
+
+function load(textIn) {
+  var r = parseLines(textIn);
+  if (!r.lines.length) { document.getElementById("summary").textContent = "No trajectory lines in that file."; return; }
+  show(kind(r.lines) === "export" ? fromExport(r.lines) : fromStream(r.lines), r.bad);
+}
+
+function readFile(f) {
+  var rd = new FileReader();
+  rd.onload = function () { load(String(rd.result)); };
+  rd.readAsText(f);
+}
+
+document.getElementById("file").onchange = function (e) { if (e.target.files[0]) readFile(e.target.files[0]); };
+var drop = document.getElementById("drop");
+drop.ondragover = function (e) { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = function () { drop.classList.remove("over"); };
+drop.ondrop = function (e) {
+  e.preventDefault(); drop.classList.remove("over");
+  if (e.dataTransfer.files[0]) readFile(e.dataTransfer.files[0]);
+};
+</script>
+</body>
+</html>

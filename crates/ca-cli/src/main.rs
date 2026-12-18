@@ -3,11 +3,13 @@
 mod account;
 mod app;
 mod automation;
+mod bench;
 mod chat;
 mod checklist;
 mod commit;
 mod desktop;
 mod edition;
+mod export;
 mod goals;
 mod ide;
 mod ide_account;
@@ -124,6 +126,10 @@ struct Cli {
     /// With -p: end the run after this many seconds. Exits 4 (limit), exit_reason "max_seconds" in the result.
     #[arg(long = "max-seconds", value_name = "S", requires = "print")]
     max_seconds: Option<u64>,
+    /// With -p: benchmark mode. No web tools, no memory, no Arena sync, no update check; CODE_ARENA_SEED and
+    /// CODE_ARENA_TEMPERATURE go to the model where its provider takes them (CODE_ARENA_BENCHMARK=1 does the same).
+    #[arg(long, requires = "print")]
+    benchmark: bool,
     /// Start the conversation in one of your chats in Arena: its number in /web's list, or its id.
     #[arg(long, value_name = "N|ID")]
     web: Option<String>,
@@ -205,6 +211,12 @@ enum Command {
     /// What your turns cost in time and tokens and how fast the model was, from the sessions kept on this machine:
     /// [--project DIR] [--since 7d|12h|2w|2026-12-01] [--json | --csv]. Nothing is sent anywhere.
     Stats {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// A session as JSON lines for a benchmark or a viewer: export --trajectory [--session ID] [--out FILE]
+    /// [--spill DIR] (-C FOLDER goes before `export`; the whole output of every tool result the model saw cut goes in DIR, named in its line).
+    Export {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -455,6 +467,7 @@ fn end_on_hang_up() {
 
 async fn go(cli: Cli) -> anyhow::Result<i32> {
     let mut app = app::App::load(None)?;
+    bench::set(cli.benchmark);
     let cli_common = Common {
         print: cli.print,
         prompt: cli.prompt,
@@ -483,6 +496,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Models) => account::models(&app).await.map(|()| 0),
         Some(Command::Doctor) => account::doctor(&app, cli_common.cwd.as_deref()).await.map(|()| 0),
         Some(Command::Stats { args }) => stats::command(&app, &args),
+        Some(Command::Export { args }) => export::command(&app, cli_common.cwd.as_deref(), &args),
         Some(Command::Schedule { args }) => {
             let cwd = std::env::current_dir()?;
             // A timer of the system's goes in the system's own home, whatever CODE_ARENA_HOME says.

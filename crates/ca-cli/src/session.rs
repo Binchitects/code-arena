@@ -2059,7 +2059,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // What the agent remembers: Arena's (else this machine's files), and the project's .remember/. Asked of Arena
     // while the account is, so that an Arena slow to answer, or out of reach, is waited for once, not twice.
     let memory = Arc::new(ca_memory::Memory::new(
-        if app.connection.signed_in() { app.arena().ok() } else { None },
+        if app.connection.signed_in() && !crate::bench::on() { app.arena().ok() } else { None },
         ws.cwd(),
         &app.paths.config,
         &app.paths.data,
@@ -2067,7 +2067,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     ));
     let memory_said = std::sync::Mutex::new(Vec::new());
     let say = |s| memory_said.lock().map(|mut v| v.push(s)).unwrap_or(());
-    let remember = memory.start(&say);
+    let remember = async { if crate::bench::on() { String::new() } else { memory.start(&say).await } };
     // The MCP servers connect beside these two, so that a slow one is not waited for after them. A server with the
     // name of a tool of Code Arena's own is refused before it is started.
     let chat_scope = crate::servers::LateScope::default();
@@ -2108,11 +2108,13 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let call_ids = store.call_ids(&session).unwrap_or_default();
     let store = Arc::new(Mutex::new(store));
     let notices: Notices = Arc::new(Mutex::new(Vec::new()));
-    refresh_arena_skills(app, &notices);
+    if !crate::bench::on() {
+        refresh_arena_skills(app, &notices);
+    }
     // A session begun on a provider's app is kept on this machine: its chat is not sent to Arena, whose web could
     // otherwise drive the app.
     let on_app = app_source_of(app, &model, &listed).is_some();
-    let sync = if on_app {
+    let sync = if on_app || crate::bench::on() {
         None
     } else {
         start_sync(app, &store, &session, &folder, &model, &notices, ca_memory::keys::project_key(ws.root()))
@@ -2151,7 +2153,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         for s in memory_said.into_inner().unwrap_or_default() {
             ui.say(&ui.dim(&s));
         }
-        let project_memory = app.settings.bool(&schema::PROJECT_MEMORY);
+        let project_memory = app.settings.bool(&schema::PROJECT_MEMORY) && !crate::bench::on();
         if project_memory { format!("{block}{}", ca_memory::project::for_prompt(&memory.root)) } else { block }
     };
     let env = Environment {
@@ -2300,12 +2302,20 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     if o.interactive {
         agent.ctx.jobs = Some(Arc::new(ca_tools::jobs::Jobs::default()));
     }
+    // Benchmark mode asks the model for a seed and a temperature, where the run's environment sets them.
+    agent.gateway.sampling = crate::bench::sampling();
+    if crate::bench::on() {
+        crate::bench::note_sandbox(&app.settings.string(&schema::SANDBOX).unwrap_or_else(|| "auto".into()));
+    }
     // The code tools read the folder's kept index, the one the IDE's symbols come from.
     agent.ctx.index = Some(ca_tools::code_index::shared(agent.ctx.workspace.root(), Some(&app.paths.data)));
     // The folder's browser (another session in the folder has the same one), and its tools when one is installed.
     agent.ctx.browser = ca_tools::browser::Browsers::shared(browser_config(app, agent.ctx.workspace.root()));
     // Listed, not sent whole (21 tools, some 11 KB on every request): loaded by name when the model wants a page.
-    let browser = ca_tools::browser::tools(&agent.ctx.browser, agent.ctx.jobs.clone());
+    let mut browser = ca_tools::browser::tools(&agent.ctx.browser, agent.ctx.jobs.clone());
+    if crate::bench::on() {
+        browser.clear();
+    }
     let browser_note = ca_tools::browser::listed_note(&browser);
     agent.deferred.extend(browser);
     defer_vm_tools(&mut agent);
@@ -2325,15 +2335,21 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     agent.tools.extend(crate::session_tools::tools(store.clone(), session.clone(), folder.clone()));
     agent.tools.push(ca_agent::library::skill_tool(sources.clone()));
     let project_memory = app.settings.bool(&schema::PROJECT_MEMORY);
-    agent.tools.extend(
-        ca_memory::tools(memory.clone()).into_iter().filter(|t| project_memory || t.def().name != "remember_project"),
-    );
+    if !crate::bench::on() {
+        agent.tools.extend(
+            ca_memory::tools(memory.clone())
+                .into_iter()
+                .filter(|t| project_memory || t.def().name != "remember_project"),
+        );
+    }
     // Checklists are kept in Arena, with the session's chat.
     if let Some(s) = &sync {
         agent.tools.push(Arc::new(crate::checklist::CheckTool { sync: s.clone() }));
     }
     // The person's agents in Arena (8.1 on), as its answers to the probes said.
-    agent.tools.extend(crate::automation::tools(app));
+    if !crate::bench::on() {
+        agent.tools.extend(crate::automation::tools(app));
+    }
     // The MCP servers: those that answer within a few seconds now, the others when they do.
     let local: Vec<String> = agent.tools.iter().chain(agent.deferred.iter()).map(|t| t.def().name).collect();
     debug_assert!(local.iter().all(|n| own_names.contains(n)), "a tool of Code Arena's own is not in own_tool_names");
@@ -2365,7 +2381,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // that joined has a fetch of its own (Arena's).
     let theirs: Vec<String> =
         joined.iter().flat_map(|j| j.tools.iter().chain(&j.deferred)).map(|t| t.def().name).collect();
-    if ca_tools::web::offered(app.settings.string(&schema::WEB_FETCH).as_deref().unwrap_or("auto"), &theirs) {
+    let bench = crate::bench::on();
+    if !bench && ca_tools::web::offered(app.settings.string(&schema::WEB_FETCH).as_deref().unwrap_or("auto"), &theirs) {
         // Arena's tool is called `web_fetch` too: the model gets one tool of the name, this one (`native` asks for it,
         // and `auto` never offers it where Arena's has joined). One that joins later is kept out the same way.
         for j in &mut joined {
@@ -2374,6 +2391,13 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         }
         later = crate::web_fetch::later_without_the_name(later);
         agent.deferred.push(crate::web_fetch::tool(app.ca().map(std::path::Path::to_path_buf)));
+    }
+    if bench {
+        for j in &mut joined {
+            crate::bench::without_web(&mut j.tools);
+            crate::bench::without_web(&mut j.deferred);
+        }
+        later = crate::bench::later_without_web(later);
     }
     for j in joined {
         agent.tools.extend(j.tools);
