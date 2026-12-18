@@ -389,12 +389,7 @@ impl Reader {
         let mut messages: Vec<LegacyMessage> = self.stream.into_iter().filter_map(|i| i.m).collect();
         // "Arena has the first so many of the session's own": a session from before ids.
         if let Some(pushed) = self.pushed {
-            let mut known = 0;
-            for m in messages.iter_mut().filter(|m| m.arena.is_none()) {
-                if known >= pushed {
-                    break;
-                }
-                known += 1;
+            for m in messages.iter_mut().filter(|m| m.arena.is_none()).take(pushed) {
                 m.arena = Some(String::new());
             }
         }
@@ -423,7 +418,7 @@ fn leading_summary(all: &[Value]) -> usize {
         m.get("role").and_then(Value::as_str) == Some("user")
             && m.get("content").and_then(Value::as_str).is_some_and(|c| c.starts_with(SUMMARY_MARK))
     };
-    match all.iter().rposition(|m| is_summary(m)) {
+    match all.iter().rposition(is_summary) {
         Some(at) if at < 3 => {
             let ack = all.get(at + 1).is_some_and(|m| m.get("role").and_then(Value::as_str) == Some("assistant"));
             at + 1 + usize::from(ack)

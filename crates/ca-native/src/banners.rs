@@ -311,8 +311,9 @@ fn legacy_banner(ui: Ui, send: Send) -> impl IntoView {
             .apply_if(me.legacy.get().is_none() || me.stopped.get(), |s| s.hide())
     });
     let close: Box<dyn Fn()> = Box::new(move || me.legacy_done.set(None));
-    let done = container(row(ui, "info", |c| c.banner_icon, move || me.legacy_done.get().unwrap_or_default(), Some(close)))
-        .style(move |s| s.width_full().apply_if(me.legacy_done.get().is_none(), |s| s.hide()));
+    let done =
+        container(row(ui, "info", |c| c.banner_icon, move || me.legacy_done.get().unwrap_or_default(), Some(close)))
+            .style(move |s| s.width_full().apply_if(me.legacy_done.get().is_none(), |s| s.hide()));
     v_stack((offer, done)).style(|s| s.width_full())
 }
 
