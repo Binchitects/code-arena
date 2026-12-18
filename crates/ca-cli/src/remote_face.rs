@@ -693,6 +693,26 @@ fn refuse_with(mut output: Box<dyn Write>, e: String) -> anyhow::Result<i32> {
     Ok(2)
 }
 
+/// The words for a CA file that cannot be trusted: which file, why, what named it, and the two ways to mend it.
+fn ca_words(app: &crate::app::App, path: &std::path::Path, why: &ca_net::NetError) -> String {
+    let why = match why {
+        ca_net::NetError::CaFile { message, .. } => message.clone(),
+        other => other.to_string(),
+    };
+    let source = app.connection.ca_source.map_or("the settings", |s| s.name());
+    let fix = match app.connection.ca_source {
+        Some(ca_settings::CaSource::SavedLogin) => "that setting is in the saved login: give the file again",
+        Some(ca_settings::CaSource::SslCertFile) => "unset SSL_CERT_FILE, or point it at a file that exists",
+        _ => "unset ARENA_CA_CERT (or its setting in the editor), or point it at a file that exists",
+    };
+    format!(
+        "Code Arena cannot start: the CA file {} could not be read: {why}. The path came from {source}. Two ways to \
+         mend it: run code-arena login --ca PATH (PATH is the company's CA file; Code Arena keeps its own copy from \
+         then on), or {fix}. Then restart Code Arena.",
+        path.display()
+    )
+}
+
 /// The refusal of an unknown client, said after the peer's hello is read when it can be (so what the peer writes
 /// meanwhile does not meet a closed pipe): a peer that ends or says no hello is refused all the same.
 fn refuse_after_hello(input: &mut impl BufRead, output: Box<dyn Write>, e: String) -> anyhow::Result<i32> {
@@ -729,6 +749,16 @@ pub async fn serve(
     let refuse = refuse_with;
     if let Err(e) = check(&theirs, PROTOCOL, ca_core::VERSION, "host", "window").and_then(|()| client.check(&theirs)) {
         return refuse(Box::new(output), e);
+    }
+    // A CA file that cannot be read is said to the other end, which shows it and stops: a host that ended without a
+    // word would be started again, and again. The folder picker needs no CA.
+    if !folders_only
+        && let Some(path) = app.connection.ca.clone()
+        && let Err(e) = ca_net::check_ca(&path)
+    {
+        let words = ca_words(app, &path, &e);
+        crate::log::line(&words);
+        return refuse(Box::new(output), words);
     }
     // Shared with a window on another computer: no provider app runs. The editor's client is the person's own.
     if let Some(why) = client.shared_use() {

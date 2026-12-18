@@ -35,7 +35,39 @@ pub struct Connection {
     /// "openai", "url": "http://gpu:8000", "models": ["qwen3"]}}`. A known one's key may come from its variable.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub providers: std::collections::BTreeMap<String, ProviderEntry>,
+    /// Where `ca` came from this run (never written).
+    #[serde(skip)]
+    pub ca_source: Option<CaSource>,
+    /// What loading did about the CA file, to be said once in the log: the kept copy used in place of a file that
+    /// could not be read, or a generic variable ignored (never written).
+    #[serde(skip)]
+    pub ca_note: Option<String>,
 }
+
+/// What named the CA file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaSource {
+    /// The `ARENA_CA_CERT` variable.
+    ArenaCaCert,
+    /// The system's `SSL_CERT_FILE` variable.
+    SslCertFile,
+    /// The saved login (`credentials.json`).
+    SavedLogin,
+}
+
+impl CaSource {
+    /// Said to a person: what named the file.
+    pub fn name(self) -> &'static str {
+        match self {
+            CaSource::ArenaCaCert => "the ARENA_CA_CERT environment variable",
+            CaSource::SslCertFile => "the SSL_CERT_FILE environment variable",
+            CaSource::SavedLogin => "the saved login (credentials.json)",
+        }
+    }
+}
+
+/// The copy of the company's CA that `code-arena login --ca` keeps beside `credentials.json`.
+pub const KEPT_CA: &str = "arena-ca.pem";
 
 /// One provider, as `credentials.json` keeps it (only its owner may read the file).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -140,13 +172,7 @@ impl Connection {
         if let Some(m) = env.get("ARENA_CORE_INTEL_URL") {
             c.core_intel_url = Some(m.to_string());
         }
-        if let Some(ca) = env.get("ARENA_CA_CERT") {
-            c.ca = Some(PathBuf::from(ca));
-        } else if c.ca.is_none()
-            && let Some(ca) = env.get("SSL_CERT_FILE")
-        {
-            c.ca = Some(PathBuf::from(ca));
-        }
+        c.choose_ca(file, env);
         if let Some(u) = &c.url {
             c.url = Some(normalize_url(u)?);
         }
@@ -175,6 +201,41 @@ impl Connection {
             }
         }
         Ok(c)
+    }
+
+    /// Which CA file is trusted: `ARENA_CA_CERT`, else the saved login's, else `SSL_CERT_FILE`. A file that cannot be
+    /// read gives way to the copy `login --ca` kept beside the credentials when that one reads; the system's
+    /// `SSL_CERT_FILE`, which is nobody's setting of ours, is left out when it cannot be read.
+    fn choose_ca(&mut self, file: &Path, env: &Env) {
+        let readable = |p: &Path| std::fs::File::open(p).is_ok_and(|f| f.metadata().is_ok_and(|m| m.is_file()));
+        let kept = file.parent().map(|d| d.join(KEPT_CA)).filter(|k| readable(k));
+        if let Some(ca) = env.get("ARENA_CA_CERT") {
+            self.ca = Some(PathBuf::from(ca));
+            self.ca_source = Some(CaSource::ArenaCaCert);
+        } else if self.ca.is_some() {
+            self.ca_source = Some(CaSource::SavedLogin);
+        } else if let Some(ca) = env.get("SSL_CERT_FILE") {
+            if readable(Path::new(ca)) {
+                self.ca = Some(PathBuf::from(ca));
+                self.ca_source = Some(CaSource::SslCertFile);
+            } else {
+                self.ca_note = Some(format!("SSL_CERT_FILE names {ca}, which cannot be read: it is ignored"));
+            }
+        }
+        let (Some(path), Some(source)) = (self.ca.clone(), self.ca_source) else { return };
+        if let Some(kept) = kept
+            && kept != path
+            && !readable(&path)
+        {
+            self.ca_note = Some(format!(
+                "the CA file {} (from {}) cannot be read: the copy Code Arena kept, {}, is used",
+                path.display(),
+                source.name(),
+                kept.display()
+            ));
+            self.ca = Some(kept);
+            self.ca_source = Some(CaSource::SavedLogin);
+        }
     }
 
     /// Which edition this is: managed when signed in to Arena, standalone with a provider of one's own.
@@ -345,6 +406,67 @@ mod tests {
         saved.save(&f).expect("save");
         let text = std::fs::read_to_string(&f).expect("read");
         assert!(!text.contains("sk-d") && !text.contains("deepseek") && text.contains("gpu"), "{text}");
+    }
+
+    fn ca_home(kept: bool) -> (tempfile::TempDir, PathBuf) {
+        let d = tempfile::tempdir().expect("temp");
+        if kept {
+            std::fs::write(d.path().join(KEPT_CA), "pem").expect("kept");
+        }
+        let f = d.path().join("credentials.json");
+        (d, f)
+    }
+
+    #[test]
+    fn a_ca_file_gone_gives_way_to_the_kept_copy_and_says_so_once() {
+        let (d, f) = ca_home(true);
+        let gone = d.path().join("Downloads/arena-ca.crt");
+        for (env, saved) in
+            [(Env::from_pairs([("ARENA_CA_CERT", gone.to_str().expect("utf8"))]), false), (Env::from_pairs([]), true)]
+        {
+            if saved {
+                std::fs::write(&f, serde_json::json!({"ca": gone}).to_string()).expect("saved");
+            }
+            let c = Connection::load(&f, &env).expect("load");
+            assert_eq!(c.ca, Some(d.path().join(KEPT_CA)));
+            let note = c.ca_note.expect("noted");
+            assert!(note.contains("arena-ca.crt") && note.contains(KEPT_CA), "{note}");
+        }
+        // A file that reads is left as it is.
+        let there = d.path().join("there.pem");
+        std::fs::write(&there, "pem").expect("there");
+        let env = Env::from_pairs([("ARENA_CA_CERT", there.to_str().expect("utf8"))]);
+        let c = Connection::load(&f, &env).expect("load");
+        assert_eq!((c.ca, c.ca_note), (Some(there), None));
+    }
+
+    #[test]
+    fn a_ca_file_gone_with_no_kept_copy_stays_named_with_its_source() {
+        let (d, f) = ca_home(false);
+        let gone = d.path().join("arena-ca.crt");
+        let c =
+            Connection::load(&f, &Env::from_pairs([("ARENA_CA_CERT", gone.to_str().expect("utf8"))])).expect("load");
+        assert_eq!((c.ca.as_deref(), c.ca_source), (Some(gone.as_path()), Some(CaSource::ArenaCaCert)));
+        std::fs::write(&f, serde_json::json!({"ca": gone}).to_string()).expect("saved");
+        let c = Connection::load(&f, &Env::from_pairs([])).expect("load");
+        assert_eq!((c.ca.as_deref(), c.ca_source), (Some(gone.as_path()), Some(CaSource::SavedLogin)));
+    }
+
+    #[test]
+    fn an_unreadable_ssl_cert_file_is_ignored_and_never_a_reason_to_stop() {
+        for kept in [false, true] {
+            let (d, f) = ca_home(kept);
+            let gone = d.path().join("system-ca.pem");
+            let c = Connection::load(&f, &Env::from_pairs([("SSL_CERT_FILE", gone.to_str().expect("utf8"))]))
+                .expect("load");
+            assert_eq!((c.ca, c.ca_source), (None, None));
+            assert!(c.ca_note.expect("noted").contains("SSL_CERT_FILE"));
+            // One that reads is trusted as before.
+            std::fs::write(&gone, "pem").expect("pem");
+            let c = Connection::load(&f, &Env::from_pairs([("SSL_CERT_FILE", gone.to_str().expect("utf8"))]))
+                .expect("load");
+            assert_eq!((c.ca, c.ca_source), (Some(gone.clone()), Some(CaSource::SslCertFile)));
+        }
     }
 
     #[test]

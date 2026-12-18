@@ -13,7 +13,7 @@ pub mod jsonc;
 pub mod schema;
 pub mod settings;
 
-pub use connection::{Connection, Edition, ProviderEntry};
+pub use connection::{CaSource, Connection, Edition, KEPT_CA, ProviderEntry};
 pub use env::Env;
 pub use schema::{Kind, Scope, Setting};
 pub use settings::{Layer, Problem, Settings, Source};

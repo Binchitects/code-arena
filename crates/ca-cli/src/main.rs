@@ -481,6 +481,10 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 if let Some(k) = &app.connection.api_key {
                     log::hide(k.expose());
                 }
+                // Said once per start: the kept CA copy used, or a system variable left out.
+                if let Some(note) = &app.connection.ca_note {
+                    log::line(note);
+                }
             }
             // The host's side of a window elsewhere: stdout is the protocol's from here on (`remote_face`).
             if stdio {

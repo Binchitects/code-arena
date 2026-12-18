@@ -89,15 +89,28 @@ struct Driver {
 }
 
 fn start(home: &Path, folder: &Path, gateway: &str, more: &[&str]) -> Driver {
+    start_with(home, folder, gateway, more, &[])
+}
+
+fn start_with(home: &Path, folder: &Path, gateway: &str, more: &[&str], env: &[(&str, &str)]) -> Driver {
     let host_home = home.join("host-home");
     std::fs::create_dir_all(&host_home).expect("host home");
     let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
     c.args(["ide", "--stdio", "--client", "vscode", "-C"]).arg(folder).args(more);
     c.env("CODE_ARENA_HOME", home).env("HOME", &host_home).env("USERPROFILE", &host_home).env("NO_COLOR", "1");
     c.env("NO_PROXY", "127.0.0.1,localhost");
-    for v in ["ARENA_MCP_URL", "CODE_ARENA_MODE", "ARENA_URL", "ARENA_API_KEY", "ARENA_GATEWAY_URL"] {
+    for v in [
+        "ARENA_MCP_URL",
+        "CODE_ARENA_MODE",
+        "ARENA_URL",
+        "ARENA_API_KEY",
+        "ARENA_GATEWAY_URL",
+        "ARENA_CA_CERT",
+        "SSL_CERT_FILE",
+    ] {
         c.env_remove(v);
     }
+    c.envs(env.iter().copied());
     c.env("ARENA_MODEL", "qwen").env("ARENA_PROJECT", "p-test");
     c.env("ARENA_URL", "https://arena.example").env("ARENA_API_KEY", "sk-test-only").env("ARENA_GATEWAY_URL", gateway);
     let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("runs");
@@ -232,4 +245,64 @@ async fn a_request_file_beside_the_lock_ends_the_driver_that_holds_it_and_the_ne
     ended_taken_up(&mut second);
     third.say(json!({"type": "quit"}));
     third.until(|v| v["type"] == "bye");
+}
+
+/// A certificate, as a company's CA file holds one.
+const CA_PEM: &str = "-----BEGIN CERTIFICATE-----
+MIIBejCCASGgAwIBAgIUZOND0eM4+mIe9GVmgM+3fMTEmwEwCgYIKoZIzj0EAwIw
+EjEQMA4GA1UEAwwHdGVzdC1jYTAgFw0yNjEyMTgwMjI5MDNaGA8yMTI2MTEyNDAy
+MjkwM1owEjEQMA4GA1UEAwwHdGVzdC1jYTBZMBMGByqGSM49AgEGCCqGSM49AwEH
+A0IABLWWeSyynq/Rb3qzh0X4rWFqWNG1gD5e8BvCnryKcWO/fdlHZyxBAbPjLgUj
+I0Ov4W+b5lAf6KnMALb1ADWcewSjUzBRMB0GA1UdDgQWBBQfrVt9l1ELvCsYVd/Y
+TFBzdOYJ7TAfBgNVHSMEGDAWgBQfrVt9l1ELvCsYVd/YTFBzdOYJ7TAPBgNVHRMB
+Af8EBTADAQH/MAoGCCqGSM49BAMCA0cAMEQCIEx003iMPxLKiPU7mkTlrDFs2bUF
+oQDaw0R3qjuNm9TKAiAt7r3KPVJVyrTXii32KAtVHSiJ4GaOOgnpyCwYu29vzQ==
+-----END CERTIFICATE-----
+";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ca_file_that_cannot_be_read_is_said_to_the_editor_in_words_and_the_driver_ends() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    let gone = home.path().join("Downloads/arena-ca.crt");
+    let mut driver =
+        start_with(home.path(), folder.path(), &gw.uri(), &[], &[("ARENA_CA_CERT", gone.to_str().expect("utf8"))]);
+    let ours = driver.next().expect("the driver's hello");
+    assert_eq!(ours["type"], "remote_hello");
+    driver.say(json!({"type": "remote_hello", "protocol": 2, "version": env!("CARGO_PKG_VERSION"),
+        "client": "vscode", "can": []}));
+    let said = driver.to_the_end();
+    let refused = said.iter().find(|v| v["type"] == "remote_refused").unwrap_or_else(|| panic!("{said:?}"));
+    let words = refused["error"].as_str().expect("words");
+    assert!(words.contains("arena-ca.crt"), "which file: {words}");
+    assert!(words.contains("code-arena login --ca PATH"), "the command: {words}");
+    assert!(words.contains("ARENA_CA_CERT"), "what named it: {words}");
+    // The process ends (with the refusal's code, not 1: the editor shows the words and does not start it again).
+    let status = driver._child.0.wait().expect("ends");
+    assert_eq!(status.code(), Some(2), "{}", driver.said());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_ca_copy_stands_in_for_a_file_that_is_gone_and_the_driver_starts() {
+    let (home, folder) = home_and_folder();
+    std::fs::write(home.path().join("config/arena-ca.pem"), CA_PEM).expect("kept");
+    let gw = gateway().await;
+    let gone = home.path().join("Downloads/arena-ca.crt");
+    let mut driver =
+        start_with(home.path(), folder.path(), &gw.uri(), &[], &[("ARENA_CA_CERT", gone.to_str().expect("utf8"))]);
+    driver.begun();
+    driver.say(json!({"type": "quit"}));
+    driver.until(|v| v["type"] == "bye");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_system_ca_variable_that_cannot_be_read_is_no_reason_to_refuse() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    let gone = home.path().join("system.pem");
+    let mut driver =
+        start_with(home.path(), folder.path(), &gw.uri(), &[], &[("SSL_CERT_FILE", gone.to_str().expect("utf8"))]);
+    driver.begun();
+    driver.say(json!({"type": "quit"}));
+    driver.until(|v| v["type"] == "bye");
 }
