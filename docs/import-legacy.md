@@ -39,6 +39,8 @@ brought over until you say so.
 
 ## Known limits
 
+- If the old program was told to keep its data somewhere else (the `home` key in its `config.json`), the usual
+  places hold nothing: give the folder with `--from`.
 - A chat is listed under the folder the old program was in. If that folder no longer exists on this computer, it is
   listed under the old path as it was written, not under another folder: open it with `code-arena --resume ID` (the id
   is the old file's name, without `.jsonl`).

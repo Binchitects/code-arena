@@ -113,7 +113,9 @@ pub fn header(path: &Path) -> Option<Header> {
 
 fn parse(bytes: &[u8]) -> Option<Value> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    let text = String::from_utf8_lossy(bytes);
+    // The old reader drops the zeros a power-off can leave before a line, so that line is not lost.
+    let start = bytes.iter().position(|b| *b != 0).unwrap_or(bytes.len());
+    let text = String::from_utf8_lossy(&bytes[start..]);
     let v: Value = serde_json::from_str(text.trim()).ok()?;
     v.is_object().then_some(v)
 }
@@ -297,7 +299,7 @@ impl Reader {
             return;
         };
         let key = whole(e.get("n")).unwrap_or(self.keys);
-        self.keys = self.keys.max(key + 1);
+        self.keys = self.keys.max(key.saturating_add(1));
         let web = e.get("from").and_then(Value::as_str) == Some("web");
         let model = text(e.get("model")).or_else(|| self.model.clone());
         let converted = convert(body);
@@ -553,6 +555,16 @@ mod tests {
 
     fn lines(text: &str) -> LegacySession {
         read_from(text.as_bytes(), "20261107-215122-abcdef", 1_000).expect("read")
+    }
+
+    #[test]
+    fn zeros_a_power_off_left_before_a_line_do_not_lose_that_line() {
+        let header = r#"{"type":"session","id":"20261107-215122-abcdef","cwd":"/w","model":"m","created":"2026-11-07T21:51:22.0000000+00:00","version":"7.8.3"}"#;
+        let message = r#"{"type":"message","message":{"role":"user","content":"hello"}}"#;
+        let text = format!("\0\0\0{header}\n\0\0{message}\n");
+        let s = lines(&text);
+        assert_eq!(s.bad_lines, 0, "no line is counted as bad");
+        assert_eq!(s.messages.len(), 1, "the message after the zeros is kept");
     }
 
     #[test]
