@@ -154,7 +154,9 @@ pub struct Report {
 fn folder_of(cwd: Option<&str>) -> String {
     let Some(cwd) = cwd.filter(|c| !c.trim().is_empty()) else { return String::new() };
     let path = Path::new(cwd);
-    std::fs::canonicalize(path).map(|p| p.display().to_string()).unwrap_or_else(|_| cwd.trim_end_matches(['/', '\\']).to_string())
+    std::fs::canonicalize(path)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| cwd.trim_end_matches(['/', '\\']).to_string())
 }
 
 /// Brings the files' sessions into the store (or, with `dry_run`, only counts what would come).
@@ -221,7 +223,11 @@ pub fn render(r: &Report, dry_run: bool, looked: &[PathBuf]) -> String {
     }
     s.push_str(&format!("Found {} of the older Code Arena (.NET).\n", plural(r.found, "file", "files")));
     let verb = if dry_run { "Would bring over" } else { "Brought over" };
-    s.push_str(&format!("{verb} {} ({}).\n", plural(r.imported, "chat", "chats"), plural(r.messages, "message", "messages")));
+    s.push_str(&format!(
+        "{verb} {} ({}).\n",
+        plural(r.imported, "chat", "chats"),
+        plural(r.messages, "message", "messages")
+    ));
     if r.already > 0 {
         s.push_str(&format!("{} brought over before: left as they are.\n", r.already));
     }
@@ -270,14 +276,6 @@ pub fn command(store: &Store, places: &Places, from: Option<&Path>, dry_run: boo
     (render(&r, dry_run, &looked), code)
 }
 
-/// The usual places, said for `--help`.
-pub fn help_places() -> String {
-    "Looks in the data folder's sessions/ (~/.local/share/code-arena/sessions, or $XDG_DATA_HOME; \
-     %LOCALAPPDATA%\\code-arena\\sessions on Windows; CODE_ARENA_HOME/data/sessions), and in the same places under the \
-     name arena-code."
-        .into()
-}
-
 /// Old chats found that were not told of before: how many, and the person is not told again. None: none, or told
 /// already.
 pub fn announce(store: &Store, places: &Places) -> Option<usize> {
@@ -314,7 +312,9 @@ mod tests {
     }
 
     fn message(n: usize, role: &str, content: &str) -> String {
-        format!("{{\"type\":\"message\",\"at\":\"2026-11-07T10:0{n}:00+00:00\",\"n\":{n},\"message\":{{\"role\":\"{role}\",\"content\":\"{content}\"}}}}\n")
+        format!(
+            "{{\"type\":\"message\",\"at\":\"2026-11-07T10:0{n}:00+00:00\",\"n\":{n},\"message\":{{\"role\":\"{role}\",\"content\":\"{content}\"}}}}\n"
+        )
     }
 
     fn setup() -> (tempfile::TempDir, Places, PathBuf) {
@@ -356,9 +356,17 @@ mod tests {
         std::fs::write(sessions.join("20261107-100001-bbbbbb.jsonl"), session("b", "/gone/project", "")).expect("b");
         std::fs::write(sessions.join("20261107-100002-cccccc.jsonl"), "not a session at all\n").expect("c");
         std::fs::write(sessions.join("notes.txt"), "x").expect("txt");
-        let broken = session("d", "/gone/project", &(message(1, "user", "kept") + "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"con"));
+        let broken = session(
+            "d",
+            "/gone/project",
+            &(message(1, "user", "kept") + "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"con"),
+        );
         std::fs::write(sessions.join("20261107-100003-dddddd.jsonl"), broken).expect("d");
-        let before: Vec<_> = std::fs::read_dir(&sessions).expect("dir").flatten().map(|e| std::fs::read(e.path()).expect("read")).collect();
+        let before: Vec<_> = std::fs::read_dir(&sessions)
+            .expect("dir")
+            .flatten()
+            .map(|e| std::fs::read(e.path()).expect("read"))
+            .collect();
         let store = Store::in_memory().expect("store");
 
         let (said, code) = command(&store, &p, None, true);
@@ -381,7 +389,11 @@ mod tests {
         assert!(again.contains("2 brought over before"), "{again}");
         assert_eq!(store.list("/gone/project", 10).expect("list").len(), 2, "no duplicates");
 
-        let after: Vec<_> = std::fs::read_dir(&sessions).expect("dir").flatten().map(|e| std::fs::read(e.path()).expect("read")).collect();
+        let after: Vec<_> = std::fs::read_dir(&sessions)
+            .expect("dir")
+            .flatten()
+            .map(|e| std::fs::read(e.path()).expect("read"))
+            .collect();
         assert_eq!(before, after, "the old files are as they were");
     }
 
@@ -390,7 +402,8 @@ mod tests {
         let (d, p, _) = setup();
         let other = d.path().join("usb").join("data").join("sessions");
         std::fs::create_dir_all(&other).expect("usb");
-        std::fs::write(other.join("20261107-100000-aaaaaa.jsonl"), session("a", "/w", &message(1, "user", "q"))).expect("file");
+        std::fs::write(other.join("20261107-100000-aaaaaa.jsonl"), session("a", "/w", &message(1, "user", "q")))
+            .expect("file");
         let store = Store::in_memory().expect("store");
         let (said, code) = command(&store, &p, Some(&d.path().join("usb")), false);
         assert_eq!(code, 0);
@@ -406,7 +419,8 @@ mod tests {
         let (_d, p, sessions) = setup();
         let store = Store::in_memory().expect("store");
         assert_eq!(announce(&store, &p), None, "nothing old: nothing said");
-        std::fs::write(sessions.join("20261107-100000-aaaaaa.jsonl"), session("a", "/w", &message(1, "user", "q"))).expect("a");
+        std::fs::write(sessions.join("20261107-100000-aaaaaa.jsonl"), session("a", "/w", &message(1, "user", "q")))
+            .expect("a");
         std::fs::write(sessions.join("20261107-100001-bbbbbb.jsonl"), session("b", "/w", "")).expect("b");
         assert_eq!(announce(&store, &p), Some(1), "the one with a message");
         assert_eq!(announce(&store, &p), None, "said once");
@@ -416,7 +430,8 @@ mod tests {
     #[test]
     fn a_chat_already_brought_over_is_not_counted_as_waiting() {
         let (_d, p, sessions) = setup();
-        std::fs::write(sessions.join("20261107-100000-aaaaaa.jsonl"), session("a", "/w", &message(1, "user", "q"))).expect("a");
+        std::fs::write(sessions.join("20261107-100000-aaaaaa.jsonl"), session("a", "/w", &message(1, "user", "q")))
+            .expect("a");
         let store = Store::in_memory().expect("store");
         let files = session_files(&locations(&p));
         assert_eq!(waiting(&store, &files), 1);

@@ -167,6 +167,31 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
     for (const a of u.ask) later(`ask:${a}`, 150, () => ask(a));
   };
 
+  // Chats of the older .NET Code Arena: offered once (by the driver's own word), or when the person asks.
+  let legacyOffered = false;
+  let legacyAsked = false;
+  const legacyNow = (): void => {
+    const done = model.legacyDone;
+    if (done) {
+      model.legacyDone = null;
+      void vs.window.showInformationMessage(done);
+      return;
+    }
+    const l = model.legacy;
+    if (!l) {
+      if (legacyAsked) void vs.window.showInformationMessage("No chats of the older Code Arena (.NET) are waiting to be brought over.");
+      legacyAsked = false;
+      return;
+    }
+    if ((!l.offer || legacyOffered) && !legacyAsked) return;
+    legacyOffered = true;
+    legacyAsked = false;
+    void vs.window.showInformationMessage(l.said, "Bring over", "Not now").then((c) => {
+      // Closed without a word counts as Not now: it is not asked again (the Command Palette brings them over).
+      io.send({ type: c === "Bring over" ? "legacy_import" : "legacy_dismiss" });
+    });
+  };
+
   let projectsWaiter: (() => void) | null = null;
   let foundWaiter: ((items: { id: string; seq: number; text: string }[]) => void) | null = null;
 
@@ -185,6 +210,7 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
         projectsWaiter = null;
         w();
       }
+      if (u.changed.has("legacy")) legacyNow();
       onUpdate(u);
     },
     setReady(r) {
@@ -200,6 +226,7 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
         answered.projects = answered.sessions = answered.tools = false;
         foundWaiter = null;
         projectsWaiter = null;
+        legacyOffered = legacyAsked = false;
       }
       for (const a of ["projects", "sessions", "tools"] as const) {
         paintState(a);
@@ -365,6 +392,14 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
     ["resumeSession", resumeSession],
     ["searchSessions", searchSessions],
     ["refreshSessions", () => needReady() && ask("sessions")],
+    [
+      "importLegacy",
+      () => {
+        if (!needReady()) return;
+        legacyAsked = true;
+        io.send({ type: "legacy_scan" });
+      },
+    ],
     ["refreshTools", () => needReady() && ask("tools")],
     ["chooseMode", chooseMode],
     ["enableTool", (n: unknown) => toggleGroup(n, true)],

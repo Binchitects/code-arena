@@ -8,6 +8,9 @@
 //! - `state`: `no_model` and `signed_out` (the no-model banner, which the person may close), `broadcasts`.
 //! - `broadcasts{items: [{id, level, text}]}`: Arena's, the newest first; X sends `broadcast_dismiss{id}`, a
 //!   critical one has none.
+//! - `state.legacy_chats{count, said}` and `legacy_found{count, said}`: chats of the older .NET Code Arena are on this
+//!   computer, not yet brought over: a banner with two words to click, "Bring over" (`legacy_import`) and "Not now"
+//!   (`legacy_dismiss`); `legacy_done{said}` is the plain-words report, in a banner that may be closed.
 //! - `settings_changed{models, model_info}`: Arena's settings moved; the pickers offer its models as they are now.
 
 use floem::IntoView;
@@ -45,6 +48,9 @@ pub struct Banners {
     pub no_model: RwSignal<Option<&'static str>>,
     pub no_model_closed: RwSignal<bool>,
     pub broadcasts: RwSignal<Vec<Shown>>,
+    /// Old chats wait to be brought over (what to say), and what bringing them over came to.
+    pub legacy: RwSignal<Option<String>>,
+    pub legacy_done: RwSignal<Option<String>>,
     /// The folder being opened, until the session's next `state`.
     pub opening: RwSignal<Option<String>>,
 }
@@ -56,6 +62,8 @@ impl crate::ext::State for Banners {
             no_model: ui.scope.create_rw_signal(None),
             no_model_closed: ui.scope.create_rw_signal(false),
             broadcasts: ui.scope.create_rw_signal(Vec::new()),
+            legacy: ui.scope.create_rw_signal(None),
+            legacy_done: ui.scope.create_rw_signal(None),
             opening: ui.scope.create_rw_signal(None),
         }
     }
@@ -122,12 +130,13 @@ pub fn register(_ui: Ui, _send: &Send) {
     layers::add(Place::Banner, "banners.stopped", 0, |ui, _| stopped(ui).into_any());
     layers::add(Place::Banner, "banners.no-model", 10, |ui, _| no_model_banner(ui).into_any());
     layers::add(Place::Banner, "banners.broadcasts", 20, |ui, send| broadcasts_banner(ui, send).into_any());
+    layers::add(Place::Banner, "banners.legacy", 30, |ui, send| legacy_banner(ui, send).into_any());
     layers::add(Place::Over, "banners.skeleton", 5, |ui, _| skeleton(ui).into_any());
     layers::add(Place::Over, "banners.opening", 60, |ui, _| opening_cover(ui).into_any());
 }
 
 /// The session's messages that are this part's, taken in. Never taken away from the rest of the window (false).
-pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
+pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     let me = ui.state::<Banners>();
     match m["type"].as_str().unwrap_or("") {
         "driver_stopped" => {
@@ -139,9 +148,24 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             if m.get("broadcasts").is_some() {
                 set_if_new(me.broadcasts, broadcasts(&m["broadcasts"]));
             }
+            if let Some(said) = m["legacy_chats"]["said"].as_str() {
+                set_if_new(me.legacy, Some(said.to_string()));
+            }
             set_if_new(me.opening, None);
         }
         "broadcasts" => set_if_new(me.broadcasts, broadcasts(&m["items"])),
+        "legacy_found" => {
+            let said = m["said"].as_str().filter(|_| m["count"].as_u64().unwrap_or(0) > 0);
+            set_if_new(me.legacy, said.map(str::to_string));
+        }
+        "legacy_done" => {
+            set_if_new(me.legacy, None);
+            set_if_new(me.legacy_done, m["said"].as_str().map(str::to_string));
+            // The sessions brought over are in the list now.
+            if m["dry_run"] != true && m["imported"].as_u64().unwrap_or(0) > 0 {
+                send(json!({"type": "sessions"}));
+            }
+        }
         // A model chosen once the gateway listed its models, after the session began without one.
         "status" if m.get("no_model").is_some() => set_if_new(me.no_model, no_model(m)),
         "settings_changed" => {
@@ -244,6 +268,54 @@ fn broadcasts_banner(ui: Ui, send: Send) -> impl IntoView {
     .style(|s| s.flex_col().width_full())
 }
 
+/// The offer to bring over the older Code Arena's chats (two words to click), and the report once it has.
+fn legacy_banner(ui: Ui, send: Send) -> impl IntoView {
+    let (me, t) = (ui.state::<Banners>(), ui.colors);
+    let word = move |text: &'static str, message: &'static str, send: Send| {
+        label(move || text.to_string())
+            .on_click_stop(move |_| {
+                send(json!({"type": message}));
+                if message == "legacy_dismiss" {
+                    me.legacy.set(None);
+                }
+            })
+            .style(move |s| {
+                let c = t.get();
+                s.padding_horiz(8.0)
+                    .height(crate::widgets::look::H_MD)
+                    .items_center()
+                    .flex_shrink(0.0_f32)
+                    .font_size(12.0)
+                    .border_radius(crate::widgets::look::R_MD)
+                    .cursor(CursorStyle::Pointer)
+                    .color(c.banner_fg)
+                    .hover(|s| s.background(c.toolbar_hover))
+            })
+    };
+    let offer = h_stack((
+        icon("info", 16.0).style(move |s| s.flex_shrink(0.0_f32).margin_right(6.0).color(t.get().banner_icon)),
+        label(move || me.legacy.get().unwrap_or_default()).style(|s| {
+            s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0).font_size(12.0).text_overflow(TextOverflow::Ellipsis)
+        }),
+        word("Bring over", "legacy_import", send.clone()),
+        word("Not now", "legacy_dismiss", send),
+    ))
+    .style(move |s| {
+        let c = t.get();
+        s.width_full()
+            .height(crate::widgets::look::H_LG)
+            .padding_horiz(8.0)
+            .items_center()
+            .background(c.banner_bg)
+            .color(c.banner_fg)
+            .apply_if(me.legacy.get().is_none() || me.stopped.get(), |s| s.hide())
+    });
+    let close: Box<dyn Fn()> = Box::new(move || me.legacy_done.set(None));
+    let done = container(row(ui, "info", |c| c.banner_icon, move || me.legacy_done.get().unwrap_or_default(), Some(close)))
+        .style(move |s| s.width_full().apply_if(me.legacy_done.get().is_none(), |s| s.hide()));
+    v_stack((offer, done)).style(|s| s.width_full())
+}
+
 /// The window's shape, drawn plain until the session's first `state`: the activity bar, the side bar with a few
 /// rows, the editor, the status bar (under the title bar, which stays usable; the banners' row is drawn over by it
 /// only while it shows).
@@ -324,6 +396,13 @@ mod tests {
             me.broadcasts.get_untracked(),
             [Shown { id: "b".into(), level: Level::Warning, text: "Slow".into() }]
         );
+        take(ui, &json!({"type": "state", "legacy_chats": {"count": 2, "said": "Found 2 chats"}}), &send);
+        assert_eq!(me.legacy.get_untracked().as_deref(), Some("Found 2 chats"));
+        take(ui, &json!({"type": "legacy_found", "count": 0}), &send);
+        assert_eq!(me.legacy.get_untracked(), None);
+        take(ui, &json!({"type": "legacy_found", "count": 1, "said": "Found 1 chat"}), &send);
+        take(ui, &json!({"type": "legacy_done", "said": "Brought over 1 chat (2 messages)."}), &send);
+        assert_eq!((me.legacy.get_untracked(), me.legacy_done.get_untracked().is_some()), (None, true));
         take(ui, &json!({"type": "settings_changed", "models": ["m1", "m2"]}), &send);
         assert_eq!(ui.models.get_untracked(), ["m1", "m2"]);
     }

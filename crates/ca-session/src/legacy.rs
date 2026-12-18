@@ -107,10 +107,8 @@ pub fn header(path: &Path) -> Option<Header> {
     // The header is the first line, a few hundred bytes: never read more than that to learn it.
     BufReader::new(file.take(64 * 1024)).read_until(b'\n', &mut line).ok()?;
     let v = parse(&line)?;
-    (v.get("type").and_then(Value::as_str) == Some("session")).then(|| Header {
-        version: text(v.get("version")),
-        cwd: text(v.get("cwd")),
-    })
+    (v.get("type").and_then(Value::as_str) == Some("session"))
+        .then(|| Header { version: text(v.get("version")), cwd: text(v.get("cwd")) })
 }
 
 fn parse(bytes: &[u8]) -> Option<Value> {
@@ -512,7 +510,12 @@ pub fn convert(v: &Value) -> Option<Message> {
                     ToolCall {
                         id: text(c.get("id")).unwrap_or_else(|| format!("call_{i}")),
                         // A call with no name still keeps its place: its result names it.
-                        name: f.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).unwrap_or("tool").to_string(),
+                        name: f
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or("tool")
+                            .to_string(),
                         arguments: match f.get("arguments") {
                             Some(Value::String(s)) => s.clone(),
                             Some(Value::Null) | None => "{}".into(),
@@ -568,7 +571,10 @@ mod tests {
 {"type":"todos","todos":[{"content":"a","status":"pending"}]}
 "#,
         );
-        assert_eq!((s.cwd.as_deref(), s.version.as_deref(), s.model.as_str()), (Some("/work/app"), Some("5.6.1"), "qwen"));
+        assert_eq!(
+            (s.cwd.as_deref(), s.version.as_deref(), s.model.as_str()),
+            (Some("/work/app"), Some("5.6.1"), "qwen")
+        );
         assert_eq!(s.messages.len(), 2);
         assert_eq!(s.messages[1].message.reasoning.as_deref(), Some("thinking"));
         assert_eq!(s.messages[1].usage, Some(Usage { prompt: 10, cached: 4, completion: 3, ms: None }));

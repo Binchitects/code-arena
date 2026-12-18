@@ -1,0 +1,11 @@
+{"type":"session","id":"20261120-090000-c3c3c3","cwd":"/synthetic/project-b","model":"synthetic-model","created":"2026-11-20T09:00:00.0000000+00:00","version":"8.1.0"}
+{"type":"message","at":"2026-11-20T09:00:01.0000000+00:00","n":0,"message":{"role":"user","content":"First synthetic question."}}
+{"type":"message","at":"2026-11-20T09:00:02.0000000+00:00","n":1,"message":{"role":"assistant","content":"First synthetic answer."}}
+{"type":"message","at":"2026-11-20T09:00:03.0000000+00:00","n":2,"message":{"role":"user","content":"Second synthetic question."}}
+{"type":"message","at":"2026-11-20T09:00:04.0000000+00:00","n":3,"message":{"role":"assistant","content":"Second synthetic answer."}}
+{"type":"message","at":"2026-11-20T09:00:05.0000000+00:00","n":4,"message":{"role":"user","content":"A question to be rewound."}}
+{"type":"rewrite","keep":4,"rewind":true}
+{"type":"message","at":"2026-11-20T09:00:06.0000000+00:00","n":5,"message":{"role":"user","content":"Third synthetic question."}}
+{"type":"message","at":"2026-11-20T09:00:07.0000000+00:00","n":6,"message":{"role":"assistant","content":"Third synthetic answer."}}
+{"type":"compact","from":4,"charsPerToken":3.5,"web":null,"messages":[{"role":"user","content":"[The conversation so far, summarized to fit the model's window]\n\n## Goal\nA synthetic goal."},{"role":"assistant","content":"Understood: I have the summary and carry on from there."},{"role":"user","content":"Third synthetic question."},{"role":"assistant","content":"Third synthetic answer."}]}
+{"type":"message","at":"2026-11-20T09:00:08.0000000+00:00","n":7,"message":{"role":"user","content":"Fourth synthetic question."}}

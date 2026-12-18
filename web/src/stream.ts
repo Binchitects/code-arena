@@ -10,6 +10,7 @@ import { Asked, type Mode, modeOf } from "./mode.ts";
 import { listedModels } from "./models.ts";
 import type { Info } from "./model-menu.ts";
 import { PLAN_REPLIES, planReply } from "./replies.ts";
+import { type Legacy, legacyAfter } from "./legacy.ts";
 import { type Gate, type Status, VsCodeTransport, toHost, changeOf, inVsCode, onStatus, revertedNote } from "./host.ts";
 
 export type { Item, Tool };
@@ -119,6 +120,21 @@ let host: VsCodeTransport | undefined;
 /** Whether the page runs in a VS Code webview (the transport is postMessage, the layout the chat alone). */
 export const vscode = inVsCode();
 
+/**
+ * Chats of the older .NET Code Arena are on this computer and not yet brought over (`offer`: what to say), or have just
+ * been (`done`: the report). In VS Code the editor shows the same as a notification, so the page shows none there.
+ */
+export const [legacyChats, setLegacyChats] = createSignal<Legacy>({ offer: null, done: null });
+
+/** What the driver says of those chats, taken into the signal. */
+export function legacyFrom(m: any): void {
+  const next = legacyAfter(legacyChats(), m);
+  if (next === legacyChats()) return;
+  setLegacyChats(next);
+  // The sessions brought over are in the list now.
+  if (m?.type === "legacy_done" && m.dry_run !== true && m.imported > 0) send({ type: "sessions" });
+}
+
 /** What the extension host says of the driver (starting, ready, dropped, refused, nofolder, nocli) and its words. */
 export const [hostStatus, setHostStatus] = createSignal<Status>({ state: "starting", text: "" });
 
@@ -174,6 +190,7 @@ export function onMessage(m: any): void {
   // What is not a word is shown after the words that came before it.
   if (m.type !== "text" && m.type !== "reasoning") words.flush();
   for (const f of listeners) f(m);
+  legacyFrom(m);
   switch (m.type) {
     case "state":
       setSession({

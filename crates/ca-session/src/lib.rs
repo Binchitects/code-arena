@@ -612,7 +612,8 @@ impl Store {
     /// The sessions of the store that were brought over, with where from.
     pub fn origins(&self) -> Result<std::collections::HashMap<String, String>> {
         let mut q = self.db.prepare("SELECT id, origin FROM sessions WHERE origin IS NOT NULL")?;
-        Ok(q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<std::result::Result<_, _>>()?)
+        Ok(q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<std::result::Result<_, _>>()?)
     }
 
     /// A new session in `folder`. Its id says when it began (`20261126-091530-3f2a1c`).

@@ -257,6 +257,8 @@ fn items(store: &ca_session::Store, folder: &str, current: &str, today: i64) -> 
         out.push(json!({"id": current, "title": "", "updated": 0, "days": 0, "messages": 0, "chat": false,
             "unsent": false, "current": true}));
     }
+    // Sessions brought over from the older .NET Code Arena say so (`imported`).
+    let origins = store.origins().unwrap_or_default();
     for s in list {
         let link = store.chat_link(&s.id).unwrap_or_default();
         let chat = link.chat.is_some() && !link.off;
@@ -265,7 +267,7 @@ fn items(store: &ca_session::Store, folder: &str, current: &str, today: i64) -> 
         out.push(json!({
             "id": s.id, "title": s.title, "updated": s.updated, "days": (today - day_of(s.updated)).max(0),
             "messages": s.messages, "chat": chat, "unsent": unsent, "current": s.id == current,
-            "up": up, "down": down,
+            "up": up, "down": down, "imported": origins.contains_key(&s.id),
         }));
     }
     out

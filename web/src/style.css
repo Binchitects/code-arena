@@ -2512,3 +2512,19 @@ code.inline {
     width: 100%;
   }
 }
+
+/* Chats of the older .NET Code Arena: found on this computer, or just brought over. */
+.legacy-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.legacy-banner .grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}

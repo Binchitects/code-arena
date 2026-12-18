@@ -50,7 +50,7 @@ const projectField = () => {
   if (p === "own") return { project: { needed: true, held: false, current: chosen } };
   return { project: { needed: p !== "none", held: p !== "none" && !chosen, current: chosen } };
 };
-const stateFields = () => ({ session, root: "proj", mode: permMode, running: false, ...projectField() });
+const stateFields = () => ({ session, root: "proj", mode: permMode, running: false, ...projectField(), ...(process.env.FAKE_LEGACY === "offer" ? { legacy_chats: { count: 2, said: "Found 2 chats from the older Code Arena (.NET). Bring them over?" } } : {}) });
 const toolGroups = () => [
   { id: "Code Arena's own", title: "Code Arena's own", description: "Always on.", on: true, locked: true, ask_first: false, functions: ["read_file", "run_shell"], loaded: true },
   { id: "github", title: "GitHub", description: "Issues.", on: !off.has("github"), locked: false, ask_first: true, functions: ["issues"], loaded: true },
@@ -60,9 +60,12 @@ function views(m) {
   switch (m.type) {
     case "sessions": return [{ type: "sessions", items: [
       { id: "s1", title: "Fix the build", days: 0, messages: 4, chat: false, unsent: false, current: session === "s1" },
-      { id: "s2", title: "Add tests", days: 1, messages: 2, chat: true, unsent: false, current: session === "s2" },
+      { id: "s2", title: "Add tests", days: 1, messages: 2, chat: true, unsent: false, current: session === "s2", imported: true },
       { id: "s3", title: "", days: 40, messages: 0, chat: false, unsent: false, current: false },
     ] }];
+    case "legacy_scan": return [{ type: "legacy_found", count: process.env.FAKE_LEGACY === "none" ? 0 : 2, said: "Found 2 chats from the older Code Arena (.NET). Bring them over?" }];
+    case "legacy_import": return [{ type: "legacy_done", dry_run: false, imported: 2, messages: 9, said: "Brought over 2 chats (9 messages)." }];
+    case "legacy_dismiss": return [{ type: "legacy_found", count: 0 }];
     case "session_new": session = "s9"; return [{ type: "state", n: 2, ...stateFields() }];
     case "session_resume": session = m.id; return [{ type: "state", n: 2, ...stateFields() }];
     case "session_search": return [{ type: "session_found", words: m.words, items: [{ id: "s2", seq: 3, text: `we ${m.words} here` }] }];

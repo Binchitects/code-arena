@@ -73,6 +73,7 @@
     "onCommand:codeArena.resumeSession",
     "onCommand:codeArena.searchSessions",
     "onCommand:codeArena.refreshSessions",
+    "onCommand:codeArena.importLegacy",
     "onCommand:codeArena.refreshTools",
     "onCommand:codeArena.chooseMode",
     "onCommand:codeArena.enableTool",
@@ -245,6 +246,12 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "codeArena.importLegacy",
+        "title": "Bring Over Older Chats…",
+        "category": "Code Arena",
+        "icon": "$(history)"
+      },
+      {
         "command": "codeArena.refreshTools",
         "title": "Refresh Tools",
         "category": "Code Arena",
@@ -333,6 +340,11 @@
           "command": "codeArena.refreshSessions",
           "when": "view == codeArena.sessions",
           "group": "1_sessions@1"
+        },
+        {
+          "command": "codeArena.importLegacy",
+          "when": "view == codeArena.sessions",
+          "group": "1_sessions@2"
         },
         {
           "command": "codeArena.chooseMode",
@@ -438,6 +450,10 @@
         },
         {
           "command": "codeArena.refreshSessions",
+          "when": "codeArena.state == ready"
+        },
+        {
+          "command": "codeArena.importLegacy",
           "when": "codeArena.state == ready"
         },
         {

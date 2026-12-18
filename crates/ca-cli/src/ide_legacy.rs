@@ -106,7 +106,8 @@ impl Area for Here {
                     Ok(store) => {
                         let r = bring_over(&store, &files, dry);
                         if !dry {
-                            let _ = std::fs::create_dir_all(&p.data).and_then(|()| std::fs::write(p.data.join("legacy-asked"), ""));
+                            let _ = std::fs::create_dir_all(&p.data)
+                                .and_then(|()| std::fs::write(p.data.join("legacy-asked"), ""));
                             if let Ok(mut c) = kept.count.lock() {
                                 *c = 0;
                             }

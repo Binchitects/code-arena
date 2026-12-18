@@ -35,8 +35,8 @@ mod ide_git;
 mod ide_goal;
 mod ide_harness;
 mod ide_import;
-mod ide_legacy;
 mod ide_jobs;
+mod ide_legacy;
 mod ide_lsp;
 mod ide_matchers;
 mod ide_media;
@@ -170,7 +170,6 @@ enum Output {
     /// One JSON object a line, as the turn goes.
     StreamJson,
 }
-
 
 /// What `code-arena import` can bring over besides a setup from another editor.
 #[derive(clap::Subcommand, Debug)]

@@ -156,12 +156,12 @@ test("the Projects, Sessions and Tools views: native tree views after the chat, 
 
 test("the views' commands: buttons on the view titles, inline buttons on the items, no palette entry for what needs an item", () => {
   const ids = new Set(c.commands.map((x) => x.command));
-  for (const id of ["chooseProject", "setProject", "newProject", "refreshProjects", "newSession", "resumeSession", "searchSessions", "refreshSessions", "refreshTools", "chooseMode", "enableTool", "disableTool", "retryServer", "enablePlugin", "disablePlugin"]) assert.ok(ids.has(`codeArena.${id}`), id);
+  for (const id of ["chooseProject", "setProject", "newProject", "refreshProjects", "newSession", "resumeSession", "searchSessions", "refreshSessions", "importLegacy", "refreshTools", "chooseMode", "enableTool", "disableTool", "retryServer", "enablePlugin", "disablePlugin"]) assert.ok(ids.has(`codeArena.${id}`), id);
   const titles = c.menus["view/title"].filter((m) => /codeArena\.(projects|sessions|tools)$/.test(m.when));
   for (const view of ["projects", "sessions", "tools"]) assert.ok(titles.some((m) => m.when === `view == codeArena.${view}` && /^navigation/.test(m.group)), `${view} has a button`);
   const palette = new Map(c.menus.commandPalette.map((m) => [m.command, m.when]));
   for (const id of ["setProject", "resumeSession", "enableTool", "disableTool", "retryServer", "enablePlugin", "disablePlugin"]) assert.equal(palette.get(`codeArena.${id}`), "false", `${id} needs an item`);
-  for (const id of ["chooseProject", "newSession", "chooseMode", "searchSessions"]) assert.equal(palette.get(`codeArena.${id}`), "codeArena.state == ready", id);
+  for (const id of ["chooseProject", "newSession", "chooseMode", "searchSessions", "importLegacy"]) assert.equal(palette.get(`codeArena.${id}`), "codeArena.state == ready", id);
   for (const m of c.menus["view/item/context"]) {
     assert.match(m.when, /^view == codeArena\.(projects|sessions|tools) && viewItem =~ \//);
     assert.match(m.group, /^inline@/);

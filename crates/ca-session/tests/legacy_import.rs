@@ -34,7 +34,8 @@ fn session_text() -> String {
 fn an_old_session_is_listed_where_it_belongs_and_the_model_reads_it_from_its_compaction() {
     let store = Store::in_memory().expect("store");
     let s = read(&session_text());
-    let Imported::New(id) = store.import_legacy("dotnet:20261107-215122-abcdef", "/work/app", "ask", &s).expect("import")
+    let Imported::New(id) =
+        store.import_legacy("dotnet:20261107-215122-abcdef", "/work/app", "ask", &s).expect("import")
     else {
         panic!("new")
     };
