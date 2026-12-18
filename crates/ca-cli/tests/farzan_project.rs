@@ -326,9 +326,13 @@ async fn the_ide_says_the_projects_rule_in_state_and_status_and_the_projects_aft
     let page = &mut page;
     let state = until(page, |v| v["type"] == "state").await;
     assert_eq!(state["project"], json!({"needed": true, "held": true, "current": null}), "{state}");
-    // A model of the person's own provider needs no project: the status that follows says it is not held.
+    // A model of the person's own provider needs no project: the status that follows says it is not held. Until Arena
+    // has answered the session's account ask the person's providers are held off (`ide_banners::took`), so a status
+    // for the model sent before that answer says it held (as on a slow macOS runner); the answer gives the providers
+    // back and a status follows it. So wait for the status that is not held, not the first one for the model.
     say(page, json!({"type": "model", "model": "gpu:m1"})).await;
-    let status = until(page, |v| v["type"] == "status" && v["model"] == "gpu:m1").await;
+    let status =
+        until(page, |v| v["type"] == "status" && v["model"] == "gpu:m1" && v["project"]["held"] == false).await;
     assert_eq!(status["project"], json!({"needed": true, "held": false, "current": null}), "{status}");
     say(page, json!({"type": "model", "model": "qwen"})).await;
     let status = until(page, |v| v["type"] == "status" && v["model"] == "qwen").await;
