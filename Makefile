@@ -2,7 +2,7 @@
 CARGO ?= cargo
 VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
-.PHONY: ci fmt lint test build dist dist-all clean web vsix vsix-all
+.PHONY: ci fmt lint test build dist dist-all clean web vsix
 
 ci: fmt lint test
 
@@ -41,18 +41,10 @@ dist-all: web
 	scripts/package.sh aarch64-unknown-linux-musl linux-arm64-static $(VERSION)
 	scripts/package.sh x86_64-pc-windows-gnu win-x64 $(VERSION)
 
-# The VS Code extension (editors/vscode) as a .vsix; not part of ci. TARGET may be win32-x64 or win32-arm64 (the program then is a code-arena.exe).
-# Bundling a program takes both: make vsix BINARY=<path to code-arena> TARGET=<os>-<arch, like linux-x64>.
+# The VS Code extension (editors/vscode) as one universal .vsix with no program inside: it is a view over the code-arena
+# installed on the machine where the folder is. Not part of ci. Needs the page: web/node_modules (npm ci).
 vsix:
-	@if [ -n "$(BINARY)$(TARGET)" ] && { [ -z "$(BINARY)" ] || [ -z "$(TARGET)" ]; }; then \
-		echo "make vsix: give both BINARY=<path to code-arena> and TARGET=<os>-<arch, like linux-x64>, or neither" >&2; exit 2; fi
-	editors/vscode/scripts/build-vsix.sh $(if $(BINARY),--binary $(BINARY) --target $(TARGET))
-
-# The extension's packages for every platform it ships (linux-x64, linux-arm64, darwin-x64, darwin-arm64), each with the
-# program from the release packages in dist/ (PACKAGES=dist, OUT=dist): dist/code-arena-vscode-VERSION-TARGET.vsix.
-# A platform with no package in dist/ is skipped with a warning. Needs the page: web/node_modules (npm ci).
-vsix-all:
-	scripts/vsix-all.sh $(if $(PACKAGES),$(PACKAGES),dist) $(if $(OUT),$(OUT),dist)
+	editors/vscode/scripts/build-vsix.sh
 
 clean:
 	$(CARGO) clean

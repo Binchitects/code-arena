@@ -36,13 +36,56 @@ test("nofolder: context keys, status bar with the open-folder action, nothing st
   assert.equal(spawned, 0);
 });
 
-test("nocli (no bundled program): the choose-program action and words", async () => {
+test("nocli (no program on this machine): the guidance view, its words and the context keys", async () => {
   const f = fakeVscode();
-  start(f, deps({ resolveCli: () => null }));
+  start(f, deps({ findProgram: () => null }));
   assert.equal(f.contexts["codeArena.state"], "nocli");
-  assert.equal(f.bar.command, "codeArena.chooseProgram");
+  assert.equal(f.contexts["codeArena.hostKind"], "local");
+  assert.equal(f.contexts["codeArena.installOs"], "unix");
+  assert.equal(f.contexts["codeArena.needsUpdate"], false);
+  assert.equal(f.bar.command, "codeArena.problem.focus");
+  assert.match(f.bar.text, /Not found/);
+  assert.equal(f.contexts["codeArena.notInstalled"], true);
   assert.equal(f.bar.backgroundColor.id, "statusBarItem.warningBackground");
-  assert.match(f.tree.description, /could not be found/);
+  assert.match(f.tree.description, /^Code Arena is not installed on this computer\. Install Code Arena on the machine where your folder is, then open this view\./);
+  assert.match(f.bar.tooltip, /not installed on this computer/);
+});
+
+test("nocli with a program that was found but cannot run is not \"not installed\"", async () => {
+  const f = fakeVscode();
+  start(f, deps({ getVersion: async () => { throw Object.assign(new Error("spawn /x EACCES"), { code: "EACCES" }); } }));
+  await until(() => f.contexts["codeArena.state"] === "nocli");
+  assert.equal(f.contexts["codeArena.notInstalled"], false, "the install guidance is for no program at all");
+  assert.match(f.tree.description, /permission denied/);
+});
+
+test("nocli names the kind of machine, and Windows gets the PowerShell command", async () => {
+  for (const [remoteName, kind, words] of [["ssh-remote", "ssh", /on the SSH host/], ["wsl", "wsl", /in WSL/], ["dev-container", "container", /in the container/]]) {
+    const f = fakeVscode({ remoteName });
+    start(f, deps({ findProgram: () => null }));
+    assert.equal(f.contexts["codeArena.hostKind"], kind);
+    assert.match(f.tree.description, words);
+  }
+  const w = fakeVscode();
+  start(w, deps({ findProgram: () => null, platform: "win32" }));
+  assert.equal(w.contexts["codeArena.installOs"], "windows");
+});
+
+test("a program older than the extension needs: refused with the versions and the update command, never started", async () => {
+  const f = fakeVscode({ remoteName: "ssh-remote" });
+  let spawned = 0;
+  start(f, deps({ getVersion: async () => "1.7.0", spawn: () => { spawned++; throw new Error("no"); } }));
+  await until(() => f.contexts["codeArena.state"] === "refused");
+  assert.equal(f.contexts["codeArena.needsUpdate"], true);
+  assert.equal(spawned, 0);
+  assert.match(f.out.lines.join("\n"), /Code Arena 1\.7\.0 is installed on the SSH host, but this extension needs 1\.8\.0 or newer\./);
+  assert.match(f.bar.tooltip, /install\.sh/);
+  assert.equal(f.errors.length, 0);
+  // a newer program (the fake says 9.9.9) works, and the key is false again
+  const g = fakeVscode();
+  start(g, deps({ timing: fast, getVersion: async () => "9.9.9" }));
+  await until(() => g.contexts["codeArena.state"] === "ready");
+  assert.equal(g.contexts["codeArena.needsUpdate"], false);
 });
 
 test("nocli (the program is missing or not runnable) shows words, not the system's message", async () => {
@@ -178,11 +221,37 @@ test("Choose the program writes codeArena.cliPath (global); cancelling writes no
   assert.deepEqual(g.updates, [["cliPath", "/opt/ca/code-arena", 1]]);
 });
 
-test("Download Code Arena opens the releases page outside the editor", async () => {
-  const f = fakeVscode();
-  start(f, deps({ timing: fast }));
-  await f.cmds["codeArena.downloadProgram"]();
-  assert.deepEqual(f.opened, ["https://github.com/Binchitects/code-arena/releases/latest"]);
+test("the install buttons: copy the command, a terminal with it typed and not run, the install page; nothing is downloaded", async () => {
+  const f = fakeVscode({ remoteName: "wsl" });
+  start(f, deps({ findProgram: () => null }));
+  assert.equal(f.cmds["codeArena.downloadProgram"], undefined);
+  await f.cmds["codeArena.copyInstallCommand"]();
+  assert.deepEqual(f.clipboard, ["curl -fsSL https://github.com/Binchitects/code-arena/releases/latest/download/install.sh | sh"]);
+  assert.equal(f.infos.length, 1);
+  await f.cmds["codeArena.openInstallTerminal"]();
+  assert.equal(f.terminals.length, 1);
+  assert.deepEqual(f.terminals[0].sent, [["curl -fsSL https://github.com/Binchitects/code-arena/releases/latest/download/install.sh | sh", false]], "typed, Enter not sent");
+  assert.equal(f.terminals[0].shown, true);
+  assert.equal(f.terminals[0].o.shellPath, undefined);
+  await f.cmds["codeArena.openInstallPage"]();
+  assert.deepEqual(f.opened, ["https://github.com/Binchitects/code-arena#install"]);
+  const w = fakeVscode();
+  start(w, deps({ findProgram: () => null, platform: "win32" }));
+  await w.cmds["codeArena.copyInstallCommand"]();
+  await w.cmds["codeArena.openInstallTerminal"]();
+  assert.deepEqual(w.clipboard, ["irm https://github.com/Binchitects/code-arena/releases/latest/download/install.ps1 | iex"]);
+  assert.equal(w.terminals[0].o.shellPath, "powershell.exe");
+  assert.deepEqual(w.terminals[0].sent, [[w.clipboard[0], false]]);
+});
+
+test("Check again looks for the program again: once it is installed the chat starts", async () => {
+  const f = fakeVscode({ runCommands: true });
+  let there = null;
+  start(f, deps({ timing: fast, findProgram: () => there }));
+  assert.equal(f.contexts["codeArena.state"], "nocli");
+  there = { path: "/home/ann/.code-arena/bin/code-arena" };
+  await f.cmds["codeArena.checkAgain"]();
+  await until(() => f.contexts["codeArena.state"] === "ready");
 });
 
 test("a rejected command, listener or notification never becomes an unhandled rejection", async () => {
@@ -197,7 +266,7 @@ test("a rejected command, listener or notification never becomes an unhandled re
     start(f, withMode("crash-always"));
     await until(() => f.contexts["codeArena.state"] === "crashed", 10000);
     await f.cmds["codeArena.chooseProgram"]();
-    await f.cmds["codeArena.downloadProgram"]();
+    await f.cmds["codeArena.openInstallPage"]();
     await sleep(100);
     assert.deepEqual(seen, []);
     assert.ok(f.out.lines.some((l) => /dialog broke/.test(l)));

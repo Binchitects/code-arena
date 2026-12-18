@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { HostCore, backoffMs } = require("../out/host.js");
-const { nodeSpawn, nodeVersion, resolveCli } = require("../out/node-host.js");
+const { nodeSpawn, nodeVersion } = require("../out/node-host.js");
 const P = require("../out/protocol.js");
 
 const FAKE = path.join(__dirname, "fake-driver.js");
@@ -457,12 +457,64 @@ test("stderr is line-buffered before redaction and logged only when asked", asyn
   await off.h.quit();
 });
 
-test("resolveCli: setting wins, then bin/<platform>-<arch>, then bin/", () => {
-  // the program joins with this system's separator, so the expectations are joined the same way
-  const j = (...p) => path.join(...p);
-  const has = (set) => (p) => set.includes(p);
-  assert.equal(resolveCli(" /x/ca ", "/e", "linux", "x64", has([])), "/x/ca");
-  assert.equal(resolveCli("", "/e", "linux", "x64", has([j("/e", "bin", "linux-x64", "code-arena")])), j("/e", "bin", "linux-x64", "code-arena"));
-  assert.equal(resolveCli("", "/e", "win32", "x64", has([j("/e", "bin", "code-arena.exe")])), j("/e", "bin", "code-arena.exe"));
-  assert.equal(resolveCli("", "/e", "linux", "arm64", has([])), null);
+test("a program older than the extension needs is refused before it is started, in words", async () => {
+  const prog = require("../out/program.js");
+  const r = make({}, {
+    getVersion: async () => "1.7.0",
+    checkVersion: (v) => (prog.isTooOld(v) ? prog.tooOldText(v, "linux", "ssh-remote") : null),
+  });
+  r.h.start();
+  await until(() => states(r).includes("refused"));
+  const s = r.statuses.find((x) => x.state === "refused");
+  assert.equal(s.update, true);
+  assert.match(s.text, /Code Arena 1\.7\.0 is installed on the SSH host, but this extension needs 1\.8\.0 or newer\./);
+  assert.match(s.text, /install command again \(curl -fsSL https:\/\/github\.com\/Binchitects\/code-arena\/releases\/latest\/download\/install\.sh \| sh\)/);
+  assert.equal(r.spawnArgs.length, 0, "the old program is not started");
+  await sleep(100);
+  assert.deepEqual(states(r).filter((x) => x === "refused").length, 1, "no retry");
 });
+
+test("a driver on an older protocol is refused with the versions named and the way to update the program", async () => {
+  const prog = require("../out/program.js");
+  const r = make({ FAKE_PROTOCOL: "1", FAKE_VERSION: "1.9.0" }, {
+    protocolProblem: (f) => ({ text: prog.protocolText(f, P.PROTOCOL, "win32", undefined), update: prog.protocolNeedsProgramUpdate(f, P.PROTOCOL) }),
+  });
+  r.h.start();
+  await until(() => states(r).includes("refused"));
+  const s = r.statuses.find((x) => x.state === "refused");
+  assert.equal(s.update, true);
+  assert.match(s.text, /Code Arena 1\.9\.0 installed on this computer speaks editor protocol 1, but this extension speaks 2\./);
+  assert.match(s.text, /code-arena update/);
+  assert.match(s.text, /install\.ps1/);
+  assert.ok(!states(r).includes("ready"));
+});
+
+test("a driver on a newer protocol is refused too, but the advice is to update the extension, not the program", async () => {
+  const prog = require("../out/program.js");
+  const r = make({ FAKE_PROTOCOL: "3", FAKE_VERSION: "2.5.0" }, {
+    protocolProblem: (f) => ({ text: prog.protocolText(f, P.PROTOCOL, "linux", "ssh-remote"), update: prog.protocolNeedsProgramUpdate(f, P.PROTOCOL) }),
+  });
+  r.h.start();
+  await until(() => states(r).includes("refused"));
+  const s = r.statuses.find((x) => x.state === "refused");
+  assert.notEqual(s.update, true, "updating the program is not the fix");
+  assert.match(s.text, /Code Arena 2\.5\.0 installed on the SSH host speaks editor protocol 3, but this extension speaks 2\./);
+  assert.match(s.text, /update the Code Arena extension/);
+  assert.ok(!/install\.sh|code-arena update/.test(s.text));
+});
+
+test("a refusal the program writes about the version or protocol gets the update hint; any other does not", async () => {
+  const r = make({ FAKE_MODE: "refuse" }, { isMismatch: (t) => /protocol|version/i.test(t), updateHint: () => "Update it." });
+  r.h.start();
+  await until(() => states(r).includes("refused"));
+  const s = r.statuses.find((x) => x.state === "refused");
+  assert.equal(s.update, true);
+  assert.match(s.text, /does not match\. Update it\.$/);
+  const q = make({ FAKE_MODE: "refuse-late" }, { isMismatch: (t) => /protocol|version/i.test(t), updateHint: () => "Update it." });
+  q.h.start();
+  await until(() => states(q).includes("refused"));
+  const t = q.statuses.find((x) => x.state === "refused");
+  assert.equal(t.update, undefined);
+  assert.ok(!/Update it/.test(t.text));
+});
+

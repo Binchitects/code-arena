@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **The extension carries no program.** It is only a view over the `code-arena` installed on the machine where your
+  folder is (this computer, or the SSH host, WSL or container of a remote window), run headless. Install Code Arena on
+  the machine where your folder is, then open this view. There is one package for every platform
+  (`code-arena-vscode-VERSION.vsix`), with no `bin/` in it.
+- The program is found by the `codeArena.cliPath` setting, then on `PATH`, then in the folders the install scripts use
+  (`~/.code-arena/bin`, `%LOCALAPPDATA%\Programs\code-arena`, `~/.local/bin`, `~/.cargo/bin`, `/usr/local/bin`,
+  `/opt/homebrew/bin`), so a VS Code started from a desktop launcher finds it too.
+- The extension works with Code Arena 1.8.0 or newer. An older program, or one that speaks another protocol, is refused
+  in words: the version found, the version needed, and how to update (the install command again; `code-arena update` from 1.8.0 on).
+- A missing program says so plainly, names the machine (this computer, the SSH host, WSL, the container), shows the
+  install command for its system, and has buttons: **Copy install command**, **Open terminal** (typed, not run),
+  **Open install page**, **Choose program…**, **Check again**.
+- Removed: the **Download Code Arena** command. The extension downloads nothing.
+
 ## 1.8.1
 
 - The program's state is shown in words: not found, starting, ready, not answering, stopped, refused, no folder. Each

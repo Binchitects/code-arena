@@ -7,19 +7,30 @@ import { noPageHtml, pageHtml } from "./html";
 import { McpBroker } from "./mcp";
 import { MCP_MISSING, McpProvider, hasMcpApi, registerMcpProvider } from "./mcp-provider";
 import { oneLine } from "./errors";
-import { isErrorLine, isHelloLine, redact } from "./protocol";
-import { PAGE_COMMANDS, RELEASES_URL, barLook, contextState, isProblem, parseStatusBarSetting, plainWords } from "./ui-state";
+import { PROTOCOL, isErrorLine, isHelloLine, redact } from "./protocol";
+import {
+  INSTALL_PAGE_URL,
+  NoProgramView,
+  hostKindOf,
+  installOs,
+  isMismatchRefusal,
+  isTooOld,
+  noProgramView,
+  protocolNeedsProgramUpdate,
+  protocolText,
+  tooOldText,
+  updateHint,
+} from "./program";
+import { PAGE_COMMANDS, barLook, contextState, isProblem, parseStatusBarSetting, plainWords } from "./ui-state";
 
 export interface Deps {
   spawn(cli: string, args: string[], cwd: string): Child;
   getVersion(cli: string): Promise<string>;
-  resolveCli(setting: string, extensionPath: string, platform: string, arch: string): string | null;
+  /** The program on this machine: the setting as it is, else PATH, else the install folders; null when there is none. */
+  findProgram(setting: string): { path: string } | null;
   readFile(path: string): string;
-  chmodExec(path: string): void;
-  /** True when the file has an execute bit; when absent the program is always chmod'ed (the old behaviour). */
-  isExecutable?(path: string): boolean;
+  /** The platform the extension runs on (process.platform there: the machine where the folder is). */
   platform: string;
-  arch: string;
   clock?: Clock;
   /** Timing of the host core (tests make it short): check period, silence limits, restart budget, back-off. */
   timing?: Partial<Pick<HostOptions, "checkMs" | "silenceMs" | "helloMs" | "maxRestarts" | "stableMs" | "backoff" | "quitMs">>;
@@ -82,7 +93,7 @@ function activationFailed(vs: typeof VS, ctx: VS.ExtensionContext, e: unknown, m
     );
   step(() => vs.commands.executeCommand("setContext", "codeArena.problem", true));
   step(() => vs.commands.executeCommand("setContext", "codeArena.state", "crashed"));
-  for (const id of ["restart", "openChat", "chooseProgram", "downloadProgram", "addSelection", "addFile", "refreshMcpServers"]) {
+  for (const id of ["restart", "openChat", "chooseProgram", "copyInstallCommand", "openInstallTerminal", "openInstallPage", "checkAgain", "addSelection", "addFile", "refreshMcpServers"]) {
     step(() => keep(vs.commands.registerCommand(`codeArena.${id}`, reload)));
   }
   step(() => keep(vs.commands.registerCommand("codeArena.showLog", () => step(() => out?.show(true)))));
@@ -128,6 +139,13 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     }
   };
   let notified = false;
+  // The machine the extension runs on: this computer, or the SSH host, WSL or container of a remote window.
+  const remoteName = (vs.env as { remoteName?: string } | undefined)?.remoteName;
+  const noProgram: NoProgramView = noProgramView(deps.platform, remoteName);
+  /** The version the program last reported, for the update hint (its own `code-arena update` exists from 1.8.0). */
+  let seenVersion: string | null = null;
+  /** The last look found no program at all (nocli, then, means not installed rather than cannot run). */
+  let notInstalled = false;
 
   let view: VS.WebviewView | null = null;
   let host: HostCore | null = null;
@@ -137,7 +155,6 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   let last: Status = { state: "starting", text: "" };
   let wasReady = false;
   let pageReady = false;
-  const chmodTried = new Set<string>();
   const pendingInserts: string[] = [];
 
   const sendLine = (o: Record<string, unknown>): boolean => (host ? host.fromPage(JSON.stringify(o), true) === null : false);
@@ -198,6 +215,9 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     try {
       exec("setContext", "codeArena.state", contextState(s.state));
       exec("setContext", "codeArena.problem", isProblem(s.state));
+      exec("setContext", "codeArena.needsUpdate", s.state === "refused" && s.update === true);
+      // nocli is also "found, but cannot run" (a stale setting, no permission, another platform): only no program at all is "not installed".
+      exec("setContext", "codeArena.notInstalled", s.state === "nocli" && notInstalled);
       paintBar();
       if (problemView) problemView.description = isProblem(s.state) ? oneLine(plainWords(s.state, s.text)) : undefined;
       if (s.state === "ready") notified = false;
@@ -245,47 +265,27 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
       onStatus({ state: "nofolder", text: "Open a folder to use Code Arena." });
       return;
     }
-    const setting = config().cliPath;
-    const cli = deps.resolveCli(setting, ctx.extensionPath, deps.platform, deps.arch);
-    if (!cli) {
+    const found = deps.findProgram(config().cliPath);
+    notInstalled = !found;
+    if (!found) {
       host = null;
-      onStatus({
-        state: "nocli",
-        text: `Code Arena could not be found: no program is bundled for ${deps.platform}-${deps.arch}. Choose one, or download Code Arena.`,
-      });
+      onStatus({ state: "nocli", text: noProgram.text });
       return;
     }
-    if (setting.trim() === "" && deps.platform !== "win32" && !chmodTried.has(cli)) {
-      // A zip or a file copy may drop the execute bit of the bundled program; put it back once, and say so if that fails.
-      chmodTried.add(cli);
-      let needs = true;
-      try {
-        needs = deps.isExecutable ? !deps.isExecutable(cli) : true;
-      } catch {
-        needs = true;
-      }
-      if (needs) {
-        try {
-          deps.chmodExec(cli);
-          log(`made the bundled program executable: ${cli}`);
-        } catch (e) {
-          const why = e instanceof Error ? e.message : String(e);
-          log(`could not make the bundled program executable (${cli}): ${why}`);
-          swallow(
-            "warning",
-            vs.window.showWarningMessage(
-              `Code Arena could not make its bundled program executable (${why}). Run chmod +x on ${cli}, or set codeArena.cliPath.`,
-            ),
-          );
-        }
-      }
-    }
+    const cli = found.path;
     hostKey = `${cli}\n${folder.uri.fsPath}`;
     host = new HostCore({
       cli,
       cwd: folder.uri.fsPath,
       spawn: deps.spawn,
       getVersion: deps.getVersion,
+      checkVersion: (v) => {
+        seenVersion = v;
+        return isTooOld(v) ? tooOldText(v, deps.platform, remoteName) : null;
+      },
+      protocolProblem: (found) => ({ text: protocolText(found, PROTOCOL, deps.platform, remoteName), update: protocolNeedsProgramUpdate(found, PROTOCOL) }),
+      isMismatch: isMismatchRefusal,
+      updateHint: () => updateHint(deps.platform, seenVersion),
       onLine: (line) => {
         if (isErrorLine(line) && broker.onError(line)) return;
         post({ t: "in", line });
@@ -391,6 +391,19 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     log(`program chosen: ${file.fsPath}`);
   };
 
+  // The extension downloads nothing. It shows the install command of the real install script, copies it, or types it
+  // into a terminal of the machine where the folder is; a person runs it.
+  const copyInstallCommand = async (): Promise<void> => {
+    await vs.env.clipboard.writeText(noProgram.command);
+    swallow("notification", vs.window.showInformationMessage("The install command is copied. Paste it in a terminal on the machine where your folder is."));
+  };
+  const openInstallTerminal = (): void => {
+    // On Windows the command is PowerShell's, whatever shell the editor starts by default.
+    const t = vs.window.createTerminal(deps.platform === "win32" ? { name: "Install Code Arena", shellPath: "powershell.exe" } : { name: "Install Code Arena" });
+    t.show();
+    t.sendText(noProgram.command, false); // typed, not run: Enter is the person's
+  };
+
   const restartCommand = async (): Promise<void> => {
     notified = false;
     if (restarting) await restarting;
@@ -425,7 +438,10 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   }));
   add(() => reg("codeArena.showLog", () => out.show(true)));
   add(() => reg("codeArena.chooseProgram", chooseProgram));
-  add(() => reg("codeArena.downloadProgram", () => vs.env.openExternal(vs.Uri.parse(RELEASES_URL))));
+  add(() => reg("codeArena.copyInstallCommand", copyInstallCommand));
+  add(() => reg("codeArena.openInstallTerminal", openInstallTerminal));
+  add(() => reg("codeArena.openInstallPage", () => vs.env.openExternal(vs.Uri.parse(INSTALL_PAGE_URL))));
+  add(() => reg("codeArena.checkAgain", restartCommand));
   add(() => reg("codeArena.addSelection", () => actions.addSelection()));
   add(() => reg("codeArena.addFile", (arg: unknown) => actions.addFile(arg)));
   try {
@@ -457,10 +473,13 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
 
   function currentKey(): string {
     const folder = vs.workspace.workspaceFolders?.[0];
-    const cli = deps.resolveCli(config().cliPath, ctx.extensionPath, deps.platform, deps.arch);
+    const cli = deps.findProgram(config().cliPath)?.path;
     return folder && cli ? `${cli}\n${folder.uri.fsPath}` : "";
   }
 
+  // What the welcome view of a missing program names: the kind of machine and the install command's system.
+  exec("setContext", "codeArena.hostKind", hostKindOf(remoteName));
+  exec("setContext", "codeArena.installOs", installOs(deps.platform));
   // The first state is set before anything can fail, so the views show the chat (or the problem) from the start.
   onStatus(last);
   try {

@@ -1,10 +1,11 @@
 #!/bin/sh
-# Checks the listing of a .vsix: what a package for TARGET must hold (the manifest, the extension's code, the page, the
-# program of TARGET) and what it must not (the sources, the tests, the scripts, the other platforms' programs).
-#   scripts/vsix-check.sh FILE.vsix TARGET      (TARGET like linux-x64)
+# Checks the listing of the .vsix: what the universal package must hold (the manifest, the extension's code, the page,
+# the README, the changelog, the icons) and what it must not: a program (no bin/, nothing named code-arena), a platform
+# (no TargetPlatform in the manifest), the sources, the tests, the scripts.
+#   scripts/vsix-check.sh FILE.vsix
 set -eu
-[ $# -eq 2 ] || { echo "usage: vsix-check.sh FILE.vsix TARGET" >&2; exit 2; }
-file=$1 target=$2
+[ $# -eq 1 ] || { echo "usage: vsix-check.sh FILE.vsix" >&2; exit 2; }
+file=$1
 [ -f "$file" ] || { echo "vsix-check: no such file: $file" >&2; exit 2; }
 command -v unzip >/dev/null 2>&1 || { echo "vsix-check: unzip is not installed" >&2; exit 2; }
 list=$(mktemp "${TMPDIR:-/tmp}/vsix-check.XXXXXX")
@@ -18,18 +19,22 @@ want 'extension.vsixmanifest'
 want 'extension/package.json'
 want 'extension/CHANGELOG.md'
 want 'extension/README.md'
+want 'extension/LICENSE.txt'
 want 'extension/resources/icon.svg'
 want 'extension/resources/chat.svg'
 want 'extension/resources/icon.png'
 want 'extension/out/extension.js'
 want 'extension/media/page/index.html'
-case "$target" in win32-*) exe=code-arena.exe ;; *) exe=code-arena ;; esac
-want "extension/bin/$target/$exe"
+none '^extension/bin/' "a bin folder: the extension carries no program"
+none '/bin/' "a bin folder"
+none '\(^\|/\)code-arena\(\.exe\)\?$' "a program (a file named code-arena)"
 none '^extension/src/' "sources"
 none '^extension/test/' "tests"
 none '^extension/scripts/' "scripts"
 none '\.map$' "source maps"
-others=$(grep '^extension/bin/' "$list" | grep -v "^extension/bin/$target/" || true)
-[ -z "$others" ] || { echo "vsix-check: $file holds another platform's program: $others" >&2; bad=1; }
+manifest=$(unzip -p "$file" extension.vsixmanifest)
+case $manifest in *TargetPlatform*) echo "vsix-check: $file is made for one platform (TargetPlatform in its manifest); the package is universal" >&2; bad=1 ;; esac
+case $manifest in *'Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="workspace"'*) ;; *) echo "vsix-check: $file does not declare ExtensionKind workspace (it must run where the folder is)" >&2; bad=1 ;; esac
+unzip -p "$file" extension/package.json | grep -q '"extensionKind"' || { echo "vsix-check: extension/package.json has no extensionKind" >&2; bad=1; }
 [ "$bad" = 0 ] || exit 1
-echo "vsix-check: $file holds what a $target package should ($(wc -l <"$list" | tr -d ' ') entries)"
+echo "vsix-check: $file holds what the universal package should ($(wc -l <"$list" | tr -d ' ') entries, no program)"

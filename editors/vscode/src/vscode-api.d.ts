@@ -146,6 +146,7 @@ declare module "vscode" {
       openLabel?: string;
     }): PromiseLike<Uri[] | undefined>;
     function createOutputChannel(name: string): OutputChannel;
+    function createTerminal(o: { name?: string; shellPath?: string }): Terminal;
     function createStatusBarItem(a?: StatusBarAlignment, priority?: number): StatusBarItem;
     const activeTextEditor: TextEditor | undefined;
     const onDidChangeActiveTextEditor: Event<unknown>;
@@ -155,8 +156,15 @@ declare module "vscode" {
     function showWarningMessage(message: string, ...items: (string | { modal?: boolean })[]): PromiseLike<string | undefined>;
     function showInformationMessage(message: string, ...items: (string | { modal?: boolean })[]): PromiseLike<string | undefined>;
   }
+  export interface Terminal {
+    sendText(text: string, addNewLine?: boolean): void;
+    show(preserveFocus?: boolean): void;
+  }
   export namespace env {
     function openExternal(u: Uri): PromiseLike<boolean>;
+    /** `ssh-remote`, `wsl`, `dev-container` ... when the extension runs on another machine; undefined on this computer. */
+    const remoteName: string | undefined;
+    const clipboard: { writeText(text: string): PromiseLike<void> };
   }
   export namespace commands {
     function registerCommand(id: string, fn: (...a: unknown[]) => unknown): Disposable;

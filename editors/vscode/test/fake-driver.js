@@ -14,6 +14,7 @@
 // editor_mcp -> items arena + coreIntel (scope "scope-1"), FAKE_MCP=off -> items [] with a reason; resolve{id} ->
 // headers carrying the fake key sk-fakekey0000test (FAKE_MCP=nope lists an item "nope" whose resolve is answered by an error line; id "mute" -> no answer).
 // FAKE_MCP_LOG names a file that gets one line {type,id,can} per such message (never FAKE_LOG).
+// FAKE_PROTOCOL / FAKE_VERSION set the protocol and version of its own hello (default 2 and 9.9.9).
 // FAKE_COUNT names a file that counts starts. FAKE_LOUD_STDERR=1 writes a long line to stderr in two parts.
 "use strict";
 const fs = require("node:fs");
@@ -48,7 +49,7 @@ process.stdin.on("data", (d) => {
       got = true;
       if (mode === "mute") continue;
       can = m.can || [];
-      out({ type: "remote_hello", protocol: 2, home: "/home/x", seen: m });
+      out({ type: "remote_hello", protocol: Number(process.env.FAKE_PROTOCOL || 2), version: process.env.FAKE_VERSION || "9.9.9", home: "/home/x", seen: m });
       if (mode === "refuse" || m.version !== "9.9.9") {
         out({ type: "remote_refused", error: `version ${m.version} does not match` });
         process.exit(0);

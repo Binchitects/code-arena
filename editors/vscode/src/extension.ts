@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
-import { accessSync, chmodSync, constants, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { Extension, activateSafely } from "./controller";
-import { nodeSpawn, nodeVersion, resolveCli } from "./node-host";
+import { nodeFindProgram, nodeSpawn, nodeVersion } from "./node-host";
 
 let ext: Extension | null = null;
 
@@ -11,19 +11,9 @@ export function activate(ctx: vscode.ExtensionContext): void {
     ext = activateSafely(vscode, ctx, {
       spawn: nodeSpawn,
       getVersion: nodeVersion,
-      resolveCli: (s, p, plat, arch) => resolveCli(s, p, plat, arch),
+      findProgram: (s) => nodeFindProgram(s),
       readFile: (p) => readFileSync(p, "utf8"),
-      chmodExec: (p) => chmodSync(p, 0o755),
-      isExecutable: (p) => {
-        try {
-          accessSync(p, constants.X_OK);
-          return true;
-        } catch {
-          return false;
-        }
-      },
       platform: process.platform,
-      arch: process.arch,
     });
   } catch {
     ext = null;

@@ -1,8 +1,9 @@
-// The Node pieces the host core takes by parameter: spawn, `--version`, where the bundled program is.
+// The Node pieces the host core takes by parameter: spawn, `--version`, where the program is on this machine.
 import { execFile, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
 import { Child } from "./host";
+import { Found, findProgram } from "./program";
 import { parseVersion } from "./protocol";
 
 // No shell is used, so a program path with spaces (C:/Users/Ann Lee/.../code-arena.exe) needs no quoting, and
@@ -37,19 +38,16 @@ export function nodeVersion(cli: string): Promise<string> {
   });
 }
 
-/** `cliPath` when set, else the bundled program (bin/<platform>-<arch>/ first, then bin/); null when none exists. */
-export function resolveCli(
-  setting: string,
-  extensionPath: string,
-  platform: string,
-  arch: string,
-  exists: (p: string) => boolean = existsSync,
-): string | null {
-  const s = setting.trim();
-  if (s !== "") return s;
-  const exe = platform === "win32" ? "code-arena.exe" : "code-arena";
-  for (const p of [join(extensionPath, "bin", `${platform}-${arch}`, exe), join(extensionPath, "bin", exe)]) {
-    if (exists(p)) return p;
+/** Whether `p` is a file (a folder called code-arena on PATH is not a program). */
+export function isFile(p: string): boolean {
+  try {
+    return statSync(p).isFile();
+  } catch {
+    return false;
   }
-  return null;
+}
+
+/** The program on this machine: the setting, else PATH, else the install folders (see program.ts). Never the extension's own folder. */
+export function nodeFindProgram(setting: string, platform: string = process.platform, env: Record<string, string | undefined> = process.env): Found | null {
+  return findProgram(setting, { platform, env, home: homedir() }, isFile);
 }
