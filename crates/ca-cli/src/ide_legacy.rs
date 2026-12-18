@@ -22,7 +22,7 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 
 use crate::ide_ext::{Area, Rule, Shared, kind, send};
-use crate::import_legacy::{Places, bring_over, locations, render, session_files, waiting};
+use crate::import_legacy::{Places, bring_over, locations, render, session_files, waiting_among};
 
 /// This area in the driver.
 pub struct Here;
@@ -45,9 +45,11 @@ fn said(n: usize) -> String {
     )
 }
 
-/// Looks for old chats not yet brought over (reads the data folder: the names of the files and the start of each).
-fn look(store: &ca_session::Store, p: &Places) -> usize {
-    waiting(store, &session_files(&locations(p)))
+/// Looks for old chats not yet brought over (the names of the files and the first 16 KB of each). The store is held
+/// for the list of what was brought over, not while the files are looked at.
+fn look(store: &Mutex<ca_session::Store>, p: &Places) -> usize {
+    let known = store.lock().map(|s| s.imported_sources().unwrap_or_default()).unwrap_or_default();
+    waiting_among(&known, &session_files(&locations(p)))
 }
 
 impl Area for Here {
@@ -64,7 +66,7 @@ impl Area for Here {
             if p.data.join("legacy-asked").exists() {
                 return 0;
             }
-            sh.store.lock().map(|s| look(&s, &p)).unwrap_or(0)
+            look(&sh.store, &p)
         });
         if n > 0 {
             v["legacy_chats"] = json!({"count": n, "said": said(n)});
@@ -80,7 +82,8 @@ impl Area for Here {
         let dry = m["dry_run"] == true;
         tokio::task::spawn_blocking(move || match k.as_str() {
             "legacy_scan" => {
-                let n = ca_session::Store::open(&p.data.join("sessions.db")).map(|s| look(&s, &p)).unwrap_or(0);
+                let n =
+                    ca_session::Store::open(&p.data.join("sessions.db")).map(|s| look(&Mutex::new(s), &p)).unwrap_or(0);
                 send(&out, json!({"type": "legacy_found", "count": n, "said": said(n)}));
             }
             "legacy_dismiss" => {

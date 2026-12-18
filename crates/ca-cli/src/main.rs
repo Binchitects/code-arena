@@ -176,8 +176,8 @@ enum Output {
 enum ImportSub {
     /// The chats of the older .NET Code Arena (released with Arena 5.x to 8.x, before this program) brought over as
     /// sessions: listed, opened, searched and resumed like any other, with any model. The old files are only read,
-    /// never changed or deleted; a chat comes over once (a second run brings none again) and stays apart from Arena
-    /// until you turn the sync on. Counts only are said, never a chat's words. Looks in the data folder's sessions/
+    /// never changed or deleted; a chat comes over once (a second run brings none again) and is not joined to a chat in Arena
+    /// and none of it is sent. Counts only are said, never a chat's words. Looks in the data folder's sessions/
     /// (~/.local/share/code-arena/sessions or $XDG_DATA_HOME; %LOCALAPPDATA%\code-arena\sessions on Windows;
     /// CODE_ARENA_HOME/data/sessions), and in the same places under the name arena-code.
     Legacy {
@@ -315,6 +315,7 @@ enum Command {
     /// (said which were left); MCP servers come switched off. The other editor's files are only read.
     ///
     /// `code-arena import legacy` brings the chats of the older .NET Code Arena over instead (see its help).
+    #[command(args_conflicts_with_subcommands = true)]
     Import {
         /// The editor to copy from: code, code-oss, vscodium, cursor or zcode.
         #[arg(long)]

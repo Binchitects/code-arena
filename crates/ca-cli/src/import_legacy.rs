@@ -11,7 +11,7 @@
 //!   second run brings none again (nor one the person has since deleted).
 //! - Nothing is said of what a chat holds: the counts are of files and messages, a problem names the file (its id),
 //!   never its words or its folder.
-//! - Nothing goes to Arena: a session comes over kept apart from Arena (`/sync on` joins it to its chat again).
+//! - Nothing goes to Arena: a session comes over kept apart from Arena (joined to no chat, nothing sent).
 //! - Never silent: finding old chats is said once (a terminal's line, a notice of the IDE), and they are brought over
 //!   only when the person says so.
 
@@ -59,6 +59,11 @@ pub fn locations(p: &Places) -> Vec<PathBuf> {
     let mut all = vec![p.data.join("sessions")];
     for home in [&p.code_arena_home, &p.arena_code_home].into_iter().flatten() {
         all.push(home.join("data").join("sessions"));
+    }
+    // A portable home (as the old program ran with `CODE_ARENA_HOME`) keeps everything in it: the person's own folders
+    // are not looked in (`--from` names them when they are meant).
+    if p.code_arena_home.is_some() || p.arena_code_home.is_some() {
+        return all;
     }
     let base = if p.windows {
         p.local_app_data.clone().or_else(|| p.home.as_ref().map(|h| h.join("AppData").join("Local")))
@@ -114,19 +119,23 @@ fn source_of(file: &Path) -> String {
 }
 
 /// Whether a file has a message in its first part: a file with only the header line (a session begun and left) is not
-/// counted among the chats. Cheap: no more than the first 256 KB is read.
+/// counted among the chats. Cheap: no more than the first 16 KB is read (a message line comes right after the header).
 fn has_message(file: &Path) -> bool {
     use std::io::Read;
     let Ok(f) = std::fs::File::open(file) else { return false };
     let mut head = Vec::new();
-    let _ = f.take(256 * 1024).read_to_end(&mut head);
+    let _ = f.take(16 * 1024).read_to_end(&mut head);
     head.windows(16).any(|w| w == b"\"type\":\"message\"")
 }
 
 /// How many chats are old and not yet brought over (from file names and a look at each file's start, so it is quick
 /// whatever their size).
 pub fn waiting(store: &Store, files: &[PathBuf]) -> usize {
-    let known = store.imported_sources().unwrap_or_default();
+    waiting_among(&store.imported_sources().unwrap_or_default(), files)
+}
+
+/// The same, with the sources already brought over given (so the store need not be held while the files are looked at).
+pub fn waiting_among(known: &HashSet<String>, files: &[PathBuf]) -> usize {
     files.iter().filter(|f| !known.contains(&source_of(f)) && has_message(f)).count()
 }
 
@@ -253,7 +262,7 @@ pub fn render(r: &Report, dry_run: bool, looked: &[PathBuf]) -> String {
     } else if r.imported > 0 {
         s.push_str(
             "They are listed with your other sessions (code-arena --resume, the IDE's Sessions) and go on with any model. \
-             The old files were not touched. They stay apart from Arena until you turn the sync on in a session (/sync on).\n",
+             The old files were not touched. They are not joined to any chat in Arena, and nothing of them is sent.\n",
         );
     }
     s
@@ -341,11 +350,12 @@ mod tests {
         assert_eq!(l[0], p.data.join("sessions"));
         assert!(l.iter().any(|d| d.ends_with("arena-code/sessions")));
         assert_eq!(l.iter().filter(|d| d.ends_with("share/code-arena/sessions")).count(), 1, "{l:?}");
-        p.code_arena_home = Some(PathBuf::from("/portable"));
-        assert!(locations(&p).contains(&PathBuf::from("/portable/data/sessions")));
         p.windows = true;
         p.local_app_data = Some(PathBuf::from("C:/Local"));
         assert!(locations(&p).contains(&PathBuf::from("C:/Local/code-arena/sessions")));
+        // A portable home keeps everything in it: the person's own folders are not looked in.
+        p.code_arena_home = Some(PathBuf::from("/portable"));
+        assert_eq!(locations(&p), [p.data.join("sessions"), PathBuf::from("/portable/data/sessions")]);
     }
 
     #[test]

@@ -66,13 +66,12 @@ fn an_old_session_is_listed_where_it_belongs_and_the_model_reads_it_from_its_com
     assert_eq!(usages.get(&3).map(|u| u["model"].clone()), Some(serde_json::json!("qwen")));
     // Searchable like any other.
     assert_eq!(store.search("/work/app", "leak", 5).expect("search").len(), 2);
-    // Kept apart from Arena: nothing is sent by bringing it over; its chat and the ids Arena had stay.
+    // Kept apart from Arena: joined to no chat, so nothing is sent by bringing it over.
     let link = store.chat_link(&id).expect("link");
-    assert_eq!((link.chat.as_deref(), link.off), (Some("chat-7"), true));
-    assert_eq!(store.arena_id(&id, 1).expect("id").as_deref(), Some("a1"));
+    assert_eq!((link.chat.as_deref(), link.off), (None, true));
+    assert_eq!(store.arena_id(&id, 1).expect("id"), None, "no id of Arena is kept");
     assert_eq!(store.arena_id(&id, 5).expect("id"), None);
     assert!(store.ratings(&id, 0).expect("ratings").contains_key(&3));
-    assert_eq!(store.unsent(&id, 10).expect("unsent").len(), 2);
 }
 
 #[test]
