@@ -1,0 +1,73 @@
+"use strict";
+// A fake VS Code for the controller: view, webview, status bar, tree view, commands, messages, settings.
+const os = require("node:os");
+const path = require("node:path");
+const { nodeSpawn } = require("../out/node-host.js");
+const FAKE = path.join(__dirname, "fake-driver.js");
+function fakeVscode(opts = {}) {
+  const cmds = {}, listeners = {}, posted = [], warnings = [], executed = [], errors = [], updates = [], opened = [], contexts = {};
+  const tree = { description: undefined };
+  const msgHandlers = [];
+  const out = { lines: [], appendLine(s) { this.lines.push(s); }, show() { this.shown = true; }, dispose() {} };
+  const bar = { text: "", visible: false, show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} };
+  let provider = null;
+  const uri = (p) => ({ fsPath: p, toString: () => "vsc://" + p });
+  const folders = opts.folders === undefined ? [{ uri: uri(os.tmpdir()), name: "t" }] : opts.folders;
+  const cfg = { cliPath: opts.cliPath ?? "", startOnOpen: opts.startOnOpen ?? true, ...(opts.cfg ?? {}) };
+  const none = () => ({ dispose() {} });
+  const vs = {
+    languages: { getDiagnostics: () => [], onDidChangeDiagnostics: none },
+    StatusBarAlignment: { Left: 1, Right: 2 },
+    ThemeColor: class { constructor(id) { this.id = id; } },
+    ConfigurationTarget: { Global: 1, Workspace: 2 },
+    env: { openExternal: async (u) => { opened.push(String(u)); return true; } },
+    Uri: { parse: (v) => ({ fsPath: v, toString: () => v }), file: uri, joinPath: (b, ...p) => uri(path.join(b.fsPath, ...p)) },
+    window: {
+      createOutputChannel: () => out,
+      showWarningMessage: async (m) => { warnings.push(m); return undefined; },
+      showErrorMessage: async (m, ...items) => { errors.push({ m, items }); return opts.errorAnswer; },
+      showOpenDialog: async () => opts.picked,
+      createTreeView: (id, o) => { vs.treeView = { id, o }; return Object.assign(tree, { dispose() {} }); },
+      createStatusBarItem: () => bar,
+      activeTextEditor: undefined, onDidChangeActiveTextEditor: none, onDidChangeTextEditorSelection: none,
+      tabGroups: { all: [], onDidChangeTabs: none },
+      registerWebviewViewProvider: (id, p, o) => { vs.registered = { id, o }; provider = p; return { dispose() {} }; },
+    },
+    commands: {
+      registerCommand: (id, fn) => { cmds[id] = fn; return { dispose() {} }; },
+      executeCommand: async (id, ...a) => { cmds.executed = id; executed.push([id, ...a]); if (id === "setContext") contexts[a[0]] = a[1]; if (cmds[id] && opts.runCommands) return cmds[id](...a); },
+    },
+    workspace: {
+      get workspaceFolders() { return folders; },
+      getConfiguration: () => ({ get: (k) => cfg[k], update: async (k, v, t) => { updates.push([k, v, t]); cfg[k] = v; } }),
+      onDidChangeConfiguration: (fn) => { listeners.config = fn; return { dispose() {} }; },
+      textDocuments: [], onDidChangeTextDocument: none, onDidSaveTextDocument: none, onDidCloseTextDocument: none,
+      registerTextDocumentContentProvider: none,
+      onDidChangeWorkspaceFolders: (fn) => { listeners.folders = fn; return { dispose() {} }; },
+    },
+  };
+  const webview = {
+    options: null, html: "", cspSource: "vsc-cs:",
+    asWebviewUri: (u) => ({ toString: () => "wv:" + u.fsPath.replace(/\\/g, "/") }),
+    postMessage: async (m) => { posted.push(m); return true; },
+    onDidReceiveMessage: (fn) => { msgHandlers.push(fn); return { dispose() {} }; },
+  };
+  const view = { webview, visible: true, onDidDispose: () => ({}), onDidChangeVisibility: () => ({}) };
+  return { vs, cmds, listeners, posted, warnings, out, bar, view, executed, errors, updates, opened, contexts, tree, webview, send: (m) => msgHandlers.forEach((f) => f(m)), resolve: () => provider.resolveWebviewView(view), cfg };
+}
+
+function deps(extra = {}) {
+  return {
+    spawn: (cli, args, cwd) => nodeSpawn(process.execPath, [FAKE, ...args], cwd),
+    getVersion: async () => "9.9.9",
+    resolveCli: (s) => s || "/bundled/code-arena",
+    readFile: () => '<html><head><meta http-equiv="Content-Security-Policy" content="x"><script type="module" src="./assets/a.js"></script></head></html>',
+    chmodExec: () => {},
+    platform: "linux", arch: "x64",
+    clock: undefined,
+    ...extra,
+  };
+}
+
+
+module.exports = { fakeVscode, deps, FAKE };

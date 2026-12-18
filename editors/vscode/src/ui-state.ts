@@ -1,0 +1,107 @@
+// What each state of the program looks like in the editor: words, status bar item, context keys. Pure, no VS Code.
+import { HostState } from "./protocol";
+
+export type StatusBarSetting = "always" | "problems" | "never";
+
+/** The releases page, where the program can be downloaded. */
+export const RELEASES_URL = "https://github.com/Binchitects/code-arena/releases/latest";
+
+/** The value of the `codeArena.state` context key (what `viewsWelcome` and `when` clauses read). `dropped` is a start in progress. */
+export type ContextState = "starting" | "ready" | "nofolder" | "nocli" | "silent" | "crashed" | "refused";
+
+export function contextState(s: HostState): ContextState {
+  return s === "dropped" ? "starting" : s;
+}
+
+/** The states in which the chat page is replaced by the native welcome view. */
+export function isProblem(s: HostState): boolean {
+  return s === "nofolder" || s === "nocli" || s === "silent" || s === "crashed" || s === "refused";
+}
+
+export function parseStatusBarSetting(v: unknown): StatusBarSetting {
+  return v === "always" || v === "never" ? v : "problems";
+}
+
+export interface BarLook {
+  visible: boolean;
+  text: string;
+  tooltip: string;
+  command: string;
+  /** Which theme colour tints the item, if any. */
+  tint: "error" | "warning" | null;
+}
+
+const ICON: Record<HostState, string> = {
+  starting: "$(loading~spin)",
+  dropped: "$(sync~spin)",
+  ready: "$(comment-discussion)",
+  nofolder: "$(folder)",
+  nocli: "$(warning)",
+  refused: "$(warning)",
+  silent: "$(error)",
+  crashed: "$(error)",
+};
+
+const SHORT: Record<HostState, string> = {
+  starting: "Starting",
+  dropped: "Restarting",
+  ready: "",
+  nofolder: "No folder",
+  nocli: "Not found",
+  refused: "Refused",
+  silent: "Not answering",
+  crashed: "Stopped",
+};
+
+const COMMAND: Record<HostState, string> = {
+  starting: "codeArena.openChat",
+  dropped: "codeArena.openChat",
+  ready: "codeArena.openChat",
+  nofolder: "workbench.action.files.openFolder",
+  nocli: "codeArena.chooseProgram",
+  refused: "codeArena.restart",
+  silent: "codeArena.restart",
+  crashed: "codeArena.restart",
+};
+
+const HINT: Record<HostState, string> = {
+  starting: "Click to show the chat.",
+  dropped: "Click to show the chat.",
+  ready: "Click to show the chat.",
+  nofolder: "Click to open a folder.",
+  nocli: "Click to choose the program.",
+  refused: "Click to restart.",
+  silent: "Click to restart.",
+  crashed: "Click to restart.",
+};
+
+export function plainWords(state: HostState, text: string): string {
+  if (text) return text;
+  switch (state) {
+    case "ready": return "Code Arena is ready.";
+    case "starting": return "Code Arena is starting.";
+    case "nofolder": return "Open a folder to use Code Arena.";
+    default: return "Code Arena is not running.";
+  }
+}
+
+export function barLook(state: HostState, text: string, setting: StatusBarSetting): BarLook {
+  const visible = setting === "always" || (setting === "problems" && state !== "ready");
+  const short = SHORT[state];
+  return {
+    visible,
+    text: `${ICON[state]} Code Arena${short ? ": " + short : ""}`,
+    tooltip: `${plainWords(state, text)}\n${HINT[state]}`,
+    command: COMMAND[state],
+    tint: state === "silent" || state === "crashed" ? "error" : state === "nocli" || state === "refused" ? "warning" : null,
+  };
+}
+
+/** The button of a notification or of the page's message, by the name the page sends, to the command it runs. Nothing else is run. */
+export const PAGE_COMMANDS: Record<string, string> = {
+  restart: "codeArena.restart",
+  showLog: "codeArena.showLog",
+  chooseProgram: "codeArena.chooseProgram",
+  download: "codeArena.downloadProgram",
+  openFolder: "workbench.action.files.openFolder",
+};

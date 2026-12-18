@@ -2,11 +2,13 @@
 import type * as VS from "vscode";
 import { EditorActions } from "./editor-actions";
 import { Tracker } from "./editor";
-import { Child, Clock, HostCore, Status, realClock } from "./host";
+import { Child, Clock, HostCore, HostOptions, Status, realClock } from "./host";
 import { noPageHtml, pageHtml } from "./html";
 import { McpBroker } from "./mcp";
 import { MCP_MISSING, McpProvider, hasMcpApi, registerMcpProvider } from "./mcp-provider";
+import { oneLine } from "./errors";
 import { isErrorLine, isHelloLine, redact } from "./protocol";
+import { PAGE_COMMANDS, RELEASES_URL, barLook, contextState, isProblem, parseStatusBarSetting, plainWords } from "./ui-state";
 
 export interface Deps {
   spawn(cli: string, args: string[], cwd: string): Child;
@@ -19,6 +21,8 @@ export interface Deps {
   platform: string;
   arch: string;
   clock?: Clock;
+  /** Timing of the host core (tests make it short): check period, silence limits, restart budget, back-off. */
+  timing?: Partial<Pick<HostOptions, "checkMs" | "silenceMs" | "helloMs" | "maxRestarts" | "stableMs" | "backoff" | "quitMs">>;
 }
 
 export interface Extension {
@@ -26,20 +30,104 @@ export interface Extension {
   stop(): Promise<void>;
 }
 
-const LABEL: Record<string, string> = {
-  starting: "starting",
-  ready: "",
-  dropped: "reconnecting",
-  refused: "refused",
-  nofolder: "no folder",
-  nocli: "program missing",
-};
+/**
+ * Starts the extension and never throws, whatever the editor does: a failure is written to the log and shown once, and
+ * the commands and the problem view still answer (with "reload the window"). Returns null when it could not start.
+ */
+export function activateSafely(vs: typeof VS, ctx: VS.ExtensionContext, deps: Deps): Extension | null {
+  let mark = 0;
+  try {
+    mark = ctx.subscriptions.length;
+  } catch {
+    mark = 0;
+  }
+  try {
+    return createExtension(vs, ctx, deps);
+  } catch (e) {
+    activationFailed(vs, ctx, e, mark);
+    return null;
+  }
+}
+
+function activationFailed(vs: typeof VS, ctx: VS.ExtensionContext, e: unknown, mark: number): void {
+  const step = (f: () => unknown): void => {
+    try {
+      const r = f() as { then?: unknown } | undefined;
+      if (r && typeof r.then === "function") (r as PromiseLike<unknown>).then(undefined, () => undefined);
+    } catch {
+      /* the editor is not answering: nothing more to do for this step */
+    }
+  };
+  const why = oneLine(String((e as Error)?.message ?? e)) || "unknown error";
+  let out: VS.OutputChannel | null = null;
+  step(() => {
+    out = vs.window.createOutputChannel("Code Arena");
+    out.appendLine(`Code Arena could not start: ${why}`);
+    const stack = (e as Error)?.stack;
+    if (typeof stack === "string") out.appendLine(redact(stack));
+  });
+  // What the half-started extension registered goes away, so the fallbacks below do not collide with it.
+  step(() => {
+    for (const d of ctx.subscriptions.splice(mark)) step(() => d.dispose());
+  });
+  const keep = (d: unknown): void => {
+    step(() => ctx.subscriptions.push(d as { dispose(): unknown }));
+  };
+  const reload = (): void =>
+    step(() =>
+      vs.window.showErrorMessage(`Code Arena could not start (${why}).`, "Reload Window", "Show Log").then((c) => {
+        if (c === "Reload Window") step(() => vs.commands.executeCommand("workbench.action.reloadWindow"));
+        else if (c === "Show Log") step(() => out?.show(true));
+      }),
+    );
+  step(() => vs.commands.executeCommand("setContext", "codeArena.problem", true));
+  step(() => vs.commands.executeCommand("setContext", "codeArena.state", "crashed"));
+  for (const id of ["restart", "openChat", "chooseProgram", "downloadProgram", "addSelection", "addFile", "refreshMcpServers"]) {
+    step(() => keep(vs.commands.registerCommand(`codeArena.${id}`, reload)));
+  }
+  step(() => keep(vs.commands.registerCommand("codeArena.showLog", () => step(() => out?.show(true)))));
+  step(() => keep(vs.window.createTreeView("codeArena.problem", { treeDataProvider: { getTreeItem: (x) => x, getChildren: () => [] } })));
+  reload();
+}
 
 export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: Deps): Extension {
   const out = vs.window.createOutputChannel("Code Arena");
-  const log = (t: string): void => out.appendLine(redact(t));
-  const bar = vs.window.createStatusBarItem(vs.StatusBarAlignment.Left, 0);
-  bar.command = "codeArena.showLog";
+  const log = (t: string): void => {
+    try {
+      out.appendLine(redact(t));
+    } catch {
+      /* the log is gone: nothing to do */
+    }
+  };
+  const bar = vs.window.createStatusBarItem(vs.StatusBarAlignment.Left, -100);
+  bar.name = "Code Arena";
+  bar.command = "codeArena.openChat";
+  /** Anything that goes wrong in a handler is logged, never thrown into the editor and never left as a rejected promise. */
+  const fail = (what: string, e: unknown): void => log(`${what} failed: ${oneLine(String((e as Error)?.message ?? e)) || "unknown error"}`);
+  const swallow = (what: string, r: unknown): void => {
+    const t = r as { then?: unknown } | null | undefined;
+    if (t && typeof t.then === "function") (r as PromiseLike<unknown>).then(undefined, (e) => fail(what, e));
+  };
+  const guard =
+    <A extends unknown[]>(what: string, fn: (...a: A) => unknown) =>
+    (...a: A): unknown => {
+      try {
+        const r = fn(...a);
+        if (r && typeof (r as { then?: unknown }).then === "function") return (r as PromiseLike<unknown>).then(undefined, (e) => fail(what, e));
+        return r;
+      } catch (e) {
+        fail(what, e);
+        return undefined;
+      }
+    };
+  const exec = (id: string, ...a: unknown[]): void => {
+    try {
+      swallow(id, vs.commands.executeCommand(id, ...a));
+    } catch (e) {
+      fail(id, e);
+    }
+  };
+  let notified = false;
 
   let view: VS.WebviewView | null = null;
   let host: HostCore | null = null;
@@ -55,8 +143,8 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   const sendLine = (o: Record<string, unknown>): boolean => (host ? host.fromPage(JSON.stringify(o), true) === null : false);
   const tracker = new Tracker(vs, (o) => void sendLine(o), deps.clock ?? realClock);
   const postInsert = (text: string): void => {
-    void vs.commands.executeCommand("codeArena.chat.focus");
-    if (view && pageReady) void view.webview.postMessage({ t: "insert", text });
+    exec("codeArena.chat.focus");
+    if (view && pageReady) swallow("insert", view.webview.postMessage({ t: "insert", text }));
     else if (pendingInserts.length < 5) pendingInserts.push(text);
   };
   const actions = new EditorActions(vs, { send: sendLine, log: (t) => log(t), insert: postInsert });
@@ -80,13 +168,43 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   };
 
   const post = (m: unknown): void => {
-    if (view) void view.webview.postMessage(m);
+    if (view) swallow("post to the page", view.webview.postMessage(m));
+  };
+  let problemView: VS.TreeView<unknown> | null = null;
+  const paintBar = (): void => {
+    const look = barLook(last.state, last.text, parseStatusBarSetting(vs.workspace.getConfiguration("codeArena").get<string>("statusBar")));
+    bar.text = look.text;
+    bar.tooltip = look.tooltip;
+    bar.command = look.command;
+    bar.backgroundColor = look.tint && vs.ThemeColor ? new vs.ThemeColor(look.tint === "error" ? "statusBarItem.errorBackground" : "statusBarItem.warningBackground") : undefined;
+    if (look.visible) bar.show();
+    else bar.hide();
+  };
+  const onFinalFailure = (s: Status): void => {
+    // One notification per failure, with buttons; a manual Restart (or a ready program) allows the next one.
+    if (notified) return;
+    notified = true;
+    const lead = s.state === "silent" ? "Code Arena started but does not answer." : "Code Arena stopped and could not be restarted automatically.";
+    swallow(
+      "notification",
+      vs.window.showErrorMessage(lead, "Restart", "Show Log").then((c) => {
+        if (c === "Restart") exec("codeArena.restart");
+        else if (c === "Show Log") exec("codeArena.showLog");
+      }),
+    );
   };
   const onStatus = (s: Status): void => {
     last = s;
-    bar.text = `$(comment-discussion) Code Arena${LABEL[s.state] ? ": " + LABEL[s.state] : ""}`;
-    bar.tooltip = s.text || undefined;
-    bar.show();
+    try {
+      exec("setContext", "codeArena.state", contextState(s.state));
+      exec("setContext", "codeArena.problem", isProblem(s.state));
+      paintBar();
+      if (problemView) problemView.description = isProblem(s.state) ? oneLine(plainWords(s.state, s.text)) : undefined;
+      if (s.state === "ready") notified = false;
+      if (s.state === "silent" || s.state === "crashed") onFinalFailure(s);
+    } catch (e) {
+      fail("status", e);
+    }
     // The driver takes editor_* silently before the page's hello, so a (re)ready sends both at once; the page's
     // hello sends them again (below), which is what a driver that waits for the hello needs.
     const ready = s.state === "ready";
@@ -111,6 +229,15 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
 
   /** Starts a host; does nothing while one exists, while a restart is pending, or after stop. */
   const startHost = (): void => {
+    try {
+      startHostNow();
+    } catch (e) {
+      host = null;
+      log(`start failed: ${redact(String((e as Error)?.stack ?? e))}`);
+      onStatus({ state: "crashed", text: `Code Arena could not start: ${oneLine(String((e as Error)?.message ?? e)) || "unknown error"}` });
+    }
+  };
+  const startHostNow = (): void => {
     if (host || restarting || stopped) return;
     const folder = vs.workspace.workspaceFolders?.[0];
     if (!folder) {
@@ -124,7 +251,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
       host = null;
       onStatus({
         state: "nocli",
-        text: "No Code Arena program is bundled for this platform. Set codeArena.cliPath to one.",
+        text: `Code Arena could not be found: no program is bundled for ${deps.platform}-${deps.arch}. Choose one, or download Code Arena.`,
       });
       return;
     }
@@ -144,8 +271,11 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
         } catch (e) {
           const why = e instanceof Error ? e.message : String(e);
           log(`could not make the bundled program executable (${cli}): ${why}`);
-          void vs.window.showWarningMessage(
-            `Code Arena could not make its bundled program executable (${why}). Run chmod +x on ${cli}, or set codeArena.cliPath.`,
+          swallow(
+            "warning",
+            vs.window.showWarningMessage(
+              `Code Arena could not make its bundled program executable (${why}). Run chmod +x on ${cli}, or set codeArena.cliPath.`,
+            ),
           );
         }
       }
@@ -167,6 +297,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
       log,
       logDriverOutput: () => config().logDriverOutput,
       clock: deps.clock,
+      ...deps.timing,
     });
     host.start();
   };
@@ -182,6 +313,8 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     const p = Promise.resolve().then(async (): Promise<void> => {
       try {
         if (old) await old.quit();
+      } catch (e) {
+        fail("stopping the program", e);
       } finally {
         restarting = null;
         startHost();
@@ -192,9 +325,10 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   };
 
   const html = (w: VS.Webview): string => {
-    const root = vs.Uri.joinPath(ctx.extensionUri, "media", "page");
+    let root: VS.Uri;
     let src: string;
     try {
+      root = vs.Uri.joinPath(ctx.extensionUri, "media", "page");
       src = deps.readFile(vs.Uri.joinPath(root, "index.html").fsPath);
     } catch {
       return noPageHtml(w.cspSource, "The Code Arena page is missing from this install. Reinstall the extension.");
@@ -202,27 +336,43 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     return pageHtml(src, w.cspSource, (rel) => w.asWebviewUri(vs.Uri.joinPath(root, ...rel.split("/"))).toString());
   };
 
+  const onPageMessage = (m: unknown): void => {
+    const msg = m as { t?: unknown; line?: unknown; id?: unknown } | null;
+    if (!msg || typeof msg !== "object") return;
+    if (msg.t === "ready") {
+      pageReady = true;
+      if (host) host.replay();
+      else post({ t: "status", state: last.state, text: last.text });
+      for (const text of pendingInserts.splice(0)) post({ t: "insert", text });
+    } else if (msg.t === "out") {
+      const why = host ? host.fromPage(msg.line) : "not connected";
+      if (why) log(`dropped a line from the page: ${why}`);
+      else if (isHelloLine(msg.line)) tracker.resend();
+    } else if (msg.t === "command") {
+      // The message page's buttons: only the commands in the table, by name.
+      const id = typeof msg.id === "string" && Object.prototype.hasOwnProperty.call(PAGE_COMMANDS, msg.id) ? PAGE_COMMANDS[msg.id] : null;
+      if (id) exec(id);
+      else log("dropped a command from the page: unknown");
+    } else {
+      actions.fromPage(msg as { t?: unknown });
+    }
+  };
+
   const provider: VS.WebviewViewProvider = {
     resolveWebviewView(v) {
       view = v;
-      v.webview.options = { enableScripts: true, localResourceRoots: [vs.Uri.joinPath(ctx.extensionUri, "media")] };
-      v.webview.html = html(v.webview);
-      v.webview.onDidReceiveMessage((m) => {
-        const msg = m as { t?: unknown; line?: unknown } | null;
-        if (!msg || typeof msg !== "object") return;
-        if (msg.t === "ready") {
-          pageReady = true;
-          if (host) host.replay();
-          else post({ t: "status", state: last.state, text: last.text });
-          for (const text of pendingInserts.splice(0)) post({ t: "insert", text });
-        } else if (msg.t === "out") {
-          const why = host ? host.fromPage(msg.line) : "not connected";
-          if (why) log(`dropped a line from the page: ${why}`);
-          else if (isHelloLine(msg.line)) tracker.resend();
-        } else {
-          actions.fromPage(msg as { t?: unknown });
+      try {
+        v.webview.options = { enableScripts: true, localResourceRoots: [vs.Uri.joinPath(ctx.extensionUri, "media")] };
+        v.webview.html = html(v.webview);
+      } catch (e) {
+        fail("showing the chat page", e);
+        try {
+          v.webview.html = noPageHtml(v.webview.cspSource, "The Code Arena page could not be shown. Show the log for details.");
+        } catch {
+          /* the view stays empty; the log has the reason */
         }
-      });
+      }
+      v.webview.onDidReceiveMessage(guard("a message from the page", onPageMessage));
       v.onDidDispose(() => {
         if (view === v) {
           view = null;
@@ -233,37 +383,77 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     },
   };
 
-  ctx.subscriptions.push(
-    out,
-    bar,
-    vs.window.registerWebviewViewProvider("codeArena.chat", provider, { webviewOptions: { retainContextWhenHidden: true } }),
-    vs.commands.registerCommand("codeArena.restart", async () => {
-      if (restarting) await restarting;
-      else if (host && hostKey === currentKey()) host.restart();
-      else await restart();
-    }),
-    vs.commands.registerCommand("codeArena.openChat", () => vs.commands.executeCommand("codeArena.chat.focus")),
-    vs.commands.registerCommand("codeArena.refreshMcpServers", () => {
-      broker.invalidate();
-      mcpProvider?.changed();
-    }),
-    vs.commands.registerCommand("codeArena.showLog", () => out.show(true)),
-    vs.commands.registerCommand("codeArena.addSelection", () => actions.addSelection()),
-    vs.commands.registerCommand("codeArena.addFile", (arg) => actions.addFile(arg)),
-    ...actions.register(),
-    ...tracker.start(),
-    vs.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration("codeArena.cliPath")) void restart();
-      if (e.affectsConfiguration("codeArena.registerMcpServers")) {
-        // The hello says what the client can do, so the program starts again with the new answer.
-        syncMcp();
-        void restart().then(() => mcpProvider?.changed());
-      }
-    }),
-    vs.workspace.onDidChangeWorkspaceFolders(() => {
-      if (!host || hostKey !== currentKey()) void restart();
-    }),
+  const chooseProgram = async (): Promise<void> => {
+    const picked = await vs.window.showOpenDialog({ canSelectFiles: true, canSelectFolders: false, canSelectMany: false, title: "Choose the Code Arena program", openLabel: "Use This Program" });
+    const file = picked?.[0];
+    if (!file) return;
+    await vs.workspace.getConfiguration("codeArena").update("cliPath", file.fsPath, vs.ConfigurationTarget.Global);
+    log(`program chosen: ${file.fsPath}`);
+  };
+
+  const restartCommand = async (): Promise<void> => {
+    notified = false;
+    if (restarting) await restarting;
+    else if (host && hostKey === currentKey()) host.restart();
+    else await restart();
+  };
+
+  const reg = (id: string, fn: (...a: never[]) => unknown): VS.Disposable => vs.commands.registerCommand(id, guard(id, fn as (...a: unknown[]) => unknown));
+  const subs: { dispose(): unknown }[] = [];
+  const add = (f: () => { dispose(): unknown }): void => {
+    try {
+      subs.push(f());
+    } catch (e) {
+      fail("setting up", e);
+    }
+  };
+  add(() => out);
+  add(() => bar);
+  add(() => vs.window.registerWebviewViewProvider("codeArena.chat", provider, { webviewOptions: { retainContextWhenHidden: true } }));
+  add(() => {
+    // The native welcome content (viewsWelcome) only shows in an empty tree view, so the problem states live in one.
+    const tv = vs.window.createTreeView<unknown>("codeArena.problem", { treeDataProvider: { getTreeItem: (x) => x, getChildren: () => [] } });
+    problemView = tv;
+    tv.description = isProblem(last.state) ? oneLine(plainWords(last.state, last.text)) : undefined;
+    return tv;
+  });
+  add(() => reg("codeArena.restart", restartCommand));
+  add(() => reg("codeArena.openChat", () => vs.commands.executeCommand("codeArena.chat.focus")));
+  add(() => reg("codeArena.refreshMcpServers", () => {
+    broker.invalidate();
+    mcpProvider?.changed();
+  }));
+  add(() => reg("codeArena.showLog", () => out.show(true)));
+  add(() => reg("codeArena.chooseProgram", chooseProgram));
+  add(() => reg("codeArena.downloadProgram", () => vs.env.openExternal(vs.Uri.parse(RELEASES_URL))));
+  add(() => reg("codeArena.addSelection", () => actions.addSelection()));
+  add(() => reg("codeArena.addFile", (arg: unknown) => actions.addFile(arg)));
+  try {
+    for (const d of [...actions.register(), ...tracker.start()]) subs.push(d);
+  } catch (e) {
+    fail("setting up the editor hooks", e);
+  }
+  add(() =>
+    vs.workspace.onDidChangeConfiguration(
+      guard("a settings change", (e: VS.ConfigurationChangeEvent) => {
+        if (e.affectsConfiguration("codeArena.cliPath")) void restart();
+        if (e.affectsConfiguration("codeArena.statusBar")) paintBar();
+        if (e.affectsConfiguration("codeArena.registerMcpServers")) {
+          // The hello says what the client can do, so the program starts again with the new answer.
+          syncMcp();
+          void restart().then(() => mcpProvider?.changed());
+        }
+      }),
+    ),
   );
+  add(() =>
+    vs.workspace.onDidChangeWorkspaceFolders(
+      guard("a folder change", () => {
+        if (!host || hostKey !== currentKey()) void restart();
+      }),
+    ),
+  );
+  ctx.subscriptions.push(...subs);
 
   function currentKey(): string {
     const folder = vs.workspace.workspaceFolders?.[0];
@@ -271,19 +461,34 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     return folder && cli ? `${cli}\n${folder.uri.fsPath}` : "";
   }
 
-  syncMcp();
+  // The first state is set before anything can fail, so the views show the chat (or the problem) from the start.
+  onStatus(last);
+  try {
+    syncMcp();
+  } catch (e) {
+    fail("the tool servers", e);
+  }
   if (config().startOnOpen) startHost();
 
   return {
     stop: async () => {
       stopped = true;
-      mcpProvider?.dispose();
-      mcpProvider = null;
-      tracker.dispose();
-      if (restarting) await restarting;
+      try {
+        mcpProvider?.dispose();
+        mcpProvider = null;
+        tracker.dispose();
+        broker.setReady(false);
+        if (restarting) await restarting;
+      } catch (e) {
+        fail("stopping", e);
+      }
       const h = host;
       host = null;
-      await h?.quit();
+      try {
+        await h?.quit();
+      } catch (e) {
+        fail("stopping the program", e);
+      }
     },
   };
 }
