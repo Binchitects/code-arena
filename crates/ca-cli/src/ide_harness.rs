@@ -181,11 +181,19 @@ fn hooks_reply(
     let items: Vec<Value> = running.iter().map(|(e, c, f)| hook(e, c, f)).collect();
     let project = crate::session::project_hooks(root, agents);
     let has = project.as_object().is_some_and(|o| !o.is_empty());
-    let trusted = has && ca_agent::hooks::trusted(data, root, &project);
-    let waiting: Vec<Value> = if has && !trusted { waiting_hooks(&project) } else { Vec::new() };
+    let subject = crate::hook_trust::subject(root, &project);
+    let trusted = has && ca_agent::hooks::trusted(data, root, &subject);
+    let mut waiting: Vec<Value> = if has && !trusted { waiting_hooks(&project) } else { Vec::new() };
+    // The scripts the hooks run, each with its path and the hash of what is in it now, as rows the faces show as
+    // they show a hook.
+    if !waiting.is_empty() {
+        for line in crate::hook_trust::shown(root, &project) {
+            waiting.push(hook("script", &line, "a script the hooks run"));
+        }
+    }
     let mut v = json!({"type": "hooks", "items": items, "trusted": if has { json!(trusted) } else { Value::Null }, "waiting": waiting});
     if !waiting.is_empty() {
-        v["digest"] = json!(digest(root, &project));
+        v["digest"] = json!(digest(root, &subject));
     }
     v
 }
@@ -208,7 +216,7 @@ impl Listed {
     /// Whether these hooks are what was listed: by the digest a face names, else by the last listing.
     fn covers(&self, root: &Path, project: &Value, named: Option<&str>) -> bool {
         let last = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let now = digest(root, project);
+        let now = digest(root, &crate::hook_trust::subject(root, project));
         named.map(str::to_string).or(last).is_some_and(|d| d == now)
     }
 }
@@ -373,14 +381,15 @@ async fn trust_hooks(ctx: &mut Ctx<'_>, named: Option<&str>) -> Result<String, S
     if project.as_object().is_none_or(|o| o.is_empty()) {
         return Err("This project has no hooks.".into());
     }
-    if !ca_agent::hooks::trusted(&ctx.app.paths.data, &root, &project)
+    let subject = crate::hook_trust::subject(&root, &project);
+    if !ca_agent::hooks::trusted(&ctx.app.paths.data, &root, &subject)
         && !ctx.sh.kept.of::<Listed>().covers(&root, &project, named)
     {
         return Err("Nothing is trusted: the project's hooks were not listed, or have changed since. Read them as listed now, then trust them.".into());
     }
-    ca_agent::hooks::trust(&ctx.app.paths.data, &root, &project).map_err(|e| e.to_string())?;
+    ca_agent::hooks::trust(&ctx.app.paths.data, &root, &subject).map_err(|e| e.to_string())?;
     again(ctx).await?;
-    Ok("The project's hooks run from the next message; a change to them asks again.".into())
+    Ok("The project's hooks run from the next message; a change to them, or to a script they run, asks again.".into())
 }
 
 /// Uses an output style from the next message: kept where the style in force was given (the project's settings

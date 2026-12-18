@@ -811,6 +811,10 @@ impl Working<'_> {
         if k.code == KeyCode::BackTab
             && let Some(live) = self.mode
         {
+            if let Some(why) = live.locked() {
+                ui.say(&ui.yellow(why));
+                return false;
+            }
             let next = cycled(live.get());
             live.set(next);
             ui.say(&ui.dim(&format!("mode: {} (from the next call)", next.name())));
@@ -853,6 +857,7 @@ impl Working<'_> {
                 match rest.trim() {
                     "" => ui.say(&format!("The mode is {} (ask, auto-edit, plan, yolo).", live.get().name())),
                     word => match Mode::parse(word) {
+                        Some(_) if live.locked().is_some() => ui.say(&ui.yellow(live.locked().unwrap_or_default())),
                         Some(m) => {
                             live.set(m);
                             said_mode(ui, m);
@@ -1171,6 +1176,9 @@ pub(crate) async fn command(
             ui.say(&format!("The mode is {} (ask, auto-edit, plan, yolo).", p.agent.policy.mode().name()))
         }
         "/mode" => match Mode::parse(rest) {
+            Some(_) if p.agent.policy.mode_locked().is_some() => {
+                ui.say(&ui.yellow(p.agent.policy.mode_locked().unwrap_or_default()))
+            }
             Some(m) => {
                 session::set_mode(p, m);
                 said_mode(ui, m);
@@ -1482,20 +1490,25 @@ pub(crate) async fn command(
             let root = p.agent.ctx.workspace.root().to_path_buf();
             let project = session::project_hooks(&root, &app.agents());
             let has = project.as_object().is_some_and(|o| !o.is_empty());
-            let waiting = has && !ca_agent::hooks::trusted(&app.paths.data, &root, &project);
+            let subject = crate::hook_trust::subject(&root, &project);
+            let scripts = crate::hook_trust::shown(&root, &project);
+            let waiting = has && !ca_agent::hooks::trusted(&app.paths.data, &root, &subject);
             if rest == "trust" {
                 if !has {
                     ui.say("This project has no hooks.");
-                } else if !waiting || p.hooks_shown.as_ref() == Some(&project) {
-                    match ca_agent::hooks::trust(&app.paths.data, &root, &project) {
-                        Ok(()) => ui.say("The project's hooks run from the next session on (/clear starts one now); a change to them asks again."),
+                } else if !waiting || p.hooks_shown.as_ref() == Some(&subject) {
+                    match ca_agent::hooks::trust(&app.paths.data, &root, &subject) {
+                        Ok(()) => ui.say("The project's hooks run from the next session on (/clear starts one now); a change to them, or to a script they run, asks again."),
                         Err(e) => ui.say(&ui.red(&e.to_string())),
                     }
                 } else {
                     // Never printed here, or changed since: nothing is trusted unseen.
                     ui.say(&ui.yellow("Nothing is trusted yet. These are the project's hooks as they are now; run /hooks trust again to trust them:"));
                     ui.say(&serde_json::to_string_pretty(&project).unwrap_or_default());
-                    p.hooks_shown = Some(project);
+                    for line in &scripts {
+                        ui.say(&format!("script {line}"));
+                    }
+                    p.hooks_shown = Some(subject);
                 }
             } else {
                 if p.agent.hooks.is_empty() {
@@ -1507,7 +1520,10 @@ pub(crate) async fn command(
                 if waiting {
                     ui.say(&ui.yellow("The project's hooks, not trusted yet (/hooks trust runs them):"));
                     ui.say(&serde_json::to_string_pretty(&project).unwrap_or_default());
-                    p.hooks_shown = Some(project);
+                    for line in &scripts {
+                        ui.say(&format!("script {line}"));
+                    }
+                    p.hooks_shown = Some(subject);
                 }
             }
         }
@@ -2105,6 +2121,37 @@ mod tests {
         let said = capture.lines();
         assert!(said.iter().any(|l| l == "The mode is yolo."), "{said:?}");
         assert!(said.iter().any(|l| l == "mode: plan (from the next call)"), "{said:?}");
+    }
+
+    #[test]
+    fn a_locked_mode_is_kept_against_shift_tab_and_mode_typed_and_the_person_is_told_why() {
+        let capture = Ui::capture();
+        let live = ca_agent::LiveMode::new(Mode::Plan);
+        live.lock(Mode::Plan, "agent.mode is locked by the managed settings file /etc/m.json.".into());
+        let pending: Pending = Arc::new(Mutex::new(None));
+        let skip = ca_agent::Skip::default();
+        let inbox = Mutex::new(Vec::new());
+        let mut typed = Editor::default();
+        let mut after_turn = std::collections::VecDeque::new();
+        let mut w = Working {
+            ui: capture.ui,
+            pending: &pending,
+            skip: &skip,
+            inbox: &inbox,
+            typed: &mut typed,
+            after_turn: &mut after_turn,
+            mode: Some(&live),
+        };
+        let press = |code, m| Event::Key(KeyEvent::new(code, m));
+        w.key(press(KeyCode::BackTab, KeyModifiers::SHIFT));
+        for c in "/mode yolo".chars() {
+            w.key(press(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        w.key(press(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(live.get(), Mode::Plan);
+        let said = capture.lines();
+        assert_eq!(said.iter().filter(|l| l.contains("/etc/m.json")).count(), 2, "{said:?}");
+        assert!(!said.iter().any(|l| l.contains("The mode is yolo") || l.starts_with("mode:")), "{said:?}");
     }
 
     #[test]

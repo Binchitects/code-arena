@@ -1,0 +1,111 @@
+# Trust
+
+What Code Arena holds back until you say so, what an administrator can lock, and what is kept on disk. Each
+section says what it does not cover.
+
+## Managed settings (a file an administrator keeps)
+
+An optional file that locks settings for the person using the computer. With no file, nothing is locked and every
+setting reads as it always did.
+
+Where it is:
+
+| System | File |
+| --- | --- |
+| Linux | `/etc/code-arena/managed-settings.json` |
+| macOS | `/Library/Application Support/CodeArena/managed-settings.json` |
+| Windows | `%ProgramData%\CodeArena\managed-settings.json` |
+
+`CODE_ARENA_MANAGED_SETTINGS` names a file for tests, or for a computer that keeps it elsewhere. It is read only
+while the file at the system's place is not there: a variable cannot take the place of a real managed file.
+
+The file is JSON (comments allowed), shaped as `settings.json`. It may hold these keys, and no others (any other is
+said at the start and left out):
+
+- `agent.mode`: the mode every session starts in and keeps. `--mode`, `CODE_ARENA_MODE`, `/mode`, Shift+Tab, the
+  IDE's mode pill and a plan's approval cannot change it; each says which file locks it.
+- `permissions`: `allow`, when the file gives it, replaces the person's own; `deny` is added to the person's and the
+  project's, so no rule of theirs lifts what the file denies.
+- `tools.sandbox`, `tools.sandboxNetwork`, `tools.sandboxWritable`, `tools.codeSafe`: the sandbox's settings.
+- `mcp.allowedServers`: the names of the MCP servers that may start (the person's own, a plugin's, the Context7
+  preset). The key being there is the list: `[]` allows none. Arena's and Core Intel's own tools are not in it.
+
+```json
+{
+  "agent.mode": "ask",
+  "permissions": { "deny": ["run_shell(curl *)", "read_file(.env*)"] },
+  "tools.sandbox": "on",
+  "mcp.allowedServers": ["tickets"]
+}
+```
+
+A managed value wins over the person's settings, a project's, a variable and a flag. In the settings editor a locked
+setting is shown as locked, with the file that holds it; a write to it is refused in words (the file's path and
+which setting); a flag asking for something else is said as not used.
+
+What it does not cover:
+
+- It is as strong as the file's own permissions. Where the person using the computer can write the file (or, with
+  no file at the system's place, can set the variable), it is a default they chose to keep, not a lock. Make it owned
+  by an administrator and not writable by the person.
+- A file that does not read as JSON is said at each start and locks nothing (it does not stop a session).
+- Only the keys above can be locked. Hooks, other settings and the person's own files are not managed by it.
+- It does not stop other programs on the computer, and the sandbox's own limits (see the sandbox notes) stay.
+
+## Hook and plugin scripts
+
+- **A project's hooks** run only after you trust them (`/hooks` shows them, `/hooks trust` trusts them). What you
+  trust is the hooks as declared and the content of each script of the project they run, by its SHA-256. `/hooks`
+  shows each script with its path and hash. A script that changes asks again, though the declaration did not.
+  A script is a file inside the project that a hook's command names: its program (`./hooks/check`) or an argument
+  that is a path or ends in a script's extension (`bash scripts/lint.sh`).
+- **A plugin's hooks and MCP servers** run only while the plugin is as you trusted it. Enabling a plugin
+  (`code-arena plugin enable NAME`, or the Extensions view) trusts it and keeps a hash of its whole folder (every
+  file's path and content; `.git` left out). A file changed, added or removed, or the plugin installed again with
+  other content, asks again: its hooks and servers wait, and the start says the folder, its hash and the command that
+  trusts it. Its skills, commands and sub-agents are text the model reads and are not held back.
+- Trust given before this was kept (a plugin enabled earlier, hooks of a project with scripts) is asked once more.
+
+What it does not cover:
+
+- Your own hooks (in your own `settings.json`) are yours and are not held back.
+- Programs outside the project or the plugin (the system's `bash`, `python3`) are not hashed.
+- What a script itself runs or reads (a file it sources, a program it downloads) is not hashed; a command a shell
+  line builds at run time is not found.
+- A project that says a script is at a path through a link out of its folder: the link is not followed.
+
+## Results kept in files
+
+A tool result over 8 MB is kept in a file in `results/` beside the session store, and its session reads it from
+there. These files are cleaned up (at most once a day, when a session starts):
+
+- A file no session names is removed once it is a day old.
+- A result of a session not used for 30 days is removed; the session still lists it, in words, as taken off the disk.
+- Over 4 GiB in the folder, the least recently used are removed first.
+- A fork shares its parent's file: it stays until every session that names it has expired.
+
+Only files named as the store names them (`SESSION-rN.txt`, regular files, not links) in that folder are ever
+removed. Anything else you keep there, or anywhere, is never touched.
+
+## Where API keys are kept
+
+Read from the code, not from your files:
+
+- **The Arena key, and the keys of providers you added** (`code-arena login`, the IDE's providers) are kept as plain
+  text in `credentials.json` in the settings folder (`~/.config/code-arena/` on Linux, the system's config folder
+  elsewhere). On Linux and macOS the file is mode 0600 in a folder of mode 0700, written to a temporary file and
+  renamed. On Windows no permission is set: the file relies on the profile folder (`%APPDATA%`) being yours
+  alone. It is not encrypted, and a backup or a copy of the folder carries the keys.
+- **A key given by a variable** (`ARENA_API_KEY`, `ANTHROPIC_API_KEY`, …) is used for that run and never written
+  to the file.
+- **`settings.json`** holds no key. An MCP server's header may name a variable (`${TOKEN}`), which is read from the
+  environment; a key typed into a server's `headers` or `env` by hand stays in the file as typed.
+- **The system's keyring** (Secret Service through `secret-tool`, the macOS Keychain, Windows Credential Manager) is
+  read for the sign-ins of virtual machines and for an optional Context7 key. It is not used for the Arena key or the
+  providers' keys.
+
+The gap: the keys in `credentials.json` are readable by anything running as you. Using the keyring for them needs no
+new crate (the program that reaches it is already called for the sign-ins above), but it has not been built: it
+adds a process start to each launch, a key passed on a command line is visible to other programs, and it could not
+be tried here against a real keyring. The proposal is an opt-in setting that keeps new keys in the keyring first and
+falls back to the file, never moving or removing a key already in the file, tested against a fake program.

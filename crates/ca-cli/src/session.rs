@@ -965,19 +965,24 @@ fn load_hooks(
     }
     // Plugins you enabled: yours, as your own settings are.
     let (plugins, persons) = plugins_in_use(app);
+    let mut held = Vec::new();
     for p in plugins {
         if let Some(h) = crate::plugins::hooks(&p, &persons) {
-            add(&h, &format!("the plugin {}", p.name));
+            // Only while the plugin is as you trusted it: a changed script asks again.
+            match crate::plugins::untrusted_said(&app.paths.data, &p) {
+                None => add(&h, &format!("the plugin {}", p.name)),
+                Some(why) => held.push(why),
+            }
         }
     }
     let project = project_hooks(root, &agents);
     if project.as_object().is_some_and(|o| !o.is_empty()) {
-        if ca_agent::hooks::trusted(&app.paths.data, root, &project) {
+        if ca_agent::hooks::trusted(&app.paths.data, root, &crate::hook_trust::subject(root, &project)) {
             for (file, h) in project.as_object().into_iter().flatten() {
                 add(h, &format!("the project's {file}"));
             }
         } else {
-            said.push("This project has hooks that do not run until you trust them: /hooks shows them, /hooks trust runs them.".into());
+            said.push("This project has hooks that do not run until you trust them: /hooks shows them and the scripts they run with each hash, /hooks trust runs them.".into());
         }
     }
     // The person's agents too: their home's hooks name the folder their way, whatever the project names.
@@ -987,6 +992,7 @@ fn load_hooks(
             project_vars.push(v);
         }
     }
+    said.extend(held);
     (ca_agent::hooks::Hooks { list, cwd: cwd.to_path_buf(), session: session.to_string(), project_vars }, said)
 }
 
@@ -1869,7 +1875,21 @@ impl ca_agent::Aside for StoreRecorder {
 }
 
 pub fn open_store(app: &App) -> anyhow::Result<Store> {
-    Store::open(&app.paths.data.join("sessions.db")).context("the session store")
+    let store = Store::open(&app.paths.data.join("sessions.db")).context("the session store")?;
+    sweep_spills(app, &store);
+    Ok(store)
+}
+
+/// Results past 8 MB kept in files: the old ones are let go (`ca_session::SpillPolicy`), at most once a day.
+fn sweep_spills(app: &App, store: &Store) {
+    let marker = app.paths.data.join("results").join(".swept");
+    let day = std::time::Duration::from_secs(24 * 3600);
+    let fresh = std::fs::metadata(&marker).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e < day));
+    if fresh || !marker.parent().is_some_and(|d| d.is_dir()) {
+        return;
+    }
+    let _ = store.clean_spills(&ca_session::SpillPolicy::default(), chrono::Utc::now().timestamp_millis());
+    let _ = std::fs::write(&marker, "");
 }
 
 /// What the model reads of a stored session: its summary as a message of Code Arena's, then the rest.
@@ -1923,6 +1943,11 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let Some(mode) = Mode::parse(&mode_word) else {
         bail!("--mode {mode_word}: the modes are ask, auto-edit, plan and yolo")
     };
+    if let Some(why) = app.settings.managed_lock(schema::MODE.key)
+        && o.mode.as_deref().is_some_and(|m| m != mode.name())
+    {
+        ui.say(&ui.yellow(&format!("The mode asked for is not used: {why} The mode is {}.", mode.name())));
+    }
     if mode == Mode::Yolo {
         ui.say(&ui.yellow("yolo: every command and edit runs without asking. Use it in a folder you can throw away."));
     }
@@ -2248,6 +2273,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // The session's mode is live: changed while a turn runs (the IDE's pill, the terminal's /mode and Shift+Tab), it
     // holds from the turn's next call, in its copies too.
     agent.policy.follow(ca_agent::LiveMode::new(mode));
+    if let Some(why) = app.settings.managed_lock(schema::MODE.key) {
+        agent.policy.lock_mode(mode, why);
+    }
     // Laya reads each command first, when signed in to an Arena that has it.
     if app.connection.signed_in()
         && let Ok(arena) = app.arena()
