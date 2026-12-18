@@ -47,6 +47,7 @@ When Code Arena finds old chats that were not brought over, the terminal says so
 | Compactions (a summary of the earlier part) | The same: the whole chat is still shown, the model reads the summary and what follows it |
 | What a rewind or the web's chat had cut back | The conversation as it stood at the end |
 | The folder it was in | The folder it is listed under (as the real path when it still exists) |
+| The model it ended with | Not kept as the session's model (the old one may be gone): the session goes on with the model you have chosen now, and each answer keeps the model that wrote it |
 | The version that began it | `origin` of the session (`dotnet 7.8.3`), shown as "from the older Code Arena" in lists |
 
 What is not brought over: the old to-do list, plan, goal, Arena project tag and tool switches of a session (their shapes

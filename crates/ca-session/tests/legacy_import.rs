@@ -40,7 +40,7 @@ fn an_old_session_is_listed_where_it_belongs_and_the_model_reads_it_from_its_com
         panic!("new")
     };
     let sum = store.summary(&id).expect("summary");
-    assert_eq!((sum.messages, sum.turns, sum.model.as_str()), (6, 2, "qwen"));
+    assert_eq!((sum.messages, sum.turns, sum.model.as_str()), (6, 2, ""), "the old model may be gone: resumed, the model is the one now chosen");
     assert_eq!(sum.title, "find the leak in the parser");
     assert_eq!(sum.created, 1_794_088_282_000);
     assert_eq!(sum.updated, 1_794_088_330_000, "the last message's time, not now");

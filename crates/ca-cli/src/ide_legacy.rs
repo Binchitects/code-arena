@@ -4,9 +4,11 @@
 //!
 //! One of the IDE's areas: `ide_ext` says how an area joins the driver.
 //!
-//! - `state.legacy_chats{count, said}`: gained when old chats are on this computer, not yet brought over and the
-//!   person has not put the offer away: how many, and the words for a banner ("Found 3 chats from the older Code
-//!   Arena (.NET). Bring them over?"). The faces show it as a notice with two buttons, Bring over and Not now.
+//! - `state.legacy_chats{count, said}`: gained when old chats are on this computer, not yet brought over, and the
+//!   person has not put the offer away (or the terminal said it already). It is looked for once, when the first
+//!   `state` is made, so every face has it from the start, whenever it comes. `count` is how many, `said` the words
+//!   for a banner ("Found 3 chats from the older Code Arena (.NET). Bring them over?"). The faces show it as a
+//!   notice with two buttons, Bring over and Not now.
 //! - `legacy_scan` [T] → `legacy_found{count, said}`: asked again at once (from the palette's "Bring over chats of
 //!   the older Code Arena"); `count` is every chat not yet brought over, whether the offer was put away or not.
 //! - `legacy_import{dry_run?}` [T] → `legacy_done{imported, messages, already, empty, skipped_messages, bad_lines,
@@ -25,10 +27,10 @@ use crate::import_legacy::{Places, bring_over, locations, render, session_files,
 /// This area in the driver.
 pub struct Here;
 
-/// How many old chats wait, as last looked (none: not looked yet or none).
+/// How many old chats wait, as last looked (None: not looked yet).
 #[derive(Default)]
 struct Kept {
-    count: Mutex<usize>,
+    count: Mutex<Option<usize>>,
 }
 
 fn places(sh: &Shared) -> Places {
@@ -43,37 +45,27 @@ fn said(n: usize) -> String {
     )
 }
 
-/// Looks for old chats not yet brought over (in a thread of the pool's: it reads the data folder).
-fn look(p: &Places) -> usize {
-    let Ok(store) = ca_session::Store::open(&p.data.join("sessions.db")) else { return 0 };
-    waiting(&store, &session_files(&locations(p)))
+/// Looks for old chats not yet brought over (reads the data folder: the names of the files and the start of each).
+fn look(store: &ca_session::Store, p: &Places) -> usize {
+    waiting(store, &session_files(&locations(p)))
 }
 
 impl Area for Here {
     const MESSAGES: &'static [(&'static str, Rule)] =
         &[("legacy_scan", Rule::Turn), ("legacy_import", Rule::Turn), ("legacy_dismiss", Rule::Turn)];
 
-    fn start(sh: &Shared) {
-        let kept = sh.kept.of::<Kept>();
-        let p = places(sh);
-        // Put away, or said already by the terminal: not offered again.
-        if p.data.join("legacy-asked").exists() {
-            return;
-        }
-        let out = sh.out.clone();
-        tokio::task::spawn_blocking(move || {
-            let n = look(&p);
-            if let Ok(mut c) = kept.count.lock() {
-                *c = n;
-            }
-            if n > 0 {
-                send(&out, json!({"type": "legacy_found", "count": n, "said": said(n), "offer": true}));
-            }
-        });
-    }
-
     fn state(sh: &Shared, _p: Option<&crate::session::Prepared>, v: &mut Value) {
-        let n = sh.kept.of::<Kept>().count.lock().map(|c| *c).unwrap_or(0);
+        let p = places(sh);
+        let kept = sh.kept.of::<Kept>();
+        let Ok(mut count) = kept.count.lock() else { return };
+        // Looked once, when the first `state` is made (the faces have it from the start, whenever they come): none
+        // when the person put the offer away, or the terminal said it already.
+        let n = *count.get_or_insert_with(|| {
+            if p.data.join("legacy-asked").exists() {
+                return 0;
+            }
+            sh.store.lock().map(|s| look(&s, &p)).unwrap_or(0)
+        });
         if n > 0 {
             v["legacy_chats"] = json!({"count": n, "said": said(n)});
         }
@@ -88,13 +80,13 @@ impl Area for Here {
         let dry = m["dry_run"] == true;
         tokio::task::spawn_blocking(move || match k.as_str() {
             "legacy_scan" => {
-                let n = look(&p);
+                let n = ca_session::Store::open(&p.data.join("sessions.db")).map(|s| look(&s, &p)).unwrap_or(0);
                 send(&out, json!({"type": "legacy_found", "count": n, "said": said(n)}));
             }
             "legacy_dismiss" => {
                 let _ = std::fs::create_dir_all(&p.data).and_then(|()| std::fs::write(p.data.join("legacy-asked"), ""));
                 if let Ok(mut c) = kept.count.lock() {
-                    *c = 0;
+                    *c = Some(0);
                 }
                 send(&out, json!({"type": "legacy_found", "count": 0}));
             }
@@ -109,7 +101,7 @@ impl Area for Here {
                             let _ = std::fs::create_dir_all(&p.data)
                                 .and_then(|()| std::fs::write(p.data.join("legacy-asked"), ""));
                             if let Ok(mut c) = kept.count.lock() {
-                                *c = 0;
+                                *c = Some(0);
                             }
                         }
                         json!({"type": "legacy_done", "dry_run": dry, "imported": r.imported, "messages": r.messages,

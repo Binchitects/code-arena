@@ -503,7 +503,8 @@ impl Store {
     /// An old session (the .NET Code Arena's) written as a session of this store, in one transaction, with its own
     /// times (so that it is listed where it belongs, not as new), its compactions, its tokens and ratings. `source`
     /// names it (`dotnet:<file>`): one already brought over is not brought again, whatever became of it. It is kept
-    /// apart from Arena (`chat_off`) so that bringing it over sends nothing; the chat it was kept with, and the ids
+    /// apart from Arena (`chat_off`) so that bringing it over sends nothing; its model is left empty (the old one may be
+    /// gone: resumed, it goes on with the model the person has now, and each answer keeps the model that wrote it); the chat it was kept with, and the ids
     /// Arena had of its messages, are kept so that turning the sync on again continues that chat.
     pub fn import_legacy(&self, source: &str, folder: &str, mode: &str, s: &legacy::LegacySession) -> Result<Imported> {
         self.write(|db| {
@@ -520,7 +521,7 @@ impl Store {
             let id = if !s.id.is_empty() && free(db, &s.id)? {
                 s.id.clone()
             } else {
-                let mut id = insert_session(db, folder, &s.model, mode)?;
+                let mut id = insert_session(db, folder, "", mode)?;
                 db.execute("DELETE FROM sessions WHERE id = ?1", [&id])?;
                 while !free(db, &id)? {
                     id.push('i');
@@ -533,7 +534,7 @@ impl Store {
             db.execute(
                 "INSERT INTO sessions (id, folder, title, model, mode, created, updated, chat, chat_off, origin)
                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9)",
-                params![id, folder, title, s.model, mode, s.created, s.updated, s.chat, origin],
+                params![id, folder, title, "", mode, s.created, s.updated, s.chat, origin],
             )?;
             let (mut turn, mut count) = (0i64, 0i64);
             // What each turn used goes on its last answer: the sum of its requests'.

@@ -13,6 +13,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [app-sources.md](app-sources.md) | Using the sign-in of a provider's own app as a chat's source |
 | [stats.md](stats.md) | The speed, time and token numbers, the live line, the Metrics view and the exports |
 | [trust.md](trust.md) | What stays on this machine |
+| [import-legacy.md](import-legacy.md) | Bringing the chats of the older .NET Code Arena over: the command, the offer, what comes across |
 
 ## Building on Code Arena
 
