@@ -206,6 +206,7 @@ pub const MODULES: &[Module] = &[
     module!(pet),
     module!(places),
     module!(plan_view),
+    module!(metrics_view),
     module!(ports),
     module!(problems),
     module!(project_check),

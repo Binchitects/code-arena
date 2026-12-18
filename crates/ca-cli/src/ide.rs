@@ -234,12 +234,29 @@ struct PageEvents {
     window: Option<Value>,
     /// The turn's clock, told when a call runs (none with no session's handles).
     times: Option<Arc<TurnTimes>>,
+    /// How long each tool's calls ran in the turn, for the Metrics view's slowest tools.
+    tool_times: crate::ide_metrics::ToolTimes,
+    /// What the turn has written so far and how fast, for the live line (said only for the session's own turn: not
+    /// for a compaction's summary).
+    live: crate::ide_metrics::Live,
+    says_live: bool,
 }
 
 impl PageEvents {
     fn new(out: broadcast::Sender<String>, tasks: Option<Shared>) -> Self {
         let times = tasks.as_ref().map(|sh| sh.kept.of::<TurnTimes>());
-        PageEvents { out, tasks, thinking: None, thought_ms: 0, window: None, times }
+        let has_session = tasks.is_some();
+        PageEvents {
+            out,
+            tasks,
+            thinking: None,
+            thought_ms: 0,
+            window: None,
+            times,
+            tool_times: Default::default(),
+            live: Default::default(),
+            says_live: has_session,
+        }
     }
 
     /// A call began (`true`) or ended: the turn's clock is told.
@@ -257,6 +274,23 @@ impl PageEvents {
             self.thought_ms += since.elapsed().as_millis() as u64;
             let skipped = self.tasks.as_ref().is_some_and(|sh| sh.skip.asked());
             send(&self.out, json!({"type": "thought", "ms": self.thought_ms, "cut_short": skipped || stopped}));
+        }
+    }
+
+    /// Words of the answer or of its thinking came: the live line is said when it is time.
+    fn written(&mut self, delta: &str) {
+        if !self.says_live {
+            return;
+        }
+        if let Some(line) = self.live.words(std::time::Instant::now(), delta.chars().count()) {
+            send(&self.out, line);
+        }
+    }
+
+    /// The writing stopped (a call, a question, the step's end): the live line's speed ends.
+    fn stopped_writing(&mut self) {
+        if let Some(line) = self.live.pause() {
+            send(&self.out, line);
         }
     }
 
@@ -605,10 +639,12 @@ impl Events for PageEvents {
     fn text(&mut self, delta: &str) {
         self.thought_ends(false);
         send(&self.out, json!({"type": "text", "delta": delta}));
+        self.written(delta);
     }
     fn reasoning(&mut self, delta: &str) {
         self.thinking.get_or_insert_with(std::time::Instant::now);
         send(&self.out, json!({"type": "reasoning", "delta": delta}));
+        self.written(delta);
     }
     fn notice(&mut self, text: &str) {
         // A message sent meanwhile, read at this step: `took_in` first, and the notice marked with its number.
@@ -620,11 +656,13 @@ impl Events for PageEvents {
     }
     fn tool_waiting(&mut self, call: &Call<'_>) {
         self.thought_ends(false);
+        self.stopped_writing();
         self.asked_subject(call);
         send(&self.out, said_call("tool_waiting", call));
     }
     fn tool_start(&mut self, call: &Call<'_>) {
         self.thought_ends(false);
+        self.stopped_writing();
         self.call_runs(true);
         self.said_subject(call);
         if let Some(sh) = &self.tasks {
@@ -638,6 +676,7 @@ impl Events for PageEvents {
         let (ok, ms) = (!output.is_error, took.as_millis() as u64);
         let status = if ok { "done" } else { "failed" };
         self.keep(call.id, Fact { ok, ms, status, safe: ran_safe_as(call) });
+        self.tool_times.add(call.name, ms);
         let mut m = json!({"type": "tool_end", "id": call.id, "name": call.name, "subject": call.subject, "ok": ok,
                            "text": text, "cut": cut, "ms": ms, "status": status});
         // What it made, found in its whole result: the result is cut for the window, the files' names are not.
@@ -685,6 +724,7 @@ impl Events for PageEvents {
     }
     fn step_end(&mut self) {
         self.thought_ends(false);
+        self.stopped_writing();
         // The next step thinks from nothing: its block says its own time, not the turn's.
         self.thought_ms = 0;
         let mut v = json!({"type": "step_end"});
@@ -2126,6 +2166,7 @@ async fn turn(
     };
     let mut used = usage(&tokens, ms, &spent, &model);
     ca_llm::metrics::take(&p.session).put(&mut used);
+    events.tool_times.put(&mut used);
     if let Ok(store) = p.store.lock() {
         session::keep_usage(&store, &p.session, request, &used);
     }
@@ -2563,6 +2604,41 @@ mod tests {
         };
         assert_eq!(drawn(&CallFacts::default()), want((Value::Null, Value::Null)), "after a start");
         assert_eq!(drawn(&live), want((json!(true), json!("done"))), "as this run saw them");
+    }
+
+    #[test]
+    fn a_turn_says_its_live_line_and_its_slowest_tools_and_a_compaction_says_no_live_line() {
+        let drain = |rx: &mut broadcast::Receiver<String>| {
+            let mut got = Vec::new();
+            while let Ok(l) = rx.try_recv() {
+                got.push(serde_json::from_str::<Value>(&l).expect("json"));
+            }
+            got
+        };
+        let (out, mut rx) = broadcast::channel(64);
+        let mut ev = PageEvents::new(out.clone(), None);
+        ev.text(&"a".repeat(400));
+        assert!(drain(&mut rx).iter().all(|v| v["type"] != "live"), "a summary is no turn: no live line");
+        // As the session's own turn (it has handles; here only the flag, which they set).
+        let mut ev = PageEvents::new(out, None);
+        ev.says_live = true;
+        ev.text(&"a".repeat(400));
+        let live: Vec<Value> = drain(&mut rx).into_iter().filter(|v| v["type"] == "live").collect();
+        assert_eq!((live.len(), live[0]["tokens"].as_u64(), live[0]["approx"].as_bool()), (1, Some(100), Some(true)));
+        // A call's end keeps its time under its tool's name; two reads and a command.
+        let args = json!({});
+        for (name, ms) in [("read_file", 40_u64), ("run_shell", 5000), ("read_file", 60)] {
+            let call = Call { id: "c", name, subject: "s", arguments: &args };
+            ev.tool_start(&call);
+            ev.tool_end(&call, &Output::ok("fine"), std::time::Duration::from_millis(ms));
+        }
+        let mut used = json!({"ms": 6000});
+        ev.tool_times.put(&mut used);
+        assert_eq!(
+            used["slow_tools"],
+            json!([{"tool": "run_shell", "ms": 5000, "calls": 1}, {"tool": "read_file", "ms": 100, "calls": 2}])
+        );
+        assert!(!used.to_string().contains("\"s\""), "no call's subject: {used}");
     }
 
     #[test]

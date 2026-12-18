@@ -69,6 +69,19 @@ test("hello exchange, relay, alive swallowed, state replay", async () => {
   await r.h.quit();
 });
 
+test("the Metrics view's request passes to the program like any other line and what the program says of it comes back", async () => {
+  const r = make();
+  r.h.start();
+  await until(() => states(r).includes("ready"));
+  assert.equal(r.h.fromPage('{"type":"hello"}'), null);
+  await until(() => r.lines.some((l) => l.includes('"state"')));
+  const ask = '{"type":"metrics","key":"web:session","scope":"session"}';
+  assert.equal(r.h.fromPage(ask), null);
+  await until(() => r.lines.some((l) => l.includes('"echo"') && l.includes("metrics")));
+  assert.equal(JSON.parse(r.lines.find((l) => l.includes("metrics"))).line, ask);
+  await r.h.quit();
+});
+
 test("the hello carries the CLI's version, protocol 2, client vscode, can context, diff, open", async () => {
   assert.deepEqual(JSON.parse(P.helloLine("1.2.3")), { type: "remote_hello", protocol: 2, version: "1.2.3", client: "vscode", can: ["context", "diff", "open"] });
   assert.equal(P.parseVersion("code-arena 1.8.0\n"), "1.8.0");

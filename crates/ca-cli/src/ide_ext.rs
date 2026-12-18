@@ -168,6 +168,7 @@ pub const TAKEN: &[&str] = &[
     "ui_action",
     "status_line",
     "alive",
+    "live",
 ];
 
 /// The most messages kept for a turn's end; what comes after is refused.
@@ -767,6 +768,7 @@ macro_rules! listed {
             ide_lsp,
             ide_media,
             ide_memory,
+            ide_metrics,
             ide_notebook,
             ide_places,
             ide_plan,

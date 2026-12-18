@@ -93,6 +93,17 @@ person reads them (the first character of a file is line 1, column 1; the editor
 - A path is read from the folder's top as the page's "Changes to PATH" says it (the repository's root when the folder
   is inside one).
 
+## Metrics (the Metrics view and the live line)
+
+- `metrics{key?, scope?, since?}` asks for the numbers of the session (the default), `scope: "project"` or `"all"`, from
+  `since` (`7d`, `12h`, `2w` or a day) on. It is answered while a turn runs too, to every face, by `metrics{key, scope,
+  since, total, tool_calls, cost_known, turns, sessions, tools}` (or `{key, scope, error}`), ready to draw and bounded:
+  the last 40 turns, the 8 dearest sessions and the 6 slowest tools. It holds numbers, model names, days and tool names:
+  no prompt, answer, path or call subject. A face takes the replies whose `key` it asked with.
+- `live{tokens, tok_s, approx}` is said by the driver, to every face, about once a second while a turn writes: the tokens
+  so far (counted from the words, so `approx: true`) and the speed now (`tok_s` null while it does not write). Faces
+  clear it at `turn_start`, `turn_end` and a `state` with `running: false`.
+
 ## Arena's tools for the editor's own agent (`can` holds "mcp")
 
 Off unless the client's hello says `"mcp"` in `can` (the VS Code extension does so only when its setting

@@ -37,6 +37,8 @@ import {
 } from "./stream";
 import { toHost, inserted, loaderShown, panelOf, type Panel } from "./host";
 import { ModelMenu } from "./model-menu-view";
+import { LiveLine, MetricsButton, MetricsPanel } from "./metrics-view";
+import { metrics } from "./metrics";
 
 const MODES = ["ask", "auto-edit", "plan", "yolo"];
 
@@ -739,7 +741,9 @@ function Status() {
       </Show>
       <Show when={runningFor()}>
         <span class="last" title="How long this turn has run">{runningFor()}</span>
+        <LiveLine />
       </Show>
+      <MetricsButton />
       <Show when={!session.running && session.lastTurn}>
         {(t) => (
           <span class="last">
@@ -801,7 +805,7 @@ function Thread() {
         </For>
         <Show when={session.running && !items.some((x, i) => i === items.length - 1 && x.kind === "assistant" && x.text)}>
           <div class="working">
-            <span class="spinner" /> Working… <span class="took">{runningFor()}</span>
+            <span class="spinner" /> Working… <span class="took">{runningFor()}</span> <LiveLine />
           </div>
         </Show>
       </div>
@@ -1008,6 +1012,9 @@ function Agent() {
           <Bars />
           <Show when={detail.open}>
             <ContextPanel />
+          </Show>
+          <Show when={metrics.open}>
+            <MetricsPanel />
           </Show>
           <Box />
         </div>

@@ -58,10 +58,11 @@ pub enum View {
     Output,
     Ports,
     Browser,
+    Metrics,
 }
 
 /// Every view, the ready ones and the ones to come, in the order the View menu and the palette list them.
-pub const VIEWS: [View; 24] = [
+pub const VIEWS: [View; 25] = [
     View::Files,
     View::Search,
     View::Scm,
@@ -86,6 +87,7 @@ pub const VIEWS: [View; 24] = [
     View::Output,
     View::Ports,
     View::Browser,
+    View::Metrics,
 ];
 
 /// The views the window began with: always in it.
@@ -145,6 +147,7 @@ impl View {
             View::Output => "output",
             View::Ports => "ports",
             View::Browser => "browser",
+            View::Metrics => "metrics",
         }
     }
 
@@ -183,6 +186,7 @@ impl View {
             View::Output => crate::output::READY,
             View::Ports => crate::ports::READY,
             View::Browser => crate::browser_view::READY,
+            View::Metrics => crate::metrics_view::READY,
         }
     }
 
@@ -213,6 +217,7 @@ impl View {
             View::Output => crate::output::view(ui, send),
             View::Ports => crate::ports::view(ui, send),
             View::Browser => crate::browser_view::view(ui, send),
+            View::Metrics => crate::metrics_view::view(ui, send),
         }
     }
 
@@ -243,6 +248,7 @@ impl View {
             View::Output => crate::output::actions(ui, send),
             View::Ports => crate::ports::actions(ui, send),
             View::Browser => None,
+            View::Metrics => crate::metrics_view::actions(ui, send),
         }
     }
 
@@ -273,6 +279,7 @@ impl View {
             View::Output => "Output",
             View::Ports => "Ports",
             View::Browser => "Browser",
+            View::Metrics => "Metrics",
         }
     }
 
@@ -306,6 +313,7 @@ impl View {
             View::Output => "output",
             View::Ports => "plug",
             View::Browser => "globe",
+            View::Metrics => "graph",
         }
     }
 
@@ -332,6 +340,7 @@ impl View {
             View::Output => "workbench.action.output.toggleOutput",
             View::Ports => "codeArena.view.ports",
             View::Browser => "codeArena.view.browser",
+            View::Metrics => "codeArena.view.metrics",
         }
     }
 

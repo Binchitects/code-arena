@@ -81,6 +81,7 @@ mod memory_view;
 mod menus;
 mod merge_editor;
 mod merge_inline;
+mod metrics_view;
 mod model;
 mod notebook;
 mod notify;

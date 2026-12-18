@@ -375,7 +375,7 @@ pub fn part_of_view(v: View) -> Option<&'static Part> {
         Output => "output",
         Ports => "ports",
         Browser => "browser",
-        Plan | Memory | Harness => return None,
+        Plan | Memory | Harness | Metrics => return None,
     };
     part_of(id)
 }
@@ -679,9 +679,9 @@ mod tests {
     }
 
     #[test]
-    fn each_view_but_three_is_a_part_of_the_help() {
+    fn each_view_but_four_is_a_part_of_the_help() {
         let told: Vec<View> = crate::layout::VIEWS.into_iter().filter(|v| part_of_view(*v).is_none()).collect();
-        assert_eq!(told, [View::Plan, View::Memory, View::Harness]);
+        assert_eq!(told, [View::Plan, View::Memory, View::Harness, View::Metrics]);
         assert_eq!(part_of_view(View::Scm).map(|p| p.name), Some("Source control"));
         assert_eq!(part_of_view(View::Outline).map(|p| p.id), Some("explorer"));
     }
