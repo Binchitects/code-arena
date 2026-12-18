@@ -15,10 +15,12 @@
 // headers carrying the fake key sk-fakekey0000test (FAKE_MCP=nope lists an item "nope" whose resolve is answered by an error line; id "mute" -> no answer).
 // FAKE_MCP_LOG names a file that gets one line {type,id,can} per such message (never FAKE_LOG).
 // FAKE_PROTOCOL / FAKE_VERSION set the protocol and version of its own hello (default 2 and 9.9.9).
+// FAKE_START_MS holds the program for that long before it does anything (a slow start, as node is on a loaded Windows machine).
 // FAKE_COUNT names a file that counts starts. FAKE_LOUD_STDERR=1 writes a long line to stderr in two parts.
 "use strict";
 const fs = require("node:fs");
 const mode = process.env.FAKE_MODE || "normal";
+if (process.env.FAKE_START_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FAKE_START_MS));
 const aliveMs = Number(process.env.FAKE_ALIVE_MS || 50);
 if (process.argv.includes("--version")) {
   console.log("code-arena 9.9.9");
