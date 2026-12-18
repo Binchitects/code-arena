@@ -227,3 +227,16 @@ jobs:
           else
             echo "bubblewrap cannot make a sandbox on this runner: skipped"
           fi
+
+  dependencies:
+    name: Dependencies
+    runs-on: ubuntu-24.04
+    # Advisories, licences, bans and sources (deny.toml; docs/supply-chain.md). Not blocking until it has run green once:
+    # the configuration was written without running cargo-deny. After the first green run, delete the next line so that
+    # a finding fails the job.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check

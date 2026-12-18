@@ -1,0 +1,48 @@
+# cargo-deny configuration: https://embarkstudios.github.io/cargo-deny/
+# Run in CI by the "Dependencies" job (.github/workflows/ci.yml). Explained in docs/supply-chain.md.
+#
+# The licence list below was computed from Cargo.lock (627 packages, 604 from crates.io, 23 from this repository's
+# own paths) and the licence field of each package's Cargo.toml. Every package has at least one allowed choice.
+# Packages that offer a choice (for example "MIT OR Apache-2.0 OR LGPL-2.1-or-later") pass on their allowed choice;
+# the other choices are not allowed here on purpose.
+
+[graph]
+# Every platform the project builds for is checked, so that Windows-only and macOS-only packages are not skipped.
+all-features = true
+
+[advisories]
+# RustSec advisory database, fetched by cargo-deny in CI.
+yanked = "warn"
+# Unmaintained packages are reported for the workspace's own direct dependencies only; deeper ones are listed in the
+# audit's output but not reported here, to keep the first runs readable. Revisit after the first green run.
+unmaintained = "workspace"
+ignore = []
+
+[licenses]
+confidence-threshold = 0.93
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",      # clipboard-win, error-code, lazy-bytes-cast (Windows clipboard)
+  "CC0-1.0",      # hexf-parse
+  "ISC",          # ring, rustls-webpki, untrusted, libloading
+  "MPL-2.0",      # file-level copyleft: bitmaps, im, im-rc, sized-chunks, option-ext, resvg, usvg
+  "Unicode-3.0",  # the ICU4X packages (icu_*, zerovec, yoke, and so on)
+  "Zlib",         # foldhash, slotmap, zlib-rs
+]
+# Not allowed, and not needed by any package at the time of writing: GPL-2.0-only (self_cell offers
+# "Apache-2.0 OR GPL-2.0-only"), LGPL-2.1-or-later (r-efi offers it as one of three choices).
+
+[bans]
+# Two versions of one package are common in a tree this size (for example zune-core, miniz_oxide); reported only.
+multiple-versions = "warn"
+# Workspace packages depend on each other by path, without a version requirement.
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
