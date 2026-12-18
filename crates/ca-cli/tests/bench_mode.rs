@@ -145,3 +145,30 @@ async fn export_finds_the_session_a_run_left_in_the_same_folder_and_by_its_id() 
         assert_eq!(lines[2]["content"], "done");
     }
 }
+
+/// The first request's whole body, for a run whose person keeps one memory line on this machine.
+async fn first_request_with_a_memory_line(extra: &[&str]) -> String {
+    let (g, seen) = gateway().await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    std::fs::create_dir_all(home.path().join("config")).expect("config");
+    std::fs::write(home.path().join("config/memory.md"), "- The zebrafinch protocol listens on quokka port 4242\n")
+        .expect("memory");
+    let mut c = code_arena(home.path());
+    c.args(["-p", "tell me about the zebrafinch protocol", "--output", "json"])
+        .args(extra)
+        .arg("-C")
+        .arg(folder.path());
+    signed_in(&mut c, &g.uri());
+    let out = c.output().expect("runs");
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let first = seen.lock().expect("lock")[0].clone();
+    first["messages"].to_string()
+}
+
+#[tokio::test]
+async fn off_a_run_recalls_this_machines_memory_into_the_prompt_and_on_it_does_not() {
+    let off = first_request_with_a_memory_line(&[]).await;
+    assert!(off.contains("quokka"), "memory is recalled by default: {off}");
+    let on = first_request_with_a_memory_line(&["--benchmark"]).await;
+    assert!(!on.contains("quokka"), "benchmark mode put a memory file in the prompt: {on}");
+}
