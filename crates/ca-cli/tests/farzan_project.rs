@@ -305,6 +305,50 @@ async fn the_ide_gives_a_message_back_and_opens_the_picker_and_a_project_picked_
     assert_eq!(sent(&g, "POST", "/v1/chat/completions").await.len(), 2);
 }
 
+/// What the editor's views read: the session's `state` says the rule (`project{needed, held, current}`), the status
+/// after a change of model says whether that model is held, and the `projects` said after a pick says it is not.
+#[tokio::test]
+async fn the_ide_says_the_projects_rule_in_state_and_status_and_the_projects_after_a_pick() {
+    let (g, a) = (gateway().await, arena().await);
+    let provider = gateway().await;
+    // Arena lets the person use their own providers.
+    Mock::given(path("/api/code-arena/config"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"codeArenaProviders": true})))
+        .mount(&a)
+        .await;
+    let home = tempfile::tempdir().expect("home");
+    quiet(home.path());
+    let credentials = json!({"providers": {"gpu": {"url": provider.uri(), "models": ["m1"]}}});
+    std::fs::write(home.path().join("config/credentials.json"), credentials.to_string()).expect("credentials");
+    let folder = tempfile::tempdir().expect("folder");
+    let root = std::fs::canonicalize(folder.path()).expect("real");
+    let (_child, mut page) = ide(home.path(), &root, &a, &g).await;
+    let page = &mut page;
+    let state = until(page, |v| v["type"] == "state").await;
+    assert_eq!(state["project"], json!({"needed": true, "held": true, "current": null}), "{state}");
+    // A model of the person's own provider needs no project: the status that follows says it is not held.
+    say(page, json!({"type": "model", "model": "gpu:m1"})).await;
+    let status = until(page, |v| v["type"] == "status" && v["model"] == "gpu:m1").await;
+    assert_eq!(status["project"], json!({"needed": true, "held": false, "current": null}), "{status}");
+    say(page, json!({"type": "model", "model": "qwen"})).await;
+    let status = until(page, |v| v["type"] == "status" && v["model"] == "qwen").await;
+    assert_eq!(status["project"]["held"], true, "{status}");
+    say(page, json!({"type": "send", "text": "hi", "key": "w-1"})).await;
+    until(page, |v| v["type"] == "project_needed").await;
+    say(page, json!({"type": "project_set", "id": "p-1"})).await;
+    let listed = until(page, |v| v["type"] == "projects").await;
+    assert_eq!((&listed["held"], &listed["current"]["id"]), (&json!(false), &json!("p-1")), "{listed}");
+    // The next status says it too, and a `projects` asked for in passing (no `held`) is the page's own to read.
+    say(page, json!({"type": "model", "model": "qwen"})).await;
+    let status = until(page, |v| v["type"] == "status" && v["model"] == "qwen").await;
+    assert_eq!(
+        status["project"],
+        json!({"needed": true, "held": false, "current": {"id": "p-1", "name": "Payments"}}),
+        "{status}"
+    );
+    nothing_went(&g, &a).await;
+}
+
 /// A project the session is to be in that Arena does not list (deleted on the web, a typo, its name given for its id)
 /// is no project: Arena's models are asked nothing and no chat is made, and what is wrong is said.
 #[tokio::test]

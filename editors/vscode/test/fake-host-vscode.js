@@ -8,7 +8,7 @@ function fakeVscode(opts = {}) {
   const cmds = {}, listeners = {}, posted = [], warnings = [], executed = [], errors = [], updates = [], opened = [], contexts = {};
   const tree = { description: undefined };
   const trees = {}, bars = [], quick = [], inputs = [], answers = { quick: [], input: [], warn: [] };
-  class Emitter { constructor() { const fns = []; this.fns = fns; this.event = (fn) => { fns.push(fn); return { dispose() {} }; }; } fire(d) { fns.slice().forEach((f) => f(d)); } dispose() {} }
+  class Emitter { constructor() { const fns = []; this.fns = fns; this.event = (fn) => { fns.push(fn); return { dispose() {} }; }; } fire(d) { this.fns.slice().forEach((f) => f(d)); } dispose() {} }
   const msgHandlers = [];
   const out = { lines: [], appendLine(s) { this.lines.push(s); }, show() { this.shown = true; }, dispose() {} };
   const bar = { text: "", visible: false, show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} };

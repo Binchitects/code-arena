@@ -9,7 +9,7 @@ const TYPE_RE = /^\{\s*(?:"to_face"\s*:\s*\d{1,9}\s*,\s*)?"type"\s*:\s*"([a-z_]+
 /** Lines this large are not parsed for a view (a `state` with a very long thread is the page's to read). */
 const MAX_PARSE = 16 * 1024 * 1024;
 
-const WATCHED = new Set(["state", "status", "projects", "sessions", "tools", "servers", "plugins", "hooks", "turn_start", "turn_end", "project_needed", "notice", "session_found"]);
+const WATCHED = new Set(["state", "status", "projects", "sessions", "tools", "servers", "plugins", "hooks", "turn_start", "turn_end", "project_needed", "notice", "session_found", "tool_settings"]);
 
 /** The kind of a driver line when a view reads it, else null. */
 export function watchedType(line: string): string | null {
@@ -17,7 +17,7 @@ export function watchedType(line: string): string | null {
   return m && WATCHED.has(m[1]) ? m[1] : null;
 }
 
-export type Kind = "gate" | "projects" | "sessions" | "tools" | "servers" | "plugins" | "hooks" | "mode" | "found";
+export type Kind = "gate" | "toolinfo" | "projects" | "sessions" | "tools" | "servers" | "plugins" | "hooks" | "mode" | "found";
 
 /** What a line tells the views: which data changed, and what to ask the driver for again. */
 export interface Update {
@@ -71,6 +71,11 @@ export interface HookItem {
   command: string;
   from: string;
 }
+/** What one tool's settings say now (read only here): whether it is on, and how it asks. */
+export interface ToolInfo {
+  enabled: boolean;
+  asks: string;
+}
 export interface Found {
   id: string;
   seq: number;
@@ -91,7 +96,7 @@ function named(v: unknown): Named | null {
 export const MODES = ["ask", "auto-edit", "plan", "yolo"] as const;
 
 /** The messages that start a model request; none is written to the driver while a project is held. */
-export const REQUEST_TYPES = new Set(["send", "again", "goal_set", "goal_resume", "goal_next", "plan_review", "plan_resume", "loop_add"]);
+export const REQUEST_TYPES = new Set(["send", "again", "goal_set", "goal_resume", "goal_next", "plan_review"]);
 
 /** Said when a request is not sent for want of a project. */
 export const GATE_TEXT = "Choose an Arena project first. Nothing is asked of Arena's models until this session is in one.";
@@ -107,6 +112,8 @@ export class ViewModel {
   gateKnown = false;
   needed = false;
   held = false;
+  /** Held only because the driver refused (it says nothing of the project in `state`): let go at the next `state` or `status`. */
+  private refusalHold = false;
   current: Named | null = null;
   projects: { items: ProjectItem[] | null; problem: string | null; suggested: string | null; canCreate: boolean } | null = null;
   sessions: SessionItem[] | null = null;
@@ -115,6 +122,7 @@ export class ViewModel {
   servers: ServerItem[] | null = null;
   plugins: PluginItem[] | null = null;
   hooks: { items: HookItem[]; waiting: HookItem[] } | null = null;
+  toolInfo: Record<string, ToolInfo> = Object.create(null);
   mode = "";
   running = false;
   session = "";
@@ -160,8 +168,9 @@ export class ViewModel {
         u.ask.add("sessions");
         break;
       case "project_needed":
-        // The driver refused a request for want of a project: held, whatever it said before.
-        this.gateKnown = true;
+        // The driver refused a request for want of a project: held. When it does not say its project in `state` the
+        // hold is the refusal's alone, and the next `state` or `status` lets it go (a model or session switch).
+        this.refusalHold = !this.gateKnown;
         this.needed = true;
         this.held = true;
         u.changed.add("gate");
@@ -181,8 +190,10 @@ export class ViewModel {
         };
         const was = [this.held, this.current?.id];
         if (m.current !== undefined) this.current = named(m.current);
-        if (this.current) this.held = false;
-        else if (typeof m.held === "boolean") this.held = m.held;
+        // The driver's own word wins; without it a project chosen means nothing is held.
+        if (typeof m.held === "boolean") this.held = m.held;
+        else if (this.current) this.held = false;
+        if (this.held === false) this.refusalHold = false;
         if (was[0] !== this.held || was[1] !== this.current?.id) u.changed.add("gate");
         u.changed.add("projects");
         break;
@@ -242,6 +253,14 @@ export class ViewModel {
         });
         u.changed.add("plugins");
         break;
+      case "tool_settings":
+        this.toolInfo = Object.create(null);
+        for (const x of arr(m.tools)) {
+          const o = obj(x);
+          if (typeof o.name === "string") this.toolInfo[o.name] = { enabled: o.enabled !== false, asks: str(o.asks) };
+        }
+        u.changed.add("toolinfo");
+        break;
       case "hooks":
         this.hooks = { items: hookList(m.items), waiting: hookList(m.waiting) };
         u.changed.add("hooks");
@@ -257,7 +276,16 @@ export class ViewModel {
   }
 
   private projectField(v: unknown, u: Update): void {
-    if (typeof v !== "object" || v === null || Array.isArray(v)) return;
+    if (typeof v !== "object" || v === null || Array.isArray(v)) {
+      // A driver that says nothing of the project: what a refusal held is let go, and nothing is ever held back here.
+      if (this.refusalHold) {
+        this.refusalHold = false;
+        this.held = false;
+        u.changed.add("gate");
+      }
+      return;
+    }
+    this.refusalHold = false;
     const p = obj(v);
     const next = { needed: p.needed === true, held: p.held === true, current: named(p.current) };
     if (!this.gateKnown || next.held !== this.held || next.needed !== this.needed || next.current?.id !== this.current?.id) u.changed.add("gate");

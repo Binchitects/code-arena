@@ -135,8 +135,11 @@ when the session is at rest. `needed`: signed in to Arena on an Arena that has p
 be refused for want of a project (Arena's models only: one of the person's own providers' needs none); `current`: the
 project the session counts to. The `projects` said after `project_set`, `project_new` or `project_put_session` carries
 `held`. The refusal itself is as before: `refused{of:"send", reason}` then `project_needed{text}`. A client that holds
-requests back while `held` writes none of `send`, `again`, `goal_set`, `goal_resume`, `goal_next`, `plan_review`,
-`plan_resume`, `loop_add`; a client that finds no `project` field holds nothing and lets the driver refuse.
+requests back while `held` writes none of `send`, `again`, `goal_set`, `goal_resume`, `goal_next`, `plan_review` (the
+messages that start a turn: a goal's and a plan review's words are said as the next turn); a client that finds no
+`project` field holds nothing, lets the driver refuse, and lets a hold the refusal made go at the next `state` or
+`status` (a model or session switch). The editor also asks `tool_settings` and reads each tool's `enabled` and `asks`,
+read only.
 
 ## Safety
 

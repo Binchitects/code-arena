@@ -13,7 +13,7 @@ const { fakeVscode, deps } = require("./fake-host-vscode.js");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 5000) => {
   const t = Date.now();
-  while (!f()) { if (Date.now() - t > ms) throw new Error("timeout"); await sleep(10); }
+  while (!(await f())) { if (Date.now() - t > ms) throw new Error("timeout"); await sleep(10); }
 };
 const live = [];
 test.afterEach(async () => {
@@ -71,9 +71,27 @@ test("a refusal for want of a project holds, and a projects reply with a current
   u = m.apply(face({ type: "projects", items: [{ id: "p1", name: "Payments" }], current: { id: "p1", name: "Payments" }, suggested: null, problem: null, can_create: true }));
   assert.ok(u.changed.has("gate") && u.changed.has("projects"));
   assert.deepEqual([m.held, m.current?.name, m.projects.items.length, m.projects.canCreate], [false, "Payments", 1, true]);
-  // The reply of a project set to none says it is held again.
+  // The reply of a project set to none says it is held again, and the driver's word wins over a current project.
   m.apply(face({ type: "projects", items: [], current: null, held: true }));
   assert.equal(m.held, true);
+  m.apply(face({ type: "projects", items: [], current: { id: "p1", name: "Payments" }, held: true }));
+  assert.equal(m.held, true);
+  m.apply(face({ type: "projects", items: [], current: { id: "p1", name: "Payments" } }));
+  assert.equal(m.held, false);
+  // A refusal from a driver that says nothing of its project holds until the next state or status, which lets it go.
+  const old = new ViewModel();
+  old.apply(face({ type: "state", session: "s1", mode: "ask", running: false }));
+  assert.equal(old.apply(face({ type: "project_needed", text: "x" })).changed.has("gate"), true);
+  assert.equal(old.held, true);
+  assert.equal(old.gateRefusal("send"), GATE_TEXT);
+  assert.equal(old.apply(face({ type: "status", mode: "ask", running: true })).changed.has("gate"), true, "even a status said while a turn runs");
+  assert.equal(old.held, false);
+  assert.equal(old.gateRefusal("send"), null);
+  // One that does say it keeps its own word: a status without the field (said while a turn runs) does not let go.
+  const sure = new ViewModel();
+  sure.apply(face({ type: "state", mode: "ask", project: { needed: true, held: true, current: null } }));
+  sure.apply(face({ type: "status", mode: "ask", running: true }));
+  assert.equal(sure.held, true);
   // Signed out: no list, the reason in words, nothing held that was not.
   const o = new ViewModel();
   o.apply(face({ type: "projects", items: null, current: null, problem: "Sign in to Arena to see your projects and put this session in one." }));
@@ -144,11 +162,18 @@ test("sessions: grouped by day, the current one marked, resume sends session_res
   await until(() => sent("session_resume").length === 1);
   assert.equal(sent("session_resume")[0].id, "s2");
   // The driver answers with a state of the other session: the list is asked again and the mark moves.
-  await until(async () => (await labels(f, "codeArena.sessions", (await f.kids("codeArena.sessions"))[1]).catch(() => [])).length >= 0 && sent("sessions").length >= 2);
+  await until(() => sent("sessions").length >= 2);
+  const marked = async () => {
+    const out = [];
+    for (const d of await f.kids("codeArena.sessions")) for (const k of await f.kids("codeArena.sessions", d)) { const i = f.item("codeArena.sessions", k); if (/current/.test(i.description)) out.push(i.label); }
+    return out.join();
+  };
+  await until(async () => (await marked()) === "Add tests");
   await f.cmds["codeArena.resumeSession"]("s2");
   assert.equal(sent("session_resume").length, 1, "the session now open is not resumed again");
   await f.cmds["codeArena.newSession"]();
   await until(() => sent("session_new").length === 1);
+  assert.deepEqual(f.out.lines.filter((l) => /failed/.test(l)), [], "no view threw");
 });
 
 test("sessions: no rename and no delete command, because the driver has none; search goes through the driver", async () => {
@@ -282,6 +307,7 @@ test("projects: the workspace folder and the Arena projects, the current one mar
   assert.equal(sent("project_set")[0].id, "p2");
   await until(async () => (await f.kids("codeArena.projects")).length >= 2 && f.bars[1].text.includes("Handbook"));
   assert.equal(f.trees["codeArena.projects"].view.description, "Handbook");
+  assert.deepEqual(f.out.lines.filter((l) => /failed/.test(l)), [], "no view threw");
 });
 
 test("projects: the status bar item shows the project, or asks for one", async () => {
@@ -308,9 +334,10 @@ test("the project gate: with none chosen the tree is empty (so the welcome shows
   assert.equal(f.posted.filter((m) => m.t === "gate").pop().text, GATE_TEXT);
   f.send({ t: "ready" });
   assert.equal(f.posted.filter((m) => m.t === "gate").pop().held, true, "a page that loads later is told too");
-  for (const type of ["send", "again", "plan_resume", "goal_set"]) f.send({ t: "out", line: JSON.stringify({ type, text: "hi", q: 1 }) });
+  const asking = ["send", "again", "goal_set", "goal_resume", "goal_next", "plan_review"];
+  for (const type of asking) f.send({ t: "out", line: JSON.stringify({ type, text: "hi", q: 1 }) });
   await sleep(150);
-  assert.deepEqual(reqs().filter((r) => ["send", "again", "plan_resume", "goal_set"].includes(r.type)), [], "nothing was written to the driver");
+  assert.deepEqual(reqs().filter((r) => asking.includes(r.type)), [], "nothing was written to the driver");
   assert.ok(f.warnings.includes(GATE_TEXT), "said in words");
   assert.ok(f.out.lines.some((l) => /no Arena project is chosen/.test(l)));
   // Lines that ask for no answer still pass.
@@ -347,6 +374,11 @@ test("a driver that refuses for want of a project, without saying so in state, h
   f.send({ t: "out", line: JSON.stringify({ type: "send", text: "again" }) });
   await sleep(100);
   assert.equal(sent("send").length, 1, "and the next is not written");
+  // The program then says its state at rest (a mode change here) without the field: the hold goes, the driver decides again.
+  f.send({ t: "out", line: '{"type":"mode","mode":"plan"}' });
+  await until(() => f.contexts["codeArena.projectHeld"] === false);
+  f.send({ t: "out", line: JSON.stringify({ type: "send", text: "third" }) });
+  await until(() => sent("send").length === 2);
 });
 
 test("project: new project asks for a name; Arena not letting one make any is said", async () => {
@@ -393,4 +425,52 @@ test("a command with no program running says so", async () => {
   await f.cmds["codeArena.chooseProject"]();
   await f.cmds["codeArena.chooseMode"]();
   assert.equal(f.contexts["codeArena.projectHeld"], false);
+});
+
+test("the status bar item says no project when the model needs none and none is chosen", async () => {
+  const { f } = await setup({ FAKE_PROJECT: "own" });
+  await until(() => f.bars[1]?.visible);
+  assert.equal(f.bars[1].text, "$(project) No project");
+  assert.doesNotMatch(f.bars[1].text, /\$\(warning\)/);
+  assert.equal(f.contexts["codeArena.projectHeld"], false);
+  f.send({ t: "out", line: JSON.stringify({ type: "send", text: "hi" }) });
+  await until(() => f.posted.some((m) => m.t === "in" && /"echo"/.test(m.line)), 3000);
+});
+
+test("Choose Project before the projects reply came waits for it, then lists them", async () => {
+  const { f, sent } = await setup({ FAKE_PROJECT: "held", FAKE_SLOW: "300" });
+  await until(() => f.contexts["codeArena.projectHeld"] === true);
+  f.answers.quick.push((items) => items[0]);
+  const choosing = f.cmds["codeArena.chooseProject"]();
+  await sleep(60);
+  assert.equal(f.quick.length, 0, "nothing shown yet, and no \"no projects\" said");
+  assert.deepEqual(f.warnings.filter((w) => /project/i.test(w)), []);
+  await choosing;
+  assert.deepEqual(f.quick[0].items.map((i) => i.label), ["Payments", "Handbook"]);
+  await until(() => sent("project_set").length === 1);
+});
+
+test("a tool's own settings show on its leaf, read only; every node of every tree has its own id", async () => {
+  const { f, sent } = await setup({ FAKE_PROJECT: "none" });
+  await until(() => f.contexts["codeArena.toolsState"] === "ok");
+  await until(() => sent("tool_settings").length >= 1);
+  const firstLeaf = async () => { const r = await f.kids("codeArena.tools"); const k = r[1] ? await f.kids("codeArena.tools", r[1]) : []; return k[0] ? f.item("codeArena.tools", k[0]).description : undefined; };
+  for (const t = Date.now(); (await firstLeaf()) === undefined && Date.now() - t < 5000;) await sleep(20);
+  await until(async () => (await f.kids("codeArena.tools")).length >= 6);
+  const roots = await f.kids("codeArena.tools");
+  const fns = (await f.kids("codeArena.tools", roots[1])).map((n) => f.item("codeArena.tools", n));
+  assert.deepEqual(fns.map((i) => [i.label, i.description]), [["read_file", "only reads"], ["run_shell", "as the mode says"]]);
+  const [gh] = await f.kids("codeArena.tools", (await f.kids("codeArena.tools", roots[2]))[0]);
+  const issues = f.item("codeArena.tools", gh);
+  assert.deepEqual([issues.description, issues.iconPath.id, issues.contextValue], ["off, asks first", "circle-slash", undefined]);
+  // Two identical hooks are two nodes: VS Code refuses a tree with the same id twice.
+  await until(async () => (await f.kids("codeArena.projects")).length >= 2);
+  await until(async () => (await f.kids("codeArena.sessions")).length >= 3);
+  for (const id of ["codeArena.tools", "codeArena.sessions", "codeArena.projects"]) {
+    const ids = [];
+    const walk = async (n) => { for (const k of await f.kids(id, n)) { ids.push(f.item(id, k).id); await walk(k); } };
+    await walk(undefined);
+    assert.ok(ids.length > 3, `${id}: ${ids.join(" ")}`);
+    assert.equal(new Set(ids).size, ids.length, `${id}: ${ids.join(" ")}`);
+  }
 });

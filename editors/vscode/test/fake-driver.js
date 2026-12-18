@@ -44,6 +44,7 @@ const off = new Set(["Arena's project"]);
 const projectField = () => {
   const p = process.env.FAKE_PROJECT;
   if (!p || p === "silent") return {};
+  if (p === "own") return { project: { needed: true, held: false, current: chosen } };
   return { project: { needed: p !== "none", held: p !== "none" && !chosen, current: chosen } };
 };
 const stateFields = () => ({ session, root: "proj", mode: permMode, running: false, ...projectField() });
@@ -69,9 +70,14 @@ function views(m) {
       { name: "docs", title: "Docs", url: "https://docs.test/mcp", state: "failed", tools: 0, error: "refused", next_try: null, protocol: null },
     ] }];
     case "servers_retry": return [{ type: "servers", key: null, items: [] }];
+    case "tool_settings": return [{ type: "tool_settings", key: null, tools: [
+      { name: "read_file", group: "Code Arena's own", enabled: true, asks: "never" },
+      { name: "run_shell", group: "Code Arena's own", enabled: true, asks: "mode" },
+      { name: "issues", group: "github", enabled: false, asks: "ask" },
+    ] }];
     case "plugins": return [{ type: "plugins", items: [{ name: "lint", version: "1.0", description: "Lints.", on: true, yours: true, project: false }] }];
     case "plugin_set": return [{ type: "plugins", items: [{ name: m.name, version: "1.0", description: "Lints.", on: m.on }] }];
-    case "hooks": return [{ type: "hooks", items: [{ event: "PreToolUse", command: "echo hi", from: "yours" }], trusted: null, waiting: [{ event: "Stop", command: "make", from: "project" }] }];
+    case "hooks": return [{ type: "hooks", items: [{ event: "PreToolUse", command: "echo hi", from: "yours" }, { event: "PreToolUse", command: "echo hi", from: "yours" }], trusted: null, waiting: [{ event: "Stop", command: "make", from: "project" }] }];
     case "fake_turn": return [{ type: m.on ? "turn_start" : "turn_end" }];
     case "mode": permMode = m.mode; return [{ type: "status", mode: permMode, running: false, ...projectField() }];
     case "projects": return [projectsReply()];
@@ -123,6 +129,7 @@ process.stdin.on("data", (d) => {
     if (m.type === "hello") { face({ type: "state", n: 1, ...(process.env.FAKE_VIEWS ? stateFields() : {}) }); continue; }
     if (process.env.FAKE_VIEWS) {
       if (process.env.FAKE_REQ_LOG) fs.appendFileSync(process.env.FAKE_REQ_LOG, line + "\n");
+      if (m.type === "projects" && process.env.FAKE_SLOW) { setTimeout(() => face(projectsReply()), Number(process.env.FAKE_SLOW)); continue; }
       const said = views(m);
       if (said) { said.forEach(face); continue; }
     }

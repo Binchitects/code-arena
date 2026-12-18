@@ -17,7 +17,7 @@ export type ToolNode =
   | { k: "server"; s: ServerItem; g?: ToolGroup }
   | { k: "fn"; name: string; group: string }
   | { k: "plugin"; p: PluginItem }
-  | { k: "hook"; h: HookItem; waiting: boolean }
+  | { k: "hook"; h: HookItem; waiting: boolean; i: number }
   | { k: "note"; text: string };
 
 /** What each permission mode lets the agent do without asking, in the words of the chat's own picker. */
@@ -149,9 +149,9 @@ export function toolKids(m: ViewModel, n: ToolNode): ToolNode[] {
         case "plugins":
           return (m.plugins ?? []).map((p): ToolNode => ({ k: "plugin", p }));
         case "hooks":
-          return (m.hooks?.items ?? []).map((h): ToolNode => ({ k: "hook", h, waiting: false }));
+          return (m.hooks?.items ?? []).map((h, i): ToolNode => ({ k: "hook", h, waiting: false, i }));
         case "waiting":
-          return (m.hooks?.waiting ?? []).map((h): ToolNode => ({ k: "hook", h, waiting: true }));
+          return (m.hooks?.waiting ?? []).map((h, i): ToolNode => ({ k: "hook", h, waiting: true, i }));
       }
       return [];
     case "group":
@@ -171,6 +171,8 @@ const CATEGORY: Record<string, { label: string; icon: string; tip: string }> = {
   hooks: { label: "Hooks", icon: "zap", tip: "Commands that run at a point of the session. Read only here." },
   waiting: { label: "Hooks waiting for trust", icon: "shield", tip: "The project's own hooks do not run until they are trusted. Trust them in Code Arena's chat." },
 };
+
+const ASKS: Record<string, string> = { ask: "asks first", allow: "never asks", never: "only reads", mode: "as the mode says" };
 
 const SERVER_ICON: Record<string, string> = { connected: "pass", connecting: "sync~spin", unavailable: "warning", failed: "error" };
 
@@ -210,8 +212,11 @@ export function toolItem(vs: Api, m: ViewModel, n: ToolNode): VS.TreeItem {
       return t;
     }
     case "fn": {
-      const t = mk(vs, n.name, "symbol-method");
+      // What the tool's own settings say, read only: a tool turned off by them, and how it asks.
+      const info = m.toolInfo[n.name];
+      const t = mk(vs, n.name, info && !info.enabled ? "circle-slash" : "symbol-method");
       t.id = `fn:${n.group}:${n.name}`;
+      if (info) t.description = [info.enabled ? "" : "off", ASKS[info.asks] ?? ""].filter(Boolean).join(", ");
       return t;
     }
     case "plugin": {
@@ -224,7 +229,7 @@ export function toolItem(vs: Api, m: ViewModel, n: ToolNode): VS.TreeItem {
     }
     case "hook": {
       const t = mk(vs, n.h.event, n.waiting ? "debug-pause" : "zap");
-      t.id = `hook:${n.waiting ? "w" : "r"}:${n.h.event}:${n.h.command}`;
+      t.id = `hook:${n.waiting ? "w" : "r"}:${n.i}`;
       t.description = n.h.command;
       t.tooltip = `${n.h.event}: ${n.h.command}${n.h.from ? `\nFrom ${n.h.from}` : ""}`;
       return t;

@@ -191,7 +191,7 @@ impl Area for Here {
                     json!({"type": "notice", "of": "project_put_session", "id": id,
                                   "text": said.unwrap_or_else(|e| e), "error": error}),
                 );
-                send(&out, projects_reply(&Asked::of(ctx.sh), "all", "").await);
+                send(&out, projects_after_a_change(ctx).await);
             }
             "project_new" => {
                 let name = m["name"].as_str().unwrap_or("").trim().to_string();
@@ -269,9 +269,14 @@ async fn tell_project(ctx: &mut Ctx<'_>, of: &str, said: Result<String, String>)
     let out = ctx.sh.out.clone();
     let error = said.is_err();
     notice(&out, of, &said.unwrap_or_else(|e| e), error);
+    send(&out, projects_after_a_change(ctx).await);
+}
+
+/// The projects said after one was set, made or put in: with whether the session's next message would be held.
+async fn projects_after_a_change(ctx: &Ctx<'_>) -> Value {
     let mut v = projects_reply(&Asked::of(ctx.sh), "all", "").await;
     v["held"] = json!(crate::projects::refusal(ctx.p).is_some());
-    send(&out, v);
+    v
 }
 
 /// What `state` and `status` say of the session's project: whether it needs one, whether its next message would be

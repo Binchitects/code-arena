@@ -58,7 +58,8 @@ with the editor's tree, icons and filter (type in a view to filter it).
   A session cannot be renamed or deleted here: the program has no such request.
 - **Tools**: the permission mode (click to change it; yolo asks first), the built-in tools, MCP servers with their
   state and tools (**Retry Server** for a failed one), other tool groups and plugins (the eye button turns one on or
-  off; a change made while an answer is written takes effect when it ends), and hooks (read only).
+  off; a change made while an answer is written takes effect when it ends). Each tool shows whether its own settings
+  turned it off and how it asks; hooks are read only.
 
 A program too old to send a list is said so in the view, with **Refresh**.
 

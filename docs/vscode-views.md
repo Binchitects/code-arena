@@ -6,6 +6,9 @@ the one addition is an optional `project` field.
 
 ## Audit (before the views)
 
+Native IDE column read from `crates/ca-native/src`: `sessions.rs`, `sessions_arena.rs` (no rename or delete there),
+`agent/tools_picker.rs` (`tools_set`), `tools_dialog.rs`, `mcp.rs`, `harness.rs`, `projects_view.rs`, `assistants.rs`.
+
 | | Native IDE (`crates/ca-native`) | Web page (`web/src`) | Extension before | Driver messages |
 |---|---|---|---|---|
 | Sessions | list, new, resume, fork, search, Arena chats | none in the vscode layout | none | `sessions`, `session_new`, `session_resume`, `session_fork`, `session_search`/`session_found`, `arena_chats` |
@@ -32,7 +35,7 @@ ask for no project.
 |---|---|---|---|
 | Projects | `projects` | `projects{items,current,suggested,problem,can_create}`, `state/status.project`, `project_needed`, `notice{of:project_*}` | `project_set{id}`, `project_new{name}` |
 | Sessions | `sessions` (after `state`, `turn_end`) | `sessions{items}`, `session_found` | `session_new`, `session_resume{id}`, `session_search{words}` |
-| Tools | `tools`, `servers`, `plugins`, `hooks` | the same names, `state/status.mode`, `turn_start`/`turn_end` | `tools_set{group,on}`, `servers_retry{name}`, `plugin_set{name,on}`, `mode{mode}` |
+| Tools | `tools`, `servers`, `plugins`, `hooks`, `tool_settings` | the same names, `state/status.mode`, `turn_start`/`turn_end` | `tools_set{group,on}`, `servers_retry{name}`, `plugin_set{name,on}`, `mode{mode}` |
 
 When the program is ready without the chat page open, the extension itself says `hello` (the driver answers the lists
 before it, which `ide_stdio_local` tests). A list not answered in 8 s is said to be unsent by the program (the view's
@@ -44,14 +47,29 @@ welcome content: an older program ignores a message it does not know).
   tree is then empty, so its welcome content shows with **Choose Project**; the status bar item warns.
 - The page gets `{t:"gate", held, text}`: its box and Send button are off and a line with a **Choose project** button
   shows. The button asks the host for the command by name (`chooseProject`), as the other buttons do.
-- The host does not write a request-starting line (`send`, `again`, `goal_set`, `goal_resume`, `goal_next`,
-  `plan_review`, `plan_resume`, `loop_add`) while held: it logs it, tells the page and shows a warning with a
-  **Choose Project** button. Lines such as `stop` and `answer` pass.
-- A driver that refuses without having said `project` (the field is absent): its `project_needed` holds the gate from
-  then on. The driver's own sentence, which names `/project N`, still shows in the thread; the editor's sentence is the
-  one in the warning and the page.
+- The host does not write a turn-starting line (`send`, `again`, `goal_set`, `goal_resume`, `goal_next`, `plan_review`:
+  a goal's and a plan review's words are said as the next turn, `ide_goal.rs`, `ide_plan.rs`) while held: it logs it,
+  tells the page and shows a warning with a **Choose Project** button. Lines such as `stop` and `answer` pass.
+- A driver that refuses without having said `project` (the field is absent): its `project_needed` holds the gate until
+  the next `state` or `status` (a model or session switch), which lets it go; the driver then decides again. The
+  driver's own sentence, which names `/project N`, still shows in the thread; the editor's sentence is the one in the
+  warning and the page.
+- The model decides: `held` is false for one of the person's own providers' models, and the `status` after a model
+  change says so (tested against the real program in `farzan_project.rs`).
 - Choosing: a Quick Pick of the non-archived Arena projects (the one suggested for the folder marked) then
   `project_set`. Signed out of Arena: the view lists the folder and says the driver's reason; nothing is held.
+
+## Tools: what is read only
+
+Each tool leaf shows what the tool's own settings say (`tool_settings`: off, and how it asks). It is not toggled here:
+`tool_settings_set` writes the person's settings file at a level and its effect on the other settings of that level was
+not checked. A tool group (an MCP server's, the Arena project's) and a plugin can be turned on and off, as the native IDE
+does (`tools_set`, `plugin_set`). Hooks and their trust are read only.
+
+## Cost
+
+Every `state` line is parsed once on the extension host (the page parses it too), up to 16 MiB; other lines are not
+parsed unless a view reads their kind (found by the first 64 characters, as `protocol.ts` does).
 
 ## Not verified
 

@@ -36,7 +36,7 @@ export interface Views {
 
 type Area = "projects" | "sessions" | "tools";
 /** The requests each list needs, by area. */
-const ASKS: Record<Area, string[]> = { projects: ["projects"], sessions: ["sessions"], tools: ["tools", "servers", "plugins", "hooks"] };
+const ASKS: Record<Area, string[]> = { projects: ["projects"], sessions: ["sessions"], tools: ["tools", "servers", "plugins", "hooks", "tool_settings"] };
 
 export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unknown }) => void): Views {
   const model = new ViewModel();
@@ -114,8 +114,12 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
     const held = ready && model.held;
     io.context("codeArena.projectHeld", held);
     if (ready && (model.needed || model.current)) {
-      bar.text = held ? "$(warning) Choose project" : `$(project) ${model.current?.name ?? ""}`;
-      bar.tooltip = held ? GATE_TEXT : `This session counts to the Arena project ${model.current?.name ?? ""}. Click to change it.`;
+      bar.text = held ? "$(warning) Choose project" : `$(project) ${model.current?.name ?? "No project"}`;
+      bar.tooltip = held
+        ? GATE_TEXT
+        : model.current
+          ? `This session counts to the Arena project ${model.current.name}. Click to change it.`
+          : "This session is in no Arena project, and the model it uses needs none. Click to choose one.";
       bar.backgroundColor = held && vs.ThemeColor ? new vs.ThemeColor("statusBarItem.warningBackground") : undefined;
       bar.show();
     } else bar.hide();
@@ -157,11 +161,13 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
     mark("projects", ["projects"]);
     mark("sessions", ["sessions"]);
     mark("tools", ["tools", "servers", "plugins", "hooks"]);
+    if (u.changed.has("toolinfo")) emitters.tools.fire(undefined);
     if (u.changed.has("mode")) emitters.tools.fire(undefined);
     // A line that says a list is stale: asked again once, however many arrive together.
     for (const a of u.ask) later(`ask:${a}`, 150, () => ask(a));
   };
 
+  let projectsWaiter: (() => void) | null = null;
   let foundWaiter: ((items: { id: string; seq: number; text: string }[]) => void) | null = null;
 
   const view: Views = {
@@ -173,6 +179,11 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
         const f = foundWaiter;
         foundWaiter = null;
         f(model.found?.items ?? []);
+      }
+      if (u.changed.has("projects") && projectsWaiter) {
+        const w = projectsWaiter;
+        projectsWaiter = null;
+        w();
       }
       onUpdate(u);
     },
@@ -188,6 +199,7 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
         model.reset();
         answered.projects = answered.sessions = answered.tools = false;
         foundWaiter = null;
+        projectsWaiter = null;
       }
       for (const a of ["projects", "sessions", "tools"] as const) {
         paintState(a);
@@ -237,10 +249,21 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
   const chooseProject = async (arg?: unknown): Promise<void> => {
     if (!needReady()) return;
     if (typeof arg === "string") return setProject(arg);
+    // Without a list in hand the reply is waited for (the first Choose Project can come before it); with one, it is shown
+    // at once and asked for again.
+    const had = model.projects?.items != null;
+    ask("projects");
+    if (!had) {
+      await new Promise<void>((resolve) => {
+        projectsWaiter = resolve;
+        later("choose", timeoutMs, resolve);
+      });
+      stop("choose");
+      projectsWaiter = null;
+    }
     const items = (model.projects?.items ?? []).filter((p) => !p.archived);
     if (items.length === 0) {
-      ask("projects");
-      void say(model.projects?.problem ?? "Code Arena has no Arena projects to list yet. Sign in to Arena, or make one with New Project.");
+      void say(model.projects?.problem ?? (model.projects ? "You have no Arena projects yet. Make one with New Project." : "Code Arena did not send your projects. Try again."));
       return;
     }
     const pick = await vs.window.showQuickPick(

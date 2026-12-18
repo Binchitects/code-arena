@@ -168,7 +168,7 @@ declare module "vscode" {
     ): Disposable;
     function createTreeView<T>(id: string, o: { treeDataProvider: TreeDataProvider<T>; showCollapseAll?: boolean }): TreeView<T>;
     function showQuickPick<T extends QuickPickItem>(
-      items: readonly T[],
+      items: readonly T[] | PromiseLike<readonly T[]>,
       o?: { placeHolder?: string; title?: string; matchOnDescription?: boolean; matchOnDetail?: boolean },
     ): PromiseLike<T | undefined>;
     function showInputBox(o?: { title?: string; prompt?: string; placeHolder?: string; value?: string }): PromiseLike<string | undefined>;
