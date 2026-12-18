@@ -89,7 +89,6 @@ async fn until(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
     }
 }
 
-
 async fn say(page: &mut Page, m: Value) {
     page.send(Message::text(m.to_string())).await.expect("send");
 }
@@ -143,7 +142,11 @@ async fn the_ide_offers_old_chats_in_state_puts_the_offer_away_and_brings_them_o
     // Bring over: the driver's report is counts, and says it once.
     say(&mut next, json!({"type": "legacy_import"})).await;
     let done = until(&mut next, |v| v["type"] == "legacy_done").await;
-    assert_eq!((done["imported"].as_u64(), done["messages"].as_u64(), done["dry_run"].as_bool()), (Some(4), Some(16), Some(false)), "{done}");
+    assert_eq!(
+        (done["imported"].as_u64(), done["messages"].as_u64(), done["dry_run"].as_bool()),
+        (Some(4), Some(16), Some(false)),
+        "{done}"
+    );
     let said = done["said"].as_str().expect("said");
     assert!(said.contains("Brought over 4 chats (16 messages)"), "{said}");
     assert!(!said.contains("synthetic") && !said.contains("/synthetic"), "{said}");
