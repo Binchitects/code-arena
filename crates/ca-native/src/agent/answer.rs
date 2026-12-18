@@ -333,10 +333,67 @@ pub fn time_tip(u: &Usage) -> Option<String> {
     })
 }
 
-/// The footer's tooltip: where the time went, then the tokens exactly.
+/// A short time as the speed words say it: "0.8 s", "3.2 s" under ten seconds, then as the chat says it.
+pub fn short_time(ms: u64) -> String {
+    if ms >= 10_000 { duration(ms) } else { format!("{:.1} s", ms as f64 / 1000.0) }
+}
+
+/// Tokens a second: "41 tok/s", "3.5 tok/s" under ten.
+pub fn speed_words(tok_s: f64) -> String {
+    let tenth = (tok_s * 10.0).round() / 10.0;
+    if tenth < 10.0 {
+        format!("{tenth:.1} tok/s").replace(".0 tok/s", " tok/s")
+    } else {
+        format!("{} tok/s", tok_s.round())
+    }
+}
+
+/// The speed's part of the footer: "41 tok/s · first token 0.8 s · thinking 3.2 s (1.1K)" (what was not measured is
+/// left out, so a session from before says nothing here).
+pub fn speed_parts(u: &Usage) -> Vec<String> {
+    let mut parts = Vec::new();
+    if let Some(t) = u.tok_s.filter(|t| *t > 0.0) {
+        parts.push(speed_words(t));
+    }
+    if let Some(f) = u.first_ms {
+        parts.push(format!("first token {}", short_time(f)));
+    }
+    let (time, count) = (u.think_ms.unwrap_or(0), u.think_tokens.unwrap_or(0));
+    if time > 0 || count > 0 {
+        let mut said = vec!["thinking".to_string()];
+        if time > 0 {
+            said.push(short_time(time));
+        }
+        if count > 0 {
+            said.push(format!("({})", tokens(count)));
+        }
+        parts.push(said.join(" "));
+    }
+    parts
+}
+
+/// What the speed was measured over, for the tooltip: "41 tok/s over 10 s of writing (410 tokens); the first token
+/// took 0.8 s on average". None when nothing was measured.
+pub fn speed_tip(u: &Usage) -> Option<String> {
+    let mut parts = Vec::new();
+    if let (Some(t), Some(ms), Some(n)) = (u.tok_s, u.gen_ms.filter(|m| *m > 0), u.gen_tokens.filter(|n| *n > 0)) {
+        parts.push(format!("{} over {} of writing ({} tokens)", speed_words(t), short_time(ms), thousands(n)));
+    }
+    if let Some(f) = u.first_ms {
+        parts.push(format!("the first token took {} on average", short_time(f)));
+    }
+    if let Some(r) = u.retries.filter(|r| *r > 0) {
+        parts.push(format!("{r} {} again", if r == 1 { "try" } else { "tries" }));
+    }
+    let said = parts.join("; ");
+    let mut chars = said.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect())
+}
+
+/// The footer's tooltip: where the time went, the speed, then the tokens exactly.
 pub fn footer_tip(u: &Usage) -> String {
     let tokens = (u.prompt + u.completion > 0).then(|| usage_tip(u));
-    time_tip(u).into_iter().chain(tokens).collect::<Vec<_>>().join("\n")
+    time_tip(u).into_iter().chain(speed_tip(u)).chain(tokens).collect::<Vec<_>>().join("\n")
 }
 
 /// A cost: "$0.012", "$1.25".
@@ -344,7 +401,8 @@ pub fn cost(c: f64) -> String {
     if c < 1.0 { format!("${c:.3}") } else { format!("${c:.2}") }
 }
 
-/// The footer's line after the copy button: "model · 12 s · 8.6K in (73% cached) · 1.2K out · $0.012".
+/// The footer's line after the copy button: "model · 12 s · 41 tok/s · first token 0.8 s · thinking 3.2 s (1.1K) ·
+/// 8.6K in (73% cached) · 1.2K out · $0.012".
 pub fn footer_line(model: &str, u: &Usage) -> String {
     let mut parts: Vec<String> = Vec::new();
     if !model.is_empty() {
@@ -353,6 +411,7 @@ pub fn footer_line(model: &str, u: &Usage) -> String {
     if u.ms > 0 {
         parts.push(duration(u.ms));
     }
+    parts.extend(speed_parts(u));
     if u.prompt + u.completion > 0 {
         parts.push(usage_line(u));
     }
@@ -783,6 +842,44 @@ mod tests {
         // A turn of the terminal's: its parts not measured, the whole alone.
         assert_eq!(footer_tip(&Usage { ms: 12_000, ..Usage::default() }), "Took 12 s");
         assert_eq!(time_tip(&Usage::default()), None);
+    }
+
+    #[test]
+    fn the_footer_says_the_speed_where_it_was_measured_and_nothing_where_it_was_not() {
+        let u = Usage {
+            prompt: 8_600,
+            cached: 6_278,
+            completion: 1_200,
+            ms: 12_000,
+            tok_s: Some(41.0),
+            first_ms: Some(800),
+            think_ms: Some(3_200),
+            think_tokens: Some(1_100),
+            gen_ms: Some(10_000),
+            gen_tokens: Some(410),
+            ..Usage::default()
+        };
+        assert_eq!(
+            footer_line("qwen", &u),
+            "qwen \u{b7} 12 s \u{b7} 41 tok/s \u{b7} first token 0.8 s \u{b7} thinking 3.2 s (1.1K) \u{b7} 8.6K in (73% cached) \u{b7} 1.2K out"
+        );
+        assert_eq!(
+            speed_tip(&u).as_deref(),
+            Some("41 tok/s over 10 s of writing (410 tokens); the first token took 0.8 s on average")
+        );
+        assert!(footer_tip(&u).contains("41 tok/s over 10 s"));
+        // Sessions from before, and turns that measured nothing: as the footer was.
+        let before = Usage { prompt: 900, completion: 40, ms: 65_000, ..Usage::default() };
+        assert_eq!(footer_line("qwen", &before), "qwen \u{b7} 1 min 5 s \u{b7} 900 in \u{b7} 40 out");
+        assert_eq!(speed_tip(&before), None);
+        // Each part alone.
+        assert_eq!(footer_line("", &Usage { first_ms: Some(12_000), ..Usage::default() }), "first token 12 s");
+        assert_eq!(footer_line("", &Usage { think_tokens: Some(500), ..Usage::default() }), "thinking (500)");
+        assert_eq!(footer_line("", &Usage { think_ms: Some(400), ..Usage::default() }), "thinking 0.4 s");
+        assert_eq!(speed_words(3.46), "3.5 tok/s");
+        assert_eq!(speed_words(9.96), "10 tok/s");
+        assert_eq!(speed_words(120.4), "120 tok/s");
+        assert_eq!(speed_tip(&Usage { retries: Some(2), ..Usage::default() }).as_deref(), Some("2 tries again"));
     }
 
     /// The last answer's thinking, how long it took, and its footer's line.

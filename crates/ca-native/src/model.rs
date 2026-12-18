@@ -248,6 +248,15 @@ pub struct Usage {
     pub tools_ms: Option<u64>,
     pub wait_ms: Option<u64>,
     pub cost: Option<f64>,
+    /// The speed of the model's calls, where they measured it (sessions from before have none): the wait for the
+    /// first token (by call), tokens a second, the thinking's time and tokens, and what the speed was measured over.
+    pub first_ms: Option<u64>,
+    pub tok_s: Option<f64>,
+    pub think_ms: Option<u64>,
+    pub think_tokens: Option<u64>,
+    pub gen_ms: Option<u64>,
+    pub gen_tokens: Option<u64>,
+    pub retries: Option<u64>,
 }
 
 impl Usage {
@@ -262,6 +271,13 @@ impl Usage {
             tools_ms: v["tools_ms"].as_u64(),
             wait_ms: v["wait_ms"].as_u64(),
             cost: v["cost"].as_f64(),
+            first_ms: v["first_ms"].as_u64(),
+            tok_s: v["tok_s"].as_f64(),
+            think_ms: v["think_ms"].as_u64(),
+            think_tokens: v["think_tokens"].as_u64(),
+            gen_ms: v["gen_ms"].as_u64(),
+            gen_tokens: v["gen_tokens"].as_u64(),
+            retries: v["retries"].as_u64(),
         })
     }
 }
@@ -564,6 +580,13 @@ mod tests {
         let split = Usage::from_json(&json!({"ms": 10_000, "tools_ms": 6_000, "wait_ms": 5_000})).expect("usage");
         assert_eq!((split.tools_ms, split.wait_ms), (Some(6_000), Some(5_000)));
         assert_eq!((want.tools_ms, want.wait_ms), (None, None), "not measured: none, not 0");
+        assert_eq!((want.first_ms, want.tok_s, want.think_ms), (None, None, None), "a session from before");
+        let fast = Usage::from_json(&json!({"first_ms": 800, "tok_s": 41.0, "think_ms": 3200, "think_tokens": 1100}))
+            .expect("usage");
+        assert_eq!(
+            (fast.first_ms, fast.tok_s, fast.think_ms, fast.think_tokens),
+            (Some(800), Some(41.0), Some(3200), Some(1100))
+        );
         assert_eq!(Rated::from_json(&json!(true)), Some(Rated { up: true, ..Rated::default() }));
         let down = json!({"up": false, "reason": "wrong", "comment": "too short", "share": true});
         let whole = Rated { up: false, reason: Some("wrong".into()), comment: "too short".into(), share: true };

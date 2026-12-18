@@ -77,6 +77,7 @@ mod schedules;
 mod servers;
 mod session;
 mod session_tools;
+mod stats;
 mod statusline;
 mod ui;
 mod web_fetch;
@@ -193,6 +194,12 @@ enum Command {
     Chat {
         /// A message to start with.
         prompt: Option<String>,
+    },
+    /// What your turns cost in time and tokens and how fast the model was, from the sessions kept on this machine:
+    /// [--project DIR] [--since 7d|12h|2w|2026-12-01] [--json | --csv]. Nothing is sent anywhere.
+    Stats {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// Prompts Code Arena runs on its own, on a schedule: add NAME (--every 2h [--at 09:00] | --cron "0 9 * * 1-5") [--mode M] PROMPT…, list,
     /// run NAME, stop NAME (its run, whichever process runs it), on NAME, off NAME, logs NAME [RUN] (a run's output),
@@ -464,6 +471,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Logout { provider: None }) => account::logout(&app).await.map(|()| 0),
         Some(Command::Models) => account::models(&app).await.map(|()| 0),
         Some(Command::Doctor) => account::doctor(&app, cli_common.cwd.as_deref()).await.map(|()| 0),
+        Some(Command::Stats { args }) => stats::command(&app, &args),
         Some(Command::Schedule { args }) => {
             let cwd = std::env::current_dir()?;
             // A timer of the system's goes in the system's own home, whatever CODE_ARENA_HOME says.

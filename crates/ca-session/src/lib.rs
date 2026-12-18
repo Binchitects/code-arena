@@ -373,6 +373,25 @@ pub struct Summary {
     pub turns: i64,
 }
 
+/// Which turns the stats read: a folder's, a session's, those since a time (milliseconds since the epoch).
+#[derive(Debug, Clone, Default)]
+pub struct StatsFilter {
+    pub folder: Option<String>,
+    pub session: Option<String>,
+    pub since: Option<i64>,
+}
+
+/// One turn's stored usage, with where it belongs and when it was written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnUsage {
+    pub session: String,
+    pub folder: String,
+    /// The session's model now; the usage's own `model` says the turn's.
+    pub model: String,
+    pub at: i64,
+    pub usage: serde_json::Value,
+}
+
 /// A message by its place in the session (from 0, never changed by a compaction) and the turn it is in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stored {
@@ -683,6 +702,54 @@ impl Store {
             out.insert(seq, serde_json::from_str(&usage)?);
         }
         Ok(out)
+    }
+
+    /// What every turn of the store used, for the stats: each turn's stored usage (on its last answer, or on its
+    /// request when the model said nothing) with the session and folder it belongs to and when it was written.
+    /// A fork's turns from before its cut are its parent's, not counted again. Oldest first.
+    pub fn turn_usages(&self, filter: &StatsFilter) -> Result<Vec<TurnUsage>> {
+        let mut q = self.db.prepare(
+            "SELECT m.session, s.folder, s.model, m.at, m.usage, m.details FROM messages m
+               JOIN sessions s ON s.id = m.session
+             WHERE (m.usage IS NOT NULL OR (m.role = 'user' AND m.details LIKE '%\"usage\"%'))
+               AND (s.parent IS NULL OR m.seq >= s.parent_seq)
+               AND (?1 IS NULL OR s.folder = ?1) AND (?2 IS NULL OR m.session = ?2) AND m.at >= ?3
+             ORDER BY m.at, m.session, m.seq",
+        )?;
+        let rows = q.query_map(params![filter.folder, filter.session, filter.since.unwrap_or(0)], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (session, folder, model, at, usage, details) = row?;
+            // A stored usage that cannot be read is left out: a count of the rest is still right.
+            let usage = usage.and_then(|u| serde_json::from_str::<serde_json::Value>(&u).ok()).or_else(|| {
+                details.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok()?.get("usage").cloned())
+            });
+            if let Some(usage) = usage.filter(serde_json::Value::is_object) {
+                out.push(TurnUsage { session, folder, model, at, usage });
+            }
+        }
+        Ok(out)
+    }
+
+    /// How many calls of tools the sessions made (a result message each), within the filter.
+    pub fn tool_calls(&self, filter: &StatsFilter) -> Result<u64> {
+        let n: i64 = self.db.query_row(
+            "SELECT COUNT(*) FROM messages m JOIN sessions s ON s.id = m.session
+             WHERE m.role = 'tool' AND (s.parent IS NULL OR m.seq >= s.parent_seq)
+               AND (?1 IS NULL OR s.folder = ?1) AND (?2 IS NULL OR m.session = ?2) AND m.at >= ?3",
+            params![filter.folder, filter.session, filter.since.unwrap_or(0)],
+            |r| r.get(0),
+        )?;
+        Ok(n.max(0) as u64)
     }
 
     /// The person's rating of the answer kept as message `seq` (`{up, reason?, comment?, share?}`; none: taken
@@ -1736,6 +1803,34 @@ mod tests {
         assert_eq!(kept[&3], used);
         let fork = s.fork(&id, None).expect("fork");
         assert_eq!(s.usages(&fork, 0).expect("usages")[&3], used);
+    }
+
+    #[test]
+    fn the_stats_read_each_turns_usage_by_folder_and_time_and_count_a_forks_inherited_turns_once() {
+        let s = Store::in_memory().expect("store");
+        let a = s.create("/w", "m", "ask").expect("a");
+        let r = s.append(&a, &Message::user("q"), true).expect("user");
+        s.append(&a, &Message::assistant("a"), false).expect("assistant");
+        s.set_usage(&a, r, &serde_json::json!({"ms": 4000, "completion": 10})).expect("usage");
+        // A turn the model said nothing in keeps its usage with its request.
+        let r2 = s.append(&a, &Message::user("q2"), true).expect("user");
+        let mut f = serde_json::Map::new();
+        f.insert("usage".into(), serde_json::json!({"ms": 900}));
+        s.merge_details(&a, r2, &f).expect("details");
+        let other = s.create("/x", "m", "ask").expect("other");
+        let r3 = s.append(&other, &Message::user("q"), true).expect("user");
+        s.append(&other, &Message::assistant("a"), false).expect("assistant");
+        s.set_usage(&other, r3, &serde_json::json!({"ms": 1})).expect("usage");
+        let all = s.turn_usages(&StatsFilter::default()).expect("all");
+        assert_eq!(all.len(), 3);
+        let only = s.turn_usages(&StatsFilter { folder: Some("/w".into()), ..Default::default() }).expect("folder");
+        assert_eq!(only.iter().map(|t| t.usage["ms"].as_u64()).collect::<Vec<_>>(), [Some(4000), Some(900)]);
+        let future = StatsFilter { since: Some(i64::MAX), ..Default::default() };
+        assert!(s.turn_usages(&future).expect("since").is_empty());
+        // A fork's copy of the first turn is the parent's: not counted twice.
+        let fork = s.fork(&a, None).expect("fork");
+        assert_eq!(s.turn_usages(&StatsFilter::default()).expect("all").len(), 3);
+        assert!(s.turn_usages(&StatsFilter { session: Some(fork), ..Default::default() }).expect("fork").is_empty());
     }
 
     #[test]

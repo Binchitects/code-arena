@@ -3,6 +3,7 @@
 pub mod fim;
 mod gateway;
 pub mod limits;
+pub mod metrics;
 pub mod overflow;
 pub mod providers;
 pub mod route;

@@ -1664,6 +1664,10 @@ pub fn end_turn(store: &Store, session: &str, ended: Ended<'_>) -> Option<i64> {
 /// either way. A turn that kept no request (a hook blocked it, or it was stopped before) keeps nothing: the answer
 /// before it is another turn's.
 pub fn keep_usage(store: &Store, session: &str, request: Option<i64>, usage: &serde_json::Value) {
+    // The speed its calls measured (the first token, tokens a second, thinking) goes with it, as optional fields.
+    let mut usage = usage.clone();
+    ca_llm::metrics::take(session).put(&mut usage);
+    let usage = &usage;
     let Some(request) = request else { return };
     if store.set_usage(session, request, usage).unwrap_or(false) {
         return;
