@@ -633,8 +633,11 @@ fn a_stop_finds_a_run_in_each_state_and_changes_only_one_that_runs() {
         assert!(!stop_file(&runs_dir, "20261201-090000.000").exists(), "{o:?}: nothing is left asking");
     }
     // Marked running, its runner and its session gone (with and without a session started): nothing runs, so a stop
-    // finds nothing to stop, and the sweep records it interrupted.
-    for pid in [None, Some(Proc { pid: u32::MAX, start: Some(1) })] {
+    // finds nothing to stop, and the sweep records it interrupted. Only where processes are looked at (Linux, macOS):
+    // on Windows `Proc::alive` is None by design, so a run counts as live for STALE_SECS after it started and a
+    // missing process cannot be told from a live one.
+    let looked_at = Proc { pid: u32::MAX, start: Some(1) }.alive().is_some();
+    for pid in [None, Some(Proc { pid: u32::MAX, start: Some(1) })].into_iter().filter(|_| looked_at) {
         let r = Run {
             runner: Proc { pid: u32::MAX, start: Some(1) },
             pid,
