@@ -10,7 +10,7 @@ import { Asked, type Mode, modeOf } from "./mode.ts";
 import { listedModels } from "./models.ts";
 import type { Info } from "./model-menu.ts";
 import { PLAN_REPLIES, planReply } from "./replies.ts";
-import { type Status, VsCodeTransport, toHost, changeOf, inVsCode, onStatus, revertedNote } from "./host.ts";
+import { type Gate, type Status, VsCodeTransport, toHost, changeOf, inVsCode, onStatus, revertedNote } from "./host.ts";
 
 export type { Item, Tool };
 export { lastOfQuestion, lastOfTurn } from "./thread.ts";
@@ -121,6 +121,9 @@ export const vscode = inVsCode();
 
 /** What the extension host says of the driver (starting, ready, dropped, refused, nofolder, nocli) and its words. */
 export const [hostStatus, setHostStatus] = createSignal<Status>({ state: "starting", text: "" });
+
+/** Whether the editor holds requests back until an Arena project is chosen (vscode mode), and the words for it. */
+export const [projectGate, setProjectGate] = createSignal<Gate>({ held: false, text: "" });
 
 /** The words of a revert, by the call whose change it was (vscode mode). */
 export const [reverted, setReverted] = createStore<Record<string, { text: string; ok: boolean }>>({});
@@ -376,6 +379,7 @@ function connectVsCode(): void {
   host = new VsCodeTransport(api, window, {
     message: onMessage,
     insert: (text) => inserts.forEach((f) => f(text)),
+    gate: setProjectGate,
     status: (s) => {
       setHostStatus(s);
       const d = onStatus(was, s.state);

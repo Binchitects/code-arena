@@ -340,3 +340,12 @@
 
 .changes { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0; font-size: 12px; }
 .changes .link { background: none; border: 0; padding: 0; color: var(--vscode-textLink-foreground, inherit); cursor: pointer; text-decoration: underline; font: inherit; }
+
+/* No Arena project chosen yet: the box is off and this line says why, with the button that fixes it. */
+:root[data-host="vscode"] .gate {
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--warning);
+  border-radius: 4px;
+  color: var(--text);
+}

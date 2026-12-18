@@ -7,6 +7,8 @@ const FAKE = path.join(__dirname, "fake-driver.js");
 function fakeVscode(opts = {}) {
   const cmds = {}, listeners = {}, posted = [], warnings = [], executed = [], errors = [], updates = [], opened = [], contexts = {};
   const tree = { description: undefined };
+  const trees = {}, bars = [], quick = [], inputs = [], answers = { quick: [], input: [], warn: [] };
+  class Emitter { constructor() { const fns = []; this.fns = fns; this.event = (fn) => { fns.push(fn); return { dispose() {} }; }; } fire(d) { fns.slice().forEach((f) => f(d)); } dispose() {} }
   const msgHandlers = [];
   const out = { lines: [], appendLine(s) { this.lines.push(s); }, show() { this.shown = true; }, dispose() {} };
   const bar = { text: "", visible: false, show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} };
@@ -19,16 +21,27 @@ function fakeVscode(opts = {}) {
     languages: { getDiagnostics: () => [], onDidChangeDiagnostics: none },
     StatusBarAlignment: { Left: 1, Right: 2 },
     ThemeColor: class { constructor(id) { this.id = id; } },
+    ThemeIcon: class { constructor(id) { this.id = id; } },
+    TreeItem: class { constructor(label, collapsibleState = 0) { this.label = label; this.collapsibleState = collapsibleState; } },
+    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+    EventEmitter: Emitter,
     ConfigurationTarget: { Global: 1, Workspace: 2 },
     env: { openExternal: async (u) => { opened.push(String(u)); return true; } },
     Uri: { parse: (v) => ({ fsPath: v, toString: () => v }), file: uri, joinPath: (b, ...p) => uri(path.join(b.fsPath, ...p)) },
     window: {
       createOutputChannel: () => out,
-      showWarningMessage: async (m) => { warnings.push(m); return undefined; },
+      showWarningMessage: async (m, ...items) => { warnings.push(m); return answers.warn.length ? answers.warn.shift() : undefined; },
+      showQuickPick: async (items, o) => { quick.push({ items, o }); const a = answers.quick.shift(); return a ? a(items) : undefined; },
+      showInputBox: async (o) => { inputs.push(o); return answers.input.shift(); },
       showErrorMessage: async (m, ...items) => { errors.push({ m, items }); return opts.errorAnswer; },
       showOpenDialog: async () => opts.picked,
-      createTreeView: (id, o) => { vs.treeView = { id, o }; return Object.assign(tree, { dispose() {} }); },
-      createStatusBarItem: () => bar,
+      createTreeView: (id, o) => {
+        const t = id === "codeArena.problem" ? tree : { description: undefined };
+        trees[id] = { id, o, view: t };
+        if (id === "codeArena.problem") vs.treeView = { id, o };
+        return Object.assign(t, { dispose() {} });
+      },
+      createStatusBarItem: () => { if (bars.length === 0) { bars.push(bar); return bar; } const b = { text: "", visible: false, show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} }; bars.push(b); return b; },
       activeTextEditor: undefined, onDidChangeActiveTextEditor: none, onDidChangeTextEditorSelection: none,
       tabGroups: { all: [], onDidChangeTabs: none },
       registerWebviewViewProvider: (id, p, o) => { vs.registered = { id, o }; provider = p; return { dispose() {} }; },
@@ -53,7 +66,10 @@ function fakeVscode(opts = {}) {
     onDidReceiveMessage: (fn) => { msgHandlers.push(fn); return { dispose() {} }; },
   };
   const view = { webview, visible: true, onDidDispose: () => ({}), onDidChangeVisibility: () => ({}) };
-  return { vs, cmds, listeners, posted, warnings, out, bar, view, executed, errors, updates, opened, contexts, tree, webview, send: (m) => msgHandlers.forEach((f) => f(m)), resolve: () => provider.resolveWebviewView(view), cfg };
+  /** The children of a tree view's node (or its roots), as the editor asks the provider. */
+  const kids = async (id, n) => trees[id].o.treeDataProvider.getChildren(n);
+  const item = (id, n) => trees[id].o.treeDataProvider.getTreeItem(n);
+  return { trees, bars, quick, inputs, answers, kids, item, vs, cmds, listeners, posted, warnings, out, bar, view, executed, errors, updates, opened, contexts, tree, webview, send: (m) => msgHandlers.forEach((f) => f(m)), resolve: () => provider.resolveWebviewView(view), cfg };
 }
 
 function deps(extra = {}) {

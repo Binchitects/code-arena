@@ -135,3 +135,20 @@ test("each failed state has a message panel with the buttons that fit; the other
   assert.equal(panelOf({ state: "crashed", text: "it stopped (exit 3)" })?.text, "it stopped (exit 3)");
   for (const s of ["nofolder", "nocli", "silent", "crashed", "refused"]) assert.equal(panelOf({ state: s, text: "" })!.actions.filter((a) => a.primary).length, 1);
 });
+
+test("the host's gate (no Arena project chosen) reaches the page, and only a real one does", () => {
+  const got: unknown[] = [];
+  let fire: (e: { data: unknown }) => void = () => {};
+  new VsCodeTransport(
+    { postMessage: () => {} },
+    { addEventListener: (_k, f) => void (fire = f) },
+    { message: () => {}, status: () => {}, gate: (g) => void got.push(g) },
+  );
+  fire({ data: { t: "gate", held: true, text: "Choose an Arena project first." } });
+  fire({ data: { t: "gate", held: false } });
+  fire({ data: { t: "gate", held: "yes", text: "x" } });
+  fire({ data: { t: "gate", text: "x" } });
+  assert.deepEqual(got, [{ held: true, text: "Choose an Arena project first." }, { held: false, text: "" }]);
+  // The button asks the host for the command by name, not by id.
+  assert.deepEqual(toHost.command("chooseProject"), { t: "command", id: "chooseProject" });
+});

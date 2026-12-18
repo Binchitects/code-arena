@@ -33,6 +33,62 @@ const client = process.env.FAKE_CLIENT || process.argv[process.argv.indexOf("--c
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
 const face = (o) => out({ to_face: 1, ...o });
 process.stderr.write(`args=${process.argv.slice(2).join(" ")} cwd=${process.cwd()}\n`);
+// FAKE_VIEWS=1: answers the editor's list requests (sessions, tools, servers, plugins, hooks, projects) as the real driver
+// shapes them. FAKE_PROJECT: held | chosen | none | (unset: an older driver that says nothing of a project).
+// FAKE_REQ_LOG names a file that gets every request line. FAKE_VIEWS=old: none of that (unknown types are echoed).
+let session = "s1";
+let chosen = process.env.FAKE_PROJECT === "chosen" ? { id: "p1", name: "Payments" } : null;
+let permMode = "ask";
+const off = new Set(["Arena's project"]);
+const projectField = () => {
+  const p = process.env.FAKE_PROJECT;
+  if (!p) return {};
+  return { project: { needed: p !== "none", held: p !== "none" && !chosen, current: chosen } };
+};
+const stateFields = () => ({ session, root: "proj", mode: permMode, running: false, ...projectField() });
+const toolGroups = () => [
+  { id: "Code Arena's own", title: "Code Arena's own", description: "Always on.", on: true, locked: true, ask_first: false, functions: ["read_file", "run_shell"], loaded: true },
+  { id: "github", title: "GitHub", description: "Issues.", on: !off.has("github"), locked: false, ask_first: true, functions: ["issues"], loaded: true },
+  { id: "Arena's project", title: "Arena's project", description: "The plan.", on: !off.has("Arena's project"), locked: false, ask_first: true, functions: ["project_plan"], loaded: true },
+];
+function views(m) {
+  switch (m.type) {
+    case "sessions": return [{ type: "sessions", items: [
+      { id: "s1", title: "Fix the build", days: 0, messages: 4, chat: false, unsent: false, current: session === "s1" },
+      { id: "s2", title: "Add tests", days: 1, messages: 2, chat: true, unsent: false, current: session === "s2" },
+      { id: "s3", title: "", days: 40, messages: 0, chat: false, unsent: false, current: false },
+    ] }];
+    case "session_new": session = "s9"; return [{ type: "state", n: 2, ...stateFields() }];
+    case "session_resume": session = m.id; return [{ type: "state", n: 2, ...stateFields() }];
+    case "session_search": return [{ type: "session_found", words: m.words, items: [{ id: "s2", seq: 3, text: `we ${m.words} here` }] }];
+    case "tools": return [{ type: "tools", key: m.key ?? null, groups: toolGroups() }];
+    case "tools_set": if (m.on) off.delete(m.group); else off.add(m.group); return [{ type: "tools", key: m.group, group: m.group, groups: toolGroups() }];
+    case "servers": return [{ type: "servers", key: null, items: [
+      { name: "github", title: "GitHub", url: "https://gh.test/mcp", state: "connected", tools: 1, error: null, next_try: null, protocol: "2025-06-18" },
+      { name: "docs", title: "Docs", url: "https://docs.test/mcp", state: "failed", tools: 0, error: "refused", next_try: null, protocol: null },
+    ] }];
+    case "servers_retry": return [{ type: "servers", key: null, items: [] }];
+    case "plugins": return [{ type: "plugins", items: [{ name: "lint", version: "1.0", description: "Lints.", on: true, yours: true, project: false }] }];
+    case "plugin_set": return [{ type: "plugins", items: [{ name: m.name, version: "1.0", description: "Lints.", on: m.on }] }];
+    case "hooks": return [{ type: "hooks", items: [{ event: "PreToolUse", command: "echo hi", from: "yours" }], trusted: null, waiting: [{ event: "Stop", command: "make", from: "project" }] }];
+    case "mode": permMode = m.mode; return [{ type: "status", mode: permMode, running: false, ...projectField() }];
+    case "projects": return [projectsReply()];
+    case "project_set": chosen = m.id === "none" ? null : { id: m.id, name: m.id === "p1" ? "Payments" : "Handbook" };
+      return [{ type: "notice", of: "project_set", text: "ok", error: false }, { ...projectsReply(), held: process.env.FAKE_PROJECT !== "none" && !chosen }];
+    case "project_new": chosen = { id: "p7", name: m.name }; return [{ type: "notice", of: "project_new", text: "made", error: false }, { ...projectsReply(), held: false }];
+    case "send": case "again":
+      if (process.env.FAKE_PROJECT && process.env.FAKE_PROJECT !== "none" && !chosen) {
+        return [{ type: "refused", of: "send", reason: "Pick a Farzan project for this session first" }, { type: "project_needed", text: "Pick a Farzan project for this session first" }];
+      }
+      return null;
+    default: return null;
+  }
+}
+const projectsReply = () => ({ type: "projects", scope: "all", query: "", items: [
+  { id: "p1", name: "Payments", description: "The API", global: false, archived: false, role: "owner", mine: true },
+  { id: "p2", name: "Handbook", description: "", global: true, archived: false, role: "member", mine: false },
+  { id: "p3", name: "Old", description: "", global: false, archived: true, role: "owner", mine: true },
+], current: chosen, suggested: "p2", problem: null, can_create: true, can_global: false });
 let buf = "";
 let got = false;
 let can = [];
@@ -61,7 +117,12 @@ process.stdin.on("data", (d) => {
       continue;
     }
     if (m.type === "quit" && mode !== "deaf") process.exit(0);
-    if (m.type === "hello") { face({ type: "state", n: 1 }); continue; }
+    if (m.type === "hello") { face({ type: "state", n: 1, ...(process.env.FAKE_VIEWS ? stateFields() : {}) }); continue; }
+    if (process.env.FAKE_VIEWS) {
+      if (process.env.FAKE_REQ_LOG) fs.appendFileSync(process.env.FAKE_REQ_LOG, line + "\n");
+      const said = views(m);
+      if (said) { said.forEach(face); continue; }
+    }
     if (m.type === "editor_mcp" || m.type === "editor_mcp_resolve") {
       if (process.env.FAKE_MCP_LOG) fs.appendFileSync(process.env.FAKE_MCP_LOG, JSON.stringify({ type: m.type, id: m.id, can }) + "\n");
       if (client !== "vscode" || !can.includes("mcp")) { face({ type: "notice", text: `Only an editor client can send ${m.type}` }); continue; }

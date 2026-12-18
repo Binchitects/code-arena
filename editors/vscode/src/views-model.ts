@@ -1,0 +1,303 @@
+// What the Projects, Sessions and Tools views know of the driver, read from its lines. Pure: no Node, no VS Code.
+//
+// Only the few kinds below are parsed, and only after the same head test `protocol.ts` uses; every other line is
+// passed over without being read. A field a driver does not send leaves the model as it was (an older driver says
+// no `project`, so no project is ever asked for here).
+
+const HEAD = 64;
+const TYPE_RE = /^\{\s*(?:"to_face"\s*:\s*\d{1,9}\s*,\s*)?"type"\s*:\s*"([a-z_]+)"/;
+/** Lines this large are not parsed for a view (a `state` with a very long thread is the page's to read). */
+const MAX_PARSE = 16 * 1024 * 1024;
+
+const WATCHED = new Set(["state", "status", "projects", "sessions", "tools", "servers", "plugins", "hooks", "turn_start", "turn_end", "project_needed", "notice", "session_found"]);
+
+/** The kind of a driver line when a view reads it, else null. */
+export function watchedType(line: string): string | null {
+  const m = TYPE_RE.exec(line.slice(0, HEAD));
+  return m && WATCHED.has(m[1]) ? m[1] : null;
+}
+
+export type Kind = "gate" | "projects" | "sessions" | "tools" | "servers" | "plugins" | "hooks" | "mode" | "found";
+
+/** What a line tells the views: which data changed, and what to ask the driver for again. */
+export interface Update {
+  changed: Set<Kind>;
+  ask: Set<"projects" | "sessions">;
+}
+
+export interface Named {
+  id: string;
+  name: string;
+}
+export interface ProjectItem extends Named {
+  description: string;
+  global: boolean;
+  archived: boolean;
+  mine: boolean;
+}
+export interface SessionItem {
+  id: string;
+  title: string;
+  days: number;
+  messages: number;
+  chat: boolean;
+  current: boolean;
+}
+export interface ToolGroup {
+  id: string;
+  title: string;
+  description: string;
+  on: boolean;
+  locked: boolean;
+  askFirst: boolean;
+  functions: string[];
+  loaded: boolean;
+}
+export interface ServerItem {
+  name: string;
+  title: string;
+  state: "connecting" | "connected" | "unavailable" | "failed";
+  tools: number;
+  error: string | null;
+}
+export interface PluginItem {
+  name: string;
+  version: string;
+  description: string;
+  on: boolean;
+}
+export interface HookItem {
+  event: string;
+  command: string;
+  from: string;
+}
+export interface Found {
+  id: string;
+  seq: number;
+  text: string;
+}
+
+const str = (v: unknown, d = ""): string => (typeof v === "string" ? v : d);
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const obj = (v: unknown): Record<string, unknown> => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+
+function named(v: unknown): Named | null {
+  const o = obj(v);
+  return typeof o.id === "string" && o.id !== "" ? { id: o.id, name: str(o.name) || o.id } : null;
+}
+
+/** The permission modes, as the page's own picker lists them. */
+export const MODES = ["ask", "auto-edit", "plan", "yolo"] as const;
+
+/** The messages that start a model request; none is written to the driver while a project is held. */
+export const REQUEST_TYPES = new Set(["send", "again", "goal_set", "goal_resume", "goal_next", "plan_review", "plan_resume", "loop_add"]);
+
+/** Said when a request is not sent for want of a project. */
+export const GATE_TEXT = "Choose an Arena project first. Nothing is asked of Arena's models until this session is in one.";
+
+const hookList = (v: unknown): HookItem[] =>
+  arr(v).flatMap((x) => {
+    const o = obj(x);
+    return typeof o.event === "string" ? [{ event: o.event, command: str(o.command), from: str(o.from) }] : [];
+  });
+
+export class ViewModel {
+  /** The driver says what the session's project is (an older one does not: then nothing is held back here). */
+  gateKnown = false;
+  needed = false;
+  held = false;
+  current: Named | null = null;
+  projects: { items: ProjectItem[] | null; problem: string | null; suggested: string | null; canCreate: boolean } | null = null;
+  sessions: SessionItem[] | null = null;
+  found: { words: string; items: Found[] } | null = null;
+  tools: ToolGroup[] | null = null;
+  servers: ServerItem[] | null = null;
+  plugins: PluginItem[] | null = null;
+  hooks: { items: HookItem[]; waiting: HookItem[] } | null = null;
+  mode = "";
+  running = false;
+  session = "";
+  folder = "";
+
+  /** Forgets what a driver said (it ended; a new one is asked again). */
+  reset(): void {
+    Object.assign(this, new ViewModel());
+  }
+
+  /** Reads one line of the driver. */
+  apply(line: string): Update {
+    const u: Update = { changed: new Set(), ask: new Set() };
+    const type = watchedType(line);
+    if (type === null || line.length > MAX_PARSE) return u;
+    let m: Record<string, unknown>;
+    try {
+      m = obj(JSON.parse(line));
+    } catch {
+      return u;
+    }
+    switch (type) {
+      case "state":
+        this.session = str(m.session, this.session);
+        this.folder = str(m.root, this.folder);
+        this.running = m.running === true;
+        this.mode = str(m.mode, this.mode);
+        this.projectField(m.project, u);
+        u.changed.add("mode");
+        u.ask.add("sessions");
+        break;
+      case "status":
+        this.running = m.running === true;
+        this.mode = str(m.mode, this.mode);
+        this.projectField(m.project, u);
+        u.changed.add("mode");
+        break;
+      case "turn_start":
+        this.running = true;
+        break;
+      case "turn_end":
+        this.running = false;
+        u.ask.add("sessions");
+        break;
+      case "project_needed":
+        // The driver refused a request for want of a project: held, whatever it said before.
+        this.gateKnown = true;
+        this.needed = true;
+        this.held = true;
+        u.changed.add("gate");
+        break;
+      case "notice": {
+        const of = str(m.of);
+        if ((of === "project_set" || of === "project_new" || of === "project_put_session") && m.error !== true) u.ask.add("projects");
+        break;
+      }
+      case "projects": {
+        const items = Array.isArray(m.items) ? arr(m.items).flatMap((x) => this.project(x)) : null;
+        this.projects = {
+          items,
+          problem: typeof m.problem === "string" ? m.problem : null,
+          suggested: typeof m.suggested === "string" ? m.suggested : null,
+          canCreate: m.can_create === true,
+        };
+        const was = this.held;
+        if (m.current !== undefined) this.current = named(m.current);
+        if (this.current) this.held = false;
+        else if (typeof m.held === "boolean") this.held = m.held;
+        if (was !== this.held) u.changed.add("gate");
+        u.changed.add("projects");
+        break;
+      }
+      case "sessions":
+        this.sessions = arr(m.items).flatMap((x) => {
+          const o = obj(x);
+          return typeof o.id === "string" && o.id !== ""
+            ? [{ id: o.id, title: str(o.title), days: num(o.days), messages: num(o.messages), chat: o.chat === true, current: o.current === true }]
+            : [];
+        });
+        u.changed.add("sessions");
+        break;
+      case "session_found":
+        this.found = {
+          words: str(m.words),
+          items: arr(m.items).flatMap((x) => {
+            const o = obj(x);
+            return typeof o.id === "string" ? [{ id: o.id, seq: num(o.seq), text: str(o.text) }] : [];
+          }),
+        };
+        u.changed.add("found");
+        break;
+      case "tools":
+        // The reply to one group's switch carries the whole list as well.
+        this.tools = arr(m.groups).flatMap((x) => {
+          const o = obj(x);
+          return typeof o.id === "string"
+            ? [
+                {
+                  id: o.id,
+                  title: str(o.title) || o.id,
+                  description: str(o.description),
+                  on: o.on === true,
+                  locked: o.locked === true,
+                  askFirst: o.ask_first === true,
+                  functions: arr(o.functions).filter((f): f is string => typeof f === "string"),
+                  loaded: o.loaded !== false,
+                },
+              ]
+            : [];
+        });
+        u.changed.add("tools");
+        break;
+      case "servers":
+        this.servers = arr(m.items).flatMap((x): ServerItem[] => {
+          const o = obj(x);
+          const state = o.state === "connected" || o.state === "unavailable" || o.state === "failed" ? o.state : "connecting";
+          return typeof o.name === "string" ? [{ name: o.name, title: str(o.title) || o.name, state, tools: num(o.tools), error: typeof o.error === "string" ? o.error : null }] : [];
+        });
+        u.changed.add("servers");
+        break;
+      case "plugins":
+        this.plugins = arr(m.items).flatMap((x) => {
+          const o = obj(x);
+          return typeof o.name === "string" ? [{ name: o.name, version: str(o.version), description: str(o.description), on: o.on === true }] : [];
+        });
+        u.changed.add("plugins");
+        break;
+      case "hooks":
+        this.hooks = { items: hookList(m.items), waiting: hookList(m.waiting) };
+        u.changed.add("hooks");
+        break;
+    }
+    return u;
+  }
+
+  private project(x: unknown): ProjectItem[] {
+    const o = obj(x);
+    if (typeof o.id !== "string" || o.id === "") return [];
+    return [{ id: o.id, name: str(o.name) || o.id, description: str(o.description), global: o.global === true, archived: o.archived === true, mine: o.mine === true }];
+  }
+
+  private projectField(v: unknown, u: Update): void {
+    if (typeof v !== "object" || v === null || Array.isArray(v)) return;
+    const p = obj(v);
+    const next = { needed: p.needed === true, held: p.held === true, current: named(p.current) };
+    if (!this.gateKnown || next.held !== this.held || next.needed !== this.needed || next.current?.id !== this.current?.id) u.changed.add("gate");
+    this.gateKnown = true;
+    this.needed = next.needed;
+    this.held = next.held;
+    this.current = next.current;
+    if (this.needed && this.projects === null) u.ask.add("projects");
+  }
+
+  /** Why a line of this type from the page is not written to the driver; null when it may be. */
+  gateRefusal(type: string): string | null {
+    return this.held && REQUEST_TYPES.has(type) ? GATE_TEXT : null;
+  }
+}
+
+/** Where a session sits in the list, by the days since it was worked in. */
+export function dayGroup(days: number): { id: string; label: string } {
+  if (days <= 0) return { id: "0", label: "Today" };
+  if (days === 1) return { id: "1", label: "Yesterday" };
+  if (days < 7) return { id: "2", label: "Earlier this week" };
+  if (days < 31) return { id: "3", label: "Earlier this month" };
+  return { id: "4", label: "Older" };
+}
+
+/** The extension's commands for the three views (the fallback after a failed start answers each of them too). */
+export const VIEW_COMMAND_IDS = [
+  "chooseProject",
+  "setProject",
+  "newProject",
+  "refreshProjects",
+  "newSession",
+  "resumeSession",
+  "searchSessions",
+  "refreshSessions",
+  "refreshTools",
+  "chooseMode",
+  "enableTool",
+  "disableTool",
+  "retryServer",
+  "enablePlugin",
+  "disablePlugin",
+];

@@ -104,4 +104,5 @@ export const PAGE_COMMANDS: Record<string, string> = {
   chooseProgram: "codeArena.chooseProgram",
   download: "codeArena.downloadProgram",
   openFolder: "workbench.action.files.openFolder",
+  chooseProject: "codeArena.chooseProject",
 };
