@@ -872,6 +872,9 @@ mod tests {
             taken_up: None,
             attempt: None,
             dry: false,
+            stats: None,
+            acted: vec![],
+            answer: None,
         };
         let j = schedule_job(&s, &run(Outcome::Failed { code: Some(2) }), 200);
         assert_eq!((j.id.as_str(), j.state), ("schedule:nightly/20261129-090000.000", State::Failed));
