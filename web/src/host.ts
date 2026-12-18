@@ -13,7 +13,12 @@ export type Hooks = {
   status(s: Status): void;
   /** Text the host toHost to put in the message box (`codeArena.addSelection`, `codeArena.addFile`). */
   insert?(text: string): void;
+  /** Whether the host holds requests back for want of an Arena project, and the words for it. */
+  gate?(g: Gate): void;
 };
+
+/** `held`: no request is sent until a project is chosen (the box is off and says why). */
+export type Gate = { held: boolean; text: string };
 
 /** Whether this page runs in a VS Code webview. */
 export function inVsCode(g: { acquireVsCodeApi?: unknown } = globalThis): boolean {
@@ -107,6 +112,8 @@ export class VsCodeTransport {
     if (m.t === "status" && typeof m.state === "string") {
       this.state = m.state;
       this.#hooks.status({ state: m.state, text: typeof m.text === "string" ? m.text : "" });
+    } else if (m.t === "gate" && typeof (m as { held?: unknown }).held === "boolean") {
+      this.#hooks.gate?.({ held: (m as { held: boolean }).held, text: typeof m.text === "string" ? m.text : "" });
     } else if (m.t === "insert" && typeof m.text === "string") {
       this.#hooks.insert?.(m.text);
     } else if (m.t === "in" && typeof m.line === "string") {

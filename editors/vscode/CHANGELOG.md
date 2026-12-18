@@ -15,6 +15,16 @@
   install command for its system, and has buttons: **Copy install command**, **Open terminal** (typed, not run),
   **Open install page**, **Choose program…**, **Check again**.
 - Removed: the **Download Code Arena** command. The extension downloads nothing.
+- New views in the Code Arena side bar: **Projects**, **Sessions** and **Tools**, native trees with the editor's own
+  icons, filter and welcome content. They show once the program is ready.
+- **Projects**: the workspace folder and, signed in to Arena, your Arena projects with the current one marked.
+  **Choose Project…** and the status bar item put the session in one. With Arena's models a project is needed: until one
+  is chosen the chat's box is off with a **Choose project** button, no request is sent, and the view says why.
+- **Sessions**: grouped by day, the current one marked; **New Session**, **Resume Session**, **Search Sessions…**, and
+  the tree's own filter. (The program has no rename or delete of a session, so there is none here.)
+- **Tools**: the permission mode (**Set Permission Mode…**), built-in tools, MCP servers with their tools and state
+  (**Retry Server**), other tool groups and plugins (turn on and off), and hooks (read only).
+- A program that does not send a list is said so in the view, with a button to refresh.
 
 ## 1.8.1
 

@@ -61,8 +61,30 @@ Limits you should know about:
 3. The **Get started with Code Arena** walkthrough (Command Palette: *Welcome: Open Walkthrough*) goes through
    folder, sign-in, adding a selection and reviewing a change.
 
+Once the program is ready the side bar also has **Projects**, **Sessions** and **Tools** (see below).
+
 If the program cannot start, the view says why and offers the fix: **Copy install command**, **Open terminal**,
 **Open install page**, **Choose program…**, **Check again**, **Restart**, **Show Log**, or **Open Folder**.
+
+## Projects, Sessions and Tools
+
+Three views in the Code Arena side bar, shown when the program is ready. They are the program's own lists, drawn
+with the editor's tree, icons and filter (type in a view to filter it).
+
+- **Projects**: the workspace folder, and when you are signed in to Arena your Arena projects with the current one
+  marked. Click one to put the session in it. With Arena's models a project is needed before anything is asked of
+  them: until you choose one the chat's box is off with a **Choose project** button, nothing is sent, and this view
+  says why. The status bar shows the project (a warning while none is chosen). A session on one of your own providers'
+  models needs no project.
+- **Sessions**: this folder's sessions by day, the current one marked. **New Session**, **Resume Session** (click),
+  **Search Sessions…** (the words inside the sessions). A new or resumed session waits for the running answer to end.
+  A session cannot be renamed or deleted here: the program has no such request.
+- **Tools**: the permission mode (click to change it; yolo asks first), the built-in tools, MCP servers with their
+  state and tools (**Retry Server** for a failed one), other tool groups and plugins (the eye button turns one on or
+  off; a change made while an answer is written takes effect when it ends). Each tool shows whether its own settings
+  turned it off and how it asks; hooks are read only.
+
+A program too old to send a list is said so in the view, with **Refresh**.
 
 ## Commands
 
@@ -73,6 +95,9 @@ All are in the Command Palette under "Code Arena".
 | Focus Chat (`Ctrl+Alt+/`, `Cmd+Alt+/` on macOS) | Shows the chat view. |
 | Add Selection to Chat | Puts the selected code, with its file and lines, in the message box. Also in the editor's context menu. |
 | Add File to Chat | Adds the current file. Also in the editor's and the explorer's context menu. |
+| Choose Project… / New Project… | Puts the session in one of your Arena projects, or makes one. Buttons on the Projects view. |
+| New Session / Search Sessions… | Start a session, or find one by the words in it. Buttons on the Sessions view. |
+| Set Permission Mode… | Ask, auto-edit, plan or yolo. A button on the Tools view. |
 | Restart | Stops the program and starts it again. A button on the view. |
 | Show Log | Opens the **Code Arena** log: states and the program's messages on stderr. Keys and chat text are never written to it. |
 | Choose Program… | Picks a `code-arena` program and saves it in `codeArena.cliPath`. |

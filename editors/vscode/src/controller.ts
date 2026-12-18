@@ -22,6 +22,8 @@ import {
   updateHint,
 } from "./program";
 import { PAGE_COMMANDS, barLook, contextState, isProblem, parseStatusBarSetting, plainWords } from "./ui-state";
+import { Views, createViews } from "./views";
+import { VIEW_COMMAND_IDS } from "./views-model";
 
 export interface Deps {
   spawn(cli: string, args: string[], cwd: string): Child;
@@ -93,7 +95,7 @@ function activationFailed(vs: typeof VS, ctx: VS.ExtensionContext, e: unknown, m
     );
   step(() => vs.commands.executeCommand("setContext", "codeArena.problem", true));
   step(() => vs.commands.executeCommand("setContext", "codeArena.state", "crashed"));
-  for (const id of ["restart", "openChat", "chooseProgram", "copyInstallCommand", "openInstallTerminal", "openInstallPage", "checkAgain", "addSelection", "addFile", "refreshMcpServers"]) {
+  for (const id of ["restart", "openChat", "chooseProgram", "copyInstallCommand", "openInstallTerminal", "openInstallPage", "checkAgain", "addSelection", "addFile", "refreshMcpServers", ...VIEW_COMMAND_IDS]) {
     step(() => keep(vs.commands.registerCommand(`codeArena.${id}`, reload)));
   }
   step(() => keep(vs.commands.registerCommand("codeArena.showLog", () => step(() => out?.show(true)))));
@@ -188,6 +190,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     if (view) swallow("post to the page", view.webview.postMessage(m));
   };
   let problemView: VS.TreeView<unknown> | null = null;
+  let views: Views | null = null;
   const paintBar = (): void => {
     const look = barLook(last.state, last.text, parseStatusBarSetting(vs.workspace.getConfiguration("codeArena").get<string>("statusBar")));
     bar.text = look.text;
@@ -230,6 +233,11 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     const ready = s.state === "ready";
     tracker.setReady(ready);
     broker.setReady(ready);
+    try {
+      views?.setReady(ready);
+    } catch (e) {
+      fail("the views", e);
+    }
     if (ready !== wasReady) mcpProvider?.changed();
     if (ready && !wasReady) tracker.resend();
     wasReady = ready;
@@ -288,6 +296,11 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
       updateHint: () => updateHint(deps.platform, seenVersion),
       onLine: (line) => {
         if (isErrorLine(line) && broker.onError(line)) return;
+        try {
+          views?.onLine(line);
+        } catch (e) {
+          fail("a view", e);
+        }
         post({ t: "in", line });
       },
       onMcpLine: (line) => broker.onLine(line),
@@ -341,10 +354,14 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     if (!msg || typeof msg !== "object") return;
     if (msg.t === "ready") {
       pageReady = true;
+      views?.pushGate();
       if (host) host.replay();
       else post({ t: "status", state: last.state, text: last.text });
       for (const text of pendingInserts.splice(0)) post({ t: "insert", text });
     } else if (msg.t === "out") {
+      // With no project chosen on Arena, a request for an answer is not written at all (the page has its box off too).
+      const refusal = typeof msg.line === "string" ? views?.gateRefusal(msg.line) : null;
+      if (refusal) return refuseRequest(refusal);
       const why = host ? host.fromPage(msg.line) : "not connected";
       if (why) log(`dropped a line from the page: ${why}`);
       else if (isHelloLine(msg.line)) tracker.resend();
@@ -356,6 +373,17 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     } else {
       actions.fromPage(msg as { t?: unknown });
     }
+  };
+
+  const refuseRequest = (words: string): void => {
+    log("did not send a request: no Arena project is chosen");
+    post({ t: "gate", held: true, text: words });
+    swallow(
+      "notification",
+      vs.window.showWarningMessage(words, "Choose Project").then((c) => {
+        if (c === "Choose Project") exec("codeArena.chooseProject");
+      }),
+    );
   };
 
   const provider: VS.WebviewViewProvider = {
@@ -445,6 +473,23 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   add(() => reg("codeArena.addSelection", () => actions.addSelection()));
   add(() => reg("codeArena.addFile", (arg: unknown) => actions.addFile(arg)));
   try {
+    views = createViews(
+      vs,
+      {
+        send: sendLine,
+        log,
+        context: (k, v) => exec("setContext", k, v),
+        toPage: post,
+        hasPage: () => view !== null && pageReady,
+        folderName: () => vs.workspace.workspaceFolders?.[0]?.name ?? "",
+        clock: deps.clock ?? realClock,
+      },
+      (d) => void subs.push(d),
+    );
+  } catch (e) {
+    fail("setting up the views", e);
+  }
+  try {
     for (const d of [...actions.register(), ...tracker.start()]) subs.push(d);
   } catch (e) {
     fail("setting up the editor hooks", e);
@@ -497,6 +542,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
         mcpProvider = null;
         tracker.dispose();
         broker.setReady(false);
+        views?.dispose();
         if (restarting) await restarting;
       } catch (e) {
         fail("stopping", e);

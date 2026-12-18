@@ -34,6 +34,17 @@ Sections used:
 
 - The VS Code extension no longer bundles a program, and the **Download Code Arena** command is gone: install Code Arena
   on the machine where your folder is, then open the view.
+- **The VS Code extension shows Projects, Sessions and Tools.** Three native views in the Code Arena side bar, shown
+  when the program is ready. **Projects** lists the workspace folder and, when you are signed in to Arena, your Arena
+  projects, the current one marked; **Choose Project** (a status bar item too) puts the session in one. With Arena's
+  models a project is needed before anything is asked of them: until one is chosen the chat's box is off with a
+  button, the extension writes no request to the program, and the view says why. **Sessions** lists the folder's
+  sessions by day with the current one marked, and starts, resumes and searches them. **Tools** shows the permission
+  mode (changeable), the built-in tools, MCP servers with their state and tools, other tool groups, plugins and
+  hooks; tool groups and plugins can be turned on and off, a failed server retried. A program that does not send a list
+  is said so in the view. Sessions cannot be renamed or deleted from the editor: the program has no such message.
+- The editor protocol gains one optional field: `state` and `status` carry `project{needed, held, current}`, and the
+  `projects` said after a project was set or made carries `held`. Older drivers and extensions work as before.
 
 ## v1.8.2 (2026-12-18)
 

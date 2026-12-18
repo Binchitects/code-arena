@@ -493,3 +493,12 @@
 :root[data-host="vscode"] .host-status ~ .loading {
   display: none;
 }
+
+/* No Arena project chosen yet: the box is off and this line says why, with the button that fixes it. */
+:root[data-host="vscode"] .gate {
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--warning);
+  border-radius: 4px;
+  color: var(--text);
+}

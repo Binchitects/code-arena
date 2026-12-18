@@ -34,6 +34,7 @@ import {
   reverted,
   revert,
   onInsert,
+  projectGate,
   workbenchMode,
 } from "./stream";
 import { toHost, inserted, loaderShown, panelOf, type Panel } from "./host";
@@ -648,7 +649,7 @@ function Box() {
   };
   const submit = () => {
     const t = text().trim();
-    if (!t) return;
+    if (!t || projectGate().held) return;
     send({ type: "send", text: t });
     setText("");
     queueMicrotask(grow);
@@ -672,6 +673,15 @@ function Box() {
     });
   });
   return (
+    <>
+    <Show when={projectGate().held}>
+      <p class="gate" role="status">
+        {projectGate().text}{" "}
+        <button type="button" class="primary small" onClick={() => ask(toHost.command("chooseProject"))}>
+          Choose project
+        </button>
+      </p>
+    </Show>
     <form
       class="box"
       onSubmit={(e) => {
@@ -683,7 +693,8 @@ function Box() {
         ref={area}
         rows={1}
         value={text()}
-        placeholder={session.running ? "Sent while it works…" : "Ask Code Arena…  (/ for commands)"}
+        disabled={projectGate().held}
+        placeholder={projectGate().held ? "Choose an Arena project to start" : session.running ? "Sent while it works…" : "Ask Code Arena…  (/ for commands)"}
         aria-label="Message"
         onInput={(e) => {
           setText(e.currentTarget.value);
@@ -701,7 +712,7 @@ function Box() {
       <Show
         when={session.running}
         fallback={
-          <button type="submit" class="primary" disabled={!text().trim() || !session.connected}>
+          <button type="submit" class="primary" disabled={!text().trim() || !session.connected || projectGate().held}>
             Send
           </button>
         }
@@ -711,6 +722,7 @@ function Box() {
         </button>
       </Show>
     </form>
+    </>
   );
 }
 

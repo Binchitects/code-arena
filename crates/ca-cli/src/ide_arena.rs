@@ -24,6 +24,11 @@
 //!   text, error}`. Answered while a turn runs too.
 //! - `project_put_session{id, on}`: the session's chat put in that project, or (on false) taken out of it when it is
 //!   in it; kept for the turn's end. `notice{of: "project_put_session", id, text, error}`, then `projects` again.
+//! - `state.project` and `status.project`: `{needed, held, current: {id, name} | null}`, said when the session is
+//!   at rest. `needed`: signed in to Arena on an Arena that has projects, so a session on Arena's models needs one;
+//!   `held`: the session's next message would be refused for want of one (the model counts: one of the person's own
+//!   providers' needs none); `current`: the project the session counts to. The `projects` said after a project was
+//!   set or made carries `held` too. A face without the field takes it that no project is asked for.
 //! - `/assistant [N | NAME | none]`, `/projects`, `/project [show | N | NAME | none | new NAME]`: as in the
 //!   terminal, between turns.
 
@@ -186,7 +191,7 @@ impl Area for Here {
                     json!({"type": "notice", "of": "project_put_session", "id": id,
                                   "text": said.unwrap_or_else(|e| e), "error": error}),
                 );
-                send(&out, projects_reply(&Asked::of(ctx.sh), "all", "").await);
+                send(&out, projects_after_a_change(ctx).await);
             }
             "project_new" => {
                 let name = m["name"].as_str().unwrap_or("").trim().to_string();
@@ -200,6 +205,18 @@ impl Area for Here {
             _ => return false,
         }
         true
+    }
+
+    fn state(_sh: &Shared, p: Option<&crate::session::Prepared>, v: &mut Value) {
+        if let Some(p) = p {
+            v["project"] = project_field(p);
+        }
+    }
+
+    fn status(_sh: &Shared, p: Option<&crate::session::Prepared>, v: &mut Value) {
+        if let Some(p) = p {
+            v["project"] = project_field(p);
+        }
     }
 
     /// `/assistant`, `/projects` and `/project`, as in the terminal.
@@ -252,7 +269,25 @@ async fn tell_project(ctx: &mut Ctx<'_>, of: &str, said: Result<String, String>)
     let out = ctx.sh.out.clone();
     let error = said.is_err();
     notice(&out, of, &said.unwrap_or_else(|e| e), error);
-    send(&out, projects_reply(&Asked::of(ctx.sh), "all", "").await);
+    send(&out, projects_after_a_change(ctx).await);
+}
+
+/// The projects said after one was set, made or put in: with whether the session's next message would be held.
+async fn projects_after_a_change(ctx: &Ctx<'_>) -> Value {
+    let mut v = projects_reply(&Asked::of(ctx.sh), "all", "").await;
+    v["held"] = json!(crate::projects::refusal(ctx.p).is_some());
+    v
+}
+
+/// What `state` and `status` say of the session's project: whether it needs one, whether its next message would be
+/// held for want of one, and the one it counts to.
+fn project_field(p: &crate::session::Prepared) -> Value {
+    let current = p.project.chosen.as_ref().map(|c| (c.id.as_str(), c.name.as_str()));
+    project_json(p.project.needed, crate::projects::refusal(p).is_some(), current)
+}
+
+fn project_json(needed: bool, held: bool, current: Option<(&str, &str)>) -> Value {
+    json!({"needed": needed, "held": held, "current": current.map(|(id, name)| json!({"id": id, "name": name}))})
 }
 
 /// The scope and the query a `projects` asks for.
@@ -648,6 +683,15 @@ mod tests {
             global,
             ..ProjectRow::default()
         }
+    }
+
+    #[test]
+    fn the_project_field_says_what_is_needed_held_and_chosen() {
+        assert_eq!(project_json(true, true, None), json!({"needed": true, "held": true, "current": null}));
+        assert_eq!(
+            project_json(true, false, Some(("p1", "Payments"))),
+            json!({"needed": true, "held": false, "current": {"id": "p1", "name": "Payments"}})
+        );
     }
 
     #[test]

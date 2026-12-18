@@ -104,4 +104,5 @@ export const PAGE_COMMANDS: Record<string, string> = {
   installPage: "codeArena.openInstallPage",
   checkAgain: "codeArena.checkAgain",
   openFolder: "workbench.action.files.openFolder",
+  chooseProject: "codeArena.chooseProject",
 };

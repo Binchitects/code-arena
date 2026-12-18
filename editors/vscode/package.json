@@ -61,7 +61,25 @@
     "onCommand:codeArena.copyInstallCommand",
     "onCommand:codeArena.openInstallTerminal",
     "onCommand:codeArena.openInstallPage",
-    "onCommand:codeArena.checkAgain"
+    "onCommand:codeArena.checkAgain",
+    "onView:codeArena.projects",
+    "onView:codeArena.sessions",
+    "onView:codeArena.tools",
+    "onCommand:codeArena.chooseProject",
+    "onCommand:codeArena.setProject",
+    "onCommand:codeArena.newProject",
+    "onCommand:codeArena.refreshProjects",
+    "onCommand:codeArena.newSession",
+    "onCommand:codeArena.resumeSession",
+    "onCommand:codeArena.searchSessions",
+    "onCommand:codeArena.refreshSessions",
+    "onCommand:codeArena.refreshTools",
+    "onCommand:codeArena.chooseMode",
+    "onCommand:codeArena.enableTool",
+    "onCommand:codeArena.disableTool",
+    "onCommand:codeArena.retryServer",
+    "onCommand:codeArena.enablePlugin",
+    "onCommand:codeArena.disablePlugin"
   ],
   "contributes": {
     "viewsContainers": {
@@ -87,6 +105,21 @@
           "name": "Chat",
           "icon": "resources/chat.svg",
           "when": "codeArena.problem"
+        },
+        {
+          "id": "codeArena.projects",
+          "name": "Projects",
+          "when": "codeArena.state == ready"
+        },
+        {
+          "id": "codeArena.sessions",
+          "name": "Sessions",
+          "when": "codeArena.state == ready"
+        },
+        {
+          "id": "codeArena.tools",
+          "name": "Tools",
+          "when": "codeArena.state == ready"
         }
       ]
     },
@@ -162,6 +195,96 @@
         "title": "Refresh Farzan Tools",
         "category": "Code Arena",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "codeArena.chooseProject",
+        "title": "Choose Project…",
+        "category": "Code Arena",
+        "icon": "$(project)"
+      },
+      {
+        "command": "codeArena.setProject",
+        "title": "Use This Project",
+        "category": "Code Arena",
+        "icon": "$(check)"
+      },
+      {
+        "command": "codeArena.newProject",
+        "title": "New Project…",
+        "category": "Code Arena",
+        "icon": "$(add)"
+      },
+      {
+        "command": "codeArena.refreshProjects",
+        "title": "Refresh Projects",
+        "category": "Code Arena",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "codeArena.newSession",
+        "title": "New Session",
+        "category": "Code Arena",
+        "icon": "$(add)"
+      },
+      {
+        "command": "codeArena.resumeSession",
+        "title": "Resume Session",
+        "category": "Code Arena",
+        "icon": "$(play)"
+      },
+      {
+        "command": "codeArena.searchSessions",
+        "title": "Search Sessions…",
+        "category": "Code Arena",
+        "icon": "$(search)"
+      },
+      {
+        "command": "codeArena.refreshSessions",
+        "title": "Refresh Sessions",
+        "category": "Code Arena",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "codeArena.refreshTools",
+        "title": "Refresh Tools",
+        "category": "Code Arena",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "codeArena.chooseMode",
+        "title": "Set Permission Mode…",
+        "category": "Code Arena",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "codeArena.enableTool",
+        "title": "Turn Tool Group On",
+        "category": "Code Arena",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "codeArena.disableTool",
+        "title": "Turn Tool Group Off",
+        "category": "Code Arena",
+        "icon": "$(eye-closed)"
+      },
+      {
+        "command": "codeArena.retryServer",
+        "title": "Retry Server",
+        "category": "Code Arena",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "codeArena.enablePlugin",
+        "title": "Turn Plugin On",
+        "category": "Code Arena",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "codeArena.disablePlugin",
+        "title": "Turn Plugin Off",
+        "category": "Code Arena",
+        "icon": "$(eye-closed)"
       }
     ],
     "menus": {
@@ -180,6 +303,46 @@
           "command": "codeArena.chooseProgram",
           "when": "view == codeArena.chat || view == codeArena.problem",
           "group": "1_codeArena@2"
+        },
+        {
+          "command": "codeArena.chooseProject",
+          "when": "view == codeArena.projects",
+          "group": "navigation@1"
+        },
+        {
+          "command": "codeArena.newProject",
+          "when": "view == codeArena.projects",
+          "group": "navigation@2"
+        },
+        {
+          "command": "codeArena.refreshProjects",
+          "when": "view == codeArena.projects",
+          "group": "1_projects@1"
+        },
+        {
+          "command": "codeArena.newSession",
+          "when": "view == codeArena.sessions",
+          "group": "navigation@1"
+        },
+        {
+          "command": "codeArena.searchSessions",
+          "when": "view == codeArena.sessions",
+          "group": "navigation@2"
+        },
+        {
+          "command": "codeArena.refreshSessions",
+          "when": "view == codeArena.sessions",
+          "group": "1_sessions@1"
+        },
+        {
+          "command": "codeArena.chooseMode",
+          "when": "view == codeArena.tools",
+          "group": "navigation@1"
+        },
+        {
+          "command": "codeArena.refreshTools",
+          "when": "view == codeArena.tools",
+          "group": "1_tools@1"
         }
       ],
       "editor/context": [
@@ -224,6 +387,103 @@
         {
           "command": "codeArena.checkAgain",
           "when": "codeArena.state == nocli || codeArena.state == refused"
+        },
+        {
+          "command": "codeArena.setProject",
+          "when": "false"
+        },
+        {
+          "command": "codeArena.resumeSession",
+          "when": "false"
+        },
+        {
+          "command": "codeArena.enableTool",
+          "when": "false"
+        },
+        {
+          "command": "codeArena.disableTool",
+          "when": "false"
+        },
+        {
+          "command": "codeArena.retryServer",
+          "when": "false"
+        },
+        {
+          "command": "codeArena.enablePlugin",
+          "when": "false"
+        },
+        {
+          "command": "codeArena.disablePlugin",
+          "when": "false"
+        },
+        {
+          "command": "codeArena.chooseProject",
+          "when": "codeArena.state == ready"
+        },
+        {
+          "command": "codeArena.newProject",
+          "when": "codeArena.state == ready"
+        },
+        {
+          "command": "codeArena.refreshProjects",
+          "when": "codeArena.state == ready"
+        },
+        {
+          "command": "codeArena.newSession",
+          "when": "codeArena.state == ready"
+        },
+        {
+          "command": "codeArena.searchSessions",
+          "when": "codeArena.state == ready"
+        },
+        {
+          "command": "codeArena.refreshSessions",
+          "when": "codeArena.state == ready"
+        },
+        {
+          "command": "codeArena.refreshTools",
+          "when": "codeArena.state == ready"
+        },
+        {
+          "command": "codeArena.chooseMode",
+          "when": "codeArena.state == ready"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "codeArena.setProject",
+          "when": "view == codeArena.projects && viewItem =~ /^project$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "codeArena.resumeSession",
+          "when": "view == codeArena.sessions && viewItem =~ /^session$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "codeArena.disableTool",
+          "when": "view == codeArena.tools && viewItem =~ /toolOn/",
+          "group": "inline@1"
+        },
+        {
+          "command": "codeArena.enableTool",
+          "when": "view == codeArena.tools && viewItem =~ /toolOff/",
+          "group": "inline@1"
+        },
+        {
+          "command": "codeArena.retryServer",
+          "when": "view == codeArena.tools && viewItem =~ /serverRetry/",
+          "group": "inline@2"
+        },
+        {
+          "command": "codeArena.disablePlugin",
+          "when": "view == codeArena.tools && viewItem =~ /pluginOn/",
+          "group": "inline@1"
+        },
+        {
+          "command": "codeArena.enablePlugin",
+          "when": "view == codeArena.tools && viewItem =~ /pluginOff/",
+          "group": "inline@1"
         }
       ]
     },
@@ -352,6 +612,31 @@
         "view": "codeArena.problem",
         "contents": "The Code Arena installed here does not fit this extension: it is older than the extension needs, or speaks another protocol. The status bar and the log say which.\nUpdate Code Arena on the machine where your folder is: run the install command again (from 1.8.0 on, code-arena update also works), then check again.\n[Copy install command](command:codeArena.copyInstallCommand)\n[Open terminal (command typed, not run)](command:codeArena.openInstallTerminal)\n[Check again](command:codeArena.checkAgain)\n[Show Log](command:codeArena.showLog)",
         "when": "codeArena.state == refused && codeArena.needsUpdate"
+      },
+      {
+        "view": "codeArena.projects",
+        "contents": "Choose an Arena project to start. Nothing is asked of Arena's models until this session is in one.\n[Choose Project](command:codeArena.chooseProject)\n[New Project](command:codeArena.newProject)",
+        "when": "codeArena.projectHeld"
+      },
+      {
+        "view": "codeArena.sessions",
+        "contents": "Asking Code Arena for your sessions…",
+        "when": "codeArena.sessionsState == loading"
+      },
+      {
+        "view": "codeArena.sessions",
+        "contents": "This Code Arena does not send its sessions to the editor. Update Code Arena, then refresh.\n[Refresh Sessions](command:codeArena.refreshSessions)\n[Show Log](command:codeArena.showLog)",
+        "when": "codeArena.sessionsState == silent"
+      },
+      {
+        "view": "codeArena.tools",
+        "contents": "Asking Code Arena for its tools…",
+        "when": "codeArena.toolsState == loading"
+      },
+      {
+        "view": "codeArena.tools",
+        "contents": "This Code Arena does not send its tools to the editor. Update Code Arena, then refresh.\n[Refresh Tools](command:codeArena.refreshTools)\n[Show Log](command:codeArena.showLog)",
+        "when": "codeArena.toolsState == silent"
       }
     ],
     "keybindings": [
@@ -418,7 +703,7 @@
   },
   "scripts": {
     "build": "tsc -p .",
-    "test": "tsc -p . && node --test --test-timeout=60000 test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js test/states.test.js test/package.test.js test/program.test.js"
+    "test": "tsc -p . && node --test --test-timeout=60000 test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js test/views.test.js test/states.test.js test/package.test.js test/program.test.js"
   },
   "qna": false
 }

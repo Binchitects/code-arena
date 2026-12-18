@@ -99,6 +99,31 @@ declare module "vscode" {
     Workspace = 2,
     WorkspaceFolder = 3,
   }
+  export enum TreeItemCollapsibleState {
+    None = 0,
+    Collapsed = 1,
+    Expanded = 2,
+  }
+  export class ThemeIcon {
+    constructor(id: string, color?: ThemeColor);
+    readonly id: string;
+  }
+  export interface Command {
+    command: string;
+    title: string;
+    arguments?: unknown[];
+  }
+  export class TreeItem {
+    constructor(label: string, collapsibleState?: TreeItemCollapsibleState);
+    label?: string;
+    id?: string;
+    description?: string | boolean;
+    tooltip?: string;
+    iconPath?: ThemeIcon;
+    contextValue?: string;
+    command?: Command;
+    collapsibleState?: TreeItemCollapsibleState;
+  }
   export interface TreeDataProvider<T> {
     onDidChangeTreeData?: Event<T | undefined | null | void>;
     getTreeItem(e: T): unknown;
@@ -107,6 +132,11 @@ declare module "vscode" {
   export interface TreeView<T> extends Disposable {
     description?: string;
     title?: string;
+  }
+  export interface QuickPickItem {
+    label: string;
+    description?: string;
+    detail?: string;
   }
   export interface StatusBarItem {
     text: string;
@@ -136,7 +166,12 @@ declare module "vscode" {
       p: WebviewViewProvider,
       o?: { webviewOptions?: { retainContextWhenHidden?: boolean } },
     ): Disposable;
-    function createTreeView<T>(id: string, o: { treeDataProvider: TreeDataProvider<T> }): TreeView<T>;
+    function createTreeView<T>(id: string, o: { treeDataProvider: TreeDataProvider<T>; showCollapseAll?: boolean }): TreeView<T>;
+    function showQuickPick<T extends QuickPickItem>(
+      items: readonly T[] | PromiseLike<readonly T[]>,
+      o?: { placeHolder?: string; title?: string; matchOnDescription?: boolean; matchOnDetail?: boolean },
+    ): PromiseLike<T | undefined>;
+    function showInputBox(o?: { title?: string; prompt?: string; placeHolder?: string; value?: string }): PromiseLike<string | undefined>;
     function showErrorMessage(message: string, ...items: string[]): PromiseLike<string | undefined>;
     function showOpenDialog(o: {
       canSelectFiles?: boolean;
@@ -153,7 +188,7 @@ declare module "vscode" {
     const onDidChangeTextEditorSelection: Event<unknown>;
     const tabGroups: { readonly all: readonly TabGroup[]; readonly onDidChangeTabs: Event<unknown> };
     function showTextDocument(d: TextDocument, o?: { selection?: Range; preview?: boolean }): PromiseLike<TextEditor>;
-    function showWarningMessage(message: string, ...items: (string | { modal?: boolean })[]): PromiseLike<string | undefined>;
+    function showWarningMessage(message: string, ...items: (string | { modal?: boolean; detail?: string })[]): PromiseLike<string | undefined>;
     function showInformationMessage(message: string, ...items: (string | { modal?: boolean })[]): PromiseLike<string | undefined>;
   }
   export interface Terminal {
