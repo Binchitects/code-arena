@@ -38,6 +38,12 @@ const ALLOWED: &[(&str, &str)] = &[
     // Where a Chrome (or Chromium, Edge, Brave) is installed: on PATH, or where the system puts programs.
     ("ca-tools/src/browser/mod.rs", "std::env::var_os(\"PATH\")"),
     ("ca-tools/src/browser/mod.rs", "std::env::var_os(\"HOME\")"),
+    // Benchmark mode: the runner of a benchmark sets it for one run (a mode of that run, not a person's setting); it is
+    // read here, before any settings exist, because the mode must hold for everything the run does.
+    ("ca-cli/src/bench.rs", "std::env::var(ENV)"),
+    ("ca-cli/src/bench.rs", "std::env::var(SEED_ENV)"),
+    ("ca-cli/src/bench.rs", "std::env::var(TEMPERATURE_ENV)"),
+    ("ca-cli/src/bench.rs", "std::env::var_os(ENV)"),
     // A test's own: it runs itself as the program that starts a browser, told the folder to start it in.
     ("ca-tools/src/browser/launch.rs", "std::env::var_os(\"CA_BROWSER_PARENT\")"),
     // Whether the tests that drive a real Chrome must run (CI where one is installed), in a test.

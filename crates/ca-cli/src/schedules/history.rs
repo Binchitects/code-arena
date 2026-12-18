@@ -131,8 +131,9 @@ pub fn data_dir(config: &Path) -> Option<PathBuf> {
     {
         return Some(p.join("data"));
     }
-    let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
-    let paths = ca_core::Paths::resolve(env("CODE_ARENA_HOME"), env("XDG_CONFIG_HOME"), env("XDG_DATA_HOME"));
+    let env = ca_settings::Env::from_process();
+    let var = |k: &str| env.get(k).map(PathBuf::from);
+    let paths = ca_core::Paths::resolve(var("CODE_ARENA_HOME"), var("XDG_CONFIG_HOME"), var("XDG_DATA_HOME"));
     (paths.config == config).then_some(paths.data)
 }
 
