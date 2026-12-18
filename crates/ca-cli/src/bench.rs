@@ -85,15 +85,16 @@ pub fn later_without_web(
 }
 
 /// What the result object says of the mode (only in a benchmark run): the mode, the sandbox setting as set, whether
-/// the process is in a container, and what was asked of the model.
+/// the process is in a container, and the seed and temperature asked of the model (requested: a provider of another
+/// kind may take only one, or neither).
 pub fn record() -> Value {
     let s = sampling();
     json!({
         "mode": "benchmark",
         "sandbox_setting": SANDBOX.get(),
         "in_container": in_container(),
-        "temperature": s.and_then(|s| s.temperature),
-        "seed": s.and_then(|s| s.seed),
+        "temperature_requested": s.and_then(|s| s.temperature),
+        "seed_requested": s.and_then(|s| s.seed),
     })
 }
 

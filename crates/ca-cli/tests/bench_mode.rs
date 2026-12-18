@@ -1,0 +1,147 @@
+//! Benchmark mode, as the real binary runs it against a fake gateway: off, a run is the run it always was (no seed, no
+//! temperature, memory tools offered, no `benchmark` in its result); on (the flag or the environment), the memory tools
+//! are not offered, the seed and temperature are sent, and the result records the mode. And the session such a run
+//! leaves is found by `export --trajectory` from the same folder.
+
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+fn code_arena(home: &std::path::Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
+    c.env("CODE_ARENA_HOME", home).env("NO_COLOR", "1").env("NO_PROXY", "127.0.0.1,localhost");
+    for v in [
+        "ARENA_URL",
+        "ARENA_API_KEY",
+        "ARENA_GATEWAY_URL",
+        "ARENA_MCP_URL",
+        "ARENA_MODEL",
+        "CODE_ARENA_MODE",
+        "CODE_ARENA_BENCHMARK",
+        "CODE_ARENA_SEED",
+        "CODE_ARENA_TEMPERATURE",
+    ] {
+        c.env_remove(v);
+    }
+    c
+}
+
+fn signed_in(c: &mut Command, gateway: &str) {
+    c.env("ARENA_URL", "https://arena.example")
+        .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_PROJECT", "p-test")
+        .env("ARENA_GATEWAY_URL", gateway)
+        .env("ARENA_MODEL", "qwen");
+}
+
+/// Answers every request with "done" and keeps the bodies it was sent.
+struct Records(Arc<Mutex<Vec<Value>>>);
+
+impl Respond for Records {
+    fn respond(&self, r: &Request) -> ResponseTemplate {
+        self.0.lock().expect("lock").push(serde_json::from_slice(&r.body).expect("json body"));
+        let ev = json!({"choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]});
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {ev}\n\ndata: [DONE]\n\n"))
+    }
+}
+
+async fn gateway() -> (MockServer, Arc<Mutex<Vec<Value>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let g = MockServer::start().await;
+    Mock::given(path("/v1/chat/completions")).respond_with(Records(seen.clone())).mount(&g).await;
+    (g, seen)
+}
+
+fn tool_names(body: &Value) -> Vec<String> {
+    body["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// One `-p` run in `folder`; its result object.
+fn run(
+    home: &std::path::Path,
+    folder: &std::path::Path,
+    g: &MockServer,
+    extra: &[&str],
+    env: &[(&str, &str)],
+) -> Value {
+    let mut c = code_arena(home);
+    c.args(["-p", "hi", "--output", "json"]).args(extra).arg("-C").arg(folder);
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    signed_in(&mut c, &g.uri());
+    let out = c.output().expect("runs");
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).expect("json")
+}
+
+#[tokio::test]
+async fn off_a_run_sends_no_seed_or_temperature_offers_memory_and_records_no_mode_even_with_them_in_the_environment() {
+    let (g, seen) = gateway().await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let v = run(home.path(), folder.path(), &g, &[], &[("CODE_ARENA_SEED", "7"), ("CODE_ARENA_TEMPERATURE", "0.1")]);
+    assert!(v.get("benchmark").is_none(), "{v}");
+    let first = seen.lock().expect("lock")[0].clone();
+    assert!(first.get("seed").is_none() && first.get("temperature").is_none(), "{first}");
+    let names = tool_names(&first);
+    assert!(names.contains(&"remember".to_string()), "memory is offered by default: {names:?}");
+}
+
+#[tokio::test]
+async fn the_flag_and_the_environment_both_turn_it_on() {
+    for (extra, env) in [(vec!["--benchmark"], vec![]), (vec![], vec![("CODE_ARENA_BENCHMARK", "1")])] {
+        let (g, seen) = gateway().await;
+        let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+        let mut env = env;
+        env.extend([("CODE_ARENA_SEED", "7"), ("CODE_ARENA_TEMPERATURE", "0")]);
+        let v = run(home.path(), folder.path(), &g, &extra, &env);
+        assert_eq!(v["benchmark"]["mode"], "benchmark", "{v}");
+        assert_eq!(
+            (v["benchmark"]["seed_requested"].as_i64(), v["benchmark"]["temperature_requested"].as_f64()),
+            (Some(7), Some(0.0)),
+            "{v}"
+        );
+        assert_eq!(v["benchmark"]["sandbox_setting"], "auto", "{v}");
+        let first = seen.lock().expect("lock")[0].clone();
+        assert_eq!((first["seed"].as_i64(), first["temperature"].as_f64()), (Some(7), Some(0.0)), "{first}");
+        let names = tool_names(&first);
+        for gone in ["remember", "remember_project", "web_fetch", "web_search"] {
+            assert!(!names.contains(&gone.to_string()), "{gone} offered in benchmark mode: {names:?}");
+        }
+        assert!(names.contains(&"read_file".to_string()), "{names:?}");
+    }
+}
+
+#[tokio::test]
+async fn export_finds_the_session_a_run_left_in_the_same_folder_and_by_its_id() {
+    let (g, _) = gateway().await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let v = run(home.path(), folder.path(), &g, &["--benchmark"], &[]);
+    let id = v["session"].as_str().expect("a session id").to_string();
+    for extra in [vec![], vec!["--session", id.as_str()]] {
+        let mut c = code_arena(home.path());
+        // -C goes before the subcommand: what follows `export` is its own words.
+        c.arg("-C").arg(folder.path()).args(["export", "--trajectory"]).args(&extra);
+        signed_in(&mut c, &g.uri());
+        let out = c.output().expect("runs");
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("a json line"))
+            .collect();
+        assert_eq!((lines[0]["type"].as_str(), lines[0]["session"].as_str()), (Some("session"), Some(id.as_str())));
+        let roles: Vec<&str> = lines[1..].iter().filter_map(|l| l["role"].as_str()).collect();
+        assert_eq!(roles, ["user", "assistant"], "{lines:?}");
+        assert_eq!(lines[2]["content"], "done");
+    }
+}

@@ -62,6 +62,21 @@ class Adapter(unittest.TestCase):
         self.assertIn('"$CA_INSTRUCTION"', cmd[-1])
         self.assertEqual(cmd[cmd.index("--network") + 1], "none")
 
+    def test_a_key_the_model_printed_is_taken_out_of_every_output_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "spill"))
+            for name in ("stream.jsonl", "spill/x.txt"):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write("env: ARENA_API_KEY=sk-secret-value\nok\n")
+            with open(os.path.join(d, "clean.txt"), "w") as f:
+                f.write("nothing\n")
+            self.assertEqual(adapter.scrub_dir(d, ["sk-secret-value", None]), 2)
+            for name in ("stream.jsonl", "spill/x.txt"):
+                with open(os.path.join(d, name)) as f:
+                    text = f.read()
+                self.assertNotIn("sk-secret-value", text)
+                self.assertIn("[key]", text)
+
     def test_the_harbor_class_builds_its_command_without_harbor(self):
         sys.path.insert(0, os.path.join(HERE, "harbor"))
         import code_arena_agent as c

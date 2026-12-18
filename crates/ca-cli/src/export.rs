@@ -49,8 +49,11 @@ fn spill_name(session: &str, handle: &str) -> String {
 
 /// A tool result's whole output beside its line, when the line holds a cut view of it.
 fn whole_output(store: &Store, session: &str, content: &str, spill: Option<&Path>) -> anyhow::Result<Option<Value>> {
-    let Some((handle, _)) = ca_agent::context::kept_handle(content) else { return Ok(None) };
-    let Some(full) = store.result(session, handle)? else {
+    let Some((handle, said_len)) = ca_agent::context::kept_handle(content) else { return Ok(None) };
+    // A view says how long the result it cut was: a handle that keeps another length is only quoted, not named.
+    let kept_len = store.result_len(session, handle)?;
+    let full = if said_len.is_none_or(|l| kept_len == Some(l)) { store.result(session, handle)? } else { None };
+    let Some(full) = full else {
         return Ok(Some(json!({"id": handle, "kept": false})));
     };
     let mut o = json!({"id": handle, "kept": true, "bytes": full.len()});
@@ -206,6 +209,19 @@ mod tests {
         let t = trajectory(&s, &id, None).expect("trajectory");
         assert_eq!(t[2]["output_full"], json!({"id": "r9", "kept": false}));
         assert!(trajectory(&s, "nothing", None).is_err());
+    }
+
+    #[test]
+    fn a_view_of_another_result_that_quotes_a_handle_is_not_given_that_handles_output() {
+        let s = Store::in_memory().expect("store");
+        let id = s.create("/w", "m", "ask").expect("create");
+        let h = s.keep_result(&id, "a short one").expect("kept");
+        // A view of a long text that names the handle of a short one: the lengths do not agree.
+        let view = ca_agent::context::aside_view(&big(), &h, 4000, false);
+        s.append(&id, &Message::user("q"), true).expect("user");
+        s.append(&id, &Message::tool("c", view), false).expect("tool");
+        let t = trajectory(&s, &id, None).expect("trajectory");
+        assert_eq!(t[2]["output_full"], json!({"id": h, "kept": false}));
     }
 
     #[test]

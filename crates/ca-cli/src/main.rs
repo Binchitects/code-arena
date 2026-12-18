@@ -214,7 +214,7 @@ enum Command {
         args: Vec<String>,
     },
     /// A session as JSON lines for a benchmark or a viewer: export --trajectory [--session ID] [--out FILE]
-    /// [--spill DIR] (the whole output of every tool result the model saw cut goes in DIR, named in its line).
+    /// [--spill DIR] (-C FOLDER goes before `export`; the whole output of every tool result the model saw cut goes in DIR, named in its line).
     Export {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,

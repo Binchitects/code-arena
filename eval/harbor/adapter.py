@@ -6,7 +6,7 @@ benchmark asks for: the stream, the exported trajectory (with whole tool outputs
         [--files DIR] [--network none|bridge] [--max-turns N] [--max-seconds S]
 
 The model and its address come from the environment (ARENA_MODEL, ARENA_GATEWAY_URL, ARENA_API_KEY ...), passed to
-the container by name; no value is written to any output. The image is never pulled (`--pull never`): an image that
+the container by name; no value is put on the command line, and the key is replaced in every output file. The image is never pulled (`--pull never`): an image that
 is not on this machine is an error. Python 3 standard library only. See eval/README.md.
 """
 import argparse
@@ -43,6 +43,29 @@ def docker_cmd(image, binary, files, logs, home, network, limits):
         if n in os.environ:
             cmd += ["-e", n]
     return cmd + [image, "sh", "-c", INNER]
+
+
+SECRET_ENV = ["ARENA_API_KEY"]
+
+
+def scrub_dir(folder, secrets):
+    """Replaces each secret value with [key] in every file under folder (a model may print its environment, and a
+    tool's output is kept whole). Returns how many files were changed."""
+    secrets = [s.encode() for s in secrets if s]
+    changed = 0
+    for root, _, names in os.walk(folder):
+        for n in names:
+            p = os.path.join(root, n)
+            with open(p, "rb") as f:
+                data = f.read()
+            new = data
+            for sec in secrets:
+                new = new.replace(sec, b"[key]")
+            if new != data:
+                with open(p, "wb") as f:
+                    f.write(new)
+                changed += 1
+    return changed
 
 
 def last_result(path):
@@ -84,6 +107,7 @@ def run(args):
     finally:
         shutil.rmtree(work, ignore_errors=True)
         shutil.rmtree(home, ignore_errors=True)
+    scrub_dir(logs, [os.environ.get(n) for n in SECRET_ENV])
     result = last_result(os.path.join(logs, "stream.jsonl"))
     doc = None
     traj = os.path.join(logs, "trajectory.jsonl")
