@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 (2026-12-18)
 
 - **The extension carries no program.** It is only a view over the `code-arena` installed on the machine where your
   folder is (this computer, or the SSH host, WSL or container of a remote window), run headless. Install Code Arena on

@@ -15,36 +15,84 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## Unreleased
+## v2.0.0 (2026-12-18)
 
-### :sparkles: New features & Enhancements
+### :rocket: Epics and highlights
 
-- **The VS Code extension is only a view over the Code Arena on the host.** It no longer carries a program: it runs the
+- **The VS Code extension is a view over the Code Arena on the host.** It carries no program: it runs the
   `code-arena` installed on the machine where your folder is (this computer, or the SSH host, WSL or container of a
   remote window) with `ide --stdio --client vscode`. If none is found, the view says Code Arena is not installed
   there, shows the install command for that system and offers to copy it, type it in a terminal (not run), open the
-  install page, choose a program or check again. The extension works with Code Arena 1.8.0 or newer; an older program
-  is refused with the version found, the version needed and how to update. `codeArena.cliPath`, then `PATH`,
-  then the install scripts' folders say where the program is.
-- **One VS Code package.** The release holds `code-arena-vscode-VERSION.vsix`, the same for every platform, in place of
-  six `code-arena-vscode-VERSION-TARGET.vsix` files. The program archives, `install.sh`, `install.ps1` and `SHA256SUMS`
-  are as they were.
+  install page, choose a program or check again. It works with Code Arena 1.8.0 or newer; an older program is refused
+  with the version found, the version needed and how to update. `codeArena.cliPath`, then `PATH`, then the install
+  scripts' folders say where the program is.
+- **Projects, Sessions and Tools in the VS Code extension.** Three native views in the Code Arena side bar.
+  **Projects** lists the workspace folder and, when you are signed in to Arena, your Arena projects, the current one
+  marked; **Choose Project** (a status bar item too) puts the session in one. With Arena's models a project is
+  needed before anything is asked of them: until one is chosen the chat's box is off with a button, the extension
+  writes no request to the program, and the view says why. **Sessions** lists the folder's sessions by day and
+  starts, resumes and searches them. **Tools** shows the permission mode (changeable), the built-in tools, MCP servers
+  with their state and tools, other tool groups, plugins and hooks; tool groups and plugins can be turned on and off,
+  a failed server retried. A program that does not send a list is said so in the view. Sessions cannot be renamed or
+  deleted from the editor: the program has no such message.
+- **Numbers about your own use.** Each answer's footer says the tokens a second (counted over the time the model was
+  writing), the time to the first token and the time spent thinking, where the model's calls measured them. A live
+  line says elapsed time, tokens so far and the current speed while a turn runs. `code-arena stats` and `/stats` give
+  time, speed and tokens by session, day, model and project, as text, `--json` or `--csv`; the IDE and the web page
+  have a Metrics view with a timeline of each turn, a speed sparkline and the slowest tools. The numbers stay on the
+  machine (see docs/trust.md). Cost shows "not known" where no price is known.
+- **Richer scheduled tasks.** Conditions (a command that exits 0, changes in the folder, hours of the day), triggers (a file changing, a git commit or tag, another schedule ending, a local signal with
+  `code-arena schedule trigger NAME`), retries with a time limit, overlap and catch-up policies, a dry first run,
+  prompt variables and ready-made templates, actions after a run (run another schedule, write the answer to a
+  file, a desktop notice, a webhook), a history of runs with time, tokens, speed and a summary line
+  (`code-arena schedule history NAME`), a minute-exact scheduler while the IDE is open, and a form to create and
+  edit them in the IDE and the web page. Not built yet: calendar conditions (weekends, holidays, Jalali), battery and
+  idle conditions, a per-schedule tool allow-list, a draft pull request and an Arena chat message as actions, a CI
+  result as a trigger.
+- **Benchmark mode and an eval runner.** `code-arena -p` takes `--max-turns` and `--max-seconds` and ends with exit
+  code 4 and a result that says why and how many steps; `--benchmark` (or `CODE_ARENA_BENCHMARK=1`) runs without the
+  web, memory, update checks or recall of this machine's notes, and passes a seed and temperature where the model
+  takes them. `code-arena export --trajectory` writes the steps with untruncated tool output; `eval/` holds a runner
+  with five small tasks, a trajectory viewer and an adapter dry run. No benchmark has been run or submitted:
+  `docs/benchmarks.md` says "not yet measured" on every row.
+
+### :sparkles: New features & Enhancements
+
+- **Managed settings.** An administrator's file can lock the permission mode and rules, the MCP server allow-list and
+  the sandbox; a locked setting says which file locks it where the program answers about it. With no file nothing
+  changes. See docs/trust.md.
+- **Hook and plugin scripts are trusted by content.** A hook or plugin script runs after you have trusted its hash;
+  a changed script asks again. Plugins enabled before this version are asked again at the next start.
+- **Spill files over 8 MB are cleaned up** by age and size; nothing of yours is removed.
+- **The extension looks like a VS Code one at every width and in every theme:** rows and menus as the editor draws
+  them, the model menu inside the pane at 300 px, 16 px icons instead of text signs, the editor's scrollbars,
+  high-contrast borders, and no fake footer before the program has spoken.
+- **The repository has its public files:** SECURITY.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md, issue forms, a pull
+  request template, dependabot.yml and a supply-chain note with a non-blocking dependency audit job.
+
+### :bug: Bugs fixed
+
+- **Benchmark mode read this machine's memory into the prompt** during its development; it does not. Schedule
+  webhooks follow no redirect and refuse a name that resolves to this machine or a private address.
 
 ### :boom: Breaking changes & Deprecations
 
-- The VS Code extension no longer bundles a program, and the **Download Code Arena** command is gone: install Code Arena
-  on the machine where your folder is, then open the view.
-- **The VS Code extension shows Projects, Sessions and Tools.** Three native views in the Code Arena side bar, shown
-  when the program is ready. **Projects** lists the workspace folder and, when you are signed in to Arena, your Arena
-  projects, the current one marked; **Choose Project** (a status bar item too) puts the session in one. With Arena's
-  models a project is needed before anything is asked of them: until one is chosen the chat's box is off with a
-  button, the extension writes no request to the program, and the view says why. **Sessions** lists the folder's
-  sessions by day with the current one marked, and starts, resumes and searches them. **Tools** shows the permission
-  mode (changeable), the built-in tools, MCP servers with their state and tools, other tool groups, plugins and
-  hooks; tool groups and plugins can be turned on and off, a failed server retried. A program that does not send a list
-  is said so in the view. Sessions cannot be renamed or deleted from the editor: the program has no such message.
-- The editor protocol gains one optional field: `state` and `status` carry `project{needed, held, current}`, and the
-  `projects` said after a project was set or made carries `held`. Older drivers and extensions work as before.
+- **The VS Code extension no longer bundles a program**, and the **Download Code Arena** command is gone: install
+  Code Arena on the machine where your folder is, then open the view. The release holds one
+  `code-arena-vscode-VERSION.vsix`, the same for every platform, in place of six per-platform files.
+- **The key Providers button is gone from the IDE's chat toolbar.** Other Providers is in the chat's More menu and the
+  command palette.
+- The editor protocol gains optional fields (`state` and `status` carry `project{needed, held, current}`; new
+  `metrics` and `live` messages); older programs and extensions work as before. Settings, session and memory formats
+  are unchanged. Plugins that were enabled need to be trusted again once (see above).
+
+### Not in this release
+
+- The release is not signed: `keys/release-keys.pem` is empty, so `SHA256SUMS.sig` is missing or not verifiable.
+- Most of the program's features are still not in the VS Code extension's page: skills, memory, accounts and
+  providers, editing hooks and plugins, settings, the `/` menu and signing in. Some can be typed as commands; the
+  others need the terminal or the native IDE until a next release.
+- No benchmark has been run, and none has been submitted anywhere.
 
 ## v1.8.2 (2026-12-18)
 
