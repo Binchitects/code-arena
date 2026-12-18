@@ -9,6 +9,7 @@ mod checklist;
 mod commit;
 mod desktop;
 mod edition;
+mod export;
 mod goals;
 mod ide;
 mod ide_account;
@@ -209,6 +210,12 @@ enum Command {
     /// What your turns cost in time and tokens and how fast the model was, from the sessions kept on this machine:
     /// [--project DIR] [--since 7d|12h|2w|2026-12-01] [--json | --csv]. Nothing is sent anywhere.
     Stats {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// A session as JSON lines for a benchmark or a viewer: export --trajectory [--session ID] [--out FILE]
+    /// [--spill DIR] (the whole output of every tool result the model saw cut goes in DIR, named in its line).
+    Export {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -488,6 +495,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Models) => account::models(&app).await.map(|()| 0),
         Some(Command::Doctor) => account::doctor(&app, cli_common.cwd.as_deref()).await.map(|()| 0),
         Some(Command::Stats { args }) => stats::command(&app, &args),
+        Some(Command::Export { args }) => export::command(&app, cli_common.cwd.as_deref(), &args),
         Some(Command::Schedule { args }) => {
             let cwd = std::env::current_dir()?;
             // A timer of the system's goes in the system's own home, whatever CODE_ARENA_HOME says.
