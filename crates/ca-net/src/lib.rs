@@ -69,6 +69,11 @@ pub fn client_with_cookies(ca: Option<&Path>) -> Result<reqwest::Client, NetErro
     builder(ca).map(|b| b.cookie_store(true)).and_then(|b| b.build().map_err(|e| NetError::Other(e.to_string())))
 }
 
+/// The CA file read as every request will read it: `Err` says which file and why when it cannot be trusted.
+pub fn check_ca(path: &Path) -> Result<(), NetError> {
+    builder(Some(path)).map(|_| ())
+}
+
 pub(crate) fn builder(ca: Option<&Path>) -> Result<reqwest::ClientBuilder, NetError> {
     let mut b = reqwest::Client::builder()
         .user_agent(ca_core::user_agent())
