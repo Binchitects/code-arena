@@ -15,6 +15,26 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v1.8.2 (2026-12-18)
+
+### :bug: Bugs fixed
+
+- **A CA file that is gone no longer ends the editor's program at every start.** When the CA the settings name
+  (`ARENA_CA_CERT`, the saved login or `SSL_CERT_FILE`) cannot be read, the program's own kept copy
+  (`arena-ca.pem`, made by `code-arena login --ca`) is used; an unreadable `SSL_CERT_FILE` is passed over. When
+  nothing reads, the editor is told which file, what named it and the two ways to fix it, and the program stops once,
+  instead of the extension restarting it every second.
+- **The VS Code extension survives a missing, silent or crashing program.** Each case has its own state in the view
+  with buttons (Choose the program, Download, Restart, Show Log), a status bar item and one notification. A crash is
+  restarted at most three times, after 1, 2 and 4 seconds, and the count is kept until the program has been up for
+  a minute. A program that does not answer is restarted once. Activation never throws.
+
+### :sparkles: Improved
+
+- **The extension looks like a VS Code one.** A brand mark made for the activity bar's one-colour icons, command
+  categories and icons, a Focus Chat key, a walkthrough, ordered settings, a README and a changelog for the
+  Marketplace page, and a chat page that wears the editor's colours, fonts, controls and high-contrast borders.
+
 ## v1.8.1 (2026-12-18)
 
 ### :bug: Bugs fixed
