@@ -37,6 +37,7 @@ import {
 } from "./stream";
 import { toHost, inserted, loaderShown, panelOf, type Panel } from "./host";
 import { ModelMenu } from "./model-menu-view";
+import { SchedulesButton } from "./schedules-view";
 
 const MODES = ["ask", "auto-edit", "plan", "yolo"];
 
@@ -722,6 +723,7 @@ function Status() {
         </select>
       </label>
       <Ring />
+      <SchedulesButton />
       <span class="folder" title={session.folder}>{session.folder.split("/").pop()}</span>
       <Show when={session.branch}>
         {(b) => <span title="The git branch">⎇ {b()}</span>}
