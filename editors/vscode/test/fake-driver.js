@@ -2,7 +2,9 @@
 //  - lines addressed to a face are prefixed {"to_face":N,"type":...}, so "type" is not the first key;
 //  - its own remote_hello is written BEFORE it refuses a client (remote_refused), then it exits;
 //  - it sends no `state` until it is sent {"type":"hello"} (the server injects that over the WebSocket).
-// FAKE_MODE: normal | refuse | refuse-late | silent | crash | deaf  (deaf ignores quit; refuse-late refuses 150 ms
+// FAKE_MODE: normal | refuse | refuse-late | silent | mute | crash | crash-always | exit-early | deaf  (silent: says hello,
+// then nothing; mute: never says hello; crash: exits 3 after the first hello only; crash-always: every start; exit-early:
+// exits before any hello; deaf ignores quit; refuse-late refuses 150 ms
 // after the hello). FAKE_ALIVE_MS sets the alive period. FAKE_ALIVE_PREFIX=1 prefixes alive lines too.
 // editor_* / diff_* : with --client vscode, editor_state / editor_diagnostics are accepted silently (appended to the file
 // FAKE_LOG names, when set), diff_get is answered with a to_face-prefixed diff_content (before = "before of PATH",
@@ -21,6 +23,7 @@ if (process.argv.includes("--version")) {
   console.log("code-arena 9.9.9");
   process.exit(0);
 }
+if (mode === "exit-early") process.exit(4);
 let starts = 1;
 if (process.env.FAKE_COUNT) {
   try { starts = Number(fs.readFileSync(process.env.FAKE_COUNT, "utf8")) + 1; } catch { /* first start */ }
@@ -43,6 +46,7 @@ process.stdin.on("data", (d) => {
     const m = JSON.parse(line);
     if (!got) {
       got = true;
+      if (mode === "mute") continue;
       can = m.can || [];
       out({ type: "remote_hello", protocol: 2, home: "/home/x", seen: m });
       if (mode === "refuse" || m.version !== "9.9.9") {
@@ -52,7 +56,7 @@ process.stdin.on("data", (d) => {
       if (mode === "refuse-late") {
         setTimeout(() => { out({ type: "remote_refused", error: "refused late" }); process.exit(0); }, 150);
       }
-      if (mode === "crash" && starts === 1) setTimeout(() => process.exit(3), 30);
+      if ((mode === "crash" && starts === 1) || mode === "crash-always") setTimeout(() => process.exit(3), 30);
       if (mode !== "silent") setInterval(() => (process.env.FAKE_ALIVE_PREFIX ? face : out)({ type: "alive" }), aliveMs);
       continue;
     }

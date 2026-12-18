@@ -39,7 +39,7 @@ function fakeVscode(opts = {}) {
   const st = {
     activeTextEditor: undefined, textDocuments: [], tabGroups: { all: [], onDidChangeTabs: ev.tabs },
     diagnostics: new Map(), warnings: [], infos: [], executed: [], shown: [], opened: [], providers: {},
-    warnAnswer: undefined, config: { ...(opts.config ?? {}) }, mcp: [], isTrusted: true, throwOpen: false, posted: [], cmds: {},
+    warnAnswer: undefined, config: { ...(opts.config ?? {}) }, mcp: [], isTrusted: true, throwOpen: false, posted: [], cmds: {}, contexts: {},
   };
   const doc = (fsPath, text, extra = {}) => ({
     uri: mkUri(extra.scheme ?? "file", fsPath), languageId: extra.languageId ?? "typescript", isDirty: !!extra.isDirty,
@@ -55,6 +55,7 @@ function fakeVscode(opts = {}) {
     Position, Range, EventEmitter,
     ...(opts.noMcp ? {} : { McpHttpServerDefinition }),
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
+    ThemeColor: class { constructor(id) { this.id = id; } },
     StatusBarAlignment: { Left: 1, Right: 2 },
     Uri: {
       parse: (v) => { const u = mkUri("https", v); u.toString = () => v; return u; },
@@ -65,6 +66,8 @@ function fakeVscode(opts = {}) {
     window: {
       createOutputChannel: () => (st.out ??= { lines: [], appendLine(s) { this.lines.push(s); }, show() {}, dispose() {} }),
       createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }),
+      createTreeView: () => ({ dispose() {} }),
+      showErrorMessage: async () => undefined,
       registerWebviewViewProvider: (id, p) => { st.view = p; return { dispose() {} }; },
       get activeTextEditor() { return st.activeTextEditor; },
       onDidChangeActiveTextEditor: ev.activeEditor,
@@ -76,7 +79,7 @@ function fakeVscode(opts = {}) {
     },
     commands: {
       registerCommand: (id, fn) => { st.cmds[id] = fn; return { dispose() {} }; },
-      executeCommand: async (id, ...a) => { st.executed.push([id, ...a]); },
+      executeCommand: async (id, ...a) => { if (id === "setContext") { st.contexts[a[0]] = a[1]; return; } st.executed.push([id, ...a]); },
     },
     lm: opts.noMcp ? undefined : { registerMcpServerDefinitionProvider: (id, p) => { const r = { id, p, disposed: false }; st.mcp.push(r); return { dispose() { r.disposed = true; } }; } },
     languages: {

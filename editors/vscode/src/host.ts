@@ -1,5 +1,6 @@
 // The host core: starts the CLI, does the hello exchange, relays lines, watches for silence, restarts with
 // back-off, quits. Everything outside the process is passed in, so it runs without VS Code.
+import { describeFailure, oneLine } from "./errors";
 import { HostState, LineSplitter, checkOutgoing, helloLine, isAliveLine, isDiffContentLine, isMcpLine, isMcpType, isRefusedLine, isStateLine, redact } from "./protocol";
 
 export interface Child {
@@ -42,7 +43,16 @@ export interface HostOptions {
   logDriverOutput?: () => boolean;
   clock?: Clock;
   checkMs?: number;
+  /** Sign of life (any output, the alive line every 5 s) needed while ready. Default 30 s. */
   silenceMs?: number;
+  /** Time the program has to say its hello after it starts. Default 15 s. */
+  helloMs?: number;
+  /** How many times a crash is answered with an automatic restart. Default 3. */
+  maxRestarts?: number;
+  /** How long a ready connection must last before earlier crashes are forgotten. Default 60 s. */
+  stableMs?: number;
+  /** Wait before restart number n (0-based). Default: 1 s doubling to 30 s. */
+  backoff?: (n: number) => number;
   quitMs?: number;
 }
 
@@ -54,13 +64,19 @@ export const realClock: Clock = {
 
 export const backoffMs = (attempt: number): number => Math.min(30000, 1000 * 2 ** Math.min(attempt, 10));
 
-type Phase = "idle" | "hello" | "ready" | "refused" | "stopped";
+type Phase = "idle" | "hello" | "ready" | "refused" | "failed" | "stopped";
 
 export class HostCore {
   private readonly clock: Clock;
   private readonly checkMs: number;
   private readonly silenceMs: number;
   private readonly quitMs: number;
+  private readonly helloMs: number;
+  private readonly maxRestarts: number;
+  private readonly stableMs: number;
+  private silents = 0;
+  private startedAt = 0;
+  private stable: unknown = null;
   private gen = 0;
   private phase: Phase = "idle";
   private child: Child | null = null;
@@ -74,8 +90,16 @@ export class HostCore {
   constructor(private readonly o: HostOptions) {
     this.clock = o.clock ?? realClock;
     this.checkMs = o.checkMs ?? 5000;
-    this.silenceMs = o.silenceMs ?? 15000;
+    this.silenceMs = o.silenceMs ?? 30000;
+    this.helloMs = o.helloMs ?? (o.silenceMs ?? 15000);
+    this.maxRestarts = o.maxRestarts ?? 3;
+    this.stableMs = o.stableMs ?? 60000;
     this.quitMs = o.quitMs ?? 3000;
+  }
+
+  /** For tests: how many crashes count against the restart budget. */
+  get attemptsForTest(): number {
+    return this.attempt;
   }
 
   get status(): Status {
@@ -91,6 +115,7 @@ export class HostCore {
   restart(): void {
     this.teardown();
     this.attempt = 0;
+    this.silents = 0;
     this.begin();
   }
 
@@ -156,8 +181,10 @@ export class HostCore {
   private clearTimers(): void {
     if (this.watch !== null) this.clock.clearTimeout(this.watch);
     if (this.retry !== null) this.clock.clearTimeout(this.retry);
+    if (this.stable !== null) this.clock.clearTimeout(this.stable);
     this.watch = null;
     this.retry = null;
+    this.stable = null;
   }
 
   private teardown(): void {
@@ -185,8 +212,10 @@ export class HostCore {
       },
       (e: unknown) => {
         if (gen !== this.gen) return;
-        this.phase = "idle";
-        this.setStatus("nocli", `Cannot run ${this.o.cli}: ${redact(String((e as Error)?.message ?? e))}`);
+        const f = describeFailure(e, this.o.cli);
+        this.o.log(`cannot run ${this.o.cli}: ${redact(String((e as Error)?.message ?? e))}`);
+        this.phase = "failed";
+        this.setStatus("nocli", f.text);
       },
     );
   }
@@ -197,11 +226,11 @@ export class HostCore {
     try {
       c = this.o.spawn(this.o.cli, ["ide", "--stdio", "--client", "vscode"], this.o.cwd);
     } catch (e) {
-      this.drop(`could not start: ${String((e as Error)?.message ?? e)}`);
+      this.spawnFailed(e);
       return;
     }
     this.child = c;
-    this.lastSeen = this.clock.now();
+    this.startedAt = this.lastSeen = this.clock.now();
     const split = new LineSplitter();
     c.onStdout((s) => {
       if (!alive()) return;
@@ -225,12 +254,12 @@ export class HostCore {
       if (alive()) this.drop(`the process ended (exit ${code})`);
     });
     c.onError((e) => {
-      if (alive()) this.drop(`the process failed: ${e.message}`);
+      if (alive()) this.spawnFailed(e);
     });
     try {
       c.write(helloLine(version, this.o.mcp?.() === true) + "\n");
     } catch (e) {
-      this.drop(`could not write to the process: ${String((e as Error)?.message ?? e)}`);
+      this.drop(`could not write to the process: ${oneLine(String((e as Error)?.message ?? e))}`);
       return;
     }
     this.armWatch(gen);
@@ -239,7 +268,9 @@ export class HostCore {
   private armWatch(gen: number): void {
     this.watch = this.clock.setTimeout(() => {
       if (gen !== this.gen) return;
-      if (this.clock.now() - this.lastSeen >= this.silenceMs) this.drop("no sign of life for 15 seconds");
+      const now = this.clock.now();
+      if (this.phase === "hello" && now - this.startedAt >= this.helloMs) this.drop(`no hello within ${Math.round(this.helloMs / 1000)} seconds`, "silent");
+      else if (this.phase === "ready" && now - this.lastSeen >= this.silenceMs) this.drop(`no sign of life for ${Math.round(this.silenceMs / 1000)} seconds`, "silent");
       else this.armWatch(gen);
     }, this.checkMs);
   }
@@ -268,7 +299,15 @@ export class HostCore {
       }
       if (v && v.type === "remote_hello") {
         this.phase = "ready";
-        this.attempt = 0;
+        // Earlier crashes are forgotten only after a stable stretch, so a program that says hello and dies cannot loop.
+        const gen = this.gen;
+        this.stable = this.clock.setTimeout(() => {
+          this.stable = null;
+          if (gen === this.gen) {
+            this.attempt = 0;
+            this.silents = 0;
+          }
+        }, this.stableMs);
         this.setStatus("ready", "");
       } else {
         this.drop("unexpected first line from the process");
@@ -293,9 +332,37 @@ export class HostCore {
     this.o.onLine(line);
   }
 
-  private drop(why: string): void {
+  /** The process could not be started or failed to run: not found, not allowed, wrong platform end it for good. */
+  private spawnFailed(e: unknown): void {
+    const f = describeFailure(e, this.o.cli);
+    this.o.log(`the process failed: ${redact(String((e as Error)?.message ?? e))}`);
+    if (f.kind === "missing") {
+      this.teardown();
+      this.phase = "failed";
+      this.setStatus("nocli", f.text);
+    } else this.drop(oneLine(String((e as Error)?.message ?? e)) || "the process failed");
+  }
+
+  /**
+   * The connection ended. A crash is answered with up to maxRestarts automatic restarts (1 s, 2 s, 4 s); a silent
+   * program is killed and started once more. After that the state is final (`crashed` or `silent`) until Restart.
+   */
+  private drop(why: string, kind: "crash" | "silent" = "crash"): void {
     this.teardown();
-    const wait = backoffMs(this.attempt++);
+    const give = kind === "silent" ? this.silents >= 1 : this.attempt >= this.maxRestarts;
+    if (give) {
+      this.phase = "failed";
+      this.o.log(`giving up: ${why}`);
+      this.setStatus(
+        kind === "silent" ? "silent" : "crashed",
+        kind === "silent"
+          ? `Code Arena started but does not answer (${why}).`
+          : `Code Arena stopped (${why}) and did not come back after ${this.maxRestarts} restarts.`,
+      );
+      return;
+    }
+    if (kind === "silent") this.silents++;
+    const wait = (this.o.backoff ?? backoffMs)(kind === "silent" ? 0 : this.attempt++);
     this.phase = "idle";
     this.o.log(`connection lost: ${why}; restarting in ${wait / 1000} s`);
     this.setStatus("dropped", `Connection to Code Arena lost (${why}). Restarting in ${wait / 1000} s.`);

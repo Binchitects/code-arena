@@ -109,29 +109,108 @@ test("version mismatch from the CLI is refused with the driver's words", async (
   await r.h.quit();
 });
 
-test("silence for silenceMs drops and restarts", async () => {
-  const r = make({ FAKE_MODE: "silent" });
+test("a program that says hello and then goes silent is killed and started once more, then the state is silent", async () => {
+  const r = make({ FAKE_MODE: "silent" }, { backoff: () => 10 });
   r.h.start();
-  await until(() => states(r).includes("ready"));
-  await until(() => states(r).includes("dropped"));
-  await until(() => r.spawnArgs.length >= 2, 4000);
+  await until(() => states(r).includes("silent"), 4000);
+  assert.deepEqual(states(r).filter((s) => s === "ready" || s === "dropped" || s === "silent"), ["ready", "dropped", "ready", "silent"]);
+  assert.equal(r.spawnArgs.length, 2, "one restart only");
+  assert.match(r.statuses[r.statuses.length - 1].text, /does not answer/);
+  await sleep(300);
+  assert.equal(r.spawnArgs.length, 2, "nothing starts by itself afterwards");
+  r.h.restart(); // the user's Restart
+  await until(() => r.spawnArgs.length === 3);
+  await r.h.quit();
+});
+
+test("a program that never says hello is silent after helloMs (15 s by default), not after the alive limit", async () => {
+  const r = make({ FAKE_MODE: "mute" }, { backoff: () => 10, helloMs: 100, silenceMs: 60000 });
+  r.h.start();
+  await until(() => states(r).includes("silent"), 4000);
+  assert.ok(!states(r).includes("ready"));
+  assert.equal(r.spawnArgs.length, 2);
+  await r.h.quit();
+});
+
+test("defaults: 15 s for the hello, 30 s of silence while ready (fake clock)", async () => {
+  const timers = [];
+  let t = 0;
+  const clock = { now: () => t, setTimeout: (fn, ms) => { const h = { fn, ms }; timers.push(h); return h; }, clearTimeout: (h) => { h.dead = true; } };
+  const r = make({ FAKE_MODE: "mute" }, { clock, checkMs: 5000, silenceMs: undefined, helloMs: undefined, backoff: () => 1 });
+  r.h.start();
+  const tick = async (ms) => {
+    t += ms;
+    await until(() => timers.some((x) => !x.dead && !x.ran));
+    const x = timers.find((y) => !y.dead && !y.ran);
+    x.ran = true; x.fn();
+  };
+  await until(() => r.spawnArgs.length === 1);
+  await sleep(50);
+  await tick(5000); await tick(5000);
+  assert.ok(!states(r).includes("dropped"), "10 s in: still waiting");
+  await tick(5000);
+  assert.ok(states(r).includes("dropped"), "15 s in: no hello");
   await r.h.quit();
 });
 
 test("a crash restarts and the second run is ready", async () => {
   const cnt = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cav-")), "n");
-  const r = make({ FAKE_MODE: "crash", FAKE_COUNT: cnt });
+  const r = make({ FAKE_MODE: "crash", FAKE_COUNT: cnt }, { backoff: () => 10 });
   r.h.start();
   await until(() => states(r).includes("dropped"));
   await until(() => states(r).filter((s) => s === "ready").length >= 2, 6000);
   await r.h.quit();
 });
 
+test("a program that crashes on every start is restarted three times, then the state is crashed, once", async () => {
+  for (const mode of ["crash-always", "exit-early"]) {
+    const waits = [];
+    const r = make({ FAKE_MODE: mode }, { backoff: (n) => { waits.push(n); return 10; } });
+    r.h.start();
+    await until(() => states(r).includes("crashed"), 8000);
+    assert.equal(r.spawnArgs.length, 4, `${mode}: first start plus three restarts`);
+    assert.deepEqual(waits, [0, 1, 2]);
+    assert.equal(states(r).filter((s) => s === "crashed").length, 1);
+    assert.match(r.statuses[r.statuses.length - 1].text, /3 restarts/);
+    await sleep(300);
+    assert.equal(r.spawnArgs.length, 4);
+    await r.h.quit();
+  }
+});
+
+test("hello then death must not loop forever: crashes are forgotten only after a stable stretch", async () => {
+  const r = make({ FAKE_MODE: "crash-always" }, { backoff: () => 10, stableMs: 60000 });
+  r.h.start();
+  await until(() => states(r).includes("crashed"), 8000);
+  assert.ok(states(r).filter((s) => s === "ready").length >= 4, "it did say hello each time");
+  await r.h.quit();
+});
+
+test("a stable ready stretch forgets earlier crashes", async () => {
+  const cnt = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cav-")), "n");
+  const r = make({ FAKE_MODE: "crash", FAKE_COUNT: cnt }, { backoff: () => 10, stableMs: 50 });
+  r.h.start();
+  await until(() => states(r).filter((s) => s === "ready").length >= 2, 6000);
+  await sleep(150);
+  assert.equal(r.h.attemptsForTest, 0);
+  await r.h.quit();
+});
+
+test("no timer is left after quit", async () => {
+  const timers = [];
+  const clock = { now: () => Date.now(), setTimeout: (fn, ms) => { const h = { fn, ms, dead: false }; timers.push(h); h.real = setTimeout(() => { if (!h.dead) { h.dead = true; fn(); } }, ms); return h; }, clearTimeout: (h) => { h.dead = true; clearTimeout(h.real); } };
+  const r = make({}, { clock });
+  r.h.start();
+  await until(() => states(r).includes("ready"));
+  await r.h.quit();
+  assert.deepEqual(timers.filter((x) => !x.dead).map((x) => x.ms), [], "every timer cleared");
+});
+
 test("back-off doubles to 30 s", () => {
   assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 20].map(backoffMs), [1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
 });
 
-test("back-off grows between failed starts (fake clock)", async () => {
+test("back-off grows between failed starts (fake clock), three restarts then crashed", async () => {
   const timers = [];
   let t = 0;
   const clock = { now: () => t, setTimeout: (fn, ms) => { const h = { fn, ms }; timers.push(h); return h; }, clearTimeout: (h) => { h.dead = true; } };
@@ -141,12 +220,64 @@ test("back-off grows between failed starts (fake clock)", async () => {
   });
   r.h.start();
   const waits = [];
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 3; i++) {
     await until(() => timers.some((x) => !x.dead && !x.ran));
     const x = timers.find((y) => !y.dead && !y.ran);
     x.ran = true; waits.push(x.ms); x.fn();
   }
-  assert.deepEqual(waits, [1000, 2000, 4000, 8000]);
+  await until(() => states(r).includes("crashed"));
+  assert.deepEqual(waits, [1000, 2000, 4000]);
+  assert.ok(!timers.some((x) => !x.dead && !x.ran), "nothing is scheduled after giving up");
+});
+
+test("child errors become words: not found, not allowed, wrong platform; never a raw message", () => {
+  const { describeFailure } = require("../out/errors.js");
+  const cases = [
+    [{ code: "ENOENT", message: "spawn /x ENOENT" }, /was not found/],
+    [{ code: "EACCES", message: "spawn /x EACCES" }, /permission denied/],
+    [{ code: "ENOEXEC", message: "x" }, /wrong platform/],
+    [{ message: "spawn Unknown system error -8" , code: "Unknown system error -8" }, /could not be run/],
+    [{ message: "Command failed: x\nError: %1 is not a valid Win32 application." }, /wrong platform/],
+    [{ killed: true, signal: "SIGTERM", message: "x" }, /in time/],
+    [{ message: "`--version` did not print a version" }, /probably not Code Arena/],
+  ];
+  for (const [e, re] of cases) {
+    const f = describeFailure(e, "/p/code-arena");
+    assert.match(f.text, re);
+    assert.ok(!/\bat .*:\d+/.test(f.text) && !f.text.includes("\n"), f.text);
+  }
+  const long = describeFailure({ message: "boom sk-abcdefghijklmnop\n    at stack:1:1\n" + "x".repeat(500) }, "/p");
+  assert.ok(!long.text.includes("at stack") && !long.text.includes("abcdefghijklmnop") && long.text.length < 300);
+  assert.equal(describeFailure({ code: "ENOENT" }, "/p").kind, "missing");
+  assert.equal(describeFailure({ message: "other" }, "/p").kind, "other");
+});
+
+test("an unrunnable program: nocli in words, one start, no restart loop", async () => {
+  const r = make({}, { getVersion: async () => { throw Object.assign(new Error("spawn /x ENOENT"), { code: "ENOENT" }); } });
+  r.h.start();
+  await until(() => states(r).includes("nocli"));
+  assert.match(r.statuses.find((s) => s.state === "nocli").text, /was not found/);
+  assert.ok(!/spawn/.test(r.statuses.find((s) => s.state === "nocli").text));
+  await r.h.quit();
+});
+
+test("a spawn error event (ENOENT after --version passed) is nocli, not a restart loop", async () => {
+  let spawns = 0;
+  const r = make({}, {
+    spawn: () => {
+      spawns++;
+      const cbs = {};
+      const c = { write() {}, end() {}, kill() {}, onStdout() {}, onStderr() {}, onExit() {}, onError: (cb) => { cbs.err = cb; } };
+      setTimeout(() => cbs.err(Object.assign(new Error("spawn x ENOENT"), { code: "ENOENT" })), 10);
+      return c;
+    },
+  });
+  r.h.start();
+  await until(() => states(r).includes("nocli"));
+  await sleep(100);
+  assert.equal(spawns, 1);
+  assert.match(r.statuses.find((x) => x.state === "nocli").text, /was not found/);
+  await r.h.quit();
 });
 
 test("nocli when the version cannot be read; no restart loop", async () => {

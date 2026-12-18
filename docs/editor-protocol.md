@@ -33,7 +33,7 @@ is the other end's lines; its end is `quit`. Nothing is said after `bye`.
    driver sends no `state` until the client sends `{"type":"hello"}` (over the WebSocket the server does it). A line
    the driver addresses to a face carries `to_face` before `type` (`{"to_face":N,"type":...}`): `type` is not the first
    key, so a client reads the object, not the line's start. The driver
-   says `{"type":"alive"}` every 5 s, whatever else it says; 15 s of silence is a dropped link.
+   says `{"type":"alive"}` every 5 s, whatever else it says; 15 s of silence is a dropped link (the VS Code extension is more patient: 15 s for the first hello, 30 s while ready).
    Whatever the other end supplies that a refusal or stderr repeats (a client name, a version) is shown with control
    characters removed and cut to 80 characters.
 5. `{"type":"quit"}` ends the session: the driver says `bye` and exits.

@@ -1,7 +1,17 @@
 # Code Arena for VS Code
 
-Code Arena's chat in the VS Code side bar. The extension is a thin client: it starts the `code-arena` program in your
-workspace folder and shows its chat page in a view. Your files, models and sessions stay with that program.
+Chat with a coding agent in the VS Code side bar. The extension starts the `code-arena` program in your folder and
+shows its chat in a view. Your files, models and sessions stay with that program; the extension collects no usage data.
+
+This is a **preview**.
+
+## Requirements
+
+- A trusted workspace with a folder open (the agent reads and changes files in it). Virtual workspaces are not supported.
+- VS Code 1.96 or later.
+- Something to chat with: a model key of your own, or Farzan's Arena (its address and your key). You set these up in
+  Code Arena, the same way as in the terminal or the web page; until then the chat says what is missing.
+- The `code-arena` program. Each package of the extension carries the one for its platform, in the same version.
 
 ## Install
 
@@ -11,51 +21,62 @@ From a `.vsix` file (one per platform, attached to each release of Code Arena):
 code --install-extension code-arena-vscode-<version>-<platform>.vsix
 ```
 
-Platforms: `linux-x64`, `linux-arm64`, `darwin-x64` (Intel Mac), `darwin-arm64` (Apple silicon), and `win32-x64` and `win32-arm64` (Windows, a preview: the program's guard that keeps
-its output clean for the editor is proven only by the tests CI runs on Windows, not by hand). The Linux packages carry a static program, so they run on any distribution. The program inside is the
-same version as the extension. On a remote window (SSH, WSL, container) install the package for the remote's platform;
-the extension runs where the folder is.
+Platforms: `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, `win32-x64` and `win32-arm64`. On a remote window
+(SSH, WSL, container) install the package for the remote's platform: the extension runs where the folder is.
 
-What needs signing in: the extension itself needs nothing. The chat uses the models and sign-ins you set up in Code
-Arena (the same settings as in the terminal or the web page); until you do, the chat tells you what is missing.
-Farzan's tools need your Arena key (see `codeArena.registerMcpServers`, off by default).
+Limits you should know about:
 
-macOS: the bundled program is not signed or notarized yet, so Gatekeeper may stop it the first time. See
-`docs/vscode-publishing.md` in the repository for the workaround.
+- **Windows is a preview.** Its guard that keeps the program's output clean for the editor is proven by automated tests
+  on Windows, not by long use.
+- **macOS:** the bundled program is not signed or notarized yet, so Gatekeeper may stop it the first time. See
+  `docs/vscode-publishing.md` in the repository for the workaround.
 
-## Use
+## First run
 
 1. Open a folder.
 2. Pick the Code Arena icon in the activity bar. The chat opens and the program starts.
+3. The **Get started with Code Arena** walkthrough (Command Palette: *Welcome: Open Walkthrough*) goes through
+   folder, sign-in, adding a selection and reviewing a change.
 
-The extension bundles a `code-arena` program for its platform. To use another one, set `codeArena.cliPath`.
-No usage data is collected by the extension.
+If the program cannot start, the view says why and offers the fix: **Choose the program…**, **Download Code Arena**,
+**Restart**, **Show Log**, or **Open Folder**.
 
 ## Commands
 
-- **Code Arena: Open Chat** shows the chat view.
-- **Code Arena: Restart** stops the program and starts it again.
-- **Code Arena: Show Log** opens the log. It holds status lines and the program's messages on stderr; keys and
-  chat text are never written to it.
+All are in the Command Palette under "Code Arena".
+
+| Command | What it does |
+|---|---|
+| Focus Chat (`Ctrl+Alt+/`, `Cmd+Alt+/` on macOS) | Shows the chat view. |
+| Add Selection to Chat | Puts the selected code, with its file and lines, in the message box. Also in the editor's context menu. |
+| Add File to Chat | Adds the current file. Also in the editor's and the explorer's context menu. |
+| Restart | Stops the program and starts it again. A button on the view. |
+| Show Log | Opens the **Code Arena** log: states and the program's messages on stderr. Keys and chat text are never written to it. |
+| Choose Program… | Picks a `code-arena` program and saves it in `codeArena.cliPath`. |
+| Download Code Arena | Opens the releases page in your browser. |
+| Refresh Farzan Tools | Asks the program again for Farzan's tool servers. |
 
 ## Settings
 
 - `codeArena.cliPath`: path to the `code-arena` program. Empty uses the bundled one. Machine scope.
-- `codeArena.startOnOpen`: start when the extension loads (default). When off, it starts when the chat view is first
-  shown or when you run **Code Arena: Restart**.
+- `codeArena.startOnOpen`: start when the extension loads (default). When off, it starts when the chat view is first shown.
+- `codeArena.statusBar`: when the status bar item shows: `problems` (default: not when everything works), `always`, `never`.
+- `codeArena.registerMcpServers`: offer Farzan's tools (Arena's and Core Intel's, as far as your Code Arena settings and sign-in enable them) to this editor's own agent and to other extensions that use MCP servers (default off; machine scope). **Read this before turning it on:** the agent then receives your Arena key and sends what those tools return to whatever model it uses, which is not the model chosen in Code Arena. The key is held in memory, passed to the editor when a server starts, and never written to settings, state or the log. It needs VS Code 1.101 or later.
 - `codeArena.logDriverOutput`: write the program's own error output to the log, with keys masked (default off; for problem reports).
 
-- `codeArena.registerMcpServers`: offer Farzan's tools (Arena's tools and Core Intel's tools, as far as your Code Arena settings and sign-in enable them) to this editor's own agent and to other extensions that use MCP servers (default off; machine scope). **Read this before turning it on:** the agent then receives your Arena key and sends what those tools return to whatever model it uses, which is not the model chosen in Code Arena. When off, nothing is registered and the program is not asked. The key is held in memory only, passed to the editor when a server starts, and never written to settings, state or the log. This needs a VS Code that has the MCP server provider API (1.101 or later); on an older one the setting does nothing and the log says so. **Code Arena: Refresh Farzan Tool Servers** asks again.
+## When something goes wrong
 
-The extension needs a trusted workspace and runs where the folder is (it is not offered for virtual workspaces). If Code Arena refuses the connection, the reason is shown and nothing restarts by itself; run **Code Arena: Restart** after fixing it.
+- The program is started again by itself up to three times after it stops, waiting 1, 2 and 4 seconds. After that it stays
+  stopped, you get one notification, and the view offers **Restart** and **Show Log**.
+- A program that starts but does not answer (no hello in 15 seconds, or no sign of life for 30) is restarted once, then reported.
+- If Code Arena refuses the connection (for example, a version that does not match the extension), the reason is shown and
+  nothing restarts by itself. Fix it, then **Restart**.
 
 ## How it works
 
-The extension runs `code-arena ide --stdio --client vscode` and exchanges one JSON line each way over its
-stdin and stdout. It first asks the program for its version (`code-arena --version`) and sends that back in its hello,
-so a bundled program always matches. The program sends a sign of life every 5 seconds; after 15 seconds of silence the
-extension restarts it, waiting 1 s, 2 s, 4 s, up to 30 s between tries. The protocol is described in
-`docs/editor-protocol.md` of the Code Arena repository.
+The extension runs `code-arena ide --stdio --client vscode` and exchanges one JSON line each way over its stdin and
+stdout. It first asks the program for its version (`code-arena --version`) and sends it back in its hello, so a bundled
+program always matches. The protocol is described in `docs/editor-protocol.md` of the Code Arena repository.
 
 ## Build
 

@@ -73,6 +73,7 @@ declare module "vscode" {
     onDidReceiveMessage: Event<unknown>;
   }
   export interface WebviewView {
+    description?: string;
     readonly webview: Webview;
     readonly visible: boolean;
     onDidDispose: Event<void>;
@@ -90,16 +91,36 @@ declare module "vscode" {
     Left = 1,
     Right = 2,
   }
+  export class ThemeColor {
+    constructor(id: string);
+  }
+  export enum ConfigurationTarget {
+    Global = 1,
+    Workspace = 2,
+    WorkspaceFolder = 3,
+  }
+  export interface TreeDataProvider<T> {
+    onDidChangeTreeData?: Event<T | undefined | null | void>;
+    getTreeItem(e: T): unknown;
+    getChildren(e?: T): T[] | PromiseLike<T[]>;
+  }
+  export interface TreeView<T> extends Disposable {
+    description?: string;
+    title?: string;
+  }
   export interface StatusBarItem {
     text: string;
     tooltip: string | undefined;
     command: string | undefined;
+    backgroundColor: ThemeColor | undefined;
+    name: string | undefined;
     show(): void;
     hide(): void;
     dispose(): void;
   }
   export interface WorkspaceConfiguration {
     get<T>(key: string): T | undefined;
+    update(key: string, value: unknown, target?: ConfigurationTarget | boolean): PromiseLike<void>;
   }
   export interface ConfigurationChangeEvent {
     affectsConfiguration(section: string): boolean;
@@ -115,6 +136,15 @@ declare module "vscode" {
       p: WebviewViewProvider,
       o?: { webviewOptions?: { retainContextWhenHidden?: boolean } },
     ): Disposable;
+    function createTreeView<T>(id: string, o: { treeDataProvider: TreeDataProvider<T> }): TreeView<T>;
+    function showErrorMessage(message: string, ...items: string[]): PromiseLike<string | undefined>;
+    function showOpenDialog(o: {
+      canSelectFiles?: boolean;
+      canSelectFolders?: boolean;
+      canSelectMany?: boolean;
+      title?: string;
+      openLabel?: string;
+    }): PromiseLike<Uri[] | undefined>;
     function createOutputChannel(name: string): OutputChannel;
     function createStatusBarItem(a?: StatusBarAlignment, priority?: number): StatusBarItem;
     const activeTextEditor: TextEditor | undefined;
@@ -124,6 +154,9 @@ declare module "vscode" {
     function showTextDocument(d: TextDocument, o?: { selection?: Range; preview?: boolean }): PromiseLike<TextEditor>;
     function showWarningMessage(message: string, ...items: (string | { modal?: boolean })[]): PromiseLike<string | undefined>;
     function showInformationMessage(message: string, ...items: (string | { modal?: boolean })[]): PromiseLike<string | undefined>;
+  }
+  export namespace env {
+    function openExternal(u: Uri): PromiseLike<boolean>;
   }
   export namespace commands {
     function registerCommand(id: string, fn: (...a: unknown[]) => unknown): Disposable;

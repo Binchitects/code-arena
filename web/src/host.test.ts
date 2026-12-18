@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Status, VsCodeTransport, toHost, changeOf, inVsCode, inserted, loaderShown, onStatus, revertedNote } from "./host.ts";
+import { type Status, VsCodeTransport, toHost, changeOf, inVsCode, inserted, loaderShown, onStatus, panelOf, revertedNote } from "./host.ts";
 
 function setup() {
   const posted: any[] = [];
@@ -66,7 +66,7 @@ test("a status that turns ready from not-ready sends hello and settings, again a
 });
 
 test("the connecting loader is hidden for the states that are a banner only", () => {
-  for (const s of ["nofolder", "nocli", "refused"]) assert.equal(loaderShown(s), false);
+  for (const s of ["nofolder", "nocli", "refused", "silent", "crashed"]) assert.equal(loaderShown(s), false);
   for (const s of ["starting", "ready", "dropped"]) assert.equal(loaderShown(s), true);
 });
 
@@ -122,4 +122,16 @@ test("inserted puts text at the end on its own line", () => {
   assert.equal(inserted("look", "@a"), "look\n@a");
   assert.equal(inserted("look\n", "@a"), "look\n@a");
   assert.equal(inserted("look", ""), "look");
+});
+
+test("each failed state has a message panel with the buttons that fit; the others have none", () => {
+  const ids = (state: string, text = "x") => panelOf({ state, text })?.actions.map((a) => a.id);
+  assert.deepEqual(ids("nofolder"), ["openFolder"]);
+  assert.deepEqual(ids("nocli"), ["chooseProgram", "download", "showLog"]);
+  assert.deepEqual(ids("silent"), ["restart", "showLog"]);
+  assert.deepEqual(ids("crashed"), ["restart", "showLog"]);
+  assert.deepEqual(ids("refused"), ["restart", "showLog"]);
+  for (const s of ["starting", "ready", "dropped", "whatever"]) assert.equal(panelOf({ state: s, text: "" }), null);
+  assert.equal(panelOf({ state: "crashed", text: "it stopped (exit 3)" })?.text, "it stopped (exit 3)");
+  for (const s of ["nofolder", "nocli", "silent", "crashed", "refused"]) assert.equal(panelOf({ state: s, text: "" })!.actions.filter((a) => a.primary).length, 1);
 });

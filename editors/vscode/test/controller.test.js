@@ -19,63 +19,7 @@ const until = async (f, ms = 5000) => {
   while (!f()) { if (Date.now() - t > ms) throw new Error("timeout"); await sleep(10); }
 };
 
-function fakeVscode(opts = {}) {
-  const cmds = {}, listeners = {}, posted = [], warnings = [];
-  const msgHandlers = [];
-  const out = { lines: [], appendLine(s) { this.lines.push(s); }, show() { this.shown = true; }, dispose() {} };
-  const bar = { text: "", show() {}, hide() {}, dispose() {} };
-  let provider = null;
-  const uri = (p) => ({ fsPath: p, toString: () => "vsc://" + p });
-  const folders = opts.folders === undefined ? [{ uri: uri(os.tmpdir()), name: "t" }] : opts.folders;
-  const cfg = { cliPath: opts.cliPath ?? "", startOnOpen: opts.startOnOpen ?? true };
-  const none = () => ({ dispose() {} });
-  const vs = {
-    languages: { getDiagnostics: () => [], onDidChangeDiagnostics: none },
-    StatusBarAlignment: { Left: 1, Right: 2 },
-    Uri: { file: uri, joinPath: (b, ...p) => uri(path.join(b.fsPath, ...p)) },
-    window: {
-      createOutputChannel: () => out,
-      showWarningMessage: async (m) => { warnings.push(m); return undefined; },
-      createStatusBarItem: () => bar,
-      activeTextEditor: undefined, onDidChangeActiveTextEditor: none, onDidChangeTextEditorSelection: none,
-      tabGroups: { all: [], onDidChangeTabs: none },
-      registerWebviewViewProvider: (id, p, o) => { vs.registered = { id, o }; provider = p; return { dispose() {} }; },
-    },
-    commands: {
-      registerCommand: (id, fn) => { cmds[id] = fn; return { dispose() {} }; },
-      executeCommand: async (id) => { cmds.executed = id; },
-    },
-    workspace: {
-      get workspaceFolders() { return folders; },
-      getConfiguration: () => ({ get: (k) => cfg[k] }),
-      onDidChangeConfiguration: (fn) => { listeners.config = fn; return { dispose() {} }; },
-      textDocuments: [], onDidChangeTextDocument: none, onDidSaveTextDocument: none, onDidCloseTextDocument: none,
-      registerTextDocumentContentProvider: none,
-      onDidChangeWorkspaceFolders: (fn) => { listeners.folders = fn; return { dispose() {} }; },
-    },
-  };
-  const webview = {
-    options: null, html: "", cspSource: "vsc-cs:",
-    asWebviewUri: (u) => ({ toString: () => "wv:" + u.fsPath.replace(/\\/g, "/") }),
-    postMessage: async (m) => { posted.push(m); return true; },
-    onDidReceiveMessage: (fn) => { msgHandlers.push(fn); return { dispose() {} }; },
-  };
-  const view = { webview, visible: true, onDidDispose: () => ({}), onDidChangeVisibility: () => ({}) };
-  return { vs, cmds, listeners, posted, warnings, out, bar, view, webview, send: (m) => msgHandlers.forEach((f) => f(m)), resolve: () => provider.resolveWebviewView(view), cfg };
-}
-
-function deps(extra = {}) {
-  return {
-    spawn: (cli, args, cwd) => nodeSpawn(process.execPath, [FAKE, ...args], cwd),
-    getVersion: async () => "9.9.9",
-    resolveCli: (s) => s || "/bundled/code-arena",
-    readFile: () => '<html><head><meta http-equiv="Content-Security-Policy" content="x"><script type="module" src="./assets/a.js"></script></head></html>',
-    chmodExec: () => {},
-    platform: "linux", arch: "x64",
-    clock: undefined,
-    ...extra,
-  };
-}
+const { fakeVscode, deps } = require("./fake-host-vscode.js");
 
 test("view is wired, page ready gets status and state, out lines reach the driver", async () => {
   const f = fakeVscode();
@@ -117,7 +61,7 @@ test("no program: nocli status", async () => {
   const f = fakeVscode();
   const ext = createExtension(f.vs, { extensionUri: f.vs.Uri.file("/ext"), extensionPath: "/ext", subscriptions: [] }, deps({ resolveCli: () => null }));
   f.resolve();
-  assert.ok(f.posted.some((m) => m.state === "nocli" && /cliPath/.test(m.text)));
+  assert.ok(f.posted.some((m) => m.state === "nocli" && /could not be found/.test(m.text)));
   await ext.stop();
 });
 
