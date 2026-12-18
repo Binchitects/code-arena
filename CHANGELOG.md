@@ -15,6 +15,21 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v1.8.1 (2026-12-18)
+
+### :bug: Bugs fixed
+
+- **The model menu is compact again.** It lists the models only, with a check by the one in force; "More models"
+  opens the rest past five, a search field appears past twelve, and the model's levels of thinking are one section
+  while it thinks. The button keeps at least eight characters of the name, and the web page and the VS Code view have
+  the same menu. A badge line, the level and "Team" in the button no longer return.
+- **The chat box's toolbar keeps one thing to a button.** A paperclip (Attach: files and the open file's lines), a
+  wrench (Tools: tool groups, MCP servers, Team Mode) and a key (Providers) replace the "+" menu; thinking is chosen
+  only in the model menu.
+- **A window with nothing drawn.** Closing the last tab with the chat hidden, or switching between Workflow and Coding
+  mode with Zen mode on, left a blank window; the content is given back. The freeze reported in the switch itself
+  could not be reproduced: if it is seen again, the steps are wanted.
+
 ## v1.8.0 (2026-12-17)
 
 ### :rocket: Epics and highlights
