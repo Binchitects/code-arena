@@ -3048,10 +3048,10 @@ async fn ide_connect_dials_code_studio_with_the_folder_kept() {
             let mut head = Vec::new();
             let mut b = [0u8; 1024];
             while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-                let n = tokio::time::timeout(std::time::Duration::from_secs(10), s.read(&mut b))
-                    .await
-                    .expect("head")
-                    .expect("read");
+                let n = tokio::time::timeout(std::time::Duration::from_secs(10), s.read(&mut b)).await.expect("head");
+                // A call the program gave up on closes its connection: on Windows that reads as a reset, not as the
+                // end. Either way this connection is over and the dial is looked for on the next one.
+                let Ok(n) = n else { break };
                 if n == 0 {
                     break;
                 }
