@@ -306,3 +306,33 @@ async fn a_system_ca_variable_that_cannot_be_read_is_no_reason_to_refuse() {
     driver.say(json!({"type": "quit"}));
     driver.until(|v| v["type"] == "bye");
 }
+
+/// What the editor's views ask for before (and without) the chat page's `hello`: the lists answer at once, and the
+/// session's `state` says what the session's project is (`needed`, `held`, `current`).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_editors_lists_answer_without_the_pages_hello_and_the_state_says_the_projects_rule() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    let mut driver = start(home.path(), folder.path(), &gw.uri(), &[]);
+    let ours = driver.next().expect("the driver's hello");
+    assert_eq!(ours["type"], "remote_hello");
+    driver.say(json!({"type": "remote_hello", "protocol": 2, "version": env!("CARGO_PKG_VERSION"),
+        "client": "vscode", "can": []}));
+    for kind in ["sessions", "tools", "servers", "projects"] {
+        driver.say(json!({"type": kind}));
+        let got = driver.until(|v| v["type"] == kind);
+        match kind {
+            "sessions" => assert!(got["items"].is_array(), "{got}"),
+            "tools" => assert!(got["groups"].is_array(), "{got}"),
+            "servers" => assert!(got["items"].is_array(), "{got}"),
+            _ => assert!(got["problem"].is_string() || got["items"].is_array(), "{got}"),
+        }
+    }
+    driver.say(json!({"type": "hello"}));
+    let state = driver.until(|v| v["type"] == "state");
+    let project = &state["project"];
+    assert!(project["needed"].is_boolean() && project["held"].is_boolean(), "{project}");
+    assert!(project["current"].is_null() || project["current"]["id"].is_string(), "{project}");
+    driver.say(json!({"type": "quit"}));
+    driver.until(|v| v["type"] == "bye");
+}
