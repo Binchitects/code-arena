@@ -179,11 +179,11 @@ export class ViewModel {
           suggested: typeof m.suggested === "string" ? m.suggested : null,
           canCreate: m.can_create === true,
         };
-        const was = this.held;
+        const was = [this.held, this.current?.id];
         if (m.current !== undefined) this.current = named(m.current);
         if (this.current) this.held = false;
         else if (typeof m.held === "boolean") this.held = m.held;
-        if (was !== this.held) u.changed.add("gate");
+        if (was[0] !== this.held || was[1] !== this.current?.id) u.changed.add("gate");
         u.changed.add("projects");
         break;
       }

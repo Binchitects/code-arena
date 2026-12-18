@@ -42,6 +42,7 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
   const model = new ViewModel();
   const timeoutMs = io.askTimeoutMs ?? 8000;
   let ready = false;
+  let disposed = false;
   const answered: Record<Area, boolean> = { projects: false, sessions: false, tools: false };
   const timers = new Map<string, unknown>();
   const stop = (k: string): void => {
@@ -166,7 +167,7 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
   const view: Views = {
     model,
     onLine(line) {
-      if (watchedType(line) === null) return;
+      if (disposed || watchedType(line) === null) return;
       const u = model.apply(line);
       if (u.changed.has("found") && foundWaiter) {
         const f = foundWaiter;
@@ -176,7 +177,7 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
       onUpdate(u);
     },
     setReady(r) {
-      if (r === ready) return;
+      if (disposed || r === ready) return;
       ready = r;
       for (const k of [...timers.keys()]) stop(k);
       if (r) {
@@ -207,6 +208,8 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
     },
     pushGate,
     dispose() {
+      disposed = true;
+      ready = false;
       for (const k of [...timers.keys()]) stop(k);
     },
   };

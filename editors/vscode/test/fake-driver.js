@@ -34,7 +34,8 @@ const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
 const face = (o) => out({ to_face: 1, ...o });
 process.stderr.write(`args=${process.argv.slice(2).join(" ")} cwd=${process.cwd()}\n`);
 // FAKE_VIEWS=1: answers the editor's list requests (sessions, tools, servers, plugins, hooks, projects) as the real driver
-// shapes them. FAKE_PROJECT: held | chosen | none | (unset: an older driver that says nothing of a project).
+// shapes them. FAKE_PROJECT: held | chosen | none | silent (refuses a send for want of a project but says nothing of it in
+// state) | (unset: an older driver that says nothing of a project).
 // FAKE_REQ_LOG names a file that gets every request line. FAKE_VIEWS=old: none of that (unknown types are echoed).
 let session = "s1";
 let chosen = process.env.FAKE_PROJECT === "chosen" ? { id: "p1", name: "Payments" } : null;
@@ -42,7 +43,7 @@ let permMode = "ask";
 const off = new Set(["Arena's project"]);
 const projectField = () => {
   const p = process.env.FAKE_PROJECT;
-  if (!p) return {};
+  if (!p || p === "silent") return {};
   return { project: { needed: p !== "none", held: p !== "none" && !chosen, current: chosen } };
 };
 const stateFields = () => ({ session, root: "proj", mode: permMode, running: false, ...projectField() });
@@ -71,13 +72,14 @@ function views(m) {
     case "plugins": return [{ type: "plugins", items: [{ name: "lint", version: "1.0", description: "Lints.", on: true, yours: true, project: false }] }];
     case "plugin_set": return [{ type: "plugins", items: [{ name: m.name, version: "1.0", description: "Lints.", on: m.on }] }];
     case "hooks": return [{ type: "hooks", items: [{ event: "PreToolUse", command: "echo hi", from: "yours" }], trusted: null, waiting: [{ event: "Stop", command: "make", from: "project" }] }];
+    case "fake_turn": return [{ type: m.on ? "turn_start" : "turn_end" }];
     case "mode": permMode = m.mode; return [{ type: "status", mode: permMode, running: false, ...projectField() }];
     case "projects": return [projectsReply()];
     case "project_set": chosen = m.id === "none" ? null : { id: m.id, name: m.id === "p1" ? "Payments" : "Handbook" };
       return [{ type: "notice", of: "project_set", text: "ok", error: false }, { ...projectsReply(), held: process.env.FAKE_PROJECT !== "none" && !chosen }];
     case "project_new": chosen = { id: "p7", name: m.name }; return [{ type: "notice", of: "project_new", text: "made", error: false }, { ...projectsReply(), held: false }];
     case "send": case "again":
-      if (process.env.FAKE_PROJECT && process.env.FAKE_PROJECT !== "none" && !chosen) {
+      if (["held", "silent"].includes(process.env.FAKE_PROJECT) && !chosen) {
         return [{ type: "refused", of: "send", reason: "Pick a Farzan project for this session first" }, { type: "project_needed", text: "Pick a Farzan project for this session first" }];
       }
       return null;
@@ -117,6 +119,7 @@ process.stdin.on("data", (d) => {
       continue;
     }
     if (m.type === "quit" && mode !== "deaf") process.exit(0);
+    if (m.type === "hello" && process.env.FAKE_VIEWS && process.env.FAKE_REQ_LOG) fs.appendFileSync(process.env.FAKE_REQ_LOG, line + "\n");
     if (m.type === "hello") { face({ type: "state", n: 1, ...(process.env.FAKE_VIEWS ? stateFields() : {}) }); continue; }
     if (process.env.FAKE_VIEWS) {
       if (process.env.FAKE_REQ_LOG) fs.appendFileSync(process.env.FAKE_REQ_LOG, line + "\n");

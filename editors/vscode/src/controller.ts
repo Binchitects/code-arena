@@ -523,6 +523,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
         mcpProvider = null;
         tracker.dispose();
         broker.setReady(false);
+        views?.dispose();
         if (restarting) await restarting;
       } catch (e) {
         fail("stopping", e);

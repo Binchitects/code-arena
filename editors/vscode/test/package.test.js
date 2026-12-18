@@ -52,9 +52,10 @@ test("views: the chat shows unless there is a problem, the empty tree view carri
 
 test("welcome content: one entry per problem state, plain words, buttons are command links to real commands", () => {
   const ids = new Set(c.commands.map((x) => x.command).concat(["workbench.action.files.openFolder"]));
-  const by = Object.fromEntries(c.viewsWelcome.map((w) => [w.when.replace("codeArena.state == ", ""), w]));
+  const problems = c.viewsWelcome.filter((w) => w.view === "codeArena.problem");
+  const by = Object.fromEntries(problems.map((w) => [w.when.replace("codeArena.state == ", ""), w]));
   assert.deepEqual(Object.keys(by).sort(), ["crashed", "nocli", "nofolder", "refused", "silent"]);
-  for (const w of c.viewsWelcome) {
+  for (const w of problems) {
     assert.equal(w.view, "codeArena.problem");
     for (const m of w.contents.matchAll(/\]\(command:([^)]+)\)/g)) assert.ok(ids.has(m[1]), m[1]);
   }
@@ -136,4 +137,48 @@ test("the extension icon is a square PNG of at least 128 px with transparent pad
 test("no AI assistant is named in the extension's public text", () => {
   const files = ["package.json", "README.md", "CHANGELOG.md", ...fs.readdirSync(path.join(root, "resources/walkthrough")).map((f) => "resources/walkthrough/" + f)];
   for (const f of files) assert.ok(!/claude|copilot|chatgpt|openai|anthropic|gemini|codex/i.test(read(f)), f);
+});
+
+test("the Projects, Sessions and Tools views: native tree views after the chat, shown only when the program is ready", () => {
+  const ids = c.views.codeArena.map((v) => v.id);
+  assert.deepEqual(ids, ["codeArena.chat", "codeArena.problem", "codeArena.projects", "codeArena.sessions", "codeArena.tools"]);
+  for (const v of c.views.codeArena.slice(2)) {
+    assert.ok(!v.type, `${v.id} is a tree view`);
+    assert.equal(v.when, "codeArena.state == ready");
+    assert.ok(pkg.activationEvents.includes(`onView:${v.id}`), v.id);
+  }
+});
+
+test("the views' commands: buttons on the view titles, inline buttons on the items, no palette entry for what needs an item", () => {
+  const ids = new Set(c.commands.map((x) => x.command));
+  for (const id of ["chooseProject", "setProject", "newProject", "refreshProjects", "newSession", "resumeSession", "searchSessions", "refreshSessions", "refreshTools", "chooseMode", "enableTool", "disableTool", "retryServer", "enablePlugin", "disablePlugin"]) assert.ok(ids.has(`codeArena.${id}`), id);
+  const titles = c.menus["view/title"].filter((m) => /codeArena\.(projects|sessions|tools)$/.test(m.when));
+  for (const view of ["projects", "sessions", "tools"]) assert.ok(titles.some((m) => m.when === `view == codeArena.${view}` && /^navigation/.test(m.group)), `${view} has a button`);
+  const palette = new Map(c.menus.commandPalette.map((m) => [m.command, m.when]));
+  for (const id of ["setProject", "resumeSession", "enableTool", "disableTool", "retryServer", "enablePlugin", "disablePlugin"]) assert.equal(palette.get(`codeArena.${id}`), "false", `${id} needs an item`);
+  for (const id of ["chooseProject", "newSession", "chooseMode", "searchSessions"]) assert.equal(palette.get(`codeArena.${id}`), "codeArena.state == ready", id);
+  for (const m of c.menus["view/item/context"]) {
+    assert.match(m.when, /^view == codeArena\.(projects|sessions|tools) && viewItem =~ \//);
+    assert.match(m.group, /^inline@/);
+  }
+  assert.ok(!c.commands.some((x) => /rename|delete/i.test(x.command)), "the driver has no rename or delete of a session");
+});
+
+test("the views' welcome content: the project one has the Choose Project button, the others say when the driver does not send a list", () => {
+  const ids = new Set(c.commands.map((x) => x.command).concat(["workbench.action.files.openFolder"]));
+  const of = (view) => c.viewsWelcome.filter((w) => w.view === `codeArena.${view}`);
+  const [held] = of("projects");
+  assert.equal(held.when, "codeArena.projectHeld");
+  assert.ok(held.contents.includes("[Choose Project](command:codeArena.chooseProject)"));
+  for (const view of ["sessions", "tools"]) assert.deepEqual(of(view).map((w) => w.when), [`codeArena.${view}State == loading`, `codeArena.${view}State == silent`]);
+  for (const w of c.viewsWelcome) for (const m of w.contents.matchAll(/\]\(command:([^)]+)\)/g)) assert.ok(ids.has(m[1]), m[1]);
+});
+
+test("every context key a `when` reads that the views set is set by the code", () => {
+  const src = read("src/views.ts");
+  const keys = new Set();
+  const all = JSON.stringify([c.views, c.menus, c.viewsWelcome]);
+  for (const m of all.matchAll(/codeArena\.(\w+)(?= (?:==|=~)|\b)/g)) if (/^(projectHeld|\w+State)$/.test(m[1]) && m[1] !== "state") keys.add(m[1]);
+  assert.ok(keys.has("projectHeld") && keys.has("sessionsState") && keys.has("toolsState"));
+  for (const k of keys) assert.ok(src.includes(`codeArena.${k}`) || (k.endsWith("State") && src.includes("`codeArena.${a}State`")), k);
 });
