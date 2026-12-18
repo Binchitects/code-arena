@@ -1199,6 +1199,12 @@ pub async fn begin_message_turn(p: &mut Prepared, ui: crate::ui::Ui, message: &s
     if p.agent.check_prompt(message).await {
         return;
     }
+    // Benchmark mode reads no memory, this machine's files included: nothing is recalled into the prompt.
+    if crate::bench::on() {
+        begin_turn(p, ui, message).await;
+        noted_before_message(p, None);
+        return;
+    }
     let memory = p.memory.clone();
     let ((), recalled) = tokio::join!(begin_turn(p, ui, message), memory.recall(message, 1_500));
     noted_before_message(p, recalled);
