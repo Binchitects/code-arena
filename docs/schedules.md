@@ -106,7 +106,8 @@ A dry run, a run you stopped and a run waiting for a decision start no actions. 
 (`then`) and at the end of its log. The webhook goes only to a host your permission rules let `web_fetch` reach
 without asking, the way that tool does: add `web_fetch(domain:hooks.example.com)` to `permissions.allow`. Nobody is
 there to ask, so any other host is not called and the run says which rule to add. A host that is this machine or its
-network is not called. Not done: a draft pull request, a message in Arena chat.
+network is not called, and neither is a name that resolves to such an address. No redirect is followed: an answer
+that is a 3xx is a failed delivery, said with its status. Not done: a draft pull request, a message in Arena chat.
 
 ## Run results
 

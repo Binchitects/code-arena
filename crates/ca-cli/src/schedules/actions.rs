@@ -360,8 +360,9 @@ fn hook(a: &After<'_>, address: &str, summary: &str) -> Result<String, String> {
     Ok(format!("posted to {host} ({status})"))
 }
 
-/// One POST of `body` as JSON, 15 seconds at most, no redirect followed; its status. An address on this machine or its
-/// network is refused (`local` lets a test's server through).
+/// One POST of `body` as JSON, 15 seconds at most, no redirect followed (a 3xx is a failed delivery); its status. An
+/// address on this machine or its network is refused, and so is a name that resolves to one: the client's resolver
+/// keeps only allowed addresses and the connection goes to those (`local` lets a test's server through).
 pub fn deliver(address: &str, body: &serde_json::Value, local: bool) -> Result<u16, String> {
     let url = url::Url::parse(address.trim()).map_err(|_| "not an address".to_string())?;
     let host = url.host_str().unwrap_or("").trim_matches(['[', ']']).to_ascii_lowercase();
@@ -380,13 +381,19 @@ pub fn deliver(address: &str, body: &serde_json::Value, local: bool) -> Result<u
     std::thread::spawn(move || -> Result<u16, String> {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
         rt.block_on(async {
-            let client = ca_net::client(None).map_err(|e| e.to_string())?;
+            let client = ca_net::fetch::plain_client(!local).map_err(|e| e.to_string())?;
             let r = tokio::time::timeout(HOOK_WAIT, client.post(&address).json(&body).send())
                 .await
                 .map_err(|_| "it did not answer within 15 seconds".to_string())?
                 .map_err(|e| ca_net::explain(&e).to_string())?;
             let st = r.status();
-            if st.is_success() { Ok(st.as_u16()) } else { Err(format!("it answered {st}")) }
+            if st.is_success() {
+                Ok(st.as_u16())
+            } else if st.is_redirection() {
+                Err(format!("it answered {st}, a redirect, which is not followed"))
+            } else {
+                Err(format!("it answered {st}"))
+            }
         })
     })
     .join()
@@ -487,5 +494,36 @@ mod tests {
         let bad = serde_json::json!({"schedule": "other"});
         let r = tokio::task::spawn_blocking(move || deliver(&url, &bad, true)).await.expect("join");
         assert!(r.is_err(), "an answer that is no success is an error: {r:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_redirect_is_not_followed_and_the_body_goes_nowhere_else() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let target = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)).mount(&target).await;
+        let first = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(307).insert_header("location", format!("{}/in", target.uri())))
+            .mount(&first)
+            .await;
+        let url = first.uri();
+        let r =
+            tokio::task::spawn_blocking(move || deliver(&url, &serde_json::json!({"a": 1}), true)).await.expect("join");
+        let why = r.expect_err("a redirect is a failed delivery");
+        assert!(why.contains("307"), "{why}");
+        assert!(target.received_requests().await.expect("recorded").is_empty(), "the second server got a request");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_name_that_resolves_to_this_machine_is_refused() {
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::method("POST")).respond_with(ResponseTemplate::new(204)).mount(&server).await;
+        // "localhost." (with the dot) passes the name check and is left to the resolver, which finds 127.0.0.1.
+        let url = format!("http://localhost.:{}/x", server.address().port());
+        let r = tokio::task::spawn_blocking(move || deliver(&url, &serde_json::json!({}), false)).await.expect("join");
+        assert!(r.is_err(), "{r:?}");
+        assert!(server.received_requests().await.expect("recorded").is_empty());
     }
 }

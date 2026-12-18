@@ -183,6 +183,18 @@ fn hosts_of(values: impl Iterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
+/// A client that follows no redirect (a 3xx is an answer like any other), for a caller that sends a body: with
+/// `filtered` its resolver keeps only the addresses a fetch may connect to, so the connection goes to an address
+/// that was checked (the name is resolved once, by that resolver, and what it returned is what is connected to).
+/// A proxy still resolves the target's name itself, as for [`Fetcher`].
+pub fn plain_client(filtered: bool) -> Result<reqwest::Client, crate::NetError> {
+    let mut b = crate::builder(None)?.cookie_store(false).redirect(reqwest::redirect::Policy::none());
+    if filtered {
+        b = b.dns_resolver(Arc::new(Filtered { proxies: proxy_hosts() }));
+    }
+    b.build().map_err(|e| crate::NetError::Other(e.to_string()))
+}
+
 /// A client for the model's fetches, and the guards around it.
 pub struct Fetcher {
     client: reqwest::Client,
