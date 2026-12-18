@@ -853,6 +853,7 @@ mod tests {
             model: None,
             added: 0,
             off: false,
+            ext: Default::default(),
             last: None,
         };
         let run = |outcome| schedules::Run {
@@ -869,6 +870,8 @@ mod tests {
             folder: None,
             calls: vec![],
             taken_up: None,
+            attempt: None,
+            dry: false,
         };
         let j = schedule_job(&s, &run(Outcome::Failed { code: Some(2) }), 200);
         assert_eq!((j.id.as_str(), j.state), ("schedule:nightly/20261129-090000.000", State::Failed));

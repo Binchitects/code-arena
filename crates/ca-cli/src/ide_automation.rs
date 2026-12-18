@@ -442,6 +442,7 @@ fn saved(config: &Path, m: &Value) -> Result<String, String> {
             cron,
             mode: text("mode"),
             model,
+            ext: None,
         },
         edit,
     )

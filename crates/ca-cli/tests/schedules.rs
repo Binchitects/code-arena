@@ -523,3 +523,348 @@ fn a_schedule_can_be_given_by_a_cron_and_a_bad_one_is_refused_by_field() {
     let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
     assert!(list.contains("old  every 2h  plan") && !list.contains("cron"), "{list}");
 }
+
+// ---- 2.0: conditions, retries, time limit, overlap and catch-up, dry first run, variables, templates ----
+
+/// A schedule added with the options given (`--every 2h`, the folder and the prompt are added), aged `ago` seconds.
+fn add_with(home: &Path, folder: &Path, name: &str, ago: i64, options: &[&str]) -> Output {
+    let out = code_arena(home)
+        .args(["schedule", "add", name, "--every", "2h", "-C"])
+        .arg(folder)
+        .args(options)
+        .args(["look", "around"])
+        .output()
+        .expect("runs");
+    if out.status.success() {
+        let f = config(home).join("schedules.json");
+        let mut all: Value = serde_json::from_str(&std::fs::read_to_string(&f).expect("list")).expect("json");
+        for s in all.as_array_mut().expect("list") {
+            s["added"] = json!(s["added"].as_i64().expect("added") - ago);
+        }
+        std::fs::write(&f, all.to_string()).expect("write");
+    }
+    out
+}
+
+/// A schedule and its runs made older by `secs`, so that its next time has come again.
+fn age(home: &Path, name: &str, secs: i64) {
+    let f = config(home).join("schedules.json");
+    let mut all: Value = serde_json::from_str(&std::fs::read_to_string(&f).expect("list")).expect("json");
+    for s in all.as_array_mut().expect("list").iter_mut().filter(|s| s["name"] == name) {
+        s["added"] = json!(s["added"].as_i64().expect("added") - 2 * secs);
+    }
+    std::fs::write(&f, all.to_string()).expect("write");
+    for file in std::fs::read_dir(config(home).join("schedules").join(name)).expect("runs").flatten() {
+        if file.path().extension().is_some_and(|x| x == "json") {
+            let mut v: Value = serde_json::from_str(&std::fs::read_to_string(file.path()).expect("r")).expect("json");
+            v["started"] = json!(v["started"].as_i64().expect("t") - secs);
+            std::fs::write(file.path(), v.to_string()).expect("age");
+        }
+    }
+}
+
+fn due(home: &Path, gateway: &MockServer) -> String {
+    ok(with_gateway(home, &gateway.uri()).args(["schedule", "due"]).output().expect("runs"))
+}
+
+/// A model that says its words, and keeps what each request said.
+struct Keeps(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Respond for Keeps {
+    fn respond(&self, r: &Request) -> ResponseTemplate {
+        self.0.lock().expect("lock").push(String::from_utf8_lossy(&r.body).into_owned());
+        let event = json!({"choices": [{"delta": {"content": "Noted."}, "finish_reason": "stop"}]});
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+    }
+}
+
+async fn keeping() -> (MockServer, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let s = MockServer::start().await;
+    let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    Mock::given(path("/v1/chat/completions")).respond_with(Keeps(said.clone())).mount(&s).await;
+    (s, said)
+}
+
+async fn refusing() -> MockServer {
+    let gateway = MockServer::start().await;
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {"message": "No such model."}})))
+        .mount(&gateway)
+        .await;
+    gateway
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_whose_guard_fails_is_not_made_says_why_and_goes_on_at_its_next_time() {
+    let (gateway, heard) = gateway("All is well.").await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    ok(add_with(home.path(), folder.path(), "guarded", 3 * 3600, &["--only-if", "test -f go"]));
+    let said = due(home.path(), &gateway);
+    assert!(said.contains("guarded: not run: the guard command exited with code 1"), "{said}");
+    assert_eq!(heard.load(Ordering::SeqCst), 0, "no model was asked");
+    assert!(runs(home.path(), "guarded").is_empty());
+    assert!(config(home.path()).join("schedules/guarded.skip").exists());
+    let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
+    assert!(list.contains("only if `test -f go` exits 0") && list.contains("last time not run: the guard"), "{list}");
+    // The guard would hold now, but the time it was for has passed: the next look finds nothing due.
+    std::fs::write(folder.path().join("go"), "").expect("go");
+    assert_eq!(due(home.path(), &gateway), "");
+    assert_eq!(heard.load(Ordering::SeqCst), 0);
+    // Its next time (two hours on) comes: the guard holds, and it runs.
+    let skip = config(home.path()).join("schedules/guarded.skip");
+    std::fs::write(&skip, json!({"at": 1_000, "why": "x"}).to_string()).expect("older");
+    // An older mark (before it was added) does not count: it is due from when it was added.
+    assert_eq!(due(home.path(), &gateway).trim(), "1 schedule(s) ran.");
+    assert_eq!(heard.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_schedule_run_by_hand_ignores_its_conditions() {
+    let (gateway, heard) = gateway("All is well.").await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    ok(add_with(home.path(), folder.path(), "guarded", 0, &["--only-if", "exit 1", "--only-if-changes"]));
+    ok(with_gateway(home.path(), &gateway.uri()).args(["schedule", "run", "guarded"]).output().expect("runs"));
+    assert_eq!(heard.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_folder_without_changes_is_not_run_and_one_outside_its_hours_is_not_either() {
+    let (gateway, heard) = gateway("All is well.").await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    ok(add_with(home.path(), folder.path(), "changes", 3 * 3600, &["--only-if-changes"]));
+    let said = due(home.path(), &gateway);
+    assert!(said.contains("changes: not run: the folder is not a git folder"), "{said}");
+    // Hours that are not now's.
+    use chrono::Timelike as _;
+    let h = (chrono::Local::now().hour() + 12) % 24;
+    let window = format!("{h:02}:00-{h:02}:30");
+    ok(add_with(home.path(), folder.path(), "hours", 3 * 3600, &["--between", &window]));
+    let said = due(home.path(), &gateway);
+    assert!(said.contains(&format!("hours: not run: outside its hours {window}")), "{said}");
+    assert_eq!(heard.load(Ordering::SeqCst), 0);
+    // A bad window is refused when it is added.
+    let bad = add_with(home.path(), folder.path(), "bad", 0, &["--between", "9-5"]);
+    assert!(!bad.status.success() && String::from_utf8_lossy(&bad.stderr).contains("09:00-17:30"));
+}
+
+#[tokio::test]
+async fn a_failed_run_is_tried_again_after_its_delay_up_to_its_retries() {
+    let gateway = refusing().await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    ok(add_with(home.path(), folder.path(), "flaky", 0, &["--retries", "2", "--retry-delay", "1s"]));
+    let began = std::time::Instant::now();
+    let out = with_gateway(home.path(), &gateway.uri()).args(["schedule", "run", "flaky"]).output().expect("runs");
+    assert_eq!(out.status.code(), Some(1));
+    let r = runs(home.path(), "flaky");
+    assert_eq!(r.len(), 3, "the first try and two more");
+    assert_eq!(r.iter().map(|r| r["attempt"].as_i64()).collect::<Vec<_>>(), [Some(1), Some(2), Some(3)]);
+    assert!(r.iter().all(|r| r["outcome"] == json!({"state": "failed", "code": 1})));
+    assert!(began.elapsed() >= std::time::Duration::from_secs(2), "it waited its delay twice");
+}
+
+#[tokio::test]
+async fn a_run_that_succeeds_is_not_retried_and_a_schedule_without_retries_has_one_try() {
+    let (gateway, heard) = gateway("All is well.").await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    ok(add_with(home.path(), folder.path(), "fine", 0, &["--retries", "3", "--retry-delay", "1s"]));
+    ok(with_gateway(home.path(), &gateway.uri()).args(["schedule", "run", "fine"]).output().expect("runs"));
+    assert_eq!((runs(home.path(), "fine").len(), heard.load(Ordering::SeqCst)), (1, 1));
+    let broken = refusing().await;
+    ok(add_with(home.path(), folder.path(), "once", 0, &[]));
+    with_gateway(home.path(), &broken.uri()).args(["schedule", "run", "once"]).output().expect("runs");
+    let r = runs(home.path(), "once");
+    assert_eq!(r.len(), 1);
+    assert!(r[0].get("attempt").is_none(), "no retries, no try numbers");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_past_its_time_limit_is_stopped_and_fails_with_code_124() {
+    let silent = silent().await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    ok(add_with(home.path(), folder.path(), "slow", 0, &["--timeout", "2s"]));
+    let began = std::time::Instant::now();
+    let out = with_gateway(home.path(), &silent.uri()).args(["schedule", "run", "slow"]).output().expect("runs");
+    assert_eq!(out.status.code(), Some(124), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(began.elapsed() < std::time::Duration::from_secs(60));
+    let r = runs(home.path(), "slow").remove(0);
+    assert_eq!(r["outcome"], json!({"state": "failed", "code": 124}));
+    let log = std::fs::read_to_string(r["log"].as_str().expect("log")).expect("log");
+    assert!(log.contains("time limit of 2s"), "{log}");
+    let pid = r["pid"]["pid"].as_i64().expect("pid") as i32;
+    until("its session to end", || ended(pid).then_some(()));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_due_while_the_one_before_runs_waits_for_it_when_the_schedule_queues() {
+    let (gateway, heard) = gateway("All is well.").await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    ok(add_with(home.path(), folder.path(), "queued", 3 * 3600, &["--overlap", "queue"]));
+    ok(add_with(home.path(), folder.path(), "skipped", 3 * 3600, &[]));
+    let (held_q, held_s) = (hold(home.path(), "queued"), hold(home.path(), "skipped"));
+    let look = with_gateway(home.path(), &gateway.uri())
+        .args(["schedule", "due"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("runs");
+    // The one that skips is passed by; the one that queues waits for its lock.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(heard.load(Ordering::SeqCst), 0);
+    drop(held_q);
+    let out = look.wait_with_output().expect("ends");
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1 schedule(s) ran.");
+    assert_eq!((runs(home.path(), "queued").len(), runs(home.path(), "skipped").len()), (1, 0));
+    drop(held_s);
+}
+
+#[tokio::test]
+async fn a_time_that_passed_is_run_late_once_or_not_at_all_by_the_catch_up_policy() {
+    let (gateway, heard) = gateway("All is well.").await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    ok(add_with(home.path(), folder.path(), "once", 5 * 3600, &["--catch-up", "once"]));
+    ok(add_with(home.path(), folder.path(), "skip", 5 * 3600, &["--catch-up", "skip"]));
+    // Both were due three hours ago: the first runs late, the second waits for its next time.
+    let said = due(home.path(), &gateway);
+    assert!(said.contains("skip: not run: its time passed while nothing ran it"), "{said}");
+    assert!(said.contains("1 schedule(s) ran."), "{said}");
+    assert_eq!(
+        (runs(home.path(), "once").len(), runs(home.path(), "skip").len(), heard.load(Ordering::SeqCst)),
+        (1, 0, 1)
+    );
+    let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
+    let skip = list.lines().find(|l| l.starts_with("skip ")).expect("its line");
+    assert!(skip.contains("no catch-up") && skip.contains("next "), "{skip}");
+    // Just due (not late) with the policy: it runs.
+    ok(add_with(home.path(), folder.path(), "prompt", 2 * 3600 + 60, &["--catch-up", "skip"]));
+    assert!(due(home.path(), &gateway).contains("1 schedule(s) ran."));
+    assert_eq!(runs(home.path(), "prompt").len(), 1);
+}
+
+#[tokio::test]
+async fn a_first_run_that_is_to_be_confirmed_is_a_dry_run_in_plan_mode_and_waits_for_it() {
+    let (gateway, heard) = gateway("All is well.").await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let added = ok(add_with(home.path(), folder.path(), "careful", 3 * 3600, &["--dry-first", "--mode", "auto-edit"]));
+    assert!(added.contains("schedule confirm careful"), "{added}");
+    // Confirmed before there is anything to confirm: refused.
+    let early = code_arena(home.path()).args(["schedule", "confirm", "careful"]).output().expect("runs");
+    assert!(!early.status.success() && String::from_utf8_lossy(&early.stderr).contains("dry run yet"));
+    assert_eq!(due(home.path(), &gateway).trim(), "1 schedule(s) ran.");
+    let r = runs(home.path(), "careful");
+    assert_eq!((r[0]["mode"].as_str(), r[0]["dry"].as_bool()), (Some("plan"), Some(true)), "{}", r[0]);
+    // Held: not due however long it is left, and it says what it waits for.
+    let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
+    assert!(list.contains("waits for `schedule confirm`"), "{list}");
+    age(home.path(), "careful", 10 * 3600);
+    assert_eq!(due(home.path(), &gateway), "", "held until it is confirmed");
+    let said = ok(code_arena(home.path()).args(["schedule", "confirm", "careful"]).output().expect("runs"));
+    assert!(said.starts_with("Confirmed: careful"), "{said}");
+    assert_eq!(due(home.path(), &gateway).trim(), "1 schedule(s) ran.");
+    let r = runs(home.path(), "careful");
+    assert_eq!((r[1]["mode"].as_str(), r[1].get("dry")), (Some("auto-edit"), None), "now it runs as it is set");
+    assert_eq!(heard.load(Ordering::SeqCst), 2);
+    let again = code_arena(home.path()).args(["schedule", "confirm", "careful"]).output().expect("runs");
+    assert!(!again.status.success(), "confirmed already");
+}
+
+#[tokio::test]
+async fn the_variables_of_a_prompt_are_filled_in_when_it_runs_and_the_schedule_keeps_them() {
+    let (gateway, said) = keeping().await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let out = code_arena(home.path())
+        .args(["schedule", "add", "vars", "--every", "2h", "-C"])
+        .arg(folder.path())
+        .args(["On {date} in {branch}: {previous_run_summary} Keep {{date}} and {other}."])
+        .output()
+        .expect("runs");
+    ok(out);
+    let run =
+        || ok(with_gateway(home.path(), &gateway.uri()).args(["schedule", "run", "vars"]).output().expect("runs"));
+    run();
+    run();
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let bodies = said.lock().expect("lock").clone();
+    assert_eq!(bodies.len(), 2);
+    assert!(
+        bodies[0].contains(&format!("On {today} in (not a git folder): (this is its first run) Keep {{date}}")),
+        "{}",
+        bodies[0]
+    );
+    assert!(bodies[0].contains("and {other}."), "{}", bodies[0]);
+    assert!(bodies[1].contains("Noted."), "the second run is told how the first ended: {}", bodies[1]);
+    let list = std::fs::read_to_string(config(home.path()).join("schedules.json")).expect("list");
+    assert!(list.contains("On {date} in {branch}"), "the schedule keeps its prompt as written");
+}
+
+#[test]
+fn the_ready_schedules_are_listed_and_one_is_added_with_its_timing_mode_and_prompt() {
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let list = ok(code_arena(home.path()).args(["schedule", "templates"]).output().expect("runs"));
+    for name in ["daily-review", "dependency-audit", "flake-hunter", "changelog-draft", "stale-branches"] {
+        assert!(list.contains(name), "{list}");
+    }
+    assert!(list.contains("{previous_run_summary}"), "{list}");
+    ok(code_arena(home.path())
+        .args(["schedule", "add", "review", "--template", "daily-review", "-C"])
+        .arg(folder.path())
+        .output()
+        .expect("runs"));
+    let all: Value =
+        serde_json::from_str(&std::fs::read_to_string(config(home.path()).join("schedules.json")).expect("list"))
+            .expect("json");
+    let s = &all[0];
+    assert_eq!((s["cron"].as_str(), s["mode"].as_str()), (Some("0 9 * * 1-5"), Some("plan")));
+    assert!(s["prompt"].as_str().expect("prompt").contains("{previous_run_summary}"));
+    // The person's own timing and words come with it.
+    ok(code_arena(home.path())
+        .args(["schedule", "add", "mine", "--template", "stale-branches", "--every", "1d", "--mode", "ask", "-C"])
+        .arg(folder.path())
+        .args(["Skip the release branches."])
+        .output()
+        .expect("runs"));
+    let all: Value =
+        serde_json::from_str(&std::fs::read_to_string(config(home.path()).join("schedules.json")).expect("list"))
+            .expect("json");
+    let s = &all[1];
+    assert_eq!((s["every"].as_u64(), s["mode"].as_str(), s.get("cron")), (Some(86_400), Some("ask"), None));
+    assert!(s["prompt"].as_str().expect("prompt").ends_with("\n\nSkip the release branches."));
+    let no = code_arena(home.path()).args(["schedule", "add", "x", "--template", "nope"]).output().expect("runs");
+    assert!(String::from_utf8_lossy(&no.stderr).contains("the templates: daily-review"));
+}
+
+#[test]
+fn a_new_schedule_is_in_plan_mode_and_a_file_before_2_0_still_reads_and_one_with_2_0_options_is_left_off_for_it() {
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    ok(code_arena(home.path())
+        .args(["schedule", "add", "plain", "--every", "2h", "-C"])
+        .arg(folder.path())
+        .arg("Look.")
+        .output()
+        .expect("runs"));
+    ok(add_with(home.path(), folder.path(), "guarded", 0, &["--only-if", "true"]));
+    let f = config(home.path()).join("schedules.json");
+    let all: Value = serde_json::from_str(&std::fs::read_to_string(&f).expect("list")).expect("json");
+    assert_eq!(all[0]["mode"], "plan");
+    let keys: Vec<&String> = all[0].as_object().expect("object").keys().collect();
+    assert!(!keys.iter().any(|k| ["guard", "retries", "paused", "off", "dryFirst"].contains(&k.as_str())), "{keys:?}");
+    // The 2.0 one: off for a program that does not know its guard; its real state beside it.
+    assert_eq!(
+        (all[1]["off"].as_bool(), all[1]["paused"].as_bool(), all[1]["guard"].as_str()),
+        (Some(true), Some(false), Some("true"))
+    );
+    // This program reads it as on, and turning it off and on keeps both.
+    let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
+    assert!(list.lines().any(|l| l.starts_with("guarded ") && l.contains("next ")), "{list}");
+    ok(code_arena(home.path()).args(["schedule", "off", "guarded"]).output().expect("runs"));
+    let all: Value = serde_json::from_str(&std::fs::read_to_string(&f).expect("list")).expect("json");
+    assert_eq!((all[1]["off"].as_bool(), all[1]["paused"].as_bool()), (Some(true), Some(true)));
+    ok(code_arena(home.path()).args(["schedule", "on", "guarded"]).output().expect("runs"));
+    let all: Value = serde_json::from_str(&std::fs::read_to_string(&f).expect("list")).expect("json");
+    assert_eq!(all[1]["paused"].as_bool(), Some(false));
+}
