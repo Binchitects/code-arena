@@ -221,7 +221,7 @@ pub const HOMES: [(Home, &[View]); 3] = [
             View::Outline,
         ],
     ),
-    (Home::Panel, &[View::Terminal, View::DebugConsole, View::Output, View::Ports, View::Browser]),
+    (Home::Panel, &[View::Terminal, View::DebugConsole, View::Output, View::Ports, View::Browser, View::Metrics]),
     (Home::Secondary, &[View::Agent, View::Tasks, View::Context]),
 ];
 
