@@ -70,6 +70,8 @@ pub struct LegacySession {
     pub id: String,
     /// The program's version that began it (`7.8.3`), when the header says.
     pub version: Option<String>,
+    /// Whether the file has the session's header line (a file that has neither it nor a message is no session).
+    pub header: bool,
     /// The folder it was in, as the old program kept it.
     pub cwd: Option<String>,
     /// The model it ended with.
@@ -197,6 +199,7 @@ struct Reader {
     id: String,
     modified: i64,
     version: Option<String>,
+    header: bool,
     cwd: Option<String>,
     model: Option<String>,
     created: Option<i64>,
@@ -219,6 +222,7 @@ impl Reader {
             id: id.to_string(),
             modified,
             version: None,
+            header: false,
             cwd: None,
             model: None,
             created: None,
@@ -236,6 +240,7 @@ impl Reader {
     fn apply(&mut self, e: &Value) {
         match e.get("type").and_then(Value::as_str) {
             Some("session") => {
+                self.header = true;
                 self.cwd = text(e.get("cwd")).or(self.cwd.take());
                 self.model = text(e.get("model")).or(self.model.take());
                 self.version = text(e.get("version")).or(self.version.take());
@@ -400,6 +405,7 @@ impl Reader {
         LegacySession {
             id: self.id,
             version: self.version,
+            header: self.header,
             cwd: self.cwd,
             model: self.model.unwrap_or_default(),
             created,

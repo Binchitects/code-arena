@@ -1964,6 +1964,13 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
 
     let folder = ws.cwd().display().to_string();
     let store = open_store(app)?;
+    // The terminal says once that the older .NET Code Arena's chats are on this computer; the IDE says it itself.
+    if o.interactive && !o.kept_account {
+        let places = crate::import_legacy::Places::from_env(&app.paths.data, app.home.as_deref());
+        if let Some(n) = crate::import_legacy::announce(&store, &places) {
+            ui.say(&ui.dim(&crate::import_legacy::hint(n)));
+        }
+    }
     let resume = match resume {
         Resume::Fork(of) => {
             let from = match *of {

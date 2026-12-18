@@ -35,6 +35,7 @@ mod ide_git;
 mod ide_goal;
 mod ide_harness;
 mod ide_import;
+mod ide_legacy;
 mod ide_jobs;
 mod ide_lsp;
 mod ide_matchers;
@@ -63,6 +64,7 @@ mod ide_vars;
 mod ide_view_state;
 mod ide_vm;
 mod import;
+mod import_legacy;
 mod index_cli;
 // What a native launch claims is not built into an IDE served only to a browser.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
@@ -167,6 +169,27 @@ enum Output {
     Json,
     /// One JSON object a line, as the turn goes.
     StreamJson,
+}
+
+
+/// What `code-arena import` can bring over besides a setup from another editor.
+#[derive(clap::Subcommand, Debug)]
+enum ImportSub {
+    /// The chats of the older .NET Code Arena (released with Arena 5.x to 8.x, before this program) brought over as
+    /// sessions: listed, opened, searched and resumed like any other, with any model. The old files are only read,
+    /// never changed or deleted; a chat comes over once (a second run brings none again) and stays apart from Arena
+    /// until you turn the sync on. Counts only are said, never a chat's words. Looks in the data folder's sessions/
+    /// (~/.local/share/code-arena/sessions or $XDG_DATA_HOME; %LOCALAPPDATA%\code-arena\sessions on Windows;
+    /// CODE_ARENA_HOME/data/sessions), and in the same places under the name arena-code.
+    Legacy {
+        /// A folder (the old data folder, or its sessions/) or one .jsonl file to bring over instead of the usual
+        /// places.
+        #[arg(long)]
+        from: Option<std::path::PathBuf>,
+        /// Only count what would come over; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -291,6 +314,8 @@ enum Command {
     /// theme, keybindings, snippets, prompt and instruction files, MCP servers and skills. Without --take it lists what
     /// each editor has and whether it will come across, and copies nothing. Never over what you have, never a secret
     /// (said which were left); MCP servers come switched off. The other editor's files are only read.
+    ///
+    /// `code-arena import legacy` brings the chats of the older .NET Code Arena over instead (see its help).
     Import {
         /// The editor to copy from: code, code-oss, vscodium, cursor or zcode.
         #[arg(long)]
@@ -299,6 +324,8 @@ enum Command {
         /// will come across.
         #[arg(long, value_delimiter = ',')]
         take: Vec<String>,
+        #[command(subcommand)]
+        sub: Option<ImportSub>,
     },
     /// Asks for a newer Code Arena as the IDE's Check for Updates does (your Arena, GitHub, your Arena's mirror of the
     /// releases, as the update.* settings let) and puts it in place, with the IDE's launcher beside it; with --check,
@@ -621,7 +648,14 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Search { words, limit }) => {
             index_cli::search(&app, cli_common.cwd.as_deref(), &words.join(" "), limit)
         }
-        Some(Command::Import { from, take }) => {
+        Some(Command::Import { sub: Some(ImportSub::Legacy { from: path, dry_run }), .. }) => {
+            let store = session::open_store(&app)?;
+            let places = import_legacy::Places::from_env(&app.paths.data, app.home.as_deref());
+            let (said, code) = import_legacy::command(&store, &places, path.as_deref(), dry_run);
+            print!("{said}");
+            Ok(code)
+        }
+        Some(Command::Import { from, take, sub: None }) => {
             let Some(home) = app.home.clone().or_else(dirs::home_dir) else {
                 anyhow::bail!("there is no home folder to look for other editors in");
             };
