@@ -646,10 +646,32 @@ pub fn configured(app: &App, reserved: &[String], chat_scope: LateScope) -> (Vec
     );
     out.extend(preset);
     notes.extend(note);
+    if let Some(m) = app.settings.managed() {
+        notes.extend(only_allowed(&mut out, m));
+    }
     for s in &mut out {
         s.cache = Some(app.paths.data.join("mcp-tools"));
     }
     (out, notes)
+}
+
+/// The servers the managed settings file does not name are not started (Arena's and Core Intel's own tools are not
+/// among those it lists): what is said of each left out.
+pub fn only_allowed(servers: &mut Vec<Server>, managed: &ca_settings::Managed) -> Vec<String> {
+    let Some(allowed) = managed.mcp_allowed() else { return Vec::new() };
+    let mut said = Vec::new();
+    servers.retain(|s| {
+        let keep = !s.prefixed || allowed.contains(&s.name);
+        if !keep {
+            said.push(format!(
+                "The MCP server {:?} does not start: it is not in mcp.allowedServers of the managed settings file {}.",
+                s.name,
+                managed.file.display()
+            ));
+        }
+        keep
+    });
+    said
 }
 
 /// One server's tool, as the agent calls it: whether it asks, and how long it may stay quiet, as the server lists it

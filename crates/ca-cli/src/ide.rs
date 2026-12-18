@@ -1026,6 +1026,9 @@ fn keep_setting_as(
     if let Some(why) = crate::edition::setting_locked(app.edition(), key) {
         return Err(why);
     }
+    if let Some(why) = app.settings.managed_lock(key) {
+        return Err(why);
+    }
     if layer != ca_settings::Layer::User && !setting.for_project() {
         return Err(format!("{key} is yours alone: a project's settings cannot set it"));
     }
@@ -1086,6 +1089,9 @@ fn mode_set_meanwhile(m: &Value, sh: &Shared) -> Result<Option<ca_agent::Mode>, 
     if let Some(why) = crate::edition::setting_locked(sh.edition, key) {
         return Err(why);
     }
+    if let Some(why) = sh.settings.managed_lock(key) {
+        return Err(why);
+    }
     if matches!(m["where"].as_str(), Some("project" | "workspace")) {
         return Err(format!("{key} is yours alone: a project's settings cannot set it"));
     }
@@ -1110,6 +1116,10 @@ fn mode_set_meanwhile(m: &Value, sh: &Shared) -> Result<Option<ca_agent::Mode>, 
 /// own: the model and the thinking as last chosen (one chosen meanwhile waits in `later` for the turn's end), the rest
 /// as the turn began, and the window is left out (each step says it).
 fn mode_now(sh: &Shared, out: &broadcast::Sender<String>, mode: ca_agent::Mode, later: &ide_ext::Later) {
+    if let Some(why) = sh.mode.as_ref().and_then(|l| l.locked()) {
+        send(out, json!({"type": "setting_refused", "key": ca_settings::schema::MODE.key, "error": why}));
+        return;
+    }
     if let Some(live) = &sh.mode {
         live.set(mode);
     }
@@ -1421,7 +1431,11 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
         }
         "mode" => {
             if let Some(mode) = m["mode"].as_str().and_then(ca_agent::Mode::parse) {
-                session::set_mode(p, mode);
+                if let Some(why) = p.agent.policy.mode_locked() {
+                    send(out, json!({"type": "setting_refused", "key": ca_settings::schema::MODE.key, "error": why}));
+                } else {
+                    session::set_mode(p, mode);
+                }
                 send(out, status(p, sh));
             }
         }
@@ -1889,7 +1903,7 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
             // `/mode X` typed is in force at once, as the pill's choice is: it waits for no turn's end.
             if let Some(mode) = text.strip_prefix("/mode ").map(str::trim).and_then(ca_agent::Mode::parse) {
                 mode_now(sh, out, mode, &drv.later);
-                send(out, json!({"type": "notice", "text": format!("The mode is {}.", mode.name())}));
+                send(out, json!({"type": "notice", "text": format!("The mode is {}.", sh.mode_now())}));
                 ide_ext::took(out, m);
                 return false;
             }

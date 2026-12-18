@@ -79,7 +79,7 @@ pub fn detail(p: &Prepared, v: &mut Value) {
 /// not given), `default`.
 fn source(sh: &Shared) -> &'static str {
     match sh.settings.resolve(&COMPACT_AT).1 {
-        Source::User(_) | Source::Project(_) => "settings",
+        Source::User(_) | Source::Project(_) | Source::Managed(_) => "settings",
         Source::Flag => "flag",
         Source::Env(_) => "env",
         Source::Default if sh.kept.of::<Account>().get().is_some() => "account",

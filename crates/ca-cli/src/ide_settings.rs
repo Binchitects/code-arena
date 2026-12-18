@@ -123,6 +123,7 @@ pub fn message(s: &Settings, files: &Files) -> Value {
             Source::User(f) | Source::Project(f) => person_path(&f),
             Source::Env(name) => format!("env:{name}"),
             Source::Flag => "flag".to_string(),
+            Source::Managed(_) => "managed".to_string(),
         };
         sources.insert(setting.key.to_string(), Value::String(from));
     }
@@ -186,6 +187,7 @@ pub fn schema_message(s: &Settings, files: &Files, edition: ca_settings::Edition
             Source::Project(_) => "project".to_string(),
             Source::Env(name) => format!("env:{name}"),
             Source::Flag => "flag".to_string(),
+            Source::Managed(_) => "managed".to_string(),
         };
         let (mut written, mut layers) = (Map::new(), Vec::new());
         for (layer, name) in LAYERS {
@@ -221,7 +223,7 @@ pub fn schema_message(s: &Settings, files: &Files, edition: ca_settings::Edition
             "source": source,
             "written": written,
             "in": layers,
-            "locked": crate::edition::setting_locked(edition, setting.key),
+            "locked": crate::edition::setting_locked(edition, setting.key).or_else(|| s.managed_lock(setting.key)),
         }));
     }
     let problems = problems(s);

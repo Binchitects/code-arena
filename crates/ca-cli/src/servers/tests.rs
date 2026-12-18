@@ -843,3 +843,33 @@ fn a_secret_in_an_address_or_an_argument_is_known_for_one() {
     let args = ["--root", "/a/path", "--api-key", "value-3", "--token=value-4"].map(String::from);
     assert_eq!(arg_secrets(&args).collect::<Vec<_>>(), vec!["value-3", "value-4"]);
 }
+
+#[test]
+fn a_server_the_managed_file_does_not_name_is_left_out_and_said() {
+    let spec = || Spec::Http { url: "http://127.0.0.1:1/mcp".into(), key: None, headers: vec![], live: None, ca: None };
+    let all = || {
+        vec![
+            Server::new("arena", "Arena's tools", spec(), false, false),
+            Server::new("db", "db", spec(), true, false),
+            Server::new("web", "web", spec(), true, false),
+        ]
+    };
+    let file = std::path::Path::new("/etc/code-arena/managed-settings.json");
+    let (managed, _) = ca_settings::Managed::parse(file, r#"{"mcp.allowedServers": ["db"]}"#);
+    let mut servers = all();
+    let said = only_allowed(&mut servers, &managed.expect("read"));
+    let names: Vec<&str> = servers.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, vec!["arena", "db"]);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].contains("\"web\"") && said[0].contains("managed-settings.json"), "{said:?}");
+    // No list in the file: every one starts, as before.
+    let (managed, _) = ca_settings::Managed::parse(file, r#"{"agent.mode": "ask"}"#);
+    let mut servers = all();
+    assert!(only_allowed(&mut servers, &managed.expect("read")).is_empty());
+    assert_eq!(servers.len(), 3);
+    // An empty list allows none of the person's own.
+    let (managed, _) = ca_settings::Managed::parse(file, r#"{"mcp.allowedServers": []}"#);
+    let mut servers = all();
+    only_allowed(&mut servers, &managed.expect("read"));
+    assert_eq!(servers.len(), 1);
+}

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use crate::managed::Managed;
 use crate::schema::{self, Setting};
 use crate::{Env, ide_schema, jsonc};
 
@@ -21,6 +22,8 @@ pub enum Source {
     Env(&'static str),
     /// Given for this run (a flag).
     Flag,
+    /// Locked by the managed settings file (`managed`), which no other layer can change.
+    Managed(PathBuf),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +62,8 @@ pub struct Settings {
     workspace: Option<File>,
     flags: Map<String, Value>,
     env: Env,
+    /// The managed settings file, when there is one (`managed`): over every layer above.
+    managed: Option<Managed>,
     /// What was not taken of the settings the terminal reads too (the agent's, the tools', the servers'), and a
     /// file of Code Arena's own that could not be read: said at each start.
     pub problems: Vec<Problem>,
@@ -87,7 +92,7 @@ pub fn languages_of(key: &str) -> Option<Vec<&str>> {
 
 /// Nested objects as VS Code reads them: `{"editor": {"fontSize": 14}}` is `editor.fontSize`. An object is gone
 /// into only while its name is no setting itself and begins one.
-fn flatten(map: Map<String, Value>, prefix: &str, out: &mut Vec<(String, Value)>) {
+pub(crate) fn flatten(map: Map<String, Value>, prefix: &str, out: &mut Vec<(String, Value)>) {
     for (k, v) in map {
         let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
         let begins = || {
@@ -109,6 +114,7 @@ impl Settings {
     /// left out.
     pub fn load(user_file: &Path, project_file: Option<&Path>, env: Env) -> Self {
         let mut s = Settings { env, ..Default::default() };
+        s.read_managed();
         s.user = s.read(user_file, Layer::User);
         if let Some(p) = project_file {
             s.project = s.read(p, Layer::Project);
@@ -121,7 +127,29 @@ impl Settings {
 
     /// Only the defaults and the environment.
     pub fn defaults(env: Env) -> Self {
-        Settings { env, ..Default::default() }
+        let mut s = Settings { env, ..Default::default() };
+        s.read_managed();
+        s
+    }
+
+    /// The managed settings file, when there is one: its problems are said with the others.
+    fn read_managed(&mut self) {
+        let (managed, said) = Managed::load(&self.env);
+        let file = managed.as_ref().map(|m| m.file.clone()).or_else(|| crate::managed::path(&self.env));
+        for message in said {
+            self.problems.push(Problem { file: file.clone().unwrap_or_default(), message, key: String::new() });
+        }
+        self.managed = managed;
+    }
+
+    /// The managed settings file in force, when it locks anything.
+    pub fn managed(&self) -> Option<&Managed> {
+        self.managed.as_ref()
+    }
+
+    /// Why a setting cannot be changed: the managed settings file locks it. `None` when it does not.
+    pub fn managed_lock(&self, key: &str) -> Option<String> {
+        self.managed.as_ref()?.why_locked(key)
     }
 
     /// A problem kept: with the IDE's when it is about one of the IDE's settings, a language's block or VS Code's
@@ -250,6 +278,15 @@ impl Settings {
     /// language's own from a `"[python]"` block when the setting may be set for one (the project's block over the
     /// person's), else the value for every language.
     pub fn resolve_for(&self, setting: &Setting, language: Option<&str>) -> (Value, Source) {
+        let under = self.resolve_under(setting, language);
+        match self.managed.as_ref().and_then(|m| Some((m, m.over(setting.key, &under.0)?))) {
+            Some((m, v)) => (v, Source::Managed(m.file.clone())),
+            None => under,
+        }
+    }
+
+    /// [`Settings::resolve_for`] without the managed file: what every other layer gives.
+    fn resolve_under(&self, setting: &Setting, language: Option<&str>) -> (Value, Source) {
         if let Some(v) = self.flags.get(setting.key) {
             return (v.clone(), Source::Flag);
         }
@@ -283,8 +320,14 @@ impl Settings {
     /// The value as the person alone gave it (a flag, a variable, their own file, else the default): nothing a
     /// project's files say counts. For what decides whether something of the person's runs.
     pub fn persons(&self, setting: &Setting) -> Value {
-        Settings { user: self.user.clone(), flags: self.flags.clone(), env: self.env.clone(), ..Default::default() }
-            .value(setting)
+        Settings {
+            user: self.user.clone(),
+            flags: self.flags.clone(),
+            env: self.env.clone(),
+            managed: self.managed.clone(),
+            ..Default::default()
+        }
+        .value(setting)
     }
 
     /// A setting's value by its key, for a language when one is given: how the IDE's parts read theirs
@@ -1102,5 +1145,93 @@ mod keep_tests {
             (v["model"].as_str(), v["agent.compactAt"].as_i64(), v["agent.compactTarget"].as_i64()),
             (Some("qwen"), Some(60), Some(20))
         );
+    }
+}
+
+#[cfg(test)]
+mod managed_tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::managed::OVERRIDE;
+
+    /// A person's file, a project's, and a managed file, with the variable naming the last.
+    fn layers(managed: Option<&str>) -> (tempfile::TempDir, Settings, Vec<(&'static str, String)>) {
+        let d = tempfile::tempdir().expect("temp");
+        let (user, project) = (d.path().join("user.json"), d.path().join(".code-arena/settings.json"));
+        std::fs::create_dir_all(d.path().join(".code-arena")).expect("made");
+        std::fs::write(&user, r#"{"agent.mode": "yolo", "tools.sandbox": "off", "permissions": {"allow": ["run_shell"], "deny": ["read_file(.env*)"]}}"#).expect("made");
+        std::fs::write(&project, r#"{"permissions": {"deny": ["run_shell(curl *)"]}, "tools.sandboxNetwork": false}"#)
+            .expect("made");
+        let mut pairs = vec![];
+        if let Some(text) = managed {
+            let file = d.path().join("managed.json");
+            std::fs::write(&file, text).expect("made");
+            pairs.push((OVERRIDE, file.display().to_string()));
+        }
+        let env = Env::from_pairs(pairs.iter().map(|(k, v)| (*k, v.as_str())));
+        let s = Settings::load(&user, Some(&project), env);
+        (d, s, pairs)
+    }
+
+    #[test]
+    fn with_no_managed_file_every_setting_reads_as_it_did() {
+        let (_d, s, _) = layers(None);
+        assert!(s.managed().is_none() && s.problems.is_empty());
+        assert_eq!(s.resolve(&schema::MODE).0, json!("yolo"));
+        assert!(matches!(s.resolve(&schema::MODE).1, Source::User(_)));
+        assert_eq!(s.managed_lock("agent.mode"), None);
+        // A variable naming a file that is not there is no file either.
+        let env = Env::from_pairs([(OVERRIDE, "/nonexistent/managed-settings.json")]);
+        let s = Settings::defaults(env);
+        assert!(s.managed().is_none() && s.problems.is_empty());
+        assert_eq!(s.value(&schema::MODE), schema::MODE.default_value());
+    }
+
+    #[test]
+    fn a_managed_value_wins_over_the_file_a_flag_and_a_variable() {
+        let (d, mut s, pairs) = layers(Some(r#"{"agent.mode": "plan", "tools.sandbox": "on"}"#));
+        s.set_flag(&schema::MODE, json!("yolo"));
+        let file = d.path().join("managed.json");
+        assert_eq!(s.resolve(&schema::MODE), (json!("plan"), Source::Managed(file.clone())));
+        assert_eq!(s.resolve(&schema::SANDBOX).0, json!("on"));
+        assert_eq!(s.persons(&schema::MODE), json!("plan"), "what the person alone gave is the file's too");
+        // A variable (CODE_ARENA_MODE) is no better.
+        let mut env_pairs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        env_pairs.push(("CODE_ARENA_MODE", "yolo"));
+        let user = d.path().join("user.json");
+        let again = Settings::load(&user, None, Env::from_pairs(env_pairs));
+        assert_eq!(again.value(&schema::MODE), json!("plan"));
+        // And it reads again as it was after a change on disk.
+        assert_eq!(s.again(&user, None).value(&schema::MODE), json!("plan"));
+        let why = s.managed_lock("agent.mode").expect("locked");
+        assert!(why.contains("agent.mode") && why.contains(&file.display().to_string()), "{why}");
+        assert_eq!(s.managed_lock("agent.model"), None);
+    }
+
+    #[test]
+    fn what_the_file_does_not_lock_is_read_as_before() {
+        let (_d, s, _) = layers(Some(r#"{"agent.mode": "plan"}"#));
+        assert_eq!(s.value(&schema::SANDBOX), json!("off"));
+        assert!(!s.bool(&schema::SANDBOX_NETWORK));
+    }
+
+    #[test]
+    fn a_users_or_projects_deny_still_holds_under_managed_permissions() {
+        let (_d, s, _) = layers(Some(r#"{"permissions": {"allow": ["read_file"], "deny": ["run_shell(rm *)"]}}"#));
+        let p = s.value(&schema::PERMISSIONS);
+        assert_eq!(p["allow"], json!(["read_file"]), "the person's allow is the file's");
+        let deny: Vec<&str> = p["deny"].as_array().expect("list").iter().filter_map(Value::as_str).collect();
+        for held in ["run_shell(rm *)", "read_file(.env*)", "run_shell(curl *)"] {
+            assert!(deny.contains(&held), "{held} in {deny:?}");
+        }
+    }
+
+    #[test]
+    fn a_managed_file_that_does_not_read_is_said_and_locks_nothing() {
+        let (_d, s, _) = layers(Some("{ broken"));
+        assert!(s.managed().is_none());
+        assert_eq!(s.resolve(&schema::MODE).0, json!("yolo"));
+        assert!(s.problems.iter().any(|p| p.message.contains("nothing in it is applied")), "{:?}", s.problems);
     }
 }
