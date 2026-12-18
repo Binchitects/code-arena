@@ -35,7 +35,7 @@ import {
   onInsert,
   workbenchMode,
 } from "./stream";
-import { toHost, inserted, loaderShown } from "./host";
+import { toHost, inserted, loaderShown, panelOf, type Panel } from "./host";
 import { ModelMenu } from "./model-menu-view";
 
 const MODES = ["ask", "auto-edit", "plan", "yolo"];
@@ -1132,8 +1132,11 @@ export function App() {
     window.addEventListener("keydown", keys, true);
     onCleanup(() => window.removeEventListener("keydown", keys, true));
   });
+  const panel = () => (vscode ? panelOf(hostStatus()) : null);
   return (
     <div class="app">
+      <Show when={panel()}>{(p) => <StatePanel panel={p()} />}</Show>
+      <Show when={!panel()}>
       <Show when={vscode && hostStatus().state !== "ready"}>
         <div class="host-status" role="status">
           {hostStatus().text || (hostStatus().state === "starting" ? "Starting Code Arena…" : "Code Arena is not connected.")}
@@ -1178,6 +1181,28 @@ export function App() {
           <Status />
         </div>
       </div>
+      </Show>
     </div>
+  );
+}
+
+/** In VS Code, a state in which the chat cannot work: a small message with buttons, in the editor's own look. */
+function StatePanel(props: { panel: Panel }) {
+  return (
+    <main class="state-panel" role="alert" aria-labelledby="state-title">
+      <h1 id="state-title">{props.panel.title}</h1>
+      <Show when={props.panel.text}>
+        <p>{props.panel.text}</p>
+      </Show>
+      <div class="state-actions">
+        <For each={props.panel.actions}>
+          {(a) => (
+            <button class="vs-button" classList={{ secondary: !a.primary }} onClick={() => ask(toHost.command(a.id))}>
+              {a.label}
+            </button>
+          )}
+        </For>
+      </div>
+    </main>
   );
 }

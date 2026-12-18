@@ -29,9 +29,41 @@ export function onStatus(was: string, now: string): { connected: boolean; send: 
   return { connected: now === "ready", send: now === "ready" && was !== "ready" ? ["hello", "settings"] : [] };
 }
 
-/** The "Connecting" loader is not shown where the banner alone says why there is no session. */
+/** The states in which a message panel replaces the chat. */
+const FAILED = ["nofolder", "nocli", "silent", "crashed", "refused"];
+
+/** The "Connecting" loader is not shown where a message panel says why there is no session. */
 export function loaderShown(state: string): boolean {
-  return state !== "nofolder" && state !== "nocli" && state !== "refused";
+  return !FAILED.includes(state);
+}
+
+export type Panel = { title: string; text: string; actions: { id: string; label: string; primary?: boolean }[] };
+
+/**
+ * The small message page for a state in which the chat cannot work; null when the chat (or its loader) is shown.
+ * Action ids are names the host maps to its own commands (`{t:"command", id}`); nothing else is ever asked of it.
+ */
+export function panelOf(s: Status): Panel | null {
+  const log = { id: "showLog", label: "Show Log" };
+  const restart = { id: "restart", label: "Restart", primary: true };
+  switch (s.state) {
+    case "nofolder":
+      return { title: "No folder is open", text: "Code Arena works in a folder. Open one to start.", actions: [{ id: "openFolder", label: "Open Folder", primary: true }] };
+    case "nocli":
+      return {
+        title: "Code Arena could not be found",
+        text: s.text,
+        actions: [{ id: "chooseProgram", label: "Choose the program…", primary: true }, { id: "download", label: "Download Code Arena" }, log],
+      };
+    case "silent":
+      return { title: "Code Arena does not answer", text: s.text, actions: [restart, log] };
+    case "crashed":
+      return { title: "Code Arena stopped", text: s.text, actions: [restart, log] };
+    case "refused":
+      return { title: "Code Arena refused the connection", text: s.text, actions: [restart, log] };
+    default:
+      return null;
+  }
 }
 
 export class VsCodeTransport {
@@ -97,6 +129,8 @@ export const toHost = {
   diff: (call: string, path: string) => ({ t: "diff", call, path }),
   revert: (call: string, path: string) => ({ t: "revert", call, path }),
   changed: (path: string) => ({ t: "changed", path }),
+  /** A button of the message panel: a name the host knows, not a command id. */
+  command: (id: string) => ({ t: "command", id }),
   open: (path: string, line?: number) => (line === undefined ? { t: "open", path } : { t: "open", path, line }),
 };
 
