@@ -3,6 +3,7 @@
 // the keys (up, down, Enter, Escape; Right opens More models, Left closes it).
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { type Row, SEARCH_ABOVE, build, found, levelsOf, modelsOf, remember } from "./model-menu";
+import { Glyph } from "./glyph";
 import { send, session } from "./stream";
 
 const KEY = "codeArena.recentModels";
@@ -126,7 +127,7 @@ export function ModelMenu() {
           choose(r);
         }}
       >
-        <span class="mm-check" aria-hidden="true">{checked ? "✓" : ""}</span>
+        <span class="mm-check" aria-hidden="true">{checked ? <Glyph c="✓" /> : ""}</span>
         <span class="mm-text">
           <span class="mm-name">{name}</span>
           <Show when={note}>
@@ -134,7 +135,7 @@ export function ModelMenu() {
           </Show>
         </span>
         <Show when={r.kind === "more"}>
-          <span class="mm-chevron" aria-hidden="true">{"›"}</span>
+          <span class="mm-chevron" aria-hidden="true"><Glyph c="›" /></span>
         </Show>
       </div>
     );

@@ -38,7 +38,7 @@
 :root[data-host="vscode"] {
   --r-sm: 2px;
   --r-md: 2px;
-  --r-lg: 5px;
+  --r-lg: 4px;
   --r-xl: 4px;
   --ring: var(--vscode-focusBorder, var(--accent));
   --hover: var(--vscode-list-hoverBackground, color-mix(in srgb, var(--text) 8%, transparent));
@@ -72,7 +72,7 @@
 }
 
 /* Buttons are VS Code's: a flat primary, a secondary, 2px corners, a focus border and no outline offset. */
-:root[data-host="vscode"] button {
+:where(:root[data-host="vscode"]) button {
   border-radius: 2px;
   border: 1px solid var(--vscode-button-border, var(--contrast));
   background: var(--vscode-button-secondaryBackground, transparent);
@@ -80,7 +80,7 @@
   padding: 4px 11px;
   font-weight: normal;
 }
-:root[data-host="vscode"] button:hover:not(:disabled) {
+:where(:root[data-host="vscode"]) button:hover:not(:disabled) {
   background: var(--vscode-button-secondaryHoverBackground, var(--hover));
 }
 :root[data-host="vscode"] button.primary,
@@ -175,7 +175,7 @@
   background: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--panel)));
   color: var(--vscode-menu-foreground, var(--vscode-editorWidget-foreground, var(--text)));
   border: 1px solid var(--vscode-menu-border, var(--vscode-editorWidget-border, var(--vscode-widget-border, var(--contrast))));
-  border-radius: 5px;
+  border-radius: 4px;
   box-shadow: var(--shadow-pop);
   font-size: inherit;
 }
@@ -238,9 +238,9 @@
 }
 
 /* Scrollbars as the host's. */
-:root[data-host="vscode"] * {
-  scrollbar-width: auto;
-  scrollbar-color: var(--vscode-scrollbarSlider-background, rgb(121 121 121 / 0.4)) transparent;
+/* The ::-webkit-scrollbar parts only: a scrollbar-color or scrollbar-width would switch them off in this engine. */
+:root[data-host="vscode"] ::-webkit-scrollbar-track {
+  background: transparent;
 }
 :root[data-host="vscode"] ::-webkit-scrollbar {
   width: 10px;
@@ -259,9 +259,10 @@
   background: var(--vscode-scrollbarSlider-activeBackground, rgb(191 191 191 / 0.4));
 }
 
-/* High contrast: the theme's contrast borders outline what is otherwise flat. */
-:root[data-host="vscode"][data-theme-kind="hc"] :is(button, .box, .menu, .mm-menu, .card, .user, pre, select),
-:root[data-host="vscode"][data-theme-kind="hcLight"] :is(button, .box, .menu, .mm-menu, .card, .user, pre, select) {
+/* High contrast: the theme's contrast borders outline what is otherwise flat (not the rows and icon buttons, which
+   show the active border when hovered or focused). */
+:root[data-host="vscode"][data-theme-kind="hc"] :is(button:not(.quiet, .link, .ring, .tools-line, .bar-line, .ask-row), .box, .menu, .mm-menu, .card, .user, pre, select),
+:root[data-host="vscode"][data-theme-kind="hcLight"] :is(button:not(.quiet, .link, .ring, .tools-line, .bar-line, .ask-row), .box, .menu, .mm-menu, .card, .user, pre, select) {
   border: 1px solid var(--vscode-contrastBorder, currentColor);
 }
 :root[data-host="vscode"][data-theme-kind="hc"] :is(button, a, select, textarea, input):focus-visible,
@@ -340,3 +341,155 @@
 
 .changes { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0; font-size: 12px; }
 .changes .link { background: none; border: 0; padding: 0; color: var(--vscode-textLink-foreground, inherit); cursor: pointer; text-decoration: underline; font: inherit; }
+
+/* The editor is not a touch screen: its controls keep VS Code's own heights (the page's 44px targets are for fingers). */
+@media (pointer: coarse) {
+  :root[data-host="vscode"] :is(button, select, .tree-row, .activity-item, .tools-line, .ask-row) {
+    min-height: 0;
+  }
+}
+
+/* Icons drawn in place of text signs (glyph.tsx): 16px, the colour of the text beside them. */
+:root[data-host="vscode"] .ico {
+  display: inline-block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  vertical-align: text-bottom;
+}
+:root[data-host="vscode"] .chevron {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
+}
+:root[data-host="vscode"] .mark {
+  display: inline-flex;
+  width: 16px;
+  align-items: center;
+  justify-content: center;
+}
+:root[data-host="vscode"] .mm-check,
+:root[data-host="vscode"] .mm-chevron {
+  display: inline-flex;
+  width: 16px;
+  align-items: center;
+  justify-content: center;
+}
+:root[data-host="vscode"] .branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Rows that fold (a turn's calls, the commands, the plan): left-aligned text, as a tree row. */
+:root[data-host="vscode"] :is(.tools-line, .bar-line, .ask-row) {
+  text-align: left;
+  justify-content: flex-start;
+}
+
+/* The model menu: a widget of the editor's, inside the pane at any width, rows as a list's. */
+:root[data-host="vscode"] .status-row {
+  position: relative;
+}
+:root[data-host="vscode"] .mm {
+  position: static;
+}
+:root[data-host="vscode"] .mm-menu {
+  left: 8px;
+  right: auto;
+  bottom: calc(100% + 1px);
+  width: min(300px, calc(100% - 16px));
+  max-width: none;
+  font-size: var(--vscode-font-size, 13px);
+}
+:root[data-host="vscode"] .mm-fly {
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--panel)));
+  border: 1px solid var(--vscode-menu-border, var(--vscode-editorWidget-border, var(--vscode-widget-border, var(--contrast))));
+  border-radius: 4px;
+  box-shadow: var(--shadow-pop);
+}
+:root[data-host="vscode"] .mm-name {
+  font-weight: normal;
+}
+:root[data-host="vscode"] .mm-row {
+  border-radius: 3px;
+}
+:root[data-host="vscode"] .mm-row.lit {
+  background: var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground));
+  color: var(--vscode-menu-selectionForeground, inherit);
+}
+:root[data-host="vscode"] .mm-row.lit .mm-note {
+  color: inherit;
+  opacity: 0.8;
+}
+:root[data-host="vscode"] .mm-line {
+  background: var(--vscode-menu-separatorBackground, var(--hairline));
+}
+:root[data-host="vscode"] .mm-search {
+  background: var(--vscode-input-background, var(--input));
+  color: var(--vscode-input-foreground, var(--text));
+  border: 1px solid var(--vscode-input-border, var(--contrast));
+}
+:root[data-host="vscode"] .mm-search:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+:root[data-host="vscode"] .mm-button {
+  border-radius: 2px;
+}
+:root[data-host="vscode"][data-theme-kind="hc"] .mm-row.lit,
+:root[data-host="vscode"][data-theme-kind="hcLight"] .mm-row.lit {
+  outline: 1px dashed var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
+  outline-offset: -1px;
+}
+
+/* Backdrops and shadows of the page's other panels (quick pick, schedules) are the editor's, not black. */
+:root[data-host="vscode"] :is(.quick-back, .sched-back) {
+  background: color-mix(in srgb, var(--vscode-editor-background, transparent) 60%, transparent);
+}
+:root[data-host="vscode"] :is(.sched, .quick) {
+  box-shadow: var(--shadow-pop);
+}
+
+/* The status line wraps instead of clipping, and its text takes the editor's small size. */
+:root[data-host="vscode"] .status {
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  font-size: calc(var(--vscode-font-size, 13px) - 1px);
+}
+:root[data-host="vscode"] .status .folder {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Narrow panes (the side bar can be dragged to 170px): nothing sticks out, long words break. */
+@media (max-width: 365px) {
+  :root[data-host="vscode"] .column {
+    padding: 0 8px;
+  }
+  :root[data-host="vscode"] .user {
+    max-width: 100%;
+  }
+  :root[data-host="vscode"] :is(.card, .context-panel, pre) {
+    max-width: 100%;
+  }
+  :root[data-host="vscode"] .state-panel {
+    padding: 12px;
+  }
+  :root[data-host="vscode"] .mm-menu {
+    left: 4px;
+    width: calc(100% - 8px);
+  }
+}
+:root[data-host="vscode"] :is(.agent-face, .state-panel) {
+  overflow-wrap: anywhere;
+}
+
+/* Before the first word from the program there is nothing to type to: no mode, model or context to show, and the
+   host's own line already says what is happening. */
+:root[data-host="vscode"] .app.waiting .status-row,
+:root[data-host="vscode"] .host-status ~ .loading {
+  display: none;
+}
