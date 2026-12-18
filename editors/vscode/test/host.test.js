@@ -38,7 +38,9 @@ function make(env = {}, extra = {}) {
     onLine: (l) => lines.push(l),
     onStatus: (s) => statuses.push(s),
     log: (t) => logs.push(t),
-    checkMs: 20, silenceMs: 150, quitMs: 300,
+    // helloMs is far longer than silenceMs: starting node takes more than 150 ms on a loaded Windows machine, and a program
+    // that is only slow to start must not be taken for a silent one (the tests of silence set their own helloMs).
+    checkMs: 20, silenceMs: 150, helloMs: 5000, quitMs: 300,
     ...extra,
   });
   hosts.push(h);
@@ -111,6 +113,16 @@ test("a refusal is shown as is and not retried", async () => {
   assert.match(s.text, /does not match/);
   await sleep(1300);
   assert.equal(r.spawnArgs.length, 1);
+  await r.h.quit();
+});
+
+test("a program slow to start is not taken for a silent one", async () => {
+  const r = make({ FAKE_MODE: "refuse", FAKE_START_MS: "400" });
+  r.h.start();
+  await until(() => states(r).includes("refused"));
+  await sleep(1300);
+  assert.equal(r.spawnArgs.length, 1);
+  assert.ok(!states(r).includes("silent") && !states(r).includes("dropped"));
   await r.h.quit();
 });
 

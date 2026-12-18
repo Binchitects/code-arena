@@ -14,7 +14,8 @@ test.afterEach(async () => { await Promise.all(live.splice(0).map((e) => e.stop(
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 6000) => { const t = Date.now(); while (!f()) { if (Date.now() - t > ms) throw new Error("timeout"); await sleep(10); } };
 const ctxOf = (f) => ({ extensionUri: f.vs.Uri.file("/ext"), extensionPath: "/ext", subscriptions: [] });
-const fast = { checkMs: 20, silenceMs: 150, helloMs: 150, backoff: () => 10, quitMs: 300 };
+// helloMs is far longer than silenceMs: a program slow to start (node on a loaded Windows machine) is not a silent one.
+const fast = { checkMs: 20, silenceMs: 150, helloMs: 5000, backoff: () => 10, quitMs: 300 };
 const withMode = (mode, extra = {}) => deps({
   timing: fast,
   spawn: (cli, args, cwd) => { process.env.FAKE_MODE = mode; try { return nodeSpawn(process.execPath, [FAKE, ...args], cwd); } finally { delete process.env.FAKE_MODE; } },
