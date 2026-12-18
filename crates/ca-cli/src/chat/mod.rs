@@ -1585,6 +1585,9 @@ pub(crate) async fn command(
         "/permissions" => {
             let (cmd, rule) = rest.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())).unwrap_or((rest, ""));
             match cmd {
+                "allow" if !rule.is_empty() && app.settings.managed_lock("permissions").is_some() => {
+                    ui.say(&ui.yellow(&app.settings.managed_lock("permissions").unwrap_or_default()));
+                }
                 "allow" if !rule.is_empty() => {
                     p.agent.policy.rules.allow(rule);
                     ui.say(&format!(

@@ -141,6 +141,17 @@ async fn a_mode_the_managed_file_locks_is_the_sessions_and_every_way_of_changing
         until(page, |v| v["type"] == "setting_refused" || v["type"] == "setting_kept").await.pop().expect("said");
     assert_eq!(said["type"], "setting_refused", "{said}");
 
+    // A rule said for the session: one that lets calls run unasked is refused, one that refuses is taken.
+    say(page, json!({"type": "permission_set", "rule": "run_shell(ls*)", "allow": true})).await;
+    let said = until(page, |v| v["type"] == "notice" && v["of"] == "permission_set").await.pop().expect("said");
+    assert!(
+        said["error"] == true && said["text"].as_str().is_some_and(|t| t.contains("permissions is locked")),
+        "{said}"
+    );
+    say(page, json!({"type": "permission_set", "rule": "run_shell(ls*)", "allow": false})).await;
+    let said = until(page, |v| v["type"] == "notice" && v["of"] == "permission_set").await.pop().expect("said");
+    assert!(said["error"].is_null(), "{said}");
+
     // The pill: refused in words, and the session's mode is as it was.
     say(page, json!({"type": "mode", "mode": "yolo"})).await;
     let said = until(page, |v| v["type"] == "setting_refused").await.pop().expect("said");

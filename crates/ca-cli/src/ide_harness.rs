@@ -106,7 +106,12 @@ impl Area for Here {
             }
             "permission_set" => {
                 let rule = m["rule"].as_str().unwrap_or("").trim();
-                let said = set_rule(&mut ctx.p.agent.policy.rules, rule, m["allow"].as_bool());
+                // A rule that lets calls run unasked is not the person's to add while the managed file locks permissions
+                // (one that refuses is: it only makes the session stricter).
+                let said = match ctx.app.settings.managed_lock("permissions") {
+                    Some(why) if m["allow"].as_bool() == Some(true) => Err(why),
+                    _ => set_rule(&mut ctx.p.agent.policy.rules, rule, m["allow"].as_bool()),
+                };
                 send(&ctx.sh.out, notice("permission_set", said));
                 send(&ctx.sh.out, permissions_reply(&ctx.p.agent.policy.rules.written()));
             }
