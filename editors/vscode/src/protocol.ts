@@ -11,7 +11,11 @@ export const MAX_DIAGNOSTICS = 50;
 export const MAX_DIAG_MESSAGE = 300;
 export const MAX_DOC_BYTES = 2 * 1024 * 1024;
 
-export type HostState = "starting" | "ready" | "dropped" | "refused" | "nofolder" | "nocli";
+/**
+ * What the extension says of the program. `dropped` is transient (it will be started again by itself); `silent` and
+ * `crashed` are final until the user restarts; `nocli` and `refused` are never retried.
+ */
+export type HostState = "starting" | "ready" | "dropped" | "refused" | "nofolder" | "nocli" | "silent" | "crashed";
 
 export function helloLine(version: string, mcp = false): string {
   return JSON.stringify({ type: "remote_hello", protocol: PROTOCOL, version, client: "vscode", can: mcp ? [...CAN, "mcp"] : CAN });
