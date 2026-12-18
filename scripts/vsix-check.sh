@@ -16,6 +16,11 @@ none() { if grep -q -- "$1" "$list"; then echo "vsix-check: $file holds $2" >&2;
 want '[Content_Types].xml'
 want 'extension.vsixmanifest'
 want 'extension/package.json'
+want 'extension/CHANGELOG.md'
+want 'extension/README.md'
+want 'extension/resources/icon.svg'
+want 'extension/resources/chat.svg'
+want 'extension/resources/icon.png'
 want 'extension/out/extension.js'
 want 'extension/media/page/index.html'
 case "$target" in win32-*) exe=code-arena.exe ;; *) exe=code-arena ;; esac

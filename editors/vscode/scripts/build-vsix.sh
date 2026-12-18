@@ -111,7 +111,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 x="$stage/extension"
 mkdir -p "$x"
-cp package.json README.md "$x/"
+cp package.json README.md CHANGELOG.md "$x/"
 cp "$repo/LICENSE" "$x/LICENSE.txt"
 cp -R resources "$x/resources"
 mkdir -p "$x/out"

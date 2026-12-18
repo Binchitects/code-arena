@@ -1,7 +1,7 @@
 {
   "name": "code-arena",
   "displayName": "Code Arena",
-  "description": "Chat with a coding agent in the VS Code side bar. Runs the Code Arena program in your folder; your files, models and sessions stay with that program.",
+  "description": "Chat with a coding agent in the VS Code side bar. It runs the Code Arena program in your folder; your files, models and sessions stay with that program.",
   "preview": true,
   "icon": "resources/icon.png",
   "galleryBanner": {
@@ -50,12 +50,15 @@
   "main": "./out/extension.js",
   "activationEvents": [
     "onView:codeArena.chat",
+    "onView:codeArena.problem",
     "onCommand:codeArena.restart",
     "onCommand:codeArena.openChat",
     "onCommand:codeArena.showLog",
     "onCommand:codeArena.addSelection",
     "onCommand:codeArena.addFile",
-    "onCommand:codeArena.refreshMcpServers"
+    "onCommand:codeArena.refreshMcpServers",
+    "onCommand:codeArena.chooseProgram",
+    "onCommand:codeArena.downloadProgram"
   ],
   "contributes": {
     "viewsContainers": {
@@ -72,7 +75,15 @@
         {
           "type": "webview",
           "id": "codeArena.chat",
-          "name": "Chat"
+          "name": "Chat",
+          "icon": "resources/chat.svg",
+          "when": "!codeArena.problem"
+        },
+        {
+          "id": "codeArena.problem",
+          "name": "Chat",
+          "icon": "resources/chat.svg",
+          "when": "codeArena.problem"
         }
       ]
     },
@@ -85,30 +96,71 @@
     "commands": [
       {
         "command": "codeArena.restart",
-        "title": "Code Arena: Restart"
+        "title": "Restart",
+        "category": "Code Arena",
+        "icon": "$(debug-restart)"
       },
       {
         "command": "codeArena.openChat",
-        "title": "Code Arena: Open Chat"
+        "title": "Focus Chat",
+        "category": "Code Arena",
+        "icon": "$(comment-discussion)"
       },
       {
         "command": "codeArena.showLog",
-        "title": "Code Arena: Show Log"
+        "title": "Show Log",
+        "category": "Code Arena",
+        "icon": "$(output)"
       },
       {
         "command": "codeArena.addSelection",
-        "title": "Code Arena: Add Selection to Chat"
+        "title": "Add Selection to Chat",
+        "category": "Code Arena",
+        "icon": "$(comment-add)"
       },
       {
         "command": "codeArena.addFile",
-        "title": "Code Arena: Add File to Chat"
+        "title": "Add File to Chat",
+        "category": "Code Arena",
+        "icon": "$(file-add)"
+      },
+      {
+        "command": "codeArena.chooseProgram",
+        "title": "Choose Program…",
+        "category": "Code Arena",
+        "icon": "$(file-binary)"
+      },
+      {
+        "command": "codeArena.downloadProgram",
+        "title": "Download Code Arena",
+        "category": "Code Arena",
+        "icon": "$(cloud-download)"
       },
       {
         "command": "codeArena.refreshMcpServers",
-        "title": "Code Arena: Refresh Farzan Tool Servers"
+        "title": "Refresh Farzan Tools",
+        "category": "Code Arena",
+        "icon": "$(refresh)"
       }
     ],
     "menus": {
+      "view/title": [
+        {
+          "command": "codeArena.restart",
+          "when": "view == codeArena.chat || view == codeArena.problem",
+          "group": "navigation@1"
+        },
+        {
+          "command": "codeArena.showLog",
+          "when": "view == codeArena.chat || view == codeArena.problem",
+          "group": "1_codeArena@1"
+        },
+        {
+          "command": "codeArena.chooseProgram",
+          "when": "view == codeArena.chat || view == codeArena.problem",
+          "group": "1_codeArena@2"
+        }
+      ],
       "editor/context": [
         {
           "command": "codeArena.addSelection",
@@ -120,10 +172,21 @@
           "group": "codeArena@2"
         }
       ],
+      "explorer/context": [
+        {
+          "command": "codeArena.addFile",
+          "when": "!explorerResourceIsFolder",
+          "group": "codeArena@1"
+        }
+      ],
       "commandPalette": [
         {
           "command": "codeArena.addSelection",
           "when": "editorHasSelection"
+        },
+        {
+          "command": "codeArena.refreshMcpServers",
+          "when": "config.codeArena.registerMcpServers"
         }
       ]
     },
@@ -134,29 +197,141 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "Path to the `code-arena` program. Empty uses the one bundled with the extension."
+          "order": 1,
+          "markdownDescription": "Path to the `code-arena` program. Empty uses the one bundled with the extension. If it cannot be found, the view offers to [download Code Arena](https://github.com/Binchitects/code-arena/releases/latest) or to choose a program."
         },
-        "codeArena.logDriverOutput": {
+        "codeArena.startOnOpen": {
           "type": "boolean",
-          "default": false,
-          "markdownDescription": "Write the program's own error output to the **Code Arena** log, line by line, with keys masked. For problem reports only."
+          "default": true,
+          "scope": "window",
+          "order": 2,
+          "markdownDescription": "Start Code Arena when the extension loads. When off, it starts when the chat view is first shown or when you run **Code Arena: Restart**."
+        },
+        "codeArena.statusBar": {
+          "type": "string",
+          "default": "problems",
+          "scope": "window",
+          "order": 3,
+          "enum": [
+            "always",
+            "problems",
+            "never"
+          ],
+          "enumDescriptions": [
+            "Always show the Code Arena item in the status bar.",
+            "Show it only when something is wrong or the program is starting.",
+            "Never show it."
+          ],
+          "markdownDescription": "When the Code Arena item appears in the status bar. Click it to show the chat, or to restart or fix what is wrong."
         },
         "codeArena.registerMcpServers": {
           "type": "boolean",
           "default": false,
           "scope": "machine",
-          "markdownDescription": "Offer Farzan's tools (Arena's and Core Intel's) to this editor's own agent and other extensions that use MCP servers. **Off by default**: when on, the agent receives your Arena key and sends what those tools return to the model it uses."
+          "order": 4,
+          "markdownDescription": "Offer Farzan's tools (Arena's and Core Intel's) to this editor's own agent and other extensions that use MCP servers. **Off by default**: when on, the agent receives your Arena key and sends what those tools return to the model it uses. Needs VS Code 1.101 or later. Run **Code Arena: Refresh Farzan Tools** to ask again."
         },
-        "codeArena.startOnOpen": {
+        "codeArena.logDriverOutput": {
           "type": "boolean",
-          "default": true,
-          "markdownDescription": "Start Code Arena when the extension loads. When off, it starts when the chat view is first shown or when you run **Code Arena: Restart**."
+          "default": false,
+          "scope": "window",
+          "order": 5,
+          "markdownDescription": "Write the program's own error output to the **Code Arena** log, line by line, with keys masked. For problem reports only; see **Code Arena: Show Log**."
         }
       }
-    }
+    },
+    "viewsWelcome": [
+      {
+        "view": "codeArena.problem",
+        "contents": "Code Arena works in a folder. Open one to start.\n[Open Folder](command:workbench.action.files.openFolder)",
+        "when": "codeArena.state == nofolder"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "Code Arena could not be found.\n[Choose the program…](command:codeArena.chooseProgram)\n[Download Code Arena](command:codeArena.downloadProgram)\n[Show Log](command:codeArena.showLog)",
+        "when": "codeArena.state == nocli"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "Code Arena started but does not answer.\n[Restart](command:codeArena.restart)\n[Show Log](command:codeArena.showLog)",
+        "when": "codeArena.state == silent"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "Code Arena stopped and did not come back.\n[Restart](command:codeArena.restart)\n[Show Log](command:codeArena.showLog)",
+        "when": "codeArena.state == crashed"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "Code Arena refused the connection. The reason is in the log.\n[Restart](command:codeArena.restart)\n[Show Log](command:codeArena.showLog)",
+        "when": "codeArena.state == refused"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "codeArena.openChat",
+        "key": "ctrl+alt+/",
+        "mac": "cmd+alt+/",
+        "when": "!terminalFocus"
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "codeArena.start",
+        "title": "Get started with Code Arena",
+        "description": "Open a folder, set up a model, and ask your first question.",
+        "steps": [
+          {
+            "id": "codeArena.folder",
+            "title": "Open a folder",
+            "description": "Code Arena works in the folder you open. The agent reads and changes files only there.\n[Open Folder](command:workbench.action.files.openFolder)",
+            "completionEvents": [
+              "onContext:workspaceFolderCount >= 1"
+            ],
+            "media": {
+              "markdown": "resources/walkthrough/folder.md"
+            }
+          },
+          {
+            "id": "codeArena.setup",
+            "title": "Sign in or set the Arena address",
+            "description": "The chat uses the models and sign-ins you set up in Code Arena. Open the chat: if something is missing, such as a provider key or your Arena address and key, it says what.\n[Focus Chat](command:codeArena.openChat)",
+            "completionEvents": [
+              "onCommand:codeArena.openChat"
+            ],
+            "media": {
+              "markdown": "resources/walkthrough/setup.md"
+            }
+          },
+          {
+            "id": "codeArena.selection",
+            "title": "Add a selection to the chat",
+            "description": "Select code in an editor, right-click, and choose **Add Selection to Chat**.\n[Add Selection to Chat](command:codeArena.addSelection)",
+            "completionEvents": [
+              "onCommand:codeArena.addSelection"
+            ],
+            "media": {
+              "markdown": "resources/walkthrough/selection.md"
+            }
+          },
+          {
+            "id": "codeArena.review",
+            "title": "Review a change",
+            "description": "When the agent changes a file, the chat lists it. **Open in editor** shows the diff and **Revert** puts the earlier text back.",
+            "completionEvents": [
+              "onStepSelected"
+            ],
+            "media": {
+              "markdown": "resources/walkthrough/review.md"
+            }
+          }
+        ]
+      }
+    ]
   },
   "scripts": {
     "build": "tsc -p .",
-    "test": "tsc -p . && node --test --test-timeout=60000 test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js"
-  }
+    "test": "tsc -p . && node --test --test-timeout=60000 test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js test/states.test.js test/package.test.js"
+  },
+  "qna": false
 }
