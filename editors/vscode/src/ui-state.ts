@@ -3,9 +3,6 @@ import { HostState } from "./protocol";
 
 export type StatusBarSetting = "always" | "problems" | "never";
 
-/** The releases page, where the program can be downloaded. */
-export const RELEASES_URL = "https://github.com/Binchitects/code-arena/releases/latest";
-
 /** The value of the `codeArena.state` context key (what `viewsWelcome` and `when` clauses read). `dropped` is a start in progress. */
 export type ContextState = "starting" | "ready" | "nofolder" | "nocli" | "silent" | "crashed" | "refused";
 
@@ -58,7 +55,7 @@ const COMMAND: Record<HostState, string> = {
   dropped: "codeArena.openChat",
   ready: "codeArena.openChat",
   nofolder: "workbench.action.files.openFolder",
-  nocli: "codeArena.chooseProgram",
+  nocli: "codeArena.problem.focus",
   refused: "codeArena.restart",
   silent: "codeArena.restart",
   crashed: "codeArena.restart",
@@ -69,7 +66,7 @@ const HINT: Record<HostState, string> = {
   dropped: "Click to show the chat.",
   ready: "Click to show the chat.",
   nofolder: "Click to open a folder.",
-  nocli: "Click to choose the program.",
+  nocli: "Click to see how to fix it.",
   refused: "Click to restart.",
   silent: "Click to restart.",
   crashed: "Click to restart.",
@@ -102,6 +99,9 @@ export const PAGE_COMMANDS: Record<string, string> = {
   restart: "codeArena.restart",
   showLog: "codeArena.showLog",
   chooseProgram: "codeArena.chooseProgram",
-  download: "codeArena.downloadProgram",
+  copyInstall: "codeArena.copyInstallCommand",
+  installTerminal: "codeArena.openInstallTerminal",
+  installPage: "codeArena.openInstallPage",
+  checkAgain: "codeArena.checkAgain",
   openFolder: "workbench.action.files.openFolder",
 };

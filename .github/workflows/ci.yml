@@ -85,14 +85,11 @@ jobs:
       - name: Types and the extension's tests
         working-directory: editors/vscode
         run: PATH="$PWD/../../web/node_modules/.bin:$PATH" npm test
-      # A package with a dummy program (it is not run; on Windows it is a made-up code-arena.exe), and its listing checked.
-      - name: A package with a dummy program
+      # The one universal package (no program inside), its listing checked, and the packaging's own tests.
+      - name: The universal package
         run: |
-          printf '#!/bin/sh\necho dummy\n' > "$RUNNER_TEMP/${{ matrix.exe }}"
-          chmod 755 "$RUNNER_TEMP/${{ matrix.exe }}"
-          editors/vscode/scripts/build-vsix.sh --no-page-build --no-version-check --binary "$RUNNER_TEMP/${{ matrix.exe }}" \
-            --target ${{ matrix.target }} --out "$RUNNER_TEMP/dummy.vsix"
-          sh scripts/vsix-check.sh "$RUNNER_TEMP/dummy.vsix" ${{ matrix.target }}
+          editors/vscode/scripts/build-vsix.sh --no-page-build --out "$RUNNER_TEMP/universal.vsix"
+          sh scripts/vsix-check.sh "$RUNNER_TEMP/universal.vsix"
           sh scripts/vsix-all-test.sh
       - name: Toolchain (rust-toolchain.toml)
         run: |
@@ -102,8 +99,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: vscode-${{ matrix.os }}
-      # The program the extension bundles (no native window), run through the extension's smoke test: the real
-      # program over --stdio. On Windows this is the only place its stdout guard is proven.
+      # The program the extension runs when it is installed on the host (no native window), run through the extension's
+      # smoke test: the real program over --stdio. On Windows this is the only place its stdout guard is proven.
       - name: The program
         run: cargo build --locked -p ca-cli --no-default-features
       - name: The smoke test

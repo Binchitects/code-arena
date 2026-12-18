@@ -1,7 +1,7 @@
 // The host core: starts the CLI, does the hello exchange, relays lines, watches for silence, restarts with
 // back-off, quits. Everything outside the process is passed in, so it runs without VS Code.
 import { describeFailure, oneLine } from "./errors";
-import { HostState, LineSplitter, checkOutgoing, helloLine, isAliveLine, isDiffContentLine, isMcpLine, isMcpType, isRefusedLine, isStateLine, redact } from "./protocol";
+import { HostState, LineSplitter, PROTOCOL, checkOutgoing, helloLine, isAliveLine, isDiffContentLine, isMcpLine, isMcpType, isRefusedLine, isStateLine, redact } from "./protocol";
 
 export interface Child {
   write(s: string): void;
@@ -22,6 +22,8 @@ export interface Clock {
 export interface Status {
   state: HostState;
   text: string;
+  /** With `refused`: the refusal is a version or protocol mismatch, which updating Code Arena on this machine fixes. */
+  update?: boolean;
 }
 
 export interface HostOptions {
@@ -30,6 +32,14 @@ export interface HostOptions {
   spawn(cli: string, args: string[], cwd: string): Child;
   /** Asks the CLI its version (`<cli> --version`); rejects when it cannot run. */
   getVersion(cli: string): Promise<string>;
+  /** Words when the program's `--version` is older than the extension works with (the program is then not started); else null. */
+  checkVersion?(version: string): string | null;
+  /** Words for a driver that says another protocol in its hello; the driver's version, when it says one. */
+  protocolProblem?(found: { version?: string; protocol: number }): { text: string; update: boolean };
+  /** Whether a refusal the program wrote is a mismatch (so it is shown as one that an update fixes). */
+  isMismatch?(text: string): boolean;
+  /** What to add to a mismatch refusal the program wrote: how to update. */
+  updateHint?(): string;
   onLine(line: string): void;
   /** A parsed `diff_content` message (the line is also passed to onLine). */
   onDiffContent?(m: Record<string, unknown>): void;
@@ -173,8 +183,8 @@ export class HostCore {
 
   // ---- inside ----
 
-  private setStatus(state: HostState, text: string): void {
-    this.last = { state, text };
+  private setStatus(state: HostState, text: string, update = false): void {
+    this.last = update ? { state, text, update: true } : { state, text };
     this.o.onStatus(this.last);
   }
 
@@ -208,7 +218,15 @@ export class HostCore {
     this.setStatus("starting", "Starting Code Arena");
     this.o.getVersion(this.o.cli).then(
       (version) => {
-        if (gen === this.gen) this.launch(gen, version);
+        if (gen !== this.gen) return;
+        const old = this.o.checkVersion?.(version) ?? null;
+        if (old !== null) {
+          this.o.log(`refusing to start: ${old}`);
+          this.phase = "refused";
+          this.setStatus("refused", old, true);
+          return;
+        }
+        this.launch(gen, version);
       },
       (e: unknown) => {
         if (gen !== this.gen) return;
@@ -285,9 +303,15 @@ export class HostCore {
       } catch {
         /* keep the plain words */
       }
+      let update = false;
+      if (this.o.isMismatch?.(text) === true) {
+        update = true;
+        const hint = this.o.updateHint?.();
+        if (hint) text = `${text}${/[.!?]$/.test(text) ? "" : "."} ${hint}`;
+      }
       this.teardown();
       this.phase = "refused";
-      this.setStatus("refused", text);
+      this.setStatus("refused", text, update);
       return;
     }
     if (this.phase === "hello") {
@@ -296,6 +320,16 @@ export class HostCore {
         v = JSON.parse(line);
       } catch {
         /* handled below */
+      }
+      const said = v as { type?: unknown; protocol?: unknown; version?: unknown } | null;
+      if (said && said.type === "remote_hello" && typeof said.protocol === "number" && said.protocol !== PROTOCOL) {
+        // The driver's own hello names its protocol: another one is refused here, in words, before anything is relayed.
+        const found = { protocol: said.protocol, version: typeof said.version === "string" ? oneLine(said.version) : undefined };
+        const p = this.o.protocolProblem?.(found) ?? { text: `Code Arena speaks editor protocol ${found.protocol}, but this extension speaks ${PROTOCOL}.`, update: false };
+        this.teardown();
+        this.phase = "refused";
+        this.setStatus("refused", p.text, p.update);
+        return;
       }
       if (v && v.type === "remote_hello") {
         this.phase = "ready";

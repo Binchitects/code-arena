@@ -1,7 +1,7 @@
 {
   "name": "code-arena",
   "displayName": "Code Arena",
-  "description": "Chat with a coding agent in the VS Code side bar. It runs the Code Arena program in your folder; your files, models and sessions stay with that program.",
+  "description": "Chat with a coding agent in the VS Code side bar. It is a view over the Code Arena program installed on the machine where your folder is; your files, models and sessions stay with that program.",
   "preview": true,
   "icon": "resources/icon.png",
   "galleryBanner": {
@@ -58,7 +58,10 @@
     "onCommand:codeArena.addFile",
     "onCommand:codeArena.refreshMcpServers",
     "onCommand:codeArena.chooseProgram",
-    "onCommand:codeArena.downloadProgram"
+    "onCommand:codeArena.copyInstallCommand",
+    "onCommand:codeArena.openInstallTerminal",
+    "onCommand:codeArena.openInstallPage",
+    "onCommand:codeArena.checkAgain"
   ],
   "contributes": {
     "viewsContainers": {
@@ -131,10 +134,28 @@
         "icon": "$(file-binary)"
       },
       {
-        "command": "codeArena.downloadProgram",
-        "title": "Download Code Arena",
+        "command": "codeArena.copyInstallCommand",
+        "title": "Copy Install Command",
         "category": "Code Arena",
-        "icon": "$(cloud-download)"
+        "icon": "$(copy)"
+      },
+      {
+        "command": "codeArena.openInstallTerminal",
+        "title": "Open Install Terminal",
+        "category": "Code Arena",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "codeArena.openInstallPage",
+        "title": "Open Install Page",
+        "category": "Code Arena",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "codeArena.checkAgain",
+        "title": "Check Again",
+        "category": "Code Arena",
+        "icon": "$(refresh)"
       },
       {
         "command": "codeArena.refreshMcpServers",
@@ -187,6 +208,22 @@
         {
           "command": "codeArena.refreshMcpServers",
           "when": "config.codeArena.registerMcpServers"
+        },
+        {
+          "command": "codeArena.copyInstallCommand",
+          "when": "codeArena.state == nocli || codeArena.state == refused"
+        },
+        {
+          "command": "codeArena.openInstallTerminal",
+          "when": "codeArena.state == nocli || codeArena.state == refused"
+        },
+        {
+          "command": "codeArena.openInstallPage",
+          "when": "codeArena.state == nocli || codeArena.state == refused"
+        },
+        {
+          "command": "codeArena.checkAgain",
+          "when": "codeArena.state == nocli || codeArena.state == refused"
         }
       ]
     },
@@ -198,7 +235,7 @@
           "default": "",
           "scope": "machine",
           "order": 1,
-          "markdownDescription": "Path to the `code-arena` program. Empty uses the one bundled with the extension. If it cannot be found, the view offers to [download Code Arena](https://github.com/Binchitects/code-arena/releases/latest) or to choose a program."
+          "markdownDescription": "Path to the `code-arena` program. Empty looks for it on your `PATH`, then in the folders the install scripts use (`~/.code-arena/bin` or `%LOCALAPPDATA%\\Programs\\code-arena`, `~/.local/bin`, `~/.cargo/bin`, `/usr/local/bin`, `/opt/homebrew/bin`). The extension carries no program: install Code Arena on the machine where your folder is, then open this view. If it cannot be found, the view shows the install command (see the [install page](https://github.com/Binchitects/code-arena#install)) and offers to copy it, type it in a terminal, or choose a program."
         },
         "codeArena.startOnOpen": {
           "type": "boolean",
@@ -248,8 +285,53 @@
       },
       {
         "view": "codeArena.problem",
-        "contents": "Code Arena could not be found.\n[Choose the program…](command:codeArena.chooseProgram)\n[Download Code Arena](command:codeArena.downloadProgram)\n[Show Log](command:codeArena.showLog)",
-        "when": "codeArena.state == nocli"
+        "contents": "Code Arena is not installed on this computer.",
+        "when": "codeArena.state == nocli && codeArena.notInstalled && codeArena.hostKind == local"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "Code Arena is not installed on the SSH host.",
+        "when": "codeArena.state == nocli && codeArena.notInstalled && codeArena.hostKind == ssh"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "Code Arena is not installed in WSL.",
+        "when": "codeArena.state == nocli && codeArena.notInstalled && codeArena.hostKind == wsl"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "Code Arena is not installed in the container.",
+        "when": "codeArena.state == nocli && codeArena.notInstalled && codeArena.hostKind == container"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "Code Arena is not installed on the remote machine.",
+        "when": "codeArena.state == nocli && codeArena.notInstalled && codeArena.hostKind == remote"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "Install Code Arena on the machine where your folder is, then open this view.",
+        "when": "codeArena.state == nocli && codeArena.notInstalled"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "Run this in a terminal on that machine:\ncurl -fsSL https://github.com/Binchitects/code-arena/releases/latest/download/install.sh | sh",
+        "when": "codeArena.state == nocli && codeArena.notInstalled && codeArena.installOs == unix"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "Run this in PowerShell on that machine:\nirm https://github.com/Binchitects/code-arena/releases/latest/download/install.ps1 | iex",
+        "when": "codeArena.state == nocli && codeArena.notInstalled && codeArena.installOs == windows"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "[Copy install command](command:codeArena.copyInstallCommand)\n[Open terminal (command typed, not run)](command:codeArena.openInstallTerminal)\n[Open install page](command:codeArena.openInstallPage)\n[Choose program…](command:codeArena.chooseProgram)\n[Check again](command:codeArena.checkAgain)\n[Show Log](command:codeArena.showLog)",
+        "when": "codeArena.state == nocli && codeArena.notInstalled"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "Code Arena was found but cannot be run. The reason is in the status bar and the log.\n[Choose program…](command:codeArena.chooseProgram)\n[Check again](command:codeArena.checkAgain)\n[Show Log](command:codeArena.showLog)",
+        "when": "codeArena.state == nocli && !codeArena.notInstalled"
       },
       {
         "view": "codeArena.problem",
@@ -264,7 +346,12 @@
       {
         "view": "codeArena.problem",
         "contents": "Code Arena refused the connection. The reason is in the log.\n[Restart](command:codeArena.restart)\n[Show Log](command:codeArena.showLog)",
-        "when": "codeArena.state == refused"
+        "when": "codeArena.state == refused && !codeArena.needsUpdate"
+      },
+      {
+        "view": "codeArena.problem",
+        "contents": "The Code Arena installed here does not fit this extension: it is older than the extension needs, or speaks another protocol. The status bar and the log say which.\nUpdate Code Arena on the machine where your folder is: run the install command again (from 1.8.0 on, code-arena update also works), then check again.\n[Copy install command](command:codeArena.copyInstallCommand)\n[Open terminal (command typed, not run)](command:codeArena.openInstallTerminal)\n[Check again](command:codeArena.checkAgain)\n[Show Log](command:codeArena.showLog)",
+        "when": "codeArena.state == refused && codeArena.needsUpdate"
       }
     ],
     "keybindings": [
@@ -294,8 +381,8 @@
           },
           {
             "id": "codeArena.setup",
-            "title": "Sign in or set the Arena address",
-            "description": "The chat uses the models and sign-ins you set up in Code Arena. Open the chat: if something is missing, such as a provider key or your Arena address and key, it says what.\n[Focus Chat](command:codeArena.openChat)",
+            "title": "Install Code Arena, then sign in or set the Arena address",
+            "description": "Install Code Arena on the machine where your folder is, then open this view. The chat uses the models and sign-ins you set up in Code Arena: if something is missing, such as a provider key or your Arena address and key, it says what.\n[Focus Chat](command:codeArena.openChat)",
             "completionEvents": [
               "onCommand:codeArena.openChat"
             ],
@@ -331,7 +418,7 @@
   },
   "scripts": {
     "build": "tsc -p .",
-    "test": "tsc -p . && node --test --test-timeout=60000 test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js test/states.test.js test/package.test.js"
+    "test": "tsc -p . && node --test --test-timeout=60000 test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js test/states.test.js test/package.test.js test/program.test.js"
   },
   "qna": false
 }

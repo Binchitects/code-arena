@@ -50,18 +50,23 @@ test("views: the chat shows unless there is a problem, the empty tree view carri
   assert.equal(c.viewsContainers.activitybar[0].icon, "resources/icon.svg");
 });
 
-test("welcome content: one entry per problem state, plain words, buttons are command links to real commands", () => {
+test("welcome content: the problem states, plain words, buttons are command links to real commands", () => {
   const ids = new Set(c.commands.map((x) => x.command).concat(["workbench.action.files.openFolder"]));
-  const by = Object.fromEntries(c.viewsWelcome.map((w) => [w.when.replace("codeArena.state == ", ""), w]));
-  assert.deepEqual(Object.keys(by).sort(), ["crashed", "nocli", "nofolder", "refused", "silent"]);
+  const states = new Set(c.viewsWelcome.map((w) => w.when.match(/^codeArena\.state == (\w+)/)[1]));
+  assert.deepEqual([...states].sort(), ["crashed", "nocli", "nofolder", "refused", "silent"]);
   for (const w of c.viewsWelcome) {
     assert.equal(w.view, "codeArena.problem");
     for (const m of w.contents.matchAll(/\]\(command:([^)]+)\)/g)) assert.ok(ids.has(m[1]), m[1]);
   }
-  assert.match(by.nocli.contents, /^Code Arena could not be found\./);
-  for (const b of ["Choose the program…", "Download Code Arena", "Show Log"]) assert.ok(by.nocli.contents.includes(`[${b}]`), b);
-  for (const s of ["silent", "crashed"]) for (const b of ["Restart", "Show Log"]) assert.ok(by[s].contents.includes(`[${b}]`), `${s} ${b}`);
-  assert.ok(by.nofolder.contents.includes("[Open Folder](command:workbench.action.files.openFolder)"));
+  const of = (state, extra = "") => c.viewsWelcome.filter((w) => w.when.startsWith(`codeArena.state == ${state}`) && w.when.includes(extra)).map((w) => w.contents).join("\n");
+  assert.match(of("nocli"), /^Code Arena is not installed on this computer\./);
+  assert.ok(of("nocli").includes("Install Code Arena on the machine where your folder is, then open this view."));
+  for (const b of ["Copy install command", "Open install page", "Choose program…", "Check again", "Show Log"]) assert.ok(of("nocli").includes(`[${b}]`), b);
+  assert.ok(!of("nocli").includes("downloadProgram"));
+  for (const s of ["silent", "crashed"]) for (const b of ["Restart", "Show Log"]) assert.ok(of(s).includes(`[${b}]`), `${s} ${b}`);
+  assert.ok(of("nofolder").includes("[Open Folder](command:workbench.action.files.openFolder)"));
+  assert.ok(of("refused", "needsUpdate").includes("[Copy install command]") && !/!codeArena\.needsUpdate/.test(of("refused", "&& codeArena.needsUpdate")));
+  assert.ok(of("refused", "!codeArena.needsUpdate").includes("[Restart]"));
 });
 
 test("the walkthrough has 3 to 4 steps with completion events and existing markdown", () => {

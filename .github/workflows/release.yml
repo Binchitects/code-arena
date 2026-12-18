@@ -73,16 +73,12 @@ jobs:
             dist/*.zip
           if-no-files-found: error
 
-  # The VS Code extension, one package for each of linux-x64, linux-arm64, darwin-x64, darwin-arm64, win32-x64 and
-  # win32-arm64, each carrying the program of the release package of its platform (the static ones on Linux; the
-  # .zip packages on Windows, taken apart with unzip). Windows is a preview: its --stdio guard is proven only by CI
-  # on Windows (docs/editor-protocol.md). Nothing is published to a registry
-  # here; the .vsix files go to the GitHub release with the rest (docs/releasing.md has the registries' steps). A
-  # platform whose package did not build is skipped with a warning, and the job still succeeds (also when none built).
+  # The VS Code extension: ONE universal package, code-arena-vscode-VERSION.vsix, with no program inside (it is a view
+  # over the code-arena installed on the machine where the folder is), so it needs no build of the program and no other
+  # job. Nothing is published to a registry here; the .vsix goes to the GitHub release with the rest (docs/releasing.md
+  # has the registries' steps).
   vsix:
     name: VS Code extension
-    needs: build
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -93,29 +89,25 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           have=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("editors/vscode/package.json","utf8")).version)')
           [ "$have" = "$version" ] || { echo "::error::editors/vscode/package.json's version ($have) is not $version"; exit 1; }
-      # The folder is there even when no build left a package (the job then warns for each platform and makes none).
-      - name: The packages' folder
-        run: mkdir -p packages
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: package-*
-          path: packages
-          merge-multiple: true
       - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: The page, once for every package
+      - name: The page
         working-directory: web
-        run: npm ci && npx vite build --mode vscode --outDir dist-vscode
-      - name: The packages
-        run: scripts/vsix-all.sh --no-page-build packages vsix
+        run: npm ci
+      - name: The package
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p vsix
+          editors/vscode/scripts/build-vsix.sh --out "vsix/code-arena-vscode-$version.vsix"
+          sh scripts/vsix-check.sh "vsix/code-arena-vscode-$version.vsix"
       - uses: actions/upload-artifact@v7
         with:
-          name: vsix-all
+          name: vsix-universal
           path: vsix/*.vsix
-          if-no-files-found: warn
+          if-no-files-found: error
 
   release:
     name: GitHub release
@@ -142,9 +134,9 @@ jobs:
           pattern: package-*
           path: dist
           merge-multiple: true
-      # The extension's packages (code-arena-vscode-VERSION-TARGET.vsix): listed in SHA256SUMS and signed with the
-      # rest. The installers and the updater take an archive by its name (code-arena-VERSION-RID.tar.gz or .zip), so
-      # these are never taken for a Code Arena package.
+      # The extension's package (code-arena-vscode-VERSION.vsix): listed in SHA256SUMS and signed with the rest. The
+      # installers and the updater take an archive by its name (code-arena-VERSION-RID.tar.gz or .zip), so this is
+      # never taken for a Code Arena package.
       - uses: actions/download-artifact@v8
         with:
           pattern: vsix-*

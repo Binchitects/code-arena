@@ -1,9 +1,10 @@
 // Writes extension.vsixmanifest and [Content_Types].xml for a staged extension folder.
-// Usage: node vsix-manifest.js <stage dir> [target platform]
+// Usage: node vsix-manifest.js <stage dir>
+// The package is universal: no TargetPlatform, no program inside.
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
-const [stage, target] = process.argv.slice(2);
+const [stage] = process.argv.slice(2);
 const pkg = JSON.parse(fs.readFileSync(path.join(stage, "extension", "package.json"), "utf8"));
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -22,7 +23,7 @@ const links =
 const manifest = `<?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Language="en-US" Id="${esc(pkg.name)}" Version="${esc(pkg.version)}" Publisher="${esc(pkg.publisher)}"${target ? ` TargetPlatform="${esc(target)}"` : ""} />
+    <Identity Language="en-US" Id="${esc(pkg.name)}" Version="${esc(pkg.version)}" Publisher="${esc(pkg.publisher)}" />
     <DisplayName>${esc(pkg.displayName)}</DisplayName>
     <Description xml:space="preserve">${esc(pkg.description)}</Description>
     <Tags>${esc((pkg.keywords || []).join(","))}</Tags>

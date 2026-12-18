@@ -127,7 +127,7 @@ test("inserted puts text at the end on its own line", () => {
 test("each failed state has a message panel with the buttons that fit; the others have none", () => {
   const ids = (state: string, text = "x") => panelOf({ state, text })?.actions.map((a) => a.id);
   assert.deepEqual(ids("nofolder"), ["openFolder"]);
-  assert.deepEqual(ids("nocli"), ["chooseProgram", "download", "showLog"]);
+  assert.deepEqual(ids("nocli"), ["copyInstall", "installTerminal", "installPage", "chooseProgram", "checkAgain", "showLog"]);
   assert.deepEqual(ids("silent"), ["restart", "showLog"]);
   assert.deepEqual(ids("crashed"), ["restart", "showLog"]);
   assert.deepEqual(ids("refused"), ["restart", "showLog"]);

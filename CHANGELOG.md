@@ -15,6 +15,26 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :sparkles: New features & Enhancements
+
+- **The VS Code extension is only a view over the Code Arena on the host.** It no longer carries a program: it runs the
+  `code-arena` installed on the machine where your folder is (this computer, or the SSH host, WSL or container of a
+  remote window) with `ide --stdio --client vscode`. If none is found, the view says Code Arena is not installed
+  there, shows the install command for that system and offers to copy it, type it in a terminal (not run), open the
+  install page, choose a program or check again. The extension works with Code Arena 1.8.0 or newer; an older program
+  is refused with the version found, the version needed and how to update. `codeArena.cliPath`, then `PATH`,
+  then the install scripts' folders say where the program is.
+- **One VS Code package.** The release holds `code-arena-vscode-VERSION.vsix`, the same for every platform, in place of
+  six `code-arena-vscode-VERSION-TARGET.vsix` files. The program archives, `install.sh`, `install.ps1` and `SHA256SUMS`
+  are as they were.
+
+### :boom: Breaking changes & Deprecations
+
+- The VS Code extension no longer bundles a program, and the **Download Code Arena** command is gone: install Code Arena
+  on the machine where your folder is, then open the view.
+
 ## v1.8.2 (2026-12-18)
 
 ### :bug: Bugs fixed

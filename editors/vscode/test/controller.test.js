@@ -59,9 +59,9 @@ test("no folder: nofolder status, nothing started", async () => {
 
 test("no program: nocli status", async () => {
   const f = fakeVscode();
-  const ext = createExtension(f.vs, { extensionUri: f.vs.Uri.file("/ext"), extensionPath: "/ext", subscriptions: [] }, deps({ resolveCli: () => null }));
+  const ext = createExtension(f.vs, { extensionUri: f.vs.Uri.file("/ext"), extensionPath: "/ext", subscriptions: [] }, deps({ findProgram: () => null }));
   f.resolve();
-  assert.ok(f.posted.some((m) => m.state === "nocli" && /could not be found/.test(m.text)));
+  assert.ok(f.posted.some((m) => m.state === "nocli" && /not installed on this computer\. Install Code Arena on the machine where your folder is, then open this view\./.test(m.text)));
   await ext.stop();
 });
 
@@ -87,13 +87,13 @@ test("startOnOpen false waits for the view; commands work", async () => {
 test("a changed cliPath restarts with the new program", async () => {
   const f = fakeVscode();
   const seen = [];
-  const d = deps({ resolveCli: (s) => s || "/bundled", getVersion: async (c) => { seen.push(c); return "9.9.9"; } });
+  const d = deps({ findProgram: (s) => ({ path: s || "/found" }), getVersion: async (c) => { seen.push(c); return "9.9.9"; } });
   const ext = createExtension(f.vs, { extensionUri: f.vs.Uri.file("/ext"), extensionPath: "/ext", subscriptions: [] }, d);
   await until(() => seen.length === 1);
   f.cfg.cliPath = "/mine";
   f.listeners.config({ affectsConfiguration: (s) => s === "codeArena.cliPath" });
   await until(() => seen.length === 2);
-  assert.deepEqual(seen, ["/bundled", "/mine"]);
+  assert.deepEqual(seen, ["/found", "/mine"]);
   await sleep(100);
   await ext.stop();
 });
@@ -168,43 +168,3 @@ test("pageHtml: CSP replaced, assets through the webview, absolute URLs kept", (
 });
 
 const ctxOf = (f) => ({ extensionUri: f.vs.Uri.file("/ext"), extensionPath: "/ext", subscriptions: [] });
-
-test("bundled program without the execute bit is chmod'ed once; with it, not at all", async () => {
-  const calls = [];
-  let exec = false;
-  const f = fakeVscode();
-  const ext = createExtension(f.vs, ctxOf(f), deps({ chmodExec: (p) => { calls.push(p); }, isExecutable: () => exec }));
-  f.resolve();
-  await until(() => f.posted.some((m) => m.state === "ready"));
-  await f.cmds["codeArena.restart"]();
-  await until(() => f.posted.filter((m) => m.state === "ready").length >= 1);
-  assert.deepEqual(calls, ["/bundled/code-arena"], "once, although the program started twice");
-  assert.equal(f.warnings.length, 0);
-  await ext.stop();
-  const g = fakeVscode();
-  const calls2 = [];
-  const ext2 = createExtension(g.vs, ctxOf(g), deps({ chmodExec: (p) => { calls2.push(p); }, isExecutable: () => true }));
-  g.resolve();
-  await until(() => g.posted.some((m) => m.state === "ready"));
-  assert.equal(calls2.length, 0);
-  await ext2.stop();
-});
-
-test("chmod failure is shown in words and logged; on win32 or with cliPath nothing is touched", async () => {
-  const f = fakeVscode();
-  const ext = createExtension(f.vs, ctxOf(f), deps({ chmodExec: () => { throw new Error("EPERM: read-only file system"); }, isExecutable: () => false }));
-  f.resolve();
-  await until(() => f.warnings.length === 1);
-  assert.match(f.warnings[0], /could not make its bundled program executable \(EPERM/);
-  assert.ok(f.out.lines.some((l) => l.includes("could not make the bundled program executable")));
-  await ext.stop();
-  for (const [opts, extra] of [[{}, { platform: "win32" }], [{ cliPath: "/mine/code-arena" }, {}]]) {
-    const g = fakeVscode(opts);
-    let n = 0;
-    const e = createExtension(g.vs, ctxOf(g), deps({ chmodExec: () => { n++; }, isExecutable: () => false, ...extra }));
-    g.resolve();
-    await sleep(50);
-    assert.equal(n, 0);
-    await e.stop();
-  }
-});

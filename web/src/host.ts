@@ -51,9 +51,16 @@ export function panelOf(s: Status): Panel | null {
       return { title: "No folder is open", text: "Code Arena works in a folder. Open one to start.", actions: [{ id: "openFolder", label: "Open Folder", primary: true }] };
     case "nocli":
       return {
-        title: "Code Arena could not be found",
+        title: "Code Arena is not installed",
         text: s.text,
-        actions: [{ id: "chooseProgram", label: "Choose the program…", primary: true }, { id: "download", label: "Download Code Arena" }, log],
+        actions: [
+          { id: "copyInstall", label: "Copy install command", primary: true },
+          { id: "installTerminal", label: "Open terminal" },
+          { id: "installPage", label: "Open install page" },
+          { id: "chooseProgram", label: "Choose program…" },
+          { id: "checkAgain", label: "Check again" },
+          log,
+        ],
       };
     case "silent":
       return { title: "Code Arena does not answer", text: s.text, actions: [restart, log] };

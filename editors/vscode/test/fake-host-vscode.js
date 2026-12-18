@@ -5,6 +5,7 @@ const path = require("node:path");
 const { nodeSpawn } = require("../out/node-host.js");
 const FAKE = path.join(__dirname, "fake-driver.js");
 function fakeVscode(opts = {}) {
+  const clipboard = [], terminals = [], infos = [];
   const cmds = {}, listeners = {}, posted = [], warnings = [], executed = [], errors = [], updates = [], opened = [], contexts = {};
   const tree = { description: undefined };
   const msgHandlers = [];
@@ -20,10 +21,12 @@ function fakeVscode(opts = {}) {
     StatusBarAlignment: { Left: 1, Right: 2 },
     ThemeColor: class { constructor(id) { this.id = id; } },
     ConfigurationTarget: { Global: 1, Workspace: 2 },
-    env: { openExternal: async (u) => { opened.push(String(u)); return true; } },
+    env: { openExternal: async (u) => { opened.push(String(u)); return true; }, remoteName: opts.remoteName, clipboard: { writeText: async (t) => { clipboard.push(t); } } },
     Uri: { parse: (v) => ({ fsPath: v, toString: () => v }), file: uri, joinPath: (b, ...p) => uri(path.join(b.fsPath, ...p)) },
     window: {
       createOutputChannel: () => out,
+      createTerminal: (o) => { const t = { o, sent: [], shown: false, show() { this.shown = true; }, sendText(text, nl) { this.sent.push([text, nl]); } }; terminals.push(t); return t; },
+      showInformationMessage: async (m) => { infos.push(m); return undefined; },
       showWarningMessage: async (m) => { warnings.push(m); return undefined; },
       showErrorMessage: async (m, ...items) => { errors.push({ m, items }); return opts.errorAnswer; },
       showOpenDialog: async () => opts.picked,
@@ -53,17 +56,16 @@ function fakeVscode(opts = {}) {
     onDidReceiveMessage: (fn) => { msgHandlers.push(fn); return { dispose() {} }; },
   };
   const view = { webview, visible: true, onDidDispose: () => ({}), onDidChangeVisibility: () => ({}) };
-  return { vs, cmds, listeners, posted, warnings, out, bar, view, executed, errors, updates, opened, contexts, tree, webview, send: (m) => msgHandlers.forEach((f) => f(m)), resolve: () => provider.resolveWebviewView(view), cfg };
+  return { vs, clipboard, terminals, infos, cmds, listeners, posted, warnings, out, bar, view, executed, errors, updates, opened, contexts, tree, webview, send: (m) => msgHandlers.forEach((f) => f(m)), resolve: () => provider.resolveWebviewView(view), cfg };
 }
 
 function deps(extra = {}) {
   return {
     spawn: (cli, args, cwd) => nodeSpawn(process.execPath, [FAKE, ...args], cwd),
     getVersion: async () => "9.9.9",
-    resolveCli: (s) => s || "/bundled/code-arena",
+    findProgram: (s) => ({ path: s || "/usr/local/bin/code-arena" }),
     readFile: () => '<html><head><meta http-equiv="Content-Security-Policy" content="x"><script type="module" src="./assets/a.js"></script></head></html>',
-    chmodExec: () => {},
-    platform: "linux", arch: "x64",
+    platform: "linux",
     clock: undefined,
     ...extra,
   };

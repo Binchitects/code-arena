@@ -1,35 +1,58 @@
 # Code Arena for VS Code
 
-Chat with a coding agent in the VS Code side bar. The extension starts the `code-arena` program in your folder and
-shows its chat in a view. Your files, models and sessions stay with that program; the extension collects no usage data.
+Chat with a coding agent in the VS Code side bar. The extension is only a view: it runs the `code-arena` program that is
+**installed on the machine where your folder is** (headless, `code-arena ide --stdio --client vscode`) and shows its chat.
+Your files, models and sessions stay with that program; the extension carries no program of its own, downloads nothing
+and collects no usage data.
 
 This is a **preview**.
 
 ## Requirements
 
+- **Install Code Arena on the machine where your folder is, then open this view.** For a folder on this computer that is
+  this computer. For Remote SSH it is the SSH host, for WSL the WSL distribution, for a dev container the container:
+  the extension runs there, so it looks there. On Linux or macOS:
+
+  ```
+  curl -fsSL https://github.com/Binchitects/code-arena/releases/latest/download/install.sh | sh
+  ```
+
+  On Windows (PowerShell):
+
+  ```
+  irm https://github.com/Binchitects/code-arena/releases/latest/download/install.ps1 | iex
+  ```
+
+  See the Install section of the [README](https://github.com/Binchitects/code-arena#install). If the program is not
+  found, the view says so, shows this command for your system, and has buttons to copy it, to type it in a terminal
+  (it is not run until you press Enter), to open the install page, to choose a program, and to check again.
+- Code Arena **1.8.0 or newer**. An older program is refused with its version, the version needed and how to update it
+  (the install command again; `code-arena update` too, from 1.8.0 on). A newer one keeps working.
 - A trusted workspace with a folder open (the agent reads and changes files in it). Virtual workspaces are not supported.
 - VS Code 1.96 or later.
 - Something to chat with: a model key of your own, or Farzan's Arena (its address and your key). You set these up in
   Code Arena, the same way as in the terminal or the web page; until then the chat says what is missing.
-- The `code-arena` program. Each package of the extension carries the one for its platform, in the same version.
 
 ## Install
 
-From a `.vsix` file (one per platform, attached to each release of Code Arena):
+From a `.vsix` file (one for every platform, attached to each release of Code Arena as `code-arena-vscode-<version>.vsix`):
 
 ```
-code --install-extension code-arena-vscode-<version>-<platform>.vsix
+code --install-extension code-arena-vscode-<version>.vsix
 ```
 
-Platforms: `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, `win32-x64` and `win32-arm64`. On a remote window
-(SSH, WSL, container) install the package for the remote's platform: the extension runs where the folder is.
+On a remote window (SSH, WSL, container) install the extension in the remote, as VS Code offers, and install Code Arena
+there too.
+
+How the program is found: the `codeArena.cliPath` setting, else `code-arena` (`code-arena.exe` on Windows) on `PATH`, else
+the folders the install scripts use (`~/.code-arena/bin`, `%LOCALAPPDATA%\Programs\code-arena`, `CODE_ARENA_INSTALL_DIR`,
+`~/.local/bin`, `~/.cargo/bin`, `/usr/local/bin`, `/opt/homebrew/bin`), because VS Code started from a desktop launcher
+often has no shell `PATH`.
 
 Limits you should know about:
 
 - **Windows is a preview.** Its guard that keeps the program's output clean for the editor is proven by automated tests
   on Windows, not by long use.
-- **macOS:** the bundled program is not signed or notarized yet, so Gatekeeper may stop it the first time. See
-  `docs/vscode-publishing.md` in the repository for the workaround.
 
 ## First run
 
@@ -38,8 +61,8 @@ Limits you should know about:
 3. The **Get started with Code Arena** walkthrough (Command Palette: *Welcome: Open Walkthrough*) goes through
    folder, sign-in, adding a selection and reviewing a change.
 
-If the program cannot start, the view says why and offers the fix: **Choose the program…**, **Download Code Arena**,
-**Restart**, **Show Log**, or **Open Folder**.
+If the program cannot start, the view says why and offers the fix: **Copy install command**, **Open terminal**,
+**Open install page**, **Choose program…**, **Check again**, **Restart**, **Show Log**, or **Open Folder**.
 
 ## Commands
 
@@ -53,12 +76,15 @@ All are in the Command Palette under "Code Arena".
 | Restart | Stops the program and starts it again. A button on the view. |
 | Show Log | Opens the **Code Arena** log: states and the program's messages on stderr. Keys and chat text are never written to it. |
 | Choose Program… | Picks a `code-arena` program and saves it in `codeArena.cliPath`. |
-| Download Code Arena | Opens the releases page in your browser. |
+| Copy Install Command | Copies the install command for this system (shown when the program is not found, or too old). |
+| Open Install Terminal | Opens a terminal on the machine where your folder is with the install command typed, not run. |
+| Open Install Page | Opens the Install section of the Code Arena README in your browser. |
+| Check Again | Looks for the program again and starts it. |
 | Refresh Farzan Tools | Asks the program again for Farzan's tool servers. |
 
 ## Settings
 
-- `codeArena.cliPath`: path to the `code-arena` program. Empty uses the bundled one. Machine scope.
+- `codeArena.cliPath`: path to the `code-arena` program. Empty looks on `PATH` and in the install folders (see Install). Machine scope.
 - `codeArena.startOnOpen`: start when the extension loads (default). When off, it starts when the chat view is first shown.
 - `codeArena.statusBar`: when the status bar item shows: `problems` (default: not when everything works), `always`, `never`.
 - `codeArena.registerMcpServers`: offer Farzan's tools (Arena's and Core Intel's, as far as your Code Arena settings and sign-in enable them) to this editor's own agent and to other extensions that use MCP servers (default off; machine scope). **Read this before turning it on:** the agent then receives your Arena key and sends what those tools return to whatever model it uses, which is not the model chosen in Code Arena. The key is held in memory, passed to the editor when a server starts, and never written to settings, state or the log. It needs VS Code 1.101 or later.
@@ -69,20 +95,20 @@ All are in the Command Palette under "Code Arena".
 - The program is started again by itself up to three times after it stops, waiting 1, 2 and 4 seconds. After that it stays
   stopped, you get one notification, and the view offers **Restart** and **Show Log**.
 - A program that starts but does not answer (no hello in 15 seconds, or no sign of life for 30) is restarted once, then reported.
-- If Code Arena refuses the connection (for example, a version that does not match the extension), the reason is shown and
-  nothing restarts by itself. Fix it, then **Restart**.
+- If Code Arena refuses the connection (for example, the program is older than 1.8.0 or speaks another protocol), the
+  reason is shown with the versions and how to update, and nothing restarts by itself. Update Code Arena on that
+  machine, then **Check Again**.
 
 ## How it works
 
-The extension runs `code-arena ide --stdio --client vscode` and exchanges one JSON line each way over its stdin and
-stdout. It first asks the program for its version (`code-arena --version`) and sends it back in its hello, so a bundled
-program always matches. The protocol is described in `docs/editor-protocol.md` of the Code Arena repository.
+The extension runs `code-arena ide --stdio --client vscode` on the machine where the folder is and exchanges one JSON line
+each way over its stdin and stdout. It first asks the program for its version (`code-arena --version`) and sends it back
+in its hello. The protocol is described in `docs/editor-protocol.md` of the Code Arena repository.
 
 ## Build
 
 ```
-make vsix                                         # without a bundled program, for testing
-editors/vscode/scripts/build-vsix.sh --binary path/to/code-arena --target linux-x64
+editors/vscode/scripts/build-vsix.sh        # one universal package, no program inside
 ```
 
 The script builds the page with `vite build --mode vscode`, compiles the extension, and zips the `.vsix` with `zip`.

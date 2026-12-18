@@ -32,12 +32,18 @@ declare module "node:child_process" {
   ): unknown;
 }
 declare module "node:fs" {
-  export function existsSync(p: string): boolean;
-  export function chmodSync(p: string, mode: number): void;
-  export function accessSync(p: string, mode?: number): void;
-  export const constants: { X_OK: number };
+  export function statSync(p: string): { isFile(): boolean };
   export function readFileSync(p: string, enc: "utf8"): string;
 }
+declare module "node:os" {
+  export function homedir(): string;
+}
 declare module "node:path" {
+  interface PathApi {
+    join(...parts: string[]): string;
+    isAbsolute(p: string): boolean;
+  }
+  export const win32: PathApi;
+  export const posix: PathApi;
   export function join(...parts: string[]): string;
 }

@@ -213,10 +213,9 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ca-mcp-"));
 const mk = (f) => createExtension(f.vs, { extensionUri: f.vs.Uri.file("/ext"), extensionPath: "/ext", subscriptions: [] }, {
   spawn: (cli, args, cwd) => nodeSpawn(process.execPath, [FAKE, ...args], cwd),
   getVersion: async () => "9.9.9",
-  resolveCli: () => "/bundled/code-arena",
+  findProgram: () => ({ path: "/usr/local/bin/code-arena" }),
   readFile: () => "<html></html>",
-  chmodExec: () => {},
-  platform: "linux", arch: "x64",
+  platform: "linux",
 });
 
 async function session(opts = {}, env = {}) {
