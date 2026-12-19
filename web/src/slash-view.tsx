@@ -9,7 +9,7 @@ import { listen, send } from "./stream";
 const [library, setLibrary] = createSignal<Entry[]>([]);
 const [loaded, setLoaded] = createSignal(false);
 
-/** The library is asked for when the menu opens, and again when the session is read anew (skills may have changed). */
+/** The library is asked for each time the menu opens (skills and commands may have changed since). */
 let listening = false;
 function hear() {
   if (listening) return;
@@ -18,8 +18,6 @@ function hear() {
     if (m.type === "library") {
       setLibrary(entriesOf(m));
       setLoaded(true);
-    } else if (m.type === "state") {
-      send({ type: "library", key: "slash" });
     }
   });
 }
@@ -85,12 +83,10 @@ export function createSlash(p: Props) {
       else setClosedAt(p.text());
       return true;
     },
-    /** Attributes of the box while the menu is there (a combobox with a list of options). */
+    /** Attributes of the box while the menu is there: a text box that owns a list of options (a textarea cannot be a combobox). */
     aria: () => ({
-      role: "combobox" as const,
       "aria-autocomplete": "list" as const,
       "aria-haspopup": "listbox" as const,
-      "aria-expanded": shown() && rows().length > 0,
       "aria-controls": "slash-list",
       "aria-activedescendant": shown() && rows().length > 0 ? `slash-opt-${Math.min(index(), rows().length - 1)}` : undefined,
     }),

@@ -274,8 +274,8 @@ function ProvidersBlock() {
             <label>
               <span>The API it speaks</span>
               <select ref={kind}>
-                <option value="openai">openai (chat completions)</option>
-                <option value="anthropic">anthropic (Messages)</option>
+                <option value="openai">Chat completions</option>
+                <option value="anthropic">Messages</option>
               </select>
             </label>
           </Show>

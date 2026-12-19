@@ -165,14 +165,17 @@ The page (`web/src`, in the browser and inside the extension's webview) handles 
   kind?, api_key?}`, `provider_remove{name}`. There is no device-code flow: Arena's sign-in is a password, then a
   second-factor code when the account has one. A password, a code and a key are read from their field when the line is
   sent and cleared from it; the page keeps none in a store, the thread or a log (the key is `api_key`, as the driver says).
-- `trust`, `trust_set{trusted, parent?}`: the folder's question, asked once for a folder that was never answered for, and
-  again from the Restricted Mode note or after a reply with `kind: "not_trusted"`. `hooks` (with `waiting` and `digest`) and
+- `trust`, `trust_set{trusted, parent?}`: the page asks `trust` for each folder and shows a Restricted Mode note while
+  the folder is not trusted (a reply with `kind: "not_trusted"` shows the note again; it opens no dialog); the note's
+  Manage opens the folder's question, whose first answer is "Not now". The page does not ask the question on its own, and
+  never maps the editor's own Workspace Trust to this one. `hooks` (with `waiting` and `digest`) and
   `hooks_trust{digest}`: the hooks and the scripts they run are listed with the digest they were listed with, and only
   those are trusted. `plugins` and `plugin_set{name, on: true}` for a plugin that is not as it was trusted.
 
-One field is added to the `plugins` items, optional: `trust` (`"trusted"`, `"never"` or `"changed"`: whether the plugin's
-folder is as the person trusted it; its hooks and MCP servers run only while it is `trusted`) and `hash` (the SHA-256 of
-its whole folder as it is now, the one a trust keeps). A client that does not read them is as before.
+Two fields are added to the `plugins` items, optional, said for a plugin in force (`on`): `trust` (`"trusted"`,
+`"never"` or `"changed"`: whether the plugin's folder is as the person trusted it; its hooks and MCP servers run only
+while it is `trusted`) and `hash` (the SHA-256 of its whole folder as it is now, the one a trust keeps). A client that
+does not read them is as before.
 
 ## Chats of the older .NET Code Arena
 

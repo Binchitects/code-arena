@@ -13,19 +13,13 @@ import {
   pluginsPendingOf,
   refusalOf,
   restricted,
-  shouldAskFolder,
   splitHooks,
   trustSet,
 } from "./trust.ts";
 
-test("the folder is asked about once: never answered for and not asked here", () => {
-  const t = folderTrustOf({ type: "trust", folder: "/w/repo", trusted: false, asked: false });
-  assert.deepEqual(t, { folder: "/w/repo", trusted: false, asked: false });
-  assert.equal(shouldAskFolder(t, ""), true);
-  assert.equal(shouldAskFolder(t, "/w/repo"), false);
-  assert.equal(shouldAskFolder(folderTrustOf({ folder: "/w/repo", trusted: false, asked: true }), ""), false);
-  assert.equal(shouldAskFolder(folderTrustOf({ folder: "/w/repo", trusted: true, asked: true }), ""), false);
-  assert.equal(shouldAskFolder(null, ""), false);
+test("the folder's trust is read as the driver says it", () => {
+  assert.deepEqual(folderTrustOf({ type: "trust", folder: "/w/repo", trusted: false, asked: false }), { folder: "/w/repo", trusted: false, asked: false });
+  assert.deepEqual(folderTrustOf({ folder: "/w/repo", trusted: true, asked: true }), { folder: "/w/repo", trusted: true, asked: true });
   assert.equal(folderTrustOf({ trusted: true }), null);
 });
 

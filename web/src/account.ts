@@ -101,7 +101,7 @@ export function providerMessage(name: string, kind: string, url: string, apiKey:
   const msg: Record<string, unknown> = { type: "provider_add", name: n };
   if (!isKnown) {
     if (!url.trim()) return { ok: false, error: "Give the provider's address (its API's base URL)." };
-    if (kind !== "anthropic" && kind !== "openai") return { ok: false, error: "Say which API it speaks: anthropic or openai." };
+    if (kind !== "anthropic" && kind !== "openai") return { ok: false, error: "Say which API it speaks: the Messages API or chat completions." };
     msg.url = url.trim();
     msg.kind = kind;
   }

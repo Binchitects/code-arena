@@ -10,6 +10,7 @@
   max-height: 50vh;
   overflow: auto;
 }
+.view-panel:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .view-panel > header { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
 .view-panel h3 { font-size: 12px; margin: 10px 0 4px; text-transform: none; color: var(--muted); font-weight: 600; }
 .view-panel h4 { margin: 10px 0 4px; font-size: 12px; }
@@ -132,6 +133,8 @@
   background: var(--vscode-sideBar-background, var(--panel));
   padding: 6px 8px;
 }
+:root[data-host="vscode"] .view-form fieldset { border-radius: 2px; }
+:root[data-host="vscode"] .trust-dialog::backdrop { background: var(--vscode-widget-shadow, rgb(0 0 0 / 0.45)); }
 :root[data-host="vscode"] .view-panel h3 { text-transform: uppercase; font-size: 11px; letter-spacing: 0.04em; }
 :root[data-host="vscode"] .view-panel input[type="text"],
 :root[data-host="vscode"] .view-panel input[type="password"],

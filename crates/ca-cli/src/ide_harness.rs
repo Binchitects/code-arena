@@ -19,7 +19,9 @@
 //! - `plugins{key?}` [T]: `plugins{items: [{name, version, description, parts, on, yours, project, servers, skills,
 //!   commands, agents, hooks}]}`. `on`: enabled in the settings in force; `yours`: in your own `plugins.enabled`
 //!   (only then do its MCP servers start); `project`: enabled by the project alone; `servers`: `[{name, run}]`, what
-//!   each would run (`plugins::listed`).
+//!   each would run (`plugins::listed`). A plugin in force also says `trust` (`"trusted"`, `"never"` or `"changed"`:
+//!   whether its folder is as the person trusted it, which its hooks and servers need to run) and `hash` (the
+//!   SHA-256 of its whole folder now, the one trusting it keeps); `plugin_set{on: true}` trusts it as it is.
 //! - `plugin_set{name, on}`, `plugin_install{source}` (a folder or a git URL), `plugin_remove{name}` [T]: a
 //!   `notice`, then `plugins` again. The work runs off the driver's loop (a clone may take a while).
 //! - `output_styles{key?}` [T]: `output_styles{items: [{name, description, from}], current}`.

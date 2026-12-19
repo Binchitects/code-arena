@@ -3,7 +3,7 @@
 // `ui_action` is. Everything the driver says arrives through `listen`, as the schedules do.
 import { For, Match, Show, Switch, createEffect, createSignal, on } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { Frame } from "./frame";
+import { Frame, closePanel } from "./frame";
 import { Glyph } from "./glyph";
 import { type Goal, ask, listen, projectGate, send, session, setDetail, setItems, tasks, vscode } from "./stream";
 import { toHost } from "./host";
@@ -279,7 +279,7 @@ function GoalPanel(props: { text: string }) {
     if (!send(r.msg)) setError("Code Arena is not connected.");
   };
   return (
-    <Frame title="Set a goal" label="Set a goal">
+    <Frame title="Set a goal" label="Set a goal" focus={false}>
       <form class="view-form" onSubmit={submit}>
         <p class="muted">The agent keeps working turn after turn until the goal is met, or its limit is reached.</p>
         <Show when={projectGate().held}>
@@ -287,7 +287,7 @@ function GoalPanel(props: { text: string }) {
         </Show>
         <label>
           <span>What is the goal</span>
-          <textarea rows={3} value={f.text} onInput={(e) => setF("text", e.currentTarget.value)} />
+          <textarea ref={(el) => queueMicrotask(() => el.focus())} rows={3} value={f.text} onInput={(e) => setF("text", e.currentTarget.value)} />
         </label>
         <label>
           <span>How is it checked</span>
@@ -326,7 +326,7 @@ function GoalPanel(props: { text: string }) {
           <button type="submit" class="primary small" disabled={projectGate().held || !session.connected}>
             Set goal
           </button>
-          <button type="button" class="small" onClick={() => setPanel(null)}>
+          <button type="button" class="small" onClick={closePanel}>
             Cancel
           </button>
         </div>

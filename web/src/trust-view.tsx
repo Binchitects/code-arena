@@ -22,7 +22,6 @@ import {
   pluginsPendingOf,
   refusalOf,
   restricted,
-  shouldAskFolder,
   splitHooks,
   trustSet,
 } from "./trust";
@@ -35,9 +34,8 @@ const [putOff, setPutOff] = createSignal<ReadonlySet<string>>(new Set());
 const [said, setSaid] = createSignal("");
 const [bannerClosed, setBannerClosed] = createSignal(false);
 
-/** The folder this page has asked about at its opening (it is asked once). */
-let askedHere = "";
 let seenFolder = "";
+let seenSession = "";
 
 let heard = false;
 function hear() {
@@ -46,28 +44,26 @@ function hear() {
   listen((m) => {
     switch (m.type) {
       case "state":
-        // Another folder: its trust is asked for, and what it says of its hooks and plugins.
+        // Another folder: its trust is asked for. Another session: what it says of its hooks and plugins (not at every
+        // `state`: the driver says them again when they change).
         if (typeof m.folder === "string" && m.folder !== seenFolder) {
           seenFolder = m.folder;
           setFolder(null);
           setBannerClosed(false);
           send({ type: "trust" });
         }
-        send({ type: "hooks" });
-        send({ type: "plugins" });
+        if (m.session !== seenSession) {
+          seenSession = String(m.session);
+          send({ type: "hooks" });
+          send({ type: "plugins" });
+        }
         break;
       case "trust": {
         const t = folderTrustOf(m);
         setFolder(t);
         if (typeof m.error === "string" && m.error) setSaid(m.error);
-        if (t?.trusted) setFolderWhy(null);
-        if (shouldAskFolder(t, askedHere)) {
-          askedHere = t!.folder;
-          setFolderWhy("");
-        } else if (t?.asked && folderWhy() === "") {
-          // Answered in another window: the question here goes.
-          setFolderWhy(null);
-        }
+        // Answered (here or in another window): the question goes.
+        if (t?.trusted || t?.asked) setFolderWhy(null);
         break;
       }
       case "hooks":
@@ -80,11 +76,12 @@ function hear() {
         if (m.of === "hooks_trust" || m.of === "plugin_set") setSaid(String(m.text ?? ""));
         break;
       default: {
-        // A formatter, a server, a task or a git filter refused for want of trust: the person is offered the choice.
+        // A formatter, a server, a task or a git filter refused for want of trust: said, and the note shown again. It
+        // opens no dialog (a refused start may come again and again); Manage on the note asks.
         const r = refusalOf(m);
         if (r && !folder()?.trusted) {
           setSaid(r.text);
-          if (folderWhy() === null) setFolderWhy(r.text);
+          setBannerClosed(false);
         }
       }
     }
@@ -102,7 +99,10 @@ export function RestrictedBanner() {
   return (
     <Show when={restricted(folder()) && !bannerClosed() && ask()?.kind !== "folder"}>
       <div class="restricted" role="status">
-        <span class="grow">Restricted Mode: this folder's own formatters, servers, tasks and project tools do not run until you trust it.</span>
+        <span class="grow">
+          Restricted Mode: this folder's own formatters, servers, tasks and project tools do not run until you trust it.
+          <Show when={said()}> {said()}</Show>
+        </span>
         <button type="button" class="small" onClick={() => setFolderWhy("")}>
           Manage
         </button>
@@ -173,14 +173,14 @@ function FolderDialog() {
         </label>
       </Show>
       <div class="view-actions">
-        <button type="button" class="primary small" onClick={() => answer(true)}>
-          Yes, I trust the authors
+        <button type="button" class="small" autofocus onClick={close}>
+          Not now
         </button>
-        <button type="button" class="small" autofocus onClick={() => answer(false)}>
+        <button type="button" class="small" onClick={() => answer(false)}>
           No, I don't trust the authors
         </button>
-        <button type="button" class="quiet small" onClick={close}>
-          Not now
+        <button type="button" class="primary small" onClick={() => answer(true)}>
+          Yes, I trust the authors
         </button>
       </div>
     </Modal>

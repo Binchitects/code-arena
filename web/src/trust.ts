@@ -1,7 +1,8 @@
 // What the page asks the person to trust, with no page in it: the folder (its formatters, servers, tasks and project
 // tools: `trust`, `trust_set`), the project's own hooks and the scripts they run (`hooks`, `hooks_trust{digest}`),
 // and the plugins whose hooks and servers wait until trusted as they are (`plugins` items' `trust` and `hash`).
-// `trust-view.tsx` draws it. Nothing here trusts anything: only a button the person presses sends a trust.
+// `trust-view.tsx` draws it. Nothing here trusts anything: only a button the person presses sends a trust. The folder is
+// not asked about on its own (the owner decides whether and how the editor asks); the Restricted Mode note offers the question.
 
 export type FolderTrust = { folder: string; trusted: boolean; asked: boolean };
 
@@ -9,11 +10,6 @@ export function folderTrustOf(m: unknown): FolderTrust | null {
   const x = (m ?? {}) as { folder?: unknown; trusted?: unknown; asked?: unknown };
   if (typeof x.folder !== "string") return null;
   return { folder: x.folder, trusted: x.trusted === true, asked: x.asked === true };
-}
-
-/** Whether to ask about the folder now: never answered for, and not asked in this page already. */
-export function shouldAskFolder(t: FolderTrust | null, askedHere: string): boolean {
-  return t !== null && !t.asked && !t.trusted && t.folder !== askedHere;
 }
 
 /** Whether the folder is in Restricted Mode (none of its own programs run): answered, and not trusted. */

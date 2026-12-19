@@ -91,7 +91,8 @@ Inside the chat the page handles what the driver asks of it, so no command typed
 
 Also in the page: **Show earlier messages** at the top of a long thread (and loading more on scrolling up); an
 **Account** item in the status line (sign in to Arena with user name, password and, if asked, the authenticator's code;
-sign out; the providers of your own, added with a masked key); and the trust questions (the folder, the project's hooks
-with the scripts they run, plugins not as they were trusted) as dialogs whose first and default answer is "Not now". The
-page never trusts anything by itself, and VS Code's own Workspace Trust is not mapped to Code Arena's. Not in the page:
+sign out; the providers of your own, added with a masked key); and the trust questions: the project's hooks with the scripts they run (listed with their hashes) and plugins not as they
+were trusted (the folder's hash) come as dialogs whose first and default answer is "Not now", and are asked again only when
+what they list changes; the folder's own trust is a Restricted Mode note with a Manage button (the page does not open it
+unasked). The page never trusts anything by itself, and VS Code's own Workspace Trust is not mapped to Code Arena's. Not in the page:
 signing in with a device code (Arena has none), attachments, and the views for skills, memory, hooks and plugins as lists.

@@ -66,17 +66,17 @@ const listed = {
   type: "providers",
   allowed: true,
   items: [
-    { name: "anthropic", kind: "anthropic", url: "https://api.anthropic.com", key: "env", key_env: "ANTHROPIC_API_KEY", models: ["a", "b"], more: 3 },
+    { name: "hosted", kind: "openai", url: "https://api.hosted.example", key: "env", key_env: "HOSTED_API_KEY", models: ["a", "b"], more: 3 },
     { name: "mine", kind: "openai", url: "http://localhost:8000/v1", key: "none", models: [], more: 0 },
   ],
-  known: [{ name: "anthropic", kind: "anthropic", url: "https://api.anthropic.com", key_env: "ANTHROPIC_API_KEY", about: "Claude" }],
+  known: [{ name: "hosted", kind: "openai", url: "https://api.hosted.example", key_env: "HOSTED_API_KEY", about: "Hosted models" }],
 };
 
 test("providers are read, with where each key comes from and never a key", () => {
   const p = providersOf(listed);
   assert.equal(p.allowed, true);
   assert.equal(p.items.length, 2);
-  assert.equal(keyWords(p.items[0]), "key read from ANTHROPIC_API_KEY");
+  assert.equal(keyWords(p.items[0]), "key read from HOSTED_API_KEY");
   assert.equal(keyWords(p.items[1]), "no key");
   assert.equal(providersOf({ allowed: false }).allowed, false);
   assert.deepEqual(providersOf(null).items, []);
@@ -84,13 +84,13 @@ test("providers are read, with where each key comes from and never a key", () =>
 
 test("provider_add: a known one may go without a key; its key goes under api_key; another needs an address and an API", () => {
   const { known } = providersOf(listed);
-  const a = providerMessage("anthropic", "", "", "sk-ant-secret", known);
+  const a = providerMessage("hosted", "", "", "secret-key-value", known);
   assert.ok(a.ok);
-  assert.deepEqual(a.msg, { type: "provider_add", name: "anthropic", api_key: "sk-ant-secret" });
+  assert.deepEqual(a.msg, { type: "provider_add", name: "hosted", api_key: "secret-key-value" });
   assert.equal("key" in a.msg, false);
-  const noKey = providerMessage("anthropic", "", "", "", known);
+  const noKey = providerMessage("hosted", "", "", "", known);
   assert.ok(noKey.ok);
-  assert.deepEqual(noKey.msg, { type: "provider_add", name: "anthropic" });
+  assert.deepEqual(noKey.msg, { type: "provider_add", name: "hosted" });
   const own = providerMessage("local", "openai", " http://localhost:11434/v1 ", "k", known);
   assert.ok(own.ok);
   assert.deepEqual(own.msg, { type: "provider_add", name: "local", url: "http://localhost:11434/v1", kind: "openai", api_key: "k" });

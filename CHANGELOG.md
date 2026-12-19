@@ -24,9 +24,9 @@ Sections used:
   views) and not in nothing. `/` opens a menu of the commands and skills with their descriptions, narrowed as you type
   and chosen with the keys. A long thread shows **Show earlier messages** and loads them on scrolling up. An Account item
   signs in to Arena (user name, password and a second-factor code when asked, never kept or shown) and adds providers of your
-  own with a masked key. The folder's trust, the project's hooks (with the scripts they run) and plugins that are not as
-  you trusted them are asked as dialogs that default to "Not now". The `plugins` list says each plugin's `trust` and `hash`
-  (optional fields).
+  own with a masked key. The project's hooks (with the scripts they run) and plugins that are not as you trusted them
+  are asked as dialogs that default to "Not now", and a Restricted Mode note offers the folder's own trust question. The
+  `plugins` list says each plugin in force's `trust` and `hash` (optional fields).
 
 ## v2.0.0 (2026-12-18)
 
