@@ -389,6 +389,21 @@ pub fn remove(data: &Path, name: &str, enabled_now: &[String]) -> anyhow::Result
     Ok(enabled_now.iter().filter(|n| *n != name).cloned().collect())
 }
 
+/// Whether the plugin's folder is still the one whose hash the person was shown. An installed plugin only; a name
+/// that is not installed is left to [`turned`] to say.
+pub fn shown_is_current(data: &Path, name: &str, shown: &str) -> Result<(), String> {
+    let root = dir(data).join(name);
+    if !is_name(name) || !root.is_dir() {
+        return Ok(());
+    }
+    match crate::hook_trust::folder_hash(&root) {
+        Some(now) if now == shown.trim() => Ok(()),
+        _ => Err(format!(
+            "The plugin {name} changed after it was shown to you, so it was not trusted or turned on. Look at it again, then trust it as it is now."
+        )),
+    }
+}
+
 /// The names enabled once `name` is turned on or off. Only an installed plugin is turned on.
 pub fn turned(data: &Path, name: &str, on: bool, enabled_now: &[String]) -> anyhow::Result<Vec<String>> {
     let mut names: Vec<String> = enabled_now.iter().filter(|n| *n != name).cloned().collect();
@@ -492,6 +507,22 @@ mod tests {
         let mcp =
             serde_json::json!({"mcpServers": {"db": {"command": "${CODE_ARENA_PLUGIN_ROOT}/db", "args": ["--x"]}}});
         std::fs::write(root.join(".mcp.json"), mcp.to_string()).expect("made");
+    }
+
+    #[test]
+    fn a_hash_that_was_shown_is_trusted_only_while_the_folder_still_has_it() {
+        let d = tempfile::tempdir().expect("temp");
+        let data = d.path().join("data");
+        kit(&data, "kit");
+        let shown = crate::hook_trust::folder_hash(&dir(&data).join("kit")).expect("hashed");
+        assert!(shown_is_current(&data, "kit", &shown).is_ok());
+        assert!(shown_is_current(&data, "kit", &format!(" {shown}\n")).is_ok());
+        // Not installed: left to `turned` to say.
+        assert!(shown_is_current(&data, "nope", &shown).is_ok());
+        std::fs::write(dir(&data).join("kit/skills/tidy/SKILL.md"), "tidy, and then some").expect("changed");
+        let said = shown_is_current(&data, "kit", &shown).expect_err("the folder changed after it was shown");
+        assert!(said.contains("changed after it was shown") && said.contains("Look at it again"), "{said}");
+        assert!(shown_is_current(&data, "kit", "").is_err());
     }
 
     #[test]

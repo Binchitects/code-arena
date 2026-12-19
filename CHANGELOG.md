@@ -44,10 +44,29 @@ Sections used:
   longer loses chats that share the date a page ended with.
 - **Importing the older Code Arena's chats**: a line over 32 MiB (was 512 MiB) is passed without being held, counted
   and said apart from damaged lines; files with a generic name (`session.jsonl`) from different places are told apart by
-  size and first line; closing the VS Code offer without a click is no longer "Not now" (only the button is).
+  name and first line (a chat still being written is not brought over again as it grows); closing the VS Code offer without a click is no longer "Not now" (only the button is).
 
 ### :bug: Bugs fixed
 
+- **A schedule's power condition reads Windows and Linux as they report.** Win32_Battery status 1, 4 and 5 are the
+  battery, 2, 3, 6, 7, 8, 9 and 11 are AC, and 10 or any other number is not known; a Linux battery that says
+  `Unknown` with no mains supply online is not known (it was AC). Calendar windows and holidays always skip; `wait`
+  is for power and idleness only (said in docs/schedules.md).
+- **The chat page's Loops "Start loop" and the Tasks "Resume" and "Start the first" buttons obey the project rule** as
+  the goal form and the box do (off, with the reason), and the VS Code extension host refuses `loop_add` without a
+  project too.
+- **Trusting a plugin is trusting what was shown.** The dialog's folder hash goes with the click (`plugin_set{hash}`,
+  optional); if the plugin changed since, nothing is trusted or turned on and the reply says to look again. The dialog
+  says that trusting also turns the plugin on for you, in a new session.
+- **The Skills panel's "built-in skills" switch shows its new value** after it is changed.
+- **"Code Arena: Open ..." commands are no longer lost** while the page shows starting, missing or crashed: the panel
+  opens when the chat is back.
+- **"Show earlier messages" cannot wait for ever**: with no answer in 15 seconds, on a lost connection, or on a failed
+  answer the button is given back; the driver answers `older` with an `error` when it cannot read the turns.
+- **The panels' dialog is easier by keyboard**: `aria-modal`, Tab stays inside, focus returns to the button that opened
+  it, and the More menu takes the arrow keys, Home, End and Escape.
+- **A form that sent only some of a schedule's conditions no longer erases the rest.** A `schedule_save` that named
+  some of the condition and policy fields and not others reset the missing ones; it now keeps what the schedule has.
 - A first read of a web chat that failed no longer spends the "first read" that heals a session an older version left short.
 - The "Dependencies" check in CI runs: it installs the toolchain named in `rust-toolchain.toml` and a pinned, cached
   cargo-deny instead of the Docker action that failed with a missing musl toolchain. The duplicate `thiserror` is
@@ -74,11 +93,6 @@ Sections used:
   of the IDE, the web page and the VS Code view shows every new field. All of it is optional in `schedules.json`; a
   schedule that uses a 2.1 setting is written with one entry a 2.0 program cannot read, so that program leaves it alone
   instead of running it without the setting. See [docs/schedules.md](docs/schedules.md).
-
-### :bug: Bugs fixed
-
-- **A form that sent only some of a schedule's conditions no longer erases the rest.** A `schedule_save` that named
-  some of the condition and policy fields and not others reset the missing ones; it now keeps what the schedule has.
 
 ### Not in this release
 

@@ -33,6 +33,20 @@ export function olderWanted(p: Paging, m: unknown): boolean {
   return p.loading && p.first !== null && x.before_turn === p.first;
 }
 
+/** How long a request for earlier turns is waited for before the page lets the person ask again. */
+export const OLDER_WAIT_MS = 15_000;
+
+/** The wait over (or the connection lost): nothing is in flight any more, and the same turns can be asked for again. */
+export function pagingIdle(p: Paging): Paging {
+  return p.loading ? { ...p, loading: false } : p;
+}
+
+/** A reply that says it failed (`error`): the thread stays as it is and may be asked again. */
+export function olderFailed(m: unknown): boolean {
+  const x = (m ?? {}) as { error?: unknown };
+  return typeof x.error === "string" && x.error !== "";
+}
+
 /** What the page holds after an accepted reply. */
 export function pagingAfter(m: unknown): Paging {
   return pagingOfState(m);

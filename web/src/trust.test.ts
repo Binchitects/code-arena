@@ -88,6 +88,7 @@ test("a plugin asks only when it is on, runs something, and is not as it was tru
   assert.equal(p[0].hash, "h1");
   assert.deepEqual(p[0].servers, [{ name: "kit-db", run: "/p/kit/db --x" }]);
   assert.deepEqual(pluginTrustMessage("kit"), { type: "plugin_set", name: "kit", on: true });
+  assert.deepEqual(pluginTrustMessage("kit", "abc123"), { type: "plugin_set", name: "kit", on: true, hash: "abc123" });
   assert.deepEqual(pluginsPendingOf({ type: "hooks" }), []);
 });
 

@@ -84,6 +84,14 @@ export function goalMessage(f: GoalForm, id: number): { ok: true; msg: Record<st
   return { ok: true, msg: { type: "goal_set", text, check, budget, id } };
 }
 
+/** The page's messages that start model work: none is sent while an Arena project is held (the editor host keeps the same list). */
+export const MODEL_REQUESTS = ["send", "again", "goal_set", "goal_resume", "goal_next", "plan_review", "loop_add"] as const;
+
+/** The words that hold a request back (the project rule), or null when it may go. */
+export function heldRequest(type: string, gate: { held: boolean; text: string }): string | null {
+  return gate.held && (MODEL_REQUESTS as readonly string[]).includes(type) ? gate.text || "Choose an Arena project first." : null;
+}
+
 /** The buttons the goal on show has, by its status: what each sends. */
 export function goalButtons(status: string): { label: string; type: "goal_pause" | "goal_resume" | "goal_cancel" }[] {
   if (status === "working") return [{ label: "Pause", type: "goal_pause" }, { label: "Cancel", type: "goal_cancel" }];

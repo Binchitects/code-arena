@@ -372,12 +372,14 @@ fn span(secs: u64) -> String {
 
 /// Linux: `/sys/class/power_supply` (or a test's copy of it). A mains supply online means AC. Else a battery of the
 /// system (not a device's, such as a wireless mouse: `scope` is `Device`) that is discharging means battery. A
-/// machine with batteries that are charging, full or not charging is on AC. No battery and no mains supply that
-/// says so, or a folder that cannot be read, is not known.
+/// machine with a battery that is charging, full or not charging is on AC. A battery whose status is `Unknown` (or
+/// missing) says nothing: with no mains supply online, that is not known, nor is no battery and no mains supply that
+/// says so, nor a folder that cannot be read.
 pub fn power_from_sysfs(root: &Path) -> PowerReading {
     let entries = std::fs::read_dir(root).map_err(|e| format!("{} cannot be read: {e}", root.display()))?;
     let read = |dir: &Path, name: &str| std::fs::read_to_string(dir.join(name)).ok().map(|t| t.trim().to_string());
-    let (mut mains_online, mut mains_seen, mut system_batteries, mut discharging) = (false, false, 0, false);
+    let (mut mains_online, mut mains_seen, mut system_batteries, mut discharging, mut on_charger) =
+        (false, false, 0, false, false);
     for e in entries.flatten() {
         let dir = e.path();
         match read(&dir, "type").as_deref() {
@@ -387,7 +389,9 @@ pub fn power_from_sysfs(root: &Path) -> PowerReading {
             }
             Some("Battery") if read(&dir, "scope").as_deref() != Some("Device") => {
                 system_batteries += 1;
-                discharging |= read(&dir, "status").is_some_and(|s| s.eq_ignore_ascii_case("discharging"));
+                let status = read(&dir, "status").unwrap_or_default().to_ascii_lowercase();
+                discharging |= status == "discharging";
+                on_charger |= matches!(status.as_str(), "charging" | "full" | "not charging");
             }
             _ => {}
         }
@@ -396,9 +400,11 @@ pub fn power_from_sysfs(root: &Path) -> PowerReading {
         Ok(Power::Ac)
     } else if discharging {
         Ok(Power::Battery)
-    } else if system_batteries > 0 {
-        // A battery that is not discharging is charging, full or holding: on a charger.
+    } else if on_charger {
+        // A battery that is charging, full or holding is on a charger.
         Ok(Power::Ac)
+    } else if system_batteries > 0 {
+        Err("the battery's status is not known and no mains supply is online".into())
     } else if mains_seen {
         Err("no mains supply is online and no battery was found".into())
     } else {
@@ -418,13 +424,14 @@ pub fn power_from_pmset(text: &str) -> PowerReading {
     }
 }
 
-/// Windows (PowerShell, `(Get-CimInstance Win32_Battery).BatteryStatus`): 1 is discharging; 2 and the charging ones
-/// are on AC; nothing (no battery) is a machine on mains.
+/// Windows (PowerShell, `(Get-CimInstance Win32_Battery).BatteryStatus`): 1 (discharging), 4 (low) and 5 (critical)
+/// are on the battery; 2 (on AC), 3 (fully charged), 6 to 9 (charging) and 11 (partially charged) are on AC; 10
+/// (undefined) and any other number is not known. Nothing (no battery) is a machine on mains.
 pub fn power_from_battery_status(text: &str) -> PowerReading {
     match text.split_whitespace().next() {
         None => Ok(Power::Ac),
-        Some("1") => Ok(Power::Battery),
-        Some(n) if n.parse::<u32>().is_ok_and(|n| (2..=11).contains(&n)) => Ok(Power::Ac),
+        Some("1" | "4" | "5") => Ok(Power::Battery),
+        Some("2" | "3" | "6" | "7" | "8" | "9" | "11") => Ok(Power::Ac),
         Some(other) => Err(format!("the battery status {other:?} is not one known")),
     }
 }
@@ -673,6 +680,17 @@ mod tests {
         supply(other.path(), "hidpp_battery_0", &[("type", "Battery"), ("status", "Discharging"), ("scope", "Device")]);
         supply(other.path(), "BAT1", &[("type", "Battery"), ("status", "Full")]);
         assert_eq!(power_from_sysfs(other.path()), Ok(Power::Ac), "the system battery is full, on a charger");
+        // A battery that says `Unknown` and no mains online: not known, and not AC. Another that is full is evidence.
+        let unknown = tempfile::tempdir().expect("dir");
+        supply(unknown.path(), "AC", &[("type", "Mains"), ("online", "0")]);
+        supply(unknown.path(), "BAT0", &[("type", "Battery"), ("status", "Unknown")]);
+        assert!(power_from_sysfs(unknown.path()).is_err(), "an Unknown battery with no mains online");
+        supply(unknown.path(), "BAT1", &[("type", "Battery"), ("status", "Not charging")]);
+        assert_eq!(power_from_sysfs(unknown.path()), Ok(Power::Ac), "another battery holds on a charger");
+        let unknown_but_mains = tempfile::tempdir().expect("dir");
+        supply(unknown_but_mains.path(), "AC", &[("type", "Mains"), ("online", "1")]);
+        supply(unknown_but_mains.path(), "BAT0", &[("type", "Battery"), ("status", "Unknown")]);
+        assert_eq!(power_from_sysfs(unknown_but_mains.path()), Ok(Power::Ac), "mains online decides");
         let mouse_only = tempfile::tempdir().expect("dir");
         supply(mouse_only.path(), "mouse", &[("type", "Battery"), ("status", "Discharging"), ("scope", "Device")]);
         assert!(power_from_sysfs(mouse_only.path()).is_err(), "a device's battery alone tells nothing");
@@ -684,9 +702,24 @@ mod tests {
         assert_eq!(power_from_pmset("Now drawing from 'Battery Power'\n"), Ok(Power::Battery));
         assert!(power_from_pmset("nonsense").is_err() && power_from_pmset("").is_err());
         assert_eq!(power_from_battery_status("1\r\n"), Ok(Power::Battery));
-        assert_eq!(power_from_battery_status("2"), Ok(Power::Ac));
         assert_eq!(power_from_battery_status(""), Ok(Power::Ac));
-        assert!(power_from_battery_status("0").is_err() && power_from_battery_status("x").is_err());
+        for (code, want) in [
+            ("1", Ok(Power::Battery)),
+            ("2", Ok(Power::Ac)),
+            ("3", Ok(Power::Ac)),
+            ("4", Ok(Power::Battery)),
+            ("5", Ok(Power::Battery)),
+            ("6", Ok(Power::Ac)),
+            ("7", Ok(Power::Ac)),
+            ("8", Ok(Power::Ac)),
+            ("9", Ok(Power::Ac)),
+            ("11", Ok(Power::Ac)),
+        ] {
+            assert_eq!(power_from_battery_status(code), want, "BatteryStatus {code}");
+        }
+        for code in ["0", "10", "12", "x"] {
+            assert!(power_from_battery_status(code).is_err(), "BatteryStatus {code} is not known");
+        }
         assert_eq!(idle_from_ioreg("    | |   \"HIDIdleTime\" = 4231000000\n"), Some(4));
         assert_eq!(idle_from_ioreg("nothing"), None);
         assert_eq!(idle_from_xprintidle("125000\n"), Some(125));

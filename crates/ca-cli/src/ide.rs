@@ -960,14 +960,25 @@ fn told_unreadable(sh: &Shared, session: &str, skipped: usize) {
     ide_ext::say(&sh.out, &words);
 }
 
+/// The answer to `older` when the earlier turns could not be read: no messages, and why (the page may ask again).
+fn older_failed(before: Option<i64>) -> Value {
+    json!({"type": "older", "messages": [], "error": "The earlier messages could not be read just now.",
+           "before_turn": before})
+}
+
 /// An earlier page of the thread (`older{before_turn}`), read off the loop: `older{messages, earlier, first_turn,
 /// before_turn}`.
+/// A reply with `error` instead carries no messages: the page lets go and may ask again.
 fn older(sh: &Shared, m: &Value) {
     let (sh, before) = (sh.clone(), m["before_turn"].as_i64());
     tokio::task::spawn_blocking(move || {
         let tools = sh.kept.of::<Tools>().all();
         let facts = sh.kept.of::<CallFacts>();
-        let Ok(store) = sh.store.lock() else { return };
+        let Ok(store) = sh.store.lock() else {
+            // The page waits for its answer: a failed one lets it ask again.
+            send(&sh.out, older_failed(before));
+            return;
+        };
         let of_run = |id: &str| crate::ide_diffs::Diffs::of(&sh, &sh.session, id);
         let (messages, earlier, first, skipped) =
             thread_page_told(&store, &sh.session, before, &tools, &facts, &of_run);
@@ -2412,6 +2423,16 @@ fn keep_details(p: &Prepared, at: i64, sent: &Sent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_page_that_could_not_be_read_is_still_answered_so_the_page_stops_waiting() {
+        let v = older_failed(Some(7));
+        assert_eq!(
+            (v["type"].clone(), v["before_turn"].clone(), v["messages"].clone()),
+            (json!("older"), json!(7), json!([]))
+        );
+        assert!(v["error"].as_str().is_some_and(|e| !e.is_empty()));
+    }
 
     #[test]
     fn a_jobs_question_is_settled_only_by_its_own_jobs_answer() {

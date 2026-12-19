@@ -53,6 +53,7 @@ import { AccountButton, AccountPanel } from "./account-view";
 import { RestrictedBanner, TrustDialogs } from "./trust-view";
 import { pageKey, panel as viewPanel } from "./panel-store";
 import { MoreButton, PanelsHost } from "./panels/view";
+import { wirePanelCommands } from "./panels/store";
 
 const MODES = ["ask", "auto-edit", "plan", "yolo"];
 
@@ -1171,6 +1172,9 @@ function ThemePicker() {
 const Coder = import.meta.env.MODE === "vscode" ? undefined : lazy(() => import("./coder"));
 
 export function App() {
+  // The editor's "Code Arena: Open ..." commands are heard whatever the page shows (a state panel hides the views that
+  // would otherwise listen): the panel is marked open in the store and appears once the page shows its views again.
+  wirePanelCommands();
   // No face until the session's first `state` says the folder's mode (and the folder the Coding layout is of).
   const coding = () => workbenchMode() === "coding";
   const workflow = () => workbenchMode() === "workflow";

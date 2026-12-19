@@ -131,15 +131,15 @@ fn is_old_id(stem: &str) -> bool {
 /// How a session file is known in the store. A file with the old program's own name is known by it (`dotnet:<name>`,
 /// as it has been since the first release of this command). A file with any other name (`session.jsonl`, a copy
 /// renamed, an export) could be one of several of that name from different places, so its name is not enough: it is
-/// known by the name, its size and a hash of its first line (`dotnet:<name>#<size>-<hash>`), and two different files
-/// of one name are both brought over, while a second copy of the same file is not.
+/// known by the name and a hash of its first line (`dotnet:<name>#<hash>`), and two different files of one name are
+/// both brought over, while a second copy of the same file is not. The size is no part of it: a chat still being
+/// written grows, and must not be taken for a new file each time it is looked at.
 fn source_of(file: &Path) -> String {
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     if is_old_id(&stem) {
         return format!("dotnet:{stem}");
     }
     use std::io::{BufRead, Read};
-    let size = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
     let mut first = Vec::new();
     if let Ok(f) = std::fs::File::open(file) {
         // The first line, at most 64 KB of it: the header is a few hundred bytes.
@@ -147,13 +147,24 @@ fn source_of(file: &Path) -> String {
     }
     // FNV-1a, 64 bits: no more than a name for the file's start, not a security measure.
     let hash = first.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
-    format!("dotnet:{stem}#{size}-{hash:016x}")
+    format!("dotnet:{stem}#{hash:016x}")
 }
 
-/// Whether a file was brought over before: by its source, or (a generic name, brought over before sources had a size
-/// and a hash) by its bare name, which is then taken for the same file rather than risk bringing a chat twice.
+/// Whether a file was brought over before: by its source, or (a generic name, brought over before sources had a hash)
+/// by its bare name, which is then taken for the same file rather than risk bringing a chat twice. A source kept by an
+/// earlier build as `<name>#<size>-<hash>` is the same file when the hash is.
 fn is_known(known: &HashSet<String>, source: &str) -> bool {
-    known.contains(source) || source.split_once('#').is_some_and(|(plain, _)| known.contains(plain))
+    if known.contains(source) {
+        return true;
+    }
+    let Some((plain, hash)) = source.split_once('#') else { return false };
+    let with_size = format!("{plain}#");
+    known.contains(plain)
+        || known.iter().any(|k| {
+            k.strip_prefix(&with_size)
+                .and_then(|r| r.split_once('-'))
+                .is_some_and(|(n, h)| h == hash && n.bytes().all(|b| b.is_ascii_digit()))
+        })
 }
 
 /// Whether a file has a message in its first part: a file with only the header line (a session begun and left) is not
@@ -526,12 +537,39 @@ mod tests {
     }
 
     #[test]
+    fn a_generic_named_chat_that_grows_is_the_same_chat_and_is_not_brought_over_again() {
+        let (d, p, _) = setup();
+        let dir = d.path().join("usb");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("session.jsonl");
+        std::fs::write(&file, session("a", "/w", &message(1, "user", "first"))).expect("written");
+        let before = source_of(&file);
+        let store = Store::in_memory().expect("store");
+        let (said, _) = command(&store, &p, Some(&dir), false);
+        assert!(said.contains("Brought over 1 chat"), "{said}");
+        // The old program wrote more to it.
+        let mut grown = session("a", "/w", &message(1, "user", "first"));
+        grown.push_str(&message(2, "assistant", "more"));
+        grown.push_str(&message(3, "user", "and more"));
+        std::fs::write(&file, grown).expect("grown");
+        assert_eq!(source_of(&file), before, "the size is no part of what names it");
+        assert_eq!(waiting_among(&store.imported_sources().expect("known"), std::slice::from_ref(&file)), 0);
+        let (said, _) = command(&store, &p, Some(&dir), false);
+        assert!(said.contains("Brought over 0 chats") && said.contains("1 brought over before"), "{said}");
+        assert_eq!(store.list("/w", 10).expect("list").len(), 1);
+    }
+
+    #[test]
     fn the_old_programs_own_names_are_known_by_the_name_as_ever_and_a_generic_name_brought_over_before_is_not_twice() {
         assert_eq!(source_of(Path::new("/x/20261107-100000-aaaaaa.jsonl")), "dotnet:20261107-100000-aaaaaa");
         assert!(is_old_id("20261107-100000-aaaaaa") && !is_old_id("session") && !is_old_id("2026-11-07-ab"));
         let known: HashSet<String> = ["dotnet:session".to_string()].into();
-        assert!(is_known(&known, "dotnet:session#12-00ff"), "an earlier import by the bare name");
-        assert!(!is_known(&known, "dotnet:other#12-00ff"));
+        assert!(is_known(&known, "dotnet:session#00ff"), "an earlier import by the bare name");
+        assert!(!is_known(&known, "dotnet:other#00ff"));
+        // A source an earlier build kept with the size in it is the same file by its hash.
+        let sized: HashSet<String> = ["dotnet:session#1234-00ff".to_string()].into();
+        assert!(is_known(&sized, "dotnet:session#00ff"));
+        assert!(!is_known(&sized, "dotnet:session#00fe") && !is_known(&sized, "dotnet:other#00ff"));
     }
 
     #[test]

@@ -324,6 +324,10 @@ fn plugin_work(sh: &Shared, m: &Value) -> Result<String, String> {
     match kind(m) {
         "plugin_set" => {
             let on = m["on"].as_bool().unwrap_or(false);
+            // The hash the dialog showed, when the page says it: trusting is of that folder, or of nothing.
+            if let (true, Some(shown)) = (on, m["hash"].as_str()) {
+                crate::plugins::shown_is_current(data, name, shown)?;
+            }
             keep(crate::plugins::turned(data, name, on, &yours(&user)).map_err(|e| e.to_string())?)?;
             Ok(if on {
                 format!("{name} is enabled for you: a new session uses it.")

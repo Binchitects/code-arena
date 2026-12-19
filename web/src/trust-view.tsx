@@ -247,7 +247,7 @@ function PluginsDialog() {
   return (
     <Modal title="Trust these plugins as they are?" id="trust-plugins" onClose={later}>
       <p>
-        These plugins run commands: their hooks and MCP servers. They wait until you trust the plugin as it is now, by the hash of its whole folder; a file changed, added or removed asks again. Trusting turns the plugin on for you.
+        These plugins run commands: their hooks and MCP servers. They wait until you trust the plugin as it is now, by the hash of its whole folder; a file changed, added or removed asks again. Trusting a plugin also turns it on for you (not for anyone else), and it takes effect in a new session. If the plugin changed after it was shown here, nothing is trusted and you are asked to look again.
       </p>
       <ul class="plain trust-list">
         <For each={list()}>
@@ -273,7 +273,7 @@ function PluginsDialog() {
                 type="button"
                 class="primary small"
                 onClick={() => {
-                  send(pluginTrustMessage(p.name));
+                  send(pluginTrustMessage(p.name, p.hash));
                   putOffNow(pluginKey(p));
                 }}
               >
