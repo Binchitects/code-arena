@@ -51,6 +51,12 @@ const sched = (over: Partial<Schedule> = {}): Schedule => ({
   overlap: "skip",
   catch_up: "once",
   dry_first: false,
+  tools: [],
+  idle: 0,
+  power: "",
+  windows: [],
+  holidays: [],
+  if_unmet: "skip",
   confirmed: false,
   held: false,
   notes: [],
@@ -59,13 +65,13 @@ const sched = (over: Partial<Schedule> = {}): Schedule => ({
 });
 
 test("triggers and actions are rows in the form and words for the driver, and back", () => {
-  for (const t of ["signal", "git:commit", "git:tag", "files:src/**/*.rs", "after:nightly"]) {
+  for (const t of ["signal", "git:commit", "git:tag", "files:src/**/*.rs", "after:nightly", "ci:.ci/result"]) {
     const row = parseTrigger(t);
     assert.ok(row, t);
     assert.equal(triggerText(row), t);
   }
   assert.equal(parseTrigger("webhook"), null);
-  for (const a of ["success:run:report", "failure:prompt:Say what broke: now", "always:write:out/a.md", "failure:notify", "success:webhook:https://h.example.com/x?y=1"]) {
+  for (const a of ["success:run:report", "failure:prompt:Say what broke: now", "always:write:out/a.md", "failure:notify", "success:webhook:https://h.example.com/x?y=1", "success:pr", "success:pr:Fix the docs", "always:chat"]) {
     const row = parseAction(a);
     assert.ok(row, a);
     assert.equal(actionText(row), a);
@@ -82,7 +88,7 @@ test("a new form asks for a schedule in plain words, with every field the driver
     { type: m.type, edit: m.edit, name: m.name, when: m.when, every: m.every, cron: m.cron, triggers: m.triggers, actions: m.actions },
     { type: "schedule_save", edit: false, name: "morning", when: "every weekday at 9", every: undefined, cron: undefined, triggers: [], actions: [] },
   );
-  for (const k of ["guard", "only_if_changes", "hours", "retries", "retry_delay", "timeout", "overlap", "catch_up", "dry_first"]) assert.ok(k in m, k);
+  for (const k of ["guard", "only_if_changes", "hours", "retries", "retry_delay", "timeout", "overlap", "catch_up", "dry_first", "tools", "idle", "power", "windows", "holidays", "if_unmet"]) assert.ok(k in m, k);
   assert.equal(m.retries, 0);
 });
 
@@ -167,4 +173,27 @@ test("a past run says what it came to and the history its trend", () => {
   assert.equal(pastLine({ ...p, took_ms: 125000, prompt: 0, completion: 0, tok_s: null, cost: null, files: null }), "2 min 5 s");
   assert.equal(trendLine({ runs: 4, failed: 1, avg_ms: 20000, avg_cost: null }), "1 of 4 runs failed (25%) · 20 s on average");
   assert.equal(trendLine({ runs: 0, failed: 0, avg_ms: null, avg_cost: null }), "");
+});
+
+test("what 2.1 added is a field each: a tool list, power, idle time, windows, holidays and waiting", () => {
+  const s = sched({ tools: ["read_file", "mcp__docs__*"], idle: 600, power: "battery", windows: ["mon-fri 09:00-17:00", "sat"], holidays: ["2026-12-25", "03-21"], if_unmet: "wait" });
+  const f = formOf(s);
+  assert.deepEqual([f.tools, f.idle, f.power, f.windows, f.holidays, f.ifUnmet], ["read_file, mcp__docs__*", "10m", "battery", "mon-fri 09:00-17:00\nsat", "2026-12-25, 03-21", "wait"]);
+  const m = messageOf(f);
+  assert.deepEqual(m.tools, ["read_file", "mcp__docs__*"]);
+  assert.deepEqual([m.idle, m.power, m.if_unmet], ["10m", "battery", "wait"]);
+  assert.deepEqual(m.windows, ["mon-fri 09:00-17:00", "sat"]);
+  assert.deepEqual(m.holidays, ["2026-12-25", "03-21"]);
+  // A form of a schedule that has none of them sends them empty (clearing is a choice the form makes), and a driver of 2.0 sends none.
+  const plain = messageOf(formOf(sched({})));
+  assert.deepEqual([plain.tools, plain.idle, plain.power, plain.windows, plain.holidays, plain.if_unmet], [[], "", "", [], [], "skip"]);
+  const old = formOf({ ...sched({}), tools: undefined, idle: undefined, power: undefined, windows: undefined, holidays: undefined, if_unmet: undefined });
+  assert.deepEqual([old.tools, old.idle, old.power, old.ifUnmet], ["", "", "any", "skip"]);
+  assert.match(problem({ ...blank("/w"), name: "n", prompt: "p", idle: "a while" }) ?? "", /idle time/);
+  assert.equal(problem({ ...blank("/w"), name: "n", prompt: "p", idle: "10m" }), null);
+  // A CI trigger and the two new actions come back from a schedule that has them.
+  const g = formOf(sched({ triggers: [{ text: "ci:.ci/result", words: "" }], actions: [{ text: "success:pr", words: "" }, { text: "always:chat", words: "" }] }));
+  assert.deepEqual(g.triggers, [{ kind: "ci", arg: ".ci/result" }]);
+  assert.deepEqual(messageOf(g).actions, ["success:pr", "always:chat"]);
+  assert.match(problem({ ...blank("/w"), name: "n", prompt: "p", triggers: [{ kind: "ci", arg: "" }] }) ?? "", /file/);
 });

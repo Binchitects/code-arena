@@ -38,6 +38,13 @@ export type Schedule = {
   overlap: "skip" | "queue";
   catch_up: "once" | "skip";
   dry_first: boolean;
+  /** What 2.1 added; a driver of 2.0 sends none of them. */
+  tools?: string[];
+  idle?: number;
+  power?: "" | "ac" | "battery";
+  windows?: string[];
+  holidays?: string[];
+  if_unmet?: "skip" | "wait";
   confirmed: boolean;
   held: boolean;
   notes: string[];
@@ -46,7 +53,7 @@ export type Schedule = {
 
 export const MODES = ["plan", "ask", "auto-edit", "yolo"] as const;
 
-export type TriggerKind = "files" | "commit" | "tag" | "after" | "signal";
+export type TriggerKind = "files" | "commit" | "tag" | "after" | "signal" | "ci";
 export type TriggerRow = { kind: TriggerKind; arg: string };
 
 export const TRIGGER_KINDS: { kind: TriggerKind; label: string; needs: string | null; hint: string }[] = [
@@ -55,9 +62,10 @@ export const TRIGGER_KINDS: { kind: TriggerKind; label: string; needs: string | 
   { kind: "tag", label: "a new tag", needs: null, hint: "" },
   { kind: "after", label: "another schedule ends", needs: "schedule", hint: "nightly" },
   { kind: "signal", label: "I signal it", needs: null, hint: "" },
+  { kind: "ci", label: "my CI result file changes", needs: "file", hint: ".ci/result" },
 ];
 
-export type ActionKind = "run" | "prompt" | "write" | "notify" | "webhook";
+export type ActionKind = "run" | "prompt" | "write" | "notify" | "webhook" | "pr" | "chat";
 export type ActionRow = { on: "success" | "failure" | "always"; kind: ActionKind; arg: string };
 
 export const ACTION_KINDS: { kind: ActionKind; label: string; needs: string | null; hint: string }[] = [
@@ -66,6 +74,8 @@ export const ACTION_KINDS: { kind: ActionKind; label: string; needs: string | nu
   { kind: "write", label: "write the answer to a file", needs: "file", hint: "notes/answer.md" },
   { kind: "notify", label: "tell me on the desktop", needs: null, hint: "" },
   { kind: "webhook", label: "post to a web address", needs: "address", hint: "https://hooks.example.com/x" },
+  { kind: "pr", label: "open a draft pull request (your gh or glab)", needs: null, hint: "" },
+  { kind: "chat", label: "post to a chat in Arena", needs: null, hint: "" },
 ];
 
 export const WHEN_LABEL = { success: "when it succeeds", failure: "when it fails", always: "when it ends" } as const;
@@ -95,6 +105,16 @@ export type Form = {
   overlap: "skip" | "queue";
   catchUp: "once" | "skip";
   dryFirst: boolean;
+  /** Names or patterns, commas or lines: the tools its runs may use ("" for no limit). */
+  tools: string;
+  /** How long the keyboard and mouse were idle ("10m", "" for no condition). */
+  idle: string;
+  power: "any" | "ac" | "battery";
+  /** One calendar window a line: "mon-fri 09:00-17:30". */
+  windows: string;
+  /** Dates, commas or lines: "2026-12-25", "03-21", "2027-03-20..2027-03-24". */
+  holidays: string;
+  ifUnmet: "skip" | "wait";
   triggers: TriggerRow[];
   actions: ActionRow[];
 };
@@ -121,6 +141,12 @@ export function blank(folder: string): Form {
     overlap: "skip",
     catchUp: "once",
     dryFirst: false,
+    tools: "",
+    idle: "",
+    power: "any",
+    windows: "",
+    holidays: "",
+    ifUnmet: "skip",
     triggers: [],
     actions: [],
   };
@@ -133,6 +159,7 @@ export function parseTrigger(text: string): TriggerRow | null {
   if (t === "git:tag") return { kind: "tag", arg: "" };
   if (t.startsWith("files:")) return { kind: "files", arg: t.slice(6) };
   if (t.startsWith("after:")) return { kind: "after", arg: t.slice(6) };
+  if (t.startsWith("ci:")) return { kind: "ci", arg: t.slice(3) };
   return null;
 }
 
@@ -143,11 +170,12 @@ export function triggerText(r: TriggerRow): string {
     case "tag": return "git:tag";
     case "files": return `files:${r.arg.trim()}`;
     case "after": return `after:${r.arg.trim()}`;
+    case "ci": return `ci:${r.arg.trim()}`;
   }
 }
 
 export function parseAction(text: string): ActionRow | null {
-  const m = /^(success|failure|always):(run|prompt|write|notify|webhook)(?::([\s\S]*))?$/.exec(text.trim());
+  const m = /^(success|failure|always):(run|prompt|write|notify|webhook|pr|chat)(?::([\s\S]*))?$/.exec(text.trim());
   return m ? { on: m[1] as ActionRow["on"], kind: m[2] as ActionKind, arg: m[3] ?? "" } : null;
 }
 
@@ -189,6 +217,12 @@ export function formOf(s: Schedule): Form {
     overlap: s.overlap,
     catchUp: s.catch_up,
     dryFirst: s.dry_first,
+    tools: (s.tools ?? []).join(", "),
+    idle: secondsWords(s.idle ?? 0),
+    power: s.power === "ac" || s.power === "battery" ? s.power : "any",
+    windows: (s.windows ?? []).join("\n"),
+    holidays: (s.holidays ?? []).join(", "),
+    ifUnmet: s.if_unmet === "wait" ? "wait" : "skip",
     triggers: s.triggers.flatMap((t) => parseTrigger(t.text) ?? []),
     actions: s.actions.flatMap((a) => parseAction(a.text) ?? []),
   };
@@ -214,7 +248,13 @@ export function problem(f: Form): string | null {
     if (k?.needs && !a.arg.trim()) return `An action to ${k.label} needs its ${k.needs}.`;
   }
   if (f.retries.trim() && !/^\d+$/.test(f.retries.trim())) return "Retries is a number.";
+  if (f.idle.trim() && !/^\d+\s*[smhd]$/.test(f.idle.trim())) return "The idle time is like 10m or 1h.";
   return null;
+}
+
+/** The parts of a field's text between the separators, trimmed, none empty. */
+export function words(text: string, sep: RegExp): string[] {
+  return text.split(sep).map((x) => x.trim()).filter((x) => x.length > 0);
 }
 
 /** The `schedule_save` the form asks for. */
@@ -235,6 +275,12 @@ export function messageOf(f: Form): Record<string, unknown> {
     overlap: f.overlap,
     catch_up: f.catchUp,
     dry_first: f.dryFirst,
+    tools: words(f.tools, /[,\n]/),
+    idle: f.idle.trim(),
+    power: f.power === "any" ? "" : f.power,
+    windows: words(f.windows, /\n/),
+    holidays: words(f.holidays, /[,\n]/),
+    if_unmet: f.ifUnmet,
     triggers: f.timing === "triggers" || f.triggers.length ? f.triggers.map(triggerText) : [],
     actions: f.actions.map(actionText),
   };

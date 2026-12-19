@@ -14,13 +14,19 @@
 //! - `schedule_confirm{name}`: its dry first run confirmed; a notice.
 //! - `schedule_save` also takes the form's other fields: `when` (plain words, in place of `cron`), `triggers`
 //!   (words), `actions` (words), `guard`, `only_if_changes`, `hours`, `retries`, `retry_delay` and `timeout` (seconds
-//!   or "5m"), `overlap`, `catch_up`, `dry_first`. A save that names none of them keeps the schedule's own.
+//!   or "5m"), `overlap`, `catch_up`, `dry_first`, and since 2.1 `tools` (the tools its runs may use: names, `*` any
+//!   characters), `idle` (seconds or "10m": input idle time needed), `power` ("ac" or "battery"), `windows`
+//!   ("mon-fri 09:00-17:30"), `holidays` ("2026-12-25", "03-21", "2027-03-20..2027-03-24") and `if_unmet` ("skip" or
+//!   "wait"). A save that names none of them keeps the schedule's own; one that names some keeps, for each it does
+//!   not name, what the schedule has.
 
 use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::schedules::{self, CatchUp, Ext, Overlap, Schedule, actions::Action, history, words};
+use crate::schedules::{
+    self, CatchUp, Ext, IfUnmet, Overlap, Schedule, actions::Action, conditions::Power, history, words,
+};
 
 /// A time as local words.
 fn at_words(t: i64) -> String {
@@ -61,6 +67,12 @@ pub fn fields(s: &Schedule) -> Value {
         "overlap": if e.overlap == Overlap::Queue { "queue" } else { "skip" },
         "catch_up": if e.catch_up == CatchUp::Skip { "skip" } else { "once" },
         "dry_first": e.dry_first,
+        "tools": e.tools,
+        "idle": e.idle,
+        "power": e.power.map_or("", |p| p.word()),
+        "windows": e.windows,
+        "holidays": e.holidays,
+        "if_unmet": if e.if_unmet == IfUnmet::Wait { "wait" } else { "skip" },
         "confirmed": e.confirmed,
         "held": s.held(),
         "notes": e.notes(),
@@ -93,9 +105,10 @@ fn lines(v: &Value) -> Vec<String> {
 }
 
 /// The form's conditions, policies, triggers and actions of a `schedule_save`: none when it names none of them (the
-/// schedule keeps what it has). Why not when a field cannot be read.
-pub fn ext_of(m: &Value) -> Result<Option<Ext>, String> {
-    const KEYS: [&str; 11] = [
+/// schedule keeps what it has). A key it leaves out (or sends as null) keeps what `was` (the schedule's own) has, so a
+/// form that knows only some of the fields never erases the others. Why not when a field cannot be read.
+pub fn ext_of(m: &Value, was: Option<&Ext>) -> Result<Option<Ext>, String> {
+    const KEYS: [&str; 17] = [
         "triggers",
         "actions",
         "guard",
@@ -107,34 +120,102 @@ pub fn ext_of(m: &Value) -> Result<Option<Ext>, String> {
         "overlap",
         "catch_up",
         "dry_first",
+        "tools",
+        "idle",
+        "power",
+        "windows",
+        "holidays",
+        "if_unmet",
     ];
-    if !KEYS.iter().any(|k| m.get(*k).is_some_and(|v| !v.is_null())) {
+    let named = |k: &str| m.get(k).is_some_and(|v| !v.is_null());
+    if !KEYS.iter().any(|k| named(k)) {
         return Ok(None);
     }
+    let mut e = was.cloned().map_or_else(Ext::default, |w| Ext { paused: None, skipped: None, ..w });
     let text = |k: &str| m[k].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
-    let actions: Vec<Action> = lines(&m["actions"]).iter().map(|a| Action::parse(a)).collect::<Result<_, _>>()?;
-    Ok(Some(Ext {
-        guard: text("guard"),
-        only_if_changes: m["only_if_changes"].as_bool().unwrap_or(false),
-        hours: text("hours"),
-        retries: m["retries"].as_u64().unwrap_or(0) as u32,
-        retry_delay: secs(&m["retry_delay"]).map_err(|e| format!("The delay between tries: {e}"))?,
-        timeout: secs(&m["timeout"]).map_err(|e| format!("The time limit: {e}"))?,
-        overlap: match m["overlap"].as_str() {
+    if named("guard") {
+        e.guard = text("guard");
+    }
+    if named("only_if_changes") {
+        e.only_if_changes = m["only_if_changes"].as_bool().unwrap_or(false);
+    }
+    if named("hours") {
+        e.hours = text("hours");
+    }
+    if named("retries") {
+        e.retries = m["retries"].as_u64().unwrap_or(0) as u32;
+    }
+    if named("retry_delay") {
+        e.retry_delay = secs(&m["retry_delay"]).map_err(|e| format!("The delay between tries: {e}"))?;
+    }
+    if named("timeout") {
+        e.timeout = secs(&m["timeout"]).map_err(|e| format!("The time limit: {e}"))?;
+    }
+    if named("overlap") {
+        e.overlap = match m["overlap"].as_str() {
             Some("queue") => Overlap::Queue,
-            Some("skip") | None | Some("") => Overlap::Skip,
+            Some("skip") | Some("") => Overlap::Skip,
             Some(o) => return Err(format!("Overlap is skip or queue, not {o:?}")),
-        },
-        catch_up: match m["catch_up"].as_str() {
+            None => return Err("Overlap is skip or queue".into()),
+        };
+    }
+    if named("catch_up") {
+        e.catch_up = match m["catch_up"].as_str() {
             Some("skip") => CatchUp::Skip,
-            Some("once") | None | Some("") => CatchUp::Once,
+            Some("once") | Some("") => CatchUp::Once,
             Some(o) => return Err(format!("Catch-up is once or skip, not {o:?}")),
-        },
-        dry_first: m["dry_first"].as_bool().unwrap_or(false),
-        triggers: lines(&m["triggers"]),
-        actions,
-        ..Ext::default()
-    }))
+            None => return Err("Catch-up is once or skip".into()),
+        };
+    }
+    if named("dry_first") {
+        e.dry_first = m["dry_first"].as_bool().unwrap_or(false);
+    }
+    if named("triggers") {
+        e.triggers = lines(&m["triggers"]);
+    }
+    if named("actions") {
+        e.actions = lines(&m["actions"]).iter().map(|a| Action::parse(a)).collect::<Result<_, _>>()?;
+    }
+    if named("tools") {
+        // Commas and lines both separate: a person types either.
+        e.tools = lines(&m["tools"])
+            .iter()
+            .flat_map(|l| l.split(','))
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+    if named("idle") {
+        e.idle = secs(&m["idle"]).map_err(|e| format!("The idle time: {e}"))?;
+    }
+    if named("power") {
+        e.power = match m["power"].as_str().map(str::trim) {
+            None | Some("") | Some("any") => None,
+            Some(p) => Some(Power::parse(p).ok_or_else(|| format!("Power is ac or battery, not {p:?}"))?),
+        };
+    }
+    if named("windows") {
+        e.windows = lines(&m["windows"]);
+    }
+    if named("holidays") {
+        e.holidays = lines(&m["holidays"])
+            .iter()
+            .flat_map(|l| l.split(','))
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+    if named("if_unmet") {
+        e.if_unmet = match m["if_unmet"].as_str().map(str::trim) {
+            Some("wait") => IfUnmet::Wait,
+            Some("skip") | Some("") => IfUnmet::Skip,
+            Some(o) => return Err(format!("When the machine is not as asked: skip or wait, not {o:?}")),
+            None => return Err("When the machine is not as asked: skip or wait".into()),
+        };
+    }
+    Ok(Some(e))
 }
 
 /// The `schedule_history` reply.
@@ -209,14 +290,14 @@ mod tests {
 
     #[test]
     fn a_form_without_those_fields_keeps_the_schedule_and_one_with_them_reads_every_one() {
-        assert_eq!(ext_of(&json!({"name": "n", "every": "1h"})), Ok(None));
-        assert_eq!(ext_of(&json!({"triggers": null})), Ok(None));
+        assert_eq!(ext_of(&json!({"name": "n", "every": "1h"}), None), Ok(None));
+        assert_eq!(ext_of(&json!({"triggers": null}), None), Ok(None));
         let e = ext_of(&json!({
             "triggers": ["files:src/**", "signal"],
             "actions": "failure:notify\nsuccess:write:out.md\n",
             "guard": "test -f x", "only_if_changes": true, "hours": "09:00-17:00",
             "retries": 2, "retry_delay": "5m", "timeout": 1800, "overlap": "queue", "catch_up": "skip", "dry_first": true,
-        }))
+        }), None)
         .expect("read")
         .expect("some");
         assert_eq!(e.triggers, ["files:src/**", "signal"]);
@@ -231,11 +312,73 @@ mod tests {
     }
 
     #[test]
+    fn the_2_1_fields_are_read_and_a_form_that_does_not_name_them_keeps_the_schedules_own() {
+        let e = ext_of(
+            &json!({
+                "tools": "read_file, grep\nmcp__docs__*", "idle": "10m", "power": "battery",
+                "windows": ["mon-fri 09:00-17:00", "sat"], "holidays": "2026-12-25, 03-21", "if_unmet": "wait",
+            }),
+            None,
+        )
+        .expect("read")
+        .expect("some");
+        assert_eq!(e.tools, ["read_file", "grep", "mcp__docs__*"]);
+        assert_eq!((e.idle, e.power, e.if_unmet), (600, Some(Power::Battery), IfUnmet::Wait));
+        assert_eq!(e.windows, ["mon-fri 09:00-17:00", "sat"]);
+        assert_eq!(e.holidays, ["2026-12-25", "03-21"]);
+        assert!(e.checked().is_ok());
+        // A form of 2.0 that sends only its own keys erases none of these.
+        let kept = ext_of(&json!({"retries": 3, "guard": "true"}), Some(&e)).expect("read").expect("some");
+        assert_eq!((kept.retries, kept.guard.as_deref()), (3, Some("true")));
+        assert_eq!(
+            (&kept.tools, kept.idle, kept.power, &kept.windows, &kept.holidays, kept.if_unmet),
+            (&e.tools, e.idle, e.power, &e.windows, &e.holidays, e.if_unmet)
+        );
+        // Naming one empty clears it; the others stay.
+        let cleared = ext_of(&json!({"tools": [], "power": ""}), Some(&e)).expect("read").expect("some");
+        assert!(cleared.tools.is_empty() && cleared.power.is_none() && cleared.idle == 600);
+        for bad in [json!({"power": "solar"}), json!({"if_unmet": "never"}), json!({"idle": "soon"})] {
+            assert!(ext_of(&bad, None).is_err(), "{bad}");
+        }
+        assert!(ext_of(&json!({"windows": ["noday"]}), None).expect("read").expect("some").checked().is_err());
+        let fields = fields(&Schedule {
+            ext: e,
+            ..schedules::checked(
+                &[],
+                schedules::New {
+                    name: "n".into(),
+                    prompt: "p".into(),
+                    folder: ".".into(),
+                    every: 3600,
+                    at: None,
+                    cron: None,
+                    mode: String::new(),
+                    model: None,
+                    ext: None,
+                },
+                false,
+            )
+            .expect("schedule")
+        });
+        assert_eq!(fields["power"], json!("battery"));
+        assert_eq!(fields["idle"], json!(600));
+        assert_eq!(fields["tools"], json!(["read_file", "grep", "mcp__docs__*"]));
+        assert_eq!(fields["if_unmet"], json!("wait"));
+        assert!(
+            fields["notes"]
+                .as_array()
+                .expect("notes")
+                .iter()
+                .any(|n| n.as_str().is_some_and(|n| n.contains("tools: read_file")))
+        );
+    }
+
+    #[test]
     fn a_field_that_cannot_be_read_says_which() {
-        assert!(ext_of(&json!({"retry_delay": "soon"})).expect_err("bad").contains("delay"));
-        assert!(ext_of(&json!({"timeout": true})).expect_err("bad").contains("time limit"));
-        assert!(ext_of(&json!({"overlap": "stack"})).expect_err("bad").contains("Overlap"));
-        assert!(ext_of(&json!({"actions": ["bogus"]})).is_err());
+        assert!(ext_of(&json!({"retry_delay": "soon"}), None).expect_err("bad").contains("delay"));
+        assert!(ext_of(&json!({"timeout": true}), None).expect_err("bad").contains("time limit"));
+        assert!(ext_of(&json!({"overlap": "stack"}), None).expect_err("bad").contains("Overlap"));
+        assert!(ext_of(&json!({"actions": ["bogus"]}), None).is_err());
     }
 
     #[test]
