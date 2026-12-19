@@ -559,7 +559,9 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
 /// What a session taken up again says of its plan's steps not done (none: it has none open).
 fn resume_note(plan: &ca_tools::plan::Plan) -> Option<String> {
     let left = ca_agent::keep_plan::left_to_do(plan, None)?;
-    Some(format!("(Code Arena: this session's work was not finished before: {left} Go on with it.)"))
+    Some(format!(
+        "(Code Arena: this session's work was not finished before: {left} If the task above goes on with that work, go on with it; if it is about something else, do that and leave the plan.)"
+    ))
 }
 
 /// The calls a run refused because it could not ask, on stderr, with how to let them run.
@@ -770,7 +772,7 @@ mod resume_tests {
         .expect("plan");
         let note = resume_note(&plan).expect("open steps");
         assert!(
-            note.contains("Make a.txt") && note.contains("Make b.txt") && note.contains("Go on with it."),
+            note.contains("Make a.txt") && note.contains("Make b.txt") && note.contains("leave the plan"),
             "{note}"
         );
     }
