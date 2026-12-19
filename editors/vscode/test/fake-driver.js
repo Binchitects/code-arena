@@ -84,6 +84,10 @@ function views(m) {
     case "plugins": return [{ type: "plugins", items: [{ name: "lint", version: "1.0", description: "Lints.", on: true, yours: true, project: false }] }];
     case "plugin_set": return [{ type: "plugins", items: [{ name: m.name, version: "1.0", description: "Lints.", on: m.on }] }];
     case "hooks": return [{ type: "hooks", items: [{ event: "PreToolUse", command: "echo hi", from: "yours" }, { event: "PreToolUse", command: "echo hi", from: "yours" }], trusted: null, waiting: [{ event: "Stop", command: "make", from: "project" }] }];
+    // The page's feature panels (FAKE_VIEWS): the replies carry the request's key back, as the real driver's do.
+    case "skills": return [{ type: "skills", key: m.key ?? null, groups: [{ id: "yours", title: "Yours", skills: [{ name: "tests", description: "Run the tests.", origin: "~/skills", open: { user: "skills/tests/SKILL.md" } }] }], can_arena: false }];
+    case "settings_schema": return [{ type: "settings_schema", key: m.key ?? null, entries: [{ key: "agent.mode", kind: "enum", enum: ["ask", "plan"], min: null, max: null, default: "ask", description: "How tools ask.", section: "Agent", scope: "user", env: null, value: "ask", source: "default", written: {}, in: [], locked: null }], problems: [], unknown: {}, files: {} }];
+    case "provider_add": return [{ type: "provider_added", name: m.name, ok: false, error: "The key was refused." }];
     case "fake_turn": return [{ type: m.on ? "turn_start" : "turn_end" }];
     case "mode": permMode = m.mode; return [{ type: "status", mode: permMode, running: false, ...projectField() }];
     case "projects": return [projectsReply()];

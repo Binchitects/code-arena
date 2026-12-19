@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Settings, Skills, Memory, Hooks, Plugins, Providers, MCP Servers and Permissions.** One view in the chat, opened from
+  the chat view's "..." menu or the Command Palette (**Code Arena: Open Settings**, **Open Skills**, **Open Memory**,
+  **Open Hooks**, **Open Plugins**, **Open Providers**, **Open MCP Servers**, **Open Permissions**). A provider's key is
+  typed in a password field, sent to the program and not kept or logged by the extension.
+
 ## 2.0.0 (2026-12-18)
 
 - **The extension carries no program.** It is only a view over the `code-arena` installed on the machine where your

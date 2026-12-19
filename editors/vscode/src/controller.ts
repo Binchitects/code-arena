@@ -24,6 +24,7 @@ import {
 import { PAGE_COMMANDS, barLook, contextState, isProblem, parseStatusBarSetting, plainWords } from "./ui-state";
 import { Views, createViews } from "./views";
 import { VIEW_COMMAND_IDS } from "./views-model";
+import { PANEL_COMMANDS, PANEL_COMMAND_IDS, PanelOpener } from "./panels";
 
 export interface Deps {
   spawn(cli: string, args: string[], cwd: string): Child;
@@ -95,7 +96,7 @@ function activationFailed(vs: typeof VS, ctx: VS.ExtensionContext, e: unknown, m
     );
   step(() => vs.commands.executeCommand("setContext", "codeArena.problem", true));
   step(() => vs.commands.executeCommand("setContext", "codeArena.state", "crashed"));
-  for (const id of ["restart", "openChat", "chooseProgram", "copyInstallCommand", "openInstallTerminal", "openInstallPage", "checkAgain", "addSelection", "addFile", "refreshMcpServers", ...VIEW_COMMAND_IDS]) {
+  for (const id of ["restart", "openChat", "chooseProgram", "copyInstallCommand", "openInstallTerminal", "openInstallPage", "checkAgain", "addSelection", "addFile", "refreshMcpServers", ...PANEL_COMMAND_IDS, ...VIEW_COMMAND_IDS]) {
     step(() => keep(vs.commands.registerCommand(`codeArena.${id}`, reload)));
   }
   step(() => keep(vs.commands.registerCommand("codeArena.showLog", () => step(() => out?.show(true)))));
@@ -189,6 +190,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   const post = (m: unknown): void => {
     if (view) swallow("post to the page", view.webview.postMessage(m));
   };
+  const panels = new PanelOpener({ focus: () => exec("codeArena.chat.focus"), post, pageReady: () => view !== null && pageReady });
   let problemView: VS.TreeView<unknown> | null = null;
   let views: Views | null = null;
   const paintBar = (): void => {
@@ -358,6 +360,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
       if (host) host.replay();
       else post({ t: "status", state: last.state, text: last.text });
       for (const text of pendingInserts.splice(0)) post({ t: "insert", text });
+      panels.flush();
     } else if (msg.t === "out") {
       // With no project chosen on Arena, a request for an answer is not written at all (the page has its box off too).
       const refusal = typeof msg.line === "string" ? views?.gateRefusal(msg.line) : null;
@@ -458,6 +461,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     tv.description = isProblem(last.state) ? oneLine(plainWords(last.state, last.text)) : undefined;
     return tv;
   });
+  for (const c of PANEL_COMMANDS) add(() => reg(`codeArena.${c.id}`, () => panels.open(c.section)));
   add(() => reg("codeArena.restart", restartCommand));
   add(() => reg("codeArena.openChat", () => vs.commands.executeCommand("codeArena.chat.focus")));
   add(() => reg("codeArena.refreshMcpServers", () => {

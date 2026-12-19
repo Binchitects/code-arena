@@ -94,6 +94,13 @@ Sections used:
   own with a masked key. The project's hooks (with the scripts they run) and plugins that are not as you trusted them
   are asked as dialogs that default to "Not now", and a Restricted Mode note offers the folder's own trust question. The
   `plugins` list says each plugin in force's `trust` and `hash` (optional fields).
+- **Panels for the features the chat had no place for.** One view, opened from the **More** button in the chat's bottom
+  bar and, in VS Code, from **Code Arena: Open Settings**, **Open Skills**, **Open Memory**, **Open Hooks**, **Open
+  Plugins**, **Open Providers**, **Open MCP Servers** and **Open Permissions**: every setting with a search and its
+  source, skills (list, new, edit), memory (remember, edit, forget), hooks and their trust, plugins (on or off, install,
+  remove), your own providers (the key is a password field and is never shown again), MCP servers and their state, and
+  permission rules, answer style and sandbox. It uses the messages the program already had. See
+  [docs/panels.md](docs/panels.md).
 
 ## v2.0.0 (2026-12-18)
 

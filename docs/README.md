@@ -15,6 +15,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [trust.md](trust.md) | What stays on this machine |
 | [install.md](install.md) | Every way to install: the script, winget, apt, dnf, Homebrew, Scoop, Chocolatey, the AUR, Nix, cargo |
 | [arena-chats.md](arena-chats.md) | Chats kept with Arena: what is said when the web's side cannot be read whole, and how the model's view is kept valid |
+| [panels.md](panels.md) | Settings, Skills, Memory, Hooks, Plugins, Providers, MCP servers and Permissions in one view, in the browser and in VS Code |
 | [import-legacy.md](import-legacy.md) | Bringing the chats of the older .NET Code Arena over: the command, the offer, what comes across |
 
 ## Building on Code Arena

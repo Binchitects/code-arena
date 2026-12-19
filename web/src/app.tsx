@@ -52,6 +52,7 @@ import { Panels } from "./panels-view";
 import { AccountButton, AccountPanel } from "./account-view";
 import { RestrictedBanner, TrustDialogs } from "./trust-view";
 import { pageKey, panel as viewPanel } from "./panel-store";
+import { MoreButton, PanelsHost } from "./panels/view";
 
 const MODES = ["ask", "auto-edit", "plan", "yolo"];
 
@@ -759,6 +760,7 @@ function Status() {
       <Ring />
       <SchedulesButton />
       <AccountButton />
+      <MoreButton />
       <span class="folder" title={session.folder}>{session.folder.split("/").pop()}</span>
       <Show when={session.branch}>
         {(b) => <span class="branch" title="The git branch"><Glyph c="⎇" /> {b()}</span>}
@@ -1280,6 +1282,7 @@ export function App() {
           <Status />
         </div>
       </div>
+      <PanelsHost />
       </Show>
     </div>
   );

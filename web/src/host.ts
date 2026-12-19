@@ -13,6 +13,8 @@ export type Hooks = {
   status(s: Status): void;
   /** Text the host toHost to put in the message box (`codeArena.addSelection`, `codeArena.addFile`). */
   insert?(text: string): void;
+  /** A command of the editor that opens one of the feature panels (`{t:"panel", section}`); the name is the page's to check. */
+  panel?(section: string): void;
   /** Whether the host holds requests back for want of an Arena project, and the words for it. */
   gate?(g: Gate): void;
 };
@@ -116,6 +118,8 @@ export class VsCodeTransport {
       this.#hooks.gate?.({ held: (m as { held: boolean }).held, text: typeof m.text === "string" ? m.text : "" });
     } else if (m.t === "insert" && typeof m.text === "string") {
       this.#hooks.insert?.(m.text);
+    } else if (m.t === "panel" && typeof (m as { section?: unknown }).section === "string") {
+      this.#hooks.panel?.((m as { section: string }).section);
     } else if (m.t === "in" && typeof m.line === "string") {
       try {
         this.#hooks.message(JSON.parse(m.line));

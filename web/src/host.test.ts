@@ -152,3 +152,17 @@ test("the host's gate (no Arena project chosen) reaches the page, and only a rea
   // The button asks the host for the command by name, not by id.
   assert.deepEqual(toHost.command("chooseProject"), { t: "command", id: "chooseProject" });
 });
+
+test("the host's panel command reaches the page, and only a name does", () => {
+  const got: string[] = [];
+  let fire: (e: { data: unknown }) => void = () => {};
+  new VsCodeTransport(
+    { postMessage: () => {} },
+    { addEventListener: (_k, f) => void (fire = f) },
+    { message: () => {}, status: () => {}, panel: (s) => void got.push(s) },
+  );
+  fire({ data: { t: "panel", section: "skills" } });
+  fire({ data: { t: "panel", section: 5 } });
+  fire({ data: { t: "panel" } });
+  assert.deepEqual(got, ["skills"]);
+});

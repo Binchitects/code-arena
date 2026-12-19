@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { GLYPHS, glyphOf } from "./glyphs.ts";
+import { GLYPHS, ICONS, glyphOf } from "./glyphs.ts";
 
 const css = readFileSync(new URL("./vscode.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 const read = (f: string) => readFileSync(new URL(`./${f}`, import.meta.url), "utf8");
@@ -105,4 +105,12 @@ test("an icon-only button, and the connection dot, are named for a screen reader
   assert.match(read("app.tsx"), /<footer class="status">/);
   assert.match(read("model-menu-view.tsx"), /role="menu" aria-label="Models"/);
   assert.match(read("model-menu-view.tsx"), /aria-haspopup="menu"\s+aria-expanded=/);
+});
+
+test("the feature panels' icons are drawn in the 16px box with plain path commands", () => {
+  for (const name of ["gear", "sparkle", "book", "plug", "extensions", "account", "server", "shield", "more", "back", "search", "trash", "edit", "add", "refresh", "warning", "check", "close"]) {
+    const shapes = ICONS[name];
+    assert.ok(shapes && shapes.length > 0, name);
+    for (const s of shapes) assert.match(s.d, /^[MmLlHhVvCcSsQqTtAaZz0-9 .,-]+$/, `${name}: ${s.d}`);
+  }
 });

@@ -53,6 +53,14 @@
     "onView:codeArena.problem",
     "onCommand:codeArena.restart",
     "onCommand:codeArena.openChat",
+    "onCommand:codeArena.openSettings",
+    "onCommand:codeArena.openSkills",
+    "onCommand:codeArena.openMemory",
+    "onCommand:codeArena.openHooks",
+    "onCommand:codeArena.openPlugins",
+    "onCommand:codeArena.openProviders",
+    "onCommand:codeArena.openMcpServers",
+    "onCommand:codeArena.openPermissions",
     "onCommand:codeArena.showLog",
     "onCommand:codeArena.addSelection",
     "onCommand:codeArena.addFile",
@@ -142,6 +150,54 @@
         "title": "Focus Chat",
         "category": "Code Arena",
         "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "codeArena.openSettings",
+        "title": "Open Settings",
+        "category": "Code Arena",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "codeArena.openSkills",
+        "title": "Open Skills",
+        "category": "Code Arena",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "codeArena.openMemory",
+        "title": "Open Memory",
+        "category": "Code Arena",
+        "icon": "$(book)"
+      },
+      {
+        "command": "codeArena.openHooks",
+        "title": "Open Hooks",
+        "category": "Code Arena",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "codeArena.openPlugins",
+        "title": "Open Plugins",
+        "category": "Code Arena",
+        "icon": "$(extensions)"
+      },
+      {
+        "command": "codeArena.openProviders",
+        "title": "Open Providers",
+        "category": "Code Arena",
+        "icon": "$(account)"
+      },
+      {
+        "command": "codeArena.openMcpServers",
+        "title": "Open MCP Servers",
+        "category": "Code Arena",
+        "icon": "$(server)"
+      },
+      {
+        "command": "codeArena.openPermissions",
+        "title": "Open Permissions",
+        "category": "Code Arena",
+        "icon": "$(shield)"
       },
       {
         "command": "codeArena.showLog",
@@ -305,6 +361,46 @@
           "command": "codeArena.showLog",
           "when": "view == codeArena.chat || view == codeArena.problem",
           "group": "1_codeArena@1"
+        },
+        {
+          "command": "codeArena.openSettings",
+          "when": "view == codeArena.chat",
+          "group": "2_codeArenaPanels@1"
+        },
+        {
+          "command": "codeArena.openSkills",
+          "when": "view == codeArena.chat",
+          "group": "2_codeArenaPanels@2"
+        },
+        {
+          "command": "codeArena.openMemory",
+          "when": "view == codeArena.chat",
+          "group": "2_codeArenaPanels@3"
+        },
+        {
+          "command": "codeArena.openHooks",
+          "when": "view == codeArena.chat",
+          "group": "2_codeArenaPanels@4"
+        },
+        {
+          "command": "codeArena.openPlugins",
+          "when": "view == codeArena.chat",
+          "group": "2_codeArenaPanels@5"
+        },
+        {
+          "command": "codeArena.openProviders",
+          "when": "view == codeArena.chat",
+          "group": "2_codeArenaPanels@6"
+        },
+        {
+          "command": "codeArena.openMcpServers",
+          "when": "view == codeArena.chat",
+          "group": "2_codeArenaPanels@7"
+        },
+        {
+          "command": "codeArena.openPermissions",
+          "when": "view == codeArena.chat",
+          "group": "2_codeArenaPanels@8"
         },
         {
           "command": "codeArena.chooseProgram",
@@ -719,7 +815,7 @@
   },
   "scripts": {
     "build": "tsc -p .",
-    "test": "tsc -p . && node --test --test-timeout=60000 test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js test/views.test.js test/states.test.js test/package.test.js test/program.test.js"
+    "test": "tsc -p . && node --test --test-timeout=60000 test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js test/views.test.js test/panels.test.js test/states.test.js test/package.test.js test/program.test.js"
   },
   "qna": false
 }
