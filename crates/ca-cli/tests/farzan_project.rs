@@ -271,6 +271,11 @@ async fn the_ide_gives_a_message_back_and_opens_the_picker_and_a_project_picked_
         let needed = until(page, |v| v["type"] == "project_needed").await;
         assert!(needed["text"].as_str().is_some_and(|t| t.contains(NEEDED)), "{needed}");
         nothing_went(&g, &a).await;
+        // Asking again is refused before anything is rewound: it would cut the conversation and put files back first.
+        say(page, json!({"type": "again", "q": 1, "text": "hi"})).await;
+        let refused = until(page, |v| v["type"] == "refused" && v["of"] == "again").await;
+        assert!(refused["reason"].as_str().is_some_and(|t| t.contains(NEEDED)), "{refused}");
+        nothing_went(&g, &a).await;
         // Typed, as a face with no picker of its own puts it, and from the picker.
         say(page, json!({"type": "send", "text": "/project Payments", "key": "w-3"})).await;
         let notice = until(page, |v| v["type"] == "notice" && v["of"] == "project_set").await;

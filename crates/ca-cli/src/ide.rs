@@ -1596,6 +1596,17 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
         // new words when it has `text`), the files put back only when `files` is not false.
         "rewind" | "again" => {
             let again = m["type"] == "again";
+            // Asking again ends in a request to the models: with Arena's models and no project nothing is sent, and
+            // nothing is rewound first either (the conversation and the files are cut before the request is made).
+            if again {
+                crate::projects::settled(p).await;
+                if let Some(why) = crate::projects::refusal(p) {
+                    send(out, json!({"type": "refused", "of": "again", "reason": why}));
+                    send(out, json!({"type": "project_needed", "text": why}));
+                    ide_ext::say(out, &why);
+                    return Own::Done;
+                }
+            }
             let q = m["q"].as_u64().unwrap_or(0) as usize;
             let what = m["what"].as_str().unwrap_or("both");
             let (code, chat) = if again { (m["files"] != false, true) } else { (what != "chat", what != "code") };

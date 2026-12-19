@@ -527,7 +527,11 @@ function User(props: { item: Extract<Item, { kind: "user" }> }) {
           <button
             class="quiet small"
             title="Go back to before this message, and ask it again"
-            onClick={() => send({ type: "again", q: q(), text: props.item.text })}
+            disabled={projectGate().held}
+            onClick={() => {
+              if (projectGate().held) return;
+              send({ type: "again", q: q(), text: props.item.text });
+            }}
           >
             Answer again
           </button>
