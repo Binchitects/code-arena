@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { EVERY, actionOf, blankGoal, dayGroup, goalButtons, goalMessage, loopLine, loopMessage, sessionGroups, sessionTitle } from "./panels.ts";
+import { EVERY, actionOf, blankGoal, dayGroup, goalButtons, goalMessage, heldRequest, loopLine, loopMessage, sessionGroups, sessionTitle } from "./panels.ts";
 
 test("every view the driver opens has a place", () => {
   const a = (open: string, extra: object = {}, editor = false) => actionOf({ type: "ui_action", open, ...extra }, "me", editor);
@@ -97,4 +97,12 @@ test("sessions are grouped by the days since they were worked in", () => {
   assert.deepEqual(g.map((x) => [x.label, x.items.map((i) => i.id)]), [["Today", ["b", "c"]], ["Older", ["a"]]]);
   assert.equal(sessionTitle({ id: "abcdefghij", title: "  " }), "Session abcdefgh");
   assert.equal(sessionTitle({ id: "x", title: "Fix it" }), "Fix it");
+});
+
+test("while a project is held, every request that starts model work is held with the gate's words", () => {
+  const held = { held: true, text: "Choose a project." };
+  for (const t of ["send", "again", "goal_set", "goal_resume", "goal_next", "plan_review", "loop_add"]) assert.equal(heldRequest(t, held), "Choose a project.", t);
+  for (const t of ["loop_stop", "goal_pause", "goal_cancel", "stop", "loops"]) assert.equal(heldRequest(t, held), null, t);
+  assert.equal(heldRequest("loop_add", { held: false, text: "" }), null);
+  assert.ok(heldRequest("loop_add", { held: true, text: "" }));
 });

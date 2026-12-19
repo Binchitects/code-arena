@@ -11,7 +11,7 @@ import { listedModels } from "./models.ts";
 import type { Info } from "./model-menu.ts";
 import { PLAN_REPLIES, planReply } from "./replies.ts";
 import { type Legacy, legacyAfter } from "./legacy.ts";
-import { NO_PAGING, type Paging, isUnreadableNotice, olderRequest, olderWanted, pagingAfter, pagingOfState, prepend } from "./older.ts";
+import { NO_PAGING, OLDER_WAIT_MS, type Paging, isUnreadableNotice, olderFailed, olderRequest, pagingIdle, olderWanted, pagingAfter, pagingOfState, prepend } from "./older.ts";
 import { type Gate, type Status, VsCodeTransport, toHost, changeOf, inVsCode, onStatus, revertedNote } from "./host.ts";
 
 export type { Item, Tool };
@@ -108,7 +108,20 @@ export function askEarlier(): boolean {
   const r = olderRequest(paging());
   if (!r || !send(r)) return false;
   setPaging({ ...paging(), loading: true });
+  // A driver that never answers does not leave the button waiting for good.
+  clearTimeout(olderTimer);
+  olderTimer = setTimeout(stopWaitingForOlder, OLDER_WAIT_MS);
+  (olderTimer as { unref?: () => void }).unref?.();
   return true;
+}
+
+let olderTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Nothing is waited for any more (no answer came, or the connection did not last): the person may ask again. */
+export function stopWaitingForOlder(): void {
+  clearTimeout(olderTimer);
+  olderTimer = undefined;
+  setPaging(pagingIdle(paging()));
 }
 
 export const [detail, setDetail] = createStore<{ open: boolean; data?: Detail }>({ open: false });
@@ -276,6 +289,7 @@ export function onMessage(m: any): void {
           for (const k of Object.keys(reverted)) if (!ids.has(k)) setReverted(k, undefined as never);
         }
       }
+      clearTimeout(olderTimer);
       setPaging(pagingOfState(m));
       // The thread was read anew: a word held for earlier turns that did not come is said where it is.
       if (unreadable) setItems(produce((l) => void l.push({ kind: "notice", text: unreadable! })));
@@ -369,6 +383,12 @@ export function onMessage(m: any): void {
     case "older":
       // Said to every face: taken only when this page asked for it, for the turn it still holds as its first.
       if (olderWanted(paging(), m)) {
+        clearTimeout(olderTimer);
+        if (olderFailed(m)) {
+          unreadable = undefined;
+          setPaging(pagingIdle(paging()));
+          break;
+        }
         const before = fromStored(Array.isArray(m.messages) ? m.messages : [], false, vscode);
         if (unreadable) before.unshift({ kind: "notice", text: unreadable });
         unreadable = undefined;
@@ -465,6 +485,7 @@ function connectVsCode(): void {
       const d = onStatus(was, s.state);
       was = s.state;
       setSession("connected", d.connected);
+      stopWaitingForOlder();
       // Ready (again after a restart): the driver is greeted and the settings are asked for, as when a socket opens.
       for (const t of d.send) send({ type: t });
     },
@@ -478,6 +499,7 @@ export function connect(): void {
   socket.onopen = () => {
     wait = 500;
     setSession("connected", true);
+    stopWaitingForOlder();
     // What the settings say (how the chat shows its calls), told again whenever they change.
     send({ type: "settings" });
 
@@ -491,6 +513,7 @@ export function connect(): void {
   };
   socket.onclose = () => {
     setSession("connected", false);
+    stopWaitingForOlder();
     setTimeout(connect, wait);
     wait = Math.min(wait * 2, 5000);
   };

@@ -8,7 +8,7 @@ import { Glyph } from "./glyph";
 import { type Goal, ask, listen, projectGate, send, session, setDetail, setItems, tasks, vscode } from "./stream";
 import { toHost } from "./host";
 import { panel, pageKey, setPanel } from "./panel-store";
-import { EVERY, type GoalForm, actionOf, blankGoal, goalButtons, goalMessage, loopLine, loopMessage, sessionGroups, sessionTitle, type SessionRow } from "./panels";
+import { EVERY, type GoalForm, actionOf, blankGoal, goalButtons, goalMessage, heldRequest, loopLine, loopMessage, sessionGroups, sessionTitle, type SessionRow } from "./panels";
 import { produce } from "solid-js/store";
 
 const MARK: Record<string, string> = { done: "✓", doing: "◐", blocked: "✗", todo: "○" };
@@ -133,6 +133,13 @@ function budgetWords(g: Goal): string {
   return parts.join(", ");
 }
 
+/** A request that starts model work, sent unless the project rule holds it (the buttons are off then, too). */
+function sendHeld(m: { type: string }): void {
+  const held = heldRequest(m.type, projectGate());
+  if (held) setTaskSaid(held);
+  else send(m);
+}
+
 function TasksPanel() {
   const empty = () => !tasks.plan && !tasks.goal && !tasks.checklist && !(tasks.next?.length) && !tasks.jobs.length;
   return (
@@ -203,7 +210,7 @@ function TasksPanel() {
               <div class="view-actions">
                 <For each={goalButtons(g().status)}>
                   {(b) => (
-                    <button type="button" class="small" onClick={() => send({ type: b.type })}>
+                    <button type="button" class="small" disabled={heldRequest(b.type, projectGate()) !== null} onClick={() => sendHeld({ type: b.type })}>
                       {b.label}
                     </button>
                   )}
@@ -227,10 +234,13 @@ function TasksPanel() {
             </For>
           </ol>
           <Show when={!tasks.goal}>
-            <button type="button" class="small" onClick={() => send({ type: "goal_next" })}>
+            <button type="button" class="small" disabled={projectGate().held} onClick={() => sendHeld({ type: "goal_next" })}>
               Start the first
             </button>
           </Show>
+        </Show>
+        <Show when={projectGate().held}>
+          <p class="warn" role="status">{projectGate().text}</p>
         </Show>
         <div class="view-actions">
           <button type="button" class="small" onClick={() => setPanel({ id: "goal", text: "" })}>
@@ -349,6 +359,8 @@ function LoopsPanel() {
     const r = loopMessage(every(), prompt(), edits());
     if (!r.ok) return setError(r.error);
     setError("");
+    const held = heldRequest("loop_add", projectGate());
+    if (held) return setError(held);
     if (send(r.msg)) setPrompt("");
     else setError("Code Arena is not connected.");
   };
@@ -387,13 +399,16 @@ function LoopsPanel() {
         <label class="inline">
           <input type="checkbox" checked={edits()} onChange={(e) => setEdits(e.currentTarget.checked)} /> It may change files
         </label>
+        <Show when={projectGate().held}>
+          <p class="warn" role="status">{projectGate().text}</p>
+        </Show>
         <Show when={error() || loopSaid()}>
           <p classList={{ problem: !!error() || loopSaid()?.ok === false, muted: !error() && loopSaid()?.ok !== false }} role="status">
             {error() || loopSaid()?.text}
           </p>
         </Show>
         <div class="view-actions">
-          <button type="submit" class="primary small" disabled={!session.connected}>
+          <button type="submit" class="primary small" disabled={projectGate().held || !session.connected}>
             Start loop
           </button>
         </div>

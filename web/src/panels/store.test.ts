@@ -127,3 +127,34 @@ test("leaving the panel with words not saved is held back, and says so; leaving 
   p.closePanel();
   assert.equal(p.panel.open, false);
 });
+
+test("the built-in skills switch is shown as the driver kept it: the skills are asked for again", () => {
+  p.resetPanels();
+  p.openPanel("skills");
+  posted.length = 0;
+  driver({ type: "setting_kept", key: "skills.builtIn" });
+  assert.ok(lines().some((l) => l.type === "skills"), JSON.stringify(lines()));
+  // Another setting, or another section, asks for nothing.
+  posted.length = 0;
+  driver({ type: "setting_kept", key: "agent.mode" });
+  assert.deepEqual(lines(), []);
+  p.chooseSection("hooks");
+  posted.length = 0;
+  driver({ type: "setting_kept", key: "skills.builtIn" });
+  assert.deepEqual(lines(), []);
+  p.closePanel();
+});
+
+test("the editor's open commands are heard by the page as a whole, not by views that a state panel hides", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8").replace(/\/\/.*$/gm, "");
+  const app = src("../app.tsx");
+  assert.match(app.slice(app.indexOf("export function App()")), /^[^]{0,200}wirePanelCommands\(\);/, "App listens from its first line");
+  assert.doesNotMatch(src("./view.tsx"), /wirePanelCommands\(/, "no view registers the listener when it mounts");
+  // With no view mounted at all, a command is kept: the panel is open in the store for when the views come.
+  p.resetPanels();
+  p.wirePanelCommands();
+  fire({ data: { t: "panel", section: "memory" } });
+  assert.deepEqual([p.panel.open, p.panel.section], [true, "memory"]);
+  p.closePanel();
+});

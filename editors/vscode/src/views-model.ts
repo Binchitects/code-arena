@@ -104,7 +104,7 @@ function named(v: unknown): Named | null {
 export const MODES = ["ask", "auto-edit", "plan", "yolo"] as const;
 
 /** The messages that start a model request; none is written to the driver while a project is held. */
-export const REQUEST_TYPES = new Set(["send", "again", "goal_set", "goal_resume", "goal_next", "plan_review"]);
+export const REQUEST_TYPES = new Set(["send", "again", "goal_set", "goal_resume", "goal_next", "plan_review", "loop_add"]);
 
 /** Said when a request is not sent for want of a project. */
 export const GATE_TEXT = "Choose an Arena project first. Nothing is asked of Arena's models until this session is in one.";

@@ -82,8 +82,8 @@ export function pluginsPendingOf(m: unknown): PluginPending[] {
   return out;
 }
 
-/** Enabling a plugin trusts it as it is now. */
-export const pluginTrustMessage = (name: string): Record<string, unknown> => ({ type: "plugin_set", name, on: true });
+/** Enabling a plugin trusts it; with `hash`, only if its folder is still the one that was shown (the driver says if not). */
+export const pluginTrustMessage = (name: string, hash = ""): Record<string, unknown> => (hash ? { type: "plugin_set", name, on: true, hash } : { type: "plugin_set", name, on: true });
 
 /** What says a thing was shown and put off: the hooks by their digest, a plugin by its name and hash. */
 export const hooksKey = (p: HooksPending): string => `hooks:${p.digest}`;

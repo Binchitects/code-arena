@@ -41,7 +41,7 @@ The hours are looked at first, then the changes, then the command, so a command 
 | `--holiday 2026-12-25` (repeat it) | not on that day. `03-21` is every year, `2027-03-20..2027-03-24` a span. The days are the ones written in the schedule: no calendar is fetched, and Jalali dates are not read. |
 | `--power ac` or `--power battery` | when the computer is plugged in, or on battery. |
 | `--idle 10m` | when the keyboard and mouse were left alone that long. |
-| `--if-unmet skip` (default) or `wait` | what a run does when the power or idleness is not as asked (or not known): `skip` makes no run and goes on at the next time, like the other conditions; `wait` leaves it due and looks again at the next look (`schedule due` says `waiting: why`). Windows and holidays always skip. |
+| `--if-unmet skip` (default) or `wait` | what a run does when the power or idleness is not as asked (or not known): `skip` makes no run and goes on at the next time, like the other conditions; `wait` leaves it due and looks again at the next look (`schedule due` says `waiting: why`). Calendar windows (`--window`) and holidays always skip: `wait` applies to power and idleness only. |
 
 Where each is read from, and what is said when it cannot be:
 

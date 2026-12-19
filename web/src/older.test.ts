@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { NO_PAGING, isUnreadableNotice, olderRequest, olderWanted, pagingAfter, pagingOfState, prepend } from "./older.ts";
+import { NO_PAGING, isUnreadableNotice, olderFailed, olderRequest, olderWanted, pagingIdle, pagingAfter, pagingOfState, prepend } from "./older.ts";
 import type { Item } from "./thread.ts";
 
 test("state says how many turns come before the first one shown", () => {
@@ -63,4 +63,15 @@ test("the unreadable-messages notice is told apart", () => {
   assert.equal(isUnreadableNotice("3 messages of this session could not be shown: the rest are."), true);
   assert.equal(isUnreadableNotice("1 message of this session could not be shown: the rest are."), true);
   assert.equal(isUnreadableNotice("Compacted."), false);
+});
+
+test("a request nobody answers is let go: the same turns may be asked for again", () => {
+  const asked = { earlier: 5, first: 6, loading: true };
+  assert.deepEqual(pagingIdle(asked), { earlier: 5, first: 6, loading: false });
+  assert.deepEqual(olderRequest(pagingIdle(asked)), { type: "older", before_turn: 6 });
+  const idle = { earlier: 5, first: 6, loading: false };
+  assert.equal(pagingIdle(idle), idle);
+  assert.equal(olderFailed({ type: "older", error: "no", before_turn: 6 }), true);
+  assert.equal(olderFailed({ type: "older", messages: [] }), false);
+  assert.equal(olderFailed(null), false);
 });

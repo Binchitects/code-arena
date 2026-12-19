@@ -160,7 +160,9 @@ The page (`web/src`, in the browser and inside the extension's webview) handles 
 - `older{before_turn}`: sent with the `first_turn` the page holds when the person scrolls to the top or presses Show
   earlier messages; the reply is taken only if its `before_turn` is still the page's first turn. `state{earlier,
   first_turn}` says how many turns come before. The driver's "N messages could not be shown" notice, said while earlier
-  turns are asked for, is put at the start of that page.
+  turns are asked for, is put at the start of that page. A reply may carry an optional `error` (no `messages`): the
+  turns could not be read; the page lets go and may ask again. A page that gets no reply stops waiting after 15 seconds
+  and when the connection is lost or comes back.
 - `account`, `sign_in{url, user, password}`, `sign_in_code{code}`, `sign_out`, `providers`, `provider_add{name, url?,
   kind?, api_key?}`, `provider_remove{name}`. There is no device-code flow: Arena's sign-in is a password, then a
   second-factor code when the account has one. A password, a code and a key are read from their field when the line is
@@ -170,7 +172,10 @@ The page (`web/src`, in the browser and inside the extension's webview) handles 
   Manage opens the folder's question, whose first answer is "Not now". The page does not ask the question on its own, and
   never maps the editor's own Workspace Trust to this one. `hooks` (with `waiting` and `digest`) and
   `hooks_trust{digest}`: the hooks and the scripts they run are listed with the digest they were listed with, and only
-  those are trusted. `plugins` and `plugin_set{name, on: true}` for a plugin that is not as it was trusted.
+  those are trusted. `plugins` and `plugin_set{name, on: true, hash?}` for a plugin that is not as it was trusted. `hash` is optional: the folder hash the
+  person was shown. When it is there and the plugin's folder hashes to something else now, the driver does not trust or
+  turn on anything and answers with words that say the plugin changed since it was shown and to look at it again; without
+  it, a trust is of the folder as it is (as before).
 
 Two fields are added to the `plugins` items, optional, said for a plugin in force (`on`): `trust` (`"trusted"`,
 `"never"` or `"changed"`: whether the plugin's folder is as the person trusted it; its hooks and MCP servers run only

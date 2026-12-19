@@ -45,6 +45,8 @@ test("state and status say the project rule; a driver that says nothing of it ne
   assert.equal(m.held, true);
   assert.equal(m.gateRefusal("send"), GATE_TEXT);
   assert.equal(m.gateRefusal("again"), GATE_TEXT);
+  for (const t of ["loop_add", "goal_resume", "goal_next", "goal_set", "plan_review"]) assert.equal(m.gateRefusal(t), GATE_TEXT, t);
+  assert.equal(m.gateRefusal("loop_stop"), null);
   assert.equal(m.gateRefusal("stop"), null, "only a request for an answer is held");
   assert.equal(m.gateRefusal("sessions"), null);
   u = m.apply(face({ type: "status", mode: "plan", running: false, project: { needed: true, held: false, current: { id: "p1", name: "Payments" } } }));

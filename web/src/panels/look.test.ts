@@ -64,8 +64,9 @@ test("the footer's More menu is a menu button of the page, named, and the host's
   const view = read("view.tsx");
   assert.match(view, /aria-haspopup="menu"/);
   assert.match(view, /aria-label="More"/);
-  assert.match(view, /wirePanelCommands/);
+  assert.match(view, /aria-modal="true"/);
   const app = readFileSync(new URL("../app.tsx", import.meta.url), "utf8");
+  assert.match(app, /wirePanelCommands\(\)/);
   assert.match(app, /<MoreButton \/>/);
   assert.match(app, /<PanelsHost \/>/);
 });

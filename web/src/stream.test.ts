@@ -107,3 +107,26 @@ test("a question waiting on a call keeps its call when earlier turns are put bef
   assert.deepEqual(moved, [place[0] + 2, place[1]]);
   assert.equal(s.items[moved[0]].kind, "assistant");
 });
+
+test("earlier turns that are never answered stop loading after the wait, on a failed reply and on a new connection", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  s.onMessage({ type: "state", running: false, earlier: 4, first_turn: 5, messages: turn(5, "e") });
+  assert.equal(s.askEarlier(), true);
+  assert.equal(s.paging().loading, true);
+  t.mock.timers.tick(14_000);
+  assert.equal(s.paging().loading, true, "still within the wait");
+  t.mock.timers.tick(2_000);
+  assert.deepEqual(s.paging(), { earlier: 4, first: 5, loading: false });
+  // It can be asked again, and a reply that says it failed lets go too, keeping the thread as it is.
+  assert.equal(s.askEarlier(), true);
+  const n = s.items.length;
+  s.onMessage({ type: "older", before_turn: 5, messages: [], error: "The earlier messages could not be read just now." });
+  assert.deepEqual(s.paging(), { earlier: 4, first: 5, loading: false });
+  assert.equal(s.items.length, n);
+  // The connection dropped and came back (the host says so): nothing waits for a reply that will not come.
+  assert.equal(s.askEarlier(), true);
+  fire({ data: { t: "status", state: "dropped", text: "" } });
+  assert.equal(s.paging().loading, false);
+  fire({ data: { t: "status", state: "ready", text: "" } });
+  t.mock.timers.reset();
+});

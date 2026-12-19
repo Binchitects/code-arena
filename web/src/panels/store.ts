@@ -39,6 +39,8 @@ export function take(m: any): void {
   // What the person changed shows in the section it was changed in, with the driver's own words.
   if (m.type === "settings" && panel.section === "settings") refresh("settings");
   else if (m.type === "skill_made" && !m.error) refresh("skills");
+  // The driver answers the built-in switch with `setting_kept` and `settings`, not with a skills push: ask again.
+  else if (m.type === "setting_kept" && m.key === "skills.builtIn" && panel.section === "skills") refresh("skills");
 }
 
 function hear(): void {
