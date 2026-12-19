@@ -228,12 +228,31 @@ jobs:
   dependencies:
     name: Dependencies
     runs-on: ubuntu-24.04
+    env:
+      # The version of cargo-deny; change it here to update it (the cache key follows).
+      CARGO_DENY_VERSION: "0.18.5"
     # Advisories, licences, bans and sources (deny.toml; docs/supply-chain.md). Not blocking until it has run green once:
     # the configuration was written without running cargo-deny. After the first green run, delete the next line so that
     # a finding fails the job.
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      # Not the project's Docker action: it runs in a musl container where rustup reads rust-toolchain.toml and fails
+      # with "toolchain '1.100.0-x86_64-unknown-linux-musl' is not installed". Here the runner's own rustup installs the
+      # toolchain named in rust-toolchain.toml, and cargo-deny is installed at a pinned version and cached by that version.
+      - name: Toolchain (rust-toolchain.toml)
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal --no-self-update
+          rustup default "$toolchain"
+      - name: cargo-deny (cached)
+        id: deny-cache
+        uses: actions/cache@v4
         with:
-          command: check
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-${{ runner.os }}-${{ env.CARGO_DENY_VERSION }}
+      - name: Install cargo-deny
+        if: steps.deny-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked
+      - name: cargo deny check
+        run: cargo deny --locked check --show-stats
