@@ -1,0 +1,8 @@
+# Created by scripts/package-manifests.sh from packaging/winget/. Schema 1.10.0.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json
+
+PackageIdentifier: Binchitects.CodeArena
+PackageVersion: "@VERSION@"
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.10.0

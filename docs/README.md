@@ -13,6 +13,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [app-sources.md](app-sources.md) | Using the sign-in of a provider's own app as a chat's source |
 | [stats.md](stats.md) | The speed, time and token numbers, the live line, the Metrics view and the exports |
 | [trust.md](trust.md) | What stays on this machine |
+| [install.md](install.md) | Every way to install: the script, winget, apt, dnf, Homebrew, Scoop, Chocolatey, the AUR, Nix, cargo |
 | [import-legacy.md](import-legacy.md) | Bringing the chats of the older .NET Code Arena over: the command, the offer, what comes across |
 
 ## Building on Code Arena
@@ -27,6 +28,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | Page | What it is |
 |---|---|
 | [releasing.md](releasing.md) | The versions to bump, what a release holds and how it is signed and published |
+| [packaging-owner-steps.md](packaging-owner-steps.md) | What only the owner can do for each package manager: accounts, the tap, keys, hosting, with the commands |
 | [downloads.md](downloads.md) | Downloads a milestone needs, with sizes, listed so that each can be asked for first |
 
 ## Measurements

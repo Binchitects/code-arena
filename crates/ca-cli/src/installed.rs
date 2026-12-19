@@ -1,0 +1,230 @@
+//! How this Code Arena was installed, told from where its program is: by a package manager (apt, dnf, pacman,
+//! Homebrew, winget, Scoop, Chocolatey, Nix), by `install.sh` or `install.ps1`, by `cargo install`, from an archive
+//! unpacked by hand, or run from a build folder. A package manager owns the files it installed: Code Arena must not
+//! replace them behind its back, so the updater refuses and says which command updates it.
+
+use std::path::Path;
+
+/// The file a Linux package (.deb, .rpm, the AUR's) puts at `/usr/share/code-arena/installed-by`, holding the
+/// manager's short name (`apt`, `dnf`, `pacman`), so that a program in `/usr/bin` can say which one owns it.
+pub const MARKER: &str = "/usr/share/code-arena/installed-by";
+
+/// The package manager that owns the program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Manager {
+    Apt,
+    Dnf,
+    Pacman,
+    Homebrew,
+    Winget,
+    Scoop,
+    Chocolatey,
+    Nix,
+    /// A program in `/usr/bin` that no marker names: some system package.
+    System,
+}
+
+impl Manager {
+    /// The name said to a person.
+    pub fn name(self) -> &'static str {
+        match self {
+            Manager::Apt => "apt",
+            Manager::Dnf => "dnf",
+            Manager::Pacman => "pacman (the AUR)",
+            Manager::Homebrew => "Homebrew",
+            Manager::Winget => "winget",
+            Manager::Scoop => "Scoop",
+            Manager::Chocolatey => "Chocolatey",
+            Manager::Nix => "Nix",
+            Manager::System => "your system's package manager",
+        }
+    }
+
+    /// The command that brings it up to date.
+    pub fn update_command(self) -> &'static str {
+        match self {
+            Manager::Apt => "sudo apt update && sudo apt install --only-upgrade code-arena",
+            Manager::Dnf => "sudo dnf upgrade code-arena",
+            Manager::Pacman => "yay -Syu code-arena-bin (or your AUR helper's equivalent)",
+            Manager::Homebrew => "brew upgrade code-arena",
+            Manager::Winget => "winget upgrade Binchitects.CodeArena",
+            Manager::Scoop => "scoop update code-arena",
+            Manager::Chocolatey => "choco upgrade code-arena",
+            Manager::Nix => "nix profile upgrade code-arena (or update the package in your Nix configuration)",
+            Manager::System => "the package manager that installed it",
+        }
+    }
+
+    fn of_marker(text: &str) -> Manager {
+        match text.trim() {
+            "apt" => Manager::Apt,
+            "dnf" => Manager::Dnf,
+            "pacman" => Manager::Pacman,
+            _ => Manager::System,
+        }
+    }
+}
+
+/// How this program got here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    Package(Manager),
+    /// `install.sh` or `install.ps1` (or `CODE_ARENA_INSTALL_DIR`).
+    Script,
+    Cargo,
+    /// Run from a cargo build folder.
+    Build,
+    /// Unpacked from a release archive by hand, or put anywhere else.
+    Archive,
+}
+
+impl Way {
+    /// A line for `--version`, `version` and `doctor`.
+    pub fn describe(self) -> String {
+        match self {
+            Way::Package(m) => format!("installed by {}; update it with: {}", m.name(), m.update_command()),
+            Way::Script => "installed by the install script; update it with: code-arena update".into(),
+            Way::Cargo => "installed by cargo install; update it with: cargo install --git \
+                 https://github.com/Binchitects/code-arena --locked --force ca-cli"
+                .into(),
+            Way::Build => "run from a build folder; build it again to update it".into(),
+            Way::Archive => "installed from an archive; update it with: code-arena update".into(),
+        }
+    }
+
+    /// The package manager that owns the program, if one does.
+    pub fn manager(self) -> Option<Manager> {
+        match self {
+            Way::Package(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    /// What the updater says instead of replacing a package manager's file.
+    pub fn refusal(self) -> Option<String> {
+        self.manager().map(|m| {
+            format!(
+                "Code Arena was installed by {}, which owns its files: nothing changed. Update it with: {}",
+                m.name(),
+                m.update_command()
+            )
+        })
+    }
+}
+
+/// How the program at `exe` was installed. `install_dir` is `CODE_ARENA_INSTALL_DIR`; `marker` reads a file's text.
+/// Pure: the caller passes the system's answers, so every case is tested on any system.
+pub fn detect(exe: &Path, install_dir: Option<&str>, marker: &dyn Fn(&str) -> Option<String>) -> Way {
+    let lower = exe.to_string_lossy().replace('\\', "/").to_lowercase();
+    let has = |part: &str| lower.contains(part);
+    if crate::log::built_here(exe) {
+        return Way::Build;
+    }
+    if has("/nix/store/") {
+        return Way::Package(Manager::Nix);
+    }
+    if has("/cellar/") || lower.starts_with("/opt/homebrew/") || lower.starts_with("/home/linuxbrew/.linuxbrew/") {
+        return Way::Package(Manager::Homebrew);
+    }
+    if has("/scoop/apps/") || has("/scoop/shims/") {
+        return Way::Package(Manager::Scoop);
+    }
+    if has("/chocolatey/lib/") || has("/chocolatey/bin/") {
+        return Way::Package(Manager::Chocolatey);
+    }
+    if has("/winget/packages/") || has("/winget/links/") {
+        return Way::Package(Manager::Winget);
+    }
+    if has("/.cargo/bin/") {
+        return Way::Cargo;
+    }
+    let own =
+        install_dir.map(|d| d.trim().replace('\\', "/").trim_end_matches('/').to_lowercase()).filter(|d| !d.is_empty());
+    if has("/.code-arena/bin/")
+        || has("/programs/code-arena/")
+        || own.is_some_and(|d| lower.starts_with(&format!("{d}/")))
+    {
+        return Way::Script;
+    }
+    if lower.starts_with("/usr/bin/") {
+        return Way::Package(marker(MARKER).map_or(Manager::System, |t| Manager::of_marker(&t)));
+    }
+    Way::Archive
+}
+
+/// How the running program was installed.
+pub fn current() -> Way {
+    let Some(exe) = crate::ide_update::own_exe() else { return Way::Archive };
+    let dir = std::env::var("CODE_ARENA_INSTALL_DIR").ok();
+    detect(&exe, dir.as_deref(), &|p| std::fs::read_to_string(p).ok())
+}
+
+/// The first lines `--version` prints: the version, then how it was installed.
+pub fn version_text() -> String {
+    format!("code-arena {}\n{}", ca_core::VERSION, current().describe())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn way(exe: &str, dir: Option<&str>, marker: Option<&str>) -> Way {
+        detect(&PathBuf::from(exe), dir, &|_| marker.map(str::to_string))
+    }
+
+    #[test]
+    fn each_package_manager_is_known_by_its_path() {
+        let p = Way::Package;
+        assert_eq!(way("/nix/store/abc-code-arena-2.1.0/bin/code-arena", None, None), p(Manager::Nix));
+        assert_eq!(way("/opt/homebrew/Cellar/code-arena/2.1.0/bin/code-arena", None, None), p(Manager::Homebrew));
+        assert_eq!(way("/home/linuxbrew/.linuxbrew/bin/code-arena", None, None), p(Manager::Homebrew));
+        assert_eq!(way("/usr/local/Cellar/code-arena/2.1.0/bin/code-arena", None, None), p(Manager::Homebrew));
+        assert_eq!(way(r"C:\Users\a\scoop\apps\code-arena\current\code-arena.exe", None, None), p(Manager::Scoop));
+        assert_eq!(
+            way(r"C:\ProgramData\chocolatey\lib\code-arena\tools\code-arena.exe", None, None),
+            p(Manager::Chocolatey)
+        );
+        assert_eq!(
+            way(
+                r"C:\Users\a\AppData\Local\Microsoft\WinGet\Packages\Binchitects.CodeArena_x\code-arena.exe",
+                None,
+                None
+            ),
+            p(Manager::Winget)
+        );
+    }
+
+    #[test]
+    fn usr_bin_is_the_manager_the_marker_names() {
+        assert_eq!(way("/usr/bin/code-arena", None, Some("apt\n")), Way::Package(Manager::Apt));
+        assert_eq!(way("/usr/bin/code-arena", None, Some("dnf")), Way::Package(Manager::Dnf));
+        assert_eq!(way("/usr/bin/code-arena", None, Some("pacman")), Way::Package(Manager::Pacman));
+        assert_eq!(way("/usr/bin/code-arena", None, None), Way::Package(Manager::System));
+        assert_eq!(way("/usr/bin/code-arena", None, Some("unknown")), Way::Package(Manager::System));
+    }
+
+    #[test]
+    fn the_scripts_cargo_archives_and_builds_are_not_packages() {
+        assert_eq!(way("/home/a/.code-arena/bin/code-arena", None, None), Way::Script);
+        assert_eq!(way(r"C:\Users\a\AppData\Local\Programs\code-arena\code-arena.exe", None, None), Way::Script);
+        assert_eq!(way("/srv/tools/code-arena", Some("/srv/tools"), None), Way::Script);
+        assert_eq!(way("/srv/tools/code-arena", Some("/srv/tools/"), None), Way::Script);
+        assert_eq!(way("/srv/tools/code-arena", Some(""), None), Way::Archive);
+        assert_eq!(way("/home/a/.cargo/bin/code-arena", None, None), Way::Cargo);
+        assert_eq!(way("/work/target/release/code-arena", None, None), Way::Build);
+        assert_eq!(way("/usr/local/bin/code-arena", None, Some("apt")), Way::Archive, "only /usr/bin is a package's");
+        assert_eq!(way("/home/a/Downloads/code-arena-2.1.0/code-arena", None, None), Way::Archive);
+    }
+
+    #[test]
+    fn a_package_refuses_the_updater_with_the_managers_command() {
+        let said = way("/usr/bin/code-arena", None, Some("apt")).refusal().expect("refused");
+        assert!(said.contains("sudo apt update") && said.contains("nothing changed"), "{said}");
+        assert!(way("/home/a/.code-arena/bin/code-arena", None, None).refusal().is_none());
+        assert!(way("/x/code-arena", None, None).refusal().is_none());
+        let brew = way("/opt/homebrew/bin/code-arena", None, None).describe();
+        assert!(brew.contains("Homebrew") && brew.contains("brew upgrade code-arena"), "{brew}");
+        assert!(Way::Script.describe().contains("code-arena update"));
+    }
+}

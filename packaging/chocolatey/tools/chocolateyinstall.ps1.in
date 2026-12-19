@@ -1,0 +1,25 @@
+$ErrorActionPreference = 'Stop'
+
+$toolsDir = "$(Split-Path -Parent $MyInvocation.MyCommand.Definition)"
+$version = '@VERSION@'
+$base = "https://github.com/Binchitects/code-arena/releases/download/v$version"
+
+# arm64 Windows takes the arm64 build; every other 64-bit one the x64 build.
+if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') {
+  $url = "$base/code-arena-$version-win-arm64.zip"
+  $checksum = '@SHA256_WIN_ARM64@'
+} else {
+  $url = "$base/code-arena-$version-win-x64.zip"
+  $checksum = '@SHA256_WIN_X64@'
+}
+
+$packageArgs = @{
+  packageName   = $env:ChocolateyPackageName
+  unzipLocation = $toolsDir
+  url64bit      = $url
+  checksum64    = $checksum
+  checksumType64 = 'sha256'
+}
+
+# Unpacked into tools\; Chocolatey shims the .exe files it finds there, so `code-arena` is on PATH.
+Install-ChocolateyZipPackage @packageArgs

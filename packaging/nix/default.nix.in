@@ -1,0 +1,59 @@
+# Code Arena's prebuilt release, for Nix. Made by scripts/package-manifests.sh from packaging/nix/default.nix.in.
+# Linux takes the static builds (no autoPatchelf needed: nothing to link); macOS the signed-by-nobody ones as they are.
+#
+#   nix-build -E 'with import <nixpkgs> {}; callPackage ./default.nix {}'
+#   nix profile install -f ./default.nix       (or the flake.nix beside this file: nix profile install .)
+{ lib, stdenvNoCC, fetchurl }:
+
+let
+  version = "@VERSION@";
+  base = "https://github.com/Binchitects/code-arena/releases/download/v${version}";
+  sources = {
+    x86_64-linux = {
+      url = "${base}/code-arena-${version}-linux-x64-static.tar.gz";
+      hash = "@SRI_LINUX_X64_STATIC@";
+    };
+    aarch64-linux = {
+      url = "${base}/code-arena-${version}-linux-arm64-static.tar.gz";
+      hash = "@SRI_LINUX_ARM64_STATIC@";
+    };
+    x86_64-darwin = {
+      url = "${base}/code-arena-${version}-osx-x64.tar.gz";
+      hash = "@SRI_OSX_X64@";
+    };
+    aarch64-darwin = {
+      url = "${base}/code-arena-${version}-osx-arm64.tar.gz";
+      hash = "@SRI_OSX_ARM64@";
+    };
+  };
+  source = sources.${stdenvNoCC.hostPlatform.system}
+    or (throw "code-arena: no prebuilt release for ${stdenvNoCC.hostPlatform.system}");
+in
+stdenvNoCC.mkDerivation {
+  pname = "code-arena";
+  inherit version;
+
+  src = fetchurl { inherit (source) url hash; };
+
+  # The archive holds one folder (code-arena-VERSION-RID): Nix unpacks into it.
+  dontConfigure = true;
+  dontBuild = true;
+  dontStrip = true;
+
+  installPhase = ''
+    runHook preInstall
+    install -Dm755 code-arena $out/bin/code-arena
+    if [ -f code-arena-ide ]; then install -Dm755 code-arena-ide $out/bin/code-arena-ide; fi
+    install -Dm644 LICENSE $out/share/licenses/code-arena/LICENSE
+    runHook postInstall
+  '';
+
+  meta = {
+    description = "Farzan Arena's coding agent, for the terminal and an IDE";
+    homepage = "https://github.com/Binchitects/code-arena";
+    license = lib.licenses.mit;
+    mainProgram = "code-arena";
+    platforms = builtins.attrNames sources;
+    sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
+  };
+}

@@ -1,0 +1,27 @@
+# Created by scripts/package-manifests.sh from packaging/winget/. Schema 1.10.0.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+
+PackageIdentifier: Binchitects.CodeArena
+PackageVersion: "@VERSION@"
+PackageLocale: en-US
+Publisher: Binchitects
+PublisherUrl: https://github.com/Binchitects
+PublisherSupportUrl: https://github.com/Binchitects/code-arena/issues
+Author: Binchitects
+PackageName: Code Arena
+PackageUrl: https://github.com/Binchitects/code-arena
+License: MIT
+LicenseUrl: https://github.com/Binchitects/code-arena/blob/v@VERSION@/LICENSE
+Copyright: Copyright (c) Binchitects
+ShortDescription: Farzan Arena's coding agent, for the terminal and an IDE.
+Description: Code Arena is Farzan Arena's coding agent, written in Rust. One program gives a terminal agent and an IDE, for Windows, Linux and macOS, and works with every Farzan Arena server from 8.0 on.
+Moniker: code-arena
+Tags:
+  - agent
+  - ai
+  - cli
+  - coding
+  - ide
+ReleaseNotesUrl: https://github.com/Binchitects/code-arena/releases/tag/v@VERSION@
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

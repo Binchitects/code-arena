@@ -1,0 +1,3 @@
+$ErrorActionPreference = 'Stop'
+# The unpacked files are in the package's tools folder, which Chocolatey removes with the package (and their shims).
+# Code Arena's own settings (%APPDATA%\code-arena) are the person's and stay.

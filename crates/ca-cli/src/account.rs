@@ -388,6 +388,7 @@ pub async fn doctor_to(
     say(format!("  settings  {}", app.paths.config.display()));
     say(format!("  data      {}", app.paths.data.display()));
     say(format!("  edition   {}", app.edition().name()));
+    say(format!("  install   {}", crate::installed::current().describe()));
     say(format!("\n{}", ui.bold("This folder's set-up (skills, sub-agents, commands, instructions)")));
     say(format!("  {}", folder.display()));
     match set_up(app, folder, live) {

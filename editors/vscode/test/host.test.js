@@ -88,6 +88,8 @@ test("the hello carries the CLI's version, protocol 2, client vscode, can contex
   assert.deepEqual(JSON.parse(P.helloLine("1.2.3")), { type: "remote_hello", protocol: 2, version: "1.2.3", client: "vscode", can: ["context", "diff", "open"] });
   assert.equal(P.parseVersion("code-arena 1.8.0\n"), "1.8.0");
   assert.equal(P.parseVersion("junk\ncode-arena v1.8.0-rc.1"), "1.8.0-rc.1");
+  assert.equal(P.parseVersion("code-arena 2.1.0\ninstalled by apt; update it with: sudo apt update && sudo apt install --only-upgrade code-arena\n"), "2.1.0");
+  assert.equal(P.parseVersion("code-arena 2.1.0\ninstalled by the install script; update it with: code-arena update"), "2.1.0");
   assert.equal(P.parseVersion("nothing here"), null);
   assert.equal(P.parseVersion(""), null);
 });

@@ -1,0 +1,2 @@
+MIT License. The full text is the LICENSE file of https://github.com/Binchitects/code-arena (the same licence for
+every release). The release's own archive carries it too.

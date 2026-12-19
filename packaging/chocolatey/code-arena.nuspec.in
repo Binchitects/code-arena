@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>code-arena</id>
+    <version>@VERSION@</version>
+    <title>Code Arena</title>
+    <authors>Binchitects</authors>
+    <owners>Binchitects</owners>
+    <projectUrl>https://github.com/Binchitects/code-arena</projectUrl>
+    <packageSourceUrl>https://github.com/Binchitects/code-arena/tree/main/packaging/chocolatey</packageSourceUrl>
+    <projectSourceUrl>https://github.com/Binchitects/code-arena</projectSourceUrl>
+    <bugTrackerUrl>https://github.com/Binchitects/code-arena/issues</bugTrackerUrl>
+    <licenseUrl>https://github.com/Binchitects/code-arena/blob/v@VERSION@/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <releaseNotes>https://github.com/Binchitects/code-arena/releases/tag/v@VERSION@</releaseNotes>
+    <tags>code-arena agent ai cli coding ide</tags>
+    <summary>Farzan Arena's coding agent, for the terminal and an IDE.</summary>
+    <description>Code Arena is Farzan Arena's coding agent, written in Rust: one program for the terminal and an IDE, working with every Farzan Arena server from 8.0 on.
+
+The package downloads the release's archive from GitHub (x64 or arm64), checks it against the SHA-256 in the package, and Chocolatey puts `code-arena` on your PATH. Update it with `choco upgrade code-arena`.</description>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>

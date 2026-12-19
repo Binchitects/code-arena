@@ -1,0 +1,34 @@
+# Maintainer: Code Arena Packagers <packagers@example.invalid>
+# Made by scripts/package-manifests.sh from packaging/aur/PKGBUILD.in: the release's prebuilt program, nothing built here.
+pkgname=code-arena-bin
+_name=code-arena
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Farzan Arena's coding agent, for the terminal and an IDE (prebuilt release)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Binchitects/code-arena"
+license=('MIT')
+depends=('glibc' 'gcc-libs')
+optdepends=('vulkan-icd-loader: the window of the IDE (code-arena ide)')
+provides=("$_name=$pkgver")
+conflicts=("$_name")
+options=('!strip' '!debug')
+source_x86_64=("$_name-$pkgver-linux-x64.tar.gz::$url/releases/download/v$pkgver/$_name-$pkgver-linux-x64.tar.gz")
+source_aarch64=("$_name-$pkgver-linux-arm64.tar.gz::$url/releases/download/v$pkgver/$_name-$pkgver-linux-arm64.tar.gz")
+sha256sums_x86_64=('@SHA256_LINUX_X64@')
+sha256sums_aarch64=('@SHA256_LINUX_ARM64@')
+
+package() {
+  case "$CARCH" in
+    x86_64) _rid=linux-x64 ;;
+    aarch64) _rid=linux-arm64 ;;
+  esac
+  cd "$srcdir/$_name-$pkgver-$_rid"
+  install -Dm755 code-arena "$pkgdir/usr/bin/code-arena"
+  [ -f code-arena-ide ] && install -Dm755 code-arena-ide "$pkgdir/usr/bin/code-arena-ide"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.txt "$pkgdir/usr/share/doc/$pkgname/README.txt"
+  # Says to the program that pacman owns it: its updater names the AUR helper and does not replace the file.
+  install -d "$pkgdir/usr/share/code-arena"
+  echo pacman > "$pkgdir/usr/share/code-arena/installed-by"
+}

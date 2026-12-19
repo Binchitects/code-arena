@@ -242,6 +242,20 @@ fn version_names_the_licence_and_the_source() {
     assert!(s.starts_with(&format!("Code Arena {} (MIT licence)", env!("CARGO_PKG_VERSION"))), "{s}");
 }
 
+#[test]
+fn version_flag_and_doctor_say_how_it_was_installed() {
+    let home = tempfile::tempdir().expect("home");
+    let out = code_arena(home.path()).arg("--version").output().expect("runs");
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.starts_with(&format!("code-arena {}\n", env!("CARGO_PKG_VERSION"))), "{s}");
+    // The test program runs from a build folder.
+    assert!(s.contains("run from a build folder"), "{s}");
+    let out = code_arena(home.path()).arg("version").output().expect("runs");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("run from a build folder"));
+    let out = code_arena(home.path()).arg("doctor").output().expect("runs");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("install   run from a build folder"));
+}
+
 /// A model that answers every request the same, and keeps what each request held.
 struct Echo(std::sync::Arc<std::sync::Mutex<Vec<Value>>>);
 

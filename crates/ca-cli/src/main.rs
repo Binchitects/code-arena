@@ -66,6 +66,7 @@ mod ide_vm;
 mod import;
 mod import_legacy;
 mod index_cli;
+mod installed;
 // What a native launch claims is not built into an IDE served only to a browser.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 mod instance;
@@ -353,6 +354,11 @@ fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == ide_media::native::CHILD) {
         std::process::exit(ide_media::native::child(&args[1..]));
+    }
+    // `--version` also says how this Code Arena was installed (a package manager, the script, cargo ...).
+    if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
+        println!("{}", installed::version_text());
+        return;
     }
     let cli = Cli::parse();
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
@@ -674,6 +680,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 e => format!(", {} edition", e.name()),
             };
             println!("{} {}{edition} (MIT licence) {}", ca_core::PRODUCT, ca_core::VERSION, ca_core::SOURCE);
+            println!("{}", installed::current().describe());
             Ok(0)
         }
         Some(Command::Chat { prompt }) => chat(&mut app, &cli_opts(&cli_common), prompt, &cli_common).await,

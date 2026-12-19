@@ -1,0 +1,16 @@
+VERIFICATION
+
+This package holds no program: chocolateyinstall.ps1 downloads it from the project's GitHub release.
+
+Verify it by hand:
+
+1. Download the archive for your system from
+   https://github.com/Binchitects/code-arena/releases/tag/v@VERSION@
+   (code-arena-@VERSION@-win-x64.zip, or code-arena-@VERSION@-win-arm64.zip on Windows on ARM).
+2. Get its SHA-256: PowerShell: Get-FileHash .\code-arena-@VERSION@-win-x64.zip -Algorithm SHA256
+3. Compare it with the release's SHA256SUMS (on the same page) and with the value in tools\chocolateyinstall.ps1:
+
+   code-arena-@VERSION@-win-x64.zip    @SHA256_WIN_X64@
+   code-arena-@VERSION@-win-arm64.zip  @SHA256_WIN_ARM64@
+
+The licence is in LICENSE.txt (MIT).

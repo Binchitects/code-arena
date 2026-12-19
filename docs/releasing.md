@@ -24,6 +24,30 @@ that constant only when the extension needs a newer driver.
   and no installer or updater takes it for a Code Arena package (`scripts/install-test.sh` has it in its made-up
   release).
 - `install.sh`, `install.ps1`, `SHA256SUMS`, `SHA256SUMS.sig`.
+- The package-manager assets, made by the `packages` job from the archives (no compiling), each listed in `SHA256SUMS`
+  and so signed with it:
+  `code-arena_VERSION_amd64.deb`, `code-arena_VERSION_arm64.deb` (`scripts/build-deb.sh`),
+  `code-arena-VERSION-1.x86_64.rpm`, `code-arena-VERSION-1.aarch64.rpm` (`scripts/build-rpm.sh`) and
+  `code-arena-packaging-VERSION.tar.gz` (`scripts/package-manifests.sh`: the manifests for winget, Homebrew, Scoop,
+  Chocolatey, the AUR, Nix, the rpm spec and the dnf repo file, with the archives' hashes filled in).
+  None of these names is a program archive's (`code-arena-VERSION-RID.tar.gz`), so no installer or updater takes one for it.
+
+### The asset list, exactly (18 assets from 2.1.0; 13 before)
+
+| Asset | Count |
+| --- | --- |
+| `code-arena-VERSION-{linux-x64,linux-arm64,linux-x64-static,linux-arm64-static,osx-x64,osx-arm64}.tar.gz` | 6 |
+| `code-arena-VERSION-{win-x64,win-arm64}.zip` | 2 |
+| `code-arena-vscode-VERSION.vsix` | 1 |
+| `install.sh`, `install.ps1` | 2 |
+| `SHA256SUMS`, `SHA256SUMS.sig` (the signature only once a key is set) | 2 |
+| `code-arena_VERSION_amd64.deb`, `code-arena_VERSION_arm64.deb` | 2 |
+| `code-arena-VERSION-1.x86_64.rpm`, `code-arena-VERSION-1.aarch64.rpm` | 2 |
+| `code-arena-packaging-VERSION.tar.gz` | 1 |
+
+The `packages` job needs only the `build` jobs and does not stop the release when it fails (an archive missing because
+its system failed to build leaves the package assets out; the programs, installers and the extension are released all
+the same). `SHA256SUMS` is made last, over every `code-arena-*` and `code-arena_*` file and the two install scripts.
 
 The `vsix` job needs no program and no other job: it builds the page and the package once. A system whose build failed
 is missing from the release (its program archive); the extension is not affected. The static Linux builds
@@ -31,6 +55,18 @@ is missing from the release (its program archive); the extension is not affected
 
 Releases up to 1.8.2 had six `code-arena-vscode-VERSION-TARGET.vsix` files; later ones have one, so the asset count
 goes down by five (the program archives, `install.sh`, `install.ps1`, `SHA256SUMS` and `SHA256SUMS.sig` are as they were).
+
+## The package managers
+
+Nothing is pushed to a package manager by the release. `packaging/TOOL/README.md` says how each is updated and submitted,
+`docs/packaging-owner-steps.md` what only the owner can do, and `docs/install.md` what users type. By hand, for a
+release `VERSION` whose archives and `SHA256SUMS` are in `dist/`:
+
+    sh scripts/package-manifests.sh VERSION dist/SHA256SUMS      # dist/packaging/{winget,homebrew,scoop,chocolatey,aur,nix,rpm,...}
+    sh scripts/build-deb.sh VERSION                              # dist/code-arena_VERSION_{amd64,arm64}.deb
+    sh scripts/build-rpm.sh VERSION                              # dist/code-arena-VERSION-1.{x86_64,aarch64}.rpm (needs rpmbuild)
+    sh scripts/build-apt-repo.sh dist apt                        # the apt tree; CODE_ARENA_APT_KEY_ID=... signs it
+    sh scripts/packaging-test.sh                                 # all of it against a made-up release
 
 ## Packages by hand
 

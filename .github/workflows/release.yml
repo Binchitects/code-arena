@@ -109,9 +109,66 @@ jobs:
           path: vsix/*.vsix
           if-no-files-found: error
 
+  # The Linux packages and the package managers' manifests, made from the archives the build jobs made: no compiling.
+  # .deb (amd64, arm64) and .rpm (x86_64, aarch64) from the static Linux archives, and the manifests for winget,
+  # Homebrew, Scoop, Chocolatey, the AUR and Nix rendered with the archives' hashes into one code-arena-packaging-VERSION
+  # tar.gz. A failure here (an archive missing because its system failed to build, say) leaves these assets out of the
+  # release; the programs, the installers and the extension are released all the same. Nothing is published to a
+  # package manager here: docs/packaging-owner-steps.md says what the owner does with these files.
+  packages:
+    name: Linux packages and manifests
+    needs: [build]
+    if: ${{ !cancelled() }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: rpmbuild
+        continue-on-error: true
+        run: sudo apt-get update -qq && sudo apt-get install -y rpm
+      # The .deb files first and apart: a failing rpm build must not take them (or the manifests) with it.
+      - name: The .deb files
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p packages-out
+          sh scripts/build-deb.sh "$version" dist packages-out
+        env:
+          # The repository variable CODE_ARENA_DEB_MAINTAINER ("Name <mail>"), when set.
+          CODE_ARENA_DEB_MAINTAINER: ${{ vars.CODE_ARENA_DEB_MAINTAINER }}
+      - name: The .rpm files
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p packages-out
+          CODE_ARENA_REQUIRE_RPMBUILD=1 sh scripts/build-rpm.sh "$version" dist packages-out
+      # The manifests hold the programs' hashes, which are the archives' own: SHA256SUMS of the release (made later,
+      # with everything in it) lists the same ones.
+      - name: The manifests
+        if: ${{ !cancelled() }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p packages-out
+          (cd dist && sha256sum code-arena-"$version"-*.tar.gz code-arena-"$version"-*.zip) > "$RUNNER_TEMP/archive-sums"
+          PACKAGING_OUT="$PWD/code-arena-packaging-$version" sh scripts/package-manifests.sh "$version" "$RUNNER_TEMP/archive-sums"
+          tar --sort=name --owner=0 --group=0 --numeric-owner -czf "packages-out/code-arena-packaging-$version.tar.gz" "code-arena-packaging-$version"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: packages-linux
+          path: packages-out/*
+          if-no-files-found: warn
+
   release:
     name: GitHub release
-    needs: [build, vsix]
+    needs: [build, vsix, packages]
     # Released with the packages that built, also when a system failed (its package is missing then).
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
@@ -142,6 +199,15 @@ jobs:
           pattern: vsix-*
           path: dist
           merge-multiple: true
+      # The .deb and .rpm files and the manifests' archive (code-arena_VERSION_ARCH.deb, code-arena-VERSION-1.ARCH.rpm,
+      # code-arena-packaging-VERSION.tar.gz): listed in SHA256SUMS and signed with the rest. None of them is a Code
+      # Arena program archive by name, so no installer or updater takes one for it.
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
       # The one-line installers, from the tagged commit: their own lines in SHA256SUMS do not change how a
       # package's line is found (by its file name).
       - name: Install scripts
@@ -151,7 +217,7 @@ jobs:
       - name: The release key in the installers
         run: sh scripts/release-keys.sh stamp keys/release-keys.pem dist/install.sh dist/install.ps1
       - name: Checksums
-        run: cd dist && sha256sum code-arena-* install.sh install.ps1 > SHA256SUMS && cat SHA256SUMS
+        run: cd dist && sha256sum $(ls code-arena-* code-arena_* 2>/dev/null) install.sh install.ps1 > SHA256SUMS && cat SHA256SUMS
       # SHA256SUMS signed into SHA256SUMS.sig with the private key in the repository's secret, then checked with
       # keys/release-keys.pem. With a key there, a missing secret, or one that is not that key's pair, fails the
       # release; with none there, nothing is signed. Made on every run: a re-run uploads with --clobber.
