@@ -6,7 +6,7 @@ pkgbase = code-arena-bin
 	arch = x86_64
 	arch = aarch64
 	license = MIT
-	optdepends = vulkan-icd-loader: the IDE's own window (code-arena ide)
+	optdepends = vulkan-icd-loader: the window of the IDE (code-arena ide)
 	depends = glibc
 	depends = gcc-libs
 	provides = code-arena=@VERSION@

@@ -68,6 +68,7 @@ test("finding the program: where the package managers put it", () => {
     ["Scoop's global shims", win({ SCOOP_GLOBAL: "C:\\ProgramData\\scoop" }), "C:\\ProgramData\\scoop\\shims\\code-arena.exe"],
     ["Chocolatey's shims (ChocolateyInstall)", win({ ChocolateyInstall: "C:\\ProgramData\\chocolatey" }), "C:\\ProgramData\\chocolatey\\bin\\code-arena.exe"],
     ["Chocolatey's shims (ProgramData)", win({ ProgramData: "C:\\ProgramData" }), "C:\\ProgramData\\chocolatey\\bin\\code-arena.exe"],
+    ["winget machine-scope links", win({ ProgramFiles: "C:\\Program Files" }), "C:\\Program Files\\WinGet\\Links\\code-arena.exe"],
     ["Program Files", win({ ProgramFiles: "C:\\Program Files" }), "C:\\Program Files\\code-arena\\code-arena.exe"],
   ];
   for (const [name, env, file] of table) {

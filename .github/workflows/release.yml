@@ -131,25 +131,36 @@ jobs:
           path: dist
           merge-multiple: true
       - name: rpmbuild
+        continue-on-error: true
         run: sudo apt-get update -qq && sudo apt-get install -y rpm
-      - name: The .deb and .rpm files
+      # The .deb files first and apart: a failing rpm build must not take them (or the manifests) with it.
+      - name: The .deb files
         run: |
           version="${GITHUB_REF_NAME#v}"
           mkdir -p packages-out
-          # The maintainer in the .deb files: the repository variable CODE_ARENA_DEB_MAINTAINER ("Name <mail>"), when set.
           sh scripts/build-deb.sh "$version" dist packages-out
-          CODE_ARENA_REQUIRE_RPMBUILD=1 sh scripts/build-rpm.sh "$version" dist packages-out
         env:
+          # The repository variable CODE_ARENA_DEB_MAINTAINER ("Name <mail>"), when set.
           CODE_ARENA_DEB_MAINTAINER: ${{ vars.CODE_ARENA_DEB_MAINTAINER }}
+      - name: The .rpm files
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p packages-out
+          CODE_ARENA_REQUIRE_RPMBUILD=1 sh scripts/build-rpm.sh "$version" dist packages-out
       # The manifests hold the programs' hashes, which are the archives' own: SHA256SUMS of the release (made later,
       # with everything in it) lists the same ones.
       - name: The manifests
+        if: ${{ !cancelled() }}
         run: |
           version="${GITHUB_REF_NAME#v}"
+          mkdir -p packages-out
           (cd dist && sha256sum code-arena-"$version"-*.tar.gz code-arena-"$version"-*.zip) > "$RUNNER_TEMP/archive-sums"
           PACKAGING_OUT="$PWD/code-arena-packaging-$version" sh scripts/package-manifests.sh "$version" "$RUNNER_TEMP/archive-sums"
           tar --sort=name --owner=0 --group=0 --numeric-owner -czf "packages-out/code-arena-packaging-$version.tar.gz" "code-arena-packaging-$version"
       - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
         with:
           name: packages-linux
           path: packages-out/*

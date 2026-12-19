@@ -54,7 +54,7 @@ CI later: a Windows job packs and pushes with the secret `CHOCOLATEY_API_KEY`.
 
 Needs: an account on aur.archlinux.org with an SSH key.
 1. Render; `git clone ssh://aur@aur.archlinux.org/code-arena-bin.git`; copy `PKGBUILD` and `.SRCINFO`; on Arch check
-   with `makepkg -f`, `namcap` and `makepkg --printsrcinfo | diff - .SRCINFO`; commit and `git push`.
+   with `makepkg -f`, `namcap` and `makepkg --printsrcinfo > .SRCINFO`; commit and `git push`.
 CI later: a job pushes with the private SSH key in the secret `AUR_SSH_KEY` (an action such as KSXGitHub/github-actions-deploy-aur does this).
 
 ## 6. apt repository (Debian, Ubuntu)

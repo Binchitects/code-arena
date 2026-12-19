@@ -21,14 +21,21 @@ export function helloLine(version: string, mcp = false): string {
   return JSON.stringify({ type: "remote_hello", protocol: PROTOCOL, version, client: "vscode", can: mcp ? [...CAN, "mcp"] : CAN });
 }
 
-/** Last word of the last non-empty line of `<cli> --version`; null when it does not look like a version. */
+/**
+ * The version `<cli> --version` says: the last word of its `code-arena VERSION` line (a program from 2.1.0 on says
+ * on a second line how it was installed, which must not be taken for it), else of the last non-empty line; null when it
+ * does not look like a version.
+ */
 export function parseVersion(out: string): string | null {
   const lines = out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "");
-  const last = lines[lines.length - 1];
-  if (!last) return null;
-  const words = last.split(/\s+/);
-  const w = words[words.length - 1];
-  return /^v?\d[0-9A-Za-z.+_-]*$/.test(w) ? w.replace(/^v/, "") : null;
+  const of = (line: string | undefined): string | null => {
+    if (!line) return null;
+    const words = line.split(/\s+/);
+    const w = words[words.length - 1];
+    return /^v?\d[0-9A-Za-z.+_-]*$/.test(w) ? w.replace(/^v/, "") : null;
+  };
+  const named = lines.find((l) => /^code-arena\s+v?\d/i.test(l));
+  return of(named) ?? of(lines[lines.length - 1]);
 }
 
 // The driver prefixes lines addressed to a face: {"to_face":N,"type":...}. So the type is looked for in the first

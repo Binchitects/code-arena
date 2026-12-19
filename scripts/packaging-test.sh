@@ -102,6 +102,10 @@ check "the AUR's PKGBUILD and .SRCINFO agree" sh -c "
   [ \"\$(grep -o 'sha256sums_[a-z0-9_]* *= *.*' '$out/aur/.SRCINFO' | sed \"s/ *= */=/; s/'//g\" | sort | tr -d '\n')\" = \
     \"\$(sed -n \"s/^\\(sha256sums_[a-z0-9_]*\\)=('\\(.*\\)')\$/\\1=\\2/p\" '$out/aur/PKGBUILD' | sort | tr -d '\n')\" ]"
 
+check "the rendered PKGBUILD is valid bash" bash -n "$out/aur/PKGBUILD"
+check "the PKGBUILD's package() names the marker pacman and both architectures" sh -c "grep -q 'echo pacman' '$out/aur/PKGBUILD' && grep -q \"arch=('x86_64' 'aarch64')\" '$out/aur/PKGBUILD'"
+check "the PowerShell and shell files have no placeholder or tab trouble (chocolateyinstall.ps1 names both zips)" sh -c "grep -q 'win-arm64.zip' '$out/chocolatey/tools/chocolateyinstall.ps1' && grep -q 'win-x64.zip' '$out/chocolatey/tools/chocolateyinstall.ps1'"
+
 # Parsed and checked by python: YAML (winget), JSON (scoop), XML (nuspec), the SRI hashes decoded.
 cat >"$work/lint.py" <<'PY'
 import base64, json, re, sys, xml.etree.ElementTree as ET

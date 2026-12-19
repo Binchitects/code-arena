@@ -85,8 +85,14 @@ EOF
 printf 'PK vsix universal\n' >"$work/www/lf/code-arena-vscode-1.6.0.vsix"
 # A package of another version in the same SHA256SUMS must not read as a second release version.
 printf 'PK vsix other\n' >"$work/www/lf/code-arena-vscode-9.9.9.vsix"
-(cd "$work/www/lf" && sha256sum code-arena-* >SHA256SUMS)
-cp "$work/www/lf"/code-arena-* "$work/www/crlf/"
+# The package-manager assets of a release (2.1.0 on): .deb, .rpm and the manifests' archive, in SHA256SUMS too.
+printf 'deb\n' >"$work/www/lf/code-arena_1.6.0_amd64.deb"
+printf 'deb\n' >"$work/www/lf/code-arena_1.6.0_arm64.deb"
+printf 'rpm\n' >"$work/www/lf/code-arena-1.6.0-1.x86_64.rpm"
+printf 'rpm\n' >"$work/www/lf/code-arena-1.6.0-1.aarch64.rpm"
+printf 'manifests\n' >"$work/www/lf/code-arena-packaging-1.6.0.tar.gz"
+(cd "$work/www/lf" && sha256sum code-arena-* code-arena_* >SHA256SUMS)
+cp "$work/www/lf"/code-arena-* "$work/www/lf"/code-arena_* "$work/www/crlf/"
 sed 's/$/\r/' "$work/www/lf/SHA256SUMS" >"$work/www/crlf/SHA256SUMS"
 
 # Throwaway release keys, made for this run only: the project's (key) and another (other).
@@ -341,6 +347,9 @@ check "fetch packs the latest signed release" packed
 mirror_release rel verify "$work/www/code-arena-releases-1.6.0"
 check "verify takes it where it is unpacked" [ "$rc" = 0 ]
 check "  saying its version" has_text "$work/out" "Code Arena 1.6.0"
+check "  with the .deb, .rpm and manifests assets in the release, the version is still 1.6.0 and they are listed" sh -c "
+  grep -q 'code-arena_1.6.0_amd64.deb' '$work/www/code-arena-releases-1.6.0/SHA256SUMS' &&
+  grep -q 'code-arena-packaging-1.6.0.tar.gz' '$work/www/code-arena-releases-1.6.0/SHA256SUMS'"
 check "  with the extension's package in the release, listed and kept" [ -f "$work/www/code-arena-releases-1.6.0/code-arena-vscode-1.6.0.vsix" ] \
   && has_text "$work/www/code-arena-releases-1.6.0/SHA256SUMS" "code-arena-vscode-1.6.0.vsix"
 mr_keys=$work/keys/spaced.pem mirror_release rel verify "$work/www/code-arena-releases-1.6.0"

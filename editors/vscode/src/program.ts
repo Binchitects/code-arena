@@ -167,7 +167,7 @@ export function installFolders(e: FindEnv): string[] {
     // winget (portable links), Scoop and Chocolatey shims, and a machine-wide install under Program Files.
     for (const k of ["ProgramFiles", "ProgramW6432"]) {
       const pf = lookup(e.env, k, win).trim();
-      if (pf !== "") dirs.push(p.join(pf, "code-arena"), p.join(pf, "Code Arena"));
+      if (pf !== "") dirs.push(p.join(pf, "code-arena"), p.join(pf, "Code Arena"), p.join(pf, "WinGet", "Links"));
     }
     const local = lookup(e.env, "LOCALAPPDATA", win).trim();
     if (local !== "") dirs.push(p.join(local, "Microsoft", "WinGet", "Links"));

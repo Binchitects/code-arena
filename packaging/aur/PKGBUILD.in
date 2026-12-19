@@ -9,7 +9,7 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/Binchitects/code-arena"
 license=('MIT')
 depends=('glibc' 'gcc-libs')
-optdepends=('vulkan-icd-loader: the IDE's own window (code-arena ide)')
+optdepends=('vulkan-icd-loader: the window of the IDE (code-arena ide)')
 provides=("$_name=$pkgver")
 conflicts=("$_name")
 options=('!strip' '!debug')
