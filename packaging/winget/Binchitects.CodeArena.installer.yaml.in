@@ -1,0 +1,28 @@
+# Created by scripts/package-manifests.sh from packaging/winget/. Schema 1.10.0.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+
+PackageIdentifier: Binchitects.CodeArena
+PackageVersion: "@VERSION@"
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: code-arena-@VERSION@-win-x64\code-arena.exe
+    PortableCommandAlias: code-arena
+Commands:
+  - code-arena
+ReleaseDate: "@DATE@"
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/Binchitects/code-arena/releases/download/v@VERSION@/code-arena-@VERSION@-win-x64.zip
+    InstallerSha256: @SHA256UP_WIN_X64@
+    NestedInstallerFiles:
+      - RelativeFilePath: code-arena-@VERSION@-win-x64\code-arena.exe
+        PortableCommandAlias: code-arena
+  - Architecture: arm64
+    InstallerUrl: https://github.com/Binchitects/code-arena/releases/download/v@VERSION@/code-arena-@VERSION@-win-arm64.zip
+    InstallerSha256: @SHA256UP_WIN_ARM64@
+    NestedInstallerFiles:
+      - RelativeFilePath: code-arena-@VERSION@-win-arm64\code-arena.exe
+        PortableCommandAlias: code-arena
+ManifestType: installer
+ManifestVersion: 1.10.0

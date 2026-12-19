@@ -927,6 +927,10 @@ fn informed(shown: Option<&(String, Source)>, version: &str) -> bool {
 pub async fn command(app: &crate::app::App, check_only: bool) -> anyhow::Result<i32> {
     let current = ca_core::VERSION;
     let exe = own_exe();
+    if let Some(said) = exe.as_deref().and_then(package_owned) {
+        eprintln!("{said}");
+        return Ok(1);
+    }
     let policy = Policy::of(&app.settings, exe.as_deref(), true);
     let arena = app.arena().ok();
     let github = Releases::from_env(app.settings.env());
@@ -1056,8 +1060,17 @@ fn trust(exe: &Path, ca: Option<&Path>) -> Result<Trust, String> {
     }
 }
 
+/// Why a package manager's program is not replaced here: it is the manager's, and says its update command.
+fn package_owned(exe: &Path) -> Option<String> {
+    let dir = std::env::var("CODE_ARENA_INSTALL_DIR").ok();
+    crate::installed::detect(exe, dir.as_deref(), &|p| std::fs::read_to_string(p).ok()).refusal()
+}
+
 /// Why the program at `exe` is not one an update replaces, or Ok.
 fn replaceable(exe: &Path) -> Result<(), String> {
+    if let Some(said) = package_owned(exe) {
+        return Err(said);
+    }
     let name = exe.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
     if name != "code-arena" || crate::log::built_here(exe) {
         return Err(format!(
@@ -1435,6 +1448,22 @@ mod tests {
         assert_eq!(recent(&file, now, None), Some((Some("1.6.0".into()), Source::GitHub)));
         keep(&file, now, None, None, Source::GitHub, None);
         assert_eq!(recent(&file, now, None), Some((None, Source::GitHub)), "a failure is kept for the day");
+    }
+
+    #[test]
+    fn a_package_managers_program_is_never_replaced() {
+        for (exe, says) in [
+            ("/opt/homebrew/Cellar/code-arena/2.1.0/bin/code-arena", "brew upgrade code-arena"),
+            ("/nix/store/x-code-arena/bin/code-arena", "nix profile upgrade"),
+            (r"C:\Users\a\scoop\apps\code-arena\current\code-arena.exe", "scoop update code-arena"),
+        ] {
+            let e = replaceable(Path::new(exe)).expect_err(exe);
+            assert!(e.contains(says) && e.contains("nothing changed"), "{e}");
+        }
+        assert!(
+            replaceable(Path::new("/home/a/.code-arena/bin/code-arena")).is_ok(),
+            "the script's install is replaced"
+        );
     }
 
     /// Every switch on, nobody asked, a program that is not in a build folder and has no release key.

@@ -15,6 +15,29 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :sparkles: New features & Enhancements
+
+- **Code Arena installs with the package tools people already know.** `winget install Binchitects.CodeArena`
+  (Windows), `apt install code-arena` from a signed apt repository (Debian, Ubuntu), `dnf install code-arena` (Fedora,
+  RHEL family), `brew install binchitects/tap/code-arena` (macOS, Linux), `scoop install code-arena` and
+  `choco install code-arena` (Windows), `yay -S code-arena-bin` (Arch), a Nix derivation and flake, and
+  `cargo install --git ... ca-cli`. The release carries `code-arena_VERSION_{amd64,arm64}.deb`,
+  `code-arena-VERSION-1.{x86_64,aarch64}.rpm` and `code-arena-packaging-VERSION.tar.gz` (every manifest with the
+  archives' hashes filled in), all in `SHA256SUMS`. The recipes are under `packaging/`, made by `scripts/package-manifests.sh`,
+  `build-deb.sh`, `build-rpm.sh` and `build-apt-repo.sh` and tested by `scripts/packaging-test.sh`;
+  `docs/install.md` has every command and `docs/packaging-owner-steps.md` what only the owner can do (accounts,
+  the tap, the signing key). The registries themselves are not published to by the release.
+- **Code Arena says how it was installed.** `code-arena --version`, `code-arena version` and `code-arena doctor`
+  say whether a package manager, the install script, cargo or an archive put it there, and the command that updates it.
+- **A program a package manager installed is not updated behind its back.** `code-arena update` and Update Now refuse
+  and say the manager's command (`sudo apt update && sudo apt install --only-upgrade code-arena`, `brew upgrade code-arena`,
+  `winget upgrade Binchitects.CodeArena`, ...); installs by the script or an archive update as before.
+- **The VS Code extension finds a package-installed program**: `/usr/bin`, Homebrew's folders (Apple silicon, Linux),
+  the Nix profiles, winget's links, Scoop's and Chocolatey's shims and Program Files, besides the places it looked in
+  before.
+
 ## v2.0.0 (2026-12-18)
 
 ### :rocket: Epics and highlights

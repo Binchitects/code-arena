@@ -1,0 +1,21 @@
+pkgbase = code-arena-bin
+	pkgdesc = Farzan Arena's coding agent, for the terminal and an IDE (prebuilt release)
+	pkgver = @VERSION@
+	pkgrel = 1
+	url = https://github.com/Binchitects/code-arena
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	optdepends = vulkan-icd-loader: the IDE's own window (code-arena ide)
+	depends = glibc
+	depends = gcc-libs
+	provides = code-arena=@VERSION@
+	conflicts = code-arena
+	options = !strip
+	options = !debug
+	source_x86_64 = code-arena-@VERSION@-linux-x64.tar.gz::https://github.com/Binchitects/code-arena/releases/download/v@VERSION@/code-arena-@VERSION@-linux-x64.tar.gz
+	sha256sums_x86_64 = @SHA256_LINUX_X64@
+	source_aarch64 = code-arena-@VERSION@-linux-arm64.tar.gz::https://github.com/Binchitects/code-arena/releases/download/v@VERSION@/code-arena-@VERSION@-linux-arm64.tar.gz
+	sha256sums_aarch64 = @SHA256_LINUX_ARM64@
+
+pkgname = code-arena-bin

@@ -45,6 +45,22 @@ installed version, also while it is running. Then it prints the next command. On
   signed), checked against its `SHA256SUMS` only.
 - `CODE_ARENA_INSTALL_DIR` picks another folder; `CODE_ARENA_STATIC=1` takes the Linux `-static` build anyway.
 
+With a package manager, once the owner has published the recipes (every method, with update and remove commands, is in
+[docs/install.md](docs/install.md)):
+
+| System | Command |
+|---|---|
+| Windows | `winget install Binchitects.CodeArena`, `scoop install code-arena` or `choco install code-arena` |
+| macOS, Linux | `brew install binchitects/tap/code-arena` |
+| Debian, Ubuntu | `sudo apt install code-arena` (after adding the signed repository: docs/install.md) |
+| Fedora, RHEL | `sudo dnf install code-arena` (after adding the repository: docs/install.md) |
+| Arch | `yay -S code-arena-bin` |
+| Nix | `nix profile install github:Binchitects/code-arena-nix` |
+| Rust | `cargo install --git https://github.com/Binchitects/code-arena --locked ca-cli` |
+
+A program a package manager installed is updated by it (`code-arena update` refuses and names the command);
+`code-arena --version` says how yours was installed.
+
 Or download the archive for your system from the [releases page](https://github.com/Binchitects/code-arena/releases)
 yourself, check it against `SHA256SUMS` there (`sha256sum -c SHA256SUMS --ignore-missing`), unpack it and put the
 folder on your PATH. Its `README.txt` says the rest.

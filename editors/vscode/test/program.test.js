@@ -47,7 +47,34 @@ test("finding the program: an unreadable folder is passed over; the extension's 
   P.findProgram("", unix({ PATH: "/usr/bin" }), (p) => { asked.push(p); return false; });
   assert.ok(asked.length > 3);
   assert.ok(asked.every((p) => !/extensions|\.vscode|\/ext\//.test(p)), asked.join(" "));
-  assert.deepEqual(P.installFolders(unix({})), ["/home/ann/.code-arena/bin", "/home/ann/.local/bin", "/home/ann/.cargo/bin", "/usr/local/bin", "/opt/homebrew/bin"]);
+  assert.deepEqual(P.installFolders(unix({})), [
+    "/home/ann/.code-arena/bin", "/home/ann/.local/bin", "/home/ann/.cargo/bin",
+    "/usr/local/bin", "/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/bin",
+    "/home/ann/.nix-profile/bin", "/nix/var/nix/profiles/default/bin", "/run/current-system/sw/bin",
+  ]);
+});
+
+test("finding the program: where the package managers put it", () => {
+  const table = [
+    ["apt, dnf, pacman: /usr/bin with no PATH (a launcher)", unix({}), "/usr/bin/code-arena"],
+    ["Homebrew on Apple silicon", { platform: "darwin", env: {}, home: "/Users/ann" }, "/opt/homebrew/bin/code-arena"],
+    ["Homebrew on Linux", unix({}), "/home/linuxbrew/.linuxbrew/bin/code-arena"],
+    ["Nix profile", unix({}), "/home/ann/.nix-profile/bin/code-arena"],
+    ["Nix default profile", unix({}), "/nix/var/nix/profiles/default/bin/code-arena"],
+    ["NixOS system profile", unix({}), "/run/current-system/sw/bin/code-arena"],
+    ["winget's links folder", win({ LOCALAPPDATA: "C:\\Users\\Ann\\AppData\\Local" }), "C:\\Users\\Ann\\AppData\\Local\\Microsoft\\WinGet\\Links\\code-arena.exe"],
+    ["Scoop's shims (home)", win({}), "C:\\Users\\Ann\\scoop\\shims\\code-arena.exe"],
+    ["Scoop's shims (SCOOP)", win({ SCOOP: "D:\\scoop" }), "D:\\scoop\\shims\\code-arena.exe"],
+    ["Scoop's global shims", win({ SCOOP_GLOBAL: "C:\\ProgramData\\scoop" }), "C:\\ProgramData\\scoop\\shims\\code-arena.exe"],
+    ["Chocolatey's shims (ChocolateyInstall)", win({ ChocolateyInstall: "C:\\ProgramData\\chocolatey" }), "C:\\ProgramData\\chocolatey\\bin\\code-arena.exe"],
+    ["Chocolatey's shims (ProgramData)", win({ ProgramData: "C:\\ProgramData" }), "C:\\ProgramData\\chocolatey\\bin\\code-arena.exe"],
+    ["Program Files", win({ ProgramFiles: "C:\\Program Files" }), "C:\\Program Files\\code-arena\\code-arena.exe"],
+  ];
+  for (const [name, env, file] of table) {
+    const got = P.findProgram("", env, files(file));
+    assert.deepEqual(got && [got.path, got.how], [file, "folder"], name);
+  }
+  assert.equal(P.findProgram("", win({}), files("/usr/bin/code-arena")), null, "no unix folders on Windows");
 });
 
 test("the real file test: a folder called code-arena on PATH is not a program", () => {

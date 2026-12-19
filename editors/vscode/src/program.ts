@@ -97,7 +97,7 @@ export function updateHint(platform: string, found: string | null): string {
   const cmd = installCommand(platform);
   const selfUpdates = found !== null && (compareVersions(found, FIRST_WITH_UPDATE) ?? -1) >= 0;
   return selfUpdates
-    ? `Update it: run \`code-arena update\`, or run the install command again (${cmd}).`
+    ? `Update it: run \`code-arena update\`, or run the install command again (${cmd}). If a package manager installed it (apt, dnf, brew, winget, scoop, choco), update it with that.`
     : `Update it: run the install command again (${cmd}). It replaces the installed version.`;
 }
 
@@ -163,7 +163,30 @@ export function installFolders(e: FindEnv): string[] {
     if (local !== "") dirs.push(p.join(local, "Programs", "code-arena"));
   }
   if (e.home !== "") dirs.push(p.join(e.home, ".code-arena", "bin"), p.join(e.home, ".local", "bin"), p.join(e.home, ".cargo", "bin"));
-  if (!win) dirs.push("/usr/local/bin", "/opt/homebrew/bin");
+  if (win) {
+    // winget (portable links), Scoop and Chocolatey shims, and a machine-wide install under Program Files.
+    for (const k of ["ProgramFiles", "ProgramW6432"]) {
+      const pf = lookup(e.env, k, win).trim();
+      if (pf !== "") dirs.push(p.join(pf, "code-arena"), p.join(pf, "Code Arena"));
+    }
+    const local = lookup(e.env, "LOCALAPPDATA", win).trim();
+    if (local !== "") dirs.push(p.join(local, "Microsoft", "WinGet", "Links"));
+    const scoop = lookup(e.env, "SCOOP", win).trim();
+    if (scoop !== "") dirs.push(p.join(scoop, "shims"));
+    if (e.home !== "") dirs.push(p.join(e.home, "scoop", "shims"));
+    const scoopGlobal = lookup(e.env, "SCOOP_GLOBAL", win).trim();
+    if (scoopGlobal !== "") dirs.push(p.join(scoopGlobal, "shims"));
+    const choco = lookup(e.env, "ChocolateyInstall", win).trim();
+    if (choco !== "") dirs.push(p.join(choco, "bin"));
+    const data = lookup(e.env, "ProgramData", win).trim();
+    if (data !== "") dirs.push(p.join(data, "chocolatey", "bin"), p.join(data, "scoop", "shims"));
+  } else {
+    // Packages: apt, dnf and pacman (/usr/bin), a manual install (/usr/local/bin), Homebrew (Apple silicon, Intel
+    // macOS, Linux), Nix (the user's profile, the default profile, NixOS).
+    dirs.push("/usr/local/bin", "/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/bin");
+    if (e.home !== "") dirs.push(p.join(e.home, ".nix-profile", "bin"));
+    dirs.push("/nix/var/nix/profiles/default/bin", "/run/current-system/sw/bin");
+  }
   return dirs;
 }
 
