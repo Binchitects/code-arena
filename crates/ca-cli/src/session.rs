@@ -561,6 +561,17 @@ pub fn set_mode(p: &mut Prepared, mode: ca_agent::Mode) {
     }
 }
 
+/// The session may use only these tools from now on: its policy and its crew's (a sub-agent's, a loop's run's) refuse any
+/// other (see `Policy::limit_tools`).
+pub fn limit_tools(p: &mut Prepared, tools: Vec<String>) {
+    p.agent.policy.limit_tools(tools.clone());
+    if let Ok(mut c) = p.crew.lock()
+        && let Some(c) = c.as_mut()
+    {
+        c.policy.limit_tools(tools);
+    }
+}
+
 /// The sandbox the agent's commands run in, as the settings and this system allow (`None`: `tools.sandbox` is off).
 /// When there is none here: why, and whether that stops the session (`tools.sandbox` is on).
 fn sandbox(app: &App, ws: &Workspace) -> Result<Option<ca_tools::sandbox::Sandbox>, (bool, String)> {
