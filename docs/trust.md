@@ -68,6 +68,10 @@ What it does not cover:
   other content, asks again: its hooks and servers wait, and the start says the folder, its hash and the command that
   trusts it. Its skills, commands and sub-agents are text the model reads and are not held back.
 - Trust given before this was kept (a plugin enabled earlier, hooks of a project with scripts) is asked once more.
+- In the chat page (the browser, and the VS Code extension's view) these two are dialogs: the project's hooks, each with
+  the scripts they run and the hash of each, and the plugins not as you trusted them, each with the hash of its folder
+  and what it would run. The first and default button is "Not now"; nothing is trusted until you press the button that
+  trusts, and what you trust is exactly what was listed. A dialog you put off is not asked again until the list changes.
 
 What it does not cover:
 

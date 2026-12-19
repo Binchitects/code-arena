@@ -86,6 +86,14 @@ Sections used:
   `signal` serve CI that runs here).
 - Nothing of the new conditions or actions was run on macOS or Windows, in a real VS Code, or against a live Arena
   server or a real `gh` or `glab`: they were tested with copies of what those print and with stand-ins.
+- **The chat page opens what the program asks it to.** `/tasks`, `/goal TEXT`, `/loop`, `/context`, `/resume` and
+  `/projects` end in a view (in the VS Code extension, `/resume` and `/projects` show the side bar's Sessions and Projects
+  views) and not in nothing. `/` opens a menu of the commands and skills with their descriptions, narrowed as you type
+  and chosen with the keys. A long thread shows **Show earlier messages** and loads them on scrolling up. An Account item
+  signs in to Arena (user name, password and a second-factor code when asked, never kept or shown) and adds providers of your
+  own with a masked key. The project's hooks (with the scripts they run) and plugins that are not as you trusted them
+  are asked as dialogs that default to "Not now", and a Restricted Mode note offers the folder's own trust question. The
+  `plugins` list says each plugin in force's `trust` and `hash` (optional fields).
 
 ## v2.0.0 (2026-12-18)
 

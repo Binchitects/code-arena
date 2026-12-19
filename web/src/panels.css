@@ -1,0 +1,188 @@
+/* The views over the box (tasks, goal, loops, sessions, projects, account), the `/` menu and the trust dialogs. Page
+   variables first; VS Code's own tokens where the editor draws the same thing (quick pick, dialog, list). */
+
+.view-panel {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 12px;
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  max-height: 50vh;
+  overflow: auto;
+}
+.view-panel:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.view-panel > header { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.view-panel h3 { font-size: 12px; margin: 10px 0 4px; text-transform: none; color: var(--muted); font-weight: 600; }
+.view-panel h4 { margin: 10px 0 4px; font-size: 12px; }
+.view-block { margin-bottom: 8px; }
+.view-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.view-form { display: grid; gap: 6px; }
+.view-form.row { grid-template-columns: 1fr auto; align-items: center; }
+.view-form label { display: grid; gap: 2px; }
+.view-form label.inline { display: flex; gap: 6px; align-items: center; }
+.view-form label > span { font-size: 12px; color: var(--muted); }
+.view-form fieldset { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; display: flex; flex-wrap: wrap; gap: 8px; }
+.view-panel input[type="text"],
+.view-panel input[type="password"],
+.view-panel input[type="search"],
+.view-panel textarea,
+.view-panel select {
+  background: var(--input);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 4px 6px;
+  font: inherit;
+  min-width: 0;
+}
+.view-panel input:focus-visible,
+.view-panel textarea:focus-visible,
+.view-panel select:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.view-panel .problem, .trust-dialog .problem { color: var(--danger); }
+.view-panel .warn { color: var(--warning); }
+.view-panel ul.plain { list-style: none; margin: 0; padding: 0; }
+.view-panel ul.plain > li { padding: 3px 0; }
+.view-panel ul.plain.loops > li { border-bottom: 1px solid var(--line); padding: 6px 0; }
+.view-panel .session {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  background: transparent;
+  border-color: transparent;
+}
+.view-panel .session:hover:not(:disabled) { background: var(--user); }
+.view-panel .session[aria-current="true"] { background: var(--selection); }
+.view-panel .steps { margin: 4px 0; padding-left: 20px; }
+.view-panel .steps .done { color: var(--muted); }
+
+.earlier { text-align: center; margin: 4px 0 10px; }
+
+.account-button { max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.restricted {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 8px;
+  margin-bottom: 6px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--warning);
+  background: var(--panel);
+  font-size: 12px;
+}
+
+/* The `/` menu: above the box, as the editor's suggest widget and quick pick. */
+.box { position: relative; }
+.slash-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 20;
+  max-height: 260px;
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: var(--shadow-pop);
+}
+.slash-list { list-style: none; margin: 0; padding: 2px; }
+.slash-list > li {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 2px 10px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  align-items: baseline;
+}
+.slash-list > li.on { background: var(--selection); }
+.slash-name { font-family: var(--mono); font-weight: 600; }
+.slash-hint, .slash-kind { font-size: 11px; }
+.slash-about { grid-column: 1 / -1; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.slash-empty { margin: 0; padding: 6px 10px; }
+
+/* The trust dialogs. */
+.trust-dialog {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px 18px;
+  max-width: min(560px, 92vw);
+  max-height: 86vh;
+  overflow: auto;
+  box-shadow: var(--shadow-pop);
+}
+.trust-dialog::backdrop { background: rgb(0 0 0 / 0.45); }
+.trust-dialog h2 { font-size: 14px; margin: 0 0 8px; }
+.trust-dialog h3 { font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+.trust-dialog .view-actions { margin-top: 12px; justify-content: flex-end; }
+.trust-dialog label.inline { display: flex; gap: 6px; align-items: center; }
+.trust-dialog .trust-list { list-style: none; margin: 0; padding: 0; }
+.trust-dialog .trust-list li { padding: 4px 0; overflow-wrap: anywhere; }
+.trust-dialog code, .view-panel code { font-family: var(--mono); overflow-wrap: anywhere; }
+
+/* The editor's own look. */
+:root[data-host="vscode"] .view-panel {
+  border-radius: 0;
+  border: 0;
+  border-top: 1px solid var(--vscode-panel-border, var(--line));
+  background: var(--vscode-sideBar-background, var(--panel));
+  padding: 6px 8px;
+}
+:root[data-host="vscode"] .view-form fieldset { border-radius: 2px; }
+:root[data-host="vscode"] .trust-dialog::backdrop { background: var(--vscode-widget-shadow, rgb(0 0 0 / 0.45)); }
+:root[data-host="vscode"] .view-panel h3 { text-transform: uppercase; font-size: 11px; letter-spacing: 0.04em; }
+:root[data-host="vscode"] .view-panel input[type="text"],
+:root[data-host="vscode"] .view-panel input[type="password"],
+:root[data-host="vscode"] .view-panel input[type="search"],
+:root[data-host="vscode"] .view-panel textarea,
+:root[data-host="vscode"] .view-panel select {
+  background: var(--vscode-input-background, var(--input));
+  color: var(--vscode-input-foreground, var(--text));
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 2px;
+}
+:root[data-host="vscode"] .view-panel input:focus-visible,
+:root[data-host="vscode"] .view-panel textarea:focus-visible,
+:root[data-host="vscode"] .view-panel select:focus-visible { outline: 1px solid var(--vscode-focusBorder, var(--accent)); outline-offset: -1px; }
+:root[data-host="vscode"] .view-panel .session:hover:not(:disabled) { background: var(--vscode-list-hoverBackground, var(--user)); }
+:root[data-host="vscode"] .view-panel .session[aria-current="true"] {
+  background: var(--vscode-list-inactiveSelectionBackground, var(--selection));
+}
+:root[data-host="vscode"] .slash-menu {
+  background: var(--vscode-quickInput-background, var(--vscode-editorSuggestWidget-background, var(--panel)));
+  color: var(--vscode-quickInput-foreground, var(--text));
+  border: 1px solid var(--vscode-editorSuggestWidget-border, var(--vscode-widget-border, var(--line)));
+  border-radius: 4px;
+  box-shadow: 0 0 8px 2px var(--vscode-widget-shadow, rgb(0 0 0 / 0.36));
+}
+:root[data-host="vscode"] .slash-list > li { border-radius: 3px; }
+:root[data-host="vscode"] .slash-list > li.on {
+  background: var(--vscode-quickInputList-focusBackground, var(--vscode-list-activeSelectionBackground, var(--selection)));
+  color: var(--vscode-quickInputList-focusForeground, var(--vscode-list-activeSelectionForeground, inherit));
+}
+:root[data-host="vscode"] .slash-list > li.on .muted { color: inherit; opacity: 0.8; }
+:root[data-host="vscode"] .trust-dialog {
+  background: var(--vscode-editorWidget-background, var(--panel));
+  color: var(--vscode-editorWidget-foreground, var(--text));
+  border: 1px solid var(--vscode-widget-border, var(--line));
+  border-radius: 4px;
+  box-shadow: 0 0 8px 2px var(--vscode-widget-shadow, rgb(0 0 0 / 0.36));
+}
+:root[data-host="vscode"] .restricted {
+  background: var(--vscode-editorWidget-background, var(--panel));
+  border-radius: 0;
+}
+:root[data-host="vscode"] .earlier button { color: var(--vscode-textLink-foreground, inherit); }
+:root[data-host="vscode"] :is(.view-panel, .trust-dialog) button.primary {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+:root[data-host="vscode"] :is(.view-panel, .trust-dialog) button:not(.primary):not(.quiet):not(.link):not(.session) {
+  background: var(--vscode-button-secondaryBackground, transparent);
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+}

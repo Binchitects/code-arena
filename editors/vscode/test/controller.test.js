@@ -168,3 +168,23 @@ test("pageHtml: CSP replaced, assets through the webview, absolute URLs kept", (
 });
 
 const ctxOf = (f) => ({ extensionUri: f.vs.Uri.file("/ext"), extensionPath: "/ext", subscriptions: [] });
+
+test("a password, a code or a key the page sends is in no log, sent or dropped", async () => {
+  const f = fakeVscode();
+  const ext = createExtension(f.vs, { extensionUri: f.vs.Uri.file("/ext"), extensionPath: "/ext", subscriptions: [] }, deps());
+  f.resolve();
+  await until(() => f.posted.some((m) => m.t === "status" && m.state === "ready"));
+  const marks = ["pw-MARK-1", "code-MARK-2", "key-MARK-3"];
+  f.send({ t: "out", line: JSON.stringify({ type: "sign_in", url: "https://a.example", user: "u", password: marks[0] }) });
+  f.send({ t: "out", line: JSON.stringify({ type: "sign_in_code", code: marks[1] }) });
+  f.send({ t: "out", line: JSON.stringify({ type: "provider_add", name: "p", api_key: marks[2] }) });
+  // Dropped ones: not JSON, a line break inside, no type.
+  f.send({ t: "out", line: `{"type":"sign_in","password":"${marks[0]}"` });
+  f.send({ t: "out", line: `{"type":"sign_in",\n"password":"${marks[0]}"}` });
+  f.send({ t: "out", line: JSON.stringify({ password: marks[0] }) });
+  await sleep(50);
+  const log = f.out.lines.join("\n");
+  for (const m of marks) assert.ok(!log.includes(m), `${m} is in the log`);
+  assert.ok(log.includes("dropped a line from the page"), "the drops are logged, without the line");
+  await ext.stop();
+});

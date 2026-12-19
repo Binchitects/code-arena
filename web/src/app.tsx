@@ -32,6 +32,9 @@ import {
   tasks,
   toolCalls,
   vscode,
+  askEarlier,
+  earlierPages,
+  paging,
   ask,
   reverted,
   revert,
@@ -44,6 +47,11 @@ import { ModelMenu } from "./model-menu-view";
 import { LiveLine, MetricsButton, MetricsPanel } from "./metrics-view";
 import { metrics } from "./metrics";
 import { SchedulesButton } from "./schedules-view";
+import { createSlash } from "./slash-view";
+import { Panels } from "./panels-view";
+import { AccountButton, AccountPanel } from "./account-view";
+import { RestrictedBanner, TrustDialogs } from "./trust-view";
+import { pageKey, panel as viewPanel } from "./panel-store";
 
 const MODES = ["ask", "auto-edit", "plan", "yolo"];
 
@@ -652,10 +660,12 @@ function Box() {
   const submit = () => {
     const t = text().trim();
     if (!t || projectGate().held) return;
-    send({ type: "send", text: t });
+    // A command typed here carries this page's mark: the view it opens is opened here, and not by another face.
+    send(t.startsWith("/") ? { type: "send", text: t, key: pageKey } : { type: "send", text: t });
     setText("");
     queueMicrotask(grow);
   };
+  const slash = createSlash({ text, setText, area: () => area, changed: () => queueMicrotask(grow) });
   onMount(() => area.focus());
   // The editor asked for text in the box (an added selection or file): it goes at the end, and the box takes the focus.
   onMount(() => {
@@ -691,8 +701,10 @@ function Box() {
         submit();
       }}
     >
+      {slash.menu()}
       <textarea
         ref={area}
+        {...slash.aria()}
         rows={1}
         value={text()}
         disabled={projectGate().held}
@@ -700,9 +712,14 @@ function Box() {
         aria-label="Message"
         onInput={(e) => {
           setText(e.currentTarget.value);
+          slash.track(e.currentTarget);
           grow();
         }}
+        onKeyUp={(e) => slash.track(e.currentTarget)}
+        onClick={(e) => slash.track(e.currentTarget)}
         onKeyDown={(e) => {
+          // The `/` menu takes its keys (arrows, Tab, Enter on a row, Escape) before the box's own.
+          if (slash.key(e)) return;
           if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
             e.preventDefault();
             submit();
@@ -741,6 +758,7 @@ function Status() {
       </label>
       <Ring />
       <SchedulesButton />
+      <AccountButton />
       <span class="folder" title={session.folder}>{session.folder.split("/").pop()}</span>
       <Show when={session.branch}>
         {(b) => <span class="branch" title="The git branch"><Glyph c="⎇" /> {b()}</span>}
@@ -787,14 +805,38 @@ function Thread() {
     grown.observe(column);
     onCleanup(() => grown.disconnect());
   });
+  // Earlier turns are put before the thread: what the person reads stays where it was, by the height they added.
+  let anchor: number | undefined;
+  const more = () => {
+    const before = thread.scrollHeight - thread.scrollTop;
+    if (askEarlier()) anchor = before;
+  };
+  let pages = earlierPages();
+  createEffect(() => {
+    const n = earlierPages();
+    if (n === pages) return;
+    pages = n;
+    if (anchor !== undefined) thread.scrollTop = thread.scrollHeight - anchor;
+    anchor = undefined;
+  });
   return (
     <main
       class="thread"
       ref={thread}
-      onScroll={() => (stick = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 60)}
-      aria-live="polite"
+      onScroll={() => {
+        stick = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 60;
+        if (thread.scrollTop < 120) more();
+      }}
+      aria-live={paging().loading ? "off" : "polite"}
     >
       <div class="column" ref={column}>
+        <Show when={paging().earlier > 0}>
+          <div class="earlier">
+            <button type="button" class="quiet small" disabled={paging().loading} onClick={more}>
+              {paging().loading ? "Loading earlier messages…" : `Show earlier messages (${paging().earlier} earlier turn${paging().earlier === 1 ? "" : "s"})`}
+            </button>
+          </div>
+        </Show>
         <Show when={!items.length}>
           <div class="empty">
             <h1>Code Arena</h1>
@@ -1026,7 +1068,12 @@ function Agent() {
       <Thread />
       <div class="bottom">
         <div class="column">
+          <RestrictedBanner />
           <Bars />
+          <Panels />
+          <Show when={viewPanel()?.id === "account"}>
+            <AccountPanel />
+          </Show>
           <Show when={detail.open}>
             <ContextPanel />
           </Show>
@@ -1159,6 +1206,7 @@ export function App() {
   const panel = () => (vscode ? panelOf(hostStatus()) : null);
   return (
     <div class="app" classList={{ waiting: vscode && !workbenchMode() }}>
+      <TrustDialogs />
       <Show when={panel()}>{(p) => <StatePanel panel={p()} />}</Show>
       <Show when={!panel()}>
       <Show when={vscode && hostStatus().state !== "ready"}>

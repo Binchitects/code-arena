@@ -55,3 +55,55 @@ test("text for the box comes only from the host, not from a driver line", () => 
   assert.deepEqual(got, ["@a.rs"]);
   off();
 });
+
+const sent = () => posted.filter((p) => p.t === "out").map((p) => JSON.parse(p.line));
+const turn = (q: number, text: string) => [
+  { role: "user", text: `q${q}`, q, turn: q },
+  { role: "assistant", text, turn: q },
+];
+
+test("earlier turns: asked once for the first turn shown, put before the thread, and only the reply to that request is taken", () => {
+  posted.length = 0;
+  s.onMessage({ type: "state", running: false, earlier: 2, first_turn: 3, messages: turn(3, "c") });
+  assert.deepEqual(s.paging(), { earlier: 2, first: 3, loading: false });
+  assert.equal(s.askEarlier(), true);
+  assert.deepEqual(sent().filter((m) => m.type === "older"), [{ type: "older", before_turn: 3 }]);
+  // One request at a time.
+  assert.equal(s.askEarlier(), false);
+  // Another face's page of the thread is not this page's.
+  s.onMessage({ type: "older", before_turn: 9, messages: turn(8, "x"), earlier: 0, first_turn: 8 });
+  assert.equal(s.items.length, 2);
+  // The driver's word about unreadable messages comes before the reply: it goes with the earlier page, at its start.
+  s.onMessage({ type: "notice", text: "1 message of this session could not be shown: the rest is. It is still kept as it was." });
+  assert.equal(s.items.length, 2);
+  const pages = s.earlierPages();
+  s.onMessage({ type: "older", before_turn: 3, messages: [...turn(1, "a"), ...turn(2, "b")], earlier: 0, first_turn: 1 });
+  assert.equal(s.earlierPages(), pages + 1);
+  assert.deepEqual(s.items.map((x) => x.kind), ["notice", "user", "assistant", "user", "assistant", "user", "assistant"]);
+  assert.deepEqual(s.paging(), { earlier: 0, first: 1, loading: false });
+  assert.equal(s.askEarlier(), false, "nothing before the first turn");
+});
+
+test("a state that replaces the thread ends the request in flight, and its late reply is left out", () => {
+  s.onMessage({ type: "state", running: false, earlier: 4, first_turn: 5, messages: turn(5, "e") });
+  assert.equal(s.askEarlier(), true);
+  s.onMessage({ type: "state", running: false, earlier: 1, first_turn: 10, messages: turn(10, "j") });
+  assert.equal(s.paging().loading, false);
+  const n = s.items.length;
+  s.onMessage({ type: "older", before_turn: 5, messages: turn(4, "d"), earlier: 3, first_turn: 4 });
+  assert.equal(s.items.length, n);
+  assert.deepEqual(s.paging(), { earlier: 1, first: 10, loading: false });
+});
+
+test("a question waiting on a call keeps its call when earlier turns are put before it", () => {
+  s.onMessage({ type: "state", running: false, earlier: 1, first_turn: 2, messages: turn(2, "b") });
+  s.onMessage({ type: "tool_waiting", id: "t1", name: "run_shell", subject: "ls" });
+  s.onMessage({ type: "ask", id: 7, tool: "run_shell", subject: "ls", kind: "run", text: "Run ls?" });
+  const place = (s.items.find((x) => x.kind === "ask") as { call?: [number, number] }).call;
+  assert.ok(place, "tied to its call");
+  assert.equal(s.askEarlier(), true);
+  s.onMessage({ type: "older", before_turn: 2, messages: turn(1, "a"), earlier: 0, first_turn: 1 });
+  const moved = (s.items.find((x) => x.kind === "ask") as { call?: [number, number] }).call!;
+  assert.deepEqual(moved, [place[0] + 2, place[1]]);
+  assert.equal(s.items[moved[0]].kind, "assistant");
+});

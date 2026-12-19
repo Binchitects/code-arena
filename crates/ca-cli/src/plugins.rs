@@ -174,12 +174,20 @@ pub enum Trust {
 /// A plugin's trust now. Its hooks and its MCP servers run only while this is [`Trust::Trusted`]; its skills,
 /// commands and sub-agents are text the model reads, and are not held back.
 pub fn trust_of(data: &Path, p: &Plugin) -> Trust {
-    let Some(now) = crate::hook_trust::folder_hash(&p.root) else { return Trust::Never(String::new()) };
-    match std::fs::read_to_string(trust_file(data, &p.name)) {
+    trust_and_hash(data, p).0
+}
+
+/// A plugin's trust now, and the hash of its folder as it is now (hashed once).
+fn trust_and_hash(data: &Path, p: &Plugin) -> (Trust, String) {
+    let Some(now) = crate::hook_trust::folder_hash(&p.root) else {
+        return (Trust::Never(String::new()), String::new());
+    };
+    let trust = match std::fs::read_to_string(trust_file(data, &p.name)) {
         Ok(kept) if kept.trim() == now => Trust::Trusted,
-        Ok(_) => Trust::Changed(now),
-        Err(_) => Trust::Never(now),
-    }
+        Ok(_) => Trust::Changed(now.clone()),
+        Err(_) => Trust::Never(now.clone()),
+    };
+    (trust, now)
 }
 
 /// The plugin trusted as it is now: its content hash is kept.
@@ -235,7 +243,14 @@ pub fn listed(data: &Path, in_force: &[String], yours: &[String], agents: &Agent
                 .map(|e| e.file_name().to_string_lossy().into_owned())
                 .collect();
             skills.sort();
-            serde_json::json!({
+            // What the person trusted of a plugin in force: its hooks and servers run only while it is as they trusted
+            // it. A plugin that is not in force is not hashed (its folder is read only once it matters).
+            let trust = in_force.contains(&p.name).then(|| match trust_and_hash(data, &p) {
+                (Trust::Trusted, h) => ("trusted", h),
+                (Trust::Never(_), h) => ("never", h),
+                (Trust::Changed(_), h) => ("changed", h),
+            });
+            let mut item = serde_json::json!({
                 "name": p.name,
                 "version": p.version,
                 "description": p.description,
@@ -248,7 +263,12 @@ pub fn listed(data: &Path, in_force: &[String], yours: &[String], agents: &Agent
                 "commands": md_names(&p.root.join("commands")),
                 "agents": md_names(&p.root.join("agents")),
                 "hooks": p.root.join("hooks/hooks.json").is_file(),
-            })
+            });
+            if let Some((trust, hash)) = trust {
+                item["trust"] = serde_json::json!(trust);
+                item["hash"] = serde_json::json!(hash);
+            }
+            item
         })
         .collect()
 }
@@ -516,6 +536,34 @@ mod tests {
         let want = format!("{}/db --x", data.join("plugins").join("kit").display());
         assert!(run == want && k["servers"][0]["name"] == "kit-db", "{k}");
         assert_eq!((&all[1]["yours"], &all[1]["project"]), (&json!(false), &json!(true)));
+    }
+
+    #[test]
+    fn the_list_says_whether_each_plugin_is_as_it_was_trusted() {
+        let d = tempfile::tempdir().expect("temp");
+        let data = d.path().join("data");
+        kit(&data, "kit");
+        let agents = Agents::new(&[]);
+        let says = |data: &Path| {
+            let all = listed(data, &["kit".into()], &["kit".into()], &agents);
+            (all[0]["trust"].as_str().unwrap_or("").to_string(), all[0]["hash"].as_str().unwrap_or("").to_string())
+        };
+        // Never trusted: the hash of what is in the folder is said, so that it can be looked at first.
+        let (trust, hash) = says(&data);
+        assert_eq!(trust, "never");
+        // One that is not in force is not hashed, and says nothing of trust.
+        let off = listed(&data, &[], &[], &agents);
+        assert!(off[0].get("trust").is_none() && off[0].get("hash").is_none(), "{}", off[0]);
+        assert_eq!(hash.len(), 64, "{hash}");
+        // Enabling it trusts it as it is.
+        let on = turned(&data, "kit", true, &[]).expect("enabled");
+        assert_eq!(says(&data), ("trusted".to_string(), hash.clone()));
+        // A file added changes the hash and asks again.
+        let p = enabled(&data, &on, &agents).remove(0);
+        std::fs::write(p.root.join("extra.sh"), "echo hi").expect("made");
+        let (trust, now) = says(&data);
+        assert_eq!(trust, "changed");
+        assert_ne!(now, hash);
     }
 
     #[test]
