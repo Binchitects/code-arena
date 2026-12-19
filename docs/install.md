@@ -54,11 +54,11 @@ without a built page opens the window only.
 ## Updates when a package manager installed it
 
 A program a package manager owns is never replaced by Code Arena itself. `code-arena update` (and Update Now in the
-IDE) refuses and names the manager's command, and `code-arena --version`, `code-arena version` and `code-arena doctor`
-say how it was installed:
+IDE) refuses and names the manager's command, and `code-arena version` and `code-arena doctor` say how it was
+installed (`code-arena --version` stays one line, the version, because the install scripts and editor extensions read it):
 
-    $ code-arena --version
-    code-arena 2.1.0
+    $ code-arena version
+    Code Arena 2.1.0 (MIT licence) https://github.com/Binchitects/code-arena
     installed by apt; update it with: sudo apt update && sudo apt install --only-upgrade code-arena
 
 An install by the script, `cargo install` or an archive says so instead: `code-arena update` replaces the script's and the

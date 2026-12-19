@@ -149,6 +149,8 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           mkdir -p packages-out
           CODE_ARENA_REQUIRE_RPMBUILD=1 sh scripts/build-rpm.sh "$version" dist packages-out
+        env:
+          CODE_ARENA_RPM_PACKAGER: ${{ vars.CODE_ARENA_RPM_PACKAGER }}
       # The manifests hold the programs' hashes, which are the archives' own: SHA256SUMS of the release (made later,
       # with everything in it) lists the same ones.
       - name: The manifests
@@ -159,6 +161,8 @@ jobs:
           (cd dist && sha256sum code-arena-"$version"-*.tar.gz code-arena-"$version"-*.zip) > "$RUNNER_TEMP/archive-sums"
           PACKAGING_OUT="$PWD/code-arena-packaging-$version" sh scripts/package-manifests.sh "$version" "$RUNNER_TEMP/archive-sums"
           tar --sort=name --owner=0 --group=0 --numeric-owner -czf "packages-out/code-arena-packaging-$version.tar.gz" "code-arena-packaging-$version"
+        env:
+          CODE_ARENA_RPM_PACKAGER: ${{ vars.CODE_ARENA_RPM_PACKAGER }}
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:

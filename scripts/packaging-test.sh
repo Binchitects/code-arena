@@ -82,7 +82,7 @@ check "package-manifests.sh renders every tool" test "$ok" = yes
 for tool in winget rpm homebrew scoop chocolatey aur nix debian apt; do
   check "  $tool has its folder and README" test -f "$out/$tool/README.md"
 done
-check "no placeholder is left in any manifest" sh -c "! grep -rE '@(VERSION|DATE|DATE_RPM|SHA256|SHA256UP|SRI)[A-Z0-9_]*@' '$out'"
+check "no placeholder is left in any manifest" sh -c "! grep -rE '@(VERSION|DATE|DATE_RPM|PACKAGER_RPM|SHA256|SHA256UP|SRI)[A-Z0-9_]*@' '$out'"
 check "no .in template is copied" test -z "$(find "$out" -name '*.in')"
 
 check "the manifests' hashes are the archives' (winget upper, others lower)" sh -c "

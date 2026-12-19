@@ -29,7 +29,7 @@ Sections used:
   `build-deb.sh`, `build-rpm.sh` and `build-apt-repo.sh` and tested by `scripts/packaging-test.sh`;
   `docs/install.md` has every command and `docs/packaging-owner-steps.md` what only the owner can do (accounts,
   the tap, the signing key). The registries themselves are not published to by the release.
-- **Code Arena says how it was installed.** `code-arena --version`, `code-arena version` and `code-arena doctor`
+- **Code Arena says how it was installed.** `code-arena version` and `code-arena doctor`
   say whether a package manager, the install script, cargo or an archive put it there, and the command that updates it.
 - **A program a package manager installed is not updated behind its back.** `code-arena update` and Update Now refuse
   and say the manager's command (`sudo apt update && sudo apt install --only-upgrade code-arena`, `brew upgrade code-arena`,

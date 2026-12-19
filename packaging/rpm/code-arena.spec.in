@@ -42,8 +42,9 @@ echo dnf > %{buildroot}%{_datadir}/%{name}/installed-by
 %license %{_licensedir}/%{name}/LICENSE
 %doc %{_docdir}/%{name}/README.txt
 %{_bindir}/code-arena*
+%dir %{_datadir}/%{name}
 %{_datadir}/%{name}/installed-by
 
 %changelog
-* @DATE_RPM@ Code Arena Packagers <packagers@example.invalid> - @VERSION@-1
+* @DATE_RPM@ @PACKAGER_RPM@ - @VERSION@-1
 - Release @VERSION@: https://github.com/Binchitects/code-arena/releases/tag/v@VERSION@

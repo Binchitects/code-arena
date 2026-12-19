@@ -73,6 +73,9 @@ script=$work/fill.sed
   printf 's|@VERSION@|%s|g\n' "$version"
   printf 's|@DATE@|%s|g\n' "$date_iso"
   printf 's|@DATE_RPM@|%s|g\n' "$date_rpm"
+  # The name in an rpm's %changelog: CODE_ARENA_RPM_PACKAGER ("Name <mail>"), else the placeholder the README names.
+  packager=${CODE_ARENA_RPM_PACKAGER:-Code Arena Packagers <packagers@example.invalid>}
+  printf 's|@PACKAGER_RPM@|%s|g\n' "$(printf '%s' "$packager" | sed 's/[&|\\]/\\&/g')"
 } >"$script"
 
 if [ -f "$sums" ]; then
@@ -122,7 +125,7 @@ for dir in "$root"/packaging/*/; do
 done
 
 # Nothing may be left unfilled: an archive missing from SHA256SUMS fails here, not in a package manager later.
-left=$(grep -rEl '@(VERSION|DATE|DATE_RPM|SHA256_[A-Z0-9_]+|SHA256UP_[A-Z0-9_]+|SRI_[A-Z0-9_]+)@' "$out.partial" 2>/dev/null || true)
+left=$(grep -rEl '@(VERSION|DATE|DATE_RPM|PACKAGER_RPM|SHA256_[A-Z0-9_]+|SHA256UP_[A-Z0-9_]+|SRI_[A-Z0-9_]+)@' "$out.partial" 2>/dev/null || true)
 if [ -n "$left" ]; then
   names=$(grep -rhoE '@(SHA256|SHA256UP|SRI)_[A-Z0-9_]+@' "$out.partial" | sort -u | tr '\n' ' ')
   rm -rf "$out.partial"

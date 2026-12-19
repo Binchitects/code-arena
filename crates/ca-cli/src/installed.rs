@@ -159,9 +159,10 @@ pub fn current() -> Way {
     detect(&exe, dir.as_deref(), &|p| std::fs::read_to_string(p).ok())
 }
 
-/// The first lines `--version` prints: the version, then how it was installed.
+/// What `--version` prints: one line, the version, as every program that reads it (the install scripts, the editor
+/// extensions, older releases among them) expects. How it was installed is said by `version` and `doctor`.
 pub fn version_text() -> String {
-    format!("code-arena {}\n{}", ca_core::VERSION, current().describe())
+    format!("code-arena {}", ca_core::VERSION)
 }
 
 #[cfg(test)]
