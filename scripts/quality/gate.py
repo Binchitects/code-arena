@@ -1182,7 +1182,7 @@ def cmd_run(args) -> int:
     windows = [int(w) for w in args.windows.split(",") if w.strip()]
     records = {}
     for t in pick(args):
-        if t.suite == "r6":
+        if t.suite in ("r6", "long") and t.name != "long-chain":
             for w in windows:
                 if w not in records:
                     records[w] = window_record(bin_, w)
@@ -1207,8 +1207,8 @@ def cmd_run(args) -> int:
     chosen = pick(args)
     # T10 first, then R6 one window at a time (in the order given), each window's runs one after another.
     groups = [(None, [t for t in chosen if t.suite == "t10"]), (None, [t for t in chosen if t.suite == "t11"])]
-    groups += [(None, [t for t in chosen if t.suite == "long"])]
-    groups += [(w, [t for t in chosen if t.suite == "r6"]) for w in windows]
+    groups += [(None, [t for t in chosen if t.name == "long-chain"])]
+    groups += [(w, [t for t in chosen if t.suite == "r6" or t.name in ("long-grind", "long-build")]) for w in windows]
     halted = []
     with open(out / "results.jsonl", "a") as results:
         for w, group in groups:
