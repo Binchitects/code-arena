@@ -1159,7 +1159,7 @@ def selfcheck_runs() -> int:
 
 def pick(args, everything: bool = False) -> list[T.Task]:
     """The tasks of --suite; `all` is T10 and R6 (so earlier runs stay comparable), `everything` (selfcheck) all."""
-    chosen = [t for t in T.ALL if everything or args.suite == t.suite or (args.suite == "all" and t.suite != "t11")]
+    chosen = [t for t in T.ALL if everything or args.suite == t.suite or (args.suite == "all" and t.suite not in ("t11", "long"))]
     if args.tasks:
         names = set(args.tasks.split(","))
         chosen = [t for t in T.ALL if t.name in names]
@@ -1207,6 +1207,7 @@ def cmd_run(args) -> int:
     chosen = pick(args)
     # T10 first, then R6 one window at a time (in the order given), each window's runs one after another.
     groups = [(None, [t for t in chosen if t.suite == "t10"]), (None, [t for t in chosen if t.suite == "t11"])]
+    groups += [(None, [t for t in chosen if t.suite == "long"])]
     groups += [(w, [t for t in chosen if t.suite == "r6"]) for w in windows]
     halted = []
     with open(out / "results.jsonl", "a") as results:
@@ -1276,7 +1277,7 @@ def cmd_selfcheck(args) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["run", "selfcheck", "summary", "report"])
-    ap.add_argument("--suite", choices=["t10", "t11", "r6", "all"], default="all")
+    ap.add_argument("--suite", choices=["t10", "t11", "r6", "long", "all"], default="all")
     ap.add_argument("--tasks", help="only these tasks (comma-separated names)")
     ap.add_argument("--runs", type=int, default=1, help="runs per task (and per window for R6)")
     ap.add_argument("--windows", default="16384,32768", help="R6's windows, in tokens")
@@ -1286,7 +1287,15 @@ def main() -> int:
     ap.add_argument("--halt-after", type=int, default=2, help="stop a window after this many of its runs in a row time out")
     ap.add_argument("--thinking", choices=["default", "off", "low", "medium", "high", "xhigh"],
                     help="every run's agent.thinking (default: the person's own setting), to compare effort levels")
+    ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                    help="forces a setting on every run (JSON value, else text), e.g. agent.persistence=false")
     args = ap.parse_args()
+    for item in args.set:
+        key, _, raw = item.partition("=")
+        try:
+            FORCED[key] = json.loads(raw)
+        except ValueError:
+            FORCED[key] = raw
     if args.thinking:
         FORCED["agent.thinking"] = args.thinking
     args.out = args.out or ["gate-out"]
