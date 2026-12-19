@@ -1208,7 +1208,7 @@ def cmd_run(args) -> int:
     # T10 first, then R6 one window at a time (in the order given), each window's runs one after another.
     groups = [(None, [t for t in chosen if t.suite == "t10"]), (None, [t for t in chosen if t.suite == "t11"])]
     groups += [(None, [t for t in chosen if t.name == "long-chain"])]
-    groups += [(w, [t for t in chosen if t.suite == "r6" or t.name in ("long-grind", "long-build")]) for w in windows]
+    groups += [(w, [t for t in chosen if t.suite == "r6" or t.name in ("long-grind", "long-build", "long-project")]) for w in windows]
     halted = []
     with open(out / "results.jsonl", "a") as results:
         for w, group in groups:
