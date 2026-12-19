@@ -11,6 +11,7 @@ import { listedModels } from "./models.ts";
 import type { Info } from "./model-menu.ts";
 import { PLAN_REPLIES, planReply } from "./replies.ts";
 import { type Legacy, legacyAfter } from "./legacy.ts";
+import { NO_PAGING, type Paging, isUnreadableNotice, olderRequest, olderWanted, pagingAfter, pagingOfState, prepend } from "./older.ts";
 import { type Gate, type Status, VsCodeTransport, toHost, changeOf, inVsCode, onStatus, revertedNote } from "./host.ts";
 
 export type { Item, Tool };
@@ -93,12 +94,45 @@ const asked = new Asked();
 /** Why the look kept for the folder could not be used was said: once a page. */
 let lookTold = false;
 
+/** How much of the thread is not shown (the driver's `earlier`), and whether the earlier turns were asked for. */
+export const [paging, setPaging] = createSignal<Paging>(NO_PAGING);
+
+/** Counts the pages of earlier turns put before the thread: the thread keeps its place when it changes. */
+export const [earlierPages, setEarlierPages] = createSignal(0);
+
+/** The driver's word that some messages could not be shown, said while earlier turns were asked for: it goes with them. */
+let unreadable: string | undefined;
+
+/** The turns before the first shown are asked for (one request at a time). Whether it was sent. */
+export function askEarlier(): boolean {
+  const r = olderRequest(paging());
+  if (!r || !send(r)) return false;
+  setPaging({ ...paging(), loading: true });
+  return true;
+}
+
 export const [detail, setDetail] = createStore<{ open: boolean; data?: Detail }>({ open: false });
+
+export type Goal = {
+  text: string;
+  status: string;
+  turns: number;
+  check?: { kind: string; text: string; by?: string } | null;
+  budget?: { steps?: number | null; minutes?: number | null; tokens?: number | null; until_met?: boolean };
+  steps?: number;
+  tokens?: number;
+  ms?: number;
+  passed?: boolean | null;
+  said?: string | null;
+  outcome?: string | null;
+};
 
 export type PlanStep = { number: number; title: string; status: string; check?: string };
 export type Tasks = {
   plan?: { title: string; steps: PlanStep[]; review?: string } | null;
-  goal?: { text: string; status: string; turns: number } | null;
+  goal?: Goal | null;
+  /** The goals waiting behind it. */
+  next?: Goal[];
   /** The plan an earlier session of the folder left unfinished, while this one has none of its own. */
   plan_left?: { session: string; title: string; done: number; total: number } | null;
   /** The checklist on in the session's chat, as the session last heard of it. */
@@ -234,6 +268,10 @@ export function onMessage(m: any): void {
           for (const k of Object.keys(reverted)) if (!ids.has(k)) setReverted(k, undefined as never);
         }
       }
+      setPaging(pagingOfState(m));
+      // The thread was read anew: a word held for earlier turns that did not come is said where it is.
+      if (unreadable) setItems(produce((l) => void l.push({ kind: "notice", text: unreadable! })));
+      unreadable = undefined;
       asked.state();
       setWorkbenchMode(vscode ? "workflow" : (modeOf(m.workbench_mode) ?? "coding"));
       if (m.view_state_problem && !lookTold) {
@@ -262,6 +300,7 @@ export function onMessage(m: any): void {
       setTasks({
         plan: m.plan ?? null,
         goal: m.goal ?? null,
+        next: Array.isArray(m.next) ? m.next : [],
         plan_left: m.plan_left ?? null,
         checklist: m.checklist ?? null,
         waiting: m.waiting ?? 0,
@@ -319,7 +358,22 @@ export function onMessage(m: any): void {
     case "job_output":
       setJobOutput(String(m.id), m.text ?? "");
       break;
+    case "older":
+      // Said to every face: taken only when this page asked for it, for the turn it still holds as its first.
+      if (olderWanted(paging(), m)) {
+        const before = fromStored(Array.isArray(m.messages) ? m.messages : [], false, vscode);
+        if (unreadable) before.unshift({ kind: "notice", text: unreadable });
+        unreadable = undefined;
+        setItems(produce((l) => prepend(l, before)));
+        setPaging(pagingAfter(m));
+        setEarlierPages(earlierPages() + 1);
+      }
+      break;
     case "notice":
+      if (paging().loading && typeof m.text === "string" && isUnreadableNotice(m.text)) {
+        unreadable = m.text;
+        break;
+      }
       // The engine's own word for a message sent meanwhile: the page shows that message already.
       if (/^› .*\(sent while it worked\)$/.test(m.text)) break;
       setItems(produce((l) => void l.push({ kind: "notice", text: m.text })));

@@ -75,3 +75,23 @@ parsed unless a view reads their kind (found by the first 64 characters, as `pro
 
 A real VS Code was never run. Checked by the fake driver and fake editor tests, and for the driver by the real binary
 in `ide_stdio_local`.
+
+## What the chat page itself does
+
+Inside the chat the page handles what the driver asks of it, so no command typed in the box ends in nothing:
+
+| Typed or said | What opens |
+|---|---|
+| `/tasks` | the Tasks panel: plan, checklist, goal (pause, resume, cancel, the goals waiting) and jobs |
+| `/goal TEXT` | the goal form, with the text filled in (a check, and a limit of steps or minutes) |
+| `/loop` | the Loops panel: each loop with Stop, and a form for a new one |
+| `/context` | the Context panel |
+| `/resume`, `/projects` | in the editor, the Sessions and Projects views of the side bar; in the browser, the page's own lists |
+| `/` | the menu of the chat's commands, your commands and the skills: type to narrow it, Up and Down, Enter or Tab to choose, Escape to close |
+
+Also in the page: **Show earlier messages** at the top of a long thread (and loading more on scrolling up); an
+**Account** item in the status line (sign in to Arena with user name, password and, if asked, the authenticator's code;
+sign out; the providers of your own, added with a masked key); and the trust questions (the folder, the project's hooks
+with the scripts they run, plugins not as they were trusted) as dialogs whose first and default answer is "Not now". The
+page never trusts anything by itself, and VS Code's own Workspace Trust is not mapped to Code Arena's. Not in the page:
+signing in with a device code (Arena has none), attachments, and the views for skills, memory, hooks and plugins as lists.

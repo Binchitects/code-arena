@@ -147,6 +147,33 @@ messages that start a turn: a goal's and a plan review's words are said as the n
 `status` (a model or session switch). The editor also asks `tool_settings` and reads each tool's `enabled` and `asks`,
 read only.
 
+## What the chat page does with the driver's lines
+
+The page (`web/src`, in the browser and inside the extension's webview) handles these, over the same lines:
+
+- `ui_action{open, text?, key?}`: `tasks` (plan, goal, checklist, jobs), `goal` (the goal form, filled with `text`),
+  `loops`, `context` (the Context panel), `sessions` and `projects` (the page's own lists in the browser; in the
+  extension the native views are revealed, by the host command names `showSessions` and `showProjects`). A line with a
+  `key` is opened only by the page that sent the command: the page gives every `/command` it sends a `key` of its own,
+  so another face does not open it twice. An `open` the page does not know is said in the thread.
+- `library{key?}` fills the `/` menu: the chat's own commands, then commands, then skills, each name once.
+- `older{before_turn}`: sent with the `first_turn` the page holds when the person scrolls to the top or presses Show
+  earlier messages; the reply is taken only if its `before_turn` is still the page's first turn. `state{earlier,
+  first_turn}` says how many turns come before. The driver's "N messages could not be shown" notice, said while earlier
+  turns are asked for, is put at the start of that page.
+- `account`, `sign_in{url, user, password}`, `sign_in_code{code}`, `sign_out`, `providers`, `provider_add{name, url?,
+  kind?, api_key?}`, `provider_remove{name}`. There is no device-code flow: Arena's sign-in is a password, then a
+  second-factor code when the account has one. A password, a code and a key are read from their field when the line is
+  sent and cleared from it; the page keeps none in a store, the thread or a log (the key is `api_key`, as the driver says).
+- `trust`, `trust_set{trusted, parent?}`: the folder's question, asked once for a folder that was never answered for, and
+  again from the Restricted Mode note or after a reply with `kind: "not_trusted"`. `hooks` (with `waiting` and `digest`) and
+  `hooks_trust{digest}`: the hooks and the scripts they run are listed with the digest they were listed with, and only
+  those are trusted. `plugins` and `plugin_set{name, on: true}` for a plugin that is not as it was trusted.
+
+One field is added to the `plugins` items, optional: `trust` (`"trusted"`, `"never"` or `"changed"`: whether the plugin's
+folder is as the person trusted it; its hooks and MCP servers run only while it is `trusted`) and `hash` (the SHA-256 of
+its whole folder as it is now, the one a trust keeps). A client that does not read them is as before.
+
 ## Chats of the older .NET Code Arena
 
 Optional, additive (`docs/import-legacy.md`). When such chats are on the machine and not yet brought over, `state` gains

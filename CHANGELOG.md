@@ -15,6 +15,19 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :sparkles: New features & Enhancements
+
+- **The chat page opens what the program asks it to.** `/tasks`, `/goal TEXT`, `/loop`, `/context`, `/resume` and
+  `/projects` end in a view (in the VS Code extension, `/resume` and `/projects` show the side bar's Sessions and Projects
+  views) and not in nothing. `/` opens a menu of the commands and skills with their descriptions, narrowed as you type
+  and chosen with the keys. A long thread shows **Show earlier messages** and loads them on scrolling up. An Account item
+  signs in to Arena (user name, password and a second-factor code when asked, never kept or shown) and adds providers of your
+  own with a masked key. The folder's trust, the project's hooks (with the scripts they run) and plugins that are not as
+  you trusted them are asked as dialogs that default to "Not now". The `plugins` list says each plugin's `trust` and `hash`
+  (optional fields).
+
 ## v2.0.0 (2026-12-18)
 
 ### :rocket: Epics and highlights
