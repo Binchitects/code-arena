@@ -7,7 +7,11 @@ a result that was not measured; where a check has not run yet, the page says so.
 
 ### Dependencies (`deny.toml`, the "Dependencies" job in `.github/workflows/ci.yml`)
 
-`cargo-deny` runs on every push and pull request, through the project's published GitHub Action. It checks four things:
+`cargo-deny` runs on every push and pull request. The job installs the toolchain named in `rust-toolchain.toml`, then a
+pinned version of `cargo-deny` (`CARGO_DENY_VERSION` in `ci.yml`, cached by that version) and runs `cargo deny --locked
+check`. The project's Docker action was used first and was replaced: it runs rustup inside a musl container, where the
+`rust-toolchain.toml` override named `1.100.0-x86_64-unknown-linux-musl`, a toolchain that was not installed, so every
+run failed before it checked anything. It checks four things:
 
 - **Advisories.** Packages in `Cargo.lock` against the RustSec advisory database; yanked versions are a warning.
 - **Licences.** Every package must offer at least one licence from the list in `deny.toml` (MIT, Apache-2.0, BSD-2-Clause,
@@ -17,13 +21,32 @@ a result that was not measured; where a check has not run yet, the page says so.
   several (`self_cell`: Apache-2.0 or GPL-2.0-only; `r-efi`: MIT, Apache-2.0 or LGPL-2.1-or-later), so those licences
   are not allowed. MPL-2.0 is allowed because seven packages (among them `resvg`, `usvg`, `im`) carry it and nothing
   else; it is file-level copyleft, which matters only to someone who changes those packages' files.
-- **Bans.** Two versions of one package are reported as a warning, not a failure.
+- **Bans.** Two versions of one package are reported as a warning, not a failure. See "Duplicate versions" below.
 - **Sources.** Packages must come from crates.io or from a path in this repository. Git dependencies are refused.
+
+### Duplicate versions
+
+`Cargo.lock` has 60 packages in two or more versions. `thiserror` 1.0.69 is the one that was reported by name; it is
+wanted only by the window and graphics stack (calloop, naga, wgpu-core, wgpu-hal, smithay-client-toolkit, gpu-allocator,
+hassle-rs and the android-activity, jni and ndk packages), never by a package of this repository, and `deny.toml`
+lists it (and `thiserror-impl`) under `skip` with that reason. The others are of the same kinds and are left as
+warnings, not hidden one by one: the window stack pinned to older releases (`wgpu` 22, `winit` through `floem-winit`,
+`smithay-client-toolkit` 0.18 and 0.20, `calloop`, `wayland-protocols`, `ttf-parser` in four versions, `fontdb`,
+`rustybuzz`, `png`, `zune-*`, `objc2`, `ndk`), the Windows API crates (`windows-sys` in six versions, `windows-targets`
+and the `windows_*` packages), and ordinary major steps (`rand` 0.9 and 0.10, `getrandom`, `hashbrown`, `syn`,
+`bitflags`, `base64`, `rustix`, `linux-raw-sys`). They go as `floem` moves to newer releases; none is a finding by
+itself. Whether `cargo-deny` agrees with this list is only known from the job's first run.
+
+### Dependabot
+
+`.github/dependabot.yml` groups each ecosystem (cargo, the web page's npm, the extension's npm, GitHub Actions) into one
+pull request, on four different weekdays (Monday to Thursday), with one open at a time, so that a week does not open
+four or more at once. Security updates are opened by GitHub apart from this schedule.
 
 ### Status of this check
 
 `deny.toml` was written and validated as TOML, but `cargo-deny` is not in the project's build image and could not run
-where it was written. The CI job is its first real run, so the job is set to `continue-on-error: true`: a finding is
+where it was written or where the workflow was changed (the YAML was parsed, nothing more). The CI job is its first real run, so the job is set to `continue-on-error: true`: a finding is
 shown but does not fail the build. After the first green run, remove that line in `ci.yml`. Expect the first run to
 need small corrections (an advisory to review, a licence spelling such as `MPL-2.0+` in a package's metadata that the
 tool reads differently from this file).

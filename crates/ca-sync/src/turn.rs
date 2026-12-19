@@ -45,6 +45,11 @@ pub struct Taken {
     /// Why the web chat could not be read, in plain words, when Arena answered with something that is not a chat (not
     /// when it is out of reach, or the chat is gone: those have their own words).
     pub problem: Option<String>,
+    /// What Arena's unreadable answer said exactly, for a log; never shown to the person as it is.
+    pub detail: Option<String>,
+    /// A page of the web chat none of whose messages could be kept, though Arena has more after it: how many of its
+    /// messages could not be read or stored. The messages after it were not read.
+    pub cut: Option<usize>,
 }
 
 impl Taken {
@@ -84,7 +89,9 @@ impl ChatSync {
                     // The first read of a run goes without the stamp: Arena answers "nothing moved" to a stamp it
                     // knows whatever the messages asked for, and a session that stopped short in an older version
                     // (the stamp kept before its last pages came) would never go on.
-                    let stamp = if self.first_read.swap(false, Ordering::AcqRel) { None } else { stamp };
+                    // Spent only when a read has come back with messages: a first request that failed (Arena out of
+                    // reach, an answer that could not be read) leaves the next one still the first.
+                    let stamp = if self.first_read.load(Ordering::Acquire) { None } else { stamp };
                     // Asked with the stamp only while nothing is waiting here: a fresh read otherwise.
                     // Given up when another part of Code Arena finds meanwhile that Arena does not answer.
                     let read = tokio::select! {
@@ -96,7 +103,10 @@ impl ChatSync {
                         self.answered();
                     }
                     match read {
-                        Ok(Some(r)) => r,
+                        Ok(Some(r)) => {
+                            self.first_read.store(false, Ordering::Release);
+                            r
+                        }
                         // The web chat is answering: its messages come when its answer ends.
                         Ok(None) => return taken,
                         Err(e) if chats::gone(&e) => {
@@ -104,8 +114,14 @@ impl ChatSync {
                             return taken;
                         }
                         Err(ArenaError::Parse { message, .. }) => {
-                            taken.problem =
-                                Some(format!("Arena's answer was not a chat that could be read ({message})"));
+                            // In plain words for the person; what Arena sent exactly is in `detail`, for a log.
+                            taken.problem = Some(
+                                "Arena answered with something Code Arena could not read as a chat, so this chat's \
+                                 messages from the web are not shown here (the answer may come from an Arena newer or \
+                                 older than this Code Arena understands)"
+                                    .to_string(),
+                            );
+                            taken.detail = Some(message);
                             return self.told(taken);
                         }
                         Err(_) => return taken,
@@ -117,6 +133,7 @@ impl ChatSync {
                 return taken;
             }
             let more = read.more;
+            let skipped_before = taken.skipped;
             taken.skipped += read.skipped;
             let added = taken.added.len();
             if !self.write_in(&read, &mut taken) {
@@ -129,6 +146,12 @@ impl ChatSync {
             // paging, messages that are not read) would be asked for again for ever.
             let now = self.store.lock().ok().and_then(|s| s.last_sent(&self.session).ok().flatten());
             if now == had && taken.added.len() == added && !read.fork {
+                // A page of which nothing could be kept, because its messages could not be read or stored (not because
+                // the session had them already): the rest after it is not asked for, and that is said, once.
+                let lost = taken.skipped - skipped_before;
+                if lost > 0 {
+                    taken.cut = Some(lost);
+                }
                 break;
             }
         }
@@ -147,6 +170,20 @@ impl ChatSync {
                     "1 message of this web chat could not be shown here: the rest is.".into()
                 } else {
                     format!("{n} messages of this web chat could not be shown here: the rest are.")
+                },
+            );
+        }
+        if let Some(n) = taken.cut
+            && !self.told_cut.swap(true, Ordering::AcqRel)
+        {
+            (self.notice)(
+                true,
+                match n {
+                    1 => "1 message of this web chat could not be kept here, and the messages after it were left out."
+                        .into(),
+                    n => format!(
+                        "{n} messages of this web chat could not be kept here, and the messages after them were left out."
+                    ),
                 },
             );
         }
@@ -232,6 +269,8 @@ impl ChatSync {
                     taken.said.push(format!("Answered on the web:\n{}", msg.content.trim()));
                 }
                 taken.added.push(msg);
+            } else {
+                taken.skipped += 1;
             }
         }
         // The session's own, not on the web yet: after the web's, sent next.

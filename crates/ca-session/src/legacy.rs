@@ -87,6 +87,8 @@ pub struct LegacySession {
     pub skipped: usize,
     /// Lines that were not JSON (or not an object): a line cut short by a stop, or damage.
     pub bad_lines: usize,
+    /// Lines longer than [`MOST_LINE`], passed unread (counted apart from `bad_lines`, which are damaged lines).
+    pub too_long: usize,
 }
 
 /// A line's header, found without reading the file: what the list and the count need.
@@ -96,9 +98,13 @@ pub struct Header {
     pub cwd: Option<String>,
 }
 
-/// The largest line read whole. A compaction's line holds a whole history, and pictures are base64 in it, so this is
-/// generous; a longer line is counted as unreadable and passed.
-const MOST_LINE: usize = 512 * 1024 * 1024;
+/// The largest line read whole: 32 MiB. A line is held in memory once, and again as a parsed value (several times its
+/// size), so the bound is what one line may cost; the usual line is a few KB, and a compaction's line, which holds a
+/// whole history with its pictures as base64, is some MB. A longer line is not parsed: it is counted in `too_long`
+/// and passed without being held (its rest is read in 1 MiB pieces and dropped), and the chat's other lines come over.
+pub const MOST_LINE: usize = 32 * 1024 * 1024;
+// A line costs its size again as a parsed value, several times over: not a bound to be raised without thought.
+const _: () = assert!(MOST_LINE <= 64 * 1024 * 1024);
 
 /// The first line's `session` entry, for the list.
 pub fn header(path: &Path) -> Option<Header> {
@@ -162,19 +168,31 @@ pub fn read(path: &Path) -> std::io::Result<LegacySession> {
 }
 
 /// The same, from any reader (the tests'): `id` is the session's, `modified` the time to fall back on.
-pub fn read_from(mut input: impl BufRead, id: &str, modified: i64) -> std::io::Result<LegacySession> {
+pub fn read_from(input: impl BufRead, id: &str, modified: i64) -> std::io::Result<LegacySession> {
+    read_bounded(input, id, modified, MOST_LINE)
+}
+
+/// [`read_from`] with the longest line given (the tests use a small one).
+pub fn read_bounded(
+    mut input: impl BufRead,
+    id: &str,
+    modified: i64,
+    most_line: usize,
+) -> std::io::Result<LegacySession> {
     let mut s = Reader::new(id, modified);
     let mut line = Vec::new();
     loop {
         line.clear();
-        // One line at a time, whatever its length: the file is never read whole into memory.
-        let n = (&mut input).take(MOST_LINE as u64 + 1).read_until(b'\n', &mut line)?;
+        // One line at a time, whatever its length: the file is never read whole into memory, and no more than
+        // `most_line` of a line is ever held.
+        let n = (&mut input).take(most_line as u64 + 1).read_until(b'\n', &mut line)?;
         if n == 0 {
             break;
         }
-        if line.len() > MOST_LINE {
-            s.bad_lines += 1;
-            // The rest of that line is passed.
+        // Longer than the bound, and not ended: a line of exactly the bound with its newline is a line like any.
+        if line.len() > most_line && line.last() != Some(&b'\n') {
+            s.too_long += 1;
+            // The rest of that line is passed, a piece at a time.
             loop {
                 line.clear();
                 let n = (&mut input).take(1 << 20).read_until(b'\n', &mut line)?;
@@ -212,6 +230,7 @@ struct Reader {
     pending: Option<Usage>,
     skipped: usize,
     bad_lines: usize,
+    too_long: usize,
     /// A session from before ids: Arena has the first so many messages the session added, by count.
     pushed: Option<usize>,
 }
@@ -233,6 +252,7 @@ impl Reader {
             pending: None,
             skipped: 0,
             bad_lines: 0,
+            too_long: 0,
             pushed: None,
         }
     }
@@ -410,6 +430,7 @@ impl Reader {
             chat: self.chat,
             skipped: self.skipped,
             bad_lines: self.bad_lines,
+            too_long: self.too_long,
         }
     }
 }
@@ -449,7 +470,7 @@ fn summary_text(prefix: &[&Value]) -> Option<String> {
     })
 }
 
-/// A message as the old program kept it (OpenAI's chat shape, with `reasoning_content`) made into the Rust one.
+/// A message as the old program kept it (the chat-completions shape most model providers share, with `reasoning_content`) made into the Rust one.
 /// None when no role can be found.
 pub fn convert(v: &Value) -> Option<Message> {
     let role = match v.get("role")?.as_str()?.trim().to_ascii_lowercase().as_str() {
@@ -555,6 +576,29 @@ mod tests {
 
     fn lines(text: &str) -> LegacySession {
         read_from(text.as_bytes(), "20261107-215122-abcdef", 1_000).expect("read")
+    }
+
+    #[test]
+    fn a_line_longer_than_the_bound_is_counted_apart_and_passed_without_losing_the_lines_around_it() {
+        let header = r#"{"type":"session","id":"x","cwd":"/w","model":"m","version":"7.8.3"}"#;
+        let first = r#"{"type":"message","message":{"role":"user","content":"before"}}"#;
+        let last = r#"{"type":"message","message":{"role":"assistant","content":"after"}}"#;
+        let long = format!(r#"{{"type":"message","message":{{"role":"user","content":"{}"}}}}"#, "x".repeat(5_000));
+        let text = format!("{header}\n{first}\n{long}\n{last}\n");
+        let s = read_bounded(text.as_bytes(), "x", 1, 1_000).expect("read");
+        assert_eq!((s.too_long, s.bad_lines), (1, 0), "counted apart from damaged lines");
+        assert_eq!(s.messages.len(), 2);
+        assert_eq!(s.messages[1].message.content, "after");
+        // A last line with no newline, too long, is passed too.
+        let s = read_bounded(format!("{header}\n{first}\n{long}").as_bytes(), "x", 1, 1_000).expect("read");
+        assert_eq!((s.too_long, s.messages.len()), (1, 1));
+    }
+
+    #[test]
+    fn a_line_of_exactly_the_bound_is_read_and_the_bound_is_a_safe_size() {
+        let line = r#"{"type":"message","message":{"role":"user","content":"ok"}}"#;
+        let s = read_bounded(format!("{line}\n{line}\n").as_bytes(), "x", 1, line.len()).expect("read");
+        assert_eq!((s.too_long, s.messages.len()), (0, 2));
     }
 
     #[test]

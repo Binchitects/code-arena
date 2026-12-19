@@ -14,6 +14,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [stats.md](stats.md) | The speed, time and token numbers, the live line, the Metrics view and the exports |
 | [trust.md](trust.md) | What stays on this machine |
 | [install.md](install.md) | Every way to install: the script, winget, apt, dnf, Homebrew, Scoop, Chocolatey, the AUR, Nix, cargo |
+| [arena-chats.md](arena-chats.md) | Chats kept with Arena: what is said when the web's side cannot be read whole, and how the model's view is kept valid |
 | [import-legacy.md](import-legacy.md) | Bringing the chats of the older .NET Code Arena over: the command, the offer, what comes across |
 
 ## Building on Code Arena

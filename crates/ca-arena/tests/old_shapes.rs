@@ -67,10 +67,11 @@ fn page(first: usize, n: usize, more: bool) -> serde_json::Value {
 #[tokio::test]
 async fn more_chats_than_arena_gives_at_once_are_asked_for_by_date() {
     let server = MockServer::start().await;
-    // The oldest of the first page is where the second begins ("+" in a date is "%2B" in a query).
+    // The second begins at the oldest date newer than the page's last (so that chats of the last date the page did not
+    // hold are not lost to Arena's strict "before"; "+" in a date is "%2B" in a query).
     Mock::given(method("GET"))
         .and(path("/api/code-arena/chats"))
-        .and(query_param("before", "2026-10-28T08:00:00.0000000+00:00"))
+        .and(query_param("before", "2026-10-29T08:00:00.0000000+00:00"))
         .respond_with(ResponseTemplate::new(200).set_body_json(page(3, 2, false)))
         .expect(1)
         .mount(&server)
@@ -97,4 +98,51 @@ async fn an_arena_that_says_more_without_saying_where_is_not_asked_for_ever() {
         .await;
     let c = ArenaClient::new(&server.uri(), Some(Secret::new("sk-test")), None).expect("client");
     assert!(c.chats_upto(500).await.expect("chats").chats.is_empty());
+}
+
+#[tokio::test]
+async fn chats_updated_at_the_very_instant_a_page_ended_with_are_not_lost_to_the_strict_before() {
+    let server = MockServer::start().await;
+    let item = |id: &str, at: &str| json!({"id": id, "title": id, "updatedAt": at, "messages": 1});
+    // Arena's `before` is strict (updated before): the page of 3 ends in the middle of three chats of one instant.
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/chats"))
+        .and(query_param("before", "2026-10-29T08:00:00.0000000+00:00"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "chats": [item("b", "2026-10-28T08:00:00.0000000+00:00"), item("c", "2026-10-28T08:00:00.0000000+00:00"),
+                      item("d", "2026-10-27T08:00:00.0000000+00:00")],
+            "more": false})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/chats"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "chats": [item("a", "2026-10-29T08:00:00.0000000+00:00"), item("e", "2026-10-28T08:00:00.0000000+00:00"),
+                      item("f", "2026-10-28T08:00:00.0000000+00:00")],
+            "more": true})))
+        .mount(&server)
+        .await;
+    let c = ArenaClient::new(&server.uri(), Some(Secret::new("sk-test")), None).expect("client");
+    let all = c.chats_upto(500).await.expect("chats");
+    let mut ids: Vec<&str> = all.chats.iter().map(|c| c.id.as_str()).collect();
+    ids.sort_unstable();
+    // "b" and "c" are of the instant "e" and "f" ended the first page with: asked from the date before, not lost.
+    assert_eq!(ids, ["a", "b", "c", "d", "e", "f"]);
+}
+
+#[tokio::test]
+async fn a_page_of_one_instant_asks_for_the_next_by_that_instant_and_stops_when_it_cannot_move() {
+    let server = MockServer::start().await;
+    let same = json!({"chats": [{"id": "x", "title": "x", "updatedAt": "2026-10-28T08:00:00.0000000+00:00", "messages": 1},
+        {"id": "y", "title": "y", "updatedAt": "2026-10-28T08:00:00.0000000+00:00", "messages": 1}], "more": true});
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/chats"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(same))
+        .mount(&server)
+        .await;
+    let c = ArenaClient::new(&server.uri(), Some(Secret::new("sk-test")), None).expect("client");
+    let all =
+        tokio::time::timeout(std::time::Duration::from_secs(5), c.chats_upto(500)).await.expect("ends").expect("chats");
+    assert_eq!(all.chats.len(), 2);
 }

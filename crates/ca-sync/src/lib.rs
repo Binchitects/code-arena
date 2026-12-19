@@ -143,6 +143,8 @@ pub struct ChatSync {
     first_read: std::sync::atomic::AtomicBool,
     /// The person was told that messages of the web chat could not be shown.
     told_skipped: std::sync::atomic::AtomicBool,
+    /// The person was told that a page of the web chat could not be kept and the rest was left out.
+    told_cut: std::sync::atomic::AtomicBool,
 }
 
 /// How a push ended.
@@ -197,6 +199,7 @@ impl ChatSync {
             placed: Mutex::new(None),
             first_read: std::sync::atomic::AtomicBool::new(true),
             told_skipped: std::sync::atomic::AtomicBool::new(false),
+            told_cut: std::sync::atomic::AtomicBool::new(false),
         })
     }
 

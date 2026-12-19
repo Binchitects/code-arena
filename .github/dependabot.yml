@@ -1,4 +1,6 @@
-# Weekly update pull requests for each kind of dependency, grouped so that a week brings one pull request per kind.
+# Weekly update pull requests for each kind of dependency, grouped so that a week brings one pull request per kind,
+# and the four kinds on four different days (Monday to Thursday) so that they do not all arrive at once. Each kind has
+# a limit of one open pull request; an update that does not fit waits until that one is merged or closed.
 # Security updates are opened by GitHub as they are found, apart from this schedule.
 version: 2
 updates:
@@ -7,7 +9,7 @@ updates:
     schedule:
       interval: weekly
       day: monday
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 1
     commit-message:
       prefix: "build(deps)"
     groups:
@@ -17,8 +19,8 @@ updates:
     directory: /web
     schedule:
       interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
+      day: tuesday
+    open-pull-requests-limit: 1
     commit-message:
       prefix: "build(deps)"
     groups:
@@ -28,8 +30,8 @@ updates:
     directory: /editors/vscode
     schedule:
       interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
+      day: wednesday
+    open-pull-requests-limit: 1
     commit-message:
       prefix: "build(deps)"
     groups:
@@ -39,8 +41,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
+      day: thursday
+    open-pull-requests-limit: 1
     commit-message:
       prefix: "ci(deps)"
     groups:

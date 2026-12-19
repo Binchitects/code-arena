@@ -187,8 +187,11 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
     legacyOffered = true;
     legacyAsked = false;
     void vs.window.showInformationMessage(l.said, "Bring over", "Not now").then((c) => {
-      // Closed without a word counts as Not now: it is not asked again (the Command Palette brings them over).
-      io.send({ type: c === "Bring over" ? "legacy_import" : "legacy_dismiss" });
+      // Only a click answers. A notification closed (its x, Escape, or timed out into the notification list) is no
+      // answer: nothing is sent, so the driver's marker is not written and the offer comes again at the next start of
+      // the window. Only "Not now" puts it away for good (the Command Palette still brings the chats over).
+      if (c === "Bring over") io.send({ type: "legacy_import" });
+      else if (c === "Not now") io.send({ type: "legacy_dismiss" });
     });
   };
 

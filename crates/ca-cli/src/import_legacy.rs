@@ -114,8 +114,46 @@ pub fn session_files(places: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
+/// Whether a file's name is one the older program gave (`yyyyMMdd-HHmmss-xxxxxx`): one that is unique by itself.
+fn is_old_id(stem: &str) -> bool {
+    let mut parts = stem.split('-');
+    let (Some(day), Some(time), Some(tail), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    day.len() == 8
+        && day.bytes().all(|b| b.is_ascii_digit())
+        && time.len() == 6
+        && time.bytes().all(|b| b.is_ascii_digit())
+        && tail.len() >= 4
+        && tail.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// How a session file is known in the store. A file with the old program's own name is known by it (`dotnet:<name>`,
+/// as it has been since the first release of this command). A file with any other name (`session.jsonl`, a copy
+/// renamed, an export) could be one of several of that name from different places, so its name is not enough: it is
+/// known by the name, its size and a hash of its first line (`dotnet:<name>#<size>-<hash>`), and two different files
+/// of one name are both brought over, while a second copy of the same file is not.
 fn source_of(file: &Path) -> String {
-    format!("dotnet:{}", file.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default())
+    let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    if is_old_id(&stem) {
+        return format!("dotnet:{stem}");
+    }
+    use std::io::{BufRead, Read};
+    let size = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
+    let mut first = Vec::new();
+    if let Ok(f) = std::fs::File::open(file) {
+        // The first line, at most 64 KB of it: the header is a few hundred bytes.
+        let _ = std::io::BufReader::new(f.take(64 * 1024)).read_until(b'\n', &mut first);
+    }
+    // FNV-1a, 64 bits: no more than a name for the file's start, not a security measure.
+    let hash = first.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+    format!("dotnet:{stem}#{size}-{hash:016x}")
+}
+
+/// Whether a file was brought over before: by its source, or (a generic name, brought over before sources had a size
+/// and a hash) by its bare name, which is then taken for the same file rather than risk bringing a chat twice.
+fn is_known(known: &HashSet<String>, source: &str) -> bool {
+    known.contains(source) || source.split_once('#').is_some_and(|(plain, _)| known.contains(plain))
 }
 
 /// Whether a file has a message in its first part: a file with only the header line (a session begun and left) is not
@@ -136,7 +174,7 @@ pub fn waiting(store: &Store, files: &[PathBuf]) -> usize {
 
 /// The same, with the sources already brought over given (so the store need not be held while the files are looked at).
 pub fn waiting_among(known: &HashSet<String>, files: &[PathBuf]) -> usize {
-    files.iter().filter(|f| !known.contains(&source_of(f)) && has_message(f)).count()
+    files.iter().filter(|f| !is_known(known, &source_of(f)) && has_message(f)).count()
 }
 
 /// What bringing the chats over came to.
@@ -154,6 +192,8 @@ pub struct Report {
     /// Messages that could not be read and were left, and lines that were not JSON.
     pub skipped_messages: usize,
     pub bad_lines: usize,
+    /// Lines longer than `ca_session::legacy::MOST_LINE`, passed unread.
+    pub too_long: usize,
     /// Chats with a message or more that could not be read.
     pub with_losses: usize,
     pub problems: Vec<String>,
@@ -176,7 +216,7 @@ pub fn bring_over(store: &Store, files: &[PathBuf], dry_run: bool) -> Report {
     for file in files {
         let source = source_of(file);
         let id = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        if known.contains(&source) || !seen.insert(source.clone()) {
+        if is_known(&known, &source) || !seen.insert(source.clone()) {
             r.already += 1;
             continue;
         }
@@ -197,7 +237,8 @@ pub fn bring_over(store: &Store, files: &[PathBuf], dry_run: bool) -> Report {
         }
         r.skipped_messages += session.skipped;
         r.bad_lines += session.bad_lines;
-        if session.skipped + session.bad_lines > 0 {
+        r.too_long += session.too_long;
+        if session.skipped + session.bad_lines + session.too_long > 0 {
             r.with_losses += 1;
         }
         if dry_run {
@@ -252,6 +293,13 @@ pub fn render(r: &Report, dry_run: bool, looked: &[PathBuf]) -> String {
             plural(r.bad_lines, "line", "lines"),
             plural(r.skipped_messages, "message", "messages"),
             plural(r.with_losses, "chat", "chats"),
+        ));
+    }
+    if r.too_long > 0 {
+        s.push_str(&format!(
+            "{} too long to be read (over {} MiB) left out.\n",
+            plural(r.too_long, "line", "lines"),
+            ca_session::legacy::MOST_LINE / (1024 * 1024)
         ));
     }
     for p in &r.problems {
@@ -447,5 +495,49 @@ mod tests {
         assert_eq!(waiting(&store, &files), 1);
         let _ = command(&store, &p, None, false);
         assert_eq!(waiting(&store, &files), 0);
+    }
+
+    #[test]
+    fn two_different_files_with_one_generic_name_are_both_brought_over_and_a_copy_of_one_is_not() {
+        let (d, p, _) = setup();
+        let one = d.path().join("usb1");
+        let two = d.path().join("usb2");
+        for dir in [&one, &two] {
+            std::fs::create_dir_all(dir).expect("dir");
+        }
+        std::fs::write(one.join("session.jsonl"), session("a", "/w", &message(1, "user", "first chat"))).expect("one");
+        std::fs::write(
+            two.join("session.jsonl"),
+            session("b", "/w", &(message(1, "user", "second") + &message(2, "assistant", "x"))),
+        )
+        .expect("two");
+        let store = Store::in_memory().expect("store");
+        let (said, _) = command(&store, &p, Some(&one), false);
+        assert!(said.contains("Brought over 1 chat"), "{said}");
+        let (said, _) = command(&store, &p, Some(&two), false);
+        assert!(said.contains("Brought over 1 chat (2 messages)"), "a different file of the same name: {said}");
+        // A copy of the first, found again: known by its name, size and first line.
+        let copy = d.path().join("copy");
+        std::fs::create_dir_all(&copy).expect("copy");
+        std::fs::copy(one.join("session.jsonl"), copy.join("session.jsonl")).expect("copy");
+        let (said, _) = command(&store, &p, Some(&copy), false);
+        assert!(said.contains("Brought over 0 chats") && said.contains("1 brought over before"), "{said}");
+        assert_eq!(store.list("/w", 10).expect("list").len(), 2);
+    }
+
+    #[test]
+    fn the_old_programs_own_names_are_known_by_the_name_as_ever_and_a_generic_name_brought_over_before_is_not_twice() {
+        assert_eq!(source_of(Path::new("/x/20261107-100000-aaaaaa.jsonl")), "dotnet:20261107-100000-aaaaaa");
+        assert!(is_old_id("20261107-100000-aaaaaa") && !is_old_id("session") && !is_old_id("2026-11-07-ab"));
+        let known: HashSet<String> = ["dotnet:session".to_string()].into();
+        assert!(is_known(&known, "dotnet:session#12-00ff"), "an earlier import by the bare name");
+        assert!(!is_known(&known, "dotnet:other#12-00ff"));
+    }
+
+    #[test]
+    fn a_line_too_long_to_read_is_counted_and_said_apart_from_damaged_lines() {
+        let r = Report { found: 1, imported: 1, messages: 1, too_long: 2, with_losses: 1, ..Default::default() };
+        let said = render(&r, false, &[]);
+        assert!(said.contains("2 lines too long to be read (over 32 MiB) left out."), "{said}");
     }
 }

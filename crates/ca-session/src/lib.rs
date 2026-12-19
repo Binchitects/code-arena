@@ -430,6 +430,53 @@ pub struct ModelView {
     pub messages: Vec<Message>,
 }
 
+/// What a call whose result was not kept reads as, in the model's view.
+const RESULT_NOT_KEPT: &str = "(This result was not kept: the message that held it could not be read.)";
+
+/// The messages as a model provider accepts them: every tool result follows the answer that made its call, and every
+/// call that something else follows has a result. A message of the web chat that could not be stored (no id, no
+/// readable shape) leaves one without the other; the session's own messages are not changed, only what the model
+/// reads. A result with no call before it (in its answer's own run of results) is left out; a call in the middle of
+/// the conversation whose result is missing gets one that says so. Calls at the very end are left to the turn, which
+/// gives them their own result when it begins. Gives the messages and how many were left out or added.
+pub fn repair_pairs(messages: Vec<Message>) -> (Vec<Message>, usize) {
+    use ca_llm::Role;
+    let mut out: Vec<Message> = Vec::with_capacity(messages.len());
+    let mut changed = 0;
+    // The calls of the latest answer that no result has answered yet, and where that answer is in `out`.
+    let mut open: Vec<String> = Vec::new();
+    let mut answered_at = 0;
+    let close = |out: &mut Vec<Message>, open: &mut Vec<String>, at: usize, changed: &mut usize| {
+        *changed += open.len();
+        let results: Vec<Message> = open.drain(..).map(|id| Message::tool(id, RESULT_NOT_KEPT)).collect();
+        out.splice(at..at, results);
+    };
+    for m in messages {
+        if m.role == Role::Tool {
+            let id = m.tool_call_id.as_deref().unwrap_or("");
+            match open.iter().position(|o| o == id) {
+                Some(i) if !id.is_empty() => {
+                    open.remove(i);
+                    out.push(m);
+                    answered_at = out.len();
+                }
+                _ => changed += 1,
+            }
+            continue;
+        }
+        // Something other than a result: the answer before it had its chance to be answered.
+        close(&mut out, &mut open, answered_at, &mut changed);
+        if m.role == Role::Assistant && !m.tool_calls.is_empty() {
+            open = m.tool_calls.iter().map(|c| c.id.clone()).collect();
+            out.push(m);
+            answered_at = out.len();
+        } else {
+            out.push(m);
+        }
+    }
+    (out, changed)
+}
+
 /// What bringing an old session over came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Imported {
@@ -757,6 +804,7 @@ impl Store {
             // A message that cannot be read is not the model's to read; the session goes on without it.
             messages.extend(Message::from_stored(&b?));
         }
+        let messages = repair_pairs(messages).0;
         Ok(ModelView { through: last.as_ref().map(|(t, _)| *t), summary: last.map(|(_, s)| s), messages })
     }
 
@@ -2025,6 +2073,67 @@ mod tests {
         let earlier = s.page(&id, 30, Some(p.first_turn)).expect("page");
         assert_eq!(earlier.messages[0].message.content, "question 41");
         assert_eq!(earlier.messages.last().expect("last").message.content, "answer 70");
+    }
+
+    fn call(id: &str) -> Message {
+        let mut a = Message::assistant("");
+        a.tool_calls.push(ToolCall { id: id.into(), name: "read_file".into(), arguments: "{}".into() });
+        a
+    }
+
+    #[test]
+    fn a_result_whose_call_was_skipped_is_not_read_by_the_model() {
+        let (out, changed) = repair_pairs(vec![
+            Message::user("q"),
+            Message::tool("lost", "a result of a call that was not stored"),
+            Message::tool("", "a result with no id"),
+            Message::assistant("a"),
+        ]);
+        assert_eq!(changed, 2);
+        assert_eq!(out.iter().map(|m| m.content.as_str()).collect::<Vec<_>>(), ["q", "a"]);
+    }
+
+    #[test]
+    fn a_call_in_the_middle_whose_result_was_skipped_gets_a_result_that_says_so_and_a_call_at_the_end_is_left() {
+        let (out, changed) = repair_pairs(vec![Message::user("q1"), call("c1"), Message::user("q2"), call("c2")]);
+        assert_eq!(changed, 1);
+        assert_eq!(out.len(), 5);
+        assert_eq!(out[2].role, ca_llm::Role::Tool);
+        assert_eq!(out[2].tool_call_id.as_deref(), Some("c1"));
+        assert!(out[2].content.contains("not kept"));
+        assert_eq!(out[4].tool_calls[0].id, "c2", "the turn closes the last one itself");
+    }
+
+    #[test]
+    fn two_calls_of_one_answer_with_one_result_skipped_get_the_other_after_the_first() {
+        let mut a = call("c1");
+        a.tool_calls.push(ToolCall { id: "c2".into(), name: "x".into(), arguments: "{}".into() });
+        let (out, changed) = repair_pairs(vec![a, Message::tool("c1", "r1"), Message::assistant("done")]);
+        assert_eq!(changed, 1);
+        let ids: Vec<_> = out.iter().map(|m| m.tool_call_id.as_deref().unwrap_or("-")).collect();
+        assert_eq!(ids, ["-", "c1", "c2", "-"]);
+    }
+
+    #[test]
+    fn a_whole_session_is_left_as_it_is() {
+        let (out, changed) =
+            repair_pairs(vec![Message::user("q"), call("c"), Message::tool("c", "r"), Message::assistant("a")]);
+        assert_eq!((out.len(), changed), (4, 0));
+    }
+
+    #[test]
+    fn the_model_view_repairs_what_a_skipped_message_left_and_the_session_keeps_every_message() {
+        let s = Store::in_memory().expect("store");
+        let id = s.create("/w", "m", "ask").expect("create");
+        s.append(&id, &Message::user("q"), true).expect("user");
+        // The call's own message was never stored (it could not be read), its result was.
+        s.append(&id, &Message::tool("c9", "orphan"), false).expect("orphan");
+        s.append(&id, &call("c1"), false).expect("call");
+        s.append(&id, &Message::assistant("a"), false).expect("answer");
+        let v = s.model_view(&id).expect("view");
+        assert!(v.messages.iter().all(|m| m.content != "orphan"));
+        assert!(v.messages.iter().any(|m| m.tool_call_id.as_deref() == Some("c1")), "the open call is answered");
+        assert_eq!(s.summary(&id).expect("summary").messages, 4);
     }
 
     #[test]

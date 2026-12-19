@@ -391,6 +391,22 @@ pub fn gone(e: &ArenaError) -> bool {
     matches!(e, ArenaError::Status { status: 404, code: Some(c), .. } if c == "gone")
 }
 
+/// Where the next page of the list begins. Arena's `before` is strict: it gives chats updated before the date, so a
+/// chat updated at the very instant the page ended with, which the page did not hold (the page was full), would never
+/// be given. The next page therefore begins at the oldest date of the page that is newer than its last chat's, which
+/// gives the chats of that last date again (the caller drops those it has). When the whole page has one date, there is
+/// no such date, and the page's own is used: the chats of that date past the page cannot be asked for.
+fn next_before(chats: &[ChatItem]) -> Option<String> {
+    let oldest = chats.iter().rev().find_map(|c| c.updated_at.as_deref())?;
+    chats
+        .iter()
+        .rev()
+        .filter_map(|c| c.updated_at.as_deref())
+        .find(|d| *d != oldest)
+        .or(Some(oldest))
+        .map(str::to_string)
+}
+
 const API: &str = "/api/code-arena";
 /// The most chats Arena gives in one page of its list.
 const PAGE: usize = 200;
@@ -422,7 +438,7 @@ impl ArenaClient {
         loop {
             let page = self.chats_page(PAGE.min(most.max(1)), before.as_deref()).await?;
             all.skipped += page.skipped;
-            let next = page.chats.iter().rev().find_map(|c| c.updated_at.clone());
+            let next = next_before(&page.chats);
             let progressed = next.is_some() && next != before;
             for c in page.chats {
                 if !all.chats.iter().any(|x| x.id == c.id) {
