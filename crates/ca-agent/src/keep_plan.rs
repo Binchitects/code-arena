@@ -158,6 +158,37 @@ fn said(plan: Option<&Plan>, list: Option<&Checklist>, most: (usize, usize)) -> 
     Some(format!("(Code Arena: {} {KEEP})", parts.join(" ")))
 }
 
+/// What a run that must not end half done has left: the plan's steps doing or to do (not a plan waiting for the
+/// person's review, not a step marked blocked) and the checklist's items not ticked, said in a line.
+pub fn left_to_do(plan: &Plan, list: Option<&Checklist>) -> Option<String> {
+    let mut parts = Vec::new();
+    if !plan.is_empty() && plan.review.as_deref() != Some(PROPOSED) {
+        let mut open: Vec<_> = plan.steps.iter().filter(|s| s.status == DOING || s.status == TODO).collect();
+        open.sort_by_key(|s| (s.status != DOING, s.number));
+        if !open.is_empty() {
+            let items = open.iter().map(|s| format!("{} [{}] {}", s.number, s.status, short(&s.title))).collect();
+            parts.push(format!(
+                "of your plan \"{}\", {} of {} steps are done; open: {}.",
+                short(&plan.title),
+                plan.done(),
+                plan.steps.len(),
+                listed(items, MOST_ITEMS)
+            ));
+        }
+    }
+    if let Some(c) = list.filter(|c| list_open(c)) {
+        let items = c.items.iter().filter(|i| !i.done).map(|i| format!("{} {}", i.number, short(&i.text))).collect();
+        parts.push(format!(
+            "of your checklist \"{}\", {} of {} are ticked; open: {}.",
+            short(&c.name),
+            c.done(),
+            c.items.len(),
+            listed(items, MOST_ITEMS)
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
 /// The plan has steps not done, and is not waiting for the person's review.
 fn plan_open(plan: &Plan) -> bool {
     !plan.is_empty() && plan.review.as_deref() != Some(PROPOSED) && plan.steps.iter().any(|s| s.status != DONE)

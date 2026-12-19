@@ -19,6 +19,14 @@ Sections used:
 
 ### :sparkles: New features & Enhancements
 
+- **A long task in `-p` is carried to its end.** A run nobody answers is sent back to work when the model ends a turn
+  with words while the plan has steps open or while its last words say it goes on ("next I will ...", "shall I
+  continue?"); five times in a row without a tool call, and the run says plainly why it stopped
+  (`exit_reason` `unfinished`, exit 5, `unfinished` in the JSON) instead of reporting `completed`. A model that
+  cannot go on writes `BLOCKED:` and what blocks it. An unattended run also waits through 408, 429, 500 and 529 as it
+  did through an outage (`agent.outageWait`, now one hour for each request), carries a cut answer on up to 40 times,
+  and tells the model again, up to 4 times, of a call cut in the same place. See `docs/long-tasks.md`. The model-facing
+  notes are new, and need a live gateway check before release.
 - **Code Arena installs with the package tools people already know.** `winget install Binchitects.CodeArena`
   (Windows), `apt install code-arena` from a signed apt repository (Debian, Ubuntu), `dnf install code-arena` (Fedora,
   RHEL family), `brew install binchitects/tap/code-arena` (macOS, Linux), `scoop install code-arena` and

@@ -3,7 +3,6 @@
 //! a big task (many steps, text where work was left, an answer cut off at its limit, a burst of 429/500/529, a stream
 //! that drops, a context that fills), run with `-p` and with `-p --goal`. A test asserts what a person who left the
 //! run to finish a task wants: the work is done when the run ends, or the run says plainly that it could not go on.
-//! Where today's run ends early, the test says `#[ignore = "known: stops early"]`; it turns green when that is fixed.
 //! Run them all with `cargo test -p ca-cli --test long_task -- --include-ignored --nocapture --test-threads 4`: each
 //! prints a `RESULT` line (scenario, mode, exit code, exit_reason, requests, tool calls, last message).
 #![cfg(unix)]
@@ -133,7 +132,8 @@ fn error_words(code: u16) -> &'static str {
 }
 
 fn template(r: Reply) -> ResponseTemplate {
-    let stream = |s: String| ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(s);
+    let stream =
+        |s: String| ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(s);
     match r {
         Reply::Events(e) => stream(sse(&e, true)),
         Reply::Ends(e) | Reply::Abort(e) => stream(sse(&e, false)),
@@ -175,7 +175,9 @@ fn raw_server(model: Model) -> String {
                 let head = String::from_utf8_lossy(&head).to_string();
                 let len = head
                     .lines()
-                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse().ok()))
+                    .find_map(|l| {
+                        l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse().ok())
+                    })
                     .unwrap_or(0usize);
                 let mut body = vec![0u8; len];
                 let _ = c.read_exact(&mut body);
@@ -274,7 +276,10 @@ fn project() -> tempfile::TempDir {
 }
 
 async fn run_in(name: &str, how: How, world: World, script: impl Fn(&Ask) -> Reply + Send + Sync + 'static) -> Done {
-    run_with(name, how, world, script, |_| say("## Next steps\n- go on\n## Goal\n- repair the lexer\n## Progress\n- worked")).await
+    run_with(name, how, world, script, |_| {
+        say("## Next steps\n- go on\n## Goal\n- repair the lexer\n## Progress\n- worked")
+    })
+    .await
 }
 
 async fn run_with(
@@ -359,7 +364,9 @@ const MANY: usize = 45;
 
 fn many(a: &Ask) -> Reply {
     match a.n {
-        n if n < MANY && n % 3 == 2 => call(&format!("r{n}"), "read_file", json!({"path": format!("module_{}.rs", n % 8), "limit": 20})),
+        n if n < MANY && n % 3 == 2 => {
+            call(&format!("r{n}"), "read_file", json!({"path": format!("module_{}.rs", n % 8), "limit": 20}))
+        }
         n if n < MANY => write(&format!("w{n}"), &format!("f_{n}.txt")),
         _ => say("All 45 steps are done."),
     }
@@ -399,16 +406,17 @@ fn tires(a: &Ask) -> Reply {
         4 => say("Step 1 is done; steps 2 and 3 are next. Shall I go on?"),
         5 => write("w2", "b.txt"),
         6 => write("w3", "c.txt"),
+        7 => call("u2", "plan", json!({"steps": [{"number": 2, "status": "done"}, {"number": 3, "status": "done"}]})),
         _ => say("All three steps are done."),
     }
 }
 
 #[tokio::test]
-#[ignore = "known: stops early"]
 async fn a_run_does_not_end_with_words_while_the_plan_has_steps_open() {
     let d = run("b1 text-only, plan open", How::Print, tires).await;
     assert!(d.has("b.txt") && d.has("c.txt"), "the run ended with steps 2 and 3 not done: {}", d.json);
-    assert_eq!(d.result(), "All three steps are done.");
+    assert!(d.result().ends_with("All three steps are done."), "{}", d.json);
+    assert_eq!(d.code, Some(0), "{}", d.json);
 }
 
 #[tokio::test]
@@ -454,7 +462,12 @@ async fn an_answer_cut_off_at_its_limit_once_is_carried_on() {
 #[tokio::test]
 async fn a_file_write_cut_off_at_the_limit_is_made_in_parts() {
     let d = run("c2 length cut, call", How::Print, |a| match a.n {
-        0 => Reply::Events(vec![call_event("w1", "write_file", "{\"path\": \"big.txt\", \"content\": \"half of it", Some("length"))]),
+        0 => Reply::Events(vec![call_event(
+            "w1",
+            "write_file",
+            "{\"path\": \"big.txt\", \"content\": \"half of it",
+            Some("length"),
+        )]),
         1 => call("w2", "write_file", json!({"path": "big.txt", "content": "part 1\n"})),
         2 => call("w3", "write_file", json!({"path": "big.txt", "content": "part 2\n", "append": true})),
         _ => say("big.txt is written in two parts."),
@@ -466,10 +479,14 @@ async fn a_file_write_cut_off_at_the_limit_is_made_in_parts() {
 
 /// The same giant write cut off twice in the same place: the model did not take the hint.
 #[tokio::test]
-#[ignore = "known: stops early"]
 async fn a_write_cut_off_twice_in_the_same_place_is_not_the_end_of_the_run() {
     let d = run("c3 length cut twice, call", How::Print, |a| match a.n {
-        0 | 1 => Reply::Events(vec![call_event("w1", "write_file", "{\"path\": \"big.txt\", \"content\": \"half of it", Some("length"))]),
+        0 | 1 => Reply::Events(vec![call_event(
+            "w1",
+            "write_file",
+            "{\"path\": \"big.txt\", \"content\": \"half of it",
+            Some("length"),
+        )]),
         2 => call("w2", "write_file", json!({"path": "big.txt", "content": "short\n"})),
         _ => say("big.txt is written, short."),
     })
@@ -480,7 +497,6 @@ async fn a_write_cut_off_twice_in_the_same_place_is_not_the_end_of_the_run() {
 
 /// An answer that is cut at its limit again and again, as a model that thinks at length is: twelve cuts, then it ends.
 #[tokio::test]
-#[ignore = "known: stops early"]
 async fn an_answer_cut_off_twelve_times_in_a_row_is_carried_to_its_end() {
     let d = run("c4 length cut x12, text", How::Print, |a| match a.n {
         0 => write("w", "a.txt"),
@@ -524,7 +540,6 @@ async fn an_overload_of_three_in_a_row_is_waited_out() {
 }
 
 #[tokio::test]
-#[ignore = "known: stops early"]
 async fn a_rate_limit_of_eight_in_a_row_is_waited_out_by_a_run_nobody_watches() {
     let d = run("d2 429 x8", How::Print, bursts(429, Some(1), 8)).await;
     assert!(d.has("f_9.txt"), "the run ended in the burst: exit {:?} {}", d.code, d.json);
@@ -532,7 +547,6 @@ async fn a_rate_limit_of_eight_in_a_row_is_waited_out_by_a_run_nobody_watches() 
 }
 
 #[tokio::test]
-#[ignore = "known: stops early"]
 async fn a_server_error_of_eight_in_a_row_is_waited_out_by_a_run_nobody_watches() {
     let d = run("d3 500 x8", How::Print, bursts(500, Some(1), 8)).await;
     assert!(d.has("f_9.txt"), "the run ended in the burst: exit {:?} {}", d.code, d.json);
@@ -540,7 +554,6 @@ async fn a_server_error_of_eight_in_a_row_is_waited_out_by_a_run_nobody_watches(
 }
 
 #[tokio::test]
-#[ignore = "known: stops early"]
 async fn an_overload_of_eight_in_a_row_is_waited_out_by_a_run_nobody_watches() {
     let d = run("d4 529 x8", How::Print, bursts(529, Some(1), 8)).await;
     assert!(d.has("f_9.txt"), "the run ended in the burst: exit {:?} {}", d.code, d.json);
@@ -555,7 +568,6 @@ async fn a_gateway_that_is_away_for_eight_requests_is_waited_through() {
 }
 
 #[tokio::test]
-#[ignore = "known: stops early"]
 async fn a_goal_run_is_not_ended_by_a_burst_of_529() {
     let d = run("d6 529 x8", How::Goal("ten files --check test -f f_9.txt"), bursts(529, Some(1), 8)).await;
     assert!(d.has("f_9.txt"), "the goal run ended in the burst: exit {:?} {}", d.code, d.json);
@@ -615,7 +627,6 @@ async fn a_stream_that_breaks_before_it_begins_three_times_is_tried_again() {
 
 /// A network that drops the stream after the first words of every answer for a while: ten answers in a row.
 #[tokio::test]
-#[ignore = "known: stops early"]
 async fn a_connection_that_drops_mid_answer_ten_times_in_a_row_does_not_end_the_task() {
     let d = run_in("e5 reset x10", How::Print, World { raw: true, ..Default::default() }, |a| match a.n {
         0 => write("w", "a.txt"),
@@ -646,12 +657,16 @@ fn fills(a: &Ask) -> Reply {
     };
     let (name, args) = match a.n {
         0 => ("plan", json!({"title": "Lexer", "steps": [{"title": "Repair the span arithmetic", "check": "read"}]})),
+        n if n == STEPS - 1 => ("plan", json!({"steps": [{"number": 1, "status": "done"}]})),
         n if n < STEPS && n % 10 == 0 => ("write_file", json!({"path": format!("out_{n}.txt"), "content": "done\n"})),
         n if n < STEPS => ("read_file", json!({"path": format!("module_{}.rs", n % 8), "limit": 120})),
         _ => return say("The lexer is repaired."),
     };
-    let call = json!({"index": 0, "id": format!("c{}", a.n), "function": {"name": name, "arguments": args.to_string()}});
-    Reply::Events(vec![json!({"choices": [{"delta": {"content": words(a.n), "tool_calls": [call]}, "finish_reason": "tool_calls"}]})])
+    let call =
+        json!({"index": 0, "id": format!("c{}", a.n), "function": {"name": name, "arguments": args.to_string()}});
+    Reply::Events(vec![
+        json!({"choices": [{"delta": {"content": words(a.n), "tool_calls": [call]}, "finish_reason": "tool_calls"}]}),
+    ])
 }
 
 #[tokio::test]
@@ -663,7 +678,10 @@ async fn a_task_that_fills_the_window_is_compacted_and_finished() {
     assert!(seen.summaries >= 1, "the context never needed compacting: the scenario is too small");
     // The task and the plan are still in the last request.
     let last = seen.all.iter().rev().find(|b| is_turn(b)).expect("a request").to_string();
-    assert!(last.contains(TASK) && last.contains("Repair the span arithmetic"), "the task or the plan is gone after compaction");
+    assert!(
+        last.contains(TASK) && last.contains("Repair the span arithmetic"),
+        "the task or the plan is gone after compaction"
+    );
 }
 
 #[tokio::test]
@@ -681,14 +699,11 @@ async fn a_goal_run_that_fills_the_window_is_compacted_and_met() {
 /// The summary request itself is refused (500) every time: the task goes on with older results cleared.
 #[tokio::test]
 async fn a_summary_that_cannot_be_had_does_not_end_the_task() {
-    let d = run_with(
-        "f3 summary fails",
-        How::Print,
-        World { window: Some(WINDOW), ..Default::default() },
-        fills,
-        |_| Reply::Status(500, Some(1)),
-    )
-    .await;
+    let d =
+        run_with("f3 summary fails", How::Print, World { window: Some(WINDOW), ..Default::default() }, fills, |_| {
+            Reply::Status(500, Some(1))
+        })
+        .await;
     assert!(d.has("out_50.txt"), "the run ended when it could not summarise: exit {:?} {}", d.code, d.json);
     completed(&d);
 }
@@ -697,12 +712,17 @@ async fn a_summary_that_cannot_be_had_does_not_end_the_task() {
 /// the words every engine uses for it. The run compacts and asks again.
 #[tokio::test]
 async fn a_window_the_server_says_is_exceeded_is_compacted_for_and_the_task_goes_on() {
-    let d = run_in("f4 server says window exceeded", How::Print, World { window: Some(131_072), ..Default::default() }, |a| {
-        if a.n == 30 {
-            return Reply::Status(400, None);
-        }
-        fills(a)
-    })
+    let d = run_in(
+        "f4 server says window exceeded",
+        How::Print,
+        World { window: Some(131_072), ..Default::default() },
+        |a| {
+            if a.n == 30 {
+                return Reply::Status(400, None);
+            }
+            fills(a)
+        },
+    )
     .await;
     assert!(d.has("out_50.txt"), "the run ended at the 400: exit {:?} {}", d.code, d.json);
     completed(&d);
