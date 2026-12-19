@@ -105,4 +105,7 @@ export const PAGE_COMMANDS: Record<string, string> = {
   checkAgain: "codeArena.checkAgain",
   openFolder: "workbench.action.files.openFolder",
   chooseProject: "codeArena.chooseProject",
+  // `/resume` and `/projects` typed in the chat: the editor's own views are shown (the page opens no copy of them).
+  showSessions: "codeArena.sessions.focus",
+  showProjects: "codeArena.projects.focus",
 };

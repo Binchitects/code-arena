@@ -187,3 +187,12 @@ test("every context key a `when` reads that the views set is set by the code", (
   assert.ok(keys.has("projectHeld") && keys.has("sessionsState") && keys.has("toolsState"));
   for (const k of keys) assert.ok(src.includes(`codeArena.${k}`) || (k.endsWith("State") && src.includes("`codeArena.${a}State`")), k);
 });
+
+test("the page's buttons and commands can show the Sessions and Projects views, which the manifest declares", () => {
+  const { PAGE_COMMANDS } = require("../out/ui-state.js");
+  const views = new Set(c.views.codeArena.map((v) => v.id));
+  for (const [name, view] of [["showSessions", "codeArena.sessions"], ["showProjects", "codeArena.projects"]]) {
+    assert.equal(PAGE_COMMANDS[name], `${view}.focus`, name);
+    assert.ok(views.has(view), view);
+  }
+});
