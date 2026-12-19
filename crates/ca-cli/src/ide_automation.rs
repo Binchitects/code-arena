@@ -455,7 +455,10 @@ fn listed(config: &Path, folder: Option<&str>, key: &Value) -> Value {
     match schedules::load(config) {
         Ok(all) => {
             let all: Vec<Value> = all.iter().map(schedule_of).collect();
-            keyed(json!({"type": "automation", "folder": folder, "schedules": all, "resident": resident()}), key)
+            keyed(
+                json!({"type": "automation", "folder": folder, "schedules": all, "resident": resident(), "schedule_2_1": true}),
+                key,
+            )
         }
         Err(e) => keyed(
             json!({"type": "automation", "folder": folder, "schedules": [], "error": capital(&format!("{e:#}"))}),
@@ -476,7 +479,8 @@ fn saved(config: &Path, m: &Value) -> Result<String, String> {
     let mut all = loaded(config)?;
     let name = text("name");
     // The form's conditions, triggers and actions; none when it names none (a change then keeps those it has).
-    let ext = form::ext_of(m)?;
+    let was = all.iter().find(|s| edit && s.name == name.trim()).map(|s| &s.ext);
+    let ext = form::ext_of(m, was)?;
     let only_triggers = ext.as_ref().is_some_and(|e| !e.triggers.is_empty())
         || (ext.is_none()
             && edit
@@ -1052,6 +1056,90 @@ mod tests {
         let mut bad = save_msg(work.path(), "bad", "1d");
         bad["cron"] = json!("0 24 * * *");
         assert!(saved(c, &bad).expect_err("bad").contains("Cron field 2 (hour)"));
+    }
+
+    #[test]
+    fn what_2_1_added_is_saved_listed_and_kept_by_a_change_that_names_only_the_older_fields() {
+        let (config, work) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("work"));
+        let c = config.path();
+        let mut m = save_msg(work.path(), "careful", "1d");
+        m["tools"] = json!(["read_file", "grep"]);
+        m["power"] = json!("ac");
+        m["idle"] = json!("10m");
+        m["windows"] = json!(["mon-fri 09:00-17:00"]);
+        m["holidays"] = json!(["2026-12-25"]);
+        m["if_unmet"] = json!("wait");
+        m["actions"] = json!(["success:pr", "always:chat"]);
+        m["triggers"] = json!(["ci:.ci/result"]);
+        saved(c, &m).expect("added");
+        let v = listed(c, None, &Value::Null)["schedules"][0].clone();
+        assert_eq!(v["tools"], json!(["read_file", "grep"]));
+        assert_eq!(
+            (v["power"].clone(), v["idle"].clone(), v["if_unmet"].clone()),
+            (json!("ac"), json!(600), json!("wait"))
+        );
+        assert_eq!(
+            (v["windows"].clone(), v["holidays"].clone()),
+            (json!(["mon-fri 09:00-17:00"]), json!(["2026-12-25"]))
+        );
+        let said: Vec<&str> =
+            v["actions"].as_array().expect("actions").iter().filter_map(|a| a["text"].as_str()).collect();
+        assert_eq!(said, ["success:pr", "always:chat"], "the mark for 2.0 programs is not shown");
+        // A form of 2.0 changes a field it knows and names none of the new ones: they stay.
+        let mut edit = save_msg(work.path(), "careful", "1d");
+        edit["edit"] = json!(true);
+        edit["retries"] = json!(2);
+        saved(c, &edit).expect("changed");
+        let v = listed(c, None, &Value::Null)["schedules"][0].clone();
+        assert_eq!(
+            (v["retries"].clone(), v["tools"].clone(), v["power"].clone()),
+            (json!(2), json!(["read_file", "grep"]), json!("ac"))
+        );
+        assert_eq!(v["actions"].as_array().map(Vec::len), Some(2), "its actions and triggers stay too");
+        // A form that names them clears them.
+        edit["tools"] = json!([]);
+        edit["power"] = json!("");
+        edit["windows"] = json!([]);
+        saved(c, &edit).expect("cleared");
+        let v = listed(c, None, &Value::Null)["schedules"][0].clone();
+        assert_eq!(
+            (v["tools"].clone(), v["power"].clone(), v["windows"].clone(), v["idle"].clone()),
+            (json!([]), json!(""), json!([]), json!(600))
+        );
+        // A field that cannot be read is said.
+        let mut bad = save_msg(work.path(), "bad", "1d");
+        bad["power"] = json!("solar");
+        assert!(saved(c, &bad).expect_err("bad").contains("Power is ac or battery"));
+        bad["power"] = json!("");
+        bad["windows"] = json!(["someday"]);
+        assert!(saved(c, &bad).expect_err("bad").contains("indow is days and hours"));
+    }
+
+    #[test]
+    fn a_confirmed_dry_first_schedule_can_have_its_dry_first_unticked_and_a_driver_without_2_1_is_told_apart() {
+        let (config, work) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("work"));
+        let c = config.path();
+        let mut m = save_msg(work.path(), "dry", "1d");
+        m["dry_first"] = json!(true);
+        saved(c, &m).expect("added");
+        let mut all = schedules::load(c).expect("loaded");
+        all[0].ext.confirmed = true;
+        schedules::save(c, &all).expect("saved");
+        // A change that keeps it: the confirmation stays. One that unticks it: no confirmation is left to refuse it.
+        let mut keep = save_msg(work.path(), "dry", "1d");
+        keep["edit"] = json!(true);
+        keep["dry_first"] = json!(true);
+        keep["retries"] = json!(1);
+        saved(c, &keep).expect("kept");
+        assert_eq!(listed(c, None, &Value::Null)["schedules"][0]["confirmed"], json!(true));
+        let mut off = save_msg(work.path(), "dry", "1d");
+        off["edit"] = json!(true);
+        off["dry_first"] = json!(false);
+        saved(c, &off).expect("unticked");
+        let v = listed(c, None, &Value::Null)["schedules"][0].clone();
+        assert_eq!((v["dry_first"].clone(), v["confirmed"].clone()), (json!(false), json!(false)));
+        // The list says it knows what 2.1 added: a page of 2.1 over a driver of 2.0 does not see this and offers none.
+        assert_eq!(listed(c, None, &Value::Null)["schedule_2_1"], json!(true));
     }
 
     #[test]

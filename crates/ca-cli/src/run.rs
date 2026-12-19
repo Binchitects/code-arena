@@ -81,6 +81,8 @@ pub struct RunArgs {
     pub goal: Option<String>,
     /// `--allow-once 'TOOL SUBJECT'`: the call a run before this one could not ask about, allowed once.
     pub allow_once: Option<String>,
+    /// `--only-tools A,B`: the run may use only these tools (see `Policy::limit_tools`).
+    pub only_tools: Option<Vec<String>>,
     /// `--max-turns N`: the run ends after N requests to the model.
     pub max_turns: Option<usize>,
     /// `--max-seconds S`: the run ends after S seconds.
@@ -344,6 +346,9 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         kept_account: false,
     };
     let mut p = session::prepare(app, &opts, once.clone(), args.resume).await?;
+    if let Some(tools) = args.only_tools.clone() {
+        session::limit_tools(&mut p, tools);
+    }
     // What was not read as a hook, and what stays off: said before the turn, as well as what comes during it.
     crate::session::say_notices(&p.notices, ui);
     let model = p.agent.model.clone();

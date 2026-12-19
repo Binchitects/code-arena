@@ -124,6 +124,11 @@ struct Cli {
     /// its tool and subject only: an edit allowed by its path may write any content there.
     #[arg(long = "allow-once", value_name = "CALL", requires = "print")]
     allow_once: Option<String>,
+    /// With -p: the run may use only these tools (comma-separated names, `*` stands for any characters, like
+    /// `read_file,grep,mcp__docs__*`). Any other tool is refused with a message naming the list, in every mode, whatever
+    /// a rule or a hook says. A schedule's tool list is given this way.
+    #[arg(long = "only-tools", value_name = "TOOLS", requires = "print", value_delimiter = ',')]
+    only_tools: Option<Vec<String>>,
     /// With -p: end the run after N requests to the model. Exits 4 (limit), exit_reason "max_turns" in the result.
     #[arg(long = "max-turns", value_name = "N", requires = "print", conflicts_with = "goal")]
     max_turns: Option<usize>,
@@ -428,6 +433,7 @@ struct Common {
     web: Option<String>,
     goal: Option<String>,
     allow_once: Option<String>,
+    only_tools: Option<Vec<String>>,
     max_turns: Option<usize>,
     max_seconds: Option<u64>,
 }
@@ -518,6 +524,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         web: cli.web,
         goal: cli.goal,
         allow_once: cli.allow_once,
+        only_tools: cli.only_tools,
         max_turns: cli.max_turns,
         max_seconds: cli.max_seconds,
     };
@@ -703,6 +710,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                         carry_plan: cli_common.carry_plan,
                         goal: cli_common.goal.clone(),
                         allow_once: cli_common.allow_once.clone(),
+                        only_tools: cli_common.only_tools.clone(),
                         max_turns: cli_common.max_turns,
                         max_seconds: cli_common.max_seconds,
                     },

@@ -34,6 +34,8 @@ type View = "list" | "form" | "history";
 const [state, setState] = createStore<{
   schedules: Schedule[];
   resident: boolean;
+  /** The driver knows what 2.1 added to a schedule (a 2.0 one would drop those fields without a word). */
+  has21: boolean;
   error: string;
   notice: string;
   preview: { ok: boolean; words: string; cron: string; error: string; next: Time[] };
@@ -42,6 +44,7 @@ const [state, setState] = createStore<{
 }>({
   schedules: [],
   resident: false,
+  has21: false,
   error: "",
   notice: "",
   preview: { ok: false, words: "", cron: "", error: "", next: [] },
@@ -63,6 +66,7 @@ function hear() {
       case "automation":
         setState("schedules", reconcile((m.schedules ?? []) as Schedule[], { key: "name" }));
         setState("resident", m.resident === true);
+        setState("has21", m.schedule_2_1 === true);
         setState("error", typeof m.error === "string" ? m.error : "");
         break;
       case "schedule_words":
@@ -261,7 +265,7 @@ function FormView(props: { form: Form; set: (...a: any[]) => void; others: strin
   const save = () => {
     if (!mistake()) send(messageOf(f()));
   };
-  const text = (label: string, k: "name" | "folder" | "model" | "guard" | "hours" | "retries" | "retryDelay" | "timeout" | "every", opts: { hint?: string; disabled?: boolean } = {}) => (
+  const text = (label: string, k: "name" | "folder" | "model" | "guard" | "hours" | "retries" | "retryDelay" | "timeout" | "every" | "idle" | "holidays", opts: { hint?: string; disabled?: boolean } = {}) => (
     <label class="sched-field">
       <span>{label}</span>
       <input value={f()[k]} placeholder={opts.hint} disabled={opts.disabled} onInput={(e) => set(k, e.currentTarget.value)} />
@@ -341,7 +345,45 @@ function FormView(props: { form: Form; set: (...a: any[]) => void; others: strin
           <span>the folder has changes (git)</span>
         </label>
         {text("The time of day is within", "hours", { hint: "09:00-17:30" })}
+        <Show when={!state.has21}>
+          <p class="muted">The Code Arena on this computer is older than 2.1: its calendar, power, idle and tool-list settings are not offered, since it would drop them. Update it to use them.</p>
+        </Show>
+        <Show when={state.has21}>
+        <label class="sched-field">
+          <span>The day and hour are in one of these windows (a line each)</span>
+          <textarea rows={2} value={f().windows} placeholder={"mon-fri 09:00-17:30\nsat"} onInput={(e) => set("windows", e.currentTarget.value)} />
+        </label>
+        {text("It is none of these days off", "holidays", { hint: "2026-12-25, 03-21, 2027-03-20..2027-03-24" })}
+        <label class="sched-field">
+          <span>The computer is</span>
+          <select value={f().power} onChange={(e) => set("power", e.currentTarget.value as Form["power"])}>
+            <option value="any">on any power</option>
+            <option value="ac">plugged in</option>
+            <option value="battery">on battery</option>
+          </select>
+        </label>
+        {text("The keyboard and mouse were idle for", "idle", { hint: "10m (where the system tells it; else when its load is low)" })}
+        <label class="sched-field">
+          <span>When the computer is not as asked, or that is not known</span>
+          <select value={f().ifUnmet} onChange={(e) => set("ifUnmet", e.currentTarget.value as Form["ifUnmet"])}>
+            <option value="skip">skip that run</option>
+            <option value="wait">wait, and look again</option>
+          </select>
+        </label>
+        <p class="muted">A calendar is not fetched: days off are the dates written here. A run never starts silently when power or idleness cannot be read.</p>
+        </Show>
       </fieldset>
+
+      <Show when={state.has21}>
+      <fieldset>
+        <legend>Tools its runs may use</legend>
+        <label class="sched-field">
+          <span>Only these tools (names, * for any characters; empty: no limit)</span>
+          <textarea rows={2} value={f().tools} placeholder="read_file, grep, list_dir, mcp__docs__*" onInput={(e) => set("tools", e.currentTarget.value)} />
+        </label>
+        <p class="muted">Any other tool is refused in the run, in every mode, with a message that names this list.</p>
+      </fieldset>
+      </Show>
 
       <fieldset>
         <legend>Also start it when</legend>

@@ -874,6 +874,7 @@ mod tests {
             dry: false,
             stats: None,
             acted: vec![],
+            tools: vec![],
             answer: None,
         };
         let j = schedule_job(&s, &run(Outcome::Failed { code: Some(2) }), 200);

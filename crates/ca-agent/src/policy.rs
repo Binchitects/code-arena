@@ -1064,6 +1064,11 @@ impl std::fmt::Debug for Laya {
     }
 }
 
+/// Whether a tool is on a tool list: its name, or a prefix before a trailing `*`.
+pub fn tool_listed(list: &[String], tool: &str) -> bool {
+    list.iter().any(|t| wildcard(t, tool))
+}
+
 /// The mode and rules of one session, with what was said "always" to, and Laya when the server has it.
 #[derive(Debug, Clone)]
 pub struct Policy {
@@ -1098,6 +1103,10 @@ pub struct Policy {
     /// limited). Then it reaches no network and writes nothing but its scratch folder, so it may be said "always"
     /// to, runs unasked in auto-edit mode, and runs in plan mode.
     safe_contained: bool,
+    /// A run that may use only these tools (a schedule's tool list; `-p --only-tools`): any other tool is refused in
+    /// every mode, whatever a rule, a hook or an "always" says. A `*` in a name stands for any characters
+    /// (`mcp__docs__*`) (`mcp__docs__*`). None: no limit, as before.
+    only_tools: Option<Arc<Vec<String>>>,
 }
 
 impl Policy {
@@ -1115,7 +1124,18 @@ impl Policy {
             approvals: Default::default(),
             contained: false,
             safe_contained: cfg!(target_os = "linux"),
+            only_tools: None,
         }
+    }
+
+    /// From now on only these tools may run (see `only_tools`); an empty list refuses every tool.
+    pub fn limit_tools(&mut self, tools: Vec<String>) {
+        self.only_tools = Some(Arc::new(tools));
+    }
+
+    /// The tools the run is limited to, when it is.
+    pub fn tool_limit(&self) -> Option<&[String]> {
+        self.only_tools.as_deref().map(Vec::as_slice)
     }
 
     /// The mode in force now: the session's live one (or the stricter of it and the one forced on this copy), else
@@ -1236,6 +1256,15 @@ impl Policy {
     }
 
     pub fn decide(&self, tool: &str, kind: Kind, subject: &str) -> Decision {
+        // Before every rule, mode and "always": a tool outside the run's tool list is never called.
+        if let Some(list) = &self.only_tools
+            && !tool_listed(list, tool)
+        {
+            let shown = if list.is_empty() { "none".to_string() } else { list.join(", ") };
+            return Decision::Refuse(format!(
+                "{tool} is not one of the tools this run may use (its tool list: {shown}). Do the work with those, or say what could not be done: nobody is here to widen the list."
+            ));
+        }
         if let Some(r) = self.rules.deny.iter().find(|r| r.matches(tool, subject)) {
             let shown = match &r.pattern {
                 Some(p) => format!("{}({p})", r.tool),
@@ -2353,5 +2382,32 @@ mod tests {
         assert!(wildcard("*", ""));
         assert!(wildcard("a*b*c", "aXbYc"));
         assert!(!wildcard("a*b", "ac"));
+    }
+
+    #[test]
+    fn a_tool_outside_the_runs_list_is_refused_in_every_mode_and_by_every_pass() {
+        for mode in [Mode::Plan, Mode::Ask, Mode::AutoEdit, Mode::Yolo] {
+            let mut p = Policy::new(mode, Rules::default());
+            assert!(!matches!(p.decide("read_file", Kind::Read, "a.txt"), Decision::Refuse(_)), "no list: as before");
+            p.limit_tools(vec!["read_file".into(), "mcp__docs__*".into()]);
+            let Decision::Refuse(why) = p.decide("run_shell", Kind::Shell, "ls") else {
+                panic!("{mode:?} must refuse")
+            };
+            assert!(why.contains("run_shell") && why.contains("read_file, mcp__docs__*"), "{why}");
+            assert!(matches!(p.decide("edit_file", Kind::Edit, "a"), Decision::Refuse(_)), "{mode:?}");
+            assert!(matches!(p.decide("list_dir", Kind::Read, "."), Decision::Refuse(_)), "a read tool too: {mode:?}");
+            assert_eq!(p.decide("read_file", Kind::Read, "a.txt"), Decision::Run, "{mode:?}");
+            assert_eq!(p.decide("mcp__docs__search", Kind::Read, "x"), Decision::Run, "{mode:?}");
+            assert!(matches!(p.decide("mcp__other__search", Kind::Read, "x"), Decision::Refuse(_)));
+        }
+        // A rule that allows it, and an "always", do not widen the list.
+        let mut p = Policy::new(Mode::Yolo, Rules::from_setting(&json!({"allow": ["run_shell"]})));
+        p.limit_tools(vec!["read_file".into()]);
+        assert!(matches!(p.decide("run_shell", Kind::Shell, "ls"), Decision::Refuse(_)));
+        // The copy a sub-agent gets has the list too, and an empty list refuses everything.
+        let copy = p.clone();
+        assert_eq!(copy.tool_limit(), Some(&["read_file".to_string()][..]));
+        p.limit_tools(vec![]);
+        assert!(matches!(p.decide("read_file", Kind::Read, "a"), Decision::Refuse(_)));
     }
 }

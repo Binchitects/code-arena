@@ -143,6 +143,14 @@ pub struct Sched {
     pub queue: bool,
     pub catch_up_skip: bool,
     pub dry_first: bool,
+    /// What 2.1 added: its tool list, idle time (seconds), power ("", "ac" or "battery"), calendar windows and holidays,
+    /// and whether a run the machine is not ready for waits.
+    pub tools: Vec<String>,
+    pub idle: u64,
+    pub power: String,
+    pub windows: Vec<String>,
+    pub holidays: Vec<String>,
+    pub if_unmet_wait: bool,
 }
 
 impl Sched {
@@ -185,6 +193,12 @@ impl Sched {
             queue: v["overlap"].as_str() == Some("queue"),
             catch_up_skip: v["catch_up"].as_str() == Some("skip"),
             dry_first: v["dry_first"].as_bool().unwrap_or(false),
+            tools: strings(&v["tools"]),
+            idle: v["idle"].as_u64().unwrap_or(0),
+            power: s("power"),
+            windows: strings(&v["windows"]),
+            holidays: strings(&v["holidays"]),
+            if_unmet_wait: v["if_unmet"].as_str() == Some("wait"),
         }
     }
 
@@ -880,6 +894,15 @@ struct Auto {
     queue: RwSignal<bool>,
     catch_up_skip: RwSignal<bool>,
     dry_first: RwSignal<bool>,
+    tools: RwSignal<String>,
+    idle: RwSignal<String>,
+    power: RwSignal<&'static str>,
+    windows: RwSignal<String>,
+    holidays: RwSignal<String>,
+    if_unmet_wait: RwSignal<bool>,
+    ci: RwSignal<String>,
+    pr: RwSignal<bool>,
+    chat: RwSignal<bool>,
     commit: RwSignal<bool>,
     tag: RwSignal<bool>,
     signal: RwSignal<bool>,
@@ -945,6 +968,15 @@ impl crate::ext::State for Auto {
             queue: s.create_rw_signal(false),
             catch_up_skip: s.create_rw_signal(false),
             dry_first: s.create_rw_signal(false),
+            tools: s.create_rw_signal(String::new()),
+            idle: s.create_rw_signal(String::new()),
+            power: s.create_rw_signal("any"),
+            windows: s.create_rw_signal(String::new()),
+            holidays: s.create_rw_signal(String::new()),
+            if_unmet_wait: s.create_rw_signal(false),
+            ci: s.create_rw_signal(String::new()),
+            pr: s.create_rw_signal(false),
+            chat: s.create_rw_signal(false),
             commit: s.create_rw_signal(false),
             tag: s.create_rw_signal(false),
             signal: s.create_rw_signal(false),
@@ -1005,6 +1037,19 @@ fn set_options(st: Auto, s: &Sched) {
     st.queue.set(s.queue);
     st.catch_up_skip.set(s.catch_up_skip);
     st.dry_first.set(s.dry_first);
+    st.tools.set(s.tools.join(", "));
+    st.idle.set(opts::seconds_words(s.idle));
+    st.power.set(match s.power.as_str() {
+        "ac" => "ac",
+        "battery" => "battery",
+        _ => "any",
+    });
+    st.windows.set(s.windows.join("; "));
+    st.holidays.set(s.holidays.join(", "));
+    st.if_unmet_wait.set(s.if_unmet_wait);
+    st.ci.set(f.ci);
+    st.pr.set(f.pr);
+    st.chat.set(f.chat);
     st.commit.set(f.commit);
     st.tag.set(f.tag);
     st.signal.set(f.signal);
@@ -1034,12 +1079,21 @@ fn values(st: Auto) -> Values {
         queue: st.queue.get_untracked(),
         catch_up_skip: st.catch_up_skip.get_untracked(),
         dry_first: st.dry_first.get_untracked(),
+        tools: st.tools.get_untracked(),
+        idle: st.idle.get_untracked(),
+        power: st.power.get_untracked(),
+        windows: st.windows.get_untracked(),
+        holidays: st.holidays.get_untracked(),
+        if_unmet_wait: st.if_unmet_wait.get_untracked(),
         fields: Fields {
             commit: st.commit.get_untracked(),
             tag: st.tag.get_untracked(),
             signal: st.signal.get_untracked(),
             files: st.files.get_untracked(),
             after: st.after.get_untracked(),
+            ci: st.ci.get_untracked(),
+            pr: st.pr.get_untracked(),
+            chat: st.chat.get_untracked(),
             run_ok: st.run_ok.get_untracked(),
             run_fail: st.run_fail.get_untracked(),
             write: st.write.get_untracked(),
@@ -1945,6 +1999,13 @@ fn more_form(ui: Ui, send: Send) -> AnyView {
         .map(|(v, w, h)| f.radio(ui, st.notify, v, w, h)),
     )
     .style(|s| s.gap(6.0));
+    let power = floem::views::v_stack_from_iter(
+        [("any", "Any", ""), ("ac", "Plugged in", ""), ("battery", "On battery", "")]
+            .into_iter()
+            .map(|(v, w, h)| f.radio(ui, st.power, v, w, h)),
+    )
+    .style(|s| s.gap(6.0))
+    .into_any();
     let fields = vec![
         text("Only run if this command succeeds", st.guard, "test -f build.lock"),
         f.checkbox(
@@ -1954,6 +2015,18 @@ fn more_form(ui: Ui, send: Send) -> AnyView {
             "Looked at with git before any model is asked.",
         ),
         text("Only between these hours", st.hours, "09:00-17:30"),
+        text("Only in these days and hours (; between)", st.windows, "mon-fri 09:00-17:30; sat"),
+        text("Never on these days (dates, commas)", st.holidays, "2026-12-25, 03-21, 2027-03-20..2027-03-24"),
+        f.named(ui, "Only on this power", power),
+        text("Only when the keyboard and mouse were idle", st.idle, "10m"),
+        f.checkbox(
+            ui,
+            st.if_unmet_wait,
+            "A run the machine is not ready for waits",
+            "Otherwise it is skipped. Not known counts as not ready: nothing runs silently.",
+        ),
+        text("Its runs may use only these tools", st.tools, "read_file, grep, list_dir"),
+        text("Also run when this CI result file changes", st.ci, ".ci/result"),
         f.checkbox(ui, st.commit, "Also run on a new commit", ""),
         f.checkbox(ui, st.tag, "Also run on a new tag", ""),
         f.checkbox(
@@ -1969,6 +2042,18 @@ fn more_form(ui: Ui, send: Send) -> AnyView {
         text("Write the answer to the file", st.write, "notes/answer.md"),
         f.named(ui, "Tell me on the desktop", notify.into_any()),
         text("Post to this web address", st.hook, "https://hooks.example.com/x"),
+        f.checkbox(
+            ui,
+            st.pr,
+            "When it succeeds, open a draft pull request",
+            "Through your own gh or glab, for the folder's pushed branch. Not available where neither is installed.",
+        ),
+        f.checkbox(
+            ui,
+            st.chat,
+            "Post each run to a chat in Arena",
+            "In the project the folder's chats are in; with none picked, nothing is sent.",
+        ),
         text("Tries again", st.retries, "0"),
         text("Wait between tries", st.retry_delay, "5m"),
         text("Stop a run after", st.timeout, "30m"),
@@ -2704,5 +2789,20 @@ mod tests {
         let triggers = Sched::of(&json!({"name": "t", "timing": "on triggers", "every": 0, "every_words": "0d",
             "triggers": [{"text": "signal"}]}));
         assert_eq!(triggers.form_fields().0, "1d", "an interval it does not have is not offered as 0d");
+    }
+
+    #[test]
+    fn what_2_1_added_to_a_schedule_is_read_and_a_schedule_without_it_reads_as_before() {
+        let s = Sched::of(&json!({"name": "n", "timing": "every 2h", "every": 7200, "every_words": "2h",
+            "tools": ["read_file", "grep"], "idle": 600, "power": "battery", "windows": ["mon-fri 09:00-17:00"],
+            "holidays": ["2026-12-25"], "if_unmet": "wait"}));
+        assert_eq!(s.tools, ["read_file", "grep"]);
+        assert_eq!((s.idle, s.power.as_str(), s.if_unmet_wait), (600, "battery", true));
+        assert_eq!(
+            (s.windows.as_slice(), s.holidays.as_slice()),
+            (&["mon-fri 09:00-17:00".to_string()][..], &["2026-12-25".to_string()][..])
+        );
+        let old = Sched::of(&json!({"name": "o", "timing": "every 2h", "every": 7200, "every_words": "2h"}));
+        assert!(old.tools.is_empty() && old.idle == 0 && old.power.is_empty() && !old.if_unmet_wait);
     }
 }

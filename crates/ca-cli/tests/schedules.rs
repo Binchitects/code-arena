@@ -868,3 +868,109 @@ fn a_new_schedule_is_in_plan_mode_and_a_file_before_2_0_still_reads_and_one_with
     let all: Value = serde_json::from_str(&std::fs::read_to_string(&f).expect("list")).expect("json");
     assert_eq!(all[1]["paused"].as_bool(), Some(false));
 }
+
+#[tokio::test]
+async fn the_calendar_holds_a_run_back_on_a_day_off_and_outside_its_windows_and_lets_one_in_a_window_run() {
+    let (gateway, heard) = gateway("All is well.").await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let now = chrono::Local::now();
+    let today = now.format("%a").to_string().to_lowercase();
+    let other = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].into_iter().find(|d| *d != today).expect("day");
+    // Another day's window: not run, and it says so.
+    ok(add_with(home.path(), folder.path(), "elsewhere", 3 * 3600, &["--window", other]));
+    // Today is a day off.
+    let date = now.format("%Y-%m-%d").to_string();
+    ok(add_with(home.path(), folder.path(), "off-day", 3 * 3600, &["--holiday", &date]));
+    let said = due(home.path(), &gateway);
+    assert!(said.contains("elsewhere: not run: outside its windows (") && said.contains(other), "{said}");
+    assert!(said.contains("off-day: not run: today is a holiday it skips"), "{said}");
+    assert_eq!(heard.load(Ordering::SeqCst), 0, "no model was asked");
+    assert!(runs(home.path(), "elsewhere").is_empty() && runs(home.path(), "off-day").is_empty());
+    // Today's own window, and a day off that is not today: it runs.
+    ok(add_with(home.path(), folder.path(), "today", 3 * 3600, &["--window", &today, "--holiday", "2001-01-01"]));
+    assert_eq!(due(home.path(), &gateway).trim(), "1 schedule(s) ran.");
+    assert_eq!(heard.load(Ordering::SeqCst), 1);
+    assert_eq!(runs(home.path(), "today").len(), 1);
+    // They are in the list, in words, and in the file as optional fields.
+    let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
+    assert!(list.contains("only ") && list.contains("holiday"), "{list}");
+    let file: Value =
+        serde_json::from_str(&std::fs::read_to_string(config(home.path()).join("schedules.json")).expect("file"))
+            .expect("json");
+    let kept = file.as_array().expect("list").iter().find(|s| s["name"] == "off-day").expect("off-day").clone();
+    assert_eq!(kept["holidays"], json!([date]));
+    assert!(kept.get("windows").is_none() && kept.get("tools").is_none(), "what is not set is not written");
+}
+
+#[tokio::test]
+async fn the_new_options_are_checked_when_a_schedule_is_added_and_a_tool_list_is_kept_with_each_run() {
+    let (gateway, heard) = gateway("All is well.").await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    for (what, options, says) in [
+        ("window", vec!["--window", "someday"], "a window is days and hours"),
+        ("holiday", vec!["--holiday", "xmas"], "a holiday is a date"),
+        ("power", vec!["--power", "solar"], "--power is ac or battery"),
+        ("idle", vec!["--idle", "10s"], "the idle time is a minute to a day"),
+        ("unmet", vec!["--if-unmet", "never"], "--if-unmet is skip or wait"),
+        ("ci", vec!["--on", "ci:../x"], "no .. in its path"),
+        ("action", vec!["--then", "success:fly"], "pr or chat"),
+    ] {
+        let out = add_with(home.path(), folder.path(), what, 0, &options);
+        assert!(!out.status.success(), "{what}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(says),
+            "{what}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    ok(add_with(
+        home.path(),
+        folder.path(),
+        "limited",
+        0,
+        &[
+            "--tools",
+            "read_file, grep",
+            "--power",
+            "ac",
+            "--idle",
+            "10m",
+            "--if-unmet",
+            "wait",
+            "--on",
+            "ci:.ci/result",
+            "--then",
+            "success:pr",
+        ],
+    ));
+    let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
+    for word in [
+        "tools: read_file, grep",
+        "only on AC power",
+        "only when idle 10m",
+        "waits for the machine",
+        "on ci:.ci/result",
+        "then success:pr",
+    ] {
+        assert!(list.contains(word), "{word}: {list}");
+    }
+    // The file says the tools, and what a 2.0 program must not run without them.
+    let text = std::fs::read_to_string(config(home.path()).join("schedules.json")).expect("file");
+    let file: Value = serde_json::from_str(&text).expect("json");
+    let s = &file.as_array().expect("list")[0];
+    assert_eq!(
+        (s["tools"].clone(), s["idle"].clone(), s["power"].clone(), s["ifUnmet"].clone()),
+        (json!(["read_file", "grep"]), json!(600), json!("ac"), json!("wait"))
+    );
+    assert_eq!(s["off"], json!(true), "a 2.0 program leaves it off");
+    assert!(s["actions"].as_array().expect("actions").iter().any(|a| a["do"] == "needs-newer"), "{text}");
+    // A run by hand is not held back by the machine, and keeps the tool list it was begun with.
+    let out = with_gateway(home.path(), &gateway.uri()).args(["schedule", "run", "limited"]).output().expect("runs");
+    ok(out);
+    assert_eq!(heard.load(Ordering::SeqCst), 1);
+    let record = &runs(home.path(), "limited")[0];
+    assert_eq!(record["tools"], json!(["read_file", "grep"]));
+    // Read by this program again: the mark of a 2.0 file is gone, the actions are the person's.
+    let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
+    assert!(!list.contains("needs-newer") && !list.contains("newer Code Arena"), "{list}");
+}

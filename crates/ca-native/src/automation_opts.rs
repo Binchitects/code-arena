@@ -18,6 +18,12 @@ pub struct Fields {
     pub signal: bool,
     pub files: String,
     pub after: String,
+    /// A file the person's own CI writes when a build ends (`ci:FILE`).
+    pub ci: String,
+    /// Open a draft pull request after a run that succeeded (`success:pr`), through the installed `gh` or `glab`.
+    pub pr: bool,
+    /// Post each run's summary and answer to a chat in Arena (`always:chat`).
+    pub chat: bool,
     pub run_ok: String,
     pub run_fail: String,
     pub write: String,
@@ -38,15 +44,20 @@ impl Fields {
                 "git:commit" if !f.commit => f.commit = true,
                 "git:tag" if !f.tag => f.tag = true,
                 "signal" if !f.signal => f.signal = true,
-                _ => match (t.strip_prefix("files:"), t.strip_prefix("after:")) {
-                    (Some(g), _) if f.files.is_empty() => f.files = g.to_string(),
-                    (_, Some(n)) if f.after.is_empty() => f.after = n.to_string(),
+                _ => match (t.strip_prefix("files:"), t.strip_prefix("after:"), t.strip_prefix("ci:")) {
+                    (Some(g), _, _) if f.files.is_empty() => f.files = g.to_string(),
+                    (_, Some(n), _) if f.after.is_empty() => f.after = n.to_string(),
+                    (_, _, Some(p)) if f.ci.is_empty() => f.ci = p.to_string(),
                     _ => f.rest_triggers.push(t.clone()),
                 },
             }
         }
         for a in actions {
-            if let Some(n) = a.strip_prefix("success:run:").filter(|_| f.run_ok.is_empty()) {
+            if a == "success:pr" && !f.pr {
+                f.pr = true;
+            } else if a == "always:chat" && !f.chat {
+                f.chat = true;
+            } else if let Some(n) = a.strip_prefix("success:run:").filter(|_| f.run_ok.is_empty()) {
                 f.run_ok = n.to_string();
             } else if let Some(n) = a.strip_prefix("failure:run:").filter(|_| f.run_fail.is_empty()) {
                 f.run_fail = n.to_string();
@@ -83,6 +94,9 @@ impl Fields {
         if !self.after.trim().is_empty() {
             v.push(format!("after:{}", self.after.trim()));
         }
+        if !self.ci.trim().is_empty() {
+            v.push(format!("ci:{}", self.ci.trim()));
+        }
         v.extend(self.rest_triggers.iter().cloned());
         v
     }
@@ -103,6 +117,12 @@ impl Fields {
         }
         if !self.hook.trim().is_empty() {
             v.push(format!("always:webhook:{}", self.hook.trim()));
+        }
+        if self.pr {
+            v.push("success:pr".into());
+        }
+        if self.chat {
+            v.push("always:chat".into());
         }
         v.extend(self.rest_actions.iter().cloned());
         v
@@ -133,6 +153,15 @@ pub struct Values {
     pub queue: bool,
     pub catch_up_skip: bool,
     pub dry_first: bool,
+    /// What 2.1 added: the tools its runs may use (commas), the idle time it needs, its power ("any", "ac" or
+    /// "battery"), its calendar windows (`;` between) and holidays (commas), and whether a run the machine is not ready
+    /// for waits instead of being skipped.
+    pub tools: String,
+    pub idle: String,
+    pub power: &'static str,
+    pub windows: String,
+    pub holidays: String,
+    pub if_unmet_wait: bool,
     pub fields: Fields,
 }
 
@@ -185,9 +214,20 @@ impl Values {
         o.insert("overlap".into(), json!(if self.queue { "queue" } else { "skip" }));
         o.insert("catch_up".into(), json!(if self.catch_up_skip { "skip" } else { "once" }));
         o.insert("dry_first".into(), json!(self.dry_first));
+        o.insert("tools".into(), json!(split(&self.tools, ',')));
+        o.insert("idle".into(), json!(self.idle.trim()));
+        o.insert("power".into(), json!(if self.power == "any" { "" } else { self.power }));
+        o.insert("windows".into(), json!(split(&self.windows, ';')));
+        o.insert("holidays".into(), json!(split(&self.holidays, ',')));
+        o.insert("if_unmet".into(), json!(if self.if_unmet_wait { "wait" } else { "skip" }));
         o.insert("triggers".into(), json!(self.fields.triggers()));
         o.insert("actions".into(), json!(self.fields.actions()));
     }
+}
+
+/// A form's list in one line: the parts between the separator, trimmed, none empty.
+pub fn split(text: &str, sep: char) -> Vec<String> {
+    text.split(sep).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect()
 }
 
 /// Seconds as the form's fields say them: "5m", or nothing for none.
@@ -335,6 +375,12 @@ mod tests {
             queue: false,
             catch_up_skip: false,
             dry_first: false,
+            tools: String::new(),
+            idle: String::new(),
+            power: "any",
+            windows: String::new(),
+            holidays: String::new(),
+            if_unmet_wait: false,
             fields: Fields { notify: "none", ..Fields::default() },
         }
     }
@@ -369,11 +415,52 @@ mod tests {
             "overlap",
             "catch_up",
             "dry_first",
+            "tools",
+            "idle",
+            "power",
+            "windows",
+            "holidays",
+            "if_unmet",
             "triggers",
             "actions",
         ] {
             assert!(m.get(k).is_some(), "{k}");
         }
+    }
+
+    #[test]
+    fn the_2_1_fields_are_sent_as_lists_and_words_and_the_new_triggers_and_actions_have_fields() {
+        let v = Values {
+            tools: " read_file, grep ,, mcp__docs__*".into(),
+            idle: "10m".into(),
+            power: "battery",
+            windows: "mon-fri 09:00-17:00; sat".into(),
+            holidays: "2026-12-25, 03-21".into(),
+            if_unmet_wait: true,
+            ..values()
+        };
+        let mut m = json!({"type": "schedule_save", "name": "n"});
+        v.put(&mut m);
+        assert_eq!(m["tools"], json!(["read_file", "grep", "mcp__docs__*"]));
+        assert_eq!(
+            (m["idle"].as_str(), m["power"].as_str(), m["if_unmet"].as_str()),
+            (Some("10m"), Some("battery"), Some("wait"))
+        );
+        assert_eq!(m["windows"], json!(["mon-fri 09:00-17:00", "sat"]));
+        assert_eq!(m["holidays"], json!(["2026-12-25", "03-21"]));
+        let mut m = json!({});
+        values().put(&mut m);
+        assert_eq!(
+            (m["power"].as_str(), m["if_unmet"].as_str(), m["tools"].clone()),
+            (Some(""), Some("skip"), json!([]))
+        );
+        // A CI file, a draft pull request and a chat post are fields, and come back as the driver words them.
+        let f =
+            Fields::of(&words(&["ci:.ci/result", "signal"]), &words(&["success:pr", "always:chat", "failure:notify"]));
+        assert_eq!((f.ci.as_str(), f.pr, f.chat, f.notify), (".ci/result", true, true, "failure"));
+        assert!(f.rest_triggers.is_empty() && f.rest_actions.is_empty());
+        assert_eq!(f.triggers(), ["signal", "ci:.ci/result"]);
+        assert_eq!(f.actions(), ["failure:notify", "success:pr", "always:chat"]);
     }
 
     #[test]
