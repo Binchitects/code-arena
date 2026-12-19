@@ -455,7 +455,10 @@ fn listed(config: &Path, folder: Option<&str>, key: &Value) -> Value {
     match schedules::load(config) {
         Ok(all) => {
             let all: Vec<Value> = all.iter().map(schedule_of).collect();
-            keyed(json!({"type": "automation", "folder": folder, "schedules": all, "resident": resident()}), key)
+            keyed(
+                json!({"type": "automation", "folder": folder, "schedules": all, "resident": resident(), "schedule_2_1": true}),
+                key,
+            )
         }
         Err(e) => keyed(
             json!({"type": "automation", "folder": folder, "schedules": [], "error": capital(&format!("{e:#}"))}),
@@ -1110,6 +1113,33 @@ mod tests {
         bad["power"] = json!("");
         bad["windows"] = json!(["someday"]);
         assert!(saved(c, &bad).expect_err("bad").contains("indow is days and hours"));
+    }
+
+    #[test]
+    fn a_confirmed_dry_first_schedule_can_have_its_dry_first_unticked_and_a_driver_without_2_1_is_told_apart() {
+        let (config, work) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("work"));
+        let c = config.path();
+        let mut m = save_msg(work.path(), "dry", "1d");
+        m["dry_first"] = json!(true);
+        saved(c, &m).expect("added");
+        let mut all = schedules::load(c).expect("loaded");
+        all[0].ext.confirmed = true;
+        schedules::save(c, &all).expect("saved");
+        // A change that keeps it: the confirmation stays. One that unticks it: no confirmation is left to refuse it.
+        let mut keep = save_msg(work.path(), "dry", "1d");
+        keep["edit"] = json!(true);
+        keep["dry_first"] = json!(true);
+        keep["retries"] = json!(1);
+        saved(c, &keep).expect("kept");
+        assert_eq!(listed(c, None, &Value::Null)["schedules"][0]["confirmed"], json!(true));
+        let mut off = save_msg(work.path(), "dry", "1d");
+        off["edit"] = json!(true);
+        off["dry_first"] = json!(false);
+        saved(c, &off).expect("unticked");
+        let v = listed(c, None, &Value::Null)["schedules"][0].clone();
+        assert_eq!((v["dry_first"].clone(), v["confirmed"].clone()), (json!(false), json!(false)));
+        // The list says it knows what 2.1 added: a page of 2.1 over a driver of 2.0 does not see this and offers none.
+        assert_eq!(listed(c, None, &Value::Null)["schedule_2_1"], json!(true));
     }
 
     #[test]

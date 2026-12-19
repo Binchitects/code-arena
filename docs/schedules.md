@@ -65,7 +65,7 @@ last.
 tools the schedule's runs may use. It is checked by the run's permission layer, before the mode, a rule, a hook or an
 "always": a tool that is not listed is refused in every mode (yolo too), with the message "run_shell is not one of the
 tools this run may use (its tool list: …)", and the model is told to do the work with the listed ones or to say what
-could not be done. It reaches sub-agents and what a program `run_code` runs calls. The list only narrows: a listed
+could not be done. Every call passes this check, including those a program `run_code` runs makes, and the policy given to sub-agents is a copy of the run's, made after the list is set. The list only narrows: a listed
 tool is still asked about, refused or run as its mode and rules say, so `--mode plan` and the list together read and
 change nothing. With no list, nothing changes. A run that waits for a decision, and is taken up again, keeps the list
 it began with, however the schedule is changed meanwhile. The same limit is `code-arena -p --only-tools A,B`.
@@ -184,7 +184,10 @@ any of them (or variables in its prompt) is written with `"off": true` and its r
 program leaves it alone, and this one reads `paused`. A 2.0 program knows `paused`, so it would run a schedule that uses a 2.1 setting (a tool list, a window, power or
 idleness) without it. To keep that from happening, such a schedule is written with one more entry in `actions` that a 2.0
 program cannot read, so it leaves the schedule alone and says it needs a newer Code Arena; this program takes the entry
-out when it reads the file. A file with a policy this program does not know (from a newer
+out when it reads the file. If a 2.0 program saves the list anyway, it drops the 2.1 settings but writes the entry back:
+this program then holds that schedule (it says its 2.1 settings were lost) until it is changed and saved again, instead of
+running it without them. A page of 2.1 over a driver of 2.0 does not offer the 2.1 fields (the driver's list says whether
+it knows them). A file with a policy this program does not know (from a newer
 one) still reads; that schedule is not run, and its line says it needs a newer Code Arena. Change schedules with one
 version of the program: an older one that saves the list drops the new fields.
 
@@ -195,8 +198,16 @@ A calendar of other systems (Jalali dates, the days a country keeps: write the d
 reading on Windows, and a look at a CI service's result (use `ci:FILE` or `signal` from the CI's own step) are not
 built.
 
+A schedule with a run that waits for the machine (`--if-unmet wait`) shows why in `schedule list` (`waiting: …`), in
+`schedule due` and on its row in the IDE's and the page's lists, for a quarter of an hour after the look that found it.
+The native IDE's list does not show it yet.
+
 ## What was not tried
 
 The power and idle readings were tested with copies of what each system prints (a `power_supply` folder, `pmset`,
 `ioreg`, `loginctl`, `xprintidle`, PowerShell's output), not on a macOS or Windows computer. The draft pull request was
 tested with a stand-in `gh` and `glab`, and the Arena chat post against a stand-in Arena, not a real host or a real Arena.
+The tool list was run end to end through a scripted model (a command and a reading tool refused, a listed one run); a
+sub-agent's own calls and a `run_code` program's were not run, only read in the code. The power and idle conditions
+were tested as readings handed to the check, not through a whole run, which always asks the system. Under the system's
+timer (no desktop session of its own) Linux idle time is usually not readable, so it falls back to machine load.

@@ -126,3 +126,24 @@ async fn the_list_is_for_a_run_without_a_person_only() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("--print"), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(g.received_requests().await.expect("requests").is_empty());
 }
+
+#[tokio::test]
+async fn a_reading_tool_off_the_list_is_refused_too_and_a_listed_one_is_not() {
+    let g = gateway(vec![calls("a", "list_dir", json!({"path": "."})), says("could not")]).await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let mut c = code_arena(home.path());
+    c.args(["-p", "look", "--mode", "yolo", "--only-tools", "read_file", "--output", "json", "-C"]).arg(folder.path());
+    signed_in(&mut c, &g.uri());
+    let out = c.output().expect("runs");
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let said = told(&g).await;
+    assert!(said.contains("list_dir is not one of the tools this run may use"), "{said}");
+    assert!(said.contains("read_file"), "{said}");
+    // Listed, the same call is answered with the folder, not with a refusal.
+    let g = gateway(vec![calls("a", "list_dir", json!({"path": "."})), says("seen")]).await;
+    let mut c = code_arena(home.path());
+    c.args(["-p", "look", "--mode", "yolo", "--only-tools", "list_dir", "--output", "json", "-C"]).arg(folder.path());
+    signed_in(&mut c, &g.uri());
+    assert_eq!(c.output().expect("runs").status.code(), Some(0));
+    assert!(!told(&g).await.contains("not one of the tools"));
+}

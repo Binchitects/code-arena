@@ -27,8 +27,8 @@ Sections used:
   cannot be read, machine load low stands in and the reason says so). What cannot be read is "not known": no run is
   made, or it waits (`--if-unmet wait`); nothing runs silently. (b) A tool list per schedule (`--tools read_file,grep`,
   also `code-arena -p --only-tools`): the run's permission layer refuses any other tool in every mode, with a message
-  that names the list; sub-agents and programs `run_code` runs are held to it, a run that waits keeps the list it began
-  with, and with no list nothing changes. (c) The trigger `ci:FILE` runs a schedule when the file your own CI writes
+  that names the list (reading tools too); a run that waits keeps the list it began with, and with no list nothing
+  changes. (c) The trigger `ci:FILE` runs a schedule when the file your own CI writes
   has changed (nothing is fetched, no token): a CI service's result itself is not looked at, and the docs say why and
   what to use instead. (d) Two actions after a run: `pr` opens a draft pull request through your installed `gh` or
   `glab` (never a token of ours, nothing pushed, "not available" where neither is installed, the default branch

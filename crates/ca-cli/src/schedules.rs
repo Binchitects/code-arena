@@ -201,6 +201,14 @@ pub struct Ext {
     /// The run most lately not made, read from `schedules/NAME.skip`, never from `schedules.json`.
     #[serde(skip)]
     pub skipped: Option<Skip>,
+    /// A run that is due and waits for the machine (`ifUnmet: wait`), and why, read from `schedules/NAME.wait`
+    /// (only a look of the last quarter hour), never from `schedules.json`.
+    #[serde(skip)]
+    pub waiting: Option<Skip>,
+    /// A 2.0 program saved the list and dropped this schedule's 2.1 settings (its tool list, its conditions) but left the
+    /// mark it was given: it is not run until it is changed and saved again, since it would run without them.
+    #[serde(skip)]
+    pub downgraded: bool,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -240,7 +248,7 @@ pub const LATE_AFTER: i64 = 600;
 impl Ext {
     /// Whether it sets anything a program from before 2.0 would ignore.
     fn any(&self) -> bool {
-        Ext { paused: None, skipped: None, ..self.clone() } != Ext::default()
+        Ext { paused: None, skipped: None, waiting: None, ..self.clone() } != Ext::default()
     }
 
     /// Whether it sets anything 2.0 would ignore or not hold to: the 2.1 settings.
@@ -257,6 +265,7 @@ impl Ext {
     fn understood(&self) -> bool {
         self.overlap != Overlap::Unknown
             && self.catch_up != CatchUp::Unknown
+            && !self.downgraded
             && self.if_unmet != IfUnmet::Unknown
             && self.power != Some(conditions::Power::Unknown)
             && self.triggers.iter().all(|t| triggers::Trigger::parse(t).is_ok())
@@ -361,7 +370,9 @@ impl Ext {
         for a in &self.actions {
             n.push(format!("then {}", a.text()));
         }
-        if !self.understood() {
+        if self.downgraded {
+            n.push("its 2.1 settings were lost by an older program: change it and save it again".into());
+        } else if !self.understood() {
             n.push("needs a newer Code Arena".into());
         }
         n
@@ -374,6 +385,9 @@ impl Ext {
 /// second run from starting beside one whose runner runs. On Windows a run's record also reads running for this long
 /// only (one that runs longer reads interrupted, though its lock keeps it from being run again meanwhile).
 const STALE_SECS: i64 = 6 * 3600;
+
+/// A wait is shown for this long after the look that made it (three looks of the timer).
+const WAITING_FRESH: i64 = 900;
 
 /// How many runs of a schedule are kept (their records and their logs); older ones are removed.
 const KEEP: usize = 20;
@@ -772,6 +786,9 @@ impl Schedule {
         if let Some(k) = &self.ext.skipped {
             notes.push(format!("last time not run: {}", k.why));
         }
+        if let Some(k) = &self.ext.waiting {
+            notes.push(format!("waiting: {}", k.why));
+        }
         let when = if notes.is_empty() { when } else { format!("{when}; {}", notes.join("; ")) };
         format!(
             "{}  {}  {}  in {}  ({}; {when}): {}",
@@ -815,13 +832,18 @@ pub fn load(config: &Path) -> anyhow::Result<Vec<Schedule>> {
     };
     for s in &mut all {
         s.last = s.since_added(last(config, &s.name));
-        // The mark that keeps a 2.0 program from running a schedule without its 2.1 settings is not the person's.
+        // The mark that keeps a 2.0 program from running a schedule without its 2.1 settings is not the person's. One
+        // that comes back without them was saved by a 2.0 program, which dropped them: it is held until it is saved again.
+        let marked = s.ext.actions.iter().any(actions::Action::is_mark);
         s.ext.actions.retain(|a| !a.is_mark());
+        s.ext.downgraded = marked && !s.ext.uses_21();
         // Written off for programs from before 2.0; what it really is is `paused`.
         if let Some(p) = s.ext.paused.take() {
             s.off = p;
         }
         s.ext.skipped = skip_read(config, &s.name).filter(|k| k.at >= s.added);
+        let t = now();
+        s.ext.waiting = wait_read(config, &s.name).filter(|k| k.at >= s.added && t - k.at < WAITING_FRESH);
     }
     Ok(all)
 }
@@ -855,7 +877,7 @@ fn json(all: &[Schedule]) -> anyhow::Result<String> {
         }
         // 2.0 reads `paused` and would run the schedule without what 2.1 added (its tool list, its conditions): an action
         // it cannot know makes it leave the schedule alone ("needs a newer Code Arena"). This program takes it out again.
-        if s.ext.uses_21()
+        if (s.ext.uses_21() || s.ext.downgraded)
             && let Some(o) = v.as_object_mut()
         {
             let list = o.entry("actions").or_insert_with(|| serde_json::json!([]));
@@ -1023,7 +1045,12 @@ pub fn checked(all: &[Schedule], n: New, editing: bool) -> anyhow::Result<Schedu
         model: n.model.filter(|m| !m.trim().is_empty()),
         added: was.map_or_else(now, |w| w.added),
         off: was.is_some_and(|w| w.off),
-        ext: Ext { skipped: was.and_then(|w| w.ext.skipped.clone()), paused: None, ..ext },
+        ext: Ext {
+            skipped: was.and_then(|w| w.ext.skipped.clone()),
+            waiting: was.and_then(|w| w.ext.waiting.clone()),
+            paused: None,
+            ..ext
+        },
         last: was.and_then(|w| w.last.clone()),
     })
 }
@@ -3506,6 +3533,49 @@ mod tests {
         let text = r#"[{"name":"n","prompt":"p","folder":"/","every":3600,"mode":"plan","added":1,"actions":[{"on":"always","do":"teleport","arg":"x"}]}]"#;
         std::fs::write(file(config.path()), text).expect("write");
         assert_eq!(load(config.path()).expect("loaded")[0].ext.actions.len(), 1);
+    }
+
+    #[test]
+    fn a_list_a_2_0_program_saved_over_the_settings_of_2_1_holds_the_schedule_instead_of_running_it_without_them() {
+        let (config, dir) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("dir"));
+        // What 2.0 leaves: the schedule without its tool list, and the entry it could not read written back as it knows it.
+        let text = serde_json::json!([{
+            "name": "n", "prompt": "p", "folder": dir.path(), "every": 3600, "mode": "plan", "added": 1,
+            "off": true, "paused": false,
+            "actions": [{"on": "always", "do": "unknown", "arg": "needs code-arena 2.1"}],
+        }]);
+        std::fs::write(file(config.path()), text.to_string()).expect("write");
+        let all = load(config.path()).expect("loaded");
+        assert!(all[0].ext.downgraded && all[0].ext.actions.is_empty() && !all[0].off);
+        assert!(!all[0].ext.understood(), "not run");
+        assert!(!all[0].due(now()), "not due, however long ago it was");
+        assert!(all[0].line().contains("2.1 settings were lost"), "{}", all[0].line());
+        // Saved by this program again, it is still held (and still unreadable to a 2.0 program).
+        save(config.path(), &all).expect("saved");
+        let again = load(config.path()).expect("loaded");
+        assert!(again[0].ext.downgraded && !again[0].due(now()));
+        // Changed and saved with its settings: it runs again, and the mark goes with the settings.
+        let fixed = checked(
+            &again,
+            New {
+                name: "n".into(),
+                prompt: "p".into(),
+                folder: dir.path().into(),
+                every: 3600,
+                at: None,
+                cron: None,
+                mode: String::new(),
+                model: None,
+                ext: Some(ext(|e| e.tools = vec!["read_file".into()])),
+            },
+            true,
+        )
+        .expect("changed");
+        assert!(!fixed.ext.downgraded && fixed.ext.understood());
+        // One with its settings and the mark is as it was written.
+        let kept = [fixed];
+        save(config.path(), &kept).expect("saved");
+        assert!(!load(config.path()).expect("loaded")[0].ext.downgraded);
     }
 
     #[test]

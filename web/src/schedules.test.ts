@@ -196,4 +196,6 @@ test("what 2.1 added is a field each: a tool list, power, idle time, windows, ho
   assert.deepEqual(g.triggers, [{ kind: "ci", arg: ".ci/result" }]);
   assert.deepEqual(messageOf(g).actions, ["success:pr", "always:chat"]);
   assert.match(problem({ ...blank("/w"), name: "n", prompt: "p", triggers: [{ kind: "ci", arg: "" }] }) ?? "", /file/);
+  // A run that waits for the computer says why on its row.
+  assert.equal(stateLine(sched({ waiting: "the computer is on battery" })), "waiting: the computer is on battery");
 });

@@ -77,6 +77,7 @@ pub fn fields(s: &Schedule) -> Value {
         "held": s.held(),
         "notes": e.notes(),
         "not_run": e.skipped.as_ref().map(|k| k.why.clone()),
+        "waiting": e.waiting.as_ref().map(|k| k.why.clone()),
         "last_summary": s.last.as_ref().and_then(|r| r.stats.as_ref()).map(|st| st.summary.clone()).filter(|t| !t.is_empty()),
     })
 }
@@ -131,7 +132,15 @@ pub fn ext_of(m: &Value, was: Option<&Ext>) -> Result<Option<Ext>, String> {
     if !KEYS.iter().any(|k| named(k)) {
         return Ok(None);
     }
-    let mut e = was.cloned().map_or_else(Ext::default, |w| Ext { paused: None, skipped: None, ..w });
+    let mut e = was.cloned().map_or_else(Ext::default, |w| Ext {
+        paused: None,
+        skipped: None,
+        waiting: None,
+        downgraded: false,
+        // `schedules::checked` keeps a confirmation only for a schedule that still has its dry first run.
+        confirmed: false,
+        ..w
+    });
     let text = |k: &str| m[k].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
     if named("guard") {
         e.guard = text("guard");

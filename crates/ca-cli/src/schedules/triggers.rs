@@ -295,6 +295,8 @@ pub fn look(
             Trigger::Ci(file) => {
                 let (fp, changed) = ci_fingerprint(folder, file);
                 match before.and_then(|b| b.ci.get(file)) {
+                    // Gone (a CI that clears its result when a build begins): only recorded; its coming back is the change.
+                    Some(old) if *old != fp && fp == "-" => {}
                     // Changed, but not yet left alone: the old fingerprint is kept so that it is met at a later look.
                     Some(old) if *old != fp && now - changed < QUIET => {
                         seen.ci.insert(file.clone(), old.clone());
@@ -509,6 +511,12 @@ mod tests {
         let (seen, why) = look(&t, dir.path(), "s", cfg.path(), Some(&first), now);
         assert!(why.expect("met").contains(".ci/result"), "its appearing is a change");
         assert_eq!(look(&t, dir.path(), "s", cfg.path(), Some(&seen), now).1, None, "seen as it is, nothing is met");
+        // The file taken away (a build that begins) is not met; what it is written again is.
+        std::fs::remove_file(dir.path().join(".ci/result")).expect("removed");
+        let (gone, why) = look(&t, dir.path(), "s", cfg.path(), Some(&seen), now);
+        assert_eq!((why, gone.ci.get(".ci/result").map(String::as_str)), (None, Some("-")), "gone is only recorded");
+        write(dir.path(), ".ci/result", "0\n");
+        assert!(look(&t, dir.path(), "s", cfg.path(), Some(&gone), now).1.is_some(), "its coming back is a change");
         write(dir.path(), ".ci/result", "1 and more\n");
         let (kept, why) = look(&t, dir.path(), "s", cfg.path(), Some(&seen), now - 60);
         assert_eq!((why, kept.ci), (None, seen.ci.clone()), "still being written: kept for a later look");

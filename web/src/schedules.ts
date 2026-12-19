@@ -49,6 +49,8 @@ export type Schedule = {
   held: boolean;
   notes: string[];
   not_run: string | null;
+  /** Why a due run waits for the computer (2.1). */
+  waiting?: string | null;
 };
 
 export const MODES = ["plan", "ask", "auto-edit", "yolo"] as const;
@@ -322,6 +324,7 @@ export function stateLine(s: Schedule): string {
   if (s.running) return "running now";
   if (!s.on) return "paused";
   if (s.held) return "its dry run was made: read it, then confirm";
+  if (s.waiting) return `waiting: ${s.waiting}`;
   if (s.every === 0 && !s.cron) return "waits for a trigger";
   return `next ${s.next_words}`;
 }
