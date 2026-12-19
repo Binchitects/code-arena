@@ -2235,6 +2235,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         policy: Policy::new(mode, Rules::from_setting(&app.settings.value(&schema::PERMISSIONS))),
         approver,
         step_budget: None,
+        persist: Some(app.settings.bool(&schema::PERSISTENCE)),
         system: {
             let style_name = app.settings.string(&schema::OUTPUT_STYLE).unwrap_or_else(|| "default".into());
             let style = ca_agent::output_style::find(&sources, &style_name);
@@ -3350,6 +3351,7 @@ mod tests {
             policy: Policy::new(Mode::Ask, Rules::default()),
             approver: Arc::new(ca_agent::NoAsking),
             step_budget: None,
+            persist: None,
             system: "sys".into(),
             history: vec![],
             call_ids: Default::default(),

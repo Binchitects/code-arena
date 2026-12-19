@@ -23,6 +23,10 @@ use crate::ui::{self, Ui};
 pub const NEEDS_DECISION: i32 = 3;
 /// A limit (`--max-turns`, `--max-seconds`) ended the run before the model answered.
 pub const LIMIT: i32 = 4;
+/// The run ended with work left that it could not carry on (the plan's steps open, an answer cut off again and again,
+/// the model repeating itself, a goal stuck): `exit_reason` "unfinished", or "blocked" where the model said what blocks
+/// it, and the result says why.
+pub const UNFINISHED: i32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFormat {
@@ -310,7 +314,7 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             if output == OutputFormat::Text {
                 eprintln!("{said}");
             } else {
-                print_result(output, &said, true, None, None, Default::default(), limit.map(|s| s * 1000), &[], "max_seconds", None);
+                print_result(output, &said, true, None, None, Default::default(), limit.map(|s| s * 1000), &[], "max_seconds", None, None);
             }
             Ok(LIMIT)
         }
@@ -345,6 +349,7 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         modelless: false,
         kept_account: false,
     };
+    let resumed = !matches!(args.resume, Resume::New);
     let mut p = session::prepare(app, &opts, once.clone(), args.resume).await?;
     if let Some(tools) = args.only_tools.clone() {
         session::limit_tools(&mut p, tools);
@@ -360,6 +365,11 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     };
     let prompt = match allowed {
         Some(said) => format!("{said}\n\n{prompt}"),
+        None => prompt,
+    };
+    // A session taken up again with its plan not done: the run begins with what is left of it, restated.
+    let prompt = match resumed.then(|| resume_note(&p.agent.ctx.plan.get())).flatten() {
+        Some(left) => format!("{prompt}\n\n{left}"),
         None => prompt,
     };
     // With Farzan: no run on Arena's models, nothing sent to Arena, until the folder or the session has a project.
@@ -391,6 +401,9 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let mut refused: Vec<ca_agent::Refused> = vec![];
     // Requests and tool calls over the run's turns, and whether `--max-turns` ended it.
     let (mut steps, mut tool_calls, mut limited) = (0usize, 0usize, false);
+    // Why the last turn ended with work left, when it did.
+    let mut unfinished: Option<String> = None;
+    let mut blocked = false;
     // The run's time, said with what it used.
     let began = std::time::Instant::now();
     loop {
@@ -412,6 +425,8 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             steps += o.steps;
             tool_calls += o.tool_calls;
             limited |= args.max_turns.is_some() && o.budget_spent;
+            unfinished = o.unfinished.clone();
+            blocked = o.blocked;
         }
         let error = result.as_ref().err().map(ToString::to_string).unwrap_or_default();
         let ended = if result.is_ok() { crate::session::Ended::Ok } else { crate::session::Ended::Failed(&error) };
@@ -450,6 +465,24 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             _ => break,
         }
     }
+    // A goal met by its check is done, whatever its last turn's words were.
+    // A goal met is done, whatever its last turn's words were; one the agent could not carry on (stuck) is not a run
+    // that completed. One that used the budget the person set ends as it did (exit 0): the limit was theirs.
+    if args.goal.is_some() && result.is_ok() {
+        match p.goals.get().current.as_ref().map(|g| g.status.as_str()) {
+            Some(ca_agent::goal::MET) => {
+                unfinished = None;
+                blocked = false;
+            }
+            Some(ca_agent::goal::STUCK) if unfinished.is_none() => {
+                unfinished = Some(
+                    "stopped because the goal is stuck: the agent did nothing for 3 turns in a row, or did not write down how to check it"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+    }
     // The turn's messages reach the chat in Arena before the run ends (or are sent with the next session's).
     if let Some(sync) = &p.sync
         && !sync.flush(std::time::Duration::from_secs(10)).await
@@ -473,12 +506,15 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         Err(_) => 1,
         Ok(_) if limited => LIMIT,
         Ok(_) if !refused.is_empty() => NEEDS_DECISION,
+        Ok(_) if unfinished.is_some() => UNFINISHED,
         Ok(_) => 0,
     };
     let reason = match code {
         0 => "completed",
         NEEDS_DECISION => "needs_decision",
         LIMIT => "max_turns",
+        UNFINISHED if blocked => "blocked",
+        UNFINISHED => "unfinished",
         _ => "error",
     };
     match (args.output, result) {
@@ -487,6 +523,9 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
                 ui::out("\n");
             }
             ui.say(&ui.dim(&usage_line(&out, began.elapsed())));
+            if let Some(why) = &unfinished {
+                ui.say(&ui.yellow(&format!("The task is not done: {why}.")));
+            }
             say_refused(ui, &refused, p.agent.policy.mode(), &p.session);
         }
         (OutputFormat::Text, Err(e)) => {
@@ -510,10 +549,17 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
                 &refused,
                 reason,
                 Some((steps, tool_calls)),
+                unfinished.as_deref(),
             );
         }
     }
     Ok(code)
+}
+
+/// What a session taken up again says of its plan's steps not done (none: it has none open).
+fn resume_note(plan: &ca_tools::plan::Plan) -> Option<String> {
+    let left = ca_agent::keep_plan::left_to_do(plan, None)?;
+    Some(format!("(Code Arena: this session's work was not finished before: {left} Go on with it.)"))
 }
 
 /// The calls a run refused because it could not ask, on stderr, with how to let them run.
@@ -574,6 +620,7 @@ fn print_result(
     refused: &[ca_agent::Refused],
     exit_reason: &str,
     counts: Option<(usize, usize)>,
+    unfinished: Option<&str>,
 ) {
     let waiting: Vec<serde_json::Value> =
         refused.iter().map(|r| json!({"tool": r.tool, "subject": r.subject, "title": r.title})).collect();
@@ -586,11 +633,13 @@ fn print_result(
         "usage": {"input_tokens": usage.prompt, "cached_tokens": usage.cached, "output_tokens": usage.completion},
         // How long the run took (none: it failed before its session began).
         "duration_ms": ms,
-        // Why the run ended: completed, error, needs_decision, max_turns or max_seconds (exit 0, 1, 3, 4, 4).
+        // Why the run ended: completed, error, needs_decision, max_turns, max_seconds or unfinished (exit 0, 1, 3, 4, 4, 5).
         "exit_reason": exit_reason,
         // Requests to the model and tool calls (none: it failed before its session began).
         "steps": counts.map(|c| c.0),
         "tool_calls": counts.map(|c| c.1),
+        // What was left when the run ended with work not done: why it stopped.
+        "unfinished": unfinished,
     });
     if crate::bench::on() {
         body["benchmark"] = crate::bench::record();
@@ -605,7 +654,7 @@ fn print_result(
 /// error is the result object too, with no session, so a script reads one shape.
 pub fn print_failure(output: OutputFormat, error: &str) {
     if output != OutputFormat::Text {
-        print_result(output, error, true, None, None, Default::default(), None, &[], "error", None);
+        print_result(output, error, true, None, None, Default::default(), None, &[], "error", None, None);
     }
 }
 
@@ -705,5 +754,24 @@ mod tests {
         let yolo = refused_hint(ca_agent::Mode::Yolo, "s1");
         assert!(!yolo.contains("--mode"), "{yolo}");
         assert!(yolo.contains("--resume s1 --allow-once 'TOOL SUBJECT'"), "{yolo}");
+    }
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+
+    #[test]
+    fn a_session_taken_up_with_open_plan_steps_restates_them_and_one_with_none_says_nothing() {
+        assert_eq!(resume_note(&ca_tools::plan::Plan::default()), None);
+        let plan: ca_tools::plan::Plan = serde_json::from_value(json!({"title": "Three files", "steps": [
+            {"number": 1, "title": "Make a.txt", "status": "todo"},
+            {"number": 2, "title": "Make b.txt", "status": "todo"}]}))
+        .expect("plan");
+        let note = resume_note(&plan).expect("open steps");
+        assert!(
+            note.contains("Make a.txt") && note.contains("Make b.txt") && note.contains("Go on with it."),
+            "{note}"
+        );
     }
 }

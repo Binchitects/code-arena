@@ -723,6 +723,9 @@ async fn a_plans_checks_are_enforced_kept_sent_and_carried_on() {
     Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_json(json!([]))).mount(&arena).await;
 
     let home = tempfile::tempdir().expect("home");
+    // A model that ends after step 1 is the test's own: a run is not sent back to work here.
+    std::fs::create_dir_all(home.path().join("config")).expect("config");
+    std::fs::write(home.path().join("config/settings.json"), r#"{"agent.persistence": false}"#).expect("settings");
     let project = tempfile::tempdir().expect("project");
     let run = |args: &[&str]| {
         code_arena(home.path())

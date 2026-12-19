@@ -555,8 +555,18 @@ pub static ROUTES: Setting = Setting {
 pub static OUTAGE_WAIT: Setting = Setting {
     key: "agent.outageWait",
     kind: Kind::Integer { min: 0, max: 86_400 },
-    default: "600",
-    description: "Seconds an unattended run (-p, a loop, a schedule) waits for a gateway that is away (a connection refused, 502, 503, 504) before it gives up. 0: a few tries over about a minute, as in a chat.",
+    default: "3600",
+    description: "Seconds an unattended run (-p, a loop, a schedule) waits, for one request, for a gateway that is away, limited or overloaded (a connection refused, 408, 429, 500, 502, 503, 504, 529) before it gives up; the wait starts again at each request that gets through (default one hour). 0: a few tries over about a minute, as in a chat.",
+    scope: Scope::User,
+    env: None,
+    section: "Agent",
+};
+
+pub static PERSISTENCE: Setting = Setting {
+    key: "agent.persistence",
+    kind: Kind::Bool,
+    default: "true",
+    description: "Whether a turn that ends with words while the plan has steps open (and the turn worked on the plan), or while its last words say it goes on (\"next I will ...\", \"shall I continue?\"), is sent back to work: at most 5 times in a row with no tool call, then the turn ends and says why. A question to the person in a chat is not sent back. false: a turn ends at the model's first answer with no tool call, as before 2.1.",
     scope: Scope::User,
     env: None,
     section: "Agent",
@@ -754,6 +764,7 @@ pub static ALL: &[&Setting] = &[
     &COMPACT_TARGET,
     &ROUTES,
     &OUTAGE_WAIT,
+    &PERSISTENCE,
     &SHELL,
     &SHELL_TIMEOUT,
     &ALLOWED_PATHS,

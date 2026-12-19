@@ -546,6 +546,7 @@ impl Tool for TaskTool {
             // A sub-agent runs until it reports, or is stopped (its own Stop, or the turn that called it), or has
             // taken its steps: then it is made to report.
             step_budget: Some(step_limit),
+            persist: Some(false),
             system,
             history: vec![],
             call_ids: Default::default(),

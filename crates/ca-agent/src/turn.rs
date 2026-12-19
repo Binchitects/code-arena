@@ -299,6 +299,11 @@ pub struct TurnOutcome {
     pub refused: Vec<Refused>,
     /// The turn ended because its goal's steps were used (`Agent::step_budget`), not on the model's answer.
     pub budget_spent: bool,
+    /// The turn ended with work left that a run which persists ([`crate::persist`]) could not carry on, and why it
+    /// stopped (what the model's answer was cut at, or the plan's steps left open): the run does not say it is done.
+    pub unfinished: Option<String>,
+    /// The model said it could not go on (`BLOCKED:`): `unfinished` has its words.
+    pub blocked: bool,
 }
 
 /// A call that would have asked the person, in a run with nobody to ask: what it was, and the question it put.
@@ -335,6 +340,9 @@ pub struct Agent {
     /// The steps the turn may take: the steps a budgeted goal has left, for a turn that works on it. None: the turn
     /// runs until the model ends it or the person stops it.
     pub step_budget: Option<usize>,
+    /// The turn is sent back to its work when it ends with the plan open or says it goes on ([`crate::persist`]).
+    /// `None`: as the run is, on where nobody can answer (`-p`, a loop), off in a chat.
+    pub persist: Option<bool>,
     pub system: String,
     pub history: Vec<Message>,
     /// The ids of the session's calls that `history` may not hold: those of this run's steps (a compaction takes
@@ -653,6 +661,10 @@ impl Agent {
         // Each of these holds only in a row: a step that went well clears it, so a long turn never runs out of them.
         // Answers cut at the output limit, carried on since the last step with tool calls.
         let mut carried = 0;
+        // A run nobody answers is sent back to its work when it ends half done ([`crate::persist`]).
+        let persists = self.persist.unwrap_or(false);
+        let nobody = self.gateway.is_unattended();
+        let (mut nudges, mut nudged_total, mut cuts) = (0usize, 0usize, 0usize);
         // The window refused the last request, or the engine's shared cache was full for it.
         let mut overflowed = false;
         let mut shared_waited = false;
@@ -847,6 +859,7 @@ impl Agent {
             if !calls.is_empty() {
                 out.tool_calls += calls.len();
                 carried = 0;
+                nudges = 0;
                 // Cut at the answer's limit: the last call is not whole (mended, it would write half a file). It does
                 // not run; the model does it in parts. Cut again the same way, the turn ends.
                 if cut_call {
@@ -860,7 +873,10 @@ impl Agent {
                             tracker.call(&r.name, &r.paths);
                         }
                     }
-                    if last_cut.as_ref() == Some(&key) {
+                    let again = last_cut.as_ref() == Some(&key);
+                    cuts = if again { cuts + 1 } else { 1 };
+                    // Cut again the same way: a run that persists tells the model again, a few times.
+                    if again && (!persists || cuts >= crate::persist::MOST_CUTS) {
                         self.add(
                             Message::tool(cut.id.clone(), "Cut off again in the same place: it did not run."),
                             false,
@@ -902,7 +918,9 @@ impl Agent {
                 }
                 continue;
             }
-            if matches!(finish, Finish::Length | Finish::Dropped) && carried < CARRY_ON {
+            if matches!(finish, Finish::Length | Finish::Dropped)
+                && carried < if persists { crate::persist::MOST_CARRIED } else { CARRY_ON }
+            {
                 carried += 1;
                 // Code Arena's own note: the answer goes on where it stopped, without a word to the person.
                 self.note(
@@ -915,6 +933,20 @@ impl Agent {
             answer_on(&mut out.answer, &words, &mut apart);
             // The answer it was asked for after repeating itself: the turn ends with it.
             if stopping {
+                out.unfinished = Some(
+                    "stopped because the model kept repeating the same steps (the repeat guard), and was asked to say what blocks it"
+                        .into(),
+                );
+                out.refused = std::mem::take(&mut self.refused);
+                return Ok(out);
+            }
+            // A model that cannot go on says so (`BLOCKED:`): that is a real end, with its words.
+            if persists && let Some(why) = crate::persist::blocked(&words) {
+                let list = self.checklist_to_keep();
+                let left = keep.engaged().then(|| crate::persist::left(&self.ctx.plan.get(), list.as_ref())).flatten();
+                out.blocked = true;
+                out.unfinished = Some(crate::persist::why_blocked(why, left.as_deref()));
+                events.notice(&format!("The turn ends at a blocker: {why}"));
                 out.refused = std::mem::take(&mut self.refused);
                 return Ok(out);
             }
@@ -960,6 +992,37 @@ impl Agent {
                     apart = true;
                     continue;
                 }
+            }
+            // A run nobody answers does not end half done: with the plan open, or the model's words saying it goes
+            // on, it is sent back to work, a few times in a row; then the turn ends and says why.
+            // A call refused because nobody could ask is a blocker of its own; a question to the person in a chat is
+            // theirs to answer; and a plan the turn did not work on is not the turn's to carry on.
+            let asks = !nobody && words.trim_end().ends_with('?');
+            if persists && self.policy.mode() != crate::policy::Mode::Plan && self.refused.is_empty() && !asks {
+                let list = self.checklist_to_keep();
+                let left = keep.engaged().then(|| crate::persist::left(&self.ctx.plan.get(), list.as_ref())).flatten();
+                if left.is_some() || (out.tool_calls > 0 && crate::persist::goes_on(&words)) {
+                    if nudges < crate::persist::MOST_NUDGES && nudged_total < crate::persist::MOST_IN_TURN {
+                        nudges += 1;
+                        nudged_total += 1;
+                        events.notice(&format!(
+                            "The task is not done: the model is sent back to work ({nudges} of {} with no tool call).",
+                            crate::persist::MOST_NUDGES
+                        ));
+                        self.note(crate::persist::note(left.as_deref(), nobody));
+                        apart = true;
+                        continue;
+                    }
+                    out.unfinished = Some(crate::persist::why_stopped(left.as_deref(), nudges));
+                }
+            }
+            if matches!(finish, Finish::Length | Finish::Dropped) && out.unfinished.is_none() {
+                out.unfinished = Some(format!(
+                    "stopped because the model's answer was cut off at the limit of one answer {carried} times in a row"
+                ));
+            }
+            if let Some(why) = &out.unfinished {
+                events.notice(&format!("The turn ends unfinished: {why}."));
             }
             out.refused = std::mem::take(&mut self.refused);
             return Ok(out);
@@ -2942,6 +3005,7 @@ mod tests {
             policy: Policy::new(mode, Rules::default()),
             approver: Arc::new(NoAsking),
             step_budget: None,
+            persist: None,
             system: "sys".into(),
             history: vec![],
             call_ids: Default::default(),

@@ -147,7 +147,7 @@ mod tests {
         let mut g = app.gateway().expect("gateway");
         assert_eq!(g.outage_wait, std::time::Duration::ZERO);
         g.unattended();
-        assert_eq!(g.outage_wait, std::time::Duration::from_secs(600));
+        assert_eq!(g.outage_wait, std::time::Duration::from_secs(3600));
     }
 
     #[test]

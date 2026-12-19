@@ -48,7 +48,7 @@ starting runs once a suite has cost that much (checked between runs, not inside 
 ## Failures
 
 A failed run is counted as a failure, never left out. The result keeps why: `exit_reason` (`completed` with a failing
-check, `error`, `needs_decision`, `max_turns`, `max_seconds`, or a timeout of the run's container), the exit code, and
+check, `error`, `needs_decision`, `max_turns`, `max_seconds`, `unfinished`, `blocked`, or a timeout of the run's container), the exit code, and
 the tail of the check's output. Runs that could not be made at all (no gateway, a missing image) are reported as
 "not run", not as failures of the agent. Every trajectory is kept so that a failure can be read.
 

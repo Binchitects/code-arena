@@ -25,7 +25,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA = 1
-EXIT_REASONS = {0: "completed", 1: "error", 3: "needs_decision", 4: "limit"}
+EXIT_REASONS = {0: "completed", 1: "error", 3: "needs_decision", 4: "limit", 5: "unfinished"}
 
 
 def load_tasks(root, only):

@@ -72,11 +72,14 @@ pub struct Gateway {
     pub retries: u32,
     /// The first wait before a try again; each next one is twice the one before (at most `RETRY_CAP`).
     pub retry_delay: Duration,
-    /// How long a gateway that is away (a connection refused, 502, 503, 504) is waited for, past the tries; zero:
+    /// How long a gateway that is away, limited or overloaded (a connection refused, 408, 429, 500, 502-504, 529) is
+    /// waited for, past the tries; zero:
     /// the tries alone, about a minute.
     pub outage_wait: Duration,
     /// What `outage_wait` is for a run nobody watches (see [`Gateway::unattended`]).
     pub unattended_wait: Duration,
+    /// [`Gateway::unattended`] was called.
+    nobody_watches: bool,
     /// A test's waits, noted in place of waited.
     #[cfg(test)]
     slept: Option<std::sync::Arc<std::sync::Mutex<Vec<Duration>>>>,
@@ -120,6 +123,7 @@ impl Gateway {
             retry_delay: Duration::from_secs(2),
             outage_wait: Duration::ZERO,
             unattended_wait: Duration::ZERO,
+            nobody_watches: false,
             #[cfg(test)]
             slept: None,
             stall: Duration::from_secs(15 * 60),
@@ -178,9 +182,16 @@ impl Gateway {
         })
     }
 
-    /// This gateway serves a run nobody watches from here on: an outage is waited through for `unattended_wait`.
+    /// This gateway serves a run nobody watches from here on: an outage, a limit (429) or an overload is waited
+    /// through for `unattended_wait`.
     pub fn unattended(&mut self) {
         self.outage_wait = self.unattended_wait;
+        self.nobody_watches = true;
+    }
+
+    /// Whether [`Gateway::unattended`] was called: the run has nobody to answer a question.
+    pub fn is_unattended(&self) -> bool {
+        self.nobody_watches
     }
 
     /// The wait before a try again; the future dropped (Stop, Ctrl+C) ends it where it is.
@@ -580,6 +591,11 @@ impl Gateway {
                     // Tries used up on a limit (429) are not another model's to answer.
                     let another = if status == Some(429) { Another::No } else { Another::Yes };
                     let mut wait = backoff(self.retry_delay, tries, after, clock_nanos());
+                    // A request on the side (a summary, a second reading, a question) has its own way on when it fails: it
+                    // is not waited for through a limit or a server error as the turn's own request is.
+                    let side =
+                        matches!(request.what, Some("summary" | "second-reading" | "side" | "commits" | "memory"));
+                    let outage = outage && !(side && matches!(status, Some(408 | 429 | 500 | 529)));
                     if outage && !self.outage_wait.is_zero() {
                         let (since, planned) = away.get_or_insert((tokio::time::Instant::now(), Duration::ZERO));
                         // The waits, or the clock where the tries themselves took long.
@@ -791,7 +807,7 @@ impl Gateway {
                 };
                 let why = format!("the gateway answered {}", status.as_u16());
                 let why = if said.trim().is_empty() { why } else { format!("{why} ({})", said.trim()) };
-                let outage = matches!(status.as_u16(), 502..=504);
+                let outage = matches!(status.as_u16(), 408 | 429 | 500 | 502..=504 | 529);
                 return Err(Attempt::Retry { why, after, outage, status: Some(status.as_u16()) });
             }
             let another = another_for_status(status.as_u16(), &text);
@@ -2023,15 +2039,44 @@ mod tests {
         assert!(e.ends_with("and still after 5 tries"), "{e}");
         assert_eq!(slept.lock().expect("slept").len(), 5);
         assert!(sink.notices[4].ends_with(" s (5 of 5)"), "{:?}", sink.notices);
-        // Unattended, an overload or a server error is not an outage.
+        // Unattended, a limit, an overload or a server error is waited through as an outage is.
         for status in [500u16, 529, 429] {
             let server = away(status, 6).await;
             let (mut g, slept) = unwaiting(&server.uri());
             g.outage_wait = Duration::from_secs(600);
-            let e = g.complete(&ask(), &mut Quiet).await.expect_err("gave up").to_string();
-            assert!(e.ends_with("and still after 5 tries"), "{status}: {e}");
+            let r = g.complete(&ask(), &mut Quiet).await;
+            assert!(r.is_ok(), "{status}: {r:?}");
+            assert!(slept.lock().expect("slept").len() >= 6);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_on_the_side_is_not_waited_for_through_a_server_error_or_a_limit() {
+        for what in ["summary", "second-reading", "side"] {
+            let server = away(500, 6).await;
+            let (mut g, slept) = unwaiting(&server.uri());
+            g.outage_wait = Duration::from_secs(600);
+            let mut r = ask();
+            r.what = Some(what);
+            let e = g.complete(&r, &mut Quiet).await.expect_err("gave up").to_string();
+            assert!(e.ends_with("and still after 5 tries"), "{what}: {e}");
             assert_eq!(slept.lock().expect("slept").len(), 5);
         }
+        // The turn's own request, with the same failure, is waited for.
+        let server = away(500, 6).await;
+        let (mut g, _) = unwaiting(&server.uri());
+        g.outage_wait = Duration::from_secs(600);
+        let mut r = ask();
+        r.what = Some("turn");
+        assert!(g.complete(&r, &mut Quiet).await.is_ok());
+    }
+
+    #[test]
+    fn a_gateway_is_unattended_once_it_is_told_so() {
+        let mut g = Gateway::new("http://localhost:1", Secret::new("k"), None).expect("gateway");
+        assert!(!g.is_unattended());
+        g.unattended();
+        assert!(g.is_unattended());
     }
 
     #[test]

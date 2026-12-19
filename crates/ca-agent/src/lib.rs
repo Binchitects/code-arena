@@ -14,6 +14,7 @@ pub mod library;
 pub mod mend;
 pub mod mentions;
 pub mod output_style;
+pub mod persist;
 pub mod policy;
 pub mod repeats;
 pub mod review;
