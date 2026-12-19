@@ -96,7 +96,7 @@ export type Said = { of: string; text: string; error: boolean };
 
 export type Data = {
   settings: { known: boolean; entries: Entry[]; problems: string[]; files: Record<string, string> };
-  skills: { known: boolean; groups: SkillGroup[]; can_arena: boolean };
+  skills: { known: boolean; groups: SkillGroup[]; can_arena: boolean; builtin: boolean };
   memory: { known: boolean; online: boolean; signed_in: boolean; denied: boolean; project: string; notebook: string | null; items: MemoryItem[] };
   hooks: { known: boolean; items: Hook[]; trusted: boolean | null; waiting: Hook[]; digest: string };
   plugins: { known: boolean; items: Plugin[] };
@@ -119,7 +119,7 @@ export type Data = {
 export function empty(): Data {
   return {
     settings: { known: false, entries: [], problems: [], files: {} },
-    skills: { known: false, groups: [], can_arena: false },
+    skills: { known: false, groups: [], can_arena: false, builtin: true },
     memory: { known: false, online: false, signed_in: false, denied: false, project: "", notebook: null, items: [] },
     hooks: { known: false, items: [], trusted: null, waiting: [], digest: "" },
     plugins: { known: false, items: [] },
@@ -148,6 +148,9 @@ const PANEL_NOTICES = new Set([
   "output_style_set",
 ]);
 
+/** The messages the panels send, whose `deferred` and `refused` answers they take. */
+const PANEL_KINDS = new Set([...PANEL_NOTICES, "provider_add", "provider_remove", "set_setting", "skill_new"]);
+
 const arr = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
 const str = (v: unknown, d = ""): string => (typeof v === "string" ? v : d);
 
@@ -158,7 +161,7 @@ export function patchOf(m: any, was: Data): Partial<Data> | null {
     case "settings_schema":
       return { settings: { known: true, entries: arr<Entry>(m.entries), problems: arr<string>(m.problems).map(String), files: m.files ?? {} } };
     case "skills":
-      return { skills: { known: true, groups: arr<SkillGroup>(m.groups), can_arena: m.can_arena === true } };
+      return { skills: { known: true, groups: arr<SkillGroup>(m.groups), can_arena: m.can_arena === true, builtin: m.builtin !== false } };
     case "skill_made":
       return { made: { name: str(m.name), scope: str(m.scope), error: str(m.error), open: m.open ?? null } };
     case "memory":
@@ -202,15 +205,15 @@ export function patchOf(m: any, was: Data): Partial<Data> | null {
     case "sandbox":
       return { permissions: { ...was.permissions, known: true, sandbox: { on: m.on === true, text: arr<string>(m.text).map(String) } } };
     case "setting_kept":
-      return { setting: { key: str(m.key), ok: true, error: "" } };
+      return { setting: { key: str(m.key), ok: true, error: "" }, waiting: was.waiting.filter((w) => w !== "set_setting") };
     case "setting_refused":
-      return { setting: { key: str(m.key), ok: false, error: str(m.error, "Not kept.") } };
+      return { setting: { key: str(m.key), ok: false, error: str(m.error, "Not kept.") }, waiting: was.waiting.filter((w) => w !== "set_setting") };
     case "notice":
       return typeof m.of === "string" && PANEL_NOTICES.has(m.of) ? { said: { of: m.of, text: str(m.text), error: m.error === true }, waiting: was.waiting.filter((w) => w !== m.of) } : null;
     case "deferred":
-      return typeof m.of === "string" ? { waiting: [...was.waiting.filter((w) => w !== m.of), m.of] } : null;
+      return typeof m.of === "string" && PANEL_KINDS.has(m.of) ? { waiting: [...was.waiting.filter((w) => w !== m.of), m.of] } : null;
     case "refused":
-      return typeof m.of === "string" ? { said: { of: m.of, text: str(m.reason, "Wait for the turn to end."), error: true } } : null;
+      return typeof m.of === "string" && PANEL_KINDS.has(m.of) ? { said: { of: m.of, text: str(m.reason, "Wait for the turn to end."), error: true } } : null;
     case "user_file":
       // Only the file an editor was opened on: the driver says settings.json again whenever it changes on disk.
       return was.file && m.name === was.file.name
@@ -325,6 +328,19 @@ export function inputText(e: Entry, v: unknown): string {
   if (Array.isArray(v)) return e.kind === "string_list" ? v.join("\n") : v.join(", ");
   if (v === null || v === undefined) return "";
   return String(v);
+}
+
+export type Decision = { do: "send"; value: unknown } | { do: "error"; error: string } | { do: "none" };
+
+/**
+ * What leaving or changing a field does: nothing when the words are the ones it shows already (so tabbing through a
+ * form writes no file), the check's words when they do not make a value, else the value to keep.
+ */
+export function decide(e: Entry, current: unknown, text: string): Decision {
+  if (text === inputText(e, current)) return { do: "none" };
+  const p = parseInput(e, text);
+  if (!p.ok) return { do: "error", error: p.error };
+  return JSON.stringify(p.value) === JSON.stringify(current) ? { do: "none" } : { do: "send", value: p.value };
 }
 
 /** The request that keeps a setting (a null value forgets it in that layer's file). */

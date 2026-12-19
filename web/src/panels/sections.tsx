@@ -25,6 +25,8 @@ import {
 } from "./model";
 import { ask, data, editMemory } from "./store";
 
+const OFFLINE = "Not connected to Code Arena: nothing was sent.";
+
 function Empty(props: { known: boolean; none: string }) {
   return <p class="pn-muted">{props.known ? props.none : "Loading…"}</p>;
 }
@@ -40,7 +42,7 @@ export function SkillsSection() {
     const bad = skillNameProblem(name());
     setProblem(bad ?? "");
     if (bad) return;
-    ask({ type: "skill_new", name: name().trim(), scope: scope() }, "skills");
+    if (!ask({ type: "skill_new", name: name().trim(), scope: scope() }, "skills")) setProblem(OFFLINE);
   };
   const edit = (s: Skill) => {
     const user = userFileOf(s);
@@ -83,6 +85,17 @@ export function SkillsSection() {
           )}
         </Show>
       </form>
+      <Show when={data.skills.known}>
+        <label class="pn-switch">
+          <input
+            type="checkbox"
+            checked={data.skills.builtin}
+            onChange={(e) => { ask({ type: "set_setting", key: "skills.builtIn", value: e.currentTarget.checked, where: "user" }, "skills"); e.currentTarget.checked = data.skills.builtin; }}
+          />
+          <span>Use the skills that come with Code Arena</span>
+        </label>
+        <Said of={["set_setting"]} />
+      </Show>
       <Show when={data.skills.known && data.skills.groups.length} fallback={<Empty known={data.skills.known} none="No skills." />}>
         <For each={data.skills.groups}>
           {(g) => (
@@ -168,8 +181,8 @@ export function MemorySection() {
     const bad = memoryCheck(text());
     setProblem(bad ?? "");
     if (bad) return;
-    ask({ type: "memory_remember", text: text().trim(), project: project() }, "memory");
-    setText("");
+    if (ask({ type: "memory_remember", text: text().trim(), project: project() }, "memory")) setText("");
+    else setProblem(OFFLINE);
   };
   return (
     <>
@@ -268,8 +281,7 @@ export function PluginsSection() {
           disabled={!source().trim()}
           warning={installWarning(source())}
           onYes={() => {
-            ask({ type: "plugin_install", source: source().trim() }, "plugins");
-            setSource("");
+            if (ask({ type: "plugin_install", source: source().trim() }, "plugins")) setSource("");
           }}
         />
       </form>
@@ -282,7 +294,7 @@ export function PluginsSection() {
                 <div class="pn-row">
                   <strong class="pn-grow">{p.name} <span class="pn-muted">{p.version}</span></strong>
                   <label class="pn-switch">
-                    <input type="checkbox" checked={p.on} aria-label={`Use ${p.name}`} onChange={(e) => ask({ type: "plugin_set", name: p.name, on: e.currentTarget.checked }, "plugins")} />
+                    <input type="checkbox" checked={p.on} aria-label={`Use ${p.name}`} onChange={(e) => { ask({ type: "plugin_set", name: p.name, on: e.currentTarget.checked }, "plugins"); e.currentTarget.checked = p.on; }} />
                     <span>{p.on ? "On" : "Off"}</span>
                   </label>
                 </div>
@@ -314,7 +326,7 @@ function ProviderForm() {
     const bad = providerProblem(name(), url(), data.providers.known_list);
     setProblem(bad ?? "");
     if (bad) return;
-    ask(providerRequest(name(), url(), kind(), key()), "providers");
+    if (!ask(providerRequest(name(), url(), kind(), key()), "providers")) return setProblem(OFFLINE);
     // The key is gone from the page once it is sent: no store, no reply and no message has it.
     setKey("");
   };
@@ -333,6 +345,7 @@ function ProviderForm() {
       </select>
       <input type="password" autocomplete="off" aria-label="API key" placeholder="API key (kept on this computer, never shown again)" value={key()} onInput={(e) => setKey(e.currentTarget.value)} />
       <Show when={problem()}><p class="pn-error" role="alert">{problem()}</p></Show>
+      <Said of={["provider_add", "provider_remove"]} />
       <Show when={data.provider}>
         {(r) => (
           <p classList={{ "pn-ok": r().ok, "pn-error": !r().ok }} role={r().ok ? "status" : "alert"}>
@@ -451,7 +464,7 @@ export function PermissionsSection() {
       <section class="pn-group">
         <h3>Answer style</h3>
         <Show when={data.permissions.styles.length} fallback={<Empty known={data.permissions.known} none="No styles." />}>
-          <select aria-label="Output style" value={data.permissions.current} onChange={(e) => ask({ type: "output_style_set", name: e.currentTarget.value }, "permissions")}>
+          <select aria-label="Output style" value={data.permissions.current} onChange={(e) => { ask({ type: "output_style_set", name: e.currentTarget.value }, "permissions"); e.currentTarget.value = data.permissions.current; }}>
             <For each={data.permissions.styles}>{(s) => <option value={s.name} title={s.description}>{s.name}</option>}</For>
           </select>
           <p class="pn-muted">{data.permissions.styles.find((s) => s.name === data.permissions.current)?.description}</p>

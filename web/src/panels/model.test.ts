@@ -4,6 +4,7 @@ import {
   type Data,
   type Entry,
   SECTIONS,
+  decide,
   editStep,
   editable,
   editableFile,
@@ -127,7 +128,8 @@ test("where a setting's value comes from is said in words", () => {
 test("the driver's lists become the panels' data, whatever key they carry", () => {
   const was = empty();
   const skills = patchOf({ type: "skills", key: 7, groups: [{ id: "yours", title: "Yours", skills: [] }], can_arena: true }, was) as Partial<Data>;
-  assert.deepEqual(skills.skills, { known: true, groups: [{ id: "yours", title: "Yours", skills: [] }], can_arena: true });
+  assert.deepEqual(skills.skills, { known: true, groups: [{ id: "yours", title: "Yours", skills: [] }], can_arena: true, builtin: true });
+  assert.equal((patchOf({ type: "skills", groups: [], builtin: false }, was) as Partial<Data>).skills?.builtin, false);
   const mem = patchOf({ type: "memory", online: true, items: [{ n: 1, text: "a", kind: "k", where: "person", pinned: false, own: true }] }, was) as Partial<Data>;
   assert.equal(mem.memory?.items.length, 1);
   assert.equal(mem.memory?.known, true);
@@ -255,4 +257,29 @@ test("a user file's reply is taken only for the file an editor was opened on", (
   const bad = patchOf({ type: "saved_user", name: "settings.json", error: "not JSON" }, was) as Partial<Data>;
   assert.equal(bad.file?.saved, false);
   assert.equal(bad.file?.error, "not JSON");
+});
+
+test("a field that was only passed through writes nothing, and one that was changed is checked then sent once", () => {
+  // An unset string or list shows as empty: leaving it as it is is not a change.
+  assert.deepEqual(decide(entry({ kind: "string" }), null, ""), { do: "none" });
+  assert.deepEqual(decide(entry({ kind: "string_list" }), null, ""), { do: "none" });
+  assert.deepEqual(decide(entry({ kind: "string_list" }), [], ""), { do: "none" });
+  assert.deepEqual(decide(entry({ kind: "integer" }), 4, "4"), { do: "none" });
+  assert.deepEqual(decide(entry({ kind: "integer" }), null, ""), { do: "none" });
+  assert.deepEqual(decide(entry({ kind: "integer", min: 1 }), 4, "9"), { do: "send", value: 9 });
+  assert.deepEqual(decide(entry({ kind: "integer", min: 1 }), 4, "0"), { do: "error", error: "At least 1." });
+  assert.deepEqual(decide(entry({ kind: "integer" }), 4, ""), { do: "error", error: "A number is needed." });
+  assert.deepEqual(decide(entry({ kind: "string_list" }), ["a"], "a\nb"), { do: "send", value: ["a", "b"] });
+  assert.deepEqual(decide(entry({ kind: "string_list" }), ["a", "b"], "a\n\nb\n"), { do: "none" });
+  assert.deepEqual(decide(entry({ kind: "enum", enum: ["a", "b"] }), "a", "b"), { do: "send", value: "b" });
+  assert.deepEqual(decide(entry({ kind: "number" }), 2, "2.0"), { do: "none" });
+});
+
+test("a message kept or refused is the panels' only when it is one the panels sent", () => {
+  const was = empty();
+  assert.equal(patchOf({ type: "deferred", of: "schedule_save" }, was), null);
+  assert.equal(patchOf({ type: "refused", of: "send", reason: "x" }, was), null);
+  assert.deepEqual((patchOf({ type: "deferred", of: "set_setting" }, was) as Partial<Data>).waiting, ["set_setting"]);
+  const kept = patchOf({ type: "setting_kept", key: "a" }, { ...was, waiting: ["set_setting"] }) as Partial<Data>;
+  assert.deepEqual(kept.waiting, []);
 });

@@ -2,10 +2,11 @@
 // editor does. A change is kept on change or when the field is left, never per keystroke; the driver may refuse it
 // (a setting locked by the edition or by an organization, a value out of range), and its words are shown under it.
 import { For, Show, createMemo, createSignal } from "solid-js";
-import { type Entry, type Layer, editable, groupSettings, inputText, layerAllowed, modified, parseInput, say, setRequest, shown, sourceWords } from "./model";
+import { type Entry, type Layer, decide, editable, groupSettings, inputText, layerAllowed, modified, say, setRequest, shown, sourceWords } from "./model";
 import { Glyph } from "../glyph";
 import { Icon } from "./icon";
 import { ask, data } from "./store";
+import { Said } from "./parts";
 import { FileEditor } from "./editor";
 
 const [query, setQuery] = createSignal("");
@@ -17,26 +18,35 @@ function Field(props: { e: Entry }) {
   const e = () => props.e;
   const [problem, setProblem] = createSignal("");
   const value = () => shown(e(), layer());
-  const keep = (v: unknown) => ask({ ...setRequest(e().key, v, layer()) }, "settings");
-  const commit = (text: string) => {
-    const p = parseInput(e(), text);
-    if (!p.ok) return setProblem(p.error);
+  const keep = (v: unknown) => {
+    if (!ask(setRequest(e().key, v, layer()), "settings")) setProblem("Not connected to Code Arena: nothing was kept.");
+  };
+  // What a control shows is the setting's value in force: one the driver did not take goes back to it.
+  const back = (el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement) => {
+    if (el instanceof HTMLInputElement && el.type === "checkbox") el.checked = value() === true;
+    else el.value = inputText(e(), value());
+  };
+  const commit = (el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement) => {
+    const d = decide(e(), value(), el.value);
+    if (d.do === "error") return setProblem(d.error);
     setProblem("");
-    // Nothing is sent for the words the setting already has.
-    if (JSON.stringify(p.value) !== JSON.stringify(value())) keep(p.value);
+    if (d.do === "send") {
+      keep(d.value);
+      back(el);
+    }
   };
   const id = () => `pn-set-${e().key}`;
   return (
     <div class="pn-field">
       <Show when={e().kind === "bool"}>
-        <input id={id()} type="checkbox" checked={value() === true} disabled={!editable(e())} onChange={(ev) => keep(ev.currentTarget.checked)} />
+        <input id={id()} type="checkbox" checked={value() === true} disabled={!editable(e())} onChange={(ev) => { keep(ev.currentTarget.checked); back(ev.currentTarget); }} />
       </Show>
       <Show when={e().kind === "enum" || e().kind === "bool_or"}>
         <select
           id={id()}
           disabled={!editable(e())}
-          value={String(value())}
-          onChange={(ev) => commit(ev.currentTarget.value)}
+          value={inputText(e(), value())}
+          onChange={(ev) => commit(ev.currentTarget)}
         >
           <Show when={e().kind === "bool_or"}>
             <option value="true">on</option>
@@ -53,8 +63,7 @@ function Field(props: { e: Entry }) {
           max={e().max ?? undefined}
           disabled={!editable(e())}
           value={inputText(e(), value())}
-          onChange={(ev) => commit(ev.currentTarget.value)}
-          onBlur={(ev) => commit(ev.currentTarget.value)}
+          onChange={(ev) => commit(ev.currentTarget)}
         />
       </Show>
       <Show when={e().kind === "string"}>
@@ -63,8 +72,7 @@ function Field(props: { e: Entry }) {
           type="text"
           disabled={!editable(e())}
           value={inputText(e(), value())}
-          onChange={(ev) => commit(ev.currentTarget.value)}
-          onBlur={(ev) => commit(ev.currentTarget.value)}
+          onChange={(ev) => commit(ev.currentTarget)}
         />
       </Show>
       <Show when={e().kind === "string_list" || e().kind === "number_list"}>
@@ -73,7 +81,7 @@ function Field(props: { e: Entry }) {
           rows={3}
           disabled={!editable(e())}
           value={inputText(e(), value())}
-          onBlur={(ev) => commit(ev.currentTarget.value)}
+          onChange={(ev) => commit(ev.currentTarget)}
         />
       </Show>
       <Show when={e().kind === "object"}>
@@ -160,6 +168,7 @@ export function SettingsSection() {
           Edit settings.json
         </button>
       </div>
+      <Said of={["set_setting"]} />
       <Show when={data.settings.problems.length}>
         <p class="pn-warn" role="status">
           <Icon name="warning" /> {data.settings.problems.length} setting{data.settings.problems.length === 1 ? "" : "s"} in your files could not be taken: {data.settings.problems.join("; ")}

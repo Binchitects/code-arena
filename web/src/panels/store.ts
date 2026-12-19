@@ -1,12 +1,17 @@
 // What the feature panels hold and how they talk to the driver. The panel is one view with a section at a time; it asks
 // for a section's data when it opens on it, and the driver's own pushes (`settings`, `servers`, `plugins`...) keep it
 // fresh. A reply is taken whatever `key` it has (the native views ask the same things).
+import { createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { listen, onPanel, send, session } from "../stream.ts";
 import { type Data, type Edit, type SectionId, KEY, editStep, editableFile, empty, memoryCheck, patchOf, requestsFor, sectionOf } from "./model.ts";
 
 export const [panel, setPanel] = createStore<{ open: boolean; section: SectionId }>({ open: false, section: "settings" });
 export const [data, setData] = createStore<Data>(empty());
+
+/** Whether a file editor holds words that were not saved, and whether the person tried to leave them. */
+export const [fileDirty, setFileDirty] = createSignal(false);
+export const [leaveBlocked, setLeaveBlocked] = createSignal(false);
 
 let edit: Edit = null;
 let heard = false;
@@ -46,6 +51,7 @@ function hear(): void {
 export function openPanel(section?: string): void {
   hear();
   const id = section ? sectionOf(section) : null;
+  if (id && id !== panel.section && blocked()) return;
   if (id) setPanel("section", id);
   setPanel("open", true);
   refresh();
@@ -66,14 +72,25 @@ export function saveFile(name: string, text: string): boolean {
 
 export function closeFile(): void {
   setData("file", reconcile(null as never));
+  setFileDirty(false);
+  setLeaveBlocked(false);
+}
+
+/** Whether leaving now would drop unsaved words: it does not, and says so (the editor's own Close drops them, asked first). */
+function blocked(): boolean {
+  if (!fileDirty()) return false;
+  setLeaveBlocked(true);
+  return true;
 }
 
 export function closePanel(): void {
+  if (blocked()) return;
   setPanel("open", false);
   closeFile();
 }
 
 export function chooseSection(id: SectionId): void {
+  if (blocked()) return;
   setPanel("section", id);
   refresh(id);
 }
@@ -106,6 +123,8 @@ export const connected = () => session.connected;
 /** For a test: back to nothing. */
 export function resetPanels(): void {
   edit = null;
+  setFileDirty(false);
+  setLeaveBlocked(false);
   setData(reconcile(empty()));
   setPanel({ open: false, section: "settings" });
 }

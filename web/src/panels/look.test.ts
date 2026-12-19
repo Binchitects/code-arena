@@ -44,6 +44,22 @@ test("a provider's key is a password field, is never put in a store or a log, an
   assert.doesNotMatch(read("model.ts"), /console\./);
 });
 
+test("the More menu is fixed inside the pane whatever its width, and the panels' controls have a look in the browser too", () => {
+  const menu = css.match(/\.pn-menu \{[^}]*\}/)?.[0] ?? "";
+  assert.match(menu, /position: fixed/);
+  assert.match(menu, /max-width: calc\(100vw - 16px\)/);
+  assert.match(css, /\.pn-view \.vs-button \{/);
+  assert.match(css, /\.pn-view :is\(input\[type="text"\]/);
+});
+
+test("a field is sent from its change event only (a blur as well would send it twice), and a refused control goes back", () => {
+  const src = read("settings-view.tsx");
+  assert.doesNotMatch(src, /onBlur/);
+  assert.match(src, /decide\(/);
+  assert.match(src, /back\(/);
+  assert.match(read("sections.tsx"), /e\.currentTarget\.checked = p\.on/);
+});
+
 test("the footer's More menu is a menu button of the page, named, and the host's panel commands are wired from the page", () => {
   const view = read("view.tsx");
   assert.match(view, /aria-haspopup="menu"/);

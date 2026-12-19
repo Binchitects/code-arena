@@ -1,5 +1,40 @@
 /* The feature panels: a sheet over the whole page, in the page's own colours (VS Code's through vscode.css). Narrow
    first: the view is made for a side bar about 300px wide, and grows to a readable column. */
+.pn-view:focus {
+  outline: none;
+}
+
+/* The controls of the browser page (VS Code's come from vscode.css, which is more specific and wins). */
+.pn-view .vs-button {
+  padding: 3px 10px;
+  background: var(--button);
+  color: var(--accent-text);
+  border: 1px solid transparent;
+  border-radius: var(--r-sm, 3px);
+  font: inherit;
+  cursor: pointer;
+}
+
+.pn-view .vs-button.secondary {
+  background: transparent;
+  color: var(--text);
+  border-color: var(--line);
+}
+
+.pn-view .vs-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.pn-view :is(input[type="text"], input[type="number"], input[type="password"], input[type="search"], select, textarea) {
+  padding: 3px 6px;
+  color: var(--text);
+  background: var(--input);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm, 3px);
+  font: inherit;
+}
+
 .pn-view {
   position: fixed;
   inset: 0;
@@ -383,12 +418,14 @@
   display: inline-flex;
 }
 
+/* Fixed to the pane's own corner, so it stays inside a pane of any width (the footer's own edges are not it). */
 .pn-menu {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 4px);
+  position: fixed;
+  right: 8px;
+  bottom: 40px;
   z-index: 25;
-  min-width: 190px;
+  width: min(220px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
   display: flex;
   flex-direction: column;
 }

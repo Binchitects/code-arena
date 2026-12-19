@@ -8,7 +8,7 @@ import { Icon } from "./icon";
 import { SECTIONS, type SectionId } from "./model";
 import { PermissionsSection, PluginsSection, HooksSection, MemorySection, ProvidersSection, ServersSection, SkillsSection } from "./sections";
 import { SettingsSection } from "./settings-view";
-import { chooseSection, closePanel, openPanel, panel, refresh, wirePanelCommands } from "./store";
+import { chooseSection, closePanel, leaveBlocked, openPanel, panel, refresh, wirePanelCommands } from "./store";
 
 /** The footer's More button: a menu that opens the panel on a section. */
 export function MoreButton() {
@@ -62,13 +62,15 @@ function Body() {
 }
 
 function View() {
+  let root!: HTMLDivElement;
+  onMount(() => root.focus());
   // Asked again once the page is connected (it may have been opened before).
   createEffect(() => {
     if (session.connected) refresh();
   });
   const about = () => SECTIONS.find((s) => s.id === panel.section);
   return (
-    <div class="pn-view" role="dialog" aria-label="Code Arena settings" onKeyDown={(e) => e.key === "Escape" && !(e.target as HTMLElement).closest("select") && closePanel()}>
+    <div class="pn-view" ref={root} tabindex="-1" role="dialog" aria-label="Code Arena settings" onKeyDown={(e) => e.key === "Escape" && !(e.target as HTMLElement).closest("select, input, textarea") && closePanel()}>
       <header class="pn-head">
         <button class="pn-icon" title="Back to the chat" aria-label="Back to the chat" onClick={closePanel}><Icon name="back" /></button>
         <h2>Code Arena</h2>
@@ -87,6 +89,9 @@ function View() {
       <main class="pn-body" role="tabpanel" aria-label={about()?.title}>
         <h2>{about()?.title}</h2>
         <p class="pn-muted">{about()?.about}</p>
+        <Show when={leaveBlocked()}>
+          <p class="pn-warn" role="alert">The file has changes that are not saved. Save it, or close the editor (it asks first).</p>
+        </Show>
         <Show when={!session.connected}><p class="pn-warn" role="status">Not connected to Code Arena: the lists come when it is.</p></Show>
         <Body />
       </main>

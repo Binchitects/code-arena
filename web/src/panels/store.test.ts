@@ -111,3 +111,19 @@ test("the panels send nothing while the driver is not ready", () => {
   assert.deepEqual(lines(), []);
   fire({ data: { t: "status", state: "ready", text: "" } });
 });
+
+test("leaving the panel with words not saved is held back, and says so; leaving after they are saved is not", () => {
+  p.resetPanels();
+  p.openPanel("hooks");
+  p.setFileDirty(true);
+  p.closePanel();
+  assert.equal(p.panel.open, true);
+  assert.equal(p.leaveBlocked(), true);
+  p.chooseSection("plugins");
+  assert.equal(p.panel.section, "hooks");
+  p.setFileDirty(false);
+  p.chooseSection("plugins");
+  assert.equal(p.panel.section, "plugins");
+  p.closePanel();
+  assert.equal(p.panel.open, false);
+});

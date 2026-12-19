@@ -20,7 +20,7 @@ page and the VS Code extension show the same view: the extension is only the win
 | Section | Shows | Changes | Driver messages |
 |---|---|---|---|
 | Settings | Every setting, grouped by section, searched by words, with the value in force, where it comes from, its default and why it is locked (edition or an organization) | A value for you or for this project; "Reset to default" forgets it in that file. A setting that is an object opens `settings.json` | `settings_schema`, `settings`, `set_setting{key, value, where}` (null forgets), `setting_kept`, `setting_refused`, `user_file`, `save_user` |
-| Skills | The skills by whose they are | A new skill (this project, yours, Arena's). Edit: one of yours is edited in the view; a project's opens in VS Code's own editor | `skills`, `skill_new`, `skill_made`, `user_file`, `save_user`; host `open` |
+| Skills | The skills by whose they are | The switch for the skills that come with Code Arena; a new skill (this project, yours, Arena's). Edit: one of yours is edited in the view; a project's opens in VS Code's own editor | `skills`, `skill_new`, `skill_made`, `set_setting` (`skills.builtIn`), `user_file`, `save_user`; host `open` |
 | Memory | What is remembered, whose it is, whether it is kept in Arena or here, the project's notebook | Remember (project or yours), edit (keeps the new words, then forgets the old ones), forget (asks again first) | `memory`, `memory_remember`, `memory_forget` |
 | Hooks | The hooks that run, and the project's hooks that wait to be trusted | Trust: lists each command and asks again; only the hooks listed are trusted (the `digest` that was shown is sent back). Hooks are written in `settings.json`, which opens in the view | `hooks`, `hooks_trust`, `user_file`, `save_user` |
 | Plugins | Each plugin, what it brings, whether it is on, whether the project asks for it | On or off, install from a folder or a git address (asks again, saying what a plugin may run), remove (asks again) | `plugins`, `plugin_set`, `plugin_install`, `plugin_remove` |
@@ -36,6 +36,8 @@ page and the VS Code extension show the same view: the extension is only the win
   say `deferred`; the section shows "Waiting for the answer to end" until its answer comes. Lists are answered at once.
 - Settings are kept when a field changes or is left, never per keystroke. The program checks the value again and may
   refuse it; its words are shown under the setting.
+- A control that the program did not take (a change kept for the end of the turn, a refusal) goes back to what is in force,
+  and says why. A file with changes not saved holds the view open until it is saved or closed (asked first).
 - A change to a skill, a plugin, a memory or the output style changes what the model is told. None of that was tried
   against a live gateway.
 
@@ -43,7 +45,7 @@ page and the VS Code extension show the same view: the extension is only the win
 
 Said plainly, so a gap is not taken for a bug of the view:
 
-- Skills: turning one on or off, deleting one, and editing one that is not yours or the project's (Arena's, a plugin's,
+- Skills: turning one skill on or off, and deleting one (the whole Built in group has a switch, `skills.builtIn`), and editing one that is not yours or the project's (Arena's, a plugin's,
   built in). Export and import exist as messages (`skill_export`, `skill_import_preview`, `skill_import`) and are not in
   the view yet.
 - Memory: changing one in place. An edit is a remember followed by a forget, so for a moment both exist.
