@@ -1000,7 +1000,9 @@ impl Agent {
             let asks = !nobody && words.trim_end().ends_with('?');
             if persists && self.policy.mode() != crate::policy::Mode::Plan && self.refused.is_empty() && !asks {
                 let list = self.checklist_to_keep();
-                let left = keep.engaged().then(|| crate::persist::left(&self.ctx.plan.get(), list.as_ref())).flatten();
+                let left = (keep.engaged() && (nobody || keep.owns_plan()))
+                    .then(|| crate::persist::left(&self.ctx.plan.get(), list.as_ref()))
+                    .flatten();
                 if left.is_some() || (out.tool_calls > 0 && crate::persist::goes_on(&words)) {
                     if nudges < crate::persist::MOST_NUDGES && nudged_total < crate::persist::MOST_IN_TURN {
                         nudges += 1;

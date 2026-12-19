@@ -254,6 +254,12 @@ impl Keeper {
         self.on && (self.touched || self.worked)
     }
 
+    /// The plan is this turn's own: it changed it, the session worked on it before, or a step's check ran. A chat
+    /// turn that only fixed something else does not carry an old plan on.
+    pub fn owns_plan(&self) -> bool {
+        self.on && (self.touched || self.worked_on || self.checked)
+    }
+
     /// A step's calls ran, in their order.
     pub fn step(&mut self, ran: &[Ran]) {
         if !self.on {
