@@ -26,6 +26,12 @@ When Code Arena finds old chats that were not brought over, the terminal says so
 **Bring Over Older Chats…**). Not now puts the offer away; `code-arena import legacy` still brings them over. Nothing is
 brought over until you say so.
 
+Only a click answers the offer. In VS Code, a notification that is closed without a click (its x, Escape, or left until
+it moves into the notification list) is not "Not now": nothing is sent to the driver, the marker file `legacy-asked` in
+the data folder is not written, and the offer is made again the next time the window starts (once per start, not again
+while the window stays open). Clicking **Not now** writes the marker, and so do bringing the chats over and the
+terminal's own line (the terminal says it once, then writes it).
+
 ## The rules
 
 - The old files are only read: never changed, moved or deleted. You can remove them yourself once the chats are here.
@@ -39,6 +45,17 @@ brought over until you say so.
 
 ## Known limits
 
+- **How a file is told from another.** A file with the old program's own name (`yyyyMMdd-HHmmss-xxxxxx.jsonl`) is known
+  by that name, as ever. A file with another name (`session.jsonl`, a renamed copy, an export) is known by its name, its
+  size and a hash of its first line, so two different files that share a generic name from different places are both
+  brought over, and a second copy of the same file is not. A chat of a generic name brought over by an earlier version
+  was kept by its bare name; a file of that name is taken for that one (it is not brought over again, even when it is
+  a different file: a missed chat is the safer mistake, and `--from` on a copy renamed to the old form brings it).
+- **A line of more than 32 MiB** is not read. A line holds one message, or a whole history after a compaction (with its
+  pictures as base64), and one line is held in memory and again as a parsed value, so the bound is what a single line may
+  cost. Such a line is passed without being held (the rest of it is read in 1 MiB pieces and dropped), counted apart
+  from damaged lines, and said in the report ("N lines too long to be read (over 32 MiB) left out"). The chat's other
+  lines come over.
 - If the old program was told to keep its data somewhere else (the `home` key in its `config.json`), the usual
   places hold nothing: give the folder with `--from`.
 - A chat is listed under the folder the old program was in. If that folder no longer exists on this computer, it is

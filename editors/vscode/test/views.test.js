@@ -123,6 +123,7 @@ async function setup(env = {}, opts = {}) {
   const log = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "views-")), "req.log");
   for (const [k, v] of Object.entries({ FAKE_VIEWS: "1", FAKE_REQ_LOG: log, ...env })) process.env[k] = v;
   const f = fakeVscode(opts.vs);
+  if (opts.info) f.answers.info.push(...opts.info);
   const ext = realCreate(f.vs, { extensionUri: f.vs.Uri.file("/ext"), extensionPath: "/ext", subscriptions: [] }, deps(opts.deps));
   live.push(ext);
   if (!opts.noPage) f.resolve();
@@ -495,19 +496,28 @@ test("the model reads the offer of the older Code Arena's chats, their report, a
   assert.deepEqual(m.sessions.map((s) => s.imported), [true, false]);
 });
 
-test("the driver's own offer is made once, and closing it is Not now: nothing is brought over unasked", async () => {
+test("the driver's own offer is made once, and closing it without a click is no answer: nothing is sent, nothing put away", async () => {
   const { f, sent } = await setup({ FAKE_PROJECT: "none", FAKE_LEGACY: "offer" });
-  await until(() => sent("legacy_dismiss").length === 1);
-  assert.match(f.infos[0], /Found 2 chats from the older Code Arena/);
+  await until(() => f.infos.some((i) => /Found 2 chats from the older Code Arena/.test(i)));
+  // The toast was closed (the fake answers nothing): the driver is told nothing, so its marker is not written.
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(sent("legacy_dismiss").length, 0, "closed is not Not now");
   assert.equal(sent("legacy_import").length, 0);
   await f.cmds["codeArena.refreshSessions"]();
   await until(() => sent("sessions").length >= 2);
   assert.equal(f.infos.filter((i) => /Found 2 chats/.test(i)).length, 1, "said once, however many states follow");
 });
 
+test("clicking Not now puts the offer away for good: the driver is told", async () => {
+  const { f, sent } = await setup({ FAKE_PROJECT: "none", FAKE_LEGACY: "offer" }, { info: ["Not now"] });
+  await until(() => sent("legacy_dismiss").length === 1);
+  assert.equal(sent("legacy_import").length, 0);
+  assert.ok(f.infos.length >= 1);
+});
+
 test("the Command Palette's Bring Over Older Chats asks the driver, offers what waits, and brings it over when told to", async () => {
   const { f, sent } = await setup({ FAKE_PROJECT: "none", FAKE_LEGACY: "offer" });
-  await until(() => sent("legacy_dismiss").length === 1);
+  await until(() => f.infos.some((i) => /Found 2 chats/.test(i)));
   f.answers.info.push("Bring over");
   await f.cmds["codeArena.importLegacy"]();
   await until(() => sent("legacy_import").length === 1);

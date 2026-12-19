@@ -151,8 +151,10 @@ read only.
 
 Optional, additive (`docs/import-legacy.md`). When such chats are on the machine and not yet brought over, `state` gains
 `legacy_chats{count, said}`: the words for a notice with two buttons. A client answers with `legacy_import` (reply
-`legacy_done{imported, messages, already, empty, skipped_messages, bad_lines, problems, said, dry_run}`, counts and words
-of its own, never a chat's) or `legacy_dismiss` (reply `legacy_found{count: 0}`, and the offer is not made again).
+`legacy_done{imported, messages, already, empty, skipped_messages, bad_lines, too_long?, problems, said, dry_run}`, counts and words
+of its own, never a chat's) or `legacy_dismiss` (reply `legacy_found{count: 0}`, and the offer is not made again). A client sends
+`legacy_dismiss` only for an explicit Not now: a notice closed without a click is no answer, and the offer comes again at
+the next start.
 `legacy_scan` asks how many wait now (reply `legacy_found{count, said}`). The `sessions` items gain `imported`, true for a
 session brought over. A client that knows none of it shows no offer.
 

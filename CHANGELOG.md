@@ -15,6 +15,30 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :sparkles: New features & Enhancements
+
+- **Chats kept with Arena say plainly what could not be read** (`docs/arena-chats.md`). A page of a web chat of which
+  nothing could be kept is said once, with its count, instead of the rest being left out silently; an answer from Arena
+  that is no chat is said in plain words, not in the parser's; the model's view of a session no longer holds a tool result
+  without its call, or a call in the middle without a result, after a message was left out. The list of Arena's chats no
+  longer loses chats that share the date a page ended with.
+- **Importing the older Code Arena's chats**: a line over 32 MiB (was 512 MiB) is passed without being held, counted
+  and said apart from damaged lines; files with a generic name (`session.jsonl`) from different places are told apart by
+  size and first line; closing the VS Code offer without a click is no longer "Not now" (only the button is).
+
+### :bug: Bugs fixed
+
+- A first read of a web chat that failed no longer spends the "first read" that heals a session an older version left short.
+- The "Dependencies" check in CI runs: it installs the toolchain named in `rust-toolchain.toml` and a pinned, cached
+  cargo-deny instead of the Docker action that failed with a missing musl toolchain. The duplicate `thiserror` is
+  recorded in `deny.toml` with its reason. Not yet seen to pass: it can only run in CI.
+
+### :arrow_up: Deps updates
+
+- Dependabot opens one pull request per kind of dependency, on four different weekdays, one open at a time.
+
 ## v2.0.0 (2026-12-18)
 
 ### :rocket: Epics and highlights

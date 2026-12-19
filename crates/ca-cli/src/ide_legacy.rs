@@ -15,7 +15,8 @@
 //!   problems, said, dry_run}` (`said` is the plain-words report, never a chat's words). The sessions are then in the
 //!   store: the faces read their lists again.
 //! - `legacy_dismiss` [T] → `legacy_found{count: 0}`: Not now; the offer is not made again (the palette still brings
-//!   them over).
+//!   them over). A face sends it only for an explicit "Not now": a notification closed without a click is no answer,
+//!   and the offer comes again at the next start.
 
 use std::sync::Mutex;
 
@@ -109,7 +110,7 @@ impl Area for Here {
                         }
                         json!({"type": "legacy_done", "dry_run": dry, "imported": r.imported, "messages": r.messages,
                                "already": r.already, "empty": r.empty, "skipped_messages": r.skipped_messages,
-                               "bad_lines": r.bad_lines, "problems": r.problems, "said": render(&r, dry, &looked)})
+                               "bad_lines": r.bad_lines, "too_long": r.too_long, "problems": r.problems, "said": render(&r, dry, &looked)})
                     }
                     Err(e) => json!({"type": "legacy_done", "dry_run": dry, "imported": 0, "messages": 0, "already": 0,
                                      "empty": 0, "skipped_messages": 0, "bad_lines": 0,
