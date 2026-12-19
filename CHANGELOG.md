@@ -15,6 +15,41 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :sparkles: New features & Enhancements
+
+- **Schedules: the rest of the 2.0 list that can be built and tried offline.** (a) New conditions: calendar windows
+  (`--window "mon-fri 09:00-17:30"`, a window that spans midnight belongs to the day it starts), days off
+  (`--holiday 2026-12-25`, `03-21` every year, or a span; written in the schedule, no calendar is fetched), power
+  (`--power ac|battery`: Linux `/sys/class/power_supply`, macOS `pmset`, Windows PowerShell) and idleness
+  (`--idle 10m`: `xprintidle` or the desktop's idle word through `loginctl` on Linux, `ioreg` on macOS; where input idle
+  cannot be read, machine load low stands in and the reason says so). What cannot be read is "not known": no run is
+  made, or it waits (`--if-unmet wait`); nothing runs silently. (b) A tool list per schedule (`--tools read_file,grep`,
+  also `code-arena -p --only-tools`): the run's permission layer refuses any other tool in every mode, with a message
+  that names the list; sub-agents and programs `run_code` runs are held to it, a run that waits keeps the list it began
+  with, and with no list nothing changes. (c) The trigger `ci:FILE` runs a schedule when the file your own CI writes
+  has changed (nothing is fetched, no token): a CI service's result itself is not looked at, and the docs say why and
+  what to use instead. (d) Two actions after a run: `pr` opens a draft pull request through your installed `gh` or
+  `glab` (never a token of ours, nothing pushed, "not available" where neither is installed, the default branch
+  refused, only a title and one summary line sent), and `chat` posts the run to an Arena chat with the rule chats
+  follow (signed in, and in the project the folder's chats are in: with none, no request is made). The schedule form
+  of the IDE, the web page and the VS Code view shows every new field. All of it is optional in `schedules.json`; a
+  schedule that uses a 2.1 setting is written with one entry a 2.0 program cannot read, so that program leaves it alone
+  instead of running it without the setting. See [docs/schedules.md](docs/schedules.md).
+
+### :bug: Bugs fixed
+
+- **A form that sent only some of a schedule's conditions no longer erases the rest.** A `schedule_save` that named
+  some of the condition and policy fields and not others reset the missing ones; it now keeps what the schedule has.
+
+### Not in this release
+
+- Jalali and other calendars, the idle reading on Windows, and a look at a CI service's own result (`ci:FILE` and
+  `signal` serve CI that runs here).
+- Nothing of the new conditions or actions was run on macOS or Windows, in a real VS Code, or against a live Arena
+  server or a real `gh` or `glab`: they were tested with copies of what those print and with stand-ins.
+
 ## v2.0.0 (2026-12-18)
 
 ### :rocket: Epics and highlights

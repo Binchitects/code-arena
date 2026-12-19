@@ -33,6 +33,43 @@ say why. Not checked for a run you ask for (`schedule run NAME`, Run now).
 
 The hours are looked at first, then the changes, then the command, so a command is not run outside the hours.
 
+### Calendar, power and idleness (2.1)
+
+| Option | The run is made only |
+|---|---|
+| `--window "mon-fri 09:00-17:30"` (repeat it) | inside one of the windows: days, hours, or both. Days are `mon`, `mon-fri`, `sat,sun`, `weekdays`, `weekends`; with no days, every day. A window that spans midnight belongs to the day it starts (`fri 22:00-06:00` holds until Saturday 06:00). No window: any time. |
+| `--holiday 2026-12-25` (repeat it) | not on that day. `03-21` is every year, `2027-03-20..2027-03-24` a span. The days are the ones written in the schedule: no calendar is fetched, and Jalali dates are not read. |
+| `--power ac` or `--power battery` | when the computer is plugged in, or on battery. |
+| `--idle 10m` | when the keyboard and mouse were left alone that long. |
+| `--if-unmet skip` (default) or `wait` | what a run does when the power or idleness is not as asked (or not known): `skip` makes no run and goes on at the next time, like the other conditions; `wait` leaves it due and looks again at the next look (`schedule due` says `waiting: why`). Windows and holidays always skip. |
+
+Where each is read from, and what is said when it cannot be:
+
+- Linux power: `/sys/class/power_supply`. A mains supply online is AC. A battery of the system that is discharging is
+  battery. A battery that is charging, full or holding means a charger. A device's battery (a wireless mouse: `scope`
+  `Device`) is left out. No power supply listed, or none that tells, is "not known".
+- macOS power: `pmset -g batt`. Windows power: PowerShell's `Win32_Battery` (no battery is mains power).
+- Idle: Linux asks `xprintidle` (X11) when it is installed, then the desktop's own idle word through `loginctl
+  show-session` (the idle time the desktop is set to, such as the screen locking). macOS asks `ioreg` for
+  `HIDIdleTime`. Where neither is there on Linux, **machine load low** stands in (the five-minute load average per
+  core, 0.25 or less) and the reason says so. Windows has no reading: it is "not known".
+- "Not known" holds nothing: the run is not made, or waits (`--if-unmet wait`), and the reason says what could not be
+  read. A schedule never runs because a reading failed.
+
+Checked in this order: hours, calendar, power, idleness, changes, command: the cheap ones first, so a command is run
+last.
+
+## Tools a schedule may use (2.1)
+
+`--tools read_file,grep,list_dir` (or the form's field; `*` stands for any characters, `mcp__docs__*`) limits the
+tools the schedule's runs may use. It is checked by the run's permission layer, before the mode, a rule, a hook or an
+"always": a tool that is not listed is refused in every mode (yolo too), with the message "run_shell is not one of the
+tools this run may use (its tool list: …)", and the model is told to do the work with the listed ones or to say what
+could not be done. It reaches sub-agents and what a program `run_code` runs calls. The list only narrows: a listed
+tool is still asked about, refused or run as its mode and rules say, so `--mode plan` and the list together read and
+change nothing. With no list, nothing changes. A run that waits for a decision, and is taken up again, keeps the list
+it began with, however the schedule is changed meanwhile. The same limit is `code-arena -p --only-tools A,B`.
+
 ## Retries, time limit, overlap, catch-up
 
 | Option | Meaning |
@@ -83,12 +120,20 @@ A schedule may have triggers besides its time, or instead of it (`--every` left 
 | `git:tag` | a new tag appeared. |
 | `after:NAME` | the schedule NAME ended a run. A cycle of `after:` triggers is refused when saved. |
 | `signal` | `code-arena schedule trigger NAME` was run (or Signal was pressed in the IDE). |
+| `ci:FILE` | the file your own CI writes when a build ends has changed (its content, size or time) and has been quiet for 5 seconds. A path inside the folder, or in full, without `..`. Its appearing counts. |
 
 They are looked at whenever the schedules are looked at, so a met trigger starts its run at the next look, not at once.
 The first look only records what is there: what existed before the schedule was made starts nothing. Several changes
 between two looks start one run. What the schedule's own run changes does not start it again. A met trigger is still
-held back by the schedule's conditions (hours, changes, command), and then says why in `schedule due`. Not done: a
-trigger on the result of CI.
+held back by the schedule's conditions (hours, changes, command), and then says why in `schedule due`.
+
+**CI.** There is no look at a CI service: that would need a network call and a token, and Code Arena keeps neither
+for it. `ci:FILE` watches a local file instead, so it works with any CI that runs on this machine or leaves a file here: a
+script (`make test; echo $? > .ci/result`), a git hook, a runner's last step, a mounted result folder. Pair it with a
+guard that reads the file (`--only-if 'grep -q ^0 .ci/result'`) to run only after a build that passed. The file's
+content is never sent to the model: the run can read it with its tools like any file, if the tool list allows it. A
+CI that only exists on a hosted service can call `code-arena schedule trigger NAME` from its own step on a machine
+that has Code Arena, which is the `signal` trigger.
 
 ## Actions after a run
 
@@ -100,6 +145,8 @@ trigger on the result of CI.
 | `prompt:TEXT` | runs the text as a prompt in the schedule's folder and mode, told how the run went. |
 | `write:FILE` | writes the run's answer to FILE inside the schedule's folder (a path that leaves it, or goes through a link, is refused). |
 | `notify` | a message on the desktop: `notify-send` on Linux, `osascript` on macOS. Not on Windows. |
+| `pr[:TITLE]` | opens a **draft** pull request (a merge request with `glab`) for the folder's branch through your own `gh` (else `glab`), already installed and signed in by you. Code Arena has no token for it, pushes nothing, and says "not available" where neither is installed. The branch must be pushed already (the CLI says so when it is not), and the repository's default branch is refused. The title is yours, or the schedule's name and the summary line; the body is one line saying the schedule opened it and the summary line. The prompt and the answer are never sent. |
+| `chat` | posts the run to a chat of its own in Arena: a line saying how the schedule ended and the run's answer (8000 characters at most). It follows the rule chats follow: signed in to Arena, and, on an Arena that has projects, in the project the folder's chats were last put in (`/project` in a chat there) or `arena.project`: with none, **no request is made**. Not available when not signed in. A run is posted once (its chat is named after it). |
 | `webhook:URL` | POSTs one small JSON object (schedule, outcome, summary line, time) to the address. Never the prompt or the answer. |
 
 A dry run, a run you stopped and a run waiting for a decision start no actions. What each did is in the run's record
@@ -107,7 +154,7 @@ A dry run, a run you stopped and a run waiting for a decision start no actions. 
 without asking, the way that tool does: add `web_fetch(domain:hooks.example.com)` to `permissions.allow`. Nobody is
 there to ask, so any other host is not called and the run says which rule to add. A host that is this machine or its
 network is not called, and neither is a name that resolves to such an address. No redirect is followed: an answer
-that is a 3xx is a failed delivery, said with its status. Not done: a draft pull request, a message in Arena chat.
+that is a 3xx is a failed delivery, said with its status.
 
 ## Run results
 
@@ -127,17 +174,29 @@ times, Run now, Pause, History, conditions, triggers and actions, and the plain-
 ## The file
 
 `schedules.json` keeps the fields it always had. What 2.0 adds is optional: `guard`, `onlyIfChanges`, `hours`,
-`retries`, `retryDelay`, `timeout`, `overlap`, `catchUp`, `dryFirst`, `confirmed`, `triggers`, `actions`. A file without them reads as it
-did. A run that was not made is kept in `schedules/NAME.skip`, which counts as the schedule's last time.
+`retries`, `retryDelay`, `timeout`, `overlap`, `catchUp`, `dryFirst`, `confirmed`, `triggers`, `actions`. What 2.1 adds
+is optional too: `tools` (a list), `idle` (seconds), `power` (`ac` or `battery`), `windows` (a list), `holidays` (a
+list) and `ifUnmet` (`skip` or `wait`); the new trigger `ci:FILE` and the new actions `pr` and `chat` are words in
+`triggers` and `actions`. A file without them reads as it did. A run that was not made is kept in `schedules/NAME.skip`, which counts as the schedule's last time.
 
 A program from before 2.0 would ignore these settings and run the schedule without them. So a schedule that uses
 any of them (or variables in its prompt) is written with `"off": true` and its real state in `"paused"`: the older
-program leaves it alone, and this one reads `paused`. A file with a policy this program does not know (from a newer
+program leaves it alone, and this one reads `paused`. A 2.0 program knows `paused`, so it would run a schedule that uses a 2.1 setting (a tool list, a window, power or
+idleness) without it. To keep that from happening, such a schedule is written with one more entry in `actions` that a 2.0
+program cannot read, so it leaves the schedule alone and says it needs a newer Code Arena; this program takes the entry
+out when it reads the file. A file with a policy this program does not know (from a newer
 one) still reads; that schedule is not run, and its line says it needs a newer Code Arena. Change schedules with one
 version of the program: an older one that saves the list drops the new fields.
 
 
 ## Not yet
 
-The calendar conditions (weekends, holidays, Jalali), battery and idle conditions, a per-schedule tool allow-list,
-a draft pull request and an Arena chat message as actions, and a CI result as a trigger are planned and not built.
+A calendar of other systems (Jalali dates, the days a country keeps: write the dates in `--holiday` yourself), the idle
+reading on Windows, and a look at a CI service's result (use `ci:FILE` or `signal` from the CI's own step) are not
+built.
+
+## What was not tried
+
+The power and idle readings were tested with copies of what each system prints (a `power_supply` folder, `pmset`,
+`ioreg`, `loginctl`, `xprintidle`, PowerShell's output), not on a macOS or Windows computer. The draft pull request was
+tested with a stand-in `gh` and `glab`, and the Arena chat post against a stand-in Arena, not a real host or a real Arena.
