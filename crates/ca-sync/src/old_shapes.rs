@@ -195,7 +195,10 @@ async fn an_answer_that_is_no_chat_is_said_in_words_not_lost() {
     let (_store, _id, sync, _) = linked(&server);
     let taken = sync.take_in().await;
     assert!(!taken.any());
-    assert!(taken.problem.as_deref().is_some_and(|p| p.contains("not a chat")), "{:?}", taken.problem);
+    // Plain words for the person, with nothing of the parser in them; the exact words are kept apart.
+    let p = taken.problem.as_deref().expect("a problem");
+    assert!(p.contains("could not read as a chat") && !p.contains("expected") && !p.contains("invalid"), "{p}");
+    assert!(taken.detail.is_some(), "the parser's own words are kept for a log");
 }
 
 #[test]
@@ -220,4 +223,62 @@ fn a_call_without_an_id_or_with_a_single_object_is_still_a_call() {
     assert_eq!(from_arena(&text).expect("message").tool_calls[0].id, "k");
     let old = SyncMessage { role: "Function".into(), tool_call_id: Some("k".into()), ..Default::default() };
     assert_eq!(from_arena(&old).expect("message").role, ca_llm::Role::Tool);
+}
+
+#[tokio::test]
+async fn a_first_read_that_failed_leaves_the_next_one_still_the_first_so_a_stopped_session_heals() {
+    let (server, reads) = web(450, vec![]).await;
+    // The first request of the run fails (a plain 404, not the chat's "gone"); the next ones are Arena's.
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/chats/chat-1"))
+        .respond_with(ResponseTemplate::new(404))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let (store, id, sync, _) = linked(&server);
+    {
+        let s = store.lock().expect("store");
+        for i in 0..200 {
+            let m = if i % 2 == 0 { Message::user(format!("m{i}")) } else { Message::assistant(format!("m{i}")) };
+            s.append_from_arena(&id, &m, &format!("w{i}"), i % 2 == 0).expect("kept");
+        }
+        s.set_chat_stamp(&id, Some("leaf-w449")).expect("stamp");
+    }
+    assert!(!sync.take_in().await.any(), "the first read failed");
+    // Had the failed read spent the first one, this read would carry the stamp and be answered "nothing moved".
+    assert_eq!(sync.take_in().await.added.len(), 250, "{:?}", reads.lock().expect("reads"));
+    assert_eq!(contents(&store, &id).len(), 450);
+}
+
+#[tokio::test]
+async fn a_page_none_of_whose_messages_can_be_kept_is_said_once_with_its_count() {
+    // The whole first page (200) is no messages; Arena has 250 more after it.
+    let (server, reads) = web(450, (0..200).collect()).await;
+    let (store, id, sync, said) = linked(&server);
+    let taken = tokio::time::timeout(Duration::from_secs(5), sync.take_in()).await.expect("ends");
+    assert!(!taken.any());
+    assert_eq!(taken.cut, Some(200));
+    assert_eq!(reads.lock().expect("reads").len(), 1, "the rest is not asked for");
+    assert_eq!(contents(&store, &id).len(), 0);
+    let said_now = said.lock().expect("said").clone();
+    assert!(
+        said_now.iter().any(|w| w.starts_with("200 messages of this web chat could not be kept here")),
+        "{said_now:?}"
+    );
+    // Said once for the session.
+    sync.take_in().await;
+    let n = said.lock().expect("said").iter().filter(|w| w.contains("could not be kept here")).count();
+    assert_eq!(n, 1);
+}
+
+#[tokio::test]
+async fn a_page_the_session_has_already_is_not_said_to_be_lost() {
+    let (server, _) = web(450, vec![]).await;
+    let (_store, _id, sync, said) = linked(&server);
+    sync.take_in().await;
+    let before = said.lock().expect("said").len();
+    sync.take_in().await;
+    assert_eq!(said.lock().expect("said").len(), before);
+    assert!(said.lock().expect("said").iter().all(|w| !w.contains("could not be kept")));
 }

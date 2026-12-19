@@ -228,7 +228,7 @@ async fn continue_here(ctx: &mut Ctx<'_>, id: &str) -> Result<(), String> {
         }
         // Said, not left as an empty chat: the web chat's history could not be read.
         if let Some(why) = &taken.problem {
-            notice(&ctx.sh.out, true, &format!("The web chat's messages could not be read: {why}."));
+            notice(&ctx.sh.out, true, &format!("{why}."));
         }
     }
     let chat = id.to_string();
