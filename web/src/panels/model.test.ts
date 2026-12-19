@@ -171,6 +171,8 @@ test("a provider's reply never carries anything but its name and words", () => {
   const added = patchOf({ type: "provider_added", name: "groq", ok: false, error: "key refused", key: "sk-should-not-be-here" }, was) as Partial<Data>;
   assert.deepEqual(added.provider, { name: "groq", ok: false, error: "key refused", removed: false });
   assert.doesNotMatch(JSON.stringify(added), /sk-should/);
+  const wait = patchOf({ type: "provider_added", name: "g", ok: true }, { ...was, waiting: ["provider_add", "hooks_trust"] }) as Partial<Data>;
+  assert.deepEqual(wait.waiting, ["hooks_trust"]);
   const list = patchOf({ type: "providers", allowed: true, items: [{ name: "groq", kind: "openai", url: "u", key: "here", models: [], more: 0 }], known: [] }, was) as Partial<Data>;
   assert.equal(list.providers?.items[0]!.key, "here");
 });

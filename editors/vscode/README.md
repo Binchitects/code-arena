@@ -98,6 +98,7 @@ All are in the Command Palette under "Code Arena".
 | Choose Project… / New Project… | Puts the session in one of your Arena projects, or makes one. Buttons on the Projects view. |
 | New Session / Search Sessions… | Start a session, or find one by the words in it. Buttons on the Sessions view. |
 | Set Permission Mode… | Ask, auto-edit, plan or yolo. A button on the Tools view. |
+| Open Settings / Skills / Memory / Hooks / Plugins / Providers / MCP Servers / Permissions | Opens that section of the Code Arena settings view in the chat: every setting with a search, skills, what is remembered, hooks and their trust, plugins, your own providers (the key is typed in a password field and never shown again), MCP servers and permission rules. Also in the chat view's "..." menu and the chat's More button. |
 | Restart | Stops the program and starts it again. A button on the view. |
 | Show Log | Opens the **Code Arena** log: states and the program's messages on stderr. Keys and chat text are never written to it. |
 | Choose Program… | Picks a `code-arena` program and saves it in `codeArena.cliPath`. |

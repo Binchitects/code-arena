@@ -188,9 +188,9 @@ export function patchOf(m: any, was: Data): Partial<Data> | null {
     case "providers":
       return { providers: { known: true, allowed: m.allowed !== false, items: arr<Provider>(m.items), known_list: arr<KnownProvider>(m.known) } };
     case "provider_added":
-      return { provider: { name: str(m.name), ok: m.ok === true, error: str(m.error), removed: false } };
+      return { provider: { name: str(m.name), ok: m.ok === true, error: str(m.error), removed: false }, waiting: was.waiting.filter((w) => w !== "provider_add") };
     case "provider_removed":
-      return { provider: { name: str(m.name), ok: m.ok === true, error: str(m.error), removed: true } };
+      return { provider: { name: str(m.name), ok: m.ok === true, error: str(m.error), removed: true }, waiting: was.waiting.filter((w) => w !== "provider_remove") };
     case "account":
       return { account: { signed_in: m.signed_in === true, name: str(m.name), user: str(m.user), host: str(m.host), url: str(m.url), admin: m.admin === true, problem: str(m.problem) } };
     case "servers":

@@ -15,6 +15,18 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :sparkles: New features & Enhancements
+
+- **Panels for the features the chat had no place for.** One view, opened from the **More** button in the chat's bottom
+  bar and, in VS Code, from **Code Arena: Open Settings**, **Open Skills**, **Open Memory**, **Open Hooks**, **Open
+  Plugins**, **Open Providers**, **Open MCP Servers** and **Open Permissions**: every setting with a search and its
+  source, skills (list, new, edit), memory (remember, edit, forget), hooks and their trust, plugins (on or off, install,
+  remove), your own providers (the key is a password field and is never shown again), MCP servers and their state, and
+  permission rules, answer style and sandbox. It uses the messages the program already had. See
+  [docs/panels.md](docs/panels.md).
+
 ## v2.0.0 (2026-12-18)
 
 ### :rocket: Epics and highlights
