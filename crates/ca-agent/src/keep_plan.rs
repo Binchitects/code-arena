@@ -249,6 +249,11 @@ impl Keeper {
         Keeper { on, worked_on, ..Keeper::default() }
     }
 
+    /// The turn changed the plan or did work: the plan's open steps are the turn's to carry on.
+    pub fn engaged(&self) -> bool {
+        self.on && (self.touched || self.worked)
+    }
+
     /// A step's calls ran, in their order.
     pub fn step(&mut self, ran: &[Ran]) {
         if !self.on {

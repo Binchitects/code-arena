@@ -63,13 +63,30 @@ pub fn left(plan: &Plan, list: Option<&Checklist>) -> Option<String> {
     crate::keep_plan::left_to_do(plan, list)
 }
 
-/// The note that sends the model back.
-pub fn note(left: Option<&str>) -> String {
+/// The note that sends the model back. `nobody`: the run has nobody to answer (`-p`, a loop); in a chat the person
+/// may stop it at any time.
+pub fn note(left: Option<&str>, nobody: bool) -> String {
+    let who = if nobody { "this run has nobody to answer, and it is not done" } else { "the task is not done" };
+    let ask = if nobody {
+        "Do not ask whether to go on."
+    } else {
+        "Do not stop to ask whether to go on: the person asked for all of it."
+    };
     match left {
         Some(l) => format!(
-            "(Code Arena: this run has nobody to answer, and it is not done: {l} Carry on now with the next step, with a tool call, and keep going until every step is done and checked. Do not ask whether to go on. If you really cannot go on, begin a line of your answer with \"BLOCKED:\" and say what blocks you.)"
+            "(Code Arena: {who}: {l} Carry on now with the next step, with a tool call, and keep going until every step is done and checked. {ask} If you really cannot go on, begin a line of your answer with \"BLOCKED:\" and say what blocks you.)"
         ),
-        None => "(Code Arena: this run has nobody to answer: do not ask whether to go on, and do not end with what you will do next. Do it now with a tool call, or, if the task is done, say so, and what you checked. If you really cannot go on, begin a line of your answer with \"BLOCKED:\" and say what blocks you.)".into(),
+        None => format!(
+            "(Code Arena: {who}, by your own words: do not end with what you will do next. Do it now with a tool call, or, if the task is done, say so, and what you checked. {ask} If you really cannot go on, begin a line of your answer with \"BLOCKED:\" and say what blocks you.)"
+        ),
+    }
+}
+
+/// Why a turn ended at a blocker the model said, and what the plan has left.
+pub fn why_blocked(why: &str, left: Option<&str>) -> String {
+    match left {
+        Some(l) => format!("stopped at a blocker the model reported: {why}; left: {}", l.trim_end_matches('.')),
+        None => format!("stopped at a blocker the model reported: {why}"),
     }
 }
 

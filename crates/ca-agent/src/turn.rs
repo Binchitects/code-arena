@@ -302,6 +302,8 @@ pub struct TurnOutcome {
     /// The turn ended with work left that a run which persists ([`crate::persist`]) could not carry on, and why it
     /// stopped (what the model's answer was cut at, or the plan's steps left open): the run does not say it is done.
     pub unfinished: Option<String>,
+    /// The model said it could not go on (`BLOCKED:`): `unfinished` has its words.
+    pub blocked: bool,
 }
 
 /// A call that would have asked the person, in a run with nobody to ask: what it was, and the question it put.
@@ -660,7 +662,8 @@ impl Agent {
         // Answers cut at the output limit, carried on since the last step with tool calls.
         let mut carried = 0;
         // A run nobody answers is sent back to its work when it ends half done ([`crate::persist`]).
-        let persists = self.persist.unwrap_or_else(|| self.gateway.is_unattended());
+        let persists = self.persist.unwrap_or(false);
+        let nobody = self.gateway.is_unattended();
         let (mut nudges, mut nudged_total, mut cuts) = (0usize, 0usize, 0usize);
         // The window refused the last request, or the engine's shared cache was full for it.
         let mut overflowed = false;
@@ -938,7 +941,12 @@ impl Agent {
                 return Ok(out);
             }
             // A model that cannot go on says so (`BLOCKED:`): that is a real end, with its words.
-            if persists && crate::persist::blocked(&words).is_some() {
+            if persists && let Some(why) = crate::persist::blocked(&words) {
+                let list = self.checklist_to_keep();
+                let left = keep.engaged().then(|| crate::persist::left(&self.ctx.plan.get(), list.as_ref())).flatten();
+                out.blocked = true;
+                out.unfinished = Some(crate::persist::why_blocked(why, left.as_deref()));
+                events.notice(&format!("The turn ends at a blocker: {why}"));
                 out.refused = std::mem::take(&mut self.refused);
                 return Ok(out);
             }
@@ -987,19 +995,21 @@ impl Agent {
             }
             // A run nobody answers does not end half done: with the plan open, or the model's words saying it goes
             // on, it is sent back to work, a few times in a row; then the turn ends and says why.
-            if persists && self.policy.mode() != crate::policy::Mode::Plan && crate::persist::blocked(&words).is_none()
-            {
+            // A call refused because nobody could ask is a blocker of its own; a question to the person in a chat is
+            // theirs to answer; and a plan the turn did not work on is not the turn's to carry on.
+            let asks = !nobody && words.trim_end().ends_with('?');
+            if persists && self.policy.mode() != crate::policy::Mode::Plan && self.refused.is_empty() && !asks {
                 let list = self.checklist_to_keep();
-                let left = crate::persist::left(&self.ctx.plan.get(), list.as_ref());
+                let left = keep.engaged().then(|| crate::persist::left(&self.ctx.plan.get(), list.as_ref())).flatten();
                 if left.is_some() || (out.tool_calls > 0 && crate::persist::goes_on(&words)) {
                     if nudges < crate::persist::MOST_NUDGES && nudged_total < crate::persist::MOST_IN_TURN {
                         nudges += 1;
                         nudged_total += 1;
                         events.notice(&format!(
-                            "The run has nobody to answer and is not done: the model is sent back to work ({nudges} of {} with no tool call).",
+                            "The task is not done: the model is sent back to work ({nudges} of {} with no tool call).",
                             crate::persist::MOST_NUDGES
                         ));
-                        self.note(crate::persist::note(left.as_deref()));
+                        self.note(crate::persist::note(left.as_deref(), nobody));
                         apart = true;
                         continue;
                     }

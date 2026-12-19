@@ -24,7 +24,8 @@ pub const NEEDS_DECISION: i32 = 3;
 /// A limit (`--max-turns`, `--max-seconds`) ended the run before the model answered.
 pub const LIMIT: i32 = 4;
 /// The run ended with work left that it could not carry on (the plan's steps open, an answer cut off again and again,
-/// the model repeating itself): `exit_reason` "unfinished", and the result says why.
+/// the model repeating itself, a goal stuck): `exit_reason` "unfinished", or "blocked" where the model said what blocks
+/// it, and the result says why.
 pub const UNFINISHED: i32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -402,6 +403,7 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let (mut steps, mut tool_calls, mut limited) = (0usize, 0usize, false);
     // Why the last turn ended with work left, when it did.
     let mut unfinished: Option<String> = None;
+    let mut blocked = false;
     // The run's time, said with what it used.
     let began = std::time::Instant::now();
     loop {
@@ -424,6 +426,7 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             tool_calls += o.tool_calls;
             limited |= args.max_turns.is_some() && o.budget_spent;
             unfinished = o.unfinished.clone();
+            blocked = o.blocked;
         }
         let error = result.as_ref().err().map(ToString::to_string).unwrap_or_default();
         let ended = if result.is_ok() { crate::session::Ended::Ok } else { crate::session::Ended::Failed(&error) };
@@ -463,8 +466,22 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         }
     }
     // A goal met by its check is done, whatever its last turn's words were.
-    if args.goal.is_some() && p.goals.get().current.as_ref().is_some_and(|g| g.status == ca_agent::goal::MET) {
-        unfinished = None;
+    // A goal met is done, whatever its last turn's words were; one the agent could not carry on (stuck) is not a run
+    // that completed. One that used the budget the person set ends as it did (exit 0): the limit was theirs.
+    if args.goal.is_some() && result.is_ok() {
+        match p.goals.get().current.as_ref().map(|g| g.status.as_str()) {
+            Some(ca_agent::goal::MET) => {
+                unfinished = None;
+                blocked = false;
+            }
+            Some(ca_agent::goal::STUCK) if unfinished.is_none() => {
+                unfinished = Some(
+                    "stopped because the goal is stuck: the agent did nothing for 3 turns in a row, or did not write down how to check it"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
     }
     // The turn's messages reach the chat in Arena before the run ends (or are sent with the next session's).
     if let Some(sync) = &p.sync
@@ -496,6 +513,7 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         0 => "completed",
         NEEDS_DECISION => "needs_decision",
         LIMIT => "max_turns",
+        UNFINISHED if blocked => "blocked",
         UNFINISHED => "unfinished",
         _ => "error",
     };

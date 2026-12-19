@@ -2235,11 +2235,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         policy: Policy::new(mode, Rules::from_setting(&app.settings.value(&schema::PERMISSIONS))),
         approver,
         step_budget: None,
-        persist: match app.settings.string(&schema::PERSISTENCE).as_deref() {
-            Some("on") => Some(true),
-            Some("off") => Some(false),
-            _ => None,
-        },
+        persist: Some(app.settings.bool(&schema::PERSISTENCE)),
         system: {
             let style_name = app.settings.string(&schema::OUTPUT_STYLE).unwrap_or_else(|| "default".into());
             let style = ca_agent::output_style::find(&sources, &style_name);

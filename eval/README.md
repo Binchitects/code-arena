@@ -31,7 +31,7 @@ cost, and the path of its trajectory. `trajectories/<task>-<run>.jsonl` holds th
 | `-p PROMPT --output stream-json` | One JSON object per line as the run goes; the last one has `"type": "result"`. |
 | `--max-turns N` | End after N requests to the model. Not with `--goal`. |
 | `--max-seconds S` | End after S seconds of wall time. |
-| result `exit_reason` | `completed`, `error`, `needs_decision`, `max_turns` or `max_seconds`. |
+| result `exit_reason` | `completed`, `error`, `needs_decision`, `max_turns`, `max_seconds`, `unfinished` or `blocked`. |
 | result `steps`, `tool_calls` | Requests to the model and tool calls over the run. |
 
 Exit codes of `-p`: 0 the model answered; 1 an error; 3 a call that would ask was not run (it waits for a decision);

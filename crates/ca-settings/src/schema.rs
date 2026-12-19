@@ -564,9 +564,9 @@ pub static OUTAGE_WAIT: Setting = Setting {
 
 pub static PERSISTENCE: Setting = Setting {
     key: "agent.persistence",
-    kind: Kind::Enum(&["auto", "on", "off"]),
-    default: "auto",
-    description: "Whether a turn that ends with words while the plan has steps open, or while its last words say it goes on, is sent back to work (at most 5 times in a row with no tool call). auto: yes in a run nobody can answer (-p, a loop, a schedule), no in a chat; on: also in a chat; off: never.",
+    kind: Kind::Bool,
+    default: "true",
+    description: "Whether a turn that ends with words while the plan has steps open (and the turn worked on the plan), or while its last words say it goes on (\"next I will ...\", \"shall I continue?\"), is sent back to work: at most 5 times in a row with no tool call, then the turn ends and says why. A question to the person in a chat is not sent back. false: a turn ends at the model's first answer with no tool call, as before 2.1.",
     scope: Scope::User,
     env: None,
     section: "Agent",
