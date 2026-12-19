@@ -173,6 +173,14 @@ export function onInsert(f: (text: string) => void): () => void {
   return () => inserts.delete(f);
 }
 
+const panelOpeners = new Set<(section: string) => void>();
+
+/** The editor's request to open a feature panel (a command of the extension), for the panels to take. */
+export function onPanel(f: (section: string) => void): () => void {
+  panelOpeners.add(f);
+  return () => panelOpeners.delete(f);
+}
+
 /** Every message from Code Arena, for the parts of the page that load later (Coder mode). */
 export function listen(f: Listener): () => void {
   listeners.add(f);
@@ -396,6 +404,7 @@ function connectVsCode(): void {
   host = new VsCodeTransport(api, window, {
     message: onMessage,
     insert: (text) => inserts.forEach((f) => f(text)),
+    panel: (section) => panelOpeners.forEach((f) => f(section)),
     gate: setProjectGate,
     status: (s) => {
       setHostStatus(s);

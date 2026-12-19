@@ -1,0 +1,105 @@
+// The feature panels as one view, "Code Arena" settings: a list of sections (Settings, Skills, Memory, Hooks, Plugins,
+// Providers and Accounts, MCP servers, Permissions), one shown at a time. It opens from the footer's More menu and, in
+// VS Code, from the commands "Code Arena: Open Settings" and the others. It is made only while it is open.
+import { For, Match, Show, Switch, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { session } from "../stream";
+import "./panels.css";
+import { Icon } from "./icon";
+import { SECTIONS, type SectionId } from "./model";
+import { PermissionsSection, PluginsSection, HooksSection, MemorySection, ProvidersSection, ServersSection, SkillsSection } from "./sections";
+import { SettingsSection } from "./settings-view";
+import { chooseSection, closePanel, openPanel, panel, refresh, wirePanelCommands } from "./store";
+
+/** The footer's More button: a menu that opens the panel on a section. */
+export function MoreButton() {
+  const [open, setOpen] = createSignal(false);
+  let root!: HTMLSpanElement;
+  onMount(() => {
+    wirePanelCommands();
+    const away = (e: MouseEvent) => {
+      if (open() && !root.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("mousedown", away);
+    onCleanup(() => window.removeEventListener("mousedown", away));
+  });
+  const choose = (id: SectionId) => {
+    setOpen(false);
+    openPanel(id);
+  };
+  return (
+    <span class="pn-more" ref={root} onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>
+      <button class="quiet small" title="More: settings, skills, memory and the rest" aria-label="More" aria-haspopup="menu" aria-expanded={open()} onClick={() => setOpen(!open())}>
+        <Icon name="more" />
+      </button>
+      <Show when={open()}>
+        <div class="menu pn-menu" role="menu" aria-label="More">
+          <For each={SECTIONS}>
+            {(s) => (
+              <button role="menuitem" onClick={() => choose(s.id)}>
+                <Icon name={s.icon} /> {s.title}
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+    </span>
+  );
+}
+
+function Body() {
+  return (
+    <Switch>
+      <Match when={panel.section === "settings"}><SettingsSection /></Match>
+      <Match when={panel.section === "skills"}><SkillsSection /></Match>
+      <Match when={panel.section === "memory"}><MemorySection /></Match>
+      <Match when={panel.section === "hooks"}><HooksSection /></Match>
+      <Match when={panel.section === "plugins"}><PluginsSection /></Match>
+      <Match when={panel.section === "providers"}><ProvidersSection /></Match>
+      <Match when={panel.section === "servers"}><ServersSection /></Match>
+      <Match when={panel.section === "permissions"}><PermissionsSection /></Match>
+    </Switch>
+  );
+}
+
+function View() {
+  // Asked again once the page is connected (it may have been opened before).
+  createEffect(() => {
+    if (session.connected) refresh();
+  });
+  const about = () => SECTIONS.find((s) => s.id === panel.section);
+  return (
+    <div class="pn-view" role="dialog" aria-label="Code Arena settings" onKeyDown={(e) => e.key === "Escape" && !(e.target as HTMLElement).closest("select") && closePanel()}>
+      <header class="pn-head">
+        <button class="pn-icon" title="Back to the chat" aria-label="Back to the chat" onClick={closePanel}><Icon name="back" /></button>
+        <h2>Code Arena</h2>
+        <span class="pn-grow" />
+        <button class="pn-icon" title="Ask again" aria-label="Refresh" onClick={() => refresh()}><Icon name="refresh" /></button>
+      </header>
+      <div class="pn-nav" role="tablist" aria-label="Sections">
+        <For each={SECTIONS}>
+          {(s) => (
+            <button role="tab" aria-selected={panel.section === s.id} classList={{ on: panel.section === s.id }} onClick={() => chooseSection(s.id)}>
+              <Icon name={s.icon} /> {s.title}
+            </button>
+          )}
+        </For>
+      </div>
+      <main class="pn-body" role="tabpanel" aria-label={about()?.title}>
+        <h2>{about()?.title}</h2>
+        <p class="pn-muted">{about()?.about}</p>
+        <Show when={!session.connected}><p class="pn-warn" role="status">Not connected to Code Arena: the lists come when it is.</p></Show>
+        <Body />
+      </main>
+    </div>
+  );
+}
+
+/** The view, over the page, while it is open. */
+export function PanelsHost() {
+  onMount(wirePanelCommands);
+  return (
+    <Show when={panel.open}>
+      <View />
+    </Show>
+  );
+}

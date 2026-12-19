@@ -44,6 +44,7 @@ import { ModelMenu } from "./model-menu-view";
 import { LiveLine, MetricsButton, MetricsPanel } from "./metrics-view";
 import { metrics } from "./metrics";
 import { SchedulesButton } from "./schedules-view";
+import { MoreButton, PanelsHost } from "./panels/view";
 
 const MODES = ["ask", "auto-edit", "plan", "yolo"];
 
@@ -741,6 +742,7 @@ function Status() {
       </label>
       <Ring />
       <SchedulesButton />
+      <MoreButton />
       <span class="folder" title={session.folder}>{session.folder.split("/").pop()}</span>
       <Show when={session.branch}>
         {(b) => <span class="branch" title="The git branch"><Glyph c="⎇" /> {b()}</span>}
@@ -1232,6 +1234,7 @@ export function App() {
           <Status />
         </div>
       </div>
+      <PanelsHost />
       </Show>
     </div>
   );
