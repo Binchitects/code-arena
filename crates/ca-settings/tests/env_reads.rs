@@ -47,6 +47,14 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/bench.rs", "std::env::var(SEED_ENV)"),
     ("ca-cli/src/bench.rs", "std::env::var(TEMPERATURE_ENV)"),
     ("ca-cli/src/bench.rs", "std::env::var_os(ENV)"),
+    // How this program was installed: the folder the install script put it in (set by the script's own run, not a
+    // setting), which tells a script install from a package manager's.
+    ("ca-cli/src/installed.rs", "std::env::var(\"CODE_ARENA_INSTALL_DIR\")"),
+    ("ca-cli/src/ide_update.rs", "std::env::var(\"CODE_ARENA_INSTALL_DIR\")"),
+    // A schedule's draft pull request looks for the person's own git hosting program on the search path they have.
+    ("ca-cli/src/schedules/actions.rs", "std::env::var_os(\"PATH\")"),
+    // A schedule's idle condition asks the login manager about the session the person is in.
+    ("ca-cli/src/schedules/conditions.rs", "std::env::var_os(\"XDG_SESSION_ID\")"),
     // A test's own: it runs itself as the program that starts a browser, told the folder to start it in.
     ("ca-tools/src/browser/launch.rs", "std::env::var_os(\"CA_BROWSER_PARENT\")"),
     // Whether the tests that drive a real Chrome must run (CI where one is installed), in a test.
