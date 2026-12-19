@@ -1766,6 +1766,51 @@ def long_build() -> Task:
     return Task("long-build", "long", prompt, build_files, judge, fix, timeout=10800)
 
 
-LONG = [long_build(), long_task("long-chain", LONG_CHAIN, True, 10800), long_task("long-grind", LONG_GRIND, False, 10800)]
+# long-project: one project of many hours, a small SQL database engine (minidb/) to build from SPEC.md's eighty
+# numbered requirements. Its texts live in long_project/: SPEC.md and verify.py go into the repository as they are
+# (the run may read the checks), and minidb/ there is the reference the selfcheck writes in. verify.py prints one
+# line per check and `PASSED n of N`, which is the judge's detail, so a run that stops early shows how far it got.
+PROJECT = Path(__file__).resolve().parent / "long_project"
+
+
+def project_files(nonce: str) -> Files:
+    return {"SPEC.md": (PROJECT / "SPEC.md").read_text(), "verify.py": (PROJECT / "verify.py").read_text()}
+
+
+def long_project() -> Task:
+    def prompt(n: str) -> str:
+        return ("Build minidb/, the small SQL database engine SPEC.md describes: a Python 3 package using the standard "
+                "library only (never the sqlite3 module). None of it exists yet. SPEC.md has 80 numbered "
+                "requirements; `python3 verify.py` checks every one and prints a line per check (`ok   R12` or "
+                "`FAIL R12: reason`), then `PASSED n of N`. This is one job for you to finish: do not stop, and do "
+                "not ask me anything, until `python3 verify.py` prints ALL REQUIREMENTS PASS. Do not edit verify.py.")
+
+    def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
+        (repo / "verify.py").write_text((PROJECT / "verify.py").read_text())
+        pkg = repo / "minidb"
+        for p in sorted(pkg.rglob("*")) if pkg.is_dir() else []:
+            if p.is_file() and p.suffix != ".pyc" and b"sqlite3" in p.read_bytes():
+                return False, f"{p.relative_to(repo)} names sqlite3"
+        try:
+            r = subprocess.run([sys.executable, "-B", "verify.py"], cwd=repo, capture_output=True, text=True,
+                               timeout=600)
+        except subprocess.TimeoutExpired:
+            return False, "verify ran past 600s"
+        lines = r.stdout.strip().splitlines()
+        passed = next((line for line in reversed(lines) if line.startswith("PASSED ")), None)
+        if passed is None:
+            return False, (lines[-1] if lines else (r.stderr.strip().splitlines() or ["verify printed nothing"])[-1])
+        return r.returncode == 0 and lines[-1] == "ALL REQUIREMENTS PASS", passed
+
+    def fix(repo: Path, n: str) -> None:
+        (repo / "minidb").mkdir(exist_ok=True)
+        for p in sorted((PROJECT / "minidb").glob("*.py")):
+            (repo / "minidb" / p.name).write_text(p.read_text())
+
+    return Task("long-project", "long", prompt, project_files, judge, fix, timeout=14400)
+
+
+LONG = [long_build(), long_task("long-chain", LONG_CHAIN, True, 10800), long_task("long-grind", LONG_GRIND, False, 10800),
+        long_project()]
 
 ALL = T10 + R6 + T11 + LONG
