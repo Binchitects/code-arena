@@ -328,6 +328,7 @@ mod tests {
             dry: false,
             stats,
             acted: vec![],
+            tools: vec![],
             answer: None,
         }
     }

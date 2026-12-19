@@ -183,6 +183,7 @@ fn sample_run(id: &str, started: i64) -> Run {
         dry: false,
         stats: None,
         acted: vec![],
+        tools: vec![],
         answer: None,
     }
 }

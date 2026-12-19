@@ -43,6 +43,10 @@ pub enum Trigger {
     After(String),
     /// `code-arena schedule trigger NAME`.
     Signal,
+    /// A file the person's own CI (a script, a hook, a runner on this machine) writes when a build ends changed: its
+    /// content, size or time differs from the look before and it has been quiet for [`QUIET`] seconds. A path
+    /// inside the schedule's folder, or an absolute one. Nothing is fetched, and no token is used.
+    Ci(String),
 }
 
 impl Trigger {
@@ -57,8 +61,17 @@ impl Trigger {
             Some(("git", "commit")) => Ok(Trigger::Commit),
             Some(("git", "tag")) => Ok(Trigger::Tag),
             Some(("after", n)) if !n.trim().is_empty() => Ok(Trigger::After(n.trim().to_string())),
+            Some(("ci", p)) if !p.trim().is_empty() => {
+                let p = p.trim();
+                if Path::new(p).components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                    return Err("the CI result file has no .. in its path: name it from the folder, or in full".into());
+                }
+                Ok(Trigger::Ci(p.to_string()))
+            }
             None if t == "signal" => Ok(Trigger::Signal),
-            _ => Err(format!("a trigger is files:GLOB, git:commit, git:tag, after:SCHEDULE or signal, not {text:?}")),
+            _ => Err(format!(
+                "a trigger is files:GLOB, git:commit, git:tag, after:SCHEDULE, ci:FILE or signal, not {text:?}"
+            )),
         }
     }
 
@@ -69,6 +82,7 @@ impl Trigger {
             Trigger::Tag => "a new tag".into(),
             Trigger::After(n) => format!("{n} ends a run"),
             Trigger::Signal => "it is signalled".into(),
+            Trigger::Ci(p) => format!("the CI result file {p} changes"),
         }
     }
 }
@@ -87,6 +101,9 @@ pub struct Seen {
     /// The newest run of each schedule it follows that was seen to end.
     #[serde(default)]
     pub after: BTreeMap<String, String>,
+    /// Each CI result file's fingerprint (its content, size and time), or `-` while it is not there.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ci: BTreeMap<String, String>,
 }
 
 fn seen_file(config: &Path, name: &str) -> PathBuf {
@@ -182,6 +199,25 @@ pub fn fingerprint(folder: &Path, glob: &str) -> Option<(String, i64)> {
     Some((h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect(), newest))
 }
 
+/// A fingerprint of a CI result file, and when it was last changed: its size, its time and its first 64 KB, hashed. `-`
+/// (and 0) while it is not there or cannot be read, so that its appearing is a change.
+pub fn ci_fingerprint(folder: &Path, file: &str) -> (String, i64) {
+    use std::io::Read as _;
+    let path = if Path::new(file).is_absolute() { PathBuf::from(file) } else { folder.join(file) };
+    let Ok(mut f) = std::fs::File::open(&path) else { return ("-".into(), 0) };
+    let Ok(meta) = f.metadata() else { return ("-".into(), 0) };
+    if !meta.is_file() {
+        return ("-".into(), 0);
+    }
+    let mtime = meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok());
+    let mut head = Vec::new();
+    let _ = f.by_ref().take(64 * 1024).read_to_end(&mut head);
+    let mut h = Sha256::new();
+    h.update(format!("{}\0{}\n", mtime.map_or(0, |d| d.as_nanos() as u64), meta.len()));
+    h.update(&head);
+    (h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect(), mtime.map_or(0, |d| d.as_secs() as i64))
+}
+
 /// What the triggers see now, and which of them are met against what was seen before: the words of the first, none
 /// when nothing is met. `now` is when it is looked. With nothing seen before (the first look) the new state is
 /// returned and none is met.
@@ -255,6 +291,19 @@ pub fn look(
                 if signal_file(config, name).exists() {
                     hold("it was signalled".into());
                 }
+            }
+            Trigger::Ci(file) => {
+                let (fp, changed) = ci_fingerprint(folder, file);
+                match before.and_then(|b| b.ci.get(file)) {
+                    // Changed, but not yet left alone: the old fingerprint is kept so that it is met at a later look.
+                    Some(old) if *old != fp && now - changed < QUIET => {
+                        seen.ci.insert(file.clone(), old.clone());
+                        continue;
+                    }
+                    Some(old) if *old != fp => hold(format!("the CI result file {file} changed")),
+                    _ => {}
+                }
+                seen.ci.insert(file.clone(), fp);
             }
         }
     }
@@ -439,5 +488,38 @@ mod tests {
         assert!(look(&t, dir.path(), "other", cfg.path(), Some(&Seen::default()), 0).1.is_none(), "per schedule");
         forget(cfg.path(), "s");
         assert_eq!(look(&t, dir.path(), "s", cfg.path(), Some(&Seen::default()), 0).1, None);
+    }
+
+    #[test]
+    fn a_ci_result_file_that_changes_is_met_once_quiet_and_its_appearing_counts() {
+        let (cfg, dir) = (tempfile::tempdir().expect("ok"), tempfile::tempdir().expect("ok"));
+        assert_eq!(Trigger::parse("ci:.ci/result"), Ok(Trigger::Ci(".ci/result".into())));
+        assert!(Trigger::parse("ci:").is_err() && Trigger::parse("ci:../x").is_err());
+        assert!(Trigger::parse("ci:/var/run/ci-result").is_ok(), "a path in full is allowed");
+        let t = [Trigger::Ci(".ci/result".into())];
+        let now = chrono::Utc::now().timestamp() + 60;
+        let (first, why) = look(&t, dir.path(), "s", cfg.path(), None, now);
+        assert_eq!(
+            (why, first.ci.get(".ci/result").map(String::as_str)),
+            (None, Some("-")),
+            "the first look meets nothing"
+        );
+        assert_eq!(look(&t, dir.path(), "s", cfg.path(), Some(&first), now).1, None, "not there still");
+        write(dir.path(), ".ci/result", "0\n");
+        let (seen, why) = look(&t, dir.path(), "s", cfg.path(), Some(&first), now);
+        assert!(why.expect("met").contains(".ci/result"), "its appearing is a change");
+        assert_eq!(look(&t, dir.path(), "s", cfg.path(), Some(&seen), now).1, None, "seen as it is, nothing is met");
+        write(dir.path(), ".ci/result", "1 and more\n");
+        let (kept, why) = look(&t, dir.path(), "s", cfg.path(), Some(&seen), now - 60);
+        assert_eq!((why, kept.ci), (None, seen.ci.clone()), "still being written: kept for a later look");
+        assert!(look(&t, dir.path(), "s", cfg.path(), Some(&seen), now).1.is_some(), "a change of its content");
+        // A path in full, outside the folder, is looked at too.
+        let other = tempfile::tempdir().expect("ok");
+        write(other.path(), "r", "a");
+        let full = other.path().join("r").to_string_lossy().into_owned();
+        let t = [Trigger::Ci(full)];
+        let (first, _) = look(&t, dir.path(), "s", cfg.path(), None, now);
+        write(other.path(), "r", "bb");
+        assert!(look(&t, dir.path(), "s", cfg.path(), Some(&first), now).1.is_some());
     }
 }

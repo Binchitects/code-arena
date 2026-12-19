@@ -53,6 +53,11 @@ pub enum Kind {
     Notify,
     /// POSTs to the address.
     Webhook,
+    /// Opens a draft pull request for the folder's branch through the person's own installed hosting CLI (`gh`, `glab`):
+    /// the argument is left out or is the title.
+    Pr,
+    /// Posts the run's summary and answer to a chat in Arena, in the project the folder's chats are in.
+    Chat,
     #[serde(other)]
     Unknown,
 }
@@ -85,7 +90,13 @@ impl Action {
             "write" => Kind::Write,
             "notify" => Kind::Notify,
             "webhook" => Kind::Webhook,
-            _ => return Err(format!("the action after it is run, prompt, write, notify or webhook, not {text:?}")),
+            "pr" => Kind::Pr,
+            "chat" => Kind::Chat,
+            _ => {
+                return Err(format!(
+                    "the action after it is run, prompt, write, notify, webhook, pr or chat, not {text:?}"
+                ));
+            }
         };
         let a = Action { on, kind, arg: arg.to_string() };
         a.checked()?;
@@ -106,6 +117,8 @@ impl Action {
             Kind::Write => "write",
             Kind::Notify => "notify",
             Kind::Webhook => "webhook",
+            Kind::Pr => "pr",
+            Kind::Chat => "chat",
             Kind::Unknown => "?",
         };
         if self.arg.is_empty() { format!("{on}:{kind}") } else { format!("{on}:{kind}:{}", self.arg) }
@@ -139,9 +152,27 @@ impl Action {
             Kind::Write => format!("write the answer to {}", self.arg),
             Kind::Notify => "tell me on the desktop".into(),
             Kind::Webhook => format!("post to {}", webhook_host(&self.arg).unwrap_or_default()),
+            Kind::Pr => "open a draft pull request".into(),
+            Kind::Chat => "post to a chat in Arena".into(),
             Kind::Unknown => "?".into(),
         };
         format!("{when}, {what}")
+    }
+}
+
+/// What marks a schedule in the file as one a 2.0 program must leave alone (see `schedules::json`).
+const MARK: &str = "needs code-arena 2.1";
+
+/// The mark as it is written: an action no 2.0 program knows, so that it does not run the schedule without the 2.1
+/// settings (a tool list, calendar, power and idle conditions) it cannot hold to.
+pub fn mark() -> serde_json::Value {
+    serde_json::json!({"on": "always", "do": "needs-newer", "arg": MARK})
+}
+
+impl Action {
+    /// Whether this is [`mark`] as it was read back.
+    pub fn is_mark(&self) -> bool {
+        self.kind == Kind::Unknown && self.arg == MARK
     }
 }
 
@@ -224,6 +255,8 @@ fn one(action: &Action, a: &After<'_>) -> Result<String, String> {
         Kind::Write => write_answer(a, &action.arg),
         Kind::Notify => notify(&a.schedule.name, a.run, &action.arg, &summary),
         Kind::Webhook => hook(a, &action.arg, &summary),
+        Kind::Pr => draft_pr(a, &action.arg, &summary),
+        Kind::Chat => chat(a, &summary),
         Kind::Unknown => Err("an action of a newer Code Arena".into()),
     }
 }
@@ -262,6 +295,9 @@ fn ask(a: &After<'_>, prompt: &str, summary: &str) -> Result<String, String> {
     let folder = a.run.folder.as_ref().unwrap_or(&a.schedule.folder);
     let log = std::fs::OpenOptions::new().append(true).create(true).open(&a.run.log).map_err(|e| e.to_string())?;
     let mut cmd = Command::new(a.exe);
+    if !a.run.tools.is_empty() {
+        cmd.arg("--only-tools").arg(a.run.tools.join(","));
+    }
     cmd.arg("-C")
         .arg(folder)
         .arg("--mode")
@@ -400,6 +436,260 @@ pub fn deliver(address: &str, body: &serde_json::Value, local: bool) -> Result<u
     .map_err(|_| "the post stopped unexpectedly".to_string())?
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// A draft pull request, through the person's own hosting CLI.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// How long the hosting CLI is waited for.
+const PR_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// What the CLI said, as a person reads it: its last non-empty line.
+fn last_line(text: &str) -> String {
+    text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(300).collect()
+}
+
+/// A program on `path` (the directories of a PATH value).
+fn find_program(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    let names: Vec<String> = if cfg!(windows) {
+        vec![format!("{name}.exe"), format!("{name}.cmd"), name.to_string()]
+    } else {
+        vec![name.to_string()]
+    };
+    std::env::split_paths(path).find_map(|dir| {
+        names.iter().map(|n| dir.join(n)).find(|p| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            {
+                p.is_file()
+            }
+        })
+    })
+}
+
+/// A command run in `folder` with no input, `limit` at most: its status and the lines it wrote.
+fn limited(mut cmd: Command, limit: std::time::Duration) -> Result<(bool, String, String), String> {
+    use std::io::Read as _;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("it did not start ({e})"))?;
+    let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut p) = pipe {
+                let mut bytes = Vec::new();
+                let _ = p.by_ref().take(1 << 20).read_to_end(&mut bytes);
+                text = String::from_utf8_lossy(&bytes).into_owned();
+            }
+            text
+        })
+    };
+    let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
+    let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
+    let end = std::time::Instant::now() + limit;
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st.success(),
+            Ok(None) if std::time::Instant::now() >= end => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("it took longer than {} seconds", limit.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) => return Err(format!("it could not be waited for ({e})")),
+        }
+    };
+    Ok((ok, out.join().unwrap_or_default(), err.join().unwrap_or_default()))
+}
+
+/// The folder's branch, and the repository's default branch when it can be told (`origin/HEAD`, else main or master).
+fn branches(folder: &Path) -> Result<(String, Vec<String>), String> {
+    let git = |args: &[&str]| -> Option<String> {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(folder)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|t| !t.is_empty())
+    };
+    let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"]).ok_or("the folder is not a git folder with a commit")?;
+    if branch == "HEAD" {
+        return Err("the folder's head is detached: a pull request needs a branch".into());
+    }
+    let mut defaults = vec!["main".to_string(), "master".to_string()];
+    if let Some(d) = git(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
+        defaults.push(d.rsplit('/').next().unwrap_or(&d).to_string());
+    }
+    Ok((branch, defaults))
+}
+
+/// Opens a draft pull request (a merge request, with `glab`) for the folder's current branch through the hosting CLI the
+/// person installed (`gh`, else `glab`), looked for on `path`. Code Arena holds no token for it and pushes nothing: the
+/// branch must be pushed already (the CLI says so when it is not), and the default branch is refused. Only the title
+/// and a line of the summary are sent, never the prompt or the answer. When no CLI is installed it says "not available".
+pub fn draft_pr_with(
+    folder: &Path,
+    schedule: &str,
+    title: &str,
+    summary: &str,
+    path: &std::ffi::OsStr,
+) -> Result<String, String> {
+    let found = find_program("gh", path)
+        .map(|p| (p, true))
+        .or_else(|| find_program("glab", path).map(|p| (p, false)))
+        .ok_or("not available: no hosting CLI (gh or glab) is installed here, and Code Arena opens a pull request only through one of them")?;
+    let (branch, defaults) = branches(folder)?;
+    if defaults.contains(&branch) {
+        return Err(format!(
+            "the folder is on {branch}, its default branch: a pull request needs a branch of its own, and nothing is pushed"
+        ));
+    }
+    let title: String = if title.trim().is_empty() {
+        let line: String = summary.lines().next().unwrap_or("").chars().take(70).collect();
+        if line.trim().is_empty() {
+            format!("{schedule}: changes from a scheduled run")
+        } else {
+            format!("{schedule}: {}", line.trim())
+        }
+    } else {
+        title.trim().chars().take(120).collect()
+    };
+    let body: String = format!(
+        "Opened as a draft by the schedule {schedule} of Code Arena after one of its runs.\n\n{}",
+        summary.lines().next().unwrap_or("").chars().take(300).collect::<String>()
+    );
+    let mut cmd = Command::new(&found.0);
+    if found.1 {
+        cmd.args(["pr", "create", "--draft", "--title"]).arg(&title).arg("--body").arg(&body);
+    } else {
+        cmd.args(["mr", "create", "--draft", "--yes", "--title"]).arg(&title).arg("--description").arg(&body);
+    }
+    cmd.current_dir(folder)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("NO_COLOR", "1")
+        .env("GLAB_NO_PROMPT", "1")
+        .env_remove("ARENA_API_KEY");
+    let tool = if found.1 { "gh" } else { "glab" };
+    let (ok, out, err) = limited(cmd, PR_WAIT).map_err(|e| format!("{tool}: {e}"))?;
+    if ok {
+        let said = last_line(&out);
+        Ok(format!(
+            "opened a draft pull request with {tool}{}",
+            if said.is_empty() { String::new() } else { format!(": {said}") }
+        ))
+    } else {
+        let said = Some(last_line(&err)).filter(|s| !s.is_empty()).unwrap_or_else(|| last_line(&out));
+        Err(format!(
+            "{tool} could not open it ({said}); nothing is pushed by Code Arena, so the branch {branch} must be pushed first"
+        ))
+    }
+}
+
+fn draft_pr(a: &After<'_>, title: &str, summary: &str) -> Result<String, String> {
+    let folder = a.run.folder.as_ref().unwrap_or(&a.schedule.folder);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    draft_pr_with(folder, &a.schedule.name, title, summary, &path)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// A message in an Arena chat.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The longest answer sent to a chat.
+const CHAT_ANSWER: usize = 8000;
+
+fn chat(a: &After<'_>, summary: &str) -> Result<String, String> {
+    let app = crate::app::App::load(None).map_err(|e| format!("{e:#}"))?;
+    post_to_chat(&app, a.schedule, a.run, summary)
+}
+
+/// Posts what a run came to as a chat of its own in Arena (its reference is the run's, so a run is posted once): a
+/// line saying which schedule ended and how, then the answer. It follows the rule chats follow: signed in to Arena, and
+/// on an Arena that has projects, in the project the folder's chats are in (picked with /project there, or
+/// `arena.project`); with none, no request is made at all.
+pub fn post_to_chat(
+    app: &crate::app::App,
+    schedule: &super::Schedule,
+    run: &super::Run,
+    summary: &str,
+) -> Result<String, String> {
+    use ca_arena::chats::{Append, NewChat, SyncMessage};
+    if app.edition() != ca_settings::Edition::Managed {
+        return Err(
+            "not available: chats are in Arena, and Code Arena is not signed in to one (code-arena login --url …)"
+                .into(),
+        );
+    }
+    let folder = run.folder.as_ref().unwrap_or(&schedule.folder).to_string_lossy().into_owned();
+    let project = crate::projects::kept_or_set(app, run.session.as_deref().unwrap_or(&run.id), &folder);
+    if project.is_none() && crate::projects::needed(app) {
+        return Err(format!("no request is made: {} {}", crate::projects::NEEDED, crate::projects::UNATTENDED));
+    }
+    let arena = app.arena().map_err(|e| format!("{e:#}"))?;
+    let outcome = run.words(super::now());
+    let reference = format!("schedule:{}:{}", schedule.name, run.id);
+    let said = |role: &str, text: String, n: u32| SyncMessage {
+        role: role.into(),
+        content: serde_json::Value::String(text),
+        reference: Some(format!("{reference}:{n}")),
+        ..SyncMessage::default()
+    };
+    let mut messages = vec![said(
+        "user",
+        format!("The schedule {} ended a run: {outcome}.\n{summary}", schedule.name).trim().to_string(),
+        1,
+    )];
+    if let Some(answer) = run.answer.as_deref().filter(|t| !t.trim().is_empty()) {
+        messages.push(said("assistant", answer.chars().take(CHAT_ANSWER).collect(), 2));
+    }
+    let new = NewChat {
+        reference: reference.clone(),
+        place: folder,
+        model: None,
+        title: Some(format!("Schedule {}: {outcome}", schedule.name).chars().take(120).collect()),
+        project: None,
+    };
+    let target = project.map(|p| p.id);
+    // On a thread of its own: it needs a runtime, and the run may be on one's blocking pool.
+    std::thread::spawn(move || -> Result<String, String> {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+        rt.block_on(async {
+            let wait = std::time::Duration::from_secs(20);
+            let made = arena
+                .within(wait, arena.make_chat(&new))
+                .await
+                .ok_or("Arena did not answer within 20 seconds")?
+                .map_err(|e| format!("Arena refused the chat: {e}"))?;
+            // In its project before anything is sent to it, as the chat sync does.
+            if let Some(p) = &target {
+                arena
+                    .within(wait, arena.move_chat(&made.id, Some(p)))
+                    .await
+                    .ok_or("Arena did not answer within 20 seconds")?
+                    .map_err(|e| format!("the chat could not be put in the project: {e}"))?;
+            }
+            match arena
+                .within(wait, arena.append(&made.id, None, false, &messages, None))
+                .await
+                .ok_or("Arena did not answer within 20 seconds")?
+                .map_err(|e| format!("Arena refused the message: {e}"))?
+            {
+                Append::Done(_) => Ok(format!("posted to the chat {}", made.id)),
+                Append::Behind(_) => Err("the chat already has messages: it was posted before".into()),
+                Append::Answering => Err("Arena's chat is answering: try again".into()),
+            }
+        })
+    })
+    .join()
+    .map_err(|_| "the post stopped unexpectedly".to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,5 +815,241 @@ mod tests {
         let r = tokio::task::spawn_blocking(move || deliver(&url, &serde_json::json!({}), false)).await.expect("join");
         assert!(r.is_err(), "{r:?}");
         assert!(server.received_requests().await.expect("recorded").is_empty());
+    }
+
+    fn schedule(folder: &Path) -> super::super::Schedule {
+        super::super::Schedule {
+            name: "nightly".into(),
+            prompt: "p".into(),
+            folder: folder.into(),
+            every: 3600,
+            at: None,
+            cron: None,
+            mode: "plan".into(),
+            model: None,
+            added: 1,
+            off: false,
+            ext: Default::default(),
+            last: None,
+        }
+    }
+
+    fn ran(folder: &Path, answer: Option<&str>) -> super::super::Run {
+        super::super::Run {
+            id: "r1".into(),
+            runner: super::super::Proc { pid: 1, start: None },
+            pid: None,
+            started: 100,
+            ended: Some(130),
+            outcome: super::super::Outcome::Ok,
+            session: Some("sess-1".into()),
+            log: folder.join("r1.log"),
+            question: None,
+            mode: None,
+            folder: Some(folder.into()),
+            calls: vec![],
+            taken_up: None,
+            attempt: None,
+            dry: false,
+            stats: None,
+            acted: vec![],
+            tools: vec![],
+            answer: answer.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn the_new_actions_are_read_said_back_and_never_part_of_a_2_0_file_without_the_mark() {
+        for t in ["success:pr", "success:pr:Fix the docs", "always:chat", "failure:chat"] {
+            let a = Action::parse(t).expect(t);
+            assert_eq!(a.text(), t);
+            assert!(!a.words().is_empty());
+        }
+        assert!(Action::parse("success:pr").expect("pr").words().contains("draft pull request"));
+        assert!(Action::parse("success:fly").expect_err("bad").contains("pr or chat"));
+        let m: Action = serde_json::from_value(mark()).expect("mark");
+        assert!(m.is_mark() && m.checked().is_err());
+        assert!(!Action::parse("success:notify").expect("n").is_mark());
+    }
+
+    #[cfg(unix)]
+    fn git(folder: &Path, args: &[&str]) -> bool {
+        Command::new("git")
+            .arg("-C")
+            .arg(folder)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    /// A git folder with one commit, on `branch` (made again on the second call).
+    #[cfg(unix)]
+    fn git_branch(folder: &Path, branch: &str) -> bool {
+        if folder.join(".git").exists() {
+            return git(folder, &["checkout", "-q", "-B", branch]);
+        }
+        git(folder, &["init", "-q"])
+            && std::fs::write(folder.join("f"), "x").is_ok()
+            && git(folder, &["add", "f"])
+            && git(folder, &["commit", "-q", "-m", "one"])
+            && git(folder, &["checkout", "-q", "-B", branch])
+    }
+
+    #[cfg(unix)]
+    fn fake_cli(dir: &Path, name: &str, exit: i32, said: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let record = dir.join(format!("{name}.args"));
+        let script = dir.join(name);
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\necho '{said}'\nexit {exit}\n",
+                record.display()
+            ),
+        )
+        .expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        record
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_draft_pull_request_is_opened_only_through_an_installed_cli_for_a_branch_of_its_own() {
+        let (repo, bin, empty) =
+            (tempfile::tempdir().expect("r"), tempfile::tempdir().expect("b"), tempfile::tempdir().expect("e"));
+        if !git_branch(repo.path(), "main") {
+            return;
+        }
+        let path = |d: &Path| std::env::join_paths([d]).expect("path");
+        // No CLI: said plainly, nothing run.
+        let why = draft_pr_with(repo.path(), "nightly", "", "s", &path(empty.path())).expect_err("none");
+        assert!(why.starts_with("not available") && why.contains("gh or glab"), "{why}");
+        // A CLI, on the default branch: refused before it is asked.
+        let record = fake_cli(bin.path(), "gh", 0, "https://example.test/pr/7");
+        let why = draft_pr_with(repo.path(), "nightly", "", "s", &path(bin.path())).expect_err("default");
+        assert!(why.contains("default branch") && !record.exists(), "{why}");
+        // Not a git folder, then a branch of its own.
+        let plain = tempfile::tempdir().expect("p");
+        assert!(draft_pr_with(plain.path(), "n", "", "s", &path(bin.path())).expect_err("git").contains("git folder"));
+        assert!(git_branch(repo.path(), "feature"));
+        let said = draft_pr_with(
+            repo.path(),
+            "nightly",
+            "",
+            "Two files need a fix\nand the secret details",
+            &path(bin.path()),
+        )
+        .expect("opened");
+        assert!(said.contains("gh") && said.contains("https://example.test/pr/7"), "{said}");
+        let args = std::fs::read_to_string(&record).expect("args");
+        let args: Vec<&str> = args.lines().collect();
+        assert_eq!(&args[..3], ["pr", "create", "--draft"], "{args:?}");
+        assert!(args.contains(&"nightly: Two files need a fix"), "the title is the summary line: {args:?}");
+        let body = args[args.iter().position(|a| a.starts_with("Opened as a draft")).expect("body")..].join("\n");
+        assert!(body.contains("Two files need a fix") && !body.contains("secret details"), "one line only: {body}");
+        // A title the person gave is the title. A CLI that fails says what it said and that nothing was pushed.
+        draft_pr_with(repo.path(), "nightly", "Fix the docs", "s", &path(bin.path())).expect("titled");
+        assert!(std::fs::read_to_string(&record).expect("args").contains("Fix the docs"));
+        let bad = tempfile::tempdir().expect("bad");
+        fake_cli(bad.path(), "gh", 1, "must first push the current branch");
+        let why = draft_pr_with(repo.path(), "nightly", "", "s", &path(bad.path())).expect_err("failed");
+        assert!(why.contains("must first push") && why.contains("nothing is pushed"), "{why}");
+        // Without gh, glab opens a merge request.
+        let lab = tempfile::tempdir().expect("lab");
+        let rec = fake_cli(lab.path(), "glab", 0, "https://example.test/mr/2");
+        assert!(draft_pr_with(repo.path(), "nightly", "", "s", &path(lab.path())).expect("mr").contains("glab"));
+        assert!(std::fs::read_to_string(rec).expect("args").starts_with("mr\ncreate\n--draft\n--yes"));
+    }
+
+    fn arena_app(url: &str, home: &Path) -> crate::app::App {
+        let connection = ca_settings::Connection {
+            url: Some(url.into()),
+            api_key: Some(ca_core::Secret::new("sk-fake-test-key-0123")),
+            ..Default::default()
+        };
+        crate::app::App {
+            paths: ca_core::Paths::under(home),
+            settings: ca_settings::Settings::load(&home.join("settings.json"), None, ca_settings::Env::default()),
+            connection,
+            ui: crate::ui::Ui::new(false, true),
+            home: None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_is_posted_to_an_arena_chat_only_signed_in_and_in_a_project() {
+        use wiremock::matchers::{method, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"^/api/code-arena/chats$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "c-1", "created": true})))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path_regex(r"^/api/code-arena/chats/c-1/project$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"^/api/code-arena/chats/c-1/messages$"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"ids": ["m1", "m2"], "count": 2, "stamp": "st"})),
+            )
+            .mount(&server)
+            .await;
+        let (home, folder) = (tempfile::tempdir().expect("h"), tempfile::tempdir().expect("f"));
+        let (sched, run) = (schedule(folder.path()), ran(folder.path(), Some("Two files need a fix.")));
+        let app = arena_app(&server.uri(), home.path());
+        let post = |app: crate::app::App, sched: super::super::Schedule, run: super::super::Run| async move {
+            tokio::task::spawn_blocking(move || post_to_chat(&app, &sched, &run, "Two files need a fix"))
+                .await
+                .expect("join")
+        };
+        // No project for the folder or the session: no request at all.
+        let why = post(app.clone(), sched.clone(), run.clone()).await.expect_err("no project");
+        assert!(why.contains("no request is made") && why.contains("project"), "{why}");
+        assert!(server.received_requests().await.expect("recorded").is_empty(), "nothing was asked of Arena");
+        // The project the folder's chats were last put in.
+        crate::projects::remember(
+            &app.paths.data,
+            "sess-1",
+            &folder.path().to_string_lossy(),
+            Some(&crate::projects::Chosen { id: "p-1".into(), name: "P".into() }),
+        );
+        let said = post(app, sched.clone(), run.clone()).await.expect("posted");
+        assert!(said.contains("c-1"), "{said}");
+        let seen = server.received_requests().await.expect("recorded");
+        let order: Vec<String> = seen.iter().map(|r| format!("{} {}", r.method, r.url.path())).collect();
+        assert_eq!(
+            order,
+            [
+                "POST /api/code-arena/chats",
+                "PUT /api/code-arena/chats/c-1/project",
+                "POST /api/code-arena/chats/c-1/messages"
+            ],
+            "put in its project before anything is sent to it"
+        );
+        let sent: serde_json::Value = serde_json::from_slice(&seen[2].body).expect("json");
+        let texts: Vec<&str> =
+            sent["messages"].as_array().expect("messages").iter().filter_map(|m| m["content"].as_str()).collect();
+        assert!(texts[0].contains("nightly") && texts[0].contains("Two files need a fix"), "{texts:?}");
+        assert_eq!(texts[1], "Two files need a fix.");
+        let made: serde_json::Value = serde_json::from_slice(&seen[0].body).expect("json");
+        assert_eq!(made["ref"], "schedule:nightly:r1");
+        assert!(made["project"].is_null(), "the chat's project is set by moving it, not as a repository key");
+        // Signed in to nothing: not available, and nothing asked.
+        let mut off = arena_app(&server.uri(), home.path());
+        off.connection = ca_settings::Connection::default();
+        let count = server.received_requests().await.expect("recorded").len();
+        let why = tokio::task::spawn_blocking(move || post_to_chat(&off, &sched, &run, "s"))
+            .await
+            .expect("join")
+            .expect_err("off");
+        assert!(why.starts_with("not available"), "{why}");
+        assert_eq!(server.received_requests().await.expect("recorded").len(), count);
     }
 }

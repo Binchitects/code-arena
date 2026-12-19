@@ -90,6 +90,20 @@ pub enum Overlap {
     Unknown,
 }
 
+/// What a due run does when a condition on the machine (power, idleness) does not hold or cannot be told.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IfUnmet {
+    /// It is not made, and the schedule goes on at its next time.
+    #[default]
+    Skip,
+    /// It is not made yet: it stays due and is looked at again at the next look.
+    Wait,
+    /// A policy a newer program wrote: this one does not run the schedule.
+    #[serde(other)]
+    Unknown,
+}
+
 /// What a schedule does when its time passed unnoticed (the computer off or asleep).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -102,6 +116,14 @@ pub enum CatchUp {
     /// A policy a newer program wrote: this one does not run the schedule.
     #[serde(other)]
     Unknown,
+}
+
+/// Why a due run is not made, and whether it waits for the next look (a condition on the machine, with `ifUnmet:
+/// wait`) instead of being given up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Unmet {
+    why: String,
+    waits: bool,
 }
 
 /// A run that was not made, and why: `schedules/NAME.skip`. It counts as the schedule's last time, so it goes on from
@@ -152,6 +174,27 @@ pub struct Ext {
     /// What it does after a run ends (see `schedules/actions.rs`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<actions::Action>,
+    /// What 2.1 added, all optional. Only these tools may run in its runs (names; `*` stands for any characters): any
+    /// other is refused in the run's permission layer, whatever its mode. Empty: not limited, as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+    /// Run only when the machine has had no keyboard or mouse input for this many seconds (where the system tells it;
+    /// else when its load is low).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub idle: u64,
+    /// Run only on AC power, or only on battery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<conditions::Power>,
+    /// Calendar windows, `mon-fri 09:00-17:30`: it runs only inside one of them (none: any time).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<String>,
+    /// Days it does not run, `2026-12-25`, `03-21` (every year) or `2027-03-20..2027-03-24`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holidays: Vec<String>,
+    /// What a due run does when the machine's power or idleness is not as asked, or not known: `skip` (default) does
+    /// not make it and goes on at its next time; `wait` leaves it due, to be looked at again at the next look.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub if_unmet: IfUnmet,
     /// Read from a file written with `off: true` for programs from before 2.0: whether it is really off.
     #[serde(default, skip_serializing)]
     pub paused: Option<bool>,
@@ -175,6 +218,12 @@ fn is_default<T: Default + PartialEq>(v: &T) -> bool {
 /// The most actions a schedule may have after its runs.
 pub const MAX_ACTIONS: usize = 8;
 
+/// The most calendar windows, or tools, a schedule may list.
+pub const MAX_LISTED: usize = 32;
+
+/// The most holidays a schedule may list.
+pub const MAX_HOLIDAYS: usize = 400;
+
 /// The most retries a schedule may have.
 pub const MAX_RETRIES: u32 = 10;
 
@@ -194,10 +243,22 @@ impl Ext {
         Ext { paused: None, skipped: None, ..self.clone() } != Ext::default()
     }
 
+    /// Whether it sets anything 2.0 would ignore or not hold to: the 2.1 settings.
+    fn uses_21(&self) -> bool {
+        !self.tools.is_empty()
+            || self.idle > 0
+            || self.power.is_some()
+            || !self.windows.is_empty()
+            || !self.holidays.is_empty()
+            || self.if_unmet != IfUnmet::Skip
+    }
+
     /// Whether this program knows every policy it names.
     fn understood(&self) -> bool {
         self.overlap != Overlap::Unknown
             && self.catch_up != CatchUp::Unknown
+            && self.if_unmet != IfUnmet::Unknown
+            && self.power != Some(conditions::Power::Unknown)
             && self.triggers.iter().all(|t| triggers::Trigger::parse(t).is_ok())
             && self.actions.iter().all(|a| a.checked().is_ok())
     }
@@ -209,6 +270,23 @@ impl Ext {
         }
         if let Some(h) = &self.hours {
             conditions::Hours::parse(h).map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
+        for w in &self.windows {
+            conditions::Window::parse(w).map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
+        for h in &self.holidays {
+            conditions::Holiday::parse(h).map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
+        if self.windows.len() > MAX_LISTED || self.holidays.len() > MAX_HOLIDAYS || self.tools.len() > MAX_LISTED {
+            bail!("a schedule has {MAX_LISTED} windows or tools and {MAX_HOLIDAYS} holidays at most");
+        }
+        if self.idle != 0 && !(60..=MAX_SECS).contains(&self.idle) {
+            bail!("the idle time is a minute to a day: 10m, 1h");
+        }
+        for t in &self.tools {
+            if t.trim().is_empty() || t.chars().any(|c| c.is_whitespace() || c == ',' || c.is_control()) {
+                bail!("a tool in the list is a name like read_file or mcp__docs__*, not {t:?}");
+            }
         }
         if self.retries > MAX_RETRIES {
             bail!("a schedule is retried {MAX_RETRIES} times at most");
@@ -243,6 +321,24 @@ impl Ext {
         }
         if let Some(h) = &self.hours {
             n.push(format!("only {h}"));
+        }
+        if !self.windows.is_empty() {
+            n.push(format!("only {}", self.windows.join("; ")));
+        }
+        if !self.holidays.is_empty() {
+            n.push(format!("not on {} holiday(s)", self.holidays.len()));
+        }
+        if let Some(p) = self.power {
+            n.push(format!("only on {}", if p == conditions::Power::Battery { "battery" } else { "AC power" }));
+        }
+        if self.idle > 0 {
+            n.push(format!("only when idle {}", interval_words(self.idle)));
+        }
+        if self.if_unmet == IfUnmet::Wait {
+            n.push("waits for the machine".into());
+        }
+        if !self.tools.is_empty() {
+            n.push(format!("tools: {}", self.tools.join(", ")));
         }
         if self.retries > 0 {
             n.push(format!("{} retries", self.retries));
@@ -430,6 +526,10 @@ pub struct Run {
     /// What its schedule's actions did after it, one line each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acted: Vec<String>,
+    /// The tools it was limited to as its schedule's tool list had them when it began (a change since widens nothing,
+    /// for a run that waits for a decision too); none: not limited.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
     /// Its answer (the model's last words), for the actions: never written to the record.
     #[serde(skip)]
     pub answer: Option<String>,
@@ -570,24 +670,63 @@ impl Schedule {
         self.ext.any() || templates::uses_variables(&self.prompt)
     }
 
-    /// Why a due run is not to be made, when a condition of the schedule does not hold at `at`.
+    /// Why a due run is not to be made, when a condition of the schedule does not hold at `at` (the system's readings).
+    #[cfg(test)]
     fn unmet(&self, at: i64) -> Option<String> {
+        self.unmet_with(at, &conditions::System).map(|u| u.why)
+    }
+
+    /// What the machine does (its power, its idleness) may change in a minute: with `ifUnmet: wait` the run is looked
+    /// at again, not dropped.
+    fn machine_unmet(&self, machine: &dyn conditions::Machine) -> Option<Unmet> {
+        let waits = self.ext.if_unmet == IfUnmet::Wait;
+        if let Some(p) = self.ext.power
+            && let Some(why) = conditions::power_unmet(p, machine)
+        {
+            return Some(Unmet { why, waits });
+        }
+        if self.ext.idle > 0
+            && let Some(why) = conditions::idle_unmet(self.ext.idle, machine)
+        {
+            return Some(Unmet { why, waits });
+        }
+        None
+    }
+
+    /// As `unmet`, with the machine's readings given. The cheap, pure conditions come first (hours,
+    /// calendar), then what is read from the machine, then the folder's changes and the guard command, so a command
+    /// is not run outside the hours.
+    fn unmet_with(&self, at: i64, machine: &dyn conditions::Machine) -> Option<Unmet> {
+        let skip = |why: String| Some(Unmet { why, waits: false });
         if let Some(h) = &self.ext.hours {
             match conditions::Hours::parse(h) {
-                Ok(w) if !w.holds_at(at) => return Some(format!("outside its hours {h}")),
+                Ok(w) if !w.holds_at(at) => return skip(format!("outside its hours {h}")),
                 Ok(_) => {}
-                Err(e) => return Some(e),
+                Err(e) => return skip(e),
             }
+        }
+        if !self.ext.windows.is_empty() || !self.ext.holidays.is_empty() {
+            match conditions::local_of(at) {
+                Some(local) => {
+                    if let Some(why) = conditions::calendar_unmet(&self.ext.windows, &self.ext.holidays, local) {
+                        return skip(why);
+                    }
+                }
+                None => return skip("the time of day cannot be told".into()),
+            }
+        }
+        if let Some(u) = self.machine_unmet(machine) {
+            return Some(u);
         }
         if self.ext.only_if_changes {
             match conditions::has_changes(&self.folder) {
                 Ok(true) => {}
-                Ok(false) => return Some("the folder has no changes".into()),
-                Err(e) => return Some(e),
+                Ok(false) => return skip("the folder has no changes".into()),
+                Err(e) => return skip(e),
             }
         }
         if let Some(g) = &self.ext.guard {
-            return conditions::guard(g, &self.folder, conditions::GUARD_LIMIT).err();
+            return conditions::guard(g, &self.folder, conditions::GUARD_LIMIT).err().and_then(skip);
         }
         None
     }
@@ -676,6 +815,8 @@ pub fn load(config: &Path) -> anyhow::Result<Vec<Schedule>> {
     };
     for s in &mut all {
         s.last = s.since_added(last(config, &s.name));
+        // The mark that keeps a 2.0 program from running a schedule without its 2.1 settings is not the person's.
+        s.ext.actions.retain(|a| !a.is_mark());
         // Written off for programs from before 2.0; what it really is is `paused`.
         if let Some(p) = s.ext.paused.take() {
             s.off = p;
@@ -712,6 +853,16 @@ fn json(all: &[Schedule]) -> anyhow::Result<String> {
             o.insert("off".into(), true.into());
             o.insert("paused".into(), s.off.into());
         }
+        // 2.0 reads `paused` and would run the schedule without what 2.1 added (its tool list, its conditions): an action
+        // it cannot know makes it leave the schedule alone ("needs a newer Code Arena"). This program takes it out again.
+        if s.ext.uses_21()
+            && let Some(o) = v.as_object_mut()
+        {
+            let list = o.entry("actions").or_insert_with(|| serde_json::json!([]));
+            if let Some(list) = list.as_array_mut() {
+                list.push(actions::mark());
+            }
+        }
     }
     Ok(serde_json::to_string_pretty(&v)?)
 }
@@ -719,6 +870,37 @@ fn json(all: &[Schedule]) -> anyhow::Result<String> {
 /// `schedules/NAME.skip`: the run most lately not made.
 fn skip_file(config: &Path, name: &str) -> PathBuf {
     config.join("schedules").join(format!("{name}.skip"))
+}
+
+/// What a due run that is not to be made leaves behind: a skip (it counts as the schedule's last time) or, for a
+/// machine that is not ready with `ifUnmet: wait`, a wait (it stays due). Whether the run is not to be made. With
+/// nothing unmet, a wait left before is gone.
+fn unmet_noted(config: &Path, name: &str, at: i64, unmet: Option<Unmet>) -> bool {
+    match unmet {
+        Some(Unmet { why, waits: true }) => wait_write(config, name, at, &why),
+        Some(Unmet { why, waits: false }) => skip_write(config, name, at, &why),
+        None => {
+            let _ = std::fs::remove_file(wait_file(config, name));
+            return false;
+        }
+    }
+    true
+}
+
+/// `schedules/NAME.wait`: a run that is due and waits for the machine (what `ifUnmet: wait` leaves), and why. It does
+/// not count as the schedule's last time.
+fn wait_file(config: &Path, name: &str) -> PathBuf {
+    config.join("schedules").join(format!("{name}.wait"))
+}
+
+fn wait_write(config: &Path, name: &str, at: i64, why: &str) {
+    let _ = std::fs::create_dir_all(config.join("schedules"));
+    let text = serde_json::to_vec(&Skip { at, why: why.to_string() }).unwrap_or_default();
+    let _ = std::fs::write(wait_file(config, name), text);
+}
+
+fn wait_read(config: &Path, name: &str) -> Option<Skip> {
+    serde_json::from_slice(&std::fs::read(wait_file(config, name)).ok()?).ok()
 }
 
 fn skip_read(config: &Path, name: &str) -> Option<Skip> {
@@ -771,10 +953,11 @@ pub fn checked(all: &[Schedule], n: New, editing: bool) -> anyhow::Result<Schedu
     if name.starts_with('.')
         || name.ends_with(".lock")
         || name.ends_with(".skip")
+        || name.ends_with(".wait")
         || name.contains(['/', '\\'])
         || name.chars().any(char::is_control)
     {
-        bail!("a schedule's name has no / or \\, does not start with a dot and does not end in .lock or .skip");
+        bail!("a schedule's name has no / or \\, does not start with a dot and does not end in .lock, .skip or .wait");
     }
     let was = all.iter().find(|s| s.name == name);
     // The triggers it will have: those given, or those it keeps.
@@ -1367,6 +1550,11 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
     if matches!(when, When::Due | When::Triggered(_)) {
         // A run that waited its turn is due still: the earlier run ended, which put its next time ahead.
         if matches!(when, When::Triggered(_)) {
+            // A run that waits for the machine leaves its trigger unspent.
+            if let Some(Unmet { why, waits: true }) = s.machine_unmet(&conditions::System) {
+                wait_write(config, name, t, &why);
+                return Ok(None);
+            }
             // Its trigger, looked at again: spent by the one that starts the run.
             if !s.runnable()
                 || (s.running(t) && s.ext.overlap != Overlap::Queue)
@@ -1384,8 +1572,7 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
             skip_write(config, name, t, "its time passed while nothing ran it, and it does not catch up");
             return Ok(None);
         }
-        if let Some(why) = s.unmet(t) {
-            skip_write(config, name, t, &why);
+        if unmet_noted(config, name, t, s.unmet_with(t, &conditions::System)) {
             return Ok(None);
         }
     }
@@ -1486,6 +1673,7 @@ fn attempt(
         dry,
         stats: None,
         acted: vec![],
+        tools: waited.map_or_else(|| s.ext.tools.clone(), |w| w.run.tools.clone()),
         answer: None,
         id,
     };
@@ -1627,6 +1815,10 @@ fn started(
     }
     if let Some(m) = &s.model {
         cmd.arg("--model").arg(m);
+    }
+    // The tools it may use; any other is refused in the run's permission layer.
+    if !r.tools.is_empty() {
+        cmd.arg("--only-tools").arg(r.tools.join(","));
     }
     // Its events come as lines, the first with its session; they are written to its log as words.
     cmd.arg("--output").arg("stream-json");
@@ -1810,7 +2002,7 @@ fn told_all(
 pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) -> anyhow::Result<i32> {
     use std::io::Write as _;
     let exe = std::env::current_exe().context("this program's own path")?;
-    let usage = "code-arena schedule add NAME (--every 2h [--at 09:00] | --cron \"0 9 * * 1-5\" | --template T) [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] [--only-if COMMAND] [--only-if-changes] [--between 09:00-17:00] [--retries N] [--retry-delay 5m] [--timeout 30m] [--overlap skip|queue] [--catch-up once|skip] [--dry-first] [--on TRIGGER]… [--then WHEN:ACTION[:ARG]]… PROMPT…; --when \"every weekday at 9\" instead of --every/--cron; triggers are files:GLOB, git:commit, git:tag, after:NAME, signal; actions are success|failure|always:run:NAME, prompt:TEXT, write:FILE, notify, webhook:URL; trigger NAME; history NAME [--json]; when WORDS…; templates; confirm NAME; list; run NAME; stop NAME; on NAME; off NAME; logs NAME [RUN]; remove NAME; due; install; uninstall";
+    let usage = "code-arena schedule add NAME (--every 2h [--at 09:00] | --cron \"0 9 * * 1-5\" | --template T) [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] [--only-if COMMAND] [--only-if-changes] [--between 09:00-17:00] [--window \"mon-fri 09:00-17:00\"]… [--holiday 2026-12-25]… [--power ac|battery] [--idle 10m] [--if-unmet skip|wait] [--tools read_file,grep,…] [--retries N] [--retry-delay 5m] [--timeout 30m] [--overlap skip|queue] [--catch-up once|skip] [--dry-first] [--on TRIGGER]… [--then WHEN:ACTION[:ARG]]… PROMPT…; --when \"every weekday at 9\" instead of --every/--cron; triggers are files:GLOB, git:commit, git:tag, after:NAME, ci:FILE, signal; actions are success|failure|always:run:NAME, prompt:TEXT, write:FILE, notify, webhook:URL, pr[:TITLE], chat; trigger NAME; history NAME [--json]; when WORDS…; templates; confirm NAME; list; run NAME; stop NAME; on NAME; off NAME; logs NAME [RUN]; remove NAME; due; install; uninstall";
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         [] | ["list"] => {
@@ -1873,6 +2065,42 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
                     "--only-if-changes" => ext.only_if_changes = true,
                     "--between" => {
                         ext.hours = Some(next(i)?);
+                        i += 1;
+                    }
+                    "--window" => {
+                        let w = next(i)?;
+                        conditions::Window::parse(&w).map_err(|e| anyhow::anyhow!("--window: {e}"))?;
+                        ext.windows.push(w);
+                        i += 1;
+                    }
+                    "--holiday" => {
+                        let h = next(i)?;
+                        conditions::Holiday::parse(&h).map_err(|e| anyhow::anyhow!("--holiday: {e}"))?;
+                        ext.holidays.push(h);
+                        i += 1;
+                    }
+                    "--power" => {
+                        ext.power = Some(
+                            conditions::Power::parse(&next(i)?)
+                                .ok_or_else(|| anyhow::anyhow!("--power is ac or battery"))?,
+                        );
+                        i += 1;
+                    }
+                    "--idle" => {
+                        ext.idle = seconds(&next(i)?).ok_or_else(|| anyhow::anyhow!("--idle takes 10m, 1h"))?;
+                        i += 1;
+                    }
+                    "--if-unmet" => {
+                        ext.if_unmet = match next(i)?.as_str() {
+                            "skip" => IfUnmet::Skip,
+                            "wait" => IfUnmet::Wait,
+                            _ => bail!("--if-unmet is skip or wait"),
+                        };
+                        i += 1;
+                    }
+                    "--tools" => {
+                        ext.tools
+                            .extend(next(i)?.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string));
                         i += 1;
                     }
                     "--retries" => {
@@ -2126,6 +2354,8 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
                     Ok(None) => {
                         if let Some(k) = skip_read(config, &s.name).filter(|k| k.at >= t) {
                             println!("{}: not run: {}.", s.name, k.why);
+                        } else if let Some(k) = wait_read(config, &s.name).filter(|k| k.at >= t) {
+                            println!("{}: waiting: {}.", s.name, k.why);
                         }
                     }
                     Err(e) => eprintln!("{}: {e:#}", s.name),
@@ -2275,6 +2505,7 @@ mod tests {
             dry: false,
             stats: None,
             acted: vec![],
+            tools: vec![],
             answer: None,
         }
     }
@@ -3106,6 +3337,177 @@ mod tests {
         }
     }
 
+    struct Machine(conditions::PowerReading, conditions::IdleReading);
+    impl conditions::Machine for Machine {
+        fn power(&self) -> conditions::PowerReading {
+            self.0.clone()
+        }
+        fn idle(&self) -> conditions::IdleReading {
+            self.1.clone()
+        }
+    }
+
+    #[test]
+    fn the_machine_and_the_calendar_hold_a_run_back_before_the_guard_is_run_and_a_wait_is_not_a_skip() {
+        use conditions::{IdleReading, Power};
+        let dir = tempfile::tempdir().expect("dir");
+        let config = tempfile::tempdir().expect("config");
+        // 2026-12-25 12:00 UTC is a Friday, noon or the day before/after wherever the local zone is.
+        let at = 1_798_200_000;
+        let x = |e: Ext| Schedule { folder: dir.path().into(), ext: e, ..s(3600, None, 1000) };
+        let ac = Machine(Ok(Power::Ac), IdleReading::Input(900));
+        assert_eq!(x(Ext::default()).unmet_with(at, &ac), None, "no conditions, none unmet");
+        let battery_only = x(ext(|e| e.power = Some(Power::Battery)));
+        let u = battery_only.unmet_with(at, &ac).expect("on AC, wanted battery");
+        assert!(u.why.contains("on AC power") && !u.waits, "skipped by default: {u:?}");
+        let waits = x(ext(|e| {
+            e.power = Some(Power::Ac);
+            e.idle = 1800;
+            e.if_unmet = IfUnmet::Wait;
+        }));
+        let u = waits.unmet_with(at, &ac).expect("used 15 minutes ago, wanted 30");
+        assert!(u.waits && u.why.contains("must be idle for 30m"), "{u:?}");
+        // Not known holds nothing: unmet, never run silently, and it too waits when the schedule says so.
+        let unknown = Machine(Err("this system lists no power supply".into()), IdleReading::Unknown("no tool".into()));
+        let u = waits.unmet_with(at, &unknown).expect("not known");
+        assert!(u.waits && u.why.contains("not known"), "{u:?}");
+        let u = x(ext(|e| e.idle = 600)).unmet_with(at, &unknown).expect("not known");
+        assert!(!u.waits && u.why.contains("not known"), "skipped: {u:?}");
+        // Machine met, nothing else set: it runs.
+        assert_eq!(x(ext(|e| e.power = Some(Power::Ac))).unmet_with(at, &ac), None);
+        assert_eq!(x(ext(|e| e.idle = 600)).unmet_with(at, &ac), None);
+        // The calendar holds first: a holiday on the day of `at` (its local date), and a guard that would leave a mark.
+        let local = conditions::local_of(at).expect("local");
+        let date = local.format("%Y-%m-%d").to_string();
+        #[cfg(unix)]
+        {
+            let marker = dir.path().join("ran");
+            let held = x(ext(|e| {
+                e.holidays = vec![date.clone()];
+                e.guard = Some(format!("touch {}", marker.display()));
+            }));
+            let u = held.unmet_with(at, &ac).expect("a holiday");
+            assert!(u.why.contains("holiday") && !u.waits && !marker.exists(), "{u:?}");
+            let machine_first = x(ext(|e| {
+                e.power = Some(Power::Battery);
+                e.guard = Some(format!("touch {}", marker.display()));
+            }));
+            assert!(machine_first.unmet_with(at, &ac).is_some() && !marker.exists(), "the machine before the guard");
+        }
+        let weekday = local.format("%a").to_string().to_lowercase();
+        assert_eq!(x(ext(|e| e.windows = vec![weekday.clone()])).unmet_with(at, &ac), None);
+        let other = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].into_iter().find(|d| *d != weekday).expect("day");
+        let u = x(ext(|e| e.windows = vec![other.into()])).unmet_with(at, &ac).expect("another day");
+        assert!(u.why.contains("outside its windows") && !u.waits);
+        // What a not-made run leaves: a skip counts as the last time, a wait only says why and goes with the next run.
+        assert!(unmet_noted(config.path(), "n", at, Some(Unmet { why: "busy".into(), waits: false })));
+        assert_eq!(skip_read(config.path(), "n").map(|k| k.why), Some("busy".to_string()));
+        assert!(wait_read(config.path(), "n").is_none());
+        assert!(unmet_noted(config.path(), "w", at, Some(Unmet { why: "on AC".into(), waits: true })));
+        assert!(skip_read(config.path(), "w").is_none(), "a wait is not the schedule's last time");
+        assert_eq!(wait_read(config.path(), "w").map(|k| (k.at, k.why)), Some((at, "on AC".to_string())));
+        assert!(!unmet_noted(config.path(), "w", at + 60, None), "nothing unmet: the run is made");
+        assert!(wait_read(config.path(), "w").is_none(), "and what it waited for is forgotten");
+    }
+
+    #[test]
+    fn what_2_1_adds_is_checked_and_a_name_cannot_be_another_ones_wait_file() {
+        let dir = tempfile::tempdir().expect("dir");
+        let new = |name: &str, e: Ext| {
+            checked(
+                &[],
+                New {
+                    name: name.into(),
+                    prompt: "p".into(),
+                    folder: dir.path().into(),
+                    every: 3600,
+                    at: None,
+                    cron: None,
+                    mode: String::new(),
+                    model: None,
+                    ext: Some(e),
+                },
+                false,
+            )
+        };
+        let good = ext(|e| {
+            e.tools = vec!["read_file".into(), "mcp__docs__*".into()];
+            e.idle = 600;
+            e.power = Some(conditions::Power::Ac);
+            e.windows = vec!["mon-fri 09:00-17:00".into()];
+            e.holidays = vec!["2026-12-25".into(), "03-21".into()];
+        });
+        let s = new("n", good.clone()).expect("good");
+        assert!(s.ext.notes().iter().any(|n| n.contains("only on AC power")));
+        assert!(s.ext.notes().iter().any(|n| n.contains("only when idle 10m")));
+        assert!(s.ext.notes().iter().any(|n| n.contains("tools: read_file, mcp__docs__*")));
+        for (what, e) in [
+            ("window", ext(|e| e.windows = vec!["someday".into()])),
+            ("holiday", ext(|e| e.holidays = vec!["xmas".into()])),
+            ("idle", ext(|e| e.idle = 5)),
+            ("idle", ext(|e| e.idle = MAX_SECS + 1)),
+            ("tool", ext(|e| e.tools = vec!["read file".into()])),
+            ("tool", ext(|e| e.tools = vec!["a,b".into()])),
+            ("policy", ext(|e| e.if_unmet = IfUnmet::Unknown)),
+            ("power", ext(|e| e.power = Some(conditions::Power::Unknown))),
+        ] {
+            assert!(new("n", e).is_err(), "{what}");
+        }
+        assert!(new("n.wait", Ext::default()).is_err());
+        // A policy a newer program wrote is read and the schedule is not run.
+        let text = r#"[{"name":"n","prompt":"p","folder":"/","every":3600,"mode":"plan","added":1,"ifUnmet":"later","power":"solar"}]"#;
+        let all: Vec<Schedule> = serde_json::from_str(text).expect("read");
+        assert!(!all[0].ext.understood() && all[0].ext.notes().iter().any(|n| n.contains("newer")));
+    }
+
+    #[test]
+    fn a_schedule_with_2_1_settings_is_written_so_that_a_2_0_program_does_not_run_it() {
+        let config = tempfile::tempdir().expect("config");
+        let dir = tempfile::tempdir().expect("dir");
+        let mk = |name: &str, e: Ext| Schedule {
+            name: name.into(),
+            folder: dir.path().into(),
+            ext: e,
+            ..s(3600, None, 1000)
+        };
+        let plain = mk("plain", Ext::default());
+        let limited = mk("limited", ext(|e| e.tools = vec!["read_file".into()]));
+        let two = mk("two", ext(|e| e.retries = 2));
+        save(config.path(), &[plain, limited.clone(), two]).expect("saved");
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(file(config.path())).expect("file")).expect("json");
+        let by = |n: &str| raw.as_array().expect("list").iter().find(|s| s["name"] == n).expect("schedule").clone();
+        // 2.0 reads `paused` and would run what 2.1 wrote without its settings: so an action it cannot know is there.
+        let a = by("limited");
+        assert_eq!(
+            (a["off"].clone(), a["paused"].clone(), a["tools"].clone()),
+            (serde_json::json!(true), serde_json::json!(false), serde_json::json!(["read_file"]))
+        );
+        let marks: Vec<actions::Action> = serde_json::from_value(a["actions"].clone()).expect("actions");
+        assert_eq!(marks.len(), 1);
+        assert!(marks[0].checked().is_err(), "the rule 2.0 holds a schedule to: every action must be one it knows");
+        assert!(
+            by("plain").get("actions").is_none() && by("two").get("actions").is_none(),
+            "only 2.1's settings need it"
+        );
+        // This program takes the mark out again, and writing it again does not pile them up.
+        let all = load(config.path()).expect("loaded");
+        let back = all.iter().find(|s| s.name == "limited").expect("limited");
+        assert!(back.ext.actions.is_empty() && !back.off && back.ext.tools == ["read_file"]);
+        assert!(back.ext.understood());
+        save(config.path(), &all).expect("saved again");
+        let again: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(file(config.path())).expect("file")).expect("json");
+        let n = again.as_array().expect("list").iter().find(|s| s["name"] == "limited").expect("l")["actions"]
+            .as_array()
+            .map(Vec::len);
+        assert_eq!(n, Some(1));
+        // A later program's own unknown action is kept, and is not mistaken for the mark.
+        let text = r#"[{"name":"n","prompt":"p","folder":"/","every":3600,"mode":"plan","added":1,"actions":[{"on":"always","do":"teleport","arg":"x"}]}]"#;
+        std::fs::write(file(config.path()), text).expect("write");
+        assert_eq!(load(config.path()).expect("loaded")[0].ext.actions.len(), 1);
+    }
+
     #[test]
     fn a_time_limit_ends_a_run_that_ignores_the_term_and_a_run_within_it_is_left_alone() {
         // `started` is driven with a program that ignores TERM: the limit asks, then ends it.
@@ -3133,6 +3535,44 @@ mod tests {
                 assert_eq!(outcome, Outcome::Ok, "limit {secs}");
             }
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_run_is_given_its_tool_list_whole_and_a_run_that_waits_keeps_the_list_it_began_with() {
+        let (config, dir) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("dir"));
+        let (script, record) = (dir.path().join("fake"), dir.path().join("args"));
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\n", record.display()),
+        )
+        .expect("script");
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+        let x = Schedule {
+            ext: ext(|e| e.tools = vec!["read_file".into(), "mcp__docs__*".into()]),
+            folder: dir.path().into(),
+            ..s(3600, None, 1000)
+        };
+        let runs = runs_folder(config.path(), "n");
+        std::fs::create_dir_all(&runs).expect("runs");
+        let mut r = Run {
+            log: runs.join("r.log"),
+            tools: x.ext.tools.clone(),
+            ..running(Proc::of(std::process::id()), now(), "r".into())
+        };
+        started(&script, &x, "p", &runs, &mut r, None, |_| {}).expect("started");
+        let args = std::fs::read_to_string(&record).expect("args");
+        let args: Vec<&str> = args.lines().collect();
+        let at = args.iter().position(|a| *a == "--only-tools").expect("the list is given");
+        assert_eq!(args[at + 1], "read_file,mcp__docs__*", "{args:?}");
+        // The schedule is changed to allow more, or nothing is listed: the run that began with the list keeps it.
+        let wider = Schedule { ext: Ext::default(), ..x.clone() };
+        started(&script, &wider, "p", &runs, &mut r, None, |_| {}).expect("started");
+        assert!(std::fs::read_to_string(&record).expect("args").contains("--only-tools\nread_file,mcp__docs__*\n"));
+        // A schedule without a list gives none to its run.
+        let mut free = Run { tools: vec![], ..r.clone() };
+        started(&script, &wider, "p", &runs, &mut free, None, |_| {}).expect("started");
+        assert!(!std::fs::read_to_string(&record).expect("args").contains("--only-tools"));
     }
 
     #[test]

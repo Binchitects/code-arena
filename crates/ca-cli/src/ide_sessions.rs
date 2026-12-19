@@ -328,6 +328,7 @@ mod tests {
             dry: false,
             stats: None,
             acted: vec![],
+            tools: vec![],
             answer: None,
         };
         let write = |r: &schedules::Run| {
