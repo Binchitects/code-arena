@@ -2287,6 +2287,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         kernel: None,
         safe_code: Default::default(),
         refused: vec![],
+        first_task: None,
         team: None,
         apps: Default::default(),
     };
@@ -3380,6 +3381,7 @@ mod tests {
             kernel: None,
             safe_code: Default::default(),
             refused: vec![],
+            first_task: None,
             team: None,
             apps: Default::default(),
         }

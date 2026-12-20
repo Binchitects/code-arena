@@ -1116,7 +1116,9 @@ fn stream_failure(err: &Value) -> LlmError {
         "upstream",
     ]
     .iter()
-    .any(|w| kind.contains(w) || code.contains(w) || said.contains(w))
+    // The type and code alone: a refusal's free words may name a timeout or an upstream as well.
+    .any(|w| kind.contains(w) || code.contains(w))
+        || message.to_ascii_lowercase().contains("overloaded")
         || number.is_some_and(|n| matches!(n, 408 | 429 | 500..=599))
         || code.parse::<u16>().is_ok_and(|n| matches!(n, 408 | 429 | 500..=599));
     if passing && !theirs && said.contains("overloaded") {
@@ -2363,6 +2365,7 @@ mod tests {
             serde_json::json!({"message": "You exceeded your current quota", "type": "insufficient_quota", "code": 429}),
             serde_json::json!({"message": "invalid x-api-key", "type": "authentication_error"}),
             serde_json::json!({"message": "prompt is too long", "type": "invalid_request_error"}),
+            serde_json::json!({"message": "timeout must be a number; the upstream said so", "type": "invalid_request_error"}),
         ] {
             let e = stream_failure(&err);
             assert!(matches!(e, LlmError::Refused(_)) && !e.passes_with_time(), "{err}: {e:?}");

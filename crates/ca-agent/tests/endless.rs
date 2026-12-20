@@ -692,3 +692,26 @@ async fn a_goal_whose_turn_ends_blocked_with_nothing_written_stops_for_the_perso
     assert_eq!(said.len(), 1);
     assert!(said[0].contains("the agent is blocked"), "{said:?}");
 }
+
+#[tokio::test]
+async fn a_goals_first_prompt_a_compaction_folded_away_is_still_kept_whole_through_a_fresh_start() {
+    let d = tempfile::tempdir().expect("temp");
+    let first = format!("(Code Arena) Goal: make b.txt\n\nThe spec: {} b.txt holds x.", "Detail. ".repeat(1_200));
+    let mut answers = vec![say("Turn one.")];
+    answers.extend([plan(), write(4, "a.txt")]);
+    answers.extend((0..7).map(|_| say("I will carry on with b.txt next.")));
+    answers.extend([write(20, "b.txt"), all_done(21), say("Done.")]);
+    let (server, seen) = model(answers, "unused").await;
+    let mut a = agent_over(&server, &d, Some(true), true);
+    a.turn(&first, &mut Quiet).await.expect("turn 1");
+    // As a compaction leaves it: the first prompt folded into a summary, gone from the history as it was.
+    a.history = vec![ca_llm::Message::user("(Code Arena: the earlier part, summarized: a goal about b.txt)")];
+    a.notes = vec![true];
+    let next = "(Code Arena) Goal (turn 2): make b.txt\n\nThe goal is not met yet.";
+    a.turn(next, &mut Quiet).await.expect("turn 2");
+    let reqs = all_requests(&seen);
+    let (_, req) = after_afresh(&reqs);
+    let msgs: Vec<&str> = req["messages"].as_array().expect("m").iter().filter_map(|m| m["content"].as_str()).collect();
+    assert_eq!(msgs[1], first.as_str(), "the first prompt, whole: {msgs:?}");
+    assert_eq!(msgs[msgs.len() - 2], next, "{msgs:?}");
+}

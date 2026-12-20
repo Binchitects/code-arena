@@ -246,6 +246,7 @@ async fn a_long_turns_requests_extend_each_other_but_where_counted() {
         kernel: None,
         safe_code: Default::default(),
         refused: vec![],
+        first_task: None,
         team: None,
         apps: Default::default(),
     };
@@ -405,6 +406,7 @@ async fn a_plans_reminders_only_add_to_what_was_sent() {
         kernel: None,
         safe_code: Default::default(),
         refused: vec![],
+        first_task: None,
         team: None,
         apps: Default::default(),
     };
@@ -506,6 +508,7 @@ async fn forty_steps(window: Window, per_read: usize) -> (Vec<(usize, usize, &'s
         kernel: None,
         safe_code: Default::default(),
         refused: vec![],
+        first_task: None,
         team: None,
         apps: Default::default(),
     };
@@ -642,6 +645,7 @@ async fn one_load_of_a_listed_tool_changes_the_tools_array_exactly_once() {
         kernel: None,
         safe_code: Default::default(),
         refused: vec![],
+        first_task: None,
         team: None,
         apps: Default::default(),
     };
@@ -702,6 +706,7 @@ fn small_agent(server: &MockServer, root: &std::path::Path, window: Window) -> A
         kernel: None,
         safe_code: Default::default(),
         refused: vec![],
+        first_task: None,
         team: None,
         apps: Default::default(),
     }

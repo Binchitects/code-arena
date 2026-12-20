@@ -37,10 +37,17 @@ Sections used:
   `BLOCKED:` is questioned once ("check again, find another way") and ends the turn only when said again. A goal is
   no longer ended as stuck: one with no check after three turns is checked by a fresh reader's judgement of the goal
   itself, and turns that do nothing carry on, told so, each waiting longer. Recoveries in a row with no file written
-  wait longer each time; a fresh start keeps what came before the turn as far as 8,000 characters hold it, and makes
-  every file count as not read. What still ends a run: `--max-turns`, `--max-seconds`, a goal's budget (its minutes
+  wait longer each time; a fresh start keeps the run's first message and the turn's words whole (within half the
+  window, the whole put in a file past that), what else came before the turn as far as 8,000 characters hold it, and
+  makes every file count as not read. A call refused because the run cannot ask no longer stops the send-backs: the
+  model does the rest, told the call waits for the person, and the turn ends `needs_decision` once nothing else is
+  done since; a goal whose turn ends so, or `blocked`, having written nothing, stops. A plan left with only blocked
+  steps is questioned once, as a `BLOCKED:` is, then ends `blocked`. An overload or a server's error sent in the
+  stream is waited out; the engine's shared cache still full is waited for three times, then compacted for and
+  started afresh. What still ends a run: `--max-turns`, `--max-seconds`, a goal's budget (its minutes
   and tokens now end the turn where they are used, as its steps did), Stop or Ctrl+C, a call that needs a decision
-  nobody can give, a refusal waiting cannot cure (a key, a bad request, a spent quota), and a window refused again
+  nobody can give, a refusal waiting cannot cure (a key, a bad request, a spent quota, a name that does not resolve
+  or a certificate not trusted at a server that never answered), and a window refused again
   right after a fresh start. A provider that never comes back is waited for without end: give such a run
   `--max-seconds`. A chat, a sub-agent, a loop and `agent.persistence: false` are as before.
 - **Code Arena installs with the package tools people already know.** `winget install Binchitects.CodeArena`

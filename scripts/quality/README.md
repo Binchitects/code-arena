@@ -114,7 +114,10 @@ The person's real config and data folders are hidden from a run's commands: the 
 `CODE_ARENA_SANDBOX_HIDE`, which the program's sandbox hides besides the run's own, and sets `tools.sandbox` on, so
 that a run does not start where no sandbox can be made. A binary from before the variable hides only the run's own
 folders: the gate warns, and `meta.json` says `hides_person_folders: false`. The gate also takes the login's keys out
-of a run's files (and says so), but not other things a command printed: read `OUT/runs/` before sharing it.
+of a run's files (and says so), but not other things a command printed: read `OUT/runs/` before sharing it. It hides
+its own folder too (`scripts/quality`: the tasks' references and the staged tasks' stages, uncompressed); copies in
+other worktrees and in git's objects stay readable, so for a strict run start the gate from a copy outside the
+repository.
 
 A settings file the gate cannot read stops it before any run. `meta.json` records what was left out and set. An OUT
 made before runs were isolated is read by `summary` but not added to, and its numbers do not compare: without the
@@ -195,6 +198,10 @@ the memory lane merges (`-- --ignored`). It prints a table of chars injected per
 `long-vcs` (a version control system, 8 stages, 53 checks) are built in stages: a stage's requirements are written to
 `STAGE.md` by `python3 verify.py` only once every earlier stage passes, and its `PASSED n of N` counts the hidden
 stages too. Their texts, checks and reference packages are in `long_staged/`; the run gets the checks compressed.
+`verify.py` takes its own folder off the import path and runs each check in a process of its own that reports over a
+pipe of its own with a word only that run knows, so what the package prints, or a process that exits early, is never
+a pass (package code that digs the word out of its own process could still forge one). The judge runs it, isolated
+(`python3 -I`), in a fresh folder that holds only the package, `verify.py` and `checks/`.
 
 `--goal` runs the long tasks in the product's goal mode: the task's text goes as `--goal`, with
 `--check python3 verify.py`, so the program itself starts the next turn until the check passes. `meta.json` and each

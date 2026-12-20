@@ -408,6 +408,10 @@ pub struct Agent {
     pub safe_code: crate::code_mode::SafeCode,
     /// The turn's calls that could not ask (nobody to answer), each once; the turn's outcome takes them.
     pub refused: Vec<Refused>,
+    /// The run's task: the session's first message of the person's, as its first turn found it (a session taken up
+    /// again has it in its history), or that turn's own. Kept apart from the history, which a compaction rewrites: a
+    /// fresh start carries it whole. `None` until the first turn.
+    pub first_task: Option<String>,
     /// Team mode, when it is on for the turns to come (see [`crate::team`]): the session sets it as each message
     /// begins.
     pub team: Option<crate::team::Team>,
@@ -677,6 +681,10 @@ impl Agent {
         let mut recovery = crate::persist::Recovery::default();
         // The person's words of this turn, kept for a fresh start: its message, and those sent while it worked.
         let mut asked = vec![words.clone()];
+        if self.first_task.is_none() {
+            let first = (0..self.history.len()).find(|&i| self.is_persons(i));
+            self.first_task = Some(first.map_or_else(|| words.clone(), |i| self.history[i].content.clone()));
+        }
         // Files written by the turn's calls, counted each time; requests failed in a row and waited for; the writes
         // when a blocker was questioned; a fresh start made for room since the last request that went through.
         let (mut writes, mut waits) = (0usize, 0u32);
@@ -2373,21 +2381,18 @@ impl Agent {
         // Before the turn: the run's first message whole (its task, a goal's too), then the latest first within
         // [`ASKED_CHARS`] (a session taken up again, `--continue`, may hold its task there). A goal's next turns
         // are Code Arena's own words, made again each turn: not kept.
-        let first = (0..self.history.len()).find(|&i| self.is_persons(i));
+        // Kept apart from the history: a compaction may have folded its message into a summary.
+        let first = self.first_task.clone().filter(|f| !asked.iter().any(|a| a == f));
         let mut earlier: Vec<(bool, String)> = Vec::new();
         let mut room = ASKED_CHARS;
-        let mut first_kept = None;
         for i in (0..self.history.len()).rev() {
             let summary = self.is_summary(i) && !self.is_opening(i);
             let content = &self.history[i].content;
             if !(summary || self.is_persons(i))
                 || asked.iter().any(|a| a == content)
+                || first.as_ref() == Some(content)
                 || (!summary && crate::goal::goes_on_goal(content))
             {
-                continue;
-            }
-            if Some(i) == first {
-                first_kept = Some(whole(content, "task-first"));
                 continue;
             }
             let n = content.chars().count().min(room);
@@ -2399,8 +2404,8 @@ impl Agent {
             room -= n;
             earlier.push((summary, kept));
         }
-        if let Some(f) = first_kept {
-            earlier.push((false, f));
+        if let Some(f) = first {
+            earlier.push((false, whole(&f, "task-first")));
         }
         let asked: Vec<String> = asked.iter().enumerate().map(|(n, a)| whole(a, &format!("task-{}", n + 1))).collect();
         self.history.clear();
@@ -3428,6 +3433,7 @@ mod tests {
             kernel: None,
             safe_code: Default::default(),
             refused: vec![],
+            first_task: None,
             team: None,
             apps: Default::default(),
         };
@@ -4977,6 +4983,31 @@ mod tests {
         let cut = asked_words(&long);
         assert!(cut.starts_with(&"é".repeat(ASKED_CHARS)) && !cut.starts_with(&"é".repeat(ASKED_CHARS + 1)));
         assert!(cut.ends_with(&format!("(Cut here: the message has {} characters.)", ASKED_CHARS + 5)), "{cut}");
+    }
+
+    #[tokio::test]
+    async fn a_fresh_start_cuts_a_task_past_half_the_window_and_puts_the_whole_of_it_in_a_file() {
+        let (_server, mut a, dir, _) = agent(vec![], Mode::Yolo).await;
+        a.window.size = 4_000;
+        a.window.chars_per_token = 3.0;
+        // Half the window is 6,000 characters: a first task of 2,000 whole, then 4,000 left for the turn's words.
+        let first = format!("{}FIRST END", "f".repeat(1_991));
+        let task = format!("{}TASK END", "t".repeat(9_000));
+        a.first_task = Some(first.clone());
+        a.history = vec![Message::user("(a summary that folded the first task in)")];
+        a.notes = vec![true];
+        a.restart_context(std::slice::from_ref(&task), &[], "why", "advice");
+        let said: Vec<&str> = a.history.iter().map(|m| m.content.as_str()).collect();
+        let at = said.iter().position(|m| *m == first).expect("the first task, whole");
+        let cut = said[at + 1];
+        assert!(cut.starts_with(&"t".repeat(4_000)) && !cut.contains("TASK END"), "{cut}");
+        assert!(
+            cut.ends_with(
+                "(Cut here: the message has 9008 characters; the whole of it is in .code-arena/task-1.md: read it.)"
+            ),
+            "{cut}"
+        );
+        assert_eq!(std::fs::read_to_string(dir.path().join(".code-arena/task-1.md")).expect("kept"), task);
     }
 
     /// Core Intel's `change_impact`, as a fake: two lines use the symbol, one a test.

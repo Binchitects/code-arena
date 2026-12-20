@@ -85,7 +85,7 @@ waited for starts at 2 s too. Each wait is shown, and Stop or Ctrl+C ends it.
 **What still ends such a run:** `--max-turns` and `--max-seconds`; a goal's own budget (its steps, minutes and
 tokens end the turn where they are used, and then the goal); Stop or Ctrl+C; a call that needs a decision nobody can
 give (exit 3); a refusal waiting cannot cure (a key refused, a bad request, a missing model, a quota or plan spent, a
-malformed answer, a name that does not resolve or a certificate not trusted at a server that never answered in the
+malformed answer outside the stream, a name that does not resolve or a certificate not trusted at a server that never answered in the
 run, the safeguards refusing again after the plain summary; at a server that answered before, those are an outage,
 waited for); a window refused again right after a fresh start; a `BLOCKED:` said twice; and a hook that stops the
 session. A provider that never comes back is waited for without end: give an unattended run `--max-seconds`.
@@ -99,7 +99,7 @@ A chat and the IDE (someone can answer) keep the limits above, as do sub-agents 
 |---|---|---|
 | The model answered and nothing is left (or the goal's check passed) | `completed` | 0 |
 | The turn ended with work left (a run with persistence off, or with someone to answer): sent back 5 times and no tool call; an answer still cut after 40 carries; the repeat guard ended the turn; a goal stuck | `unfinished` | 5 |
-| The model wrote `BLOCKED:` and what blocks it (where nobody answers: twice, questioned between) | `blocked` | 5 |
+| The model wrote `BLOCKED:` and what blocks it, or left only plan steps marked blocked (where nobody answers: twice, questioned between) | `blocked` | 5 |
 | A call needs a decision nobody can give | `needs_decision` | 3 |
 | `--max-turns` or `--max-seconds` | `max_turns`, `max_seconds` | 4 |
 | An error (a refusal waiting cannot cure; with someone to answer or persistence off, a provider that stayed away past `agent.outageWait`) | `error` | 1 |

@@ -134,6 +134,7 @@ pub fn agent(
         kernel: None,
         safe_code: Default::default(),
         refused: vec![],
+        first_task: None,
         team: None,
         apps: Default::default(),
     }
