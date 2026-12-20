@@ -37,9 +37,12 @@ Sections used:
   `BLOCKED:` is questioned once ("check again, find another way") and ends the turn only when said again. A goal is
   no longer ended as stuck: one with no check after three turns is checked by a fresh reader's judgement of the goal
   itself, and turns that do nothing carry on, told so, each waiting longer. Recoveries in a row with no file written
-  wait longer each time. What still ends a run: `--max-turns`, `--max-seconds`, a goal's budget, Stop or Ctrl+C, a
-  call that needs a decision nobody can give, a refusal waiting cannot cure (a key, a bad request), and a window
-  refused again right after a fresh start. A chat, a sub-agent, a loop and `agent.persistence: false` are as before.
+  wait longer each time; a fresh start keeps what came before the turn as far as 8,000 characters hold it, and makes
+  every file count as not read. What still ends a run: `--max-turns`, `--max-seconds`, a goal's budget (its minutes
+  and tokens now end the turn where they are used, as its steps did), Stop or Ctrl+C, a call that needs a decision
+  nobody can give, a refusal waiting cannot cure (a key, a bad request, a spent quota), and a window refused again
+  right after a fresh start. A provider that never comes back is waited for without end: give such a run
+  `--max-seconds`. A chat, a sub-agent, a loop and `agent.persistence: false` are as before.
 - **Code Arena installs with the package tools people already know.** `winget install Binchitects.CodeArena`
   (Windows), `apt install code-arena` from a signed apt repository (Debian, Ubuntu), `dnf install code-arena` (Fedora,
   RHEL family), `brew install binchitects/tap/code-arena` (macOS, Linux), `scoop install code-arena` and

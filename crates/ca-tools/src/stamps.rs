@@ -94,6 +94,11 @@ impl ReadStamps {
         }
     }
 
+    /// Nothing read is before the model any more (its context was started afresh): every file counts as not read.
+    pub fn clear(&self) {
+        self.files().clear();
+    }
+
     /// The text of lines `first..=last` is no longer before the model: they count as read no more, but for those of
     /// them that `shown` (other reads still before it) holds. When all of them are shown still, nothing changes.
     pub fn forget(&self, path: &Path, (first, last): (usize, usize), shown: &[(usize, usize)]) {

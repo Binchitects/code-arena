@@ -106,6 +106,7 @@ pub fn agent(
         policy: Policy::new(mode, Rules::default()),
         approver: Arc::new(NoAsking),
         step_budget: None,
+        goal_left: None,
         persist: None,
         system: system.into(),
         history: vec![],

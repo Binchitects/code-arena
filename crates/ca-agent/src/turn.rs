@@ -340,6 +340,9 @@ pub struct Agent {
     /// The steps the turn may take: the steps a budgeted goal has left, for a turn that works on it. None: the turn
     /// runs until the model ends it or the person stops it.
     pub step_budget: Option<usize>,
+    /// What a goal's budget leaves the turn of time and tokens, in a run that goes on until the work is done (which
+    /// recovers rather than ending): the turn ends where they are used, as at its steps. None: no such limit.
+    pub goal_left: Option<crate::goal::Left>,
     /// The turn is sent back to its work when it ends with the plan open or says it goes on ([`crate::persist`]).
     /// `None`: as the run is, on where nobody can answer (`-p`, a loop), off in a chat.
     pub persist: Option<bool>,
@@ -670,7 +673,7 @@ impl Agent {
         let endless = persists && nobody;
         let mut recovery = crate::persist::Recovery::default();
         // The person's words of this turn, kept for a fresh start: its message, and those sent while it worked.
-        let mut asked = vec![asked_words(text)];
+        let mut asked = vec![words.clone()];
         // Files written by the turn's calls, counted each time; requests failed in a row and waited for; the writes
         // when a blocker was questioned; a fresh start made for room since the last request that went through.
         let (mut writes, mut waits) = (0usize, 0u32);
@@ -706,6 +709,12 @@ impl Agent {
                 out.refused = std::mem::take(&mut self.refused);
                 return Ok(out);
             }
+            if self.goal_left.is_some_and(|l| l.used(out.usage.prompt + out.usage.completion)) {
+                events.notice("The goal's time or tokens are used: the turn ends here.");
+                out.budget_spent = true;
+                out.refused = std::mem::take(&mut self.refused);
+                return Ok(out);
+            }
             self.take_joins(events);
             self.tell_mode();
             if out.steps > 0 {
@@ -716,7 +725,7 @@ impl Agent {
                 for text in waiting {
                     events.notice(&format!("› {text}  (sent while it worked)"));
                     if endless {
-                        asked.push(asked_words(&text));
+                        asked.push(text.clone());
                     }
                     self.add(Message::user(text), false);
                 }
@@ -1141,7 +1150,7 @@ impl Agent {
                         let why = format!(
                             "you ended your turn {times} after being sent back to work, with no tool call, while work is left ({what})"
                         );
-                        let advice = "Do the next step now with a tool call. A step that is done is marked done in the plan; one that truly cannot be done is marked blocked there, with why.";
+                        let advice = "Do the next step now with a tool call, and mark each step done in the plan as soon as it is done and checked.";
                         self.start_afresh(events, &mut recovery, writes, &asked, &out.wrote, &why, advice).await;
                         (watch, sweep) = Default::default();
                         (nudges, nudged_total) = (0, 0);
@@ -2230,21 +2239,47 @@ impl Agent {
         self.restart_context(asked, wrote, why, advice);
     }
 
-    /// What the model reads made new: the session's opening notes, the person's words of the turn (`asked`), and a
-    /// note of why, the files the turn wrote and the plan. Only what the model reads changes; the session keeps every
-    /// message.
+    /// What the model reads made new: the session's opening notes, what came before the turn as far as it is short
+    /// (its last summary and the person's last messages, within [`ASKED_CHARS`]), the person's words of the turn
+    /// (`asked`), and a note of why, the files the turn wrote and the plan. Only what the model reads changes; the
+    /// session keeps every message. No file counts as read any more: its text is gone from what the model reads, so a
+    /// rewrite of it from memory is refused until it is read again.
     fn restart_context(&mut self, asked: &[String], wrote: &[PathBuf], why: &str, advice: &str) {
+        self.sync_notes();
         let plan_text = self.plan_text();
         let root = self.ctx.workspace.root().to_path_buf();
         let files: Vec<String> =
             wrote.iter().map(|p| p.strip_prefix(&root).unwrap_or(p).display().to_string()).collect();
+        // Before the turn, the latest first: a session taken up again (`--continue`) may hold its task there.
+        let mut earlier: Vec<(bool, String)> = Vec::new();
+        let mut room = ASKED_CHARS;
+        for i in (0..self.history.len()).rev() {
+            let summary = self.is_summary(i) && !self.is_opening(i);
+            let content = &self.history[i].content;
+            if !(summary || self.is_persons(i)) || asked.iter().any(|a| a == content) {
+                continue;
+            }
+            let n = content.chars().count().min(room);
+            if n == 0 {
+                break;
+            }
+            let kept: String = content.chars().take(n).collect();
+            let kept = if n < content.chars().count() { format!("{kept}\n(Cut here.)") } else { kept };
+            room -= n;
+            earlier.push((summary, kept));
+        }
         self.history.clear();
         self.notes.clear();
         self.plain_summary = None;
         self.nothing_older_said = false;
+        self.ctx.reads.clear();
         self.say_opening_again(&[]);
+        for (summary, text) in earlier.into_iter().rev() {
+            self.history.push(Message::user(text));
+            self.notes.push(summary);
+        }
         for a in asked {
-            self.history.push(Message::user(a.clone()));
+            self.history.push(Message::user(asked_words(a)));
             self.notes.push(false);
         }
         self.note(crate::persist::afresh(why, advice, &files, &plan_text));
@@ -3226,6 +3261,7 @@ mod tests {
             policy: Policy::new(mode, Rules::default()),
             approver: Arc::new(NoAsking),
             step_budget: None,
+            goal_left: None,
             persist: None,
             system: "sys".into(),
             history: vec![],

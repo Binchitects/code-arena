@@ -109,7 +109,11 @@ async fn sent_back_five_times_to_no_avail_it_starts_afresh_and_goes_on_until_the
     assert_afresh(req, "you ended your turn 5 times in a row after being sent back to work");
     let note = &notes_in(req, AFRESH)[0];
     assert!(note.contains("Files this turn wrote: a.txt.") && note.contains("Make b.txt"), "{note}");
-    assert!(note.contains("marked blocked there"), "it is shown how to end a step it cannot do: {note}");
+    assert!(
+        note.contains("mark each step done in the plan")
+            && note.contains("begin a line of your answer with \"BLOCKED:\""),
+        "it is told to mark steps done, and how to say a blocker: {note}"
+    );
 }
 
 #[tokio::test]
@@ -344,4 +348,116 @@ async fn a_window_that_compacting_cannot_make_room_in_starts_afresh_once_and_end
     let (out, asked, _) = failing(2, 400, overflow, Some(false)).await;
     assert!(out.is_err());
     assert_eq!(asked, 2);
+}
+
+#[tokio::test]
+async fn sent_back_a_hundred_times_with_tool_calls_between_it_starts_afresh_rather_than_going_round() {
+    let mut answers = vec![plan(), write(2, "a.txt"), say("I will carry on with b.txt next.")];
+    for i in 0..100 {
+        answers.push(say("I will carry on with b.txt next."));
+        answers.push(call(10 + i, "glob", json!({"pattern": format!("*.x{i}")})));
+    }
+    answers.extend([say("I will carry on with b.txt next."), write(300, "b.txt"), all_done(301), say("Done.")]);
+    let (out, reqs, d) = run(Some(true), true, answers).await;
+    assert_eq!(out.expect("turn").unfinished, None);
+    assert!(d.path().join("b.txt").exists());
+    let (at, req) = after_afresh(&reqs);
+    assert_eq!(at, 3 + 200 + 1, "past the hundred send-backs of a turn");
+    assert_afresh(req, "you ended your turn 100 times since you were last started afresh");
+}
+
+#[tokio::test]
+async fn after_a_fresh_start_a_file_read_before_must_be_read_again_before_it_is_rewritten() {
+    let d = tempfile::tempdir().expect("temp");
+    std::fs::write(d.path().join("a.txt"), "old\n").expect("write");
+    let rewrite = |n| call(n, "write_file", json!({"path": "a.txt", "content": "new\n"}));
+    let mut answers = vec![plan(), call(2, "read_file", json!({"path": "a.txt"}))];
+    answers.extend((0..7).map(|_| say("I will carry on with a.txt next.")));
+    answers.extend([
+        rewrite(20),
+        call(21, "read_file", json!({"path": "a.txt"})),
+        rewrite(22),
+        write(23, "b.txt"),
+        all_done(24),
+        say("Done."),
+    ]);
+    let (server, seen) = model(answers, "unused").await;
+    let mut a = agent_over(&server, &d, Some(true), true);
+    let out = a.turn("Make a.txt and b.txt.", &mut Quiet).await.expect("turn");
+    assert_eq!(out.unfinished, None);
+    assert_eq!(std::fs::read_to_string(d.path().join("a.txt")).expect("a"), "new\n");
+    let reqs = all_requests(&seen);
+    let (at, _) = after_afresh(&reqs);
+    // The rewrite after the fresh start was refused: its text was gone from what the model read.
+    let last = |r: &Value| {
+        r["messages"].as_array().and_then(|m| m.last()).and_then(|m| m["content"].as_str().map(str::to_string))
+    };
+    assert!(reqs[..at].iter().all(|r| !last(r).is_some_and(|c| c.contains("has not been read"))));
+    assert!(reqs[at..].iter().any(|r| last(r).is_some_and(|c| c.contains("a.txt exists and has not been read"))));
+}
+
+#[tokio::test]
+async fn a_session_taken_up_again_keeps_its_earlier_task_through_a_fresh_start() {
+    let d = tempfile::tempdir().expect("temp");
+    let mut answers = vec![plan(), write(2, "a.txt")];
+    answers.extend((0..7).map(|_| say("I will carry on with b.txt next.")));
+    answers.extend([write(20, "b.txt"), all_done(21), say("Done.")]);
+    let (server, seen) = model(answers, "unused").await;
+    let mut a = agent_over(&server, &d, Some(true), true);
+    a.history.push(ca_llm::Message::user("Make a.txt and b.txt, each holding x."));
+    a.history.push(ca_llm::Message::assistant("I will start on it."));
+    a.notes = vec![false, false];
+    let out = a.turn("Go on.", &mut Quiet).await.expect("turn");
+    assert_eq!(out.unfinished, None);
+    let reqs = all_requests(&seen);
+    let (_, req) = after_afresh(&reqs);
+    let msgs: Vec<&str> = req["messages"].as_array().expect("m").iter().filter_map(|m| m["content"].as_str()).collect();
+    assert_eq!(msgs[1..3], ["Make a.txt and b.txt, each holding x.", "Go on."], "{msgs:?}");
+}
+
+/// A model that never gets on, each answer counting 100 tokens.
+fn stuck_with_usage() -> String {
+    let event = json!({"choices": [{"delta": {"content": "I will carry on with b.txt next."}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 90, "completion_tokens": 10}});
+    format!("data: {event}\n\ndata: [DONE]\n\n")
+}
+
+struct Fails;
+#[async_trait::async_trait]
+impl ca_agent::goal::Checker for Fails {
+    async fn command(&self, _t: &str, _root: bool) -> (bool, String) {
+        (false, "Exit code 1.".into())
+    }
+    async fn condition(&self, _t: &str, _persons: bool) -> (bool, String) {
+        (false, "it does not hold".into())
+    }
+}
+
+#[tokio::test]
+async fn a_goals_tokens_end_a_turn_that_would_recover_forever_and_the_goal_ends_on_its_budget() {
+    use ca_agent::goal::{BUDGET, Budget, Check, Goal, GoalBook, TurnSpent};
+    let book = GoalBook::default();
+    book.persist(Some(Duration::ZERO));
+    let check = Check { kind: "command".into(), text: "false".into(), by: "person".into(), root: false };
+    let budget = Budget { tokens: Some(1_000), until_met: false, ..Budget::default() };
+    book.change(|g| g.set(Goal::new("make b.txt", Some(check), budget))).expect("set");
+    let mut answers = vec![plan(), write(2, "a.txt")];
+    answers.extend((0..40).map(|_| stuck_with_usage()));
+    let d = tempfile::tempdir().expect("temp");
+    let (server, seen) = model(answers, "unused").await;
+    let mut a = agent_over(&server, &d, Some(true), true);
+    a.goal_left = book.get().current.and_then(|g| g.left());
+    let out = a.turn("Make a.txt and b.txt.", &mut Quiet).await.expect("turn");
+    assert!(out.budget_spent, "{out:?}");
+    // The plan and the write count none; ten answers of 100 tokens use the 1,000.
+    assert_eq!(all_requests(&seen).len(), 12);
+    let spent = TurnSpent {
+        steps: out.steps as u64,
+        tokens: out.usage.prompt + out.usage.completion,
+        ms: 1_000,
+        tool_calls: out.tool_calls as u64,
+        stopped: false,
+    };
+    let said = ca_agent::goal::after_turn(&book, spent, &Fails).await;
+    assert!(said.contains("tokens are used"), "{said}");
+    assert_eq!(book.get().current.expect("goal").status, BUDGET);
 }

@@ -48,7 +48,12 @@ impl LlmError {
     /// request refused (401, 400, 403, 404), a certificate, the window, the safeguards: those come again.
     pub fn passes_with_time(&self) -> bool {
         match self {
-            LlmError::Away(_) | LlmError::Stalled(_) | LlmError::TooMany { .. } => true,
+            // A spent quota or plan (OpenAI's 429 "insufficient_quota") is the person's to change.
+            LlmError::Away(m) => {
+                let m = m.to_ascii_lowercase();
+                !(m.contains("insufficient_quota") || m.contains("billing"))
+            }
+            LlmError::Stalled(_) | LlmError::TooMany { .. } => true,
             LlmError::Net(e) => matches!(e, ca_net::NetError::Timeout { .. } | ca_net::NetError::Connect { .. }),
             LlmError::Status { status, .. } => matches!(status, 408 | 429 | 500..=599),
             _ => false,
@@ -2056,6 +2061,10 @@ mod tests {
             assert!(e.passes_with_time(), "{e:?}");
         }
         let refused = LlmError::Refused("Arena's safeguards refused the request".into());
+        let quota = LlmError::Away(
+            "the gateway answered 429 (You exceeded your current quota, please check your plan and billing details.), and still after 5 tries".into(),
+        );
+        assert!(!quota.passes_with_time());
         for e in [LlmError::Key, refused, status(400), status(403), LlmError::Parse("bad".into())] {
             assert!(!e.passes_with_time(), "{e:?}");
         }

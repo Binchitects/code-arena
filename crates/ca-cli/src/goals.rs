@@ -256,6 +256,13 @@ pub fn budget_turn(p: &mut Prepared) {
         .filter(|g| g.status == goal::WORKING)
         .and_then(Goal::steps_left)
         .map(|left| left.max(1) as usize);
+    // A run that goes on until the work is done recovers rather than ending a turn: its goal's time and tokens end
+    // the turn where they are used, as its steps do.
+    p.agent.goal_left = if p.goals.persists() {
+        goals.current.as_ref().filter(|g| g.status == goal::WORKING).and_then(Goal::left)
+    } else {
+        None
+    };
 }
 
 /// What a goal's turn spent, from its outcome (none: it has none to say).

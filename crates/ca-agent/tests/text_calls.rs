@@ -64,6 +64,7 @@ async fn run(answers: Vec<&str>) -> (ca_agent::TurnOutcome, Vec<Value>) {
         policy: Policy::new(Mode::Yolo, Rules::default()),
         approver: Arc::new(NoAsking),
         step_budget: None,
+        goal_left: None,
         persist: None,
         system: "You are a coding agent.".into(),
         history: vec![],

@@ -56,6 +56,20 @@ impl Check {
     }
 }
 
+/// What a goal's budget leaves a turn of time and tokens (each none: no limit of that kind).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Left {
+    pub until: Option<std::time::Instant>,
+    pub tokens: Option<u64>,
+}
+
+impl Left {
+    /// The time is up, or the turn's `tokens` reach what was left.
+    pub fn used(&self, tokens: u64) -> bool {
+        self.until.is_some_and(|u| std::time::Instant::now() >= u) || self.tokens.is_some_and(|t| tokens >= t)
+    }
+}
+
 /// The limits the person set a goal: each only when they set it (none: no limit of that kind). Without any, or with
 /// `until_met`, the goal is worked on until it is met.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +205,19 @@ impl Goal {
         } else {
             b.tokens.filter(|t| self.tokens >= *t).map(|t| format!("its {}k tokens are used", t / 1000))
         }
+    }
+
+    /// The time and tokens the next turn may take, within the budget, from now (none: no limit of either).
+    pub fn left(&self) -> Option<Left> {
+        let b = &self.budget;
+        if b.until_met {
+            return None;
+        }
+        let until = b.minutes.map(|m| {
+            std::time::Instant::now() + Duration::from_millis(m.saturating_mul(60_000).saturating_sub(self.ms))
+        });
+        let tokens = b.tokens.map(|t| t.saturating_sub(self.tokens));
+        (until.is_some() || tokens.is_some()).then_some(Left { until, tokens })
     }
 
     /// Steps the next turn may take, within the budget (none: no limit of steps).
@@ -396,6 +423,11 @@ impl GoalBook {
     /// a prompt that says so, after a wait that starts at `pause` and doubles each turn more. `None`: as before.
     pub fn persist(&self, pause: Option<Duration>) {
         *self.persisting.lock().unwrap_or_else(|e| e.into_inner()) = pause;
+    }
+
+    /// Whether the goals are worked on in a run that goes on until the work is done ([`GoalBook::persist`]).
+    pub fn persists(&self) -> bool {
+        self.persisting().is_some()
     }
 
     fn persisting(&self) -> Option<Duration> {

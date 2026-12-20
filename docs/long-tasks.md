@@ -62,21 +62,24 @@ own while work is left. Each point where a chat's turn ends with work left becom
 | A goal stuck: 3 turns in a row with no tool call while the check fails | The goal carries on; its next prompt says the turns did nothing and asks for another way; each turn more that does nothing waits longer first |
 | A goal stuck: no check written in 3 turns | Code Arena writes the check itself: a fresh reader judges whether the goal is met, from the goal's own words |
 
-**Started afresh** means what the model reads is made new: the session's opening notes, the person's words of the
-turn (cut at 8,000 characters, with any sent while it worked), and a note that says why, lists the files the turn
-wrote, and holds the plan and the checklist. The rest is gone from what the model reads; the session keeps every
-message. The note asks the model to read the files and the workspace to see where the work stands, and to go on with
-a tool call.
+**Started afresh** means what the model reads is made new: the session's opening notes, what came before the turn as
+far as 8,000 characters hold it (the last summary and the person's last messages, so a session taken up with
+`--continue` keeps its task), the person's words of the turn (cut at 8,000 characters, with any sent while it
+worked), and a note that says why, lists the files the turn wrote, and holds the plan and the checklist. The rest is
+gone from what the model reads; the session keeps every message. No file counts as read any more, so a file is read
+again before it is rewritten whole. The note asks the model to read the files and the workspace to see where the work
+stands, and to go on with a tool call.
 
 **No busy loop.** Recoveries in a row with no file written between them wait first: none for the first, then 2 s,
 doubling to 10 minutes (the base is the gateway's first wait before a try again; tests set it to zero). A provider
 waited for starts at 2 s too. Each wait is shown, and Stop or Ctrl+C ends it.
 
-**What still ends such a run:** `--max-turns` and `--max-seconds`; a goal's own budget (`--steps` within a turn,
-`--minutes` and `--tokens` between turns, as before); Stop or Ctrl+C; a call that needs a decision nobody can give
-(exit 3); a refusal waiting cannot cure (a key refused, a bad request, a missing model, a certificate, the safeguards
-refusing again after the plain summary); a window refused again right after a fresh start; a `BLOCKED:` said twice;
-and a hook that stops the session.
+**What still ends such a run:** `--max-turns` and `--max-seconds`; a goal's own budget (its steps, minutes and
+tokens end the turn where they are used, and then the goal); Stop or Ctrl+C; a call that needs a decision nobody can
+give (exit 3); a refusal waiting cannot cure (a key refused, a bad request, a missing model, a certificate, a quota
+or plan spent, a malformed answer, a name that does not resolve, the safeguards refusing again after the plain
+summary); a window refused again right after a fresh start; a `BLOCKED:` said twice; and a hook that stops the
+session. A provider that never comes back is waited for without end: give an unattended run `--max-seconds`.
 
 A chat and the IDE (someone can answer) keep the limits above, as do sub-agents (40 steps, then a report) and loops.
 `agent.persistence: false` ends a turn at the model's first answer with no tool call and turns all of this off.
@@ -110,6 +113,7 @@ agent, with `--goal "TEXT --check COMMAND"` where it can be checked.
   turn persistence off.
 - A stalled stream (15 minutes with no byte) and a network error on sending are not retried by the gateway; a run
   nobody answers waits and asks again (above), a chat's turn fails; the goal loop still ends on a failed turn.
-- A goal's `--minutes` and `--tokens` are counted between turns: a turn that recovers again and again runs on until
-  it ends, `--max-seconds` or Stop. Permissions are as before: a run that cannot ask refuses a call that would ask (exit 3);
+- A plan step the model marks `blocked` is a blocker said, not work left: a run whose only open steps are blocked ends
+  as before, without the question a `BLOCKED:` line gets.
+- The check Code Arena writes for a goal with none is judged by a model, which may find the goal met when it is not. Permissions are as before: a run that cannot ask refuses a call that would ask (exit 3);
   give it `--mode yolo` or `--allow-once`.
