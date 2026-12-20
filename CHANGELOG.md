@@ -57,6 +57,13 @@ Sections used:
 
 ### :bug: Bugs fixed
 
+- **A file bigger than the window is no longer read round and round.** In a 32k window a model told to build a
+  database engine from a 1,250-line check file read that file about 360 times, with 6 files written in 4 hours: older
+  reads are cleared as new ones come in, so it could not hold the file and read it again to find what it let go.
+  The first page of a file that takes more than three reads now says to work through it in parts, and lines read
+  again three times with nothing written or run since are met with a note (up to four a turn, never ending the turn)
+  that says where to put what the model takes from the file. Paths named two ways (`verify.py` and its whole path)
+  count as one file when reads are cleared.
 - **A schedule's power condition reads Windows and Linux as they report.** Win32_Battery status 1, 4 and 5 are the
   battery, 2, 3, 6, 7, 8, 9 and 11 are AC, and 10 or any other number is not known; a Linux battery that says
   `Unknown` with no mains supply online is not known (it was AC). Calendar windows and holidays always skip; `wait`

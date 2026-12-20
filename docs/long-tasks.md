@@ -35,6 +35,13 @@ what keeps a run going now, what ends it, and how a run says which.
 4. **A session taken up again** (`-p --resume` or `--continue`) is told what its plan has left open: "this
    session's work was not finished before: of your plan ..., open: ... Go on with it."
 
+5. **A file too big for the window is worked in parts.** A read of the start of a file that takes more than three
+   reads of the window's size ends with a line that says so: older reads are cleared as new ones come in, so the
+   file cannot be held whole, and the model is asked to write the code, or save notes, for each part before it reads
+   the next. And a model that reads the same lines again three times with nothing written or run since (the
+   sign of a file that does not fit) is told once, in a note, where to put what it takes from the file; the note comes
+   up to four times in a turn, each stronger, and never ends the turn.
+
 ## What ends a run, and how it says so
 
 | End | `exit_reason` | Exit code |

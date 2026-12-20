@@ -20,6 +20,7 @@ pub mod repeats;
 pub mod review;
 pub mod skill_transfer;
 pub mod steps;
+pub mod sweep;
 pub mod task;
 pub mod team;
 pub mod tool_settings;

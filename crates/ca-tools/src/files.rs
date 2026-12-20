@@ -15,6 +15,8 @@ use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
 const PAGE: usize = 2000;
 /// Room a read cut at the result budget leaves below it, beside its line on where to read on.
 const READ_ROOM: usize = 200;
+/// A file of more reads than this, read from its start, is told to be worked through in parts.
+const BIG_FILE_READS: usize = 3;
 /// Past this a UTF-8 file is read in pages, never whole: a page costs what it holds, not what the file does.
 const PAGED_FROM: u64 = 4 * 1024 * 1024;
 /// A UTF-16 or UTF-32 file is read whole, so not past this.
@@ -382,7 +384,18 @@ impl Tool for ReadFile {
         } else {
             (end < total).then(|| format!("… {} more lines: read on with offset {}.", total - end, end + 1))
         };
-        let shown_text = window_within(&window, first, total, ctx.result_chars, more, "offset", numbered_line);
+        let mut shown_text = window_within(&window, first, total, ctx.result_chars, more, "offset", numbered_line);
+        // The first page of a file that takes many reads of this size: older reads are cleared as new ones come in,
+        // so a model told early works from it in parts, instead of reading it all and then again.
+        if first == 1 && !tail && end < total && arg_u64(&args, "limit").is_none() {
+            let bytes = std::fs::metadata(&real).map_or(0, |m| m.len() as usize);
+            let reads = bytes.div_ceil(ctx.result_chars.max(1));
+            if reads > BIG_FILE_READS {
+                shown_text.push_str(&format!(
+                    "\n(This file takes about {reads} reads of this size, and older reads are cleared as new ones come in: it cannot be held whole. Work through it in parts: write the code, or save notes, for each part before you read the next.)\n"
+                ));
+            }
+        }
         // A line cut at LONG_LINE is not seen whole: a rewrite from this read would lose its tail.
         let last = shown_last(&shown_text, first, end);
         if !window[..=last - first].iter().any(|l| l.chars().count() > LONG_LINE) {
@@ -915,6 +928,31 @@ mod tests {
         let on = ReadFile.run(json!({"path": "rows.txt", "offset": last + 1}), &ctx).await;
         assert_eq!(shown_lines(&on.text).0.first(), Some(&(last + 1)), "it reads on where it stopped");
         assert!(on.text.ends_with(&format!("   500\t{:<40}\n", "row 500")), "the rest fits whole");
+    }
+
+    #[tokio::test]
+    async fn the_first_page_of_a_file_of_many_reads_says_to_work_in_parts_and_no_other_page_does() {
+        let (d, ctx) = context();
+        let text: String = (1..=3000).map(|i| format!("line {i} {}\n", "x".repeat(60))).collect();
+        std::fs::write(d.path().join("big.txt"), &text).expect("write");
+        let first = ReadFile.run(json!({"path": "big.txt"}), &ctx).await;
+        assert!(
+            first.text.contains("takes about") && first.text.contains("Work through it in parts"),
+            "{}",
+            first.text
+        );
+        assert_eq!(first.text.matches("Work through it in parts").count(), 1);
+        let later = ReadFile.run(json!({"path": "big.txt", "offset": 200}), &ctx).await;
+        assert!(!later.text.contains("Work through it in parts"), "only the first page");
+        let small: String = (1..=50).map(|i| format!("l{i}\n")).collect();
+        std::fs::write(d.path().join("small.txt"), small).expect("write");
+        let o = ReadFile.run(json!({"path": "small.txt"}), &ctx).await;
+        assert!(!o.text.contains("Work through"), "{}", o.text);
+        // A file of three reads or fewer needs no word.
+        let mid: String = (1..=300).map(|i| format!("{:<60}\n", format!("r{i}"))).collect();
+        std::fs::write(d.path().join("mid.txt"), mid).expect("write");
+        let o = ReadFile.run(json!({"path": "mid.txt"}), &ctx).await;
+        assert!(!o.text.contains("Work through"), "{}", o.text);
     }
 
     #[tokio::test]

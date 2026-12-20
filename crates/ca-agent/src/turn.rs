@@ -675,6 +675,8 @@ impl Agent {
         // The last steps' calls, to tell a model that goes round in a circle; and the writes and runs of the turn,
         // for the check of its work at the end. A level 3 pattern asks for an answer with no tool to call, the last.
         let mut watch = crate::repeats::RepeatWatch::default();
+        // The lines of files read again with nothing written: told where to put what they hold, never ended.
+        let mut sweep = crate::sweep::SweepWatch::default();
         let mut tracker = crate::verify::Tracker::default();
         let mut stopping = false;
         let mut pressure = context::Pressure::default();
@@ -911,6 +913,11 @@ impl Agent {
                     events.notice(&found.notice());
                     self.note(found.note());
                     stopping = found.level == crate::repeats::Level::Stop;
+                }
+                let (reads, changed) = self.read_lines_of(&calls, answer_at, &ran);
+                if let Some(found) = sweep.step(&reads, changed) {
+                    events.notice(&found.notice());
+                    self.note(found.note());
                 }
                 // Every third step, what the plan has open goes after the results (appended: what was sent stays).
                 if let Some(r) = keep.due(&self.ctx.plan.get(), self.checklist_to_keep().as_ref()) {
@@ -1540,6 +1547,11 @@ impl Agent {
         reads
     }
 
+    /// Whether two paths, as a model may name them (relative, or whole), are one file of the workspace.
+    fn same_file(&self, a: &str, b: &str) -> bool {
+        a == b || matches!((self.ctx.workspace.resolve(a), self.ctx.workspace.resolve(b)), (Ok(x), Ok(y)) if x == y)
+    }
+
     /// Whether the result at `i` holds the text of its lines: not cleared, not condensed.
     fn holds_text(&self, i: usize) -> bool {
         let c = &self.history[i].content;
@@ -1551,13 +1563,13 @@ impl Agent {
     fn superseded(&self, i: usize, reads: &std::collections::BTreeMap<usize, (String, (usize, usize))>) -> bool {
         let Some((path, (first, last))) = reads.get(&i) else { return false };
         reads.range(i + 1..).any(|(&j, (p, (a, b)))| {
-            p == path
+            self.same_file(p, path)
                 && a <= first
                 && b >= last
                 && self.holds_text(j)
                 && !self.history[i + 1..j].iter().flat_map(|m| &m.tool_calls).any(|c| {
                     matches!(c.name.as_str(), "write_file" | "edit_file")
-                        && call_path(&c.arguments).as_ref() == Some(path)
+                        && call_path(&c.arguments).is_some_and(|w| self.same_file(&w, path))
                 })
         })
     }
@@ -1676,7 +1688,8 @@ impl Agent {
         let superseded: Vec<usize> = reads.keys().copied().filter(|&i| small && self.superseded(i, &reads)).collect();
         let others = (0..kept_from).rev().filter(|i| {
             let id = self.history[*i].tool_call_id.as_deref();
-            !superseded.contains(i) && !id.and_then(|id| paths_of.get(id)).is_some_and(|p| written.contains(p))
+            !superseded.contains(i)
+                && !id.and_then(|id| paths_of.get(id)).is_some_and(|p| written.iter().any(|w| self.same_file(w, p)))
         });
         let mut pick = Vec::new();
         let mut would_free = 0usize;
@@ -2060,6 +2073,32 @@ impl Agent {
         }
         self.history[i].content = plain;
         true
+    }
+
+    /// The lines of files a step read (each file as the workspace names it, and as the model named it), and whether
+    /// the step changed anything: a file written, or a command run.
+    fn read_lines_of(
+        &self,
+        calls: &[ToolCall],
+        answer_at: usize,
+        ran: &[crate::keep_plan::Ran],
+    ) -> (Vec<crate::sweep::Read>, bool) {
+        let changed = calls.iter().any(|c| c.name == "run_shell") || ran.iter().any(|r| r.wrote);
+        let reads = calls
+            .iter()
+            .filter(|c| c.name == "read_file")
+            .filter_map(|c| {
+                let shown = call_path(&c.arguments)?;
+                let real = self.ctx.workspace.resolve(&shown).ok()?;
+                let result = self
+                    .history
+                    .iter()
+                    .skip(answer_at + 1)
+                    .find(|m| m.role == ca_llm::Role::Tool && m.tool_call_id.as_deref() == Some(c.id.as_str()))?;
+                Some((real, shown, context::read_span(&result.content)?))
+            })
+            .collect();
+        (reads, changed)
     }
 
     /// What a step did, to tell it from the next: each call's tool and arguments, with the result it got (the tool
