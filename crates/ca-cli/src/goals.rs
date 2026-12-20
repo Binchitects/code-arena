@@ -273,6 +273,9 @@ fn spent(out: Option<&ca_agent::TurnOutcome>, took: std::time::Duration, stopped
         ms: took.as_millis() as u64,
         tool_calls: out.map(|o| o.tool_calls as u64).unwrap_or(0),
         stopped,
+        blocked: out.is_some_and(|o| o.blocked),
+        refused: out.is_some_and(|o| !o.refused.is_empty()),
+        wrote: out.map(|o| o.wrote.len() as u64).unwrap_or(0),
     }
 }
 

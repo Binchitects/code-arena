@@ -33,6 +33,11 @@ pub fn starts_goal(text: &str) -> bool {
     text.starts_with(STARTS)
 }
 
+/// Whether a request is one of a goal's next turns: Code Arena's own words, made again for each turn.
+pub fn goes_on_goal(text: &str) -> bool {
+    text.starts_with("(Code Arena) Goal (turn ")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Check {
     /// "command" or "condition".
@@ -498,6 +503,12 @@ pub struct TurnSpent {
     pub tool_calls: u64,
     /// The person stopped it (Ctrl+C).
     pub stopped: bool,
+    /// It ended at a blocker the model said (and, where nobody can answer, was questioned on).
+    pub blocked: bool,
+    /// Calls of it were refused because nobody could ask: they wait for the person.
+    pub refused: bool,
+    /// Files it wrote.
+    pub wrote: u64,
 }
 
 impl TurnSpent {
@@ -602,6 +613,20 @@ pub async fn after_turn(book: &GoalBook, spent: TurnSpent, checker: &dyn Checker
         if let Some(s) = goal.spent() {
             return g.end(BUDGET, format!("The goal is not met and {s}: it stopped after {}. The last check said: {}", goal.usage(), one_line(&said)));
         }
+        // Where nobody can answer, a turn that ended at a blocker it was questioned on, or with calls that wait for
+        // the person, and wrote nothing: the turns after it would do the same, so the goal stops for the person.
+        if persisting.is_some() && spent.wrote == 0 && (spent.blocked || spent.refused) {
+            let why = if spent.refused {
+                "calls it needs were refused because this run cannot ask, and they wait for the person"
+            } else {
+                "the agent is blocked and says so after being asked to look again"
+            };
+            return g.end(STUCK, format!(
+                "The goal is not met and {why}; the turn wrote nothing: the goal stopped after {}. The last check said: {}",
+                goal.usage(),
+                one_line(&said)
+            ));
+        }
         let idle = if spent.tool_calls == 0 { goal.idle_turns + 1 } else { 0 };
         if let Some(c) = &mut g.current {
             c.idle_turns = idle;
@@ -698,7 +723,7 @@ mod tests {
     }
 
     fn spent(tools: u64) -> TurnSpent {
-        TurnSpent { steps: 3, tokens: 1000, ms: 1000, tool_calls: tools, stopped: false }
+        TurnSpent { steps: 3, tokens: 1000, ms: 1000, tool_calls: tools, ..TurnSpent::default() }
     }
 
     #[test]

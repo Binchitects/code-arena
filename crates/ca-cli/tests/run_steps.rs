@@ -74,8 +74,10 @@ fn project() -> tempfile::TempDir {
     project
 }
 
-/// `code-arena -p` in `mode`, with the person's kept rules: what it printed, and what the gateway was asked.
-async fn run(project: &Path, mode: &str, check: &str, permissions: Value) -> (String, Vec<String>) {
+/// `code-arena -p` in `mode`, with the person's kept rules: what it printed, and what the gateway was asked. `code`:
+/// the exit code it must end with (0, or 5 where a step is left blocked: a run nobody answers questions a plan left
+/// with only blocked steps once, and then ends at them as blocked).
+async fn run(project: &Path, mode: &str, check: &str, permissions: Value, code: i32) -> (String, Vec<String>) {
     let gateway = MockServer::start().await;
     Mock::given(path("/v1/chat/completions")).respond_with(Model { check: check.into() }).mount(&gateway).await;
     let home = tempfile::tempdir().expect("home");
@@ -98,7 +100,7 @@ async fn run(project: &Path, mode: &str, check: &str, permissions: Value) -> (St
         .output()
         .expect("runs");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(out.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(code), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
     let asked = gateway.received_requests().await.expect("requests");
     (stdout, asked.iter().map(|r| String::from_utf8_lossy(&r.body).to_string()).collect())
 }
@@ -115,7 +117,7 @@ async fn in_auto_edit_with_no_rule_a_check_that_cannot_be_asked_about_never_runs
     let project = project();
     let marker = project.path().join("ran");
     let check = format!("touch {}", marker.display());
-    let (stdout, asked) = run(project.path(), "auto-edit", &check, json!({"allow": [], "deny": []})).await;
+    let (stdout, asked) = run(project.path(), "auto-edit", &check, json!({"allow": [], "deny": []}), 5).await;
     assert!(stdout.contains("The steps ran."), "{stdout}");
     assert!(!marker.exists(), "the check ran");
     assert!(!project.path().join("b.txt").exists(), "nothing was merged");
@@ -138,7 +140,7 @@ async fn a_check_a_kept_rule_refuses_never_runs_even_in_yolo() {
     let project = project();
     let marker = project.path().join("ran");
     let check = format!("touch {}", marker.display());
-    let (_, asked) = run(project.path(), "yolo", &check, json!({"allow": [], "deny": ["run_shell(touch *)"]})).await;
+    let (_, asked) = run(project.path(), "yolo", &check, json!({"allow": [], "deny": ["run_shell(touch *)"]}), 5).await;
     assert!(!marker.exists(), "the check ran");
     assert!(!asked.iter().any(|b| b.contains("Carry out step 2")), "the worker started");
     let told = asked.last().expect("last");
@@ -158,9 +160,14 @@ async fn an_allowed_check_runs_and_the_worktree_runs_no_hook() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
-    let (_, asked) =
-        run(project.path(), "auto-edit", "test -f b.txt", json!({"allow": ["run_shell(test -f b.txt)"], "deny": []}))
-            .await;
+    let (_, asked) = run(
+        project.path(),
+        "auto-edit",
+        "test -f b.txt",
+        json!({"allow": ["run_shell(test -f b.txt)"], "deny": []}),
+        0,
+    )
+    .await;
     assert_eq!(std::fs::read_to_string(project.path().join("b.txt")).expect("merged"), "made by the worker\n");
     let told = asked.last().expect("last");
     assert!(told.contains("its check `test -f b.txt` passed, and merged"), "{told}");

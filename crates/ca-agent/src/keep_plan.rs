@@ -189,6 +189,24 @@ pub fn left_to_do(plan: &Plan, list: Option<&Checklist>) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
+/// The plan's steps marked blocked, with why (their notes), said in a line, where the plan is not waiting for the
+/// person's review. `None` when none is.
+pub fn blocked_steps(plan: &Plan) -> Option<String> {
+    if plan.is_empty() || plan.review.as_deref() == Some(PROPOSED) {
+        return None;
+    }
+    let items: Vec<String> = plan
+        .steps
+        .iter()
+        .filter(|s| s.status == ca_tools::plan::BLOCKED)
+        .map(|s| match s.notes.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            Some(n) => format!("{} {} ({})", s.number, short(&s.title), short(n)),
+            None => format!("{} {}", s.number, short(&s.title)),
+        })
+        .collect();
+    (!items.is_empty()).then(|| format!("plan steps marked blocked: {}", listed(items, MOST_ITEMS)))
+}
+
 /// The plan has steps not done, and is not waiting for the person's review.
 fn plan_open(plan: &Plan) -> bool {
     !plan.is_empty() && plan.review.as_deref() != Some(PROPOSED) && plan.steps.iter().any(|s| s.status != DONE)

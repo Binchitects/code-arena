@@ -54,6 +54,9 @@ const MODE_CHANGED: &str = "(Code Arena: the person changed the mode to ";
 const PLAN_HEADING: &str = "\n\nYour working plan as it stands:\n";
 /// The characters of the person's message a long turn's kept summary carries (its images are not kept with it).
 const ASKED_CHARS: usize = 8_000;
+/// Waits in a row for an engine's shared cache, past the first, before a run that goes on compacts and starts afresh
+/// in case the request filling it is its own.
+const SHARED_WAITS: u32 = 3;
 
 /// What the model is told of a call the person said no to (a session read back knows such a call by it).
 pub const SAID_NO: &str = "The person said no to this call";
@@ -678,12 +681,17 @@ impl Agent {
         // when a blocker was questioned; a fresh start made for room since the last request that went through.
         let (mut writes, mut waits) = (0usize, 0u32);
         let mut challenged_at: Option<usize> = None;
+        // The writes when a call was last refused because nobody could ask (or when a fresh start was made while
+        // such calls wait): no write since, and what is left waits for the person.
+        let mut refusal_mark: Option<usize> = None;
         let mut room_restarted = false;
         // What the model repeated, when the repeat guard asked its last word.
         let mut repeated = String::new();
         // The window refused the last request, or the engine's shared cache was full for it.
         let mut overflowed = false;
         let mut shared_waited = false;
+        // Waits in a row for the engine's shared cache, past the first, in a run that goes on until the work is done.
+        let mut shared_waits = 0u32;
         // The safeguards refused a request after a summary was made: asked again once with a plain summary, as often as a new summary is refused (a refusal right after the plain one ends the turn).
         let mut plain_tried = false;
         // The last call cut off at the answer's limit: its tool and how its arguments began.
@@ -817,12 +825,18 @@ impl Agent {
                     continue;
                 }
                 // Full again, in a run that goes on until the work is done: the others' requests end in time, so it
-                // waits on, longer each time, and neither compacts nor starts afresh for what is not its own.
-                Err(LlmError::ContextOverflow { overflow, .. }) if endless && overflow.shared_cache => {
-                    waits += 1;
-                    let wait = crate::persist::pause(self.gateway.retry_delay, waits.saturating_add(1));
+                // waits on, longer each time, a few times; then it compacts and starts afresh as for its own window
+                // (a single slot, or a cache all requests share, is filled by its own request too), and only once
+                // both are done does it wait on without end.
+                Err(LlmError::ContextOverflow { overflow, .. })
+                    if endless
+                        && overflow.shared_cache
+                        && (shared_waits < SHARED_WAITS || (overflowed && room_restarted)) =>
+                {
+                    shared_waits += 1;
+                    let wait = crate::persist::pause(self.gateway.retry_delay, shared_waits.saturating_add(1));
                     events.notice(&format!(
-                        "The engine's shared cache is still full: the run goes on until the work is done, so it waits {} s and asks again ({waits} in a row).",
+                        "The engine's shared cache is still full: the run goes on until the work is done, so it waits {} s and asks again ({shared_waits} in a row).",
                         wait.as_secs_f64().ceil() as u64
                     ));
                     tokio::time::sleep(wait).await;
@@ -890,6 +904,7 @@ impl Agent {
             // Asked well: a refusal later in the turn is compacted, or waited out, again.
             overflowed = false;
             shared_waited = false;
+            shared_waits = 0;
             plain_tried = false;
             waits = 0;
             room_restarted = false;
@@ -934,6 +949,10 @@ impl Agent {
                     if !whole.is_empty() {
                         let ran = self.run_calls(whole, events, &mut out).await;
                         writes += ran.iter().filter(|r| r.wrote).count();
+                        // A call refused does not run: it has no `Ran`.
+                        if !self.refused.is_empty() && ran.len() < whole.len() {
+                            refusal_mark = Some(writes);
+                        }
                         keep.step(&ran);
                         for r in &ran {
                             tracker.call(&r.name, &r.paths);
@@ -981,6 +1000,10 @@ impl Agent {
                 }
                 let ran = self.run_calls(&calls, events, &mut out).await;
                 writes += ran.iter().filter(|r| r.wrote).count();
+                // A call refused does not run: it has no `Ran`.
+                if !self.refused.is_empty() && ran.len() < calls.len() {
+                    refusal_mark = Some(writes);
+                }
                 keep.step(&ran);
                 for r in &ran {
                     tracker.call(&r.name, &r.paths);
@@ -1024,6 +1047,17 @@ impl Agent {
                 continue;
             }
             answer_on(&mut out.answer, &words, &mut apart);
+            // Calls refused because nobody could ask, and nothing written since: what is left waits for the person.
+            // Where nobody can answer, the model repeating them or saying it is blocked ends the turn for them
+            // rather than starting afresh, or being asked to get round a refusal.
+            let waits_on_person = !self.refused.is_empty() && refusal_mark == Some(writes);
+            if endless && waits_on_person && (stopping || crate::persist::blocked(&words).is_some()) {
+                out.blocked = crate::persist::blocked(&words).is_some();
+                out.unfinished = Some(crate::persist::why_waiting(self.refused.len()));
+                events.notice(&format!("The turn ends: {}.", crate::persist::why_waiting(self.refused.len())));
+                out.refused = std::mem::take(&mut self.refused);
+                return Ok(out);
+            }
             // The answer it was asked for after repeating itself, in a run that goes on until the work is done: the
             // model's context starts afresh with what it said of it (a blocker it names is questioned below).
             if stopping && endless {
@@ -1129,7 +1163,44 @@ impl Agent {
             // A call refused because nobody could ask is a blocker of its own; a question to the person in a chat is
             // theirs to answer; and a plan the turn did not work on is not the turn's to carry on.
             let asks = !nobody && words.trim_end().ends_with('?');
-            if persists && self.policy.mode() != crate::policy::Mode::Plan && self.refused.is_empty() && !asks {
+            // Where nobody can answer, a plan whose only open steps are marked blocked is a blocker said: questioned
+            // once, and again after a write since, as a `BLOCKED:` answer is; still so, the turn ends at it.
+            if endless && self.policy.mode() != crate::policy::Mode::Plan && keep.engaged() {
+                let plan = self.ctx.plan.get();
+                let list = self.checklist_to_keep();
+                if crate::persist::left(&plan, list.as_ref()).is_none()
+                    && let Some(steps) = crate::keep_plan::blocked_steps(&plan)
+                {
+                    if waits_on_person {
+                        out.blocked = true;
+                        out.unfinished = Some(format!("{}; {steps}", crate::persist::why_waiting(self.refused.len())));
+                        events.notice(&format!("The turn ends at {steps}."));
+                        out.refused = std::mem::take(&mut self.refused);
+                        return Ok(out);
+                    }
+                    if challenged_at.is_none_or(|at| writes > at) {
+                        challenged_at = Some(writes);
+                        events.notice(&format!(
+                            "The model left {steps}: it is asked to check once more and look for another way."
+                        ));
+                        self.note(crate::persist::challenge(&steps));
+                        apart = true;
+                        continue;
+                    }
+                    out.blocked = true;
+                    out.unfinished = Some(format!("stopped at {steps}"));
+                    events.notice(&format!("The turn ends at {steps}."));
+                    out.refused = std::mem::take(&mut self.refused);
+                    return Ok(out);
+                }
+            }
+            // Calls refused because nobody could ask: in a chat, theirs to answer, so the turn ends; where nobody can
+            // answer, the model is sent back to do the rest, told that those wait for the person.
+            if persists
+                && self.policy.mode() != crate::policy::Mode::Plan
+                && (self.refused.is_empty() || endless)
+                && !asks
+            {
                 let list = self.checklist_to_keep();
                 let left = (keep.engaged() && (nobody || keep.owns_plan()))
                     .then(|| crate::persist::left(&self.ctx.plan.get(), list.as_ref()))
@@ -1142,9 +1213,22 @@ impl Agent {
                             "The task is not done: the model is sent back to work ({nudges} of {} with no tool call).",
                             crate::persist::MOST_NUDGES
                         ));
-                        self.note(crate::persist::note(left.as_deref(), nobody));
+                        if self.refused.is_empty() {
+                            self.note(crate::persist::note(left.as_deref(), nobody));
+                        } else {
+                            let refused: Vec<String> =
+                                self.refused.iter().map(|r| format!("{} {}", r.tool, r.subject)).collect();
+                            self.note(crate::persist::note_refused(left.as_deref(), &refused));
+                        }
                         apart = true;
                         continue;
+                    }
+                    // Sent back to no avail while what is left waits for the person: nothing else can be done.
+                    if endless && waits_on_person {
+                        out.unfinished = Some(crate::persist::why_waiting(self.refused.len()));
+                        events.notice(&format!("The turn ends: {}.", crate::persist::why_waiting(self.refused.len())));
+                        out.refused = std::mem::take(&mut self.refused);
+                        return Ok(out);
                     }
                     // Sent back five times in a row (or a hundred in the turn) to no avail, where nobody can answer: the
                     // model starts afresh rather than being told the same again, and is shown how to end a step it
@@ -1164,6 +1248,9 @@ impl Agent {
                         );
                         let advice = "Do the next step now with a tool call, and mark each step done in the plan as soon as it is done and checked.";
                         self.start_afresh(events, &mut recovery, writes, &asked, &out.wrote, &why, advice).await;
+                        if !self.refused.is_empty() {
+                            refusal_mark = Some(writes);
+                        }
                         (watch, sweep) = Default::default();
                         (nudges, nudged_total) = (0, 0);
                         apart = true;
@@ -2262,24 +2349,60 @@ impl Agent {
         let root = self.ctx.workspace.root().to_path_buf();
         let files: Vec<String> =
             wrote.iter().map(|p| p.strip_prefix(&root).unwrap_or(p).display().to_string()).collect();
-        // Before the turn, the latest first: a session taken up again (`--continue`) may hold its task there.
+        // The person's words are kept whole within half the window: a long task or spec cut would leave the run to
+        // end with its tail never done. Past that, it is cut, and the whole of it is put in a file the note names.
+        let mut whole_room = ((self.window.size as f64 * self.window.chars_per_token) / 2.0) as usize;
+        let mut whole = |text: &str, label: &str| -> String {
+            let n = text.chars().count();
+            if n <= whole_room {
+                whole_room -= n;
+                return text.to_string();
+            }
+            let start: String = text.chars().take(whole_room).collect();
+            whole_room = 0;
+            let dir = root.join(".code-arena");
+            let file = dir.join(format!("{label}.md"));
+            let kept = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, text)).is_ok();
+            let shown = file.strip_prefix(&root).unwrap_or(&file).display().to_string();
+            if kept {
+                format!("{start}\n(Cut here: the message has {n} characters; the whole of it is in {shown}: read it.)")
+            } else {
+                format!("{start}\n(Cut here: the message has {n} characters.)")
+            }
+        };
+        // Before the turn: the run's first message whole (its task, a goal's too), then the latest first within
+        // [`ASKED_CHARS`] (a session taken up again, `--continue`, may hold its task there). A goal's next turns
+        // are Code Arena's own words, made again each turn: not kept.
+        let first = (0..self.history.len()).find(|&i| self.is_persons(i));
         let mut earlier: Vec<(bool, String)> = Vec::new();
         let mut room = ASKED_CHARS;
+        let mut first_kept = None;
         for i in (0..self.history.len()).rev() {
             let summary = self.is_summary(i) && !self.is_opening(i);
             let content = &self.history[i].content;
-            if !(summary || self.is_persons(i)) || asked.iter().any(|a| a == content) {
+            if !(summary || self.is_persons(i))
+                || asked.iter().any(|a| a == content)
+                || (!summary && crate::goal::goes_on_goal(content))
+            {
+                continue;
+            }
+            if Some(i) == first {
+                first_kept = Some(whole(content, "task-first"));
                 continue;
             }
             let n = content.chars().count().min(room);
             if n == 0 {
-                break;
+                continue;
             }
             let kept: String = content.chars().take(n).collect();
             let kept = if n < content.chars().count() { format!("{kept}\n(Cut here.)") } else { kept };
             room -= n;
             earlier.push((summary, kept));
         }
+        if let Some(f) = first_kept {
+            earlier.push((false, f));
+        }
+        let asked: Vec<String> = asked.iter().enumerate().map(|(n, a)| whole(a, &format!("task-{}", n + 1))).collect();
         self.history.clear();
         self.notes.clear();
         self.plain_summary = None;
@@ -2291,10 +2414,11 @@ impl Agent {
             self.notes.push(summary);
         }
         for a in asked {
-            self.history.push(Message::user(asked_words(a)));
+            self.history.push(Message::user(a));
             self.notes.push(false);
         }
-        self.note(crate::persist::afresh(why, advice, &files, &plan_text));
+        let refused: Vec<String> = self.refused.iter().map(|r| format!("{} {}", r.tool, r.subject)).collect();
+        self.note(crate::persist::afresh(why, advice, &files, &plan_text, &refused));
     }
 
     /// The lines of files a step read (each file as the workspace names it, and as the model named it), and whether

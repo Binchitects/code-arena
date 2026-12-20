@@ -455,7 +455,7 @@ async fn a_goals_tokens_end_a_turn_that_would_recover_forever_and_the_goal_ends_
         tokens: out.usage.prompt + out.usage.completion,
         ms: 1_000,
         tool_calls: out.tool_calls as u64,
-        stopped: false,
+        ..TurnSpent::default()
     };
     let said = ca_agent::goal::after_turn(&book, spent, &Fails).await;
     assert!(said.contains("tokens are used"), "{said}");
@@ -470,6 +470,47 @@ async fn the_engines_shared_cache_full_again_and_again_is_waited_out_without_a_f
     assert_eq!(asked, 6);
     assert!(told.iter().all(|t| !t.contains("started afresh") && !t.contains("compacting")), "{told:?}");
     assert_eq!(told.iter().filter(|t| t.contains("shared cache is still full")).count(), 3, "{told:?}");
+}
+
+/// The engine's shared cache full for every request until the run's own is small: one made after a fresh start.
+struct FullUntilSmall {
+    asked: Arc<AtomicUsize>,
+}
+
+impl Respond for FullUntilSmall {
+    fn respond(&self, req: &WireRequest) -> ResponseTemplate {
+        let n = self.asked.fetch_add(1, Ordering::SeqCst);
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        if n == 0 {
+            return ResponseTemplate::new(200).set_body_string(write(1, "a.txt"));
+        }
+        if notes_in(&body, AFRESH).is_empty() {
+            return ResponseTemplate::new(400)
+                .set_body_json(json!({"error": {"message": "Context size has been exceeded."}}));
+        }
+        ResponseTemplate::new(200).set_body_string(say("a.txt is made."))
+    }
+}
+
+#[tokio::test]
+async fn a_shared_cache_its_own_request_fills_is_compacted_for_and_started_afresh_after_a_few_waits() {
+    let server = MockServer::start().await;
+    let asked = Arc::new(AtomicUsize::new(0));
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(FullUntilSmall { asked: asked.clone() })
+        .mount(&server)
+        .await;
+    let d = tempfile::tempdir().expect("temp");
+    let mut a = agent_over(&server, &d, Some(true), true);
+    let mut told = Told::default();
+    let out = a.turn("Make a.txt.", &mut told).await.expect("turn");
+    assert_eq!(out.answer, "a.txt is made.");
+    let told = told.0.lock().expect("told").clone();
+    // The first wait, three more, the compaction, then the fresh start that clears it.
+    assert_eq!(told.iter().filter(|t| t.contains("shared cache is still full")).count(), 3, "{told:?}");
+    assert!(told.iter().any(|t| t.contains("compacting")), "{told:?}");
+    assert!(told.iter().any(|t| t.contains("started afresh")), "{told:?}");
+    assert_eq!(asked.load(Ordering::SeqCst), 1 + 1 + 3 + 1 + 1 + 1, "{told:?}");
 }
 
 /// The goal's check: the file is there.
@@ -502,7 +543,7 @@ async fn a_goal_whose_turns_do_nothing_goes_past_the_old_stuck_end_and_is_met_on
     while let Some(prompt) = book.get().prompt() {
         let out = a.turn(&prompt, &mut Quiet).await.expect("turn");
         let spent =
-            TurnSpent { steps: out.steps as u64, tokens: 0, ms: 10, tool_calls: out.tool_calls as u64, stopped: false };
+            TurnSpent { steps: out.steps as u64, ms: 10, tool_calls: out.tool_calls as u64, ..TurnSpent::default() };
         said.push(ca_agent::goal::after_turn(&book, spent, &checker).await);
         assert!(said.len() < 10, "{said:?}");
     }
@@ -514,4 +555,140 @@ async fn a_goal_whose_turns_do_nothing_goes_past_the_old_stuck_end_and_is_met_on
     let reqs = all_requests(&seen);
     let fourth = reqs[3]["messages"].as_array().expect("m").last().expect("last")["content"].as_str().expect("s");
     assert!(fourth.contains("You ended 3 turns in a row without a tool call"), "{fourth}");
+}
+
+#[tokio::test]
+async fn calls_refused_again_and_again_because_nobody_can_ask_end_the_turn_for_the_person_not_a_fresh_start() {
+    let d = tempfile::tempdir().expect("temp");
+    let mut answers: Vec<String> = (1..=7).map(|n| write(n, "a.txt")).collect();
+    answers.push(say("The write of a.txt is refused each time."));
+    answers.push(say("never"));
+    let (server, seen) = model(answers, "unused").await;
+    let mut a = agent_over(&server, &d, Some(true), true);
+    a.policy = ca_agent::policy::Policy::new(Mode::Ask, ca_agent::policy::Rules::default());
+    let out = a.turn("Make a.txt.", &mut Quiet).await.expect("turn");
+    assert!(!out.refused.is_empty());
+    let why = out.unfinished.expect("why");
+    assert!(why.starts_with("stopped because what is left waits for the person"), "{why}");
+    let reqs = all_requests(&seen);
+    assert_eq!(reqs.len(), 8, "the repeat guard's last word ends it");
+    assert!(reqs.iter().all(|r| notes_in(r, AFRESH).is_empty()), "never started afresh");
+}
+
+#[tokio::test]
+async fn a_plan_left_with_only_blocked_steps_is_questioned_once_and_then_ends_as_blocked() {
+    let block = |n| {
+        call(
+            n,
+            "plan",
+            json!({"steps": [{"number": 1, "status": "done"}, {"number": 2, "status": "blocked", "notes": "no tool for it"}]}),
+        )
+    };
+    let answers = vec![
+        plan(),
+        write(2, "a.txt"),
+        block(3),
+        say("a.txt is made; b.txt is blocked."),
+        say("I looked again: b.txt is still blocked."),
+        say("never"),
+    ];
+    let (out, reqs, _d) = run(Some(true), true, answers.clone()).await;
+    let out = out.expect("turn");
+    assert!(out.blocked, "{out:?}");
+    let why = out.unfinished.expect("why");
+    assert!(why.starts_with("stopped at plan steps marked blocked: 2 Make b.txt (no tool for it)"), "{why}");
+    assert_eq!(reqs.len(), 5);
+    assert_eq!(notes_in(&reqs[4], "(Code Arena: you said you are blocked: plan steps marked blocked").len(), 1);
+    // Another way found after the question: the work gets done.
+    let answers = vec![
+        plan(),
+        write(2, "a.txt"),
+        block(3),
+        say("b.txt is blocked."),
+        write(5, "b.txt"),
+        all_done(6),
+        say("Both made after all."),
+    ];
+    let (out, _reqs, d) = run(Some(true), true, answers).await;
+    let out = out.expect("turn");
+    assert!(!out.blocked && out.unfinished.is_none() && d.path().join("b.txt").exists(), "{out:?}");
+    // In a chat, a plan left blocked ends the turn as before.
+    let (out, reqs, _d) =
+        run(Some(true), false, vec![plan(), write(2, "a.txt"), block(3), say("Blocked."), say("x")]).await;
+    assert!(!out.expect("turn").blocked);
+    assert_eq!(reqs.len(), 4);
+}
+
+#[tokio::test]
+async fn a_long_task_is_kept_whole_through_a_fresh_start() {
+    let task = format!("Make a.txt and b.txt. {} The last requirement: b.txt holds x.", "Detail. ".repeat(2_000));
+    assert!(task.chars().count() > 8_000);
+    let d = tempfile::tempdir().expect("temp");
+    let mut answers = vec![plan(), write(2, "a.txt")];
+    answers.extend((0..7).map(|_| say("I will carry on with b.txt next.")));
+    answers.extend([write(20, "b.txt"), all_done(21), say("Done.")]);
+    let (server, seen) = model(answers, "unused").await;
+    let mut a = agent_over(&server, &d, Some(true), true);
+    a.turn(&task, &mut Quiet).await.expect("turn");
+    let reqs = all_requests(&seen);
+    let (_, req) = after_afresh(&reqs);
+    assert_eq!(req["messages"][1]["content"], task.as_str(), "whole, its last requirement too");
+}
+
+#[tokio::test]
+async fn a_goals_first_prompt_is_kept_through_a_fresh_start_in_a_later_turn_and_its_next_prompts_are_not() {
+    let d = tempfile::tempdir().expect("temp");
+    let first = format!("(Code Arena) Goal: make b.txt\n\nThe spec: {} b.txt holds x.", "Detail. ".repeat(1_200));
+    let mut answers = vec![say("Turn one."), say("Turn two.")];
+    answers.extend([plan(), write(4, "a.txt")]);
+    answers.extend((0..7).map(|_| say("I will carry on with b.txt next.")));
+    answers.extend([write(20, "b.txt"), all_done(21), say("Done.")]);
+    let (server, seen) = model(answers, "unused").await;
+    let mut a = agent_over(&server, &d, Some(true), true);
+    a.turn(&first, &mut Quiet).await.expect("turn 1");
+    a.turn("(Code Arena) Goal (turn 2): make b.txt\n\nThe goal is not met yet.", &mut Quiet).await.expect("turn 2");
+    let third = "(Code Arena) Goal (turn 3): make b.txt\n\nThe goal is not met yet.";
+    a.turn(third, &mut Quiet).await.expect("turn 3");
+    let reqs = all_requests(&seen);
+    let (_, req) = after_afresh(&reqs);
+    let msgs: Vec<&str> = req["messages"].as_array().expect("m").iter().filter_map(|m| m["content"].as_str()).collect();
+    assert_eq!(msgs[1], first.as_str(), "the first prompt, whole");
+    assert_eq!(msgs[2], third);
+    assert!(!msgs.iter().any(|m| m.starts_with("(Code Arena) Goal (turn 2)")), "{msgs:?}");
+}
+
+#[tokio::test]
+async fn a_goal_whose_turn_ends_blocked_with_nothing_written_stops_for_the_person() {
+    use ca_agent::goal::{Budget, Check, Goal, GoalBook, STUCK, TurnSpent};
+    let d = tempfile::tempdir().expect("temp");
+    let book = GoalBook::default();
+    book.persist(Some(Duration::ZERO));
+    let check = Check { kind: "command".into(), text: "test -f b.txt".into(), by: "person".into(), root: false };
+    book.change(|g| g.set(Goal::new("make b.txt", Some(check), Budget::default()))).expect("set");
+    let answers = vec![
+        say("BLOCKED: b.txt needs a key I do not have."),
+        call(2, "list_dir", json!({"path": "."})),
+        say("BLOCKED: still no key."),
+        say("never"),
+    ];
+    let (server, _seen) = model(answers, "unused").await;
+    let mut a = agent_over(&server, &d, Some(true), true);
+    let checker = Exists(d.path().join("b.txt"));
+    let mut said = vec![];
+    while let Some(prompt) = book.get().prompt() {
+        let out = a.turn(&prompt, &mut Quiet).await.expect("turn");
+        let spent = TurnSpent {
+            steps: out.steps as u64,
+            tool_calls: out.tool_calls as u64,
+            blocked: out.blocked,
+            refused: !out.refused.is_empty(),
+            wrote: out.wrote.len() as u64,
+            ..TurnSpent::default()
+        };
+        said.push(ca_agent::goal::after_turn(&book, spent, &checker).await);
+        assert!(said.len() < 5, "{said:?}");
+    }
+    assert_eq!(book.get().current.expect("goal").status, STUCK, "{said:?}");
+    assert_eq!(said.len(), 1);
+    assert!(said[0].contains("the agent is blocked"), "{said:?}");
 }

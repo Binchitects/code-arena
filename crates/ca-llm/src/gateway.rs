@@ -1119,7 +1119,9 @@ fn stream_failure(err: &Value) -> LlmError {
     .any(|w| kind.contains(w) || code.contains(w) || said.contains(w))
         || number.is_some_and(|n| matches!(n, 408 | 429 | 500..=599))
         || code.parse::<u16>().is_ok_and(|n| matches!(n, 408 | 429 | 500..=599));
-    if passing && !theirs {
+    if passing && !theirs && said.contains("overloaded") {
+        LlmError::Away(format!("the model is overloaded ({message})"))
+    } else if passing && !theirs {
         LlmError::Away(format!("the stream ended with an error that may pass ({message})"))
     } else {
         LlmError::Refused(message)

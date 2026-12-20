@@ -156,8 +156,9 @@ async fn a_run_whose_calls_all_ran_exits_0_with_none_waiting() {
 }
 
 #[tokio::test]
-async fn a_goal_run_reports_a_call_refused_in_an_earlier_turn() {
-    // Turn 1 tries an edit (refused) and answers; turn 2 answers; the budget of three requests ends the run.
+async fn a_goal_run_stops_for_the_person_at_a_turn_whose_calls_wait_for_them_and_reports_them() {
+    // Turn 1 tries an edit (refused) and answers, having written nothing: the turns after it would do the same, so the
+    // goal stops there for the person rather than going round.
     let g = gateway(vec![writes("w1", "done.txt"), says("I could not."), says("Still could not.")]).await;
     let home = tempfile::tempdir().expect("home");
     let folder = tempfile::tempdir().expect("folder");
@@ -171,8 +172,10 @@ async fn a_goal_run_reports_a_call_refused_in_an_earlier_turn() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(NEEDS_DECISION), "stdout: {stdout}\nstderr: {stderr}");
     let v: Value = serde_json::from_str(stdout.trim()).expect("json");
-    assert_eq!(v["result"], "Still could not.", "the last turn's answer: {v}");
+    assert_eq!(v["result"], "I could not.", "the first turn's answer, the last: {v}");
     assert_eq!(v["needs_decision"][0]["subject"], "done.txt", "{v}");
+    let asked = g.received_requests().await.expect("requests");
+    assert_eq!(asked.iter().filter(|r| r.url.path() == "/v1/chat/completions").count(), 2, "no second turn");
 }
 
 #[tokio::test]

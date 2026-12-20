@@ -171,13 +171,35 @@ async fn bare(
 }
 
 #[tokio::test]
-async fn a_call_refused_because_nobody_could_ask_is_a_blocker_and_is_not_sent_back() {
-    let answers = vec![write(1, "n.txt"), say("I will carry on with the rest next."), say("never")];
+async fn a_call_refused_because_nobody_could_ask_waits_for_the_person_while_the_rest_is_done() {
+    // Where nobody can answer, the model is sent back to do the rest, told the refused call waits for the person;
+    // said blocked with nothing written since, the turn ends for the person at once (no question, no workaround).
+    let answers = vec![
+        write(1, "n.txt"),
+        say("I will carry on with the rest next."),
+        say("BLOCKED: n.txt waits for the person."),
+        say("never"),
+    ];
     let (out, reqs) = bare(Some(true), true, Mode::Ask, answers, false).await;
     assert!(!out.refused.is_empty(), "the write waited for a decision");
-    assert_eq!(out.unfinished, None);
-    assert_eq!(reqs.len(), 2);
-    assert!(reqs.iter().all(|r| notes_in(r, NOTE).is_empty()));
+    let why = out.unfinished.expect("why");
+    assert!(why.starts_with("stopped because what is left waits for the person: 1 call was refused"), "{why}");
+    assert_eq!(reqs.len(), 3);
+    let note = &notes_in(&reqs[2], NOTE)[0];
+    assert!(
+        note.contains("refused because this run cannot ask the person: write_file n.txt")
+            && note.contains("do not get round them")
+            && note.contains("do the rest of the work"),
+        "{note}"
+    );
+    assert!(reqs.iter().all(|r| notes_in(r, "you said you are blocked").is_empty()), "not questioned");
+    // Sent back to no avail with nothing written: the turn ends for the person, never started afresh.
+    let mut answers = vec![write(1, "n.txt")];
+    answers.extend((0..8).map(|_| say("I will carry on with the rest next.")));
+    let (out, reqs) = bare(Some(true), true, Mode::Ask, answers, false).await;
+    assert!(out.unfinished.expect("why").starts_with("stopped because what is left waits for the person"));
+    assert_eq!(reqs.len(), 7, "the end, five send-backs, and the last end");
+    assert!(reqs.iter().all(|r| notes_in(r, "started afresh").is_empty()));
 }
 
 #[tokio::test]

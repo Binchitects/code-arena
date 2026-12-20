@@ -58,15 +58,40 @@ impl Recovery {
     }
 }
 
-/// The note a fresh start ends with: why it was made, what the turn wrote, what to do differently, and the plan.
-pub fn afresh(why: &str, advice: &str, wrote: &[String], plan_text: &str) -> String {
+/// The note a fresh start ends with: why it was made, what the turn wrote, the calls refused because nobody could
+/// ask (each its tool and subject), what to do differently, and the plan.
+pub fn afresh(why: &str, advice: &str, wrote: &[String], plan_text: &str, refused: &[String]) -> String {
     let files = match wrote.len() {
         0 => "none yet".to_string(),
         n if n > 200 => format!("{}, and {} more", wrote[..200].join(", "), n - 200),
         _ => wrote.join(", "),
     };
+    let refused = match refused.len() {
+        0 => String::new(),
+        _ => format!(" {} {REFUSED_WAIT}", refused_list(refused)),
+    };
     format!(
-        "(Code Arena: this run has nobody to answer and goes on until the work is done, and {why}. So your context was started afresh: what you read and said before is gone from it (the session keeps every message), and the task above stands. Files this turn wrote: {files}. Read them, and look at the workspace, to see where the work stands; do not redo what is done. {advice} Then go on with the next step, with a tool call, until every step is done and checked. If you really cannot go on, begin a line of your answer with \"BLOCKED:\" and say what blocks you.){plan_text}"
+        "(Code Arena: this run has nobody to answer and goes on until the work is done, and {why}. So your context was started afresh: what you read and said before is gone from it (the session keeps every message), and the task above stands. Files this turn wrote: {files}.{refused} Read them, and look at the workspace, to see where the work stands; do not redo what is done. {advice} Then go on with the next step, with a tool call, until every step is done and checked. If you really cannot go on, begin a line of your answer with \"BLOCKED:\" and say what blocks you.){plan_text}"
+    )
+}
+
+/// What is said of calls refused because nobody could ask: they wait for the person, and are not to be got round.
+const REFUSED_WAIT: &str = "They wait for the person, who decides on them after the run: do not try them again, and do not get round them another way; do the rest of the work.";
+
+/// The calls refused because nobody could ask, in a line.
+fn refused_list(refused: &[String]) -> String {
+    let shown: Vec<String> = refused.iter().take(20).map(|r| r.chars().take(200).collect()).collect();
+    let more = refused.len().saturating_sub(shown.len());
+    let more = if more > 0 { format!(", and {more} more") } else { String::new() };
+    format!("Calls refused because this run cannot ask the person: {}{more}.", shown.join("; "))
+}
+
+/// The note that sends the model back while calls wait for the person: the rest of the work is its to do.
+pub fn note_refused(left: Option<&str>, refused: &[String]) -> String {
+    let left = left.map(|l| format!(" Left: {l}")).unwrap_or_default();
+    format!(
+        "(Code Arena: this run has nobody to answer, and it is not done.{left} {} {REFUSED_WAIT} Carry on now with a step that needs none of them, with a tool call, and mark a step that needs one blocked in the plan. If nothing else is left to do, say so in a line that begins with \"BLOCKED:\".)",
+        refused_list(refused)
     )
 }
 
@@ -82,7 +107,7 @@ pub fn quoted(words: &str) -> String {
 /// The note that questions a blocker the model said, once, before it ends the turn.
 pub fn challenge(why: &str) -> String {
     format!(
-        "(Code Arena: you said you are blocked: {why}. This run has nobody to answer, so check it once more before it ends: is it really so? Look again at what failed, and look for another way: another tool, another file, a workaround, a smaller step, or doing without it. If there is one, go on with it now, with a tool call. If you are still blocked, begin a line with \"BLOCKED:\" again and say what you tried.)"
+        "(Code Arena: you said you are blocked: {why}. This run has nobody to answer, so check it once more before it ends: is it really so? Look again at what failed, and look for another way: another tool, another file, a smaller step, or doing without it. A call refused because this run cannot ask the person is not one to get round: it waits for them. If there is another way, go on with it now, with a tool call. If you are still blocked, begin a line with \"BLOCKED:\" again and say what you tried.)"
     )
 }
 
@@ -160,6 +185,14 @@ pub fn why_blocked(why: &str, left: Option<&str>) -> String {
     }
 }
 
+/// Why a turn ended where what is left waits for the person: `n` calls refused because nobody could ask.
+pub fn why_waiting(n: usize) -> String {
+    format!(
+        "stopped because what is left waits for the person: {n} call{} refused because this run cannot ask, and nothing else was done since",
+        if n == 1 { " was" } else { "s were" }
+    )
+}
+
 /// Why a turn ended with work left, as the run reports it.
 pub fn why_stopped(left: Option<&str>, nudges: usize) -> String {
     let what = left
@@ -197,10 +230,16 @@ mod tests {
 
     #[test]
     fn a_fresh_start_says_why_and_lists_the_files_written() {
-        let n = afresh("the model kept repeating itself", "Go another way.", &["a.rs".into(), "b.rs".into()], "");
+        let n = afresh("the model kept repeating itself", "Go another way.", &["a.rs".into(), "b.rs".into()], "", &[]);
         assert!(n.contains("and the model kept repeating itself. So your context"), "{n}");
         assert!(n.contains("Files this turn wrote: a.rs, b.rs.") && n.contains("Go another way."), "{n}");
-        assert!(afresh("x", "", &[], "").contains("wrote: none yet."));
+        assert!(afresh("x", "", &[], "", &[]).contains("wrote: none yet."));
+        let n = afresh("x", "", &[], "", &["run_shell git push".into()]);
+        assert!(
+            n.contains("refused because this run cannot ask the person: run_shell git push.")
+                && n.contains("do not try them again"),
+            "{n}"
+        );
         assert_eq!(quoted(&"é".repeat(2000)).chars().count(), QUOTED + 1);
     }
 

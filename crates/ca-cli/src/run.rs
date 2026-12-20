@@ -472,17 +472,21 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     // A goal met by its check is done, whatever its last turn's words were.
     // A goal met is done, whatever its last turn's words were; one the agent could not carry on (stuck) is not a run
     // that completed. One that used the budget the person set ends as it did (exit 0): the limit was theirs.
+    // One stopped where nobody can answer because its turn ended blocked, or with calls that wait for the person,
+    // ends blocked or needing a decision, as that turn did.
     if args.goal.is_some() && result.is_ok() {
-        match p.goals.get().current.as_ref().map(|g| g.status.as_str()) {
+        let current = p.goals.get().current;
+        match current.as_ref().map(|g| g.status.as_str()) {
             Some(ca_agent::goal::MET) => {
                 unfinished = None;
                 blocked = false;
             }
             Some(ca_agent::goal::STUCK) if unfinished.is_none() => {
-                unfinished = Some(
-                    "stopped because the goal is stuck: the agent did nothing for 3 turns in a row, or did not write down how to check it"
-                        .into(),
-                );
+                let said = current.and_then(|g| g.outcome).map(|o| o.trim_end_matches('.').to_string());
+                unfinished = Some(said.map_or_else(
+                    || "stopped because the goal is stuck: the agent did nothing for 3 turns in a row, or did not write down how to check it".into(),
+                    |o| format!("stopped because the goal is stuck: {o}"),
+                ));
             }
             _ => {}
         }
