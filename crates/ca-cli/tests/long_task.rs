@@ -9,8 +9,9 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use wiremock::matchers::path;
@@ -78,6 +79,39 @@ struct Ask<'a> {
 type Script = Arc<dyn Fn(&Ask) -> Reply + Send + Sync>;
 
 /// A request that asks for a summary (no tool may be called) or is the run's own (a title, say) is not the model's turn.
+/// Runs the command to its end, or kills it when `limit` has passed (the same on every system: no `timeout` program).
+fn run_within(mut c: Command, limit: Duration) -> std::process::Output {
+    let mut child = c.spawn().expect("runs");
+    let mut out = child.stdout.take().expect("stdout");
+    let mut err = child.stderr.take().expect("stderr");
+    let read_out = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = out.read_to_end(&mut v);
+        v
+    });
+    let read_err = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = err.read_to_end(&mut v);
+        v
+    });
+    let end = Instant::now() + limit;
+    let status = loop {
+        if let Some(s) = child.try_wait().expect("waits") {
+            break s;
+        }
+        if Instant::now() >= end {
+            let _ = child.kill();
+            break child.wait().expect("ends");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    std::process::Output {
+        status,
+        stdout: read_out.join().unwrap_or_default(),
+        stderr: read_err.join().unwrap_or_default(),
+    }
+}
+
 fn is_turn(body: &Value) -> bool {
     body["tool_choice"] != "none" && body["tools"].as_array().is_some_and(|t| !t.is_empty())
 }
@@ -306,8 +340,7 @@ async fn run_with(
     }
     std::fs::write(home.path().join("config/settings.json"), settings.to_string()).expect("settings");
     let project = project();
-    let mut c = Command::new("timeout");
-    c.args(["-k", "5", "420"]).arg(env!("CARGO_BIN_EXE_code-arena"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
     c.env("CODE_ARENA_HOME", home.path()).env("NO_COLOR", "1").env("NO_PROXY", "127.0.0.1,localhost");
     for v in ["ARENA_MCP_URL", "CODE_ARENA_MODE"] {
         c.env_remove(v);
@@ -316,14 +349,15 @@ async fn run_with(
     if let How::Goal(goal) = how {
         c.args(["--goal", goal]);
     }
-    let out = c
-        .env("ARENA_URL", "https://arena.example")
+    c.env("ARENA_URL", "https://arena.example")
         .env("ARENA_API_KEY", "sk-test-only")
         .env("ARENA_PROJECT", "p-test")
         .env("ARENA_GATEWAY_URL", url)
         .env("ARENA_MODEL", "qwen")
-        .output()
-        .expect("runs");
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = run_within(c, Duration::from_secs(420));
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     let json = stdout.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()).unwrap_or(Value::Null);

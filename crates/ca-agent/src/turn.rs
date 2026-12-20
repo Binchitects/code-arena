@@ -2398,7 +2398,7 @@ impl Agent {
             let dir = root.join(".code-arena");
             let file = dir.join(format!("{label}.md"));
             let kept = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, text)).is_ok();
-            let shown = file.strip_prefix(&root).unwrap_or(&file).display().to_string();
+            let shown = file.strip_prefix(&root).unwrap_or(&file).display().to_string().replace('\\', "/");
             if kept {
                 format!("{start}\n(Cut here: the message has {n} characters; the whole of it is in {shown}: read it.)")
             } else {
