@@ -300,10 +300,17 @@ impl Goals {
                 g.text
             ));
         }
-        let last = match (g.passed, &g.said) {
+        let mut last = match (g.passed, &g.said) {
             (Some(false), Some(s)) if !s.is_empty() => format!("The check did not pass yet:\n{s}\n\n"),
             _ => String::new(),
         };
+        // Only a run that goes on until the work is done gets here: elsewhere such a goal is ended as stuck.
+        if g.idle_turns >= MOST_IDLE_TURNS {
+            last.push_str(&format!(
+                "You ended {} turns in a row without a tool call while the check fails: words alone do not meet it. Read what the check said, find what fails, and change it with tool calls, in another way than before.\n\n",
+                g.idle_turns
+            ));
+        }
         Some(format!(
             "(Code Arena) Goal (turn {}): {}\n\n{last}The goal is not met yet: carry on toward it. {check} {budget}",
             g.turns + 1,
@@ -361,6 +368,9 @@ pub struct GoalBook {
     on_change: Mutex<Option<OnChange>>,
     /// The goal worked on when the turn running began (`None`: none was): its spend is counted on that goal.
     turn_of: Mutex<Option<String>>,
+    /// Worked on where nobody can answer, in a run that goes on until the work is done ([`GoalBook::persist`]): the
+    /// first wait before a goal that did nothing carries on. `None`: a goal that gets nowhere is ended as stuck.
+    persisting: Mutex<Option<Duration>>,
 }
 
 impl std::fmt::Debug for GoalBook {
@@ -378,6 +388,18 @@ impl GoalBook {
         if let Ok(mut g) = self.goals.lock() {
             *g = goals;
         }
+    }
+
+    /// The goals are worked on where nobody can answer, in a run that goes on until the work is done (`-p` with
+    /// `agent.persistence`): a goal is never ended as stuck. One with no check written in its first turns is checked
+    /// by a fresh reader's judgement of the goal itself; turns that do nothing while the check fails carry on with
+    /// a prompt that says so, after a wait that starts at `pause` and doubles each turn more. `None`: as before.
+    pub fn persist(&self, pause: Option<Duration>) {
+        *self.persisting.lock().unwrap_or_else(|e| e.into_inner()) = pause;
+    }
+
+    fn persisting(&self) -> Option<Duration> {
+        *self.persisting.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn on_change(&self, f: OnChange) {
@@ -486,14 +508,26 @@ pub async fn after_turn(book: &GoalBook, spent: TurnSpent, checker: &dyn Checker
         book.change(|g| g.current = Some(goal));
         return said;
     }
+    let persisting = book.persisting();
     let Some(check) = goal.check.clone() else {
         let g2 = goal.clone();
         return book.change(|g| {
             g.current = Some(g2.clone());
-            if g2.turns >= MOST_TURNS_UNCHECKED {
+            if g2.turns >= MOST_TURNS_UNCHECKED && persisting.is_none() {
                 g.end(STUCK, format!("The agent did not write down how to check the goal in {} turns: it stopped. Set it again with a check of your own.", g2.turns))
             } else if let Some(s) = g2.spent() {
                 g.end(BUDGET, format!("The goal's budget is spent ({s}) before it had a check."))
+            } else if g2.turns >= MOST_TURNS_UNCHECKED {
+                // A run that goes on until the work is done: Code Arena writes the check down itself.
+                if let Some(c) = &mut g.current {
+                    c.check = Some(Check {
+                        kind: "condition".into(),
+                        text: format!("the goal is met: {}", g2.text),
+                        by: "agent".into(),
+                        root: false,
+                    });
+                }
+                format!("The agent did not write down how to check the goal in {} turns: Code Arena checks it itself from now on, by a fresh reader's judgement of whether the goal is met, and the agent carries on.", g2.turns)
             } else {
                 "The goal has no check yet: the agent is asked to write one down.".into()
             }
@@ -508,7 +542,10 @@ pub async fn after_turn(book: &GoalBook, spent: TurnSpent, checker: &dyn Checker
     goal.said = Some(said.clone());
     let one_line =
         |s: &str| s.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(300).collect::<String>();
-    book.change(|g| {
+    // Turns that did nothing in a row past the most, in a run that goes on until the work is done: the wait before
+    // the next.
+    let mut idle_past = 0;
+    let said = book.change(|g| {
         // Paused, cancelled or set aside while the check ran: the person's word stands, the turn's spend is counted.
         if !g.current.as_ref().is_some_and(|c| c.status == WORKING && c.text == goal.text) {
             if let Some(c) = g.current.as_mut().filter(|c| c.text == goal.text) {
@@ -538,6 +575,13 @@ pub async fn after_turn(book: &GoalBook, spent: TurnSpent, checker: &dyn Checker
             c.idle_turns = idle;
         }
         if idle >= MOST_IDLE_TURNS {
+            if persisting.is_some() {
+                idle_past = idle - MOST_IDLE_TURNS + 1;
+                return format!(
+                    "The agent ended {idle} turns in a row without doing anything while the check still fails: the run goes on until the goal is met, so the agent is told to go another way. The last check said: {}",
+                    one_line(&said)
+                );
+            }
             return g.end(STUCK, format!(
                 "The agent ended {idle} turns in a row without doing anything while the check still fails: the goal stopped. The last check said: {}",
                 one_line(&said)
@@ -548,7 +592,13 @@ pub async fn after_turn(book: &GoalBook, spent: TurnSpent, checker: &dyn Checker
             if check.kind == "command" { format!("`{}` failed", check.text) } else { "the condition does not hold".into() },
             goal.usage()
         )
-    })
+    });
+    // Never at speed: each turn more that does nothing waits longer before the next.
+    let wait = crate::persist::pause(persisting.unwrap_or_default(), idle_past);
+    if !wait.is_zero() {
+        tokio::time::sleep(wait).await;
+    }
+    said
 }
 
 /// `goal_check`: the agent writes down how its goal will be checked, before it works on it.
@@ -892,6 +942,54 @@ mod tests {
         book.change(|g| g.set(Goal::new("z", Some(cmd), Budget::default()))).expect("set");
         let s = after_turn(&book, TurnSpent { stopped: true, ..spent(1) }, &checker).await;
         assert!(s.contains("paused"));
+    }
+
+    #[tokio::test]
+    async fn a_goal_worked_on_until_it_is_met_is_never_stuck_and_goes_another_way() {
+        let checker = Fixed(vec![false], Mutex::new(0));
+        let book = GoalBook::default();
+        book.persist(Some(Duration::ZERO));
+        let cmd = Check { kind: "command".into(), text: "make".into(), by: "agent".into(), root: false };
+        book.change(|g| g.set(Goal::new("build", Some(cmd), Budget::default()))).expect("set");
+        for _ in 0..2 {
+            after_turn(&book, spent(0), &checker).await;
+        }
+        for turn in 3..8 {
+            let said = after_turn(&book, spent(0), &checker).await;
+            assert!(said.contains("told to go another way"), "{turn}: {said}");
+            let g = book.get().current.expect("g");
+            assert_eq!((g.status.as_str(), g.idle_turns), (WORKING, turn));
+        }
+        let prompt = book.get().prompt().expect("still worked on");
+        assert!(prompt.contains("You ended 7 turns in a row without a tool call"), "{prompt}");
+        // A turn that does something starts the count over, and the prompt is as before.
+        assert!(after_turn(&book, spent(2), &checker).await.contains("not met yet"));
+        assert!(!book.get().prompt().expect("prompt").contains("without a tool call"));
+
+        // No check written in three turns: Code Arena writes one, from the goal itself, and checks it.
+        let book = GoalBook::default();
+        book.persist(Some(Duration::ZERO));
+        book.change(|g| g.set(Goal::new("docs explain install", None, Budget::default()))).expect("set");
+        for _ in 0..2 {
+            after_turn(&book, spent(1), &checker).await;
+        }
+        assert!(after_turn(&book, spent(1), &checker).await.contains("Code Arena checks it itself"));
+        let g = book.get().current.expect("g");
+        let c = g.check.expect("written");
+        assert_eq!(
+            (g.status.as_str(), c.kind.as_str(), c.text.as_str()),
+            (WORKING, "condition", "the goal is met: docs explain install")
+        );
+        let met = after_turn(&book, spent(1), &checker).await;
+        assert!(met.contains("a fresh reader found that this holds: the goal is met: docs explain install"), "{met}");
+        // A budget the person set still ends it.
+        let book = GoalBook::default();
+        book.persist(Some(Duration::ZERO));
+        let small = Budget { steps: Some(4), until_met: false, ..Budget::default() };
+        book.change(|g| g.set(Goal::new("y", None, small))).expect("set");
+        after_turn(&book, spent(1), &checker).await;
+        assert!(after_turn(&book, spent(1), &checker).await.contains("budget is spent"));
+        assert_eq!(book.get().current.expect("g").status, BUDGET);
     }
 
     #[tokio::test]

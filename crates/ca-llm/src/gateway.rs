@@ -36,6 +36,24 @@ pub enum LlmError {
     /// A key past its limit (429), and how long to wait before asking again.
     #[error("{message}")]
     TooMany { message: String, again: Duration },
+    /// The gateway stayed away, limited or overloaded past its tries and waits, or its line stayed full: a failure
+    /// that time may cure, said as it is.
+    #[error("{0}")]
+    Away(String),
+}
+
+impl LlmError {
+    /// Whether waiting longer may cure it: the gateway away, limited or overloaded past its tries and waits, its
+    /// line full, an answer that stalled, a connection that failed or timed out, a server's error. Not a key or a
+    /// request refused (401, 400, 403, 404), a certificate, the window, the safeguards: those come again.
+    pub fn passes_with_time(&self) -> bool {
+        match self {
+            LlmError::Away(_) | LlmError::Stalled(_) | LlmError::TooMany { .. } => true,
+            LlmError::Net(e) => matches!(e, ca_net::NetError::Timeout { .. } | ca_net::NetError::Connect { .. }),
+            LlmError::Status { status, .. } => matches!(status, 408 | 429 | 500..=599),
+            _ => false,
+        }
+    }
 }
 
 /// A model as the gateway describes it (`/v1/model/info`, when it shares it).
@@ -576,7 +594,7 @@ impl Gateway {
                     let since = *waiting_since.get_or_insert_with(tokio::time::Instant::now);
                     if since.elapsed() >= LINE_WAIT {
                         // A limit: not asked of another model.
-                        return Err(Failed { error: LlmError::Refused(message), another: Another::No });
+                        return Err(Failed { error: LlmError::Away(message), another: Another::No });
                     }
                     if last_said.is_none_or(|t| t.elapsed() >= Duration::from_secs(120)) {
                         sink.notice(&format!(
@@ -603,7 +621,7 @@ impl Gateway {
                         if tries >= self.retries {
                             if waited >= self.outage_wait {
                                 let error =
-                                    LlmError::Refused(format!("{why}, and still after waiting {} s", waited.as_secs()));
+                                    LlmError::Away(format!("{why}, and still after waiting {} s", waited.as_secs()));
                                 return Err(Failed { error, another });
                             }
                             // Not past the end of the wait, and never at once again and again (`Retry-After: 0`).
@@ -618,7 +636,7 @@ impl Gateway {
                         ));
                     } else {
                         if counted >= self.retries {
-                            let error = LlmError::Refused(format!("{why}, and still after {} tries", self.retries));
+                            let error = LlmError::Away(format!("{why}, and still after {} tries", self.retries));
                             return Err(Failed { error, another });
                         }
                         counted += 1;
@@ -2019,7 +2037,9 @@ mod tests {
         let (mut g, slept) = unwaiting("http://127.0.0.1:9");
         g.outage_wait = Duration::from_secs(600);
         let mut sink = Collect::default();
-        let e = g.complete(&ask(), &mut sink).await.expect_err("never back").to_string();
+        let e = g.complete(&ask(), &mut sink).await.expect_err("never back");
+        assert!(e.passes_with_time(), "a run that persists waits longer still: {e:?}");
+        let e = e.to_string();
         assert!(
             e.starts_with("the gateway could not be reached (") && e.ends_with(", and still after waiting 600 s"),
             "{e}"
@@ -2027,6 +2047,18 @@ mod tests {
         let total: Duration = slept.lock().expect("slept").iter().sum();
         assert_eq!(total.as_secs(), 600);
         assert!(sink.notices.iter().all(|n| n.contains("waiting for the gateway")), "{:?}", sink.notices);
+    }
+
+    #[test]
+    fn only_a_failure_that_time_may_cure_passes_with_time() {
+        let status = |status| LlmError::Status { status, message: "m".into() };
+        for e in [LlmError::Away("away".into()), LlmError::Stalled(900), status(503), status(429), status(408)] {
+            assert!(e.passes_with_time(), "{e:?}");
+        }
+        let refused = LlmError::Refused("Arena's safeguards refused the request".into());
+        for e in [LlmError::Key, refused, status(400), status(403), LlmError::Parse("bad".into())] {
+            assert!(!e.passes_with_time(), "{e:?}");
+        }
     }
 
     #[tokio::test]

@@ -112,6 +112,32 @@ impl Found {
         }
     }
 
+    /// What the model reads of it in a run that goes on until the work is done ([`crate::persist`]): there the last
+    /// level does not end the turn, the model's context is started afresh after its answer.
+    pub fn note_going_on(&self) -> String {
+        let what = &self.what;
+        match self.level {
+            Level::Note => self.note(),
+            Level::Stronger => format!(
+                "(Code Arena: you are still repeating yourself: {what}. Stop doing this: read what it gave, change what you do (look at other files, run a smaller check), or say what blocks you. Once more and your context is started afresh.)"
+            ),
+            Level::Stop => format!(
+                "(Code Arena: you kept repeating yourself after two notes: {what}. Call no tool now: say what you tried, what it gave, and what you will do differently. Your context is then started afresh with the task, the plan and the files written, and the work goes on another way.)"
+            ),
+        }
+    }
+
+    /// What the person is told in a run that goes on until the work is done.
+    pub fn notice_going_on(&self) -> String {
+        match self.level {
+            Level::Stop => format!(
+                "The model kept repeating itself ({}): it is asked what it tried, and its context is then started afresh.",
+                self.what
+            ),
+            _ => self.notice(),
+        }
+    }
+
     /// What the person is told.
     pub fn notice(&self) -> String {
         match self.level {

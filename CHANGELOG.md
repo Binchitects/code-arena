@@ -28,6 +28,18 @@ Sections used:
   outage (`agent.outageWait`, now one hour for each request), carries a cut answer on up to 40 times and tells the
   model again, up to 4 times, of a call cut in the same place; a resumed session is told what its plan has left. See
   `docs/long-tasks.md`. The notes sent to the model are new text and need a live gateway check before release.
+- **A run with nobody to answer does not give up on its own while work is left.** Where `-p` (and a goal's run) used
+  to end `unfinished` (sent back five times with no tool call, or a hundred in a turn; an answer still cut after 40
+  carries; a call cut four times in the same place; the repeat guard's last word; a window still refused after
+  compacting), the model's context is now started afresh with the task, the plan and the files the turn wrote, told
+  why and what to do differently, and the run goes on. A provider still away after `agent.outageWait` (or its line
+  still full, an answer stalled, a connection lost) is waited for again, the wait doubling from 2 s to 10 minutes. A
+  `BLOCKED:` is questioned once ("check again, find another way") and ends the turn only when said again. A goal is
+  no longer ended as stuck: one with no check after three turns is checked by a fresh reader's judgement of the goal
+  itself, and turns that do nothing carry on, told so, each waiting longer. Recoveries in a row with no file written
+  wait longer each time. What still ends a run: `--max-turns`, `--max-seconds`, a goal's budget, Stop or Ctrl+C, a
+  call that needs a decision nobody can give, a refusal waiting cannot cure (a key, a bad request), and a window
+  refused again right after a fresh start. A chat, a sub-agent, a loop and `agent.persistence: false` are as before.
 - **Code Arena installs with the package tools people already know.** `winget install Binchitects.CodeArena`
   (Windows), `apt install code-arena` from a signed apt repository (Debian, Ubuntu), `dnf install code-arena` (Fedora,
   RHEL family), `brew install binchitects/tap/code-arena` (macOS, Linux), `scoop install code-arena` and
@@ -57,13 +69,15 @@ Sections used:
 
 ### :bug: Bugs fixed
 
-- **A file bigger than the window is no longer read round and round.** In a 32k window a model told to build a
-  database engine from a 1,250-line check file read that file about 360 times, with 6 files written in 4 hours: older
-  reads are cleared as new ones come in, so it could not hold the file and read it again to find what it let go.
-  The first page of a file that takes more than three reads now says to work through it in parts, and lines read
-  again three times with nothing written or run since are met with a note (up to four a turn, never ending the turn)
-  that says where to put what the model takes from the file. Paths named two ways (`verify.py` and its whole path)
-  count as one file when reads are cleared.
+- **A model that reads a file bigger than the window again and again is told to take notes.** In a 32k window a
+  model told to build a database engine from a 1,250-line check file read that file about 360 times, with 6 files
+  written in 4 hours: older reads are cleared as new ones come in, so it could not hold the file and read it again to
+  find what it let go. The first page of a file that takes more than three reads now says to work through it in
+  parts, and lines read again three times with nothing written or run since are met with a note (up to four a turn,
+  never ending the turn) that says where to put what the model takes from the file; a file the turn wrote itself (its
+  notes) draws no such note. The live run after this change still passed none of the 97 checks: the notes are told,
+  not yet shown to help. Paths named two ways (`verify.py` and its whole path) count as one file when reads are
+  cleared.
 - **A schedule's power condition reads Windows and Linux as they report.** Win32_Battery status 1, 4 and 5 are the
   battery, 2, 3, 6, 7, 8, 9 and 11 are AC, and 10 or any other number is not known; a Linux battery that says
   `Unknown` with no mains supply online is not known (it was AC). Calendar windows and holidays always skip; `wait`

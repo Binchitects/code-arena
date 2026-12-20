@@ -665,6 +665,19 @@ impl Agent {
         let persists = self.persist.unwrap_or(false);
         let nobody = self.gateway.is_unattended();
         let (mut nudges, mut nudged_total, mut cuts) = (0usize, 0usize, 0usize);
+        // Where nobody can answer, a run that persists does not give up on its own while work is left: where a chat's
+        // turn would end, it recovers ([`crate::persist`]).
+        let endless = persists && nobody;
+        let mut recovery = crate::persist::Recovery::default();
+        // The person's words of this turn, kept for a fresh start: its message, and those sent while it worked.
+        let mut asked = vec![asked_words(text)];
+        // Files written by the turn's calls, counted each time; requests failed in a row and waited for; the writes
+        // when a blocker was questioned; a fresh start made for room since the last request that went through.
+        let (mut writes, mut waits) = (0usize, 0u32);
+        let mut challenged_at: Option<usize> = None;
+        let mut room_restarted = false;
+        // What the model repeated, when the repeat guard asked its last word.
+        let mut repeated = String::new();
         // The window refused the last request, or the engine's shared cache was full for it.
         let mut overflowed = false;
         let mut shared_waited = false;
@@ -702,6 +715,9 @@ impl Agent {
                 };
                 for text in waiting {
                     events.notice(&format!("› {text}  (sent while it worked)"));
+                    if endless {
+                        asked.push(asked_words(&text));
+                    }
                     self.add(Message::user(text), false);
                 }
             }
@@ -815,6 +831,17 @@ impl Agent {
                     self.make_room(events, true, &mut pressure, None).await;
                     continue;
                 }
+                // Refused again after compacting, in a run that goes on until the work is done: the model's context
+                // starts afresh, the task, the plan and the files written kept. Refused again straight after that,
+                // nothing left to drop would make room (the instructions and the tools alone): the turn ends.
+                Err(LlmError::ContextOverflow { message, .. }) if endless && !room_restarted => {
+                    room_restarted = true;
+                    let why = format!("the window refused the request even after compacting ({message})");
+                    let advice = "Keep what you read small: read long files in parts (offset and limit), put what you need from them in a notes file, and keep command output short.";
+                    self.start_afresh(events, &mut recovery, writes, &asked, &out.wrote, &why, advice).await;
+                    (watch, sweep) = Default::default();
+                    continue;
+                }
                 Err(LlmError::Refused(m))
                     if !plain_tried && m.contains("safeguards refused") && self.plain_summary_note() =>
                 {
@@ -824,12 +851,27 @@ impl Agent {
                     );
                     continue;
                 }
+                // A provider that stays away past the gateway's own waits (`agent.outageWait`), its line full, an
+                // answer that stalled, a connection lost: a run that goes on until the work is done waits on, longer
+                // each time, and asks again. A refusal that waiting does not cure (a key, a bad request) ends it.
+                Err(e) if endless && e.passes_with_time() => {
+                    waits += 1;
+                    let wait = crate::persist::pause(self.gateway.retry_delay, waits.saturating_add(1));
+                    events.notice(&format!(
+                        "The request failed ({e}): the run goes on until the work is done, so it waits {} s and asks again ({waits} in a row; Stop or Ctrl+C ends it).",
+                        wait.as_secs_f64().ceil() as u64
+                    ));
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
                 r => r?,
             };
             // Asked well: a refusal later in the turn is compacted, or waited out, again.
             overflowed = false;
             shared_waited = false;
             plain_tried = false;
+            waits = 0;
+            room_restarted = false;
             // A routed model counts its own tokens: nothing is learned of the session's from them.
             if request.routed_from.is_none() {
                 self.window.learn(chars, c.usage.prompt);
@@ -870,6 +912,7 @@ impl Agent {
                     let key = (cut.name.clone(), cut.arguments.chars().take(400).collect::<String>());
                     if !whole.is_empty() {
                         let ran = self.run_calls(whole, events, &mut out).await;
+                        writes += ran.iter().filter(|r| r.wrote).count();
                         keep.step(&ran);
                         for r in &ran {
                             tracker.call(&r.name, &r.paths);
@@ -883,7 +926,20 @@ impl Agent {
                             Message::tool(cut.id.clone(), "Cut off again in the same place: it did not run."),
                             false,
                         );
-                        return Err(TurnError::Cut(cut.name.clone()));
+                        if !endless {
+                            return Err(TurnError::Cut(cut.name.clone()));
+                        }
+                        // A run that goes on until the work is done starts the model afresh, told to write in much
+                        // smaller parts.
+                        let why = format!(
+                            "your {} call was cut off at the limit of one answer {cuts} times in the same place",
+                            cut.name
+                        );
+                        let advice = "Write in much smaller parts, each far within one answer: a long file as write_file of its first 100 lines or so, then write_file with append: true for each next part; a long command as a script file written in such parts.";
+                        self.start_afresh(events, &mut recovery, writes, &asked, &out.wrote, &why, advice).await;
+                        (watch, sweep) = Default::default();
+                        (cuts, last_cut) = (0, None);
+                        continue;
                     }
                     last_cut = Some(key);
                     let n = cut.arguments.chars().count();
@@ -903,6 +959,7 @@ impl Agent {
                     continue;
                 }
                 let ran = self.run_calls(&calls, events, &mut out).await;
+                writes += ran.iter().filter(|r| r.wrote).count();
                 keep.step(&ran);
                 for r in &ran {
                     tracker.call(&r.name, &r.paths);
@@ -910,11 +967,19 @@ impl Agent {
                 // The same calls again and again, two in turn, or a command failing again with nothing changed: the
                 // model is told, three times at most, and the third time it answers with no tool and the turn ends.
                 if let Some(found) = watch.step(self.made_by(&calls, answer_at, &ran)) {
-                    events.notice(&found.notice());
-                    self.note(found.note());
+                    if endless {
+                        events.notice(&found.notice_going_on());
+                        self.note(found.note_going_on());
+                    } else {
+                        events.notice(&found.notice());
+                        self.note(found.note());
+                    }
                     stopping = found.level == crate::repeats::Level::Stop;
+                    if stopping {
+                        repeated.clone_from(&found.what);
+                    }
                 }
-                let (reads, changed) = self.read_lines_of(&calls, answer_at, &ran);
+                let (reads, changed) = self.read_lines_of(&calls, answer_at, &ran, &out.wrote);
                 if let Some(found) = sweep.step(&reads, changed) {
                     events.notice(&found.notice());
                     self.note(found.note());
@@ -938,6 +1003,22 @@ impl Agent {
                 continue;
             }
             answer_on(&mut out.answer, &words, &mut apart);
+            // The answer it was asked for after repeating itself, in a run that goes on until the work is done: the
+            // model's context starts afresh with what it said of it (a blocker it names is questioned below).
+            if stopping && endless {
+                stopping = false;
+                if crate::persist::blocked(&words).is_none() {
+                    let why = format!("you kept repeating yourself ({repeated})");
+                    let advice = format!(
+                        "What you said of it then: \"{}\". Do not do the same again: go another way (other files, a smaller check, another tool, the code written differently).",
+                        crate::persist::quoted(&words)
+                    );
+                    self.start_afresh(events, &mut recovery, writes, &asked, &out.wrote, &why, &advice).await;
+                    (watch, sweep) = Default::default();
+                    apart = true;
+                    continue;
+                }
+            }
             // The answer it was asked for after repeating itself: the turn ends with it.
             if stopping {
                 out.unfinished = Some(
@@ -949,6 +1030,17 @@ impl Agent {
             }
             // A model that cannot go on says so (`BLOCKED:`): that is a real end, with its words.
             if persists && let Some(why) = crate::persist::blocked(&words) {
+                // Where nobody can answer, a blocker is questioned once before it is believed; again after the turn
+                // has written something since.
+                if endless && challenged_at.is_none_or(|at| writes > at) {
+                    challenged_at = Some(writes);
+                    events.notice(&format!(
+                        "The model says it is blocked ({why}): it is asked to check once more and look for another way."
+                    ));
+                    self.note(crate::persist::challenge(why));
+                    apart = true;
+                    continue;
+                }
                 let list = self.checklist_to_keep();
                 let left = keep.engaged().then(|| crate::persist::left(&self.ctx.plan.get(), list.as_ref())).flatten();
                 out.blocked = true;
@@ -956,6 +1048,17 @@ impl Agent {
                 events.notice(&format!("The turn ends at a blocker: {why}"));
                 out.refused = std::mem::take(&mut self.refused);
                 return Ok(out);
+            }
+            // Still cut after the carries, in a run that goes on until the work is done: the model starts afresh, told
+            // to keep its answers short and put long text in files.
+            if endless && matches!(finish, Finish::Length | Finish::Dropped) {
+                let why = format!("your answer was cut off at the limit of one answer {carried} times in a row");
+                let advice = "Keep each answer short: put long text and code in files with write_file, in parts (append: true for each part after the first), and say only what was done.";
+                self.start_afresh(events, &mut recovery, writes, &asked, &out.wrote, &why, advice).await;
+                (watch, sweep) = Default::default();
+                carried = 0;
+                apart = true;
+                continue;
             }
             // A plan proposed in this turn: grounded in Core Intel, and read again before the person's review.
             if self.read_plan_again(&plan_at_start, events).await {
@@ -1019,6 +1122,29 @@ impl Agent {
                             crate::persist::MOST_NUDGES
                         ));
                         self.note(crate::persist::note(left.as_deref(), nobody));
+                        apart = true;
+                        continue;
+                    }
+                    // Sent back five times in a row (or a hundred in the turn) to no avail, where nobody can answer: the
+                    // model starts afresh rather than being told the same again, and is shown how to end a step it
+                    // cannot do.
+                    if endless {
+                        let what = left.as_deref().map_or_else(
+                            || "your last words said you go on".to_string(),
+                            |l| l.trim_end_matches('.').to_string(),
+                        );
+                        let times = if nudges >= crate::persist::MOST_NUDGES {
+                            format!("{nudges} times in a row")
+                        } else {
+                            format!("{nudged_total} times since you were last started afresh")
+                        };
+                        let why = format!(
+                            "you ended your turn {times} after being sent back to work, with no tool call, while work is left ({what})"
+                        );
+                        let advice = "Do the next step now with a tool call. A step that is done is marked done in the plan; one that truly cannot be done is marked blocked there, with why.";
+                        self.start_afresh(events, &mut recovery, writes, &asked, &out.wrote, &why, advice).await;
+                        (watch, sweep) = Default::default();
+                        (nudges, nudged_total) = (0, 0);
                         apart = true;
                         continue;
                     }
@@ -2075,13 +2201,63 @@ impl Agent {
         true
     }
 
+    /// A run that goes on until the work is done, at a point where a chat's turn would end: after the wait that
+    /// recoveries in a row with nothing written take, the model's context is started afresh
+    /// ([`Agent::restart_context`]) with why, and what to do differently.
+    #[allow(clippy::too_many_arguments)]
+    async fn start_afresh(
+        &mut self,
+        events: &mut dyn Events,
+        recovery: &mut crate::persist::Recovery,
+        writes: usize,
+        asked: &[String],
+        wrote: &[PathBuf],
+        why: &str,
+        advice: &str,
+    ) {
+        let (n, wait) = recovery.next(writes, self.gateway.retry_delay);
+        if !wait.is_zero() {
+            events.notice(&format!(
+                "Recovery {n} in a row with no file written between: the run waits {} s first (Stop or Ctrl+C ends it).",
+                wait.as_secs_f64().ceil() as u64
+            ));
+            tokio::time::sleep(wait).await;
+        }
+        let said = why.strip_prefix("you ").map_or_else(|| why.to_string(), |w| format!("the model {w}"));
+        events.notice(&format!(
+            "The run goes on until the work is done: {said}. The model's context is started afresh with the task, the plan and the files written, and it is told to go another way."
+        ));
+        self.restart_context(asked, wrote, why, advice);
+    }
+
+    /// What the model reads made new: the session's opening notes, the person's words of the turn (`asked`), and a
+    /// note of why, the files the turn wrote and the plan. Only what the model reads changes; the session keeps every
+    /// message.
+    fn restart_context(&mut self, asked: &[String], wrote: &[PathBuf], why: &str, advice: &str) {
+        let plan_text = self.plan_text();
+        let root = self.ctx.workspace.root().to_path_buf();
+        let files: Vec<String> =
+            wrote.iter().map(|p| p.strip_prefix(&root).unwrap_or(p).display().to_string()).collect();
+        self.history.clear();
+        self.notes.clear();
+        self.plain_summary = None;
+        self.nothing_older_said = false;
+        self.say_opening_again(&[]);
+        for a in asked {
+            self.history.push(Message::user(a.clone()));
+            self.notes.push(false);
+        }
+        self.note(crate::persist::afresh(why, advice, &files, &plan_text));
+    }
+
     /// The lines of files a step read (each file as the workspace names it, and as the model named it), and whether
-    /// the step changed anything: a file written, or a command run.
+    /// the step changed anything: a file written, or a command run. Files in `wrote` (the turn's own) are left out.
     fn read_lines_of(
         &self,
         calls: &[ToolCall],
         answer_at: usize,
         ran: &[crate::keep_plan::Ran],
+        wrote: &[PathBuf],
     ) -> (Vec<crate::sweep::Read>, bool) {
         let changed = calls.iter().any(|c| c.name == "run_shell") || ran.iter().any(|r| r.wrote);
         let reads = calls
@@ -2090,6 +2266,10 @@ impl Agent {
             .filter_map(|c| {
                 let shown = call_path(&c.arguments)?;
                 let real = self.ctx.workspace.resolve(&shown).ok()?;
+                // A file the turn wrote itself (its notes, its code) is the model's own to read as often as it needs.
+                if wrote.contains(&real) {
+                    return None;
+                }
                 let result = self
                     .history
                     .iter()

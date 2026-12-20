@@ -1,6 +1,7 @@
 //! A run that persists (a run nobody answers) is sent back to its work when it ends with words while the plan has
-//! steps open, or says it goes on; at most five times in a row with no tool call, and then the turn ends and says
-//! why. A chat is not sent back unless it asks to be. A `BLOCKED:` line is a real blocker.
+//! steps open, or says it goes on; in a chat at most five times in a row with no tool call, and then the turn ends and
+//! says why (where nobody answers it then starts afresh: `tests/endless.rs`). A chat is not sent back unless it asks
+//! to be. A `BLOCKED:` line is a real blocker, questioned once where nobody answers.
 
 mod common;
 
@@ -35,11 +36,22 @@ async fn run(
     persist: Option<bool>,
     answers: Vec<String>,
 ) -> (ca_agent::TurnOutcome, Vec<serde_json::Value>, tempfile::TempDir) {
+    run_as(persist, true, answers).await
+}
+
+async fn run_as(
+    persist: Option<bool>,
+    unattended: bool,
+    answers: Vec<String>,
+) -> (ca_agent::TurnOutcome, Vec<serde_json::Value>, tempfile::TempDir) {
     let d = tempfile::tempdir().expect("temp");
     let (server, seen) = model(answers, "unused").await;
     let mut a = agent(&server, d.path(), tools(), ca_agent::Window::default(), Mode::Yolo, "sys");
     a.persist = persist;
-    a.gateway.unattended();
+    if unattended {
+        a.gateway.unattended();
+    }
+    a.gateway.retry_delay = std::time::Duration::ZERO;
     let out = a.turn("Make a.txt, b.txt and c.txt.", &mut Quiet).await.expect("turn");
     (out, main_requests(&seen), d)
 }
@@ -82,10 +94,10 @@ async fn a_chat_is_not_sent_back_and_off_is_off() {
 }
 
 #[tokio::test]
-async fn a_model_that_will_not_go_on_is_sent_back_five_times_and_the_turn_says_why() {
+async fn in_a_chat_a_model_that_will_not_go_on_is_sent_back_five_times_and_the_turn_says_why() {
     let mut answers = vec![plan(), write(2, "a.txt")];
     answers.extend((0..8).map(|_| say("I will carry on with b.txt next.")));
-    let (out, reqs, _d) = run(Some(true), answers).await;
+    let (out, reqs, _d) = run_as(Some(true), false, answers).await;
     let why = out.unfinished.expect("it says why");
     assert!(why.starts_with("stopped because the model ended its turn 5 times in a row"), "{why}");
     assert!(why.contains("Make b.txt"), "it says what is left: {why}");
@@ -101,21 +113,28 @@ async fn a_tool_call_between_the_nudges_clears_the_count() {
         answers.push(write(10 + i, &format!("f{i}.txt")));
     }
     answers.push(say("BLOCKED: the disk is full."));
+    // Questioned once; said again, it is believed.
+    answers.push(say("BLOCKED: the disk is still full."));
     let (out, _reqs, _d) = run(Some(true), answers).await;
     assert!(out.blocked && out.unfinished.is_some(), "a blocker said is an end that says why");
     assert!(out.answer.contains("BLOCKED: the disk is full."));
 }
 
 #[tokio::test]
-async fn a_blocker_ends_the_turn_with_its_words_at_once() {
-    let (out, reqs, _d) =
-        run(Some(true), vec![plan(), write(2, "a.txt"), say("BLOCKED: I have no way to make b.txt."), say("never")])
-            .await;
+async fn a_blocker_said_again_after_it_was_questioned_ends_the_turn_with_its_words() {
+    let answers = vec![
+        plan(),
+        write(2, "a.txt"),
+        say("BLOCKED: I have no way to make b.txt."),
+        say("BLOCKED: still no way to make b.txt."),
+        say("never"),
+    ];
+    let (out, reqs, _d) = run(Some(true), answers).await;
     assert!(out.blocked);
     let why = out.unfinished.expect("a blocker is not a completed run");
-    assert!(why.starts_with("stopped at a blocker the model reported: I have no way to make b.txt"), "{why}");
+    assert!(why.starts_with("stopped at a blocker the model reported: still no way to make b.txt"), "{why}");
     assert!(why.contains("left:") && why.contains("Make b.txt"), "{why}");
-    assert_eq!(reqs.len(), 3);
+    assert_eq!(reqs.len(), 4);
 }
 
 #[tokio::test]

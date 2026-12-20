@@ -54,3 +54,26 @@ async fn a_write_between_the_reads_keeps_the_count_from_building() {
     let reqs = main_requests(&seen);
     assert!(notes_in(reqs.last().expect("last"), NOTE).is_empty());
 }
+
+#[tokio::test]
+async fn a_file_the_turn_wrote_itself_is_read_as_often_as_it_needs_with_no_note() {
+    let d = rows();
+    let notes = |n: usize| call(n, "read_file", json!({"path": "notes.md", "offset": 1, "limit": 10 + n}));
+    let mut answers =
+        vec![call(1, "write_file", json!({"path": "notes.md", "content": "row 1 is first\nrow 40 is last\n"}))];
+    answers.extend((2..8).map(notes));
+    answers.push(say("Done."));
+    let (server, seen) = model(answers, "unused").await;
+    let mut a = agent(&server, d.path(), file_tools(), ca_agent::Window::default(), Mode::Yolo, "sys");
+    a.turn("Keep notes on rows.txt and use them.", &mut Quiet).await.expect("turn");
+    let reqs = main_requests(&seen);
+    assert_eq!(reqs.len(), 8);
+    assert!(reqs.iter().all(|r| notes_in(r, NOTE).is_empty()), "the turn's own notes file is no read again");
+    // The same reads of a file it did not write are a note.
+    let mut answers: Vec<String> = (1..7).map(|n| read(n, 1, 10 + n)).collect();
+    answers.push(say("Done."));
+    let (server, seen) = model(answers, "unused").await;
+    let mut a = agent(&server, d.path(), file_tools(), ca_agent::Window::default(), Mode::Yolo, "sys");
+    a.turn("Read rows.txt.", &mut Quiet).await.expect("turn");
+    assert!(!notes_in(main_requests(&seen).last().expect("last"), NOTE).is_empty());
+}

@@ -4,6 +4,15 @@
 //! [`MOST_NUDGES`] times in a row with no tool call between them, and [`MOST_IN_TURN`] times in a turn; then the turn
 //! ends and says why, with what was left ([`crate::TurnOutcome::unfinished`]). A model that cannot go on says so by
 //! starting a line of its answer with `BLOCKED:`: that ends the turn as a real blocker, with its words.
+//!
+//! Where nobody can answer (`-p`, a goal's run) the run does not give up on its own while work is left: where a chat
+//! ends (sent back five times, an answer still cut after the carries, a call cut again and again, the repeat guard's
+//! last word, a window that compacting could not make room in), it starts the model's context afresh with the task,
+//! the plan and the files written ([`afresh`]), and goes on; a provider that stays away is waited for, and a
+//! `BLOCKED:` is questioned once ([`challenge`]) before it ends the turn. Each recovery that follows another with no
+//! file written between waits first, longer each time ([`Recovery`]), so nothing goes round at speed.
+
+use std::time::Duration;
 
 use ca_tools::plan::{Checklist, Plan};
 
@@ -15,6 +24,67 @@ pub const MOST_IN_TURN: usize = 100;
 pub const MOST_CARRIED: usize = 40;
 /// Times the same call cut at the limit is told to the model again before the turn fails.
 pub const MOST_CUTS: usize = 4;
+
+/// The longest wait between recoveries, and between asking again a provider that stays away.
+pub const MOST_PAUSE: Duration = Duration::from_secs(600);
+/// The characters of the model's own words a fresh start quotes.
+const QUOTED: usize = 1500;
+
+/// The wait before the `n`th recovery in a row (from 1): none for the first, then `base`, doubling, up to
+/// [`MOST_PAUSE`]. A zero `base` (a test's) never waits.
+pub fn pause(base: Duration, n: u32) -> Duration {
+    if n <= 1 {
+        return Duration::ZERO;
+    }
+    base.saturating_mul(1u32 << (n - 2).min(16)).min(MOST_PAUSE)
+}
+
+/// Recoveries in a row with no file written between them, for the wait before the next.
+#[derive(Debug, Default)]
+pub struct Recovery {
+    in_a_row: u32,
+    writes_at: usize,
+}
+
+impl Recovery {
+    /// A recovery begins, after `writes` writes in the turn: its number in a row, and the wait before it.
+    pub fn next(&mut self, writes: usize, base: Duration) -> (u32, Duration) {
+        if writes > self.writes_at {
+            self.in_a_row = 0;
+        }
+        self.writes_at = writes;
+        self.in_a_row += 1;
+        (self.in_a_row, pause(base, self.in_a_row))
+    }
+}
+
+/// The note a fresh start ends with: why it was made, what the turn wrote, what to do differently, and the plan.
+pub fn afresh(why: &str, advice: &str, wrote: &[String], plan_text: &str) -> String {
+    let files = match wrote.len() {
+        0 => "none yet".to_string(),
+        n if n > 200 => format!("{}, and {} more", wrote[..200].join(", "), n - 200),
+        _ => wrote.join(", "),
+    };
+    format!(
+        "(Code Arena: this run has nobody to answer and goes on until the work is done, and {why}. So your context was started afresh: what you read and said before is gone from it (the session keeps every message), and the task above stands. Files this turn wrote: {files}. Read them, and look at the workspace, to see where the work stands; do not redo what is done. {advice} Then go on with the next step, with a tool call, until every step is done and checked. If you really cannot go on, begin a line of your answer with \"BLOCKED:\" and say what blocks you.){plan_text}"
+    )
+}
+
+/// The model's words, cut to what a fresh start quotes of them.
+pub fn quoted(words: &str) -> String {
+    let w = words.trim();
+    match w.char_indices().nth(QUOTED) {
+        Some((i, _)) => format!("{}…", &w[..i]),
+        None => w.to_string(),
+    }
+}
+
+/// The note that questions a blocker the model said, once, before it ends the turn.
+pub fn challenge(why: &str) -> String {
+    format!(
+        "(Code Arena: you said you are blocked: {why}. This run has nobody to answer, so check it once more before it ends: is it really so? Look again at what failed, and look for another way: another tool, another file, a workaround, a smaller step, or doing without it. If there is one, go on with it now, with a tool call. If you are still blocked, begin a line with \"BLOCKED:\" again and say what you tried.)"
+    )
+}
 
 /// The words that say the model goes on, or asks leave to.
 const GOES_ON: [&str; 21] = [
@@ -111,6 +181,27 @@ mod tests {
         assert!(goes_on("  "));
         assert!(!goes_on("All three steps are done, and the tests pass."));
         assert!(!goes_on(&format!("I will now begin.{}", " x".repeat(300))));
+    }
+
+    #[test]
+    fn recoveries_in_a_row_wait_longer_each_time_and_a_write_starts_them_over() {
+        let base = Duration::from_secs(2);
+        let mut r = Recovery::default();
+        assert_eq!(r.next(0, base), (1, Duration::ZERO));
+        assert_eq!(r.next(0, base), (2, Duration::from_secs(2)));
+        assert_eq!(r.next(0, base), (3, Duration::from_secs(4)));
+        assert_eq!(r.next(3, base), (1, Duration::ZERO), "a file written between them");
+        assert_eq!(pause(base, 40), MOST_PAUSE);
+        assert_eq!(pause(Duration::ZERO, 40), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_fresh_start_says_why_and_lists_the_files_written() {
+        let n = afresh("the model kept repeating itself", "Go another way.", &["a.rs".into(), "b.rs".into()], "");
+        assert!(n.contains("and the model kept repeating itself. So your context"), "{n}");
+        assert!(n.contains("Files this turn wrote: a.rs, b.rs.") && n.contains("Go another way."), "{n}");
+        assert!(afresh("x", "", &[], "").contains("wrote: none yet."));
+        assert_eq!(quoted(&"é".repeat(2000)).chars().count(), QUOTED + 1);
     }
 
     #[test]

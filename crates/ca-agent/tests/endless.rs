@@ -1,0 +1,347 @@
+//! A run that persists where nobody can answer (`-p`, `agent.persistence`) does not give up on its own while work is
+//! left: at each point where a chat's turn ends with work left it recovers (the model's context started afresh with
+//! the task, the plan and the files written; a provider waited for; a blocker questioned once), goes past the old
+//! limit, and ends once the work is done. With persistence off, or in a chat, each ends as it did.
+
+mod common;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ca_agent::policy::Mode;
+use common::*;
+use serde_json::{Value, json};
+use wiremock::{Mock, MockServer, Request as WireRequest, Respond, ResponseTemplate};
+
+const AFRESH: &str = "(Code Arena: this run has nobody to answer and goes on until the work is done";
+
+fn tools() -> Vec<Arc<dyn ca_tools::Tool>> {
+    let mut t = file_tools();
+    t.push(Arc::new(ca_tools::plan::PlanTool));
+    t
+}
+
+fn plan() -> String {
+    call(
+        1,
+        "plan",
+        json!({"title": "Two files", "steps": [
+            {"title": "Make a.txt", "files": ["a.txt"]},
+            {"title": "Make b.txt", "files": ["b.txt"]}]}),
+    )
+}
+
+fn write(n: usize, name: &str) -> String {
+    call(n, "write_file", json!({"path": name, "content": "x\n"}))
+}
+
+fn all_done(n: usize) -> String {
+    call(n, "plan", json!({"steps": [{"number": 1, "status": "done"}, {"number": 2, "status": "done"}]}))
+}
+
+/// Words cut at the limit of one answer.
+fn cut_say(text: &str) -> String {
+    let event = json!({"choices": [{"delta": {"content": text}, "finish_reason": "length"}]});
+    format!("data: {event}\n\ndata: [DONE]\n\n")
+}
+
+/// A call cut at the limit of one answer, its arguments half written.
+fn cut_call(n: usize) -> String {
+    let args = r#"{"path": "big.txt", "content": "the same long start"#;
+    let event = json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": format!("k{n}"), "function": {"name": "write_file", "arguments": args}}]}, "finish_reason": "length"}]});
+    format!("data: {event}\n\ndata: [DONE]\n\n")
+}
+
+/// An agent over `server` that persists as `persist` says, where nobody can answer when `unattended`; its waits
+/// between recoveries are none.
+fn agent_over(server: &MockServer, d: &tempfile::TempDir, persist: Option<bool>, unattended: bool) -> ca_agent::Agent {
+    let mut a = agent(server, d.path(), tools(), ca_agent::Window::default(), Mode::Yolo, "sys");
+    a.persist = persist;
+    if unattended {
+        a.gateway.unattended();
+    }
+    a.gateway.retry_delay = Duration::ZERO;
+    a
+}
+
+async fn run(
+    persist: Option<bool>,
+    unattended: bool,
+    answers: Vec<String>,
+) -> (Result<ca_agent::TurnOutcome, ca_agent::TurnError>, Vec<Value>, tempfile::TempDir) {
+    let d = tempfile::tempdir().expect("temp");
+    let (server, seen) = model(answers, "## Goal\nthe summary").await;
+    let mut a = agent_over(&server, &d, persist, unattended);
+    let out = a.turn("Make a.txt and b.txt.", &mut Quiet).await;
+    (out, all_requests(&seen), d)
+}
+
+/// The first request after a fresh start: it holds the note, and not what was read and said before it.
+fn after_afresh(reqs: &[Value]) -> (usize, &Value) {
+    reqs.iter().enumerate().find(|(_, r)| !notes_in(r, AFRESH).is_empty()).expect("a request after a fresh start")
+}
+
+fn assert_afresh(req: &Value, why: &str) {
+    let notes = notes_in(req, AFRESH);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains(why), "{}", notes[0]);
+    let msgs = req["messages"].as_array().expect("messages");
+    // The instructions, the task, the note: nothing of the turn's steps before it.
+    assert_eq!(msgs.len(), 3, "{msgs:?}");
+    assert_eq!(msgs[1]["content"], "Make a.txt and b.txt.");
+    assert!(msgs.iter().all(|m| m["role"] != "tool"), "{msgs:?}");
+}
+
+#[tokio::test]
+async fn sent_back_five_times_to_no_avail_it_starts_afresh_and_goes_on_until_the_plan_is_done() {
+    let mut answers = vec![plan(), write(2, "a.txt")];
+    // The plan keeper's own send-back, five persistence notes, and the sixth end: where it used to stop.
+    answers.extend((0..7).map(|_| say("I will carry on with b.txt next.")));
+    answers.extend([write(20, "b.txt"), all_done(21), say("Both files are made.")]);
+    let (out, reqs, d) = run(Some(true), true, answers).await;
+    let out = out.expect("turn");
+    assert!(d.path().join("b.txt").exists());
+    assert_eq!(out.unfinished, None, "the work got done");
+    assert!(out.answer.ends_with("Both files are made."), "{}", out.answer);
+    let (at, req) = after_afresh(&reqs);
+    assert_eq!(at, 9, "past the old limit of nine requests");
+    assert_afresh(req, "you ended your turn 5 times in a row after being sent back to work");
+    let note = &notes_in(req, AFRESH)[0];
+    assert!(note.contains("Files this turn wrote: a.txt.") && note.contains("Make b.txt"), "{note}");
+    assert!(note.contains("marked blocked there"), "it is shown how to end a step it cannot do: {note}");
+}
+
+#[tokio::test]
+async fn sent_back_again_and_again_with_no_file_written_it_starts_afresh_each_time_and_never_ends_on_its_own() {
+    let mut answers = vec![plan(), write(2, "a.txt")];
+    answers.extend((0..20).map(|_| say("I will carry on with b.txt next.")));
+    answers.extend([write(40, "b.txt"), all_done(41), say("Done.")]);
+    let (out, reqs, _d) = run(Some(true), true, answers).await;
+    assert_eq!(out.expect("turn").unfinished, None);
+    // Requests that end with the note: those right after a fresh start.
+    let fresh = reqs
+        .iter()
+        .filter(|r| {
+            r["messages"]
+                .as_array()
+                .and_then(|m| m.last())
+                .is_some_and(|m| !notes_in(&json!({"messages": [m]}), AFRESH).is_empty())
+        })
+        .count();
+    assert_eq!(fresh, 3, "every sixth end, three times");
+}
+
+#[tokio::test]
+async fn in_a_chat_or_with_persistence_off_it_ends_as_before() {
+    let mut answers = vec![plan(), write(2, "a.txt")];
+    answers.extend((0..8).map(|_| say("I will carry on with b.txt next.")));
+    // A chat that persists: five times in a row, then the turn ends and says why.
+    let (out, reqs, _d) = run(Some(true), false, answers.clone()).await;
+    let why = out.expect("turn").unfinished.expect("why");
+    assert!(why.starts_with("stopped because the model ended its turn 5 times in a row"), "{why}");
+    assert_eq!(reqs.len(), 9);
+    assert!(reqs.iter().all(|r| notes_in(r, AFRESH).is_empty()));
+    // Off, nobody to answer: the first answer with no tool call (after the plan keeper's own) ends it.
+    let (out, reqs, _d) = run(Some(false), true, answers).await;
+    assert_eq!(out.expect("turn").unfinished, None);
+    assert_eq!(reqs.len(), 4);
+}
+
+#[tokio::test]
+async fn a_blocker_is_questioned_once_and_another_way_found_ends_the_work_done() {
+    let answers = vec![
+        plan(),
+        write(2, "a.txt"),
+        say("BLOCKED: b.txt needs a tool I do not have."),
+        write(4, "b.txt"),
+        all_done(5),
+        say("b.txt is made with write_file after all."),
+    ];
+    let (out, reqs, d) = run(Some(true), true, answers).await;
+    let out = out.expect("turn");
+    assert!(d.path().join("b.txt").exists());
+    assert!(!out.blocked && out.unfinished.is_none(), "{out:?}");
+    let asked = notes_in(&reqs[3], "(Code Arena: you said you are blocked: b.txt needs a tool I do not have.");
+    assert_eq!(asked.len(), 1, "questioned once");
+}
+
+#[tokio::test]
+async fn a_blocker_said_again_after_the_question_ends_the_turn_as_blocked() {
+    let answers = vec![
+        plan(),
+        write(2, "a.txt"),
+        say("BLOCKED: the disk is full."),
+        call(4, "list_dir", json!({"path": "."})),
+        say("I looked again.\nBLOCKED: the disk is still full."),
+        say("never"),
+    ];
+    let (out, reqs, _d) = run(Some(true), true, answers).await;
+    let out = out.expect("turn");
+    assert!(out.blocked);
+    let why = out.unfinished.expect("why");
+    assert!(why.starts_with("stopped at a blocker the model reported: the disk is still full"), "{why}");
+    assert_eq!(reqs.len(), 5);
+    // In a chat that persists, a blocker ends the turn at once, as before.
+    let answers = vec![plan(), write(2, "a.txt"), say("BLOCKED: the disk is full."), say("never")];
+    let (out, reqs, _d) = run(Some(true), false, answers).await;
+    assert!(out.expect("turn").blocked);
+    assert_eq!(reqs.len(), 3);
+}
+
+#[tokio::test]
+async fn the_repeat_guards_last_word_starts_it_afresh_with_what_it_said_and_it_goes_on() {
+    let read = |n| call(n, "list_dir", json!({"path": "."}));
+    let mut answers: Vec<String> = (1..=7).map(read).collect();
+    answers.push(say("I listed the folder again and again; I should write the files instead."));
+    answers.extend([plan(), write(20, "a.txt"), write(21, "b.txt"), all_done(22), say("Both made.")]);
+    let (out, reqs, d) = run(Some(true), true, answers.clone()).await;
+    let out = out.expect("turn");
+    assert!(d.path().join("b.txt").exists());
+    assert_eq!(out.unfinished, None);
+    // Seven steps, then the request with no tool to call for its last word: where the turn used to end.
+    assert_eq!(reqs[7]["tool_choice"], "none");
+    let (at, req) = after_afresh(&reqs);
+    assert_eq!(at, 8);
+    assert_afresh(req, "you kept repeating yourself (the same call again: list_dir");
+    assert!(notes_in(req, AFRESH)[0].contains("I should write the files instead"), "it is told what it said");
+    // Off: the turn ends at that word, unfinished, as before.
+    let (out, reqs, _d) = run(Some(false), true, answers).await;
+    let why = out.expect("turn").unfinished.expect("why");
+    assert!(why.contains("the repeat guard"), "{why}");
+    assert_eq!(reqs.len(), 8);
+}
+
+#[tokio::test]
+async fn an_answer_still_cut_after_forty_carries_starts_afresh_and_the_turn_ends_on_its_answer() {
+    let mut answers: Vec<String> = (0..41).map(|i| cut_say(&format!("part {i} "))).collect();
+    answers.push(say("Short now: nothing is left to do."));
+    let (out, reqs, _d) = run(Some(true), true, answers.clone()).await;
+    let out = out.expect("turn");
+    assert_eq!(out.unfinished, None);
+    assert!(out.answer.ends_with("Short now: nothing is left to do."), "{}", out.answer);
+    let (at, req) = after_afresh(&reqs);
+    assert_eq!(at, 41, "past the forty carries");
+    assert_afresh(req, "your answer was cut off at the limit of one answer 40 times in a row");
+    // A chat that persists ends unfinished there, as before.
+    let (out, reqs, _d) = run(Some(true), false, answers).await;
+    let why = out.expect("turn").unfinished.expect("why");
+    assert!(why.contains("cut off at the limit of one answer 40 times in a row"), "{why}");
+    assert_eq!(reqs.len(), 41);
+}
+
+#[tokio::test]
+async fn a_call_cut_four_times_in_the_same_place_starts_afresh_and_is_then_written_in_parts() {
+    let mut answers: Vec<String> = (1..=4).map(cut_call).collect();
+    answers.extend([
+        call(10, "write_file", json!({"path": "big.txt", "content": "part one\n"})),
+        call(11, "write_file", json!({"path": "big.txt", "content": "part two\n", "append": true})),
+        say("big.txt is written in two parts."),
+    ]);
+    let (out, reqs, d) = run(Some(true), true, answers.clone()).await;
+    let out = out.expect("turn");
+    assert_eq!(std::fs::read_to_string(d.path().join("big.txt")).expect("big"), "part one\npart two\n");
+    assert_eq!(out.unfinished, None);
+    let (at, req) = after_afresh(&reqs);
+    assert_eq!(at, 4, "where the fourth cut used to fail the turn");
+    assert_afresh(req, "your write_file call was cut off at the limit of one answer 4 times in the same place");
+    assert!(notes_in(req, AFRESH)[0].contains("first 100 lines"));
+    // A chat that persists fails the turn there, as before.
+    let (out, _reqs, _d) = run(Some(true), false, answers).await;
+    assert!(matches!(out, Err(ca_agent::TurnError::Cut(_))), "{out:?}");
+}
+
+/// The first `fail` requests answered with `status`, the rest from the script.
+struct Failing {
+    fail: usize,
+    status: u16,
+    body: Value,
+    at: AtomicUsize,
+    answers: Vec<String>,
+    asked: Arc<AtomicUsize>,
+}
+
+impl Respond for Failing {
+    fn respond(&self, _req: &WireRequest) -> ResponseTemplate {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let i = self.at.fetch_add(1, Ordering::SeqCst);
+        if i < self.fail {
+            return ResponseTemplate::new(self.status).set_body_json(self.body.clone());
+        }
+        match self.answers.get(i - self.fail) {
+            Some(a) => ResponseTemplate::new(200).set_body_string(a.clone()),
+            None => ResponseTemplate::new(400).set_body_json(json!({"error": {"message": "past the script"}})),
+        }
+    }
+}
+
+async fn failing(
+    fail: usize,
+    status: u16,
+    body: Value,
+    persist: Option<bool>,
+) -> (Result<ca_agent::TurnOutcome, ca_agent::TurnError>, usize, Vec<String>) {
+    let server = MockServer::start().await;
+    let asked = Arc::new(AtomicUsize::new(0));
+    let answers = vec![write(1, "a.txt"), say("a.txt is made.")];
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(Failing { fail, status, body, at: AtomicUsize::new(0), answers, asked: asked.clone() })
+        .mount(&server)
+        .await;
+    let d = tempfile::tempdir().expect("temp");
+    let mut a = agent_over(&server, &d, persist, true);
+    let mut told = Told::default();
+    let out = a.turn("Make a.txt.", &mut told).await;
+    (out, asked.load(Ordering::SeqCst), told.0.lock().expect("told").clone())
+}
+
+#[derive(Default)]
+struct Told(Mutex<Vec<String>>);
+impl ca_agent::Events for Told {
+    fn notice(&mut self, text: &str) {
+        self.0.lock().expect("told").push(text.to_string());
+    }
+}
+
+#[tokio::test]
+async fn a_provider_that_stays_away_past_the_gateways_tries_is_waited_for_and_the_work_gets_done() {
+    let body = json!({"error": {"message": "service unavailable"}});
+    // The gateway gives up after five tries; twenty failures are four of its giving up, each waited out.
+    let (out, asked, told) = failing(20, 503, body.clone(), Some(true)).await;
+    let out = out.expect("turn");
+    assert_eq!((out.answer.as_str(), out.unfinished), ("a.txt is made.", None));
+    assert_eq!(asked, 22);
+    let waited = told.iter().filter(|t| t.contains("the run goes on until the work is done, so it waits")).count();
+    assert_eq!(waited, 3, "{told:?}");
+    // Off, the gateway's giving up ends the turn, as before.
+    let (out, asked, _) = failing(20, 503, body, Some(false)).await;
+    assert!(out.is_err());
+    assert_eq!(asked, 6);
+}
+
+#[tokio::test]
+async fn a_refusal_that_waiting_does_not_cure_ends_the_turn_at_once() {
+    for status in [400u16, 401, 403] {
+        let (out, asked, _) = failing(1, status, json!({"error": {"message": "bad request"}}), Some(true)).await;
+        assert!(out.is_err(), "{status}");
+        assert_eq!(asked, 1, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn a_window_that_compacting_cannot_make_room_in_starts_afresh_once_and_ends_if_refused_again() {
+    let overflow = json!({"error": {"message": "prompt is too long"}});
+    // Refused, compacted (nothing older to summarize), refused again: started afresh, and answered.
+    let (out, asked, told) = failing(2, 400, overflow.clone(), Some(true)).await;
+    assert_eq!(out.expect("turn").answer, "a.txt is made.");
+    assert_eq!(asked, 4);
+    assert!(told.iter().any(|t| t.contains("the window refused the request even after compacting")), "{told:?}");
+    // Refused again straight after the fresh start: nothing left to drop makes room, and the turn ends.
+    let (out, asked, _) = failing(3, 400, overflow.clone(), Some(true)).await;
+    assert!(matches!(out, Err(ca_agent::TurnError::Llm(ca_llm::LlmError::ContextOverflow { .. }))), "{out:?}");
+    assert_eq!(asked, 3);
+    // Off: refused twice ends it, as before.
+    let (out, asked, _) = failing(2, 400, overflow, Some(false)).await;
+    assert!(out.is_err());
+    assert_eq!(asked, 2);
+}

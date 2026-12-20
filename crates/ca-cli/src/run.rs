@@ -385,6 +385,10 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     }
     // Goal mode: the prompt is the goal (and its check); turns go on until it is met, stops or is out of budget.
     let mut prompt = prompt;
+    // A run that goes on until the work is done never ends a goal as stuck (`agent.persistence`, nobody to answer).
+    if p.agent.persist == Some(true) && p.agent.gateway.is_unattended() {
+        p.goals.persist(Some(p.agent.gateway.retry_delay));
+    }
     if let Some(g) = goal {
         let said = p.goals.change(|b| b.set(g)).map_err(anyhow::Error::msg)?;
         ui.say(&ui.dim(&said));
