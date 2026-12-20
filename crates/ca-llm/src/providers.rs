@@ -539,7 +539,9 @@ pub struct Piece {
 }
 
 impl AnthropicStream {
-    pub fn read(&mut self, data: &str) -> Result<Piece, String> {
+    /// One event of the stream. `Err`: the stream's own `error` event, its `error` object as sent (its `type` tells
+    /// an overload or a server's failure from a refusal).
+    pub fn read(&mut self, data: &str) -> Result<Piece, Value> {
         let Ok(e) = serde_json::from_str::<Value>(data) else { return Ok(Piece::default()) };
         match e["type"].as_str() {
             Some("message_start") => {
@@ -585,7 +587,14 @@ impl AnthropicStream {
             }
             Some("message_stop") => self.ended = true,
             Some("error") => {
-                return Err(e["error"]["message"].as_str().unwrap_or("Anthropic stopped the answer.").to_string());
+                let mut error = e["error"].clone();
+                if !error.is_object() {
+                    error = serde_json::json!({});
+                }
+                if error["message"].as_str().is_none() {
+                    error["message"] = "Anthropic stopped the answer.".into();
+                }
+                return Err(error);
             }
             _ => {}
         }

@@ -44,8 +44,9 @@ pub enum LlmError {
 
 impl LlmError {
     /// Whether waiting longer may cure it: the gateway away, limited or overloaded past its tries and waits, its
-    /// line full, an answer that stalled, a connection that failed or timed out, a server's error. Not a key or a
-    /// request refused (401, 400, 403, 404), a certificate, the window, the safeguards: those come again.
+    /// line full, an answer that stalled, a connection that failed or timed out, a server's error (an `error` the
+    /// stream sent among them). Not a key or a request refused (401, 400, 403, 404), a certificate or a name at a
+    /// server that never answered (a refusal after the tries), the window, the safeguards: those come again.
     pub fn passes_with_time(&self) -> bool {
         match self {
             // A spent quota or plan (OpenAI's 429 "insufficient_quota") is the person's to change.
@@ -125,6 +126,10 @@ pub struct Gateway {
     held: std::sync::Arc<std::sync::RwLock<Option<String>>>,
     /// A temperature and a seed asked of every model (benchmark mode); none by default, and then no request changes.
     pub sampling: Option<crate::sampling::Sampling>,
+    /// The servers (scheme, host and port) that answered a request of this process, shared by every clone: a name
+    /// that does not resolve or a certificate not trusted there is an outage, waited for; elsewhere a wrong address
+    /// or a missing --ca, which waiting does not cure.
+    reached: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl std::fmt::Debug for Gateway {
@@ -157,6 +162,7 @@ impl Gateway {
             arena_thinking: None,
             held: Default::default(),
             sampling: None,
+            reached: Default::default(),
         })
     }
 
@@ -610,7 +616,7 @@ impl Gateway {
                     }
                     tokio::time::sleep(again).await;
                 }
-                Err(Attempt::Retry { why, after, outage, status }) => {
+                Err(Attempt::Retry { why, after, outage, status, lasting }) => {
                     // Tries used up on a limit (429) are not another model's to answer.
                     let another = if status == Some(429) { Another::No } else { Another::Yes };
                     let mut wait = backoff(self.retry_delay, tries, after, clock_nanos());
@@ -641,7 +647,9 @@ impl Gateway {
                         ));
                     } else {
                         if counted >= self.retries {
-                            let error = LlmError::Away(format!("{why}, and still after {} tries", self.retries));
+                            let said = format!("{why}, and still after {} tries", self.retries);
+                            // A wrong address or a missing --ca ends the run: waiting longer does not cure it.
+                            let error = if lasting { LlmError::Refused(said) } else { LlmError::Away(said) };
                             return Err(Failed { error, another });
                         }
                         counted += 1;
@@ -804,13 +812,16 @@ impl Gateway {
             Err(_) => return Err(Attempt::Fail(LlmError::Stalled(self.stall.as_secs()))),
             Ok(Err(e)) if e.is_connect() => {
                 let net = ca_net::explain(&e);
-                let outage = away_for_now(&net);
+                let lasting = !away_for_now(&net) && !self.reached.lock().is_ok_and(|r| r.contains(&origin(&url)));
                 let why = format!("the gateway could not be reached ({net})");
-                return Err(Attempt::Retry { why, after: None, outage, status: None });
+                return Err(Attempt::Retry { why, after: None, outage: !lasting, status: None, lasting });
             }
             Ok(Err(e)) => return Err(Attempt::Fail(LlmError::Net(ca_net::explain(&e)))),
             Ok(Ok(r)) => r,
         };
+        if let Ok(mut r) = self.reached.lock() {
+            r.insert(origin(&url));
+        }
         let status = res.status();
         if !status.is_success() {
             let after = retry_after(res.headers());
@@ -831,7 +842,7 @@ impl Gateway {
                 let why = format!("the gateway answered {}", status.as_u16());
                 let why = if said.trim().is_empty() { why } else { format!("{why} ({})", said.trim()) };
                 let outage = matches!(status.as_u16(), 408 | 429 | 500 | 502..=504 | 529);
-                return Err(Attempt::Retry { why, after, outage, status: Some(status.as_u16()) });
+                return Err(Attempt::Retry { why, after, outage, status: Some(status.as_u16()), lasting: false });
             }
             let another = another_for_status(status.as_u16(), &text);
             return Err(Attempt::Http { error: refusal, another });
@@ -876,10 +887,10 @@ impl Gateway {
                         first.get_or_insert_with(|| started.elapsed());
                     }
                     Ok(false) => {}
-                    // An overload said in the stream's first event, before any of the answer.
-                    Err(LlmError::Refused(m)) if !shown && m.to_ascii_lowercase().contains("overloaded") => {
-                        return Err(Attempt::retry(format!("the model is overloaded ({m})")));
-                    }
+                    // An overload or a server's failure said in the stream, or an event garbled, before any of the
+                    // answer: tried again as a failed request is. After some of it, it ends the request as a failure
+                    // that time may cure ([`LlmError::Away`]): a run that goes on asks again.
+                    Err(LlmError::Away(m)) if !shown => return Err(Attempt::retry(m)),
                     Err(e) => return Err(Attempt::Fail(e)),
                 }
                 // Anthropic's tool call counts for the time alone: a stream broken inside one is still tried again.
@@ -893,7 +904,10 @@ impl Gateway {
                 Some(a) => answer.take_anthropic(a, &data, sink),
                 None => answer.take(&data, sink),
             }
-            .map_err(Attempt::Fail)?;
+            .map_err(|e| match e {
+                LlmError::Away(m) if !shown => Attempt::retry(m),
+                e => Attempt::Fail(e),
+            })?;
             if took || anth.as_ref().is_some_and(AnthropicStream::calling) {
                 first.get_or_insert_with(|| started.elapsed());
             }
@@ -959,6 +973,9 @@ enum Attempt {
         outage: bool,
         /// The HTTP status it answered with, where it answered.
         status: Option<u16>,
+        /// A failure that waiting does not cure, though a try again may (a name that did not resolve, a certificate
+        /// not trusted, at a server that never answered): past the tries it is a refusal, not [`LlmError::Away`].
+        lasting: bool,
     },
     /// The model's line is full: Arena holds the request back, and says when to ask again.
     Busy {
@@ -975,7 +992,7 @@ enum Attempt {
 
 impl Attempt {
     fn retry(why: String) -> Self {
-        Attempt::Retry { why, after: None, outage: false, status: None }
+        Attempt::Retry { why, after: None, outage: false, status: None, lasting: false }
     }
 }
 
@@ -1038,6 +1055,14 @@ fn another_after(e: &LlmError) -> Another {
     }
 }
 
+/// A URL's server as [`Gateway`] notes those that answered: its scheme, host and port.
+fn origin(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(u) => format!("{}://{}:{}", u.scheme(), u.host_str().unwrap_or(""), u.port_or_known_default().unwrap_or(0)),
+        Err(_) => url.to_string(),
+    }
+}
+
 /// Whether a connection not made is an outage that may pass. A certificate not trusted or a name that does not
 /// resolve is not one: the tries alone, so that a wrong address or a missing --ca is not waited on for minutes.
 fn away_for_now(e: &ca_net::NetError) -> bool {
@@ -1054,6 +1079,51 @@ const RETRY_CAP: Duration = Duration::from_secs(60);
 fn transient(status: StatusCode, body: &str) -> bool {
     matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504 | 529)
         || (status.is_server_error() && body.to_ascii_lowercase().contains("overloaded"))
+}
+
+/// An `error` the stream itself sent, in an answer that began well (OpenAI's `{"error": {...}}` event, Anthropic's
+/// `error` event): an overload, a server's or its upstream's failure, a timeout or a full line is one that time may
+/// cure ([`LlmError::Away`]); anything else (a key, a quota, the safeguards, a request that does not hold) is a refusal
+/// said as it is.
+fn stream_failure(err: &Value) -> LlmError {
+    let message = err
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| err.as_str().map_or_else(|| err.to_string(), str::to_string));
+    let word = |k: &str| err.get(k).and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+    let (kind, code) = (word("type"), word("code"));
+    let number = err.get("code").and_then(Value::as_u64).or_else(|| err.get("status").and_then(Value::as_u64));
+    let said = format!("{kind} {code} {}", message.to_ascii_lowercase());
+    // Spent quota or billing is the person's to change, whatever else the words say.
+    let theirs = ["insufficient_quota", "billing", "safeguard", "invalid_api_key", "authentication", "permission"]
+        .iter()
+        .any(|w| said.contains(w));
+    let passing = [
+        "overloaded",
+        "server_error",
+        "api_error",
+        "internal_error",
+        "internal server error",
+        "service_unavailable",
+        "service unavailable",
+        "bad_gateway",
+        "bad gateway",
+        "gateway_timeout",
+        "timeout",
+        "timed out",
+        "rate_limit",
+        "upstream",
+    ]
+    .iter()
+    .any(|w| kind.contains(w) || code.contains(w) || said.contains(w))
+        || number.is_some_and(|n| matches!(n, 408 | 429 | 500..=599))
+        || code.parse::<u16>().is_ok_and(|n| matches!(n, 408 | 429 | 500..=599));
+    if passing && !theirs {
+        LlmError::Away(format!("the stream ended with an error that may pass ({message})"))
+    } else {
+        LlmError::Refused(message)
+    }
 }
 
 /// A server's `Retry-After`, in seconds (the date form is not read).
@@ -1123,7 +1193,7 @@ struct Assembly {
 impl Assembly {
     /// One of Anthropic's events; true when something was shown.
     fn take_anthropic(&mut self, a: &mut AnthropicStream, data: &str, sink: &mut dyn Sink) -> Result<bool, LlmError> {
-        let piece = a.read(data).map_err(LlmError::Refused)?;
+        let piece = a.read(data).map_err(|e| stream_failure(&e))?;
         let mut shown = false;
         if let Some(t) = piece.text.filter(|t| !t.is_empty()) {
             self.text.push_str(&t);
@@ -1144,11 +1214,11 @@ impl Assembly {
             self.done = true;
             return Ok(false);
         }
-        let v: Value = serde_json::from_str(data).map_err(|e| LlmError::Parse(format!("a streamed event: {e}")))?;
+        // A garbled event is the line's, not the request's: asked again, it comes whole.
+        let v: Value =
+            serde_json::from_str(data).map_err(|e| LlmError::Away(format!("a streamed event came garbled ({e})")))?;
         if let Some(err) = v.get("error") {
-            let message =
-                err.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| err.to_string());
-            return Err(LlmError::Refused(message));
+            return Err(stream_failure(err));
         }
         if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
             self.usage = read_usage(u);
@@ -2244,6 +2314,80 @@ mod tests {
             .await;
         Mock::given(path("/v1/chat/completions")).respond_with(ok_answer()).mount(&server).await;
         assert_eq!(gateway(&server).complete(&hi(), &mut Quiet).await.expect("completes").message.content, "ok");
+    }
+
+    #[tokio::test]
+    async fn a_servers_error_in_the_stream_after_some_text_is_a_failure_that_time_may_cure() {
+        for event in [
+            r#"{"error":{"message":"upstream connect error","type":"server_error"}}"#,
+            r#"{"error":{"message":"Internal error","code":502}}"#,
+            r#"{"error":{"message":"Overloaded"}}"#,
+            "{\"choices\":[{\"delta\":{\"content\":\"",
+        ] {
+            let server = MockServer::start().await;
+            let body = sse(&[r#"{"choices":[{"delta":{"content":"Half of it"}}]}"#, event]);
+            Mock::given(path("/v1/chat/completions"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .mount(&server)
+                .await;
+            let mut sink = Collect::default();
+            let e = gateway(&server).complete(&hi(), &mut sink).await.expect_err("ends");
+            assert_eq!(sink.text, "Half of it");
+            assert!(matches!(e, LlmError::Away(_)) && e.passes_with_time(), "{event}: {e:?}");
+            // Not tried again within the request: what was shown stays as it was.
+            assert_eq!(server.received_requests().await.expect("requests").len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_garbled_event_or_a_servers_error_before_any_answer_is_tried_again() {
+        for event in [r#"{"error":{"message":"boom","type":"server_error"}}"#, "{\"choices\":[{"] {
+            let server = MockServer::start().await;
+            Mock::given(path("/v1/chat/completions"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(sse(&[event])))
+                .up_to_n_times(1)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            Mock::given(path("/v1/chat/completions")).respond_with(ok_answer()).mount(&server).await;
+            assert_eq!(gateway(&server).complete(&hi(), &mut Quiet).await.expect("completes").message.content, "ok");
+        }
+    }
+
+    #[test]
+    fn a_refusal_in_the_stream_still_ends_the_run() {
+        for err in [
+            serde_json::json!({"message": "Arena's safeguards refused the request"}),
+            serde_json::json!({"message": "You exceeded your current quota", "type": "insufficient_quota", "code": 429}),
+            serde_json::json!({"message": "invalid x-api-key", "type": "authentication_error"}),
+            serde_json::json!({"message": "prompt is too long", "type": "invalid_request_error"}),
+        ] {
+            let e = stream_failure(&err);
+            assert!(matches!(e, LlmError::Refused(_)) && !e.passes_with_time(), "{err}: {e:?}");
+        }
+        for err in [
+            serde_json::json!({"message": "Overloaded", "type": "overloaded_error"}),
+            serde_json::json!({"message": "Internal server error", "type": "api_error"}),
+            serde_json::json!({"message": "x", "code": "503"}),
+        ] {
+            assert!(stream_failure(&err).passes_with_time(), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_that_never_resolved_ends_after_the_tries_and_is_not_waited_on() {
+        let (mut g, _slept) = unwaiting("http://nothing-here.invalid");
+        g.outage_wait = Duration::from_secs(600);
+        let e = g.complete(&ask(), &mut Collect::default()).await.expect_err("never there");
+        assert!(matches!(e, LlmError::Refused(_)) && !e.passes_with_time(), "{e:?}");
+        assert!(e.to_string().contains("does not resolve") && e.to_string().ends_with("still after 5 tries"), "{e}");
+        // A server that answered before: the same failure there is an outage, waited for.
+        let (mut g, slept) = unwaiting("http://nothing-here.invalid");
+        g.outage_wait = Duration::from_secs(600);
+        g.reached.lock().expect("reached").insert(origin("http://nothing-here.invalid/v1/chat/completions"));
+        let e = g.complete(&ask(), &mut Collect::default()).await.expect_err("never back");
+        assert!(e.passes_with_time() && e.to_string().ends_with("still after waiting 600 s"), "{e}");
+        assert_eq!(slept.lock().expect("slept").iter().sum::<Duration>().as_secs(), 600);
     }
 
     #[tokio::test]
