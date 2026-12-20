@@ -93,6 +93,11 @@ session. A provider that never comes back is waited for without end: give an una
 A chat and the IDE (someone can answer) keep the limits above, as do sub-agents (40 steps, then a report) and loops.
 `agent.persistence: false` ends a turn at the model's first answer with no tool call and turns all of this off.
 
+**A reply of thinking alone.** A model can plan the whole work in its thinking and end there, with no words and no
+tool call; the thinking is not kept, so the next request would plan it all again. Where persistence is on, such a
+reply is followed at once by a request to act, with thinking off; after the second in a turn, thinking stays off for
+the rest of the turn.
+
 ## What ends a run, and how it says so
 
 | End | `exit_reason` | Exit code |

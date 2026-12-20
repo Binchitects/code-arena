@@ -108,6 +108,8 @@ const DRAFT_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How many symbols a plan's impact looks up.
 const MOST_GROUNDED: usize = 8;
+/// Replies of thinking alone in a turn after which it thinks no more.
+const THOUGHT_ONLY_MOST: usize = 2;
 
 /// What a second reading answers when the plan holds as it is.
 const PLAN_HOLDS: &str = "The plan holds.";
@@ -714,6 +716,9 @@ impl Agent {
         let mut pressure = context::Pressure::default();
         // The engine thought on a skip's request all the same: the rest of the turn switches thinking off instead.
         let mut budget_ignored = false;
+        // Replies that were thinking and nothing else (no words, no call: what was thought is not kept), and whether
+        // the next request is to act without thinking.
+        let (mut thought_only, mut act_now) = (0usize, false);
         self.skip.reset();
         self.refused.clear();
         let plan_at_start = self.ctx.plan.get();
@@ -762,6 +767,15 @@ impl Agent {
                 Some(level) => request.thinking = level,
                 None => {}
             }
+            // After a reply of thinking alone, this request acts; after the second, so does the rest of the turn.
+            if (act_now || thought_only >= THOUGHT_ONLY_MOST) && request.thinking != Thinking::Off {
+                if budget_ignored {
+                    request.thinking = Thinking::Off;
+                } else {
+                    self.without_thinking(&mut request);
+                }
+            }
+            let acting = std::mem::take(&mut act_now);
             // Skipped: this turn thinks no more.
             if self.skip.asked() {
                 if budget_ignored {
@@ -936,6 +950,7 @@ impl Agent {
             let calls = c.message.tool_calls.clone();
             let finish = c.finish;
             let words = c.message.content.clone();
+            let thought = c.usage.reasoning > 0 || c.message.reasoning.as_deref().is_some_and(|r| !r.is_empty());
             // The answer is kept whole now.
             self.streamed = Streamed::default();
             let answer_at = self.history.len();
@@ -943,6 +958,18 @@ impl Agent {
             let cut_call = !calls.is_empty() && matches!(finish, Finish::Length | Finish::Dropped);
             if !cut_call {
                 last_cut = None;
+            }
+            // Thinking and nothing else: a model can design the whole work in its thought and end there, and the next
+            // request would design it again from nothing. It is asked once more, to act.
+            if persists && !stopping && !acting && thought && calls.is_empty() && words.trim().is_empty() {
+                thought_only += 1;
+                act_now = true;
+                events.notice("The model's reply was thinking only: it is asked again to act, without thinking.");
+                self.note(
+                    "(Code Arena: your last reply was thinking only: nothing in it was done, and thinking is not kept. Do not design it all again. Make a tool call now: write one file, or one part of a file, then go on to the next.)"
+                        .into(),
+                );
+                continue;
             }
             if !calls.is_empty() {
                 out.tool_calls += calls.len();

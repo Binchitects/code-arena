@@ -79,6 +79,11 @@ Sections used:
 
 ### :bug: Bugs fixed
 
+- **A reply of thinking alone no longer ends the work.** At the real window of a 35B model a long task ended
+  unfinished with nothing written: the model designed the program inside its thinking (55,000 to 118,000 characters),
+  ended with no words and no call five times over, and each new request began the design again. Where persistence is
+  on, such a reply is now answered by asking again at once to act without thinking; after the second, the turn thinks
+  no more.
 - **A model that reads a file bigger than the window again and again is told to take notes.** In a 32k window a
   model told to build a database engine from a 1,250-line check file read that file about 360 times, with 6 files
   written in 4 hours: older reads are cleared as new ones come in, so it could not hold the file and read it again to
