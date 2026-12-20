@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.1.0 (2026-12-21)
 
 - **Settings, Skills, Memory, Hooks, Plugins, Providers, MCP Servers and Permissions.** One view in the chat, opened from
   the chat view's "..." menu or the Command Palette (**Code Arena: Open Settings**, **Open Skills**, **Open Memory**,

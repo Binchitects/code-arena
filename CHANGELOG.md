@@ -15,9 +15,9 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## Unreleased
+## v2.1.0 (2026-12-21)
 
-### :sparkles: New features & Enhancements
+### :rocket: Epics and highlights
 
 - **A long task is carried to its end.** A turn that ends with words while the plan has steps open (and the turn
   worked on it), or while its last words say it goes on ("next I will ...", "shall I continue?"), is sent back to
@@ -27,7 +27,7 @@ Sections used:
   `BLOCKED:` and what blocks it. An unattended run also waits through 408, 429, 500 and 529 as it did through an
   outage (`agent.outageWait`, now one hour for each request), carries a cut answer on up to 40 times and tells the
   model again, up to 4 times, of a call cut in the same place; a resumed session is told what its plan has left. See
-  `docs/long-tasks.md`. The notes sent to the model are new text and need a live gateway check before release.
+  `docs/long-tasks.md`. The notes sent to the model are new text; see "Not in this release" for how little of it a live run has shown.
 - **A run with nobody to answer does not give up on its own while work is left.** Where `-p` (and a goal's run) used
   to end `unfinished` (sent back five times with no tool call, or a hundred in a turn; an answer still cut after 40
   carries; a call cut four times in the same place; the repeat guard's last word; a window still refused after
@@ -60,6 +60,9 @@ Sections used:
   `build-deb.sh`, `build-rpm.sh` and `build-apt-repo.sh` and tested by `scripts/packaging-test.sh`;
   `docs/install.md` has every command and `docs/packaging-owner-steps.md` what only the owner can do (accounts,
   the tap, the signing key). The registries themselves are not published to by the release.
+
+### :sparkles: New features & Enhancements
+
 - **Code Arena says how it was installed.** `code-arena version` and `code-arena doctor`
   say whether a package manager, the install script, cargo or an archive put it there, and the command that updates it.
 - **A program a package manager installed is not updated behind its back.** `code-arena update` and Update Now refuse
@@ -77,6 +80,42 @@ Sections used:
   and said apart from damaged lines; files with a generic name (`session.jsonl`) from different places are told apart by
   name and first line (a chat still being written is not brought over again as it grows); closing the VS Code offer without a click is no longer "Not now" (only the button is).
 
+- **The chat page opens what the program asks it to.** `/tasks`, `/goal TEXT`, `/loop`, `/context`, `/resume` and
+  `/projects` end in a view (in the VS Code extension, `/resume` and `/projects` show the side bar's Sessions and Projects
+  views) and not in nothing. `/` opens a menu of the commands and skills with their descriptions, narrowed as you type
+  and chosen with the keys. A long thread shows **Show earlier messages** and loads them on scrolling up. An Account item
+  signs in to Arena (user name, password and a second-factor code when asked, never kept or shown) and adds providers of your
+  own with a masked key. The project's hooks (with the scripts they run) and plugins that are not as you trusted them
+  are asked as dialogs that default to "Not now", and a Restricted Mode note offers the folder's own trust question. The
+  `plugins` list says each plugin in force's `trust` and `hash` (optional fields).
+- **Panels for the features the chat had no place for.** One view, opened from the **More** button in the chat's bottom
+  bar and, in VS Code, from **Code Arena: Open Settings**, **Open Skills**, **Open Memory**, **Open Hooks**, **Open
+  Plugins**, **Open Providers**, **Open MCP Servers** and **Open Permissions**: every setting with a search and its
+  source, skills (list, new, edit), memory (remember, edit, forget), hooks and their trust, plugins (on or off, install,
+  remove), your own providers (the key is a password field and is never shown again), MCP servers and their state, and
+  permission rules, answer style and sandbox. It uses the messages the program already had. See
+  [docs/panels.md](docs/panels.md).
+
+- **Schedules: the rest of the 2.0 list that can be built and tried offline.** (a) New conditions: calendar windows
+  (`--window "mon-fri 09:00-17:30"`, a window that spans midnight belongs to the day it starts), days off
+  (`--holiday 2026-12-25`, `03-21` every year, or a span; written in the schedule, no calendar is fetched), power
+  (`--power ac|battery`: Linux `/sys/class/power_supply`, macOS `pmset`, Windows PowerShell) and idleness
+  (`--idle 10m`: `xprintidle` or the desktop's idle word through `loginctl` on Linux, `ioreg` on macOS; where input idle
+  cannot be read, machine load low stands in and the reason says so). What cannot be read is "not known": no run is
+  made, or it waits (`--if-unmet wait`); nothing runs silently. (b) A tool list per schedule (`--tools read_file,grep`,
+  also `code-arena -p --only-tools`): the run's permission layer refuses any other tool in every mode, with a message
+  that names the list (reading tools too); a run that waits keeps the list it began with, and with no list nothing
+  changes. (c) The trigger `ci:FILE` runs a schedule when the file your own CI writes
+  has changed (nothing is fetched, no token): a CI service's result itself is not looked at, and the docs say why and
+  what to use instead. (d) Two actions after a run: `pr` opens a draft pull request through your installed `gh` or
+  `glab` (never a token of ours, nothing pushed, "not available" where neither is installed, the default branch
+  refused, only a title and one summary line sent), and `chat` posts the run to an Arena chat with the rule chats
+  follow (signed in, and in the project the folder's chats are in: with none, no request is made). The schedule form
+  of the IDE, the web page and the VS Code view shows every new field. All of it is optional in `schedules.json`; a
+  schedule that uses a 2.1 setting is written with one entry a 2.0 program cannot read, so that program leaves it alone
+  instead of running it without the setting. See [docs/schedules.md](docs/schedules.md).
+
+
 ### :bug: Bugs fixed
 
 - **A reply of thinking alone no longer ends the work.** At the real window of a 35B model a long task ended
@@ -90,9 +129,9 @@ Sections used:
   find what it let go. The first page of a file that takes more than three reads now says to work through it in
   parts, and lines read again three times with nothing written or run since are met with a note (up to four a turn,
   never ending the turn) that says where to put what the model takes from the file; a file the turn wrote itself (its
-  notes) draws no such note. The live run after this change still passed none of the 97 checks: the notes are told,
-  not yet shown to help. Paths named two ways (`verify.py` and its whole path) count as one file when reads are
-  cleared.
+  notes) draws no such note. Paths named two ways (`verify.py` and its whole path) count as one file when reads are
+  cleared. The note was never seen to help in a 32k window: the run with it was stopped after an hour at 0 of 97 checks, and the
+  32k task has not been run again on this release.
 - **A schedule's power condition reads Windows and Linux as they report.** Win32_Battery status 1, 4 and 5 are the
   battery, 2, 3, 6, 7, 8, 9 and 11 are AC, and 10 or any other number is not known; a Linux battery that says
   `Unknown` with no mains supply online is not known (it was AC). Calendar windows and holidays always skip; `wait`
@@ -117,49 +156,31 @@ Sections used:
   cargo-deny instead of the Docker action that failed with a missing musl toolchain. The duplicate `thiserror` is
   recorded in `deny.toml` with its reason. Not yet seen to pass: it can only run in CI.
 
+
 ### :arrow_up: Deps updates
 
 - Dependabot opens one pull request per kind of dependency, on four different weekdays, one open at a time.
-- **Schedules: the rest of the 2.0 list that can be built and tried offline.** (a) New conditions: calendar windows
-  (`--window "mon-fri 09:00-17:30"`, a window that spans midnight belongs to the day it starts), days off
-  (`--holiday 2026-12-25`, `03-21` every year, or a span; written in the schedule, no calendar is fetched), power
-  (`--power ac|battery`: Linux `/sys/class/power_supply`, macOS `pmset`, Windows PowerShell) and idleness
-  (`--idle 10m`: `xprintidle` or the desktop's idle word through `loginctl` on Linux, `ioreg` on macOS; where input idle
-  cannot be read, machine load low stands in and the reason says so). What cannot be read is "not known": no run is
-  made, or it waits (`--if-unmet wait`); nothing runs silently. (b) A tool list per schedule (`--tools read_file,grep`,
-  also `code-arena -p --only-tools`): the run's permission layer refuses any other tool in every mode, with a message
-  that names the list (reading tools too); a run that waits keeps the list it began with, and with no list nothing
-  changes. (c) The trigger `ci:FILE` runs a schedule when the file your own CI writes
-  has changed (nothing is fetched, no token): a CI service's result itself is not looked at, and the docs say why and
-  what to use instead. (d) Two actions after a run: `pr` opens a draft pull request through your installed `gh` or
-  `glab` (never a token of ours, nothing pushed, "not available" where neither is installed, the default branch
-  refused, only a title and one summary line sent), and `chat` posts the run to an Arena chat with the rule chats
-  follow (signed in, and in the project the folder's chats are in: with none, no request is made). The schedule form
-  of the IDE, the web page and the VS Code view shows every new field. All of it is optional in `schedules.json`; a
-  schedule that uses a 2.1 setting is written with one entry a 2.0 program cannot read, so that program leaves it alone
-  instead of running it without the setting. See [docs/schedules.md](docs/schedules.md).
 
 ### Not in this release
 
+- **Chat, IDE, sub-agents and loops still end as before** when the model finishes with words: the never-give-up
+  behaviour is for `-p` runs (and a goal's run) with `agent.persistence` on. Whether the chat should never stop too is
+  left open.
+- **Live tests were run on one model and one provider, and the run that passed used few of the new notes.** On a local Arena with a 35B model (262,144-token window), the
+  `long-project` task (a SQL engine built from a spec, 97 checks, one prompt) passed 97 of 97 in 3 h 8 m, after the
+  previous build ended unfinished with nothing written; `long-build` passed 4 of 4 with persistence on and off. At a
+  32,768-token window `long-project` was not completed in the time given. Waiting out a provider outage, stopping and
+  resuming a run, `--goal` mode and the two new staged tasks (`long-lang`, `long-vcs`) were tested with stand-ins, not
+  live. In the run that passed, the only new notes that fired were the two thought-only ones and one compaction: no fresh
+  start, no `BLOCKED:` question, no send-back and no sweep note was seen live. The tests ran on a build that reports
+  2.0.0; the release commit differs from it only in version strings and docs.
+- A provider that never comes back is waited for without end: give an unattended run `--max-seconds`.
+- The release is not signed (the signing key is the owner's to make), and nothing was published to winget, apt, brew,
+  scoop, choco, AUR or Nix: the package recipes were tested with copies and stand-ins on Linux only.
 - Jalali and other calendars, the idle reading on Windows, and a look at a CI service's own result (`ci:FILE` and
   `signal` serve CI that runs here).
 - Nothing of the new conditions or actions was run on macOS or Windows, in a real VS Code, or against a live Arena
   server or a real `gh` or `glab`: they were tested with copies of what those print and with stand-ins.
-- **The chat page opens what the program asks it to.** `/tasks`, `/goal TEXT`, `/loop`, `/context`, `/resume` and
-  `/projects` end in a view (in the VS Code extension, `/resume` and `/projects` show the side bar's Sessions and Projects
-  views) and not in nothing. `/` opens a menu of the commands and skills with their descriptions, narrowed as you type
-  and chosen with the keys. A long thread shows **Show earlier messages** and loads them on scrolling up. An Account item
-  signs in to Arena (user name, password and a second-factor code when asked, never kept or shown) and adds providers of your
-  own with a masked key. The project's hooks (with the scripts they run) and plugins that are not as you trusted them
-  are asked as dialogs that default to "Not now", and a Restricted Mode note offers the folder's own trust question. The
-  `plugins` list says each plugin in force's `trust` and `hash` (optional fields).
-- **Panels for the features the chat had no place for.** One view, opened from the **More** button in the chat's bottom
-  bar and, in VS Code, from **Code Arena: Open Settings**, **Open Skills**, **Open Memory**, **Open Hooks**, **Open
-  Plugins**, **Open Providers**, **Open MCP Servers** and **Open Permissions**: every setting with a search and its
-  source, skills (list, new, edit), memory (remember, edit, forget), hooks and their trust, plugins (on or off, install,
-  remove), your own providers (the key is a password field and is never shown again), MCP servers and their state, and
-  permission rules, answer style and sandbox. It uses the messages the program already had. See
-  [docs/panels.md](docs/panels.md).
 
 ## v2.0.0 (2026-12-18)
 
