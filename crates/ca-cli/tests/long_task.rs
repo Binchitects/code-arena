@@ -690,7 +690,7 @@ fn fills(a: &Ask) -> Reply {
         s
     };
     let (name, args) = match a.n {
-        0 => ("plan", json!({"title": "Lexer", "steps": [{"title": "Repair the span arithmetic", "check": "read"}]})),
+        0 => ("plan", json!({"title": "Lexer", "steps": [{"title": "Repair the span arithmetic"}]})),
         n if n == STEPS - 1 => ("plan", json!({"steps": [{"number": 1, "status": "done"}]})),
         n if n < STEPS && n % 10 == 0 => ("write_file", json!({"path": format!("out_{n}.txt"), "content": "done\n"})),
         n if n < STEPS => ("read_file", json!({"path": format!("module_{}.rs", n % 8), "limit": 120})),
