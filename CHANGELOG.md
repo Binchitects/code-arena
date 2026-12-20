@@ -21,8 +21,8 @@ Sections used:
 
 - **A long task is carried to its end.** A turn that ends with words while the plan has steps open (and the turn
   worked on it), or while its last words say it goes on ("next I will ...", "shall I continue?"), is sent back to
-  work, five times in a row without a tool call at most, in the chat, the IDE and `-p` (`agent.persistence`, on by
-  default; `false` brings back the old end). A run that cannot go on says why: `-p` has `exit_reason` `unfinished`
+  work, five times in a row without a tool call at most in the chat and the IDE (`agent.persistence`, on by
+  default; `false` brings back the old end; where nobody can answer, `-p` goes on past that, see below). A run that cannot go on says why: `-p` has `exit_reason` `unfinished`
   or `blocked` (exit 5, `unfinished` in the JSON) instead of `completed`, and a model that cannot go on writes
   `BLOCKED:` and what blocks it. An unattended run also waits through 408, 429, 500 and 529 as it did through an
   outage (`agent.outageWait`, now one hour for each request), carries a cut answer on up to 40 times and tells the

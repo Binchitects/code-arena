@@ -816,6 +816,18 @@ impl Agent {
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                     continue;
                 }
+                // Full again, in a run that goes on until the work is done: the others' requests end in time, so it
+                // waits on, longer each time, and neither compacts nor starts afresh for what is not its own.
+                Err(LlmError::ContextOverflow { overflow, .. }) if endless && overflow.shared_cache => {
+                    waits += 1;
+                    let wait = crate::persist::pause(self.gateway.retry_delay, waits.saturating_add(1));
+                    events.notice(&format!(
+                        "The engine's shared cache is still full: the run goes on until the work is done, so it waits {} s and asks again ({waits} in a row).",
+                        wait.as_secs_f64().ceil() as u64
+                    ));
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
                 Err(LlmError::ContextOverflow { message, overflow }) if !overflowed => {
                     // The engine said how much it holds: that is the window from now on.
                     if let Some(n) = overflow.context

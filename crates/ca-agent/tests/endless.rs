@@ -461,3 +461,57 @@ async fn a_goals_tokens_end_a_turn_that_would_recover_forever_and_the_goal_ends_
     assert!(said.contains("tokens are used"), "{said}");
     assert_eq!(book.get().current.expect("goal").status, BUDGET);
 }
+
+#[tokio::test]
+async fn the_engines_shared_cache_full_again_and_again_is_waited_out_without_a_fresh_start() {
+    let full = json!({"error": {"message": "Context size has been exceeded."}});
+    let (out, asked, told) = failing(4, 400, full, Some(true)).await;
+    assert_eq!(out.expect("turn").answer, "a.txt is made.");
+    assert_eq!(asked, 6);
+    assert!(told.iter().all(|t| !t.contains("started afresh") && !t.contains("compacting")), "{told:?}");
+    assert_eq!(told.iter().filter(|t| t.contains("shared cache is still full")).count(), 3, "{told:?}");
+}
+
+/// The goal's check: the file is there.
+struct Exists(std::path::PathBuf);
+#[async_trait::async_trait]
+impl ca_agent::goal::Checker for Exists {
+    async fn command(&self, _t: &str, _root: bool) -> (bool, String) {
+        let there = self.0.exists();
+        (there, if there { "Exit code 0.".into() } else { "Exit code 1.\nno b.txt".into() })
+    }
+    async fn condition(&self, t: &str, _persons: bool) -> (bool, String) {
+        self.command(t, false).await
+    }
+}
+
+#[tokio::test]
+async fn a_goal_whose_turns_do_nothing_goes_past_the_old_stuck_end_and_is_met_once_the_work_is_done() {
+    use ca_agent::goal::{Budget, Check, Goal, GoalBook, MET, TurnSpent};
+    let d = tempfile::tempdir().expect("temp");
+    let book = GoalBook::default();
+    book.persist(Some(Duration::ZERO));
+    let check = Check { kind: "command".into(), text: "test -f b.txt".into(), by: "person".into(), root: false };
+    book.change(|g| g.set(Goal::new("make b.txt", Some(check), Budget::default()))).expect("set");
+    let mut answers: Vec<String> = (0..4).map(|_| say("I am thinking about b.txt.")).collect();
+    answers.extend([write(5, "b.txt"), say("b.txt is made.")]);
+    let (server, seen) = model(answers, "unused").await;
+    let mut a = agent_over(&server, &d, Some(true), true);
+    let checker = Exists(d.path().join("b.txt"));
+    let mut said = vec![];
+    while let Some(prompt) = book.get().prompt() {
+        let out = a.turn(&prompt, &mut Quiet).await.expect("turn");
+        let spent =
+            TurnSpent { steps: out.steps as u64, tokens: 0, ms: 10, tool_calls: out.tool_calls as u64, stopped: false };
+        said.push(ca_agent::goal::after_turn(&book, spent, &checker).await);
+        assert!(said.len() < 10, "{said:?}");
+    }
+    let goal = book.get().current.expect("goal");
+    assert_eq!(goal.status, MET, "{said:?}");
+    // Three turns that did nothing, where the goal used to end as stuck, and a fourth: then the work.
+    assert_eq!(said.len(), 5, "{said:?}");
+    assert!(said[2].contains("told to go another way") && said[3].contains("told to go another way"), "{said:?}");
+    let reqs = all_requests(&seen);
+    let fourth = reqs[3]["messages"].as_array().expect("m").last().expect("last")["content"].as_str().expect("s");
+    assert!(fourth.contains("You ended 3 turns in a row without a tool call"), "{fourth}");
+}
