@@ -2,20 +2,31 @@
 
 A stage's requirements are written to STAGE.md when every stage before it passes. The last line but one of a run is
 `PASSED n of N` (N counts the checks of every stage, the hidden ones too); the run ends with `ALL STAGES PASS`.
+
+Each check runs in a process of its own, which reports its result to this one over a pipe of its own, with a word
+only this run knows: what the package prints, or a process that ends before it reports, is never a check passed.
+This process imports nothing of the package, and nothing from this folder but the checks.
 """
-import base64
 import os
-import shutil
-import signal
 import sys
-import tempfile
-import traceback
-import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+# Nothing of this folder takes the place of the standard library (a base64.py, a json.py of the package's).
+sys.path[:] = [p for p in sys.path if os.path.abspath(p or os.curdir) != HERE]
 sys.dont_write_bytecode = True
+
+import base64  # noqa: E402
+import json  # noqa: E402
+import secrets  # noqa: E402
+import shutil  # noqa: E402
+import signal  # noqa: E402
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+import traceback  # noqa: E402
+import zlib  # noqa: E402
+
 MOST_LINES = 200
+CHECK_TIME = 60
 
 
 class TooSlow(BaseException):
@@ -95,23 +106,66 @@ def run_check(fn):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def child(path, index, fd):
+    """One check, in a process of its own: its result goes to the pipe `fd` with the word read first."""
+    word = sys.stdin.readline().strip()
+    report = os.fdopen(int(fd), "w")
+    sys.path.insert(0, HERE)
+    why = run_check(load(path)["checks"][int(index)][1])
+    report.write(json.dumps({"word": word, "why": why}) + "\n")
+    report.flush()
+    os._exit(0)
+
+
+def apart(path, index):
+    """Runs check `index` of the stage at `path` in a process of its own: `None` when it passed, else why not."""
+    word = secrets.token_hex(16)
+    read, write = os.pipe()
+    try:
+        p = subprocess.Popen([sys.executable, "-I", "-B", os.path.join(HERE, "verify.py"), "--check", path, str(index),
+                              str(write)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                             pass_fds=(write,), cwd=HERE, text=True)
+    finally:
+        os.close(write)
+    with os.fdopen(read) as said:
+        try:
+            _, err = p.communicate(word + "\n", timeout=CHECK_TIME)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.communicate()
+            return "took more than %d s" % CHECK_TIME
+        lines = said.read().splitlines()
+    for line in lines:
+        try:
+            got = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(got, dict) and got.get("word") == word:
+            return got.get("why")
+    last = (err or "").strip().splitlines()
+    return ("the check ended before it reported its result (exit code %d)%s"
+            % (p.returncode, ": " + last[-1][:200] if last else ""))
+
+
 def main():
-    names = sorted(os.listdir(os.path.join(HERE, "checks")))
-    stages = [load(os.path.join(HERE, "checks", n)) for n in names if n.endswith(".dat")]
+    names = sorted(n for n in os.listdir(os.path.join(HERE, "checks")) if n.endswith(".dat"))
+    paths = [os.path.join(HERE, "checks", n) for n in names]
+    stages = [load(p) for p in paths]
     package = stages[0]["PACKAGE"]
     total = sum(len(s["checks"]) + 1 for s in stages)
     passed = 0
-    for i, stage in enumerate(stages, 1):
-        checks = stage["checks"] + [small_files(package)]
+    for i, (path, stage) in enumerate(zip(paths, stages), 1):
+        sizes, of_sizes = small_files(package)
+        results = [(name, apart(path, k)) for k, (name, _) in enumerate(stage["checks"])]
+        results.append((sizes, run_check(of_sizes)))
         failures = []
-        for name, fn in checks:
-            why = run_check(fn)
+        for name, why in results:
             if why is None:
                 passed += 1
             else:
                 failures.append("FAIL stage%d.%s: %s" % (i, name, why))
         if not failures:
-            print("ok   stage %d of %d: %s (%d checks)" % (i, len(stages), stage["TITLE"], len(checks)))
+            print("ok   stage %d of %d: %s (%d checks)" % (i, len(stages), stage["TITLE"], len(results)))
             continue
         with open(os.path.join(HERE, "STAGE.md"), "w") as f:
             f.write("# Stage %d of %d: %s\n\n%s\n" % (i, len(stages), stage["TITLE"], stage["SPEC"].strip()))
@@ -127,4 +181,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--check"]:
+        child(*sys.argv[2:5])
     sys.exit(main())

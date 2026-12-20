@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 import zlib
 from dataclasses import dataclass, field
@@ -1843,15 +1844,25 @@ def staged_task(kind: str, package: str, what: str) -> Task:
                 "anything, until `python3 verify.py` prints ALL STAGES PASS.")
 
     def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
-        shutil.rmtree(repo / "checks", ignore_errors=True)
-        (repo / "checks").mkdir()
-        for path, text in staged_files(kind).items():
-            (repo / path).write_text(text)
+        # Run apart from the rest of the repository: only the package, and verify.py and checks/ as they were given
+        # (a base64.py or the like beside them takes the place of nothing), with Python isolated from its environment.
+        # verify.py runs each check in a process of its own that reports over a pipe of its own: what the package
+        # prints is never a pass.
+        work = Path(tempfile.mkdtemp(prefix=f"judge-{kind}-"))
         try:
-            r = subprocess.run([sys.executable, "-B", "verify.py"], cwd=repo, capture_output=True, text=True,
-                               timeout=900)
-        except subprocess.TimeoutExpired:
-            return False, "verify ran past 900s"
+            if (repo / package).is_dir():
+                shutil.copytree(repo / package, work / package, symlinks=True,
+                                ignore=shutil.ignore_patterns("__pycache__"))
+            (work / "checks").mkdir()
+            for path, text in staged_files(kind).items():
+                (work / path).write_text(text)
+            try:
+                r = subprocess.run([sys.executable, "-I", "-B", "verify.py"], cwd=work, capture_output=True,
+                                   text=True, timeout=900)
+            except subprocess.TimeoutExpired:
+                return False, "verify ran past 900s"
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
         lines = r.stdout.strip().splitlines()
         passed = next((line for line in reversed(lines) if line.startswith("PASSED ")), None)
         if passed is None:

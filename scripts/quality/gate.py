@@ -97,10 +97,14 @@ def person_folders() -> tuple[Path, Path]:
 
 def hidden_from_a_run() -> list[str]:
     """What a run's commands must not see of the person's: the config and data folders Code Arena uses for them, the
-    system's usual ones too (a portable copy leaves those behind), and where a linked file of the login really is."""
+    system's usual ones too (a portable copy leaves those behind), and where a linked file of the login really is.
+    And this folder: the tasks' references and the staged tasks' stages, whole and uncompressed, are here. (Copies in
+    other worktrees and in git's objects stay readable: for a strict run, start the gate from a copy outside the
+    repository.)"""
     config, data = person_folders()
     usual = (Path.home() / ".config" / "code-arena", Path.home() / ".local" / "share" / "code-arena")
-    found = [config, data, *(p.resolve() for p in usual), *((config / n).resolve() for n in LINKED)]
+    found = [config, data, *(p.resolve() for p in usual), *((config / n).resolve() for n in LINKED),
+             Path(__file__).resolve().parent]
     more = os.environ.get(HIDE, "").split(os.pathsep)
     return list(dict.fromkeys([str(p) for p in found] + [m for m in more if m]))
 
@@ -297,6 +301,7 @@ INFRA_ERRORS = [
     ("no model for the key", r"the gateway lists no model for your key"),
     ("key or sign-in", r"the gateway refused your API key|not signed in|\S+ has no OpenAI API \(404\)"),
     ("engine down", r"the gateway answered (?:408|429|5\d\d)\b|the model is overloaded|the answer stalled"
+     r"|the stream ended with an error that may pass|a streamed event came garbled"
      r"|(?s:.{0,300}? is busy.{0,300}?Try again in )"),
 ]
 
@@ -958,6 +963,7 @@ SOURCE_WORDS = {
         "the gateway could not be reached", ": trying again in {} s ({counted} of {})",
         ": waiting for the gateway, trying again in {} s (",
         "Waiting in its line: asking again", "the gateway answered {status}", "the model is overloaded",
+        "the stream ended with an error that may pass", "a streamed event came garbled",
         "the stream broke before it began", "the answer stalled", "the gateway refused your API key",
         "has no OpenAI API (404)"],
     "crates/ca-net/src/lib.rs": ["{url} could not be reached", "{url} did not answer in time", "does not resolve",

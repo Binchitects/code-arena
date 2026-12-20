@@ -10,7 +10,9 @@ most 4 of them.
 
 The machine keeps its own frames: a tally call must not be a Python recursion. It runs calls 5000 deep while Python's
 recursion limit is 1000, and gives `stack overflow` beyond 10000 calls. (`tally.run` keeps its limit of 200.)
-The machine must be its own: `vm.py` and whatever it imports may not use the tree-walking evaluator to run code.
+The machine must be its own: `vm.py` and whatever it imports may not use `tally.interp` (the tree-walking evaluator)
+at all, not even a class or helper of it: put what the two share in another module. Only the package's `__init__`
+may import `tally.interp`, for `tally.run`.
 '''
 
 PROGRAMS = [
@@ -80,28 +82,31 @@ def instruction_list():
 @check
 def does_not_walk_the_tree():
     import sys
+    import types
+    # Each check runs in a process of its own: nothing of the package is loaded yet.
+    assert "tally" not in sys.modules, "this check must run before the package is imported"
 
-    from tally import vm
-    vm.run("print 1;")
-    import tally.interp as interp
+    class Poison:
+        def __init__(self, name):
+            self.name = name
 
-    def never(*a, **k):
-        raise AssertionError("the machine ran the tree-walking evaluator")
-    saved = {}
-    for name in dir(interp):
-        thing = getattr(interp, name)
-        if isinstance(thing, type) and thing.__module__ == "tally.interp" and not issubclass(thing, BaseException):
-            for attr, value in list(vars(thing).items()):
-                if callable(value) and attr != "__init__":
-                    saved[thing, attr] = value
-                    setattr(thing, attr, never)
-    saved_run, interp.run = getattr(interp, "run", None), never
+        def fail(self, *a, **k):
+            raise AssertionError("the machine used tally.interp.%s: the tree-walking evaluator" % self.name)
+        __call__ = __getattr__ = __iter__ = __getitem__ = __mro_entries__ = fail
+
+    def poisoned(name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return Poison(name)
+    stub = types.ModuleType("tally.interp")
+    stub.__getattr__ = poisoned
+    sys.modules["tally.interp"] = stub
     try:
+        from tally import vm
         eq(vm.run("fn f(x) { return x * 2; } print f(4);"), ["8"])
+        eq(vm.run("let i = 0; while i < 3 { i = i + 1; } print [i, str(i)];"), ['[3, "3"]'])
     finally:
-        interp.run = saved_run
-        for (thing, attr), value in saved.items():
-            setattr(thing, attr, value)
+        del sys.modules["tally.interp"]
 
 
 @check
