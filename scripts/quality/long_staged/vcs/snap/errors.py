@@ -1,0 +1,2 @@
+class SnapError(Exception):
+    pass

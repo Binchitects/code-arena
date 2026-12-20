@@ -189,6 +189,17 @@ decision kept in one session is in the next one's prompt, passing at the head; (
 recall request, (d) a start with Arena delayed 10 s, (e) precision at 3 on 20 labelled queries are `#[ignore]`d until
 the memory lane merges (`-- --ignored`). It prints a table of chars injected per message and ms to the first request.
 
+## The long suite and goal mode
+
+`gate.py run --suite long` runs the jobs of many hours. `long-lang` (a scripting language, 9 stages, 73 checks) and
+`long-vcs` (a version control system, 8 stages, 53 checks) are built in stages: a stage's requirements are written to
+`STAGE.md` by `python3 verify.py` only once every earlier stage passes, and its `PASSED n of N` counts the hidden
+stages too. Their texts, checks and reference packages are in `long_staged/`; the run gets the checks compressed.
+
+`--goal` runs the long tasks in the product's goal mode: the task's text goes as `--goal`, with
+`--check python3 verify.py`, so the program itself starts the next turn until the check passes. `meta.json` and each
+row record it, and one `--out` holds runs of one kind only.
+
 ## Baseline
 
 `BASELINE.md` holds the v0.9.0 binary's sha256, the offline numbers, and the live table to fill with

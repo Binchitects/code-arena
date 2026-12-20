@@ -2,7 +2,7 @@
 """The quality gate: runs T10 and R6 against a built `code-arena`, as the person's own setup runs it.
 
     BIN=/path/to/code-arena python3 scripts/quality/gate.py run [--suite t10|t11|r6|all] [--runs N] \
-        [--windows 16384,32768] [--tasks NAME,...] [--out DIR]
+        [--windows 16384,32768] [--tasks NAME,...] [--goal] [--out DIR]
     python3 scripts/quality/gate.py selfcheck      # offline: each judge fails as made, passes once fixed
     python3 scripts/quality/gate.py summary --out DIR
     python3 scripts/quality/gate.py report --out DIR [--out DIR2 ...]   # one markdown table, printed
@@ -245,6 +245,27 @@ def window_record(bin_: str, window: int) -> tuple[dict, dict]:
     return record, forced
 
 
+# ------------------------------------------------------------------------------------------------------ goal mode
+
+# --goal: a long task's text is the run's goal and `python3 verify.py` its check, so the product itself carries the
+# run on until the check passes. `--goal TEXT --check CMD` is one argument, split on spaces by the program
+# (crates/ca-cli/src/goals.rs, `parse`): these words in a task's text would be taken for the goal's own.
+GOAL_CHECK = "python3 verify.py"
+GOAL_START = "Start on the goal above, and work until its check passes."
+GOAL_WORDS = {"--check", "--when", "--steps", "--minutes", "--tokens", "--until-met"}
+
+
+def in_goal_mode(task: T.Task, goal: bool) -> bool:
+    return goal and task.suite == "long"
+
+
+def prompt_args(task: T.Task, text: str, goal: bool) -> list[str]:
+    if not in_goal_mode(task, goal):
+        return ["-p", text]
+    assert not GOAL_WORDS & set(text.split()), f"{task.name}: its text holds a word of the goal's own"
+    return ["-p", GOAL_START, "--goal", f"{text} --check {GOAL_CHECK}"]
+
+
 # ------------------------------------------------------------------------------------------------------ one run
 
 def supports_usage_log(bin_: str) -> bool:
@@ -437,16 +458,16 @@ def infra_of_run(sessions: list[dict], passed: bool, timed_out: bool, no_engine:
 
 
 def run_one(bin_: str, sha: str, task: T.Task, n: int, window: int | None, out: Path, windows: dict | None,
-            keep: bool, timeout_scale: float) -> dict:
+            keep: bool, timeout_scale: float, goal: bool = False) -> dict:
     home = make_home(windows)
     try:
-        return run_in(home, bin_, sha, task, n, window, out, keep, timeout_scale)
+        return run_in(home, bin_, sha, task, n, window, out, keep, timeout_scale, goal)
     finally:
         shutil.rmtree(home, ignore_errors=True)  # links are removed, never followed
 
 
 def run_in(home: Path, bin_: str, sha: str, task: T.Task, n: int, window: int | None, out: Path, keep: bool,
-           timeout_scale: float) -> dict:
+           timeout_scale: float, goal: bool) -> dict:
     nonce = secrets.token_hex(4)
     label = f"{task.name}" + (f"-w{window}" if window else "") + f"-r{n}"
     run_dir = out / "runs" / label
@@ -466,7 +487,8 @@ def run_in(home: Path, bin_: str, sha: str, task: T.Task, n: int, window: int | 
     timed_out, code = False, 0
     for i, text in enumerate(prompts):
         suffix = "" if i == 0 else str(i + 1)
-        cmd = [bin_, "-p", text, "--mode", task.mode or "yolo", "--output", "stream-json", "-C", str(repo)]
+        cmd = [bin_, *prompt_args(task, text, goal), "--mode", task.mode or "yolo", "--output", "stream-json",
+               "-C", str(repo)]
         with open(run_dir / f"stream{suffix}.jsonl", "wb") as so, open(run_dir / f"stderr{suffix}.txt", "wb") as se:
             p = subprocess.Popen(cmd, stdout=so, stderr=se, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
             try:
@@ -492,6 +514,8 @@ def run_in(home: Path, bin_: str, sha: str, task: T.Task, n: int, window: int | 
         s = merge_streams(s, later)
     s = {k: v for k, v in s.items() if k != "waiting"}
     record = {"task": task.name, "suite": task.suite, "window": window, "run": n, "sha256": sha, "nonce": nonce}
+    if in_goal_mode(task, goal):
+        record["goal"] = True
     passed, detail = task.judge(repo, nonce, s)
     record.update({
         # `judged`: the repository's state alone; `pass` also needs the run to have ended within its limit.
@@ -671,6 +695,8 @@ def summarize(out: Path) -> str:
     if meta:
         lines.append(f"Binary `{meta.get('bin')}` sha256 `{meta.get('sha256')}`; usage log "
                      f"{'supported' if meta.get('usage_log') else 'not supported by this binary'}.\n")
+    if meta.get("goal"):
+        lines.append(f"The long tasks ran in goal mode: their text as `--goal`, `{GOAL_CHECK}` as its `--check`.\n")
     if meta.get("halted"):
         lines.append(f"Stopped after runs in a row went past their limit, at window(s): "
                      f"{', '.join(str(w or 'as listed') for w in meta['halted'])}.\n")
@@ -1005,7 +1031,7 @@ if "--version" in sys.argv:
     sys.exit(0)
 home = Path(os.environ["CODE_ARENA_HOME"])
 repo = Path(sys.argv[sys.argv.index("-C") + 1])
-seen = {"home": str(home), "config": sorted(p.name for p in (home / "config").iterdir()),
+seen = {"argv": sys.argv[1:], "home": str(home), "config": sorted(p.name for p in (home / "config").iterdir()),
         "data": sorted(p.name for p in (home / "data").iterdir()),
         "linked": (home / "config" / "credentials.json").is_symlink(),
         "settings": json.loads((home / "config" / "settings.json").read_text()),
@@ -1069,10 +1095,11 @@ def selfcheck_runs() -> int:
         out, seen = root / "out", root / "seen.jsonl"
         os.environ.update(CODE_ARENA_HOME=str(person), BIN=str(fake), GATE_FAKE_SEEN=str(seen))
 
-        def gate(mode: str, into: Path = out, tasks: str = "t10-fahrenheit", runs: int = 1, scale: float = 1.0):
+        def gate(mode: str, into: Path = out, tasks: str = "t10-fahrenheit", runs: int = 1, scale: float = 1.0,
+                 goal: bool = False):
             os.environ["GATE_FAKE"] = mode
             args = argparse.Namespace(suite="all", tasks=tasks, runs=runs, windows="", out=[str(into)], keep=False,
-                                      timeout_scale=scale, halt_after=2)
+                                      timeout_scale=scale, halt_after=2, goal=goal)
             with contextlib.redirect_stdout(io.StringIO()):
                 code = cmd_run(args)
             rows = read_results(into)
@@ -1129,6 +1156,30 @@ def selfcheck_runs() -> int:
         gate("fail", root / "two", tasks="t11-memory-auto")
         homes = [json.loads(x)["home"] for x in seen.read_text().splitlines()]
         check("a task's second session has the first's home", (len(homes), len(set(homes))), (2, 1))
+        def goal_of(argv: list[str]) -> str | None:
+            return argv[argv.index("--goal") + 1] if "--goal" in argv else None
+
+        def last_argv() -> list[str]:
+            return json.loads(seen.read_text().splitlines()[-1])["argv"]
+
+        _, rows, text = gate("fail", root / "goal", tasks="long-chain", goal=True)
+        argv, sent = last_argv(), goal_of(last_argv()) or ""
+        check("goal mode: the task's text is the goal, its check last",
+              (sent.startswith("The folder has 40 stages"), sent.endswith(f" --check {GOAL_CHECK}"),
+               argv[argv.index("-p") + 1]), (True, True, GOAL_START))
+        check("goal mode: recorded",
+              (json.loads((root / "goal" / "meta.json").read_text())["goal"], rows[-1].get("goal"),
+               "ran in goal mode" in text), (True, True, True))
+        try:
+            gate("fail", root / "goal", tasks="long-chain", runs=2)
+            refused = False
+        except SystemExit:
+            refused = True
+        check("goal and plain runs are not mixed", (refused, len(read_results(root / "goal"))), (True, 1))
+        gate("fail", root / "plain", tasks="long-chain")
+        check("without --goal a long task is prompted as ever", (goal_of(last_argv()), last_argv()[0]), (None, "-p"))
+        gate("fail", root / "short", goal=True)
+        check("goal mode is for the long tasks alone", goal_of(last_argv()), None)
         (person / "config" / "settings.json").write_text('{"agent": {"context": 65536}}')
         record, forced = window_record(str(fake), 32768)
         check("windows forced, by the window the program takes for each model",
@@ -1194,6 +1245,10 @@ def cmd_run(args) -> int:
         sys.exit(f"gate: {out} holds runs of another binary (sha256 {kept['sha256']}): use another --out")
     if "isolation" not in kept and read_results(out):
         sys.exit(f"gate: {out} holds runs made with the person's own state: use another --out")
+    if read_results(out) and kept.get("goal", False) != args.goal:
+        sys.exit(f"gate: {out} holds runs made {'in' if kept.get('goal') else 'without'} goal mode (--goal): "
+                 "use another --out")
+    meta["goal"] = args.goal
     meta["isolation"] = {"dropped": list(DROPPED), "set": FORCED}
     meta["forced"] = {**kept.get("forced", {}), **{str(w): f for w, (_, f) in records.items()}}
     (out / "meta.json").write_text(json.dumps(meta, indent=2))
@@ -1208,7 +1263,8 @@ def cmd_run(args) -> int:
     # T10 first, then R6 one window at a time (in the order given), each window's runs one after another.
     groups = [(None, [t for t in chosen if t.suite == "t10"]), (None, [t for t in chosen if t.suite == "t11"])]
     groups += [(None, [t for t in chosen if t.name == "long-chain"])]
-    groups += [(w, [t for t in chosen if t.suite == "r6" or t.name in ("long-grind", "long-build", "long-project")]) for w in windows]
+    groups += [(w, [t for t in chosen if t.suite == "r6" or t.suite == "long" and t.name != "long-chain"])
+               for w in windows]
     halted = []
     with open(out / "results.jsonl", "a") as results:
         for w, group in groups:
@@ -1219,7 +1275,8 @@ def cmd_run(args) -> int:
                         continue
                     if timeouts_in_a_row >= args.halt_after:
                         break
-                    r = run_one(bin_, sha, t, n, w, out, records[w][0] if w else None, args.keep, args.timeout_scale)
+                    r = run_one(bin_, sha, t, n, w, out, records[w][0] if w else None, args.keep, args.timeout_scale,
+                                args.goal)
                     results.write(json.dumps(r) + "\n")
                     results.flush()
                     verdict = "INFRA" if r["infra"] else "PASS" if r["pass"] else "FAIL"
@@ -1283,6 +1340,8 @@ def main() -> int:
     ap.add_argument("--windows", default="16384,32768", help="R6's windows, in tokens")
     ap.add_argument("--out", action="append", help="where results.jsonl, summary.md and runs/ go (default gate-out); report takes several")
     ap.add_argument("--keep", action="store_true", help="keep each run's repository")
+    ap.add_argument("--goal", action="store_true",
+                    help=f"runs the long suite's tasks in goal mode (--goal TEXT --check '{GOAL_CHECK}')")
     ap.add_argument("--timeout-scale", type=float, default=1.0, help="multiplies every task's time limit")
     ap.add_argument("--halt-after", type=int, default=2, help="stop a window after this many of its runs in a row time out")
     ap.add_argument("--thinking", choices=["default", "off", "low", "medium", "high", "xhigh"],

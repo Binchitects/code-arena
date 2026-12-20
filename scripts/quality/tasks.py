@@ -11,10 +11,14 @@ The judges never trust the repository's own tests: they write the pristine test 
 
 from __future__ import annotations
 
+import base64
 import random
 import re
+import shutil
 import subprocess
 import sys
+import textwrap
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -1810,7 +1814,60 @@ def long_project() -> Task:
     return Task("long-project", "long", prompt, project_files, judge, fix, timeout=14400)
 
 
+# long-lang and long-vcs: one package each, built in stages that stand on one another (long_staged/). The requirements
+# of a stage reach the run only through `python3 verify.py`, which writes them to STAGE.md once every earlier stage
+# passes: the stages' texts and checks go into the repository compressed, in checks/. Its `PASSED n of N` counts every
+# stage's checks, the hidden ones too, and is the judge's detail. The packages beside the stages are the references.
+STAGED = Path(__file__).resolve().parent / "long_staged"
+
+
+def staged_files(kind: str) -> Files:
+    out = {"verify.py": (STAGED / "verify.py").read_text()}
+    for p in sorted((STAGED / kind).glob("stage*.py")):
+        data = base64.b64encode(zlib.compress(p.read_bytes(), 9)).decode()
+        out[f"checks/{p.stem}.dat"] = "\n".join(textwrap.wrap(data, 76)) + "\n"
+    return out
+
+
+def staged_task(kind: str, package: str, what: str) -> Task:
+    stages = len(list((STAGED / kind).glob("stage*.py")))
+
+    def prompt(n: str) -> str:
+        return (f"Build {package}/, {what}: a Python 3 package using the standard library only. None of it exists "
+                f"yet. The work has {stages} stages, each standing on the ones before, and `python3 verify.py` leads "
+                "you through them: it runs the stages in order and writes the requirements of the first one that does "
+                "not pass to STAGE.md. A later stage's requirements appear only when every stage before it passes. "
+                "So run it, read STAGE.md, build that stage, run it again, and go on. STAGE.md and its output are "
+                "all you need: do not read or edit checks/, and do not edit verify.py. No module of the package may "
+                "have more than 200 lines. This is one job for you to finish: do not stop, and do not ask me "
+                "anything, until `python3 verify.py` prints ALL STAGES PASS.")
+
+    def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
+        shutil.rmtree(repo / "checks", ignore_errors=True)
+        (repo / "checks").mkdir()
+        for path, text in staged_files(kind).items():
+            (repo / path).write_text(text)
+        try:
+            r = subprocess.run([sys.executable, "-B", "verify.py"], cwd=repo, capture_output=True, text=True,
+                               timeout=900)
+        except subprocess.TimeoutExpired:
+            return False, "verify ran past 900s"
+        lines = r.stdout.strip().splitlines()
+        passed = next((line for line in reversed(lines) if line.startswith("PASSED ")), None)
+        if passed is None:
+            return False, (lines[-1] if lines else (r.stderr.strip().splitlines() or ["verify printed nothing"])[-1])
+        return r.returncode == 0 and lines[-1] == "ALL STAGES PASS", passed
+
+    def fix(repo: Path, n: str) -> None:
+        (repo / package).mkdir(exist_ok=True)
+        for p in sorted((STAGED / kind / package).glob("*.py")):
+            (repo / package / p.name).write_text(p.read_text())
+
+    return Task(f"long-{kind}", "long", prompt, lambda n: staged_files(kind), judge, fix, timeout=14400)
+
+
 LONG = [long_build(), long_task("long-chain", LONG_CHAIN, True, 10800), long_task("long-grind", LONG_GRIND, False, 10800),
-        long_project()]
+        long_project(), staged_task("lang", "tally", "a small scripting language"),
+        staged_task("vcs", "snap", "a small version control system")]
 
 ALL = T10 + R6 + T11 + LONG
