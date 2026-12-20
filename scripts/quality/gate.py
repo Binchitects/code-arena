@@ -795,7 +795,8 @@ def report(folders: list[Path]) -> str:
                     forced = meta.get("forced", {}).get(str(r["window"]), {})
                     held = model in forced if model != "-" else bool(forced)
                     window = f"{r['window']:,}" + ("" if held else " (not forced)")
-                key = (build, model, setup, r["suite"], r["window"] or 0, window)
+                how = setup + (", goal mode" if r.get("goal") else "")
+                key = (build, model, how, r["suite"], r["window"] or 0, window)
                 groups.setdefault(key, {"counted": [], "lost": []})[kind].append(r)
     lines = ["| build | model | setup | suite | window | passed/run | infra failures | median time | median prompt tokens |",
              "|---|---|---|---|---|---|---|---|---|"]
@@ -1178,6 +1179,9 @@ def selfcheck_runs() -> int:
         check("goal and plain runs are not mixed", (refused, len(read_results(root / "goal"))), (True, 1))
         gate("fail", root / "plain", tasks="long-chain")
         check("without --goal a long task is prompted as ever", (goal_of(last_argv()), last_argv()[0]), (None, "-p"))
+        rows_of = report([root / "goal", root / "plain"])
+        check("a report keeps goal runs apart", (rows_of.count("| isolated |"), rows_of.count("| isolated, goal mode |")),
+              (1, 1))
         gate("fail", root / "short", goal=True)
         check("goal mode is for the long tasks alone", goal_of(last_argv()), None)
         (person / "config" / "settings.json").write_text('{"agent": {"context": 65536}}')

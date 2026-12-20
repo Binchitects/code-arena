@@ -5,7 +5,8 @@ give exactly what `tally.run` gives: the same printed lines, and for a failing p
 message, output).
 
 `tally.vm.instructions(src)` returns every instruction of the program and of all its functions as a list of tuples
-`(opname, argument)`; the names are yours, one tuple per instruction executed.
+`(opname, argument)`; the names are yours, one tuple per instruction executed. They are compact: `print 1;` is at
+most 4 of them.
 
 The machine keeps its own frames: a tally call must not be a Python recursion. It runs calls 5000 deep while Python's
 recursion limit is 1000, and gives `stack overflow` beyond 10000 calls. (`tally.run` keeps its limit of 200.)

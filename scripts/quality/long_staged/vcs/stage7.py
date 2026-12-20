@@ -5,7 +5,8 @@ SPEC = r'''
   remote branch, a merge in progress, every id in the reflog, and every blob of the index. A reachable object that
   cannot be read: gc raises its error and removes nothing.
 - The pack is small: similar objects are stored as differences from one another. Forty versions of a 1500-line file
-  that differ in a few lines each take little more room than one.
+  that differ in a few lines each take little more room than one: all of `.snap` stays under 220000 bytes for them
+  (60 kB a version, its lines unlike one another).
 - Everything else (read_object, resolve, checkout, log, merge ...) works the same from a pack, and new objects are
   loose again until the next gc. Storing an object that is packed makes no loose copy.
 - `repo.count_objects()` -> `{"loose": n, "packed": m}`.
@@ -47,7 +48,7 @@ def small_and_complete():
     eq(before, {"loose": 120, "packed": 0})
     r.gc()
     eq(r.count_objects(), {"loose": 0, "packed": 120})
-    assert room() < 220000, ".snap is %d bytes after gc" % room()
+    assert room() < 220000, ".snap is %d bytes after gc, to be under 220000" % room()
     for oid, body in (made[0], made[17], made[39]):
         r.checkout(oid)
         with open("big") as f:

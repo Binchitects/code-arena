@@ -1,6 +1,7 @@
 TITLE = "running statements and expressions"
 SPEC = r'''
-`from tally import run, TallyError`. `run(src)` runs the program and returns the list of lines `print` wrote.
+`from tally import run, TallyError`. `run(src)` runs the program and returns the list of lines `print` wrote. It
+evaluates the tree directly, and that evaluator lives in `tally/interp.py`, which also holds `run`.
 
 Values: int, float, string, true/false, nil, list. Printing: ints and floats as Python's repr; strings as they are;
 `true` `false` `nil`; a list as `[1, 2.5, "a", [true]]` (strings inside a list are quoted as json.dumps does).
@@ -15,6 +16,8 @@ Values: int, float, string, true/false, nil, list. Printing: ints and floats as 
 - `let` declares in the current block; a second `let` of a name in one block: `'x' already declared`. Every block
   (`{}`, the arms of `if`, each turn of `while`) is a new scope; inner scopes may shadow. Reading or assigning a name
   never declared: `undefined name 'x'`.
+- `a[i]` reads and `a[i] = v;` writes an item of a list, i an int from 0 to the length less one; any other int (a
+  negative one too) is `index out of range`. Lists are shared, not copied, by `let`, assignment and calls.
 
 A runtime error raises `TallyError`, str() `line N: MESSAGE`, N the line of the innermost statement being run (an
 `elif` condition counts as the line of its `elif`); it has attributes `line`, `message`, and `output`, the lines

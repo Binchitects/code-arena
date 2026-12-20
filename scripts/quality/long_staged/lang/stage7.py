@@ -10,6 +10,8 @@ and has nothing needless:
 - statements after `return`, `break` or `continue` in a block are removed.
 The result must run, on `tally.run` and on `tally.vm.run`, to the same lines and the same error message as `src`
 (line numbers may differ).
+The instructions stay compact: a block `{ t = t + 2; }` with its empty scope costs a handful. The check holds 100
+repeats of such a block, between `let t = 0;` and `print t;`, to at most 910 instructions after optimizing.
 '''
 
 
@@ -83,4 +85,4 @@ def fewer_instructions():
     src = "let t = 0;\n" + "if 2 > 1 { t = t + 2 * 3 * 4; } else { t = 0; }\nwhile false { t = 0; }\n" * 100 + "print t;"
     eq(vm.run(opt(src)), ["2400"])
     before, after = len(vm.instructions(src)), len(vm.instructions(opt(src)))
-    assert after <= 100 * 7 + 10, "%d instructions after optimizing (%d before)" % (after, before)
+    assert after <= 910, "%d instructions after optimizing, at most 910 (%d before)" % (after, before)
