@@ -3,6 +3,8 @@
 //! `- …` the person may edit; they go to Arena when it next answers.
 
 use std::collections::HashSet;
+
+use chrono::NaiveDate;
 use std::path::{Path, PathBuf};
 
 /// The most a memory file gives the prompt.
@@ -121,21 +123,38 @@ impl Files {
     /// The memories that share words with a question, best first (what recall is without Arena): each line is a section
     /// of its own for the ranker.
     pub fn find(&self, query: &str, besides: &[String], most: usize, strict: bool) -> Vec<String> {
-        let q = Query::new(query).strict(strict);
-        let mut scored: Vec<(f64, String)> = self
-            .read(true)
-            .into_iter()
-            .chain(self.read(false))
-            .filter(|m| !besides.contains(m))
-            .filter_map(|m| {
-                let lower = m.to_lowercase();
+        self.find_at(query, besides, most, Opts::now().strict(strict))
+    }
+
+    /// [`Files::find`] with what ranks: the day, and whether a weak match is better than none.
+    pub fn find_at(&self, query: &str, besides: &[String], most: usize, opts: Opts) -> Vec<String> {
+        let found = self.find_pass(query, besides, most, &opts, false);
+        if found.is_empty() && opts.partial && !opts.strict {
+            return self.find_pass(query, besides, most, &opts, true);
+        }
+        found
+    }
+
+    fn find_pass(&self, query: &str, besides: &[String], most: usize, opts: &Opts, partial: bool) -> Vec<String> {
+        let q = Query::new(query).strict(opts.strict).partial(partial);
+        let lines: Vec<String> =
+            self.read(true).into_iter().chain(self.read(false)).filter(|m| !besides.contains(m)).collect();
+        let cands: Vec<(Hit, usize)> = lines
+            .iter()
+            .map(|m| {
                 let mut hit = Hit::default();
-                q.scan(&lower, false, &mut hit);
-                q.score(&hit, m.len()).map(|s| (s, m))
+                q.scan(&m.to_lowercase(), false, &mut hit);
+                (hit, m.len())
             })
             .collect();
-        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-        scored.into_iter().take(most).map(|(_, m)| m).collect()
+        let w = q.weights(cands.iter().map(|c| &c.0));
+        let mut scored: Vec<(f64, &String)> = lines
+            .iter()
+            .zip(&cands)
+            .filter_map(|(m, (hit, len))| q.rank(hit, *len, &w, &Meta::default(), opts).map(|s| (s, m)))
+            .collect();
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        scored.into_iter().take(most).map(|(_, m)| m.clone()).collect()
     }
 }
 
@@ -204,11 +223,61 @@ impl Cache {
 /// The most a section's snippet has, its label included.
 pub const SNIPPET_CHARS: usize = 400;
 
+/// What ranks a search besides the words: the day (a memory kept lately counts for more), and how strict it is.
+#[derive(Debug, Clone, Copy)]
+pub struct Opts {
+    pub today: NaiveDate,
+    /// Every word of the question must be in a memory (a short question).
+    pub strict: bool,
+    /// A memory with one word of a long question is better than none (the model's own search).
+    pub partial: bool,
+    /// Rank as before idf, recency and types (the old ranker, to compare the new one with).
+    #[cfg(test)]
+    pub(crate) old: bool,
+}
+
+impl Opts {
+    pub fn at(today: NaiveDate) -> Self {
+        Opts {
+            today,
+            strict: false,
+            partial: false,
+            #[cfg(test)]
+            old: false,
+        }
+    }
+
+    pub fn now() -> Self {
+        Self::at(chrono::Local::now().date_naive())
+    }
+
+    pub fn strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
+    pub fn partial(mut self, partial: bool) -> Self {
+        self.partial = partial;
+        self
+    }
+}
+
+/// What a memory is, when its file says: its type and the day it was kept.
+#[derive(Debug, Clone, Default)]
+pub struct Meta {
+    pub kind: Option<String>,
+    pub updated: Option<NaiveDate>,
+}
+
 /// The words of a question, as stems, for ranking sections.
 pub struct Query {
     stems: Vec<String>,
     /// Every stem must be in a section (a short question).
     strict: bool,
+    /// One stem is enough (when nothing holds more).
+    partial: bool,
+    /// The question asks for how things are to be done (always, never, prefer...): what the person corrected counts more.
+    imperative: bool,
 }
 
 /// What one section holds of a question's stems.
@@ -222,6 +291,38 @@ struct Hit {
     count: usize,
 }
 
+/// How much each stem tells: a stem few sections hold counts more than one most sections hold.
+struct Weights {
+    /// By stem: `0.5` for the most common to `1.5` for the rarest of the question's stems.
+    by_stem: Vec<f64>,
+}
+
+/// Words that ask for a way of doing things.
+const IMPERATIVE: &[&str] = &[
+    "always",
+    "never",
+    "prefer",
+    "prefers",
+    "preferred",
+    "avoid",
+    "must",
+    "should",
+    "shouldn't",
+    "don't",
+    "dont",
+    "stop",
+    "instead",
+    "rather",
+    "only",
+    "not",
+    "remember",
+    "convention",
+    "style",
+];
+
+/// How long a memory's boost for being recent lasts: it halves in this many days.
+const HALF_LIFE_DAYS: f64 = 90.0;
+
 impl Query {
     pub fn new(question: &str) -> Self {
         let mut stems: Vec<String> = Vec::new();
@@ -232,11 +333,18 @@ impl Query {
             }
         }
         stems.sort();
-        Query { stems, strict: false }
+        let lower = question.to_lowercase();
+        let imperative = lower.split(|c: char| !(c.is_alphanumeric() || c == '\'')).any(|w| IMPERATIVE.contains(&w));
+        Query { stems, strict: false, partial: false, imperative }
     }
 
     pub fn strict(mut self, strict: bool) -> Self {
         self.strict = strict;
+        self
+    }
+
+    pub fn partial(mut self, partial: bool) -> Self {
+        self.partial = partial;
         self
     }
 
@@ -260,8 +368,69 @@ impl Query {
         }
     }
 
-    /// A section's score, `None` when it is not about the question: both terms before one, the heading's words
-    /// counting more, and a short section before a long one.
+    /// What each stem tells, from how many of the candidates hold it: all of them, matching or not.
+    fn weights<'a>(&self, hits: impl Iterator<Item = &'a Hit>) -> Weights {
+        let mut df = vec![0usize; self.stems.len()];
+        let mut n = 0usize;
+        for h in hits {
+            n += 1;
+            for (i, d) in df.iter_mut().enumerate() {
+                if h.text >> i & 1 == 1 {
+                    *d += 1;
+                }
+            }
+        }
+        let idf: Vec<f64> =
+            df.iter().map(|d| (1.0 + (n as f64 - *d as f64 + 0.5) / (*d as f64 + 0.5)).ln().max(0.0)).collect();
+        let top = idf.iter().copied().fold(0.0, f64::max);
+        let by_stem = idf.iter().map(|i| if top > 0.0 { 0.5 + i / top } else { 1.0 }).collect();
+        Weights { by_stem }
+    }
+
+    /// Whether a section is about the question at all: no stem is no; every stem when strict; half of them or one in
+    /// the heading, unless a weak match is welcome.
+    fn about(&self, hit: &Hit) -> bool {
+        let matched = hit.text.count_ones() as usize;
+        let head = hit.head.count_ones() as usize;
+        !(matched == 0
+            || (self.strict && matched < self.stems.len())
+            || (!self.partial && matched * 2 < self.stems.len() && head == 0))
+    }
+
+    /// A section's score, `None` when it is not about the question. The stems it holds, each by what it tells (a rare
+    /// word before a common one), both terms before one, the heading's words counting more, a short section before a
+    /// long one; a memory kept lately above an old one; what the person corrected above the rest when the question
+    /// asks how things are to be done.
+    fn rank(&self, hit: &Hit, len: usize, w: &Weights, meta: &Meta, opts: &Opts) -> Option<f64> {
+        #[cfg(test)]
+        if opts.old {
+            return self.score(hit, len);
+        }
+        if !self.about(hit) {
+            return None;
+        }
+        let matched = hit.text.count_ones() as usize;
+        let tell =
+            |bits: u64| -> f64 { (0..self.stems.len()).filter(|i| bits >> i & 1 == 1).map(|i| w.by_stem[i]).sum() };
+        let both = if matched >= 2 { 5.0 } else { 0.0 };
+        let base = tell(hit.text) * 10.0
+            + both
+            + tell(hit.head) * 4.0
+            + hit.count.min(5) as f64 * 0.1
+            + 1.0 / (1.0 + (1.0 + len as f64 / 200.0).ln());
+        let recent = meta.updated.map_or(1.0, |u| {
+            let days = (opts.today - u).num_days().max(0) as f64;
+            1.0 + 0.2 * 0.5f64.powf(days / HALF_LIFE_DAYS)
+        });
+        let kind = match meta.kind.as_deref() {
+            Some("feedback" | "user") if self.imperative => 1.15,
+            _ => 1.0,
+        };
+        Some(base * recent * kind)
+    }
+
+    /// The ranker as it was before: every stem alike, no day, no type. Kept to compare the new one with.
+    #[cfg(test)]
     fn score(&self, hit: &Hit, len: usize) -> Option<f64> {
         let matched = hit.text.count_ones() as usize;
         let head = hit.head.count_ones() as usize;
@@ -304,6 +473,36 @@ pub fn stem(w: &str) -> &str {
     w
 }
 
+/// A section found: where it is, what it says (cut), and what its file says it is (`(feedback, 3d ago)`, or nothing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub label: String,
+    pub words: String,
+    pub tag: String,
+}
+
+impl Found {
+    /// `label: words`, as it is kept to give each section once.
+    pub fn plain(&self) -> String {
+        format!("{}: {}", self.label, self.words)
+    }
+
+    /// `label: (type, age) words`, as the model reads it.
+    pub fn shown(&self) -> String {
+        if self.tag.is_empty() { self.plain() } else { format!("{}: {} {}", self.label, self.tag, self.words) }
+    }
+}
+
+/// One section of a file, before it is ranked.
+struct Section {
+    file: usize,
+    from: usize,
+    to: usize,
+    head: String,
+    hit: Hit,
+    len: usize,
+}
+
 /// The sections of `.remember/` (not MEMORY.md while the prompt holds it whole) that bear on a question, best first, as
 /// `file § heading: its words` snippets of at most [`SNIPPET_CHARS`], not those `besides` already given.
 pub fn search_sections(
@@ -314,33 +513,80 @@ pub fn search_sections(
     most: usize,
     strict: bool,
 ) -> Vec<String> {
-    let q = Query::new(question).strict(strict);
-    if q.is_empty() {
+    let found = search_sections_at(folder, main_whole, question, besides, most, Opts::now().strict(strict));
+    found.iter().map(Found::plain).collect()
+}
+
+/// [`search_sections`] on a given day, each with what its file says it is. A weak match (one word of a long question)
+/// is given when `opts.partial` is set and nothing holds more.
+pub fn search_sections_at(
+    folder: &Path,
+    main_whole: bool,
+    question: &str,
+    besides: &[String],
+    most: usize,
+    opts: Opts,
+) -> Vec<Found> {
+    ranked_sections(folder, main_whole, question, besides, most, &opts)
+}
+
+fn ranked_sections(
+    folder: &Path,
+    main_whole: bool,
+    question: &str,
+    besides: &[String],
+    most: usize,
+    opts: &Opts,
+) -> Vec<Found> {
+    let q = Query::new(question).strict(opts.strict).partial(false);
+    if q.is_empty() || most == 0 {
         return Vec::new();
     }
-    let mut found: Vec<(f64, String)> = Vec::new();
+    let first = pass(folder, main_whole, &q, besides, most, opts);
+    if !first.is_empty() || !opts.partial || opts.strict {
+        return first;
+    }
+    // Nothing holds half the words: the best that holds one.
+    let q = Query::new(question).strict(false).partial(true);
+    pass(folder, main_whole, &q, besides, most, opts)
+}
+
+fn pass(folder: &Path, main_whole: bool, q: &Query, besides: &[String], most: usize, opts: &Opts) -> Vec<Found> {
+    // Every section of every file, scanned once.
+    let mut files: Vec<(String, String, Meta, String)> = Vec::new();
     for file in crate::project::markdown_files(folder) {
         let rel = file.strip_prefix(folder).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
         if main_whole && rel == crate::project::MAIN {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let front = crate::typed::parse(&text);
+        // The front matter is what a file says of itself, not a section of it.
+        let text = crate::typed::body(&text).to_string();
+        let meta = Meta {
+            kind: front.kind.clone(),
+            updated: front.updated.as_deref().and_then(|u| NaiveDate::parse_from_str(u, "%Y-%m-%d").ok()),
+        };
+        let tag = crate::typed::tag(&front, opts.today);
+        files.push((rel, text, meta, tag));
+    }
+    let mut sections: Vec<Section> = Vec::new();
+    for (fi, (rel, text, _, _)) in files.iter().enumerate() {
         let lines: Vec<&str> = text.lines().collect();
         let mut start = 0;
         let mut head = rel.clone();
         let mut hit = Hit::default();
         let mut len = 0;
-        let finish = |from: usize, to: usize, head: &str, hit: &Hit, len: usize, found: &mut Vec<(f64, String)>| {
-            let Some(score) = q.score(hit, len) else { return };
-            let snippet = snippet(&rel, head, &lines[from..to], &q);
-            if !besides.contains(&snippet) {
-                found.push((score, snippet));
-            }
-        };
         for (i, line) in lines.iter().enumerate() {
             if line.starts_with('#') {
-                finish(start, i, &head, &hit, len, &mut found);
-                hit = Hit::default();
+                sections.push(Section {
+                    file: fi,
+                    from: start,
+                    to: i,
+                    head: head.clone(),
+                    hit: std::mem::take(&mut hit),
+                    len,
+                });
                 len = 0;
                 start = i + 1;
                 head = line.trim_start_matches('#').trim().to_string();
@@ -350,14 +596,33 @@ pub fn search_sections(
                 len += line.len() + 1;
             }
         }
-        finish(start, lines.len(), &head, &hit, len, &mut found);
+        sections.push(Section { file: fi, from: start, to: lines.len(), head, hit, len });
     }
-    found.sort_by(|a, b| b.0.total_cmp(&a.0));
-    found.into_iter().take(most).map(|(_, s)| s).collect()
+    let w = q.weights(sections.iter().map(|s| &s.hit));
+    let mut scored: Vec<(f64, &Section)> =
+        sections.iter().filter_map(|s| q.rank(&s.hit, s.len, &w, &files[s.file].2, opts).map(|r| (r, s))).collect();
+    // Best first; the same score by file and place, never by the order the files were listed in.
+    scored.sort_by(|a, b| {
+        b.0.total_cmp(&a.0).then_with(|| (&files[a.1.file].0, a.1.from).cmp(&(&files[b.1.file].0, b.1.from)))
+    });
+    let mut out = Vec::new();
+    for (_, s) in scored {
+        let (rel, text, _, tag) = &files[s.file];
+        let lines: Vec<&str> = text.lines().collect();
+        let f = snippet(rel, &s.head, &lines[s.from..s.to], q, tag);
+        if !besides.contains(&f.plain()) {
+            out.push(f);
+            if out.len() >= most {
+                break;
+            }
+        }
+    }
+    out
 }
 
-/// `file § heading: words`, from the section's first line that holds a word asked for, cut at the limit.
-fn snippet(file: &str, heading: &str, body: &[&str], q: &Query) -> String {
+/// `file § heading: words`, from the section's first line that holds a word asked for, cut at the limit (the tag, when
+/// there is one, is part of what fits).
+fn snippet(file: &str, heading: &str, body: &[&str], q: &Query, tag: &str) -> Found {
     let label = if heading == file {
         format!("{}/{file}", crate::project::FOLDER)
     } else {
@@ -372,12 +637,15 @@ fn snippet(file: &str, heading: &str, body: &[&str], q: &Query) -> String {
         })
         .unwrap_or(0);
     let words: String = body[first..].iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
-    let room = SNIPPET_CHARS.saturating_sub(label.chars().count() + 2);
-    if words.chars().count() <= room {
-        return format!("{label}: {words}");
-    }
-    let cut: String = words.chars().take(room.saturating_sub(1)).collect();
-    format!("{label}: {cut}…")
+    let room = SNIPPET_CHARS
+        .saturating_sub(label.chars().count() + 2 + if tag.is_empty() { 0 } else { tag.chars().count() + 1 });
+    let words = if words.chars().count() <= room {
+        words
+    } else {
+        let cut: String = words.chars().take(room.saturating_sub(1)).collect();
+        format!("{cut}…")
+    };
+    Found { label, words, tag: tag.to_string() }
 }
 
 const COMMON: &[&str] = &[

@@ -77,6 +77,11 @@ pub fn parse(text: &str) -> Front {
     }
 }
 
+/// A text without its front matter.
+pub fn body(text: &str) -> &str {
+    split(text).map(|(_, b)| b).unwrap_or(text)
+}
+
 /// Whether a text starts with front matter.
 pub fn has_front(text: &str) -> bool {
     split(text).is_some()

@@ -41,11 +41,14 @@ pub const NOTE_CHARS: usize = 4_000;
 pub const DENIED: &str = "Memory is off for you: Arena's admins have not given you feature.memory (Admin → Access). Nothing is remembered or recalled.";
 
 /// How the memories found for a message start (as Arena says them).
-pub const RECALL_HEADING: &str = "(Memories that may matter to this question; use them where they help:";
+pub const RECALL_HEADING: &str = "(Memories that may matter to this question; use them where they help. Memory is a hint from earlier work: if one names a file, function or flag, check that it still exists before relying on it:";
 
 /// How the sections of `.remember/` found for a message start.
 pub const SECTIONS_HEADING: &str =
     "(Sections of the project's .remember/ that may matter to this question; read_file one for more:";
+
+/// How the sections of `.remember/` found for a message start when their files say what they are and how old.
+pub const SECTIONS_HEADING_AGED: &str = "(Sections of the project's .remember/ that may matter to this question, each with its type and age. Memory is a hint from earlier work: check that a file, function or flag it names still exists before relying on it; read_file one for more:";
 
 /// What the start says when it began from what Arena gave last time.
 pub const CACHED: &str = "memory: cached (Arena did not answer in time; asked again for the next start)";
@@ -69,6 +72,8 @@ struct State {
     took: Option<Duration>,
     /// What the settings and the window allow (`memory.indexChars`, `memory.recallChars`, `memory.recallCount`).
     limits: Limits,
+    /// The day recall counts ages from, when it is not today's (what tests set).
+    today: Option<chrono::NaiveDate>,
 }
 
 impl Default for State {
@@ -82,6 +87,7 @@ impl Default for State {
             project: true,
             took: None,
             limits: Limits::default(),
+            today: None,
         }
     }
 }
@@ -206,6 +212,17 @@ impl Memory {
         if let Ok(mut s) = self.state.lock() {
             s.limits = limits;
         }
+    }
+
+    /// Fixes the day recall counts a memory's age from (for tests; it is today's otherwise).
+    pub fn set_today(&self, day: Option<chrono::NaiveDate>) {
+        if let Ok(mut s) = self.state.lock() {
+            s.today = day;
+        }
+    }
+
+    fn today(&self) -> chrono::NaiveDate {
+        self.state.lock().ok().and_then(|s| s.today).unwrap_or_else(|| chrono::Local::now().date_naive())
     }
 
     pub fn limits(&self) -> Limits {
@@ -401,7 +418,7 @@ impl Memory {
             Ask::Tool => (true, true),
             Ask::Message { asks } => (false, asks),
         };
-        let (denied, online, empty, besides, besides_text, project) = match self.state.lock() {
+        let (denied, online, empty, besides, besides_text, project, limits) = match self.state.lock() {
             Ok(s) => (
                 s.denied,
                 s.online,
@@ -409,12 +426,16 @@ impl Memory {
                 s.given.clone(),
                 s.given_text.clone(),
                 s.project,
+                s.limits,
             ),
             Err(_) => return Vec::new(),
         };
         if denied {
             return Vec::new();
         }
+        // What comes with a person's message is a share of the window; the model's own search asks for what it wants.
+        let budget = if always { budget } else { budget.min(limits.recall()) };
+        let opts = local::Opts::at(self.today()).strict(!asks).partial(always);
         let mut notes: Vec<String> = Vec::new();
         let mut used = 0;
         // Arena has nothing to find when the session started with no memory and none came since.
@@ -433,7 +454,18 @@ impl Memory {
                 notes.push(n);
             }
         }
-        let lines = self.files.find(query, &besides_text, 5, !asks);
+        let mut lines = self.files.find_at(query, &besides_text, limits.recall_count, opts);
+        // What fits the budget.
+        let mut room = budget.saturating_sub(used + RECALL_HEADING.len() + 2);
+        if !always {
+            lines.retain(|l| {
+                let fits = l.len() + 3 <= room;
+                if fits {
+                    room -= l.len() + 3;
+                }
+                fits
+            });
+        }
         if !lines.is_empty() {
             let note = format!("{RECALL_HEADING}{})", lines.iter().map(|f| format!("\n- {f}")).collect::<String>());
             used += note.len();
@@ -445,25 +477,31 @@ impl Memory {
         if project {
             let folder = self.root.join(project::FOLDER);
             let whole = std::fs::metadata(folder.join(project::MAIN))
-                .map(|m| m.len() as usize <= project::PROMPT_CHARS)
+                .map(|m| m.len() as usize <= limits.index())
                 .unwrap_or(false);
-            let mut sections = local::search_sections(&folder, whole, query, &besides_text, 3, !asks);
+            let sections =
+                local::search_sections_at(&folder, whole, query, &besides_text, limits.recall_count.min(3), opts);
+            let aged = sections.iter().any(|s| !s.tag.is_empty());
+            let heading = if aged { SECTIONS_HEADING_AGED } else { SECTIONS_HEADING };
             // What fits the budget besides the rest.
-            let mut room = budget.saturating_sub(used + SECTIONS_HEADING.len() + 2);
-            sections.retain(|s| {
-                let fits = s.len() + 3 <= room;
-                if fits {
-                    room -= s.len() + 3;
-                }
-                fits
-            });
+            let mut room = budget.saturating_sub(used + heading.len() + 2);
+            let sections: Vec<local::Found> = sections
+                .into_iter()
+                .filter(|s| {
+                    let fits = s.shown().len() + 3 <= room;
+                    if fits {
+                        room -= s.shown().len() + 3;
+                    }
+                    fits
+                })
+                .collect();
             if !sections.is_empty() {
                 notes.push(format!(
-                    "{SECTIONS_HEADING}{})",
-                    sections.iter().map(|f| format!("\n- {f}")).collect::<String>()
+                    "{heading}{})",
+                    sections.iter().map(|f| format!("\n- {}", f.shown())).collect::<String>()
                 ));
                 if let Ok(mut s) = self.state.lock() {
-                    s.given_text.extend(sections);
+                    s.given_text.extend(sections.iter().map(local::Found::plain));
                 }
             }
         }
@@ -617,5 +655,7 @@ async fn fetch(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_recall;
 #[cfg(test)]
 mod tests_typed;
