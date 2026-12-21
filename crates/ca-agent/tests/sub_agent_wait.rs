@@ -1,5 +1,6 @@
 //! A sub-agent whose provider is away: what it waits for shows in the session that started it, and the session's
-//! Stop (its turn dropped) ends the wait at once.
+//! Stop (its turn dropped) ends the wait at once. Stop is simulated here by dropping the future; the gateway a chat's
+//! sub-agents inherit is marked by `ca_cli::session::mark_gateway`, which the session's own test covers.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

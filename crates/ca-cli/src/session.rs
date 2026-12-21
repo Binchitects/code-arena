@@ -518,6 +518,17 @@ pub fn tool_mode(settings: &ca_settings::Settings) -> ca_agent::code_mode::ToolM
     ca_agent::code_mode::ToolMode::of(chosen.as_deref(), None)
 }
 
+/// How a session's gateway is told to wait: a run nobody watches (`-p`, a schedule's run) waits through an outage and
+/// refuses what would ask; a chat, the IDE, the web page and the VS Code extension wait through it too, with the person
+/// there to answer, as long as `agent.persistence` is on. The sub-agents' gateway is a copy of this one.
+pub(crate) fn mark_gateway(gateway: &mut ca_llm::Gateway, interactive: bool, persistence: bool) {
+    if !interactive {
+        gateway.unattended();
+    } else if persistence {
+        gateway.goes_on();
+    }
+}
+
 pub fn refresh_crew(p: &mut Prepared, ui: crate::ui::Ui) {
     let a = &p.agent;
     // Who watches the sub-agents (the IDE's Tasks view), and what they could not ask, stay as they were.
@@ -2046,11 +2057,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // Nobody watches it (-p, a schedule's run): an outage is waited through, and what would ask is refused. A chat,
     // the IDE, the web page and the VS Code extension go on through an outage too (`agent.persistence`), and the
     // person there can answer.
-    if !o.interactive {
-        gateway.unattended();
-    } else if app.settings.bool(&schema::PERSISTENCE) {
-        gateway.goes_on();
-    }
+    mark_gateway(&mut gateway, o.interactive, app.settings.bool(&schema::PERSISTENCE));
     // Managed: Arena's admins decide whether the person's own providers are used (its chat config's
     // codeArenaProviders; not said: they are), and the account when it compacts. The IDE takes them as they were
     // kept and asks again in the background.
@@ -3393,6 +3400,27 @@ mod tests {
             team: None,
             apps: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_chat_gateway_goes_on_and_is_answered_in_and_its_sub_agents_inherit_that() {
+        let mut base = ca_llm::Gateway::new("http://127.0.0.1:9", ca_core::Secret::new("k"), None).expect("gateway");
+        base.unattended_wait = Duration::from_secs(3600);
+        // A chat (the IDE, the web page, VS Code too): waits through an outage, and a person answers.
+        let mut chat = base.clone();
+        mark_gateway(&mut chat, true, true);
+        let sub_agent = chat.clone();
+        assert_eq!(sub_agent.outage_wait, Duration::from_secs(3600));
+        assert!(!sub_agent.is_unattended());
+        // `agent.persistence` off: as it was.
+        let mut old = base.clone();
+        mark_gateway(&mut old, true, false);
+        assert!(old.outage_wait.is_zero() && !old.is_unattended());
+        // -p: waits, and nobody answers.
+        let mut run = base.clone();
+        mark_gateway(&mut run, false, false);
+        assert_eq!(run.outage_wait, Duration::from_secs(3600));
+        assert!(run.is_unattended());
     }
 
     #[test]
