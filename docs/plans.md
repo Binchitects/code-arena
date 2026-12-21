@@ -58,7 +58,7 @@ has the session's in it.
 
 The plan is changed by what you wrote, as your change:
 
-- steps are matched by number: a step the file lacks is removed (the steps that waited for it no longer do), a step
+- steps are matched by number: a step the file lacks is removed (take it out of the `after:` of the steps that waited for it too), a step
   with a number the plan lacks, or with no number, is added, a renamed step is renamed; `check`, `files`, `after` and
   `notes` are taken as written. A changed `check` starts again (how it went before is dropped).
 - A step's status is taken from the file only where you changed it from what the file said when it was written.
