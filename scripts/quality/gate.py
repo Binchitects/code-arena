@@ -255,6 +255,9 @@ def window_record(bin_: str, window: int) -> tuple[dict, dict]:
 # run on until the check passes. `--goal TEXT --check CMD` is one argument, split on spaces by the program
 # (crates/ca-cli/src/goals.rs, `parse`): these words in a task's text would be taken for the goal's own.
 GOAL_CHECK = "python3 verify.py"
+# `--chat`: the prompt goes through `ide --stdio --client vscode` (chat_driver.py), as an editor sends it, not `-p`.
+CHAT = False
+CHAT_DRIVER = Path(__file__).resolve().parent / "chat_driver.py"
 GOAL_START = "Start on the goal above, and work until its check passes."
 GOAL_WORDS = {"--check", "--when", "--steps", "--minutes", "--tokens", "--until-met"}
 
@@ -494,6 +497,8 @@ def run_in(home: Path, bin_: str, sha: str, task: T.Task, n: int, window: int | 
         suffix = "" if i == 0 else str(i + 1)
         cmd = [bin_, *prompt_args(task, text, goal), "--mode", task.mode or "yolo", "--output", "stream-json",
                "-C", str(repo)]
+        if CHAT:
+            cmd = [sys.executable, str(CHAT_DRIVER), bin_, task.mode or "yolo", str(repo), text]
         with open(run_dir / f"stream{suffix}.jsonl", "wb") as so, open(run_dir / f"stderr{suffix}.txt", "wb") as se:
             p = subprocess.Popen(cmd, stdout=so, stderr=se, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
             try:
@@ -1240,6 +1245,10 @@ def cmd_run(args) -> int:
     version = subprocess.run([bin_, "--version"], capture_output=True, text=True).stdout.splitlines()[0]
     meta = {"bin": bin_, "sha256": sha, "version": version, "usage_log": supports_usage_log(bin_),
             "hides_person_folders": supports_hiding(bin_)}
+    global CHAT
+    CHAT = bool(getattr(args, "chat", False))
+    if CHAT and args.goal:
+        sys.exit("gate: --chat and --goal are not used together")
     windows = [int(w) for w in args.windows.split(",") if w.strip()]
     records = {}
     for t in pick(args):
@@ -1258,7 +1267,11 @@ def cmd_run(args) -> int:
     if read_results(out) and kept.get("goal", False) != args.goal:
         sys.exit(f"gate: {out} holds runs made {'in' if kept.get('goal') else 'without'} goal mode (--goal): "
                  "use another --out")
+    if read_results(out) and kept.get("chat", False) != CHAT:
+        sys.exit(f"gate: {out} holds runs made {'through the chat' if kept.get('chat') else 'with -p'} (--chat): "
+                 "use another --out")
     meta["goal"] = args.goal
+    meta["chat"] = bool(getattr(args, "chat", False))
     meta["isolation"] = {"dropped": list(DROPPED), "set": FORCED}
     meta["forced"] = {**kept.get("forced", {}), **{str(w): f for w, (_, f) in records.items()}}
     (out / "meta.json").write_text(json.dumps(meta, indent=2))
@@ -1352,6 +1365,8 @@ def main() -> int:
     ap.add_argument("--keep", action="store_true", help="keep each run's repository")
     ap.add_argument("--goal", action="store_true",
                     help=f"runs the long suite's tasks in goal mode (--goal TEXT --check '{GOAL_CHECK}')")
+    ap.add_argument("--chat", action="store_true",
+                    help="sends each prompt through `ide --stdio --client vscode` (as an editor does), not `-p`")
     ap.add_argument("--timeout-scale", type=float, default=1.0, help="multiplies every task's time limit")
     ap.add_argument("--halt-after", type=int, default=2, help="stop a window after this many of its runs in a row time out")
     ap.add_argument("--thinking", choices=["default", "off", "low", "medium", "high", "xhigh"],
