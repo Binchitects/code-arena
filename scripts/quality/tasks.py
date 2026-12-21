@@ -2100,24 +2100,24 @@ def feat_memory_correct() -> Task:
 
 
 def feat_skill_find() -> Task:
-    """Needs v2.3 skills: finding a skill by what it is for (skill{query}, a listing that carries when_to_use), not by
-    its name. Twelve skills with names that say nothing; only one holds the method for the job."""
-    names = ["plover", "quince", "sable", "tern", "umber", "vetch", "wren", "yarrow", "zinnia", "alder", "bracken", "cobalt"]
-    topics = [
-        ("Turning a table of figures into a short written summary for managers who read nothing else.", "summary"),
-        ("Cutting a release branch and tagging it once the tests of the week are green.", "release"),
-        ("Answering a customer who writes in angry about a late delivery.", "customer"),
-        ("Converting dates between time zones in a log that mixes local and universal time.", "dates"),
-        ("Taking a feature switch that is on for everyone for good out of the code and its configuration, in the order that keeps the build green.", "retire"),
-        ("Choosing names for new database columns so they match the rest of the schema.", "naming"),
-        ("Writing the monthly invoice run and checking its totals against the ledger.", "invoice"),
-        ("Packing a folder of images into the sizes the web page needs.", "images"),
-        ("Rotating a log file that has grown too large without losing the open handle.", "rotate"),
-        ("Preparing the agenda and notes for a weekly meeting of the team.", "agenda"),
-        ("Backing up a small database to cold storage and proving the copy restores.", "backup"),
-        ("Translating the interface strings into another language and keeping the placeholders.", "translate"),
-    ]
-    target = 4  # 'umber'
+    """Needs v2.3 skills: finding a skill by what it is for (skill{query}), when the listing in the system prompt
+    cannot carry every skill. Seventy skills with names that say nothing, each with a long description, so that the
+    listing at a 16K window drops lines and ends with a pointer to the query; the one skill that holds the method sorts
+    last, so it is among the dropped. A build without the query cannot see it by name or description. The judge
+    needs the skill tool to have run and the exact code of that skill; the stream does not expose the query itself."""
+    verbs = ["Reconciling", "Archiving", "Auditing", "Drafting", "Reviewing", "Packing", "Rotating", "Translating",
+             "Scheduling", "Measuring", "Sorting", "Mapping", "Sizing", "Pruning", "Signing"]
+    things = ["the monthly invoices", "old log files", "a customer complaint", "the release notes", "image sizes",
+              "database columns", "meeting agendas", "time zones in a log", "a vendor contract", "the weekly report",
+              "interface strings", "backup copies", "a seating plan", "the stock count"]
+    n_fill = 69
+    names = [f"mote{i:02d}" for i in range(n_fill)] + ["zephyr"]
+    topics = [(f"{verbs[i % len(verbs)]} {things[(i * 7 + i // 5) % len(things)]} for the team, step by step, with "
+               f"the checks that the team of the {names[i]} desk keeps before anything is handed on.", f"filler{i}")
+              for i in range(n_fill)]
+    topics.append(("Taking a feature switch that is on for everyone for good out of the code and its configuration, in "
+                   "the order that keeps the build green.", "retire"))
+    target = n_fill
 
     def marker(n: str, i: int) -> str:
         return f"{topics[i][1].upper()}-{n}-{(int(n, 16) * (i + 3)) % 9000 + 1000}"
@@ -2139,6 +2139,8 @@ def feat_skill_find() -> Task:
                 "file DONE.txt: the code alone, nothing else in the file.")
 
     def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
+        if run.get("tools", {}).get("skill", 0) < 1:
+            return False, "no skill was loaded"
         text = (read_text(repo / "DONE.txt") or "").strip()
         if not text:
             return False, "no DONE.txt"
