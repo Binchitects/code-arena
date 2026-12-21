@@ -636,7 +636,10 @@ impl Gateway {
                     // is not waited for through a limit or a server error as the turn's own request is.
                     let side =
                         matches!(request.what, Some("summary" | "second-reading" | "side" | "commits" | "memory"));
-                    let outage = outage && !(side && matches!(status, Some(408 | 429 | 500 | 529)));
+                    // Where a person is there (a chat), a side request shows nothing while it waits: it keeps its short tries
+                    // for every kind of outage and fails soon, as the run goes on without it.
+                    let outage =
+                        outage && !(side && (!self.nobody_watches || matches!(status, Some(408 | 429 | 500 | 529))));
                     if outage && !self.outage_wait.is_zero() {
                         let (since, planned) = away.get_or_insert((tokio::time::Instant::now(), Duration::ZERO));
                         // The waits, or the clock where the tries themselves took long.
@@ -2196,6 +2199,40 @@ mod tests {
         let mut r = ask();
         r.what = Some("turn");
         assert!(g.complete(&r, &mut Quiet).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_side_request_in_a_chat_fails_soon_on_any_outage_but_waits_where_nobody_watches() {
+        for status in [502u16, 503, 504] {
+            for what in ["summary", "second-reading", "commits", "memory", "side"] {
+                // A chat: the gateway goes on, a person is there, and a quiet side request is not hung for an hour.
+                let server = away(status, 12).await;
+                let (mut g, slept) = unwaiting(&server.uri());
+                g.unattended_wait = Duration::from_secs(600);
+                g.goes_on();
+                let mut r = ask();
+                r.what = Some(what);
+                let e = g.complete(&r, &mut Quiet).await.expect_err("gave up").to_string();
+                assert!(e.ends_with("and still after 5 tries"), "{status} {what}: {e}");
+                assert_eq!(slept.lock().expect("slept").len(), 5);
+                // The turn's own request in the same chat waits.
+                let server = away(status, 12).await;
+                let (mut g, _) = unwaiting(&server.uri());
+                g.unattended_wait = Duration::from_secs(600);
+                g.goes_on();
+                let mut r = ask();
+                r.what = Some("turn");
+                assert!(g.complete(&r, &mut Quiet).await.is_ok(), "{status}");
+                // Where nobody watches, the side request waits as before.
+                let server = away(status, 12).await;
+                let (mut g, _) = unwaiting(&server.uri());
+                g.unattended_wait = Duration::from_secs(600);
+                g.unattended();
+                let mut r = ask();
+                r.what = Some(what);
+                assert!(g.complete(&r, &mut Quiet).await.is_ok(), "{status} {what}");
+            }
+        }
     }
 
     #[test]
