@@ -148,6 +148,11 @@ mod tests {
         assert_eq!(g.outage_wait, std::time::Duration::ZERO);
         g.unattended();
         assert_eq!(g.outage_wait, std::time::Duration::from_secs(3600));
+        // A chat that goes on gets the wait too, and is still one a person answers in.
+        let mut chat = app.gateway().expect("gateway");
+        chat.goes_on();
+        assert_eq!(chat.outage_wait, std::time::Duration::from_secs(3600));
+        assert!(!chat.is_unattended());
     }
 
     #[test]

@@ -2199,6 +2199,18 @@ mod tests {
     }
 
     #[test]
+    fn going_on_and_nobody_answering_are_told_apart() {
+        let mut g = Gateway::standalone(vec![], None).expect("gateway");
+        g.unattended_wait = Duration::from_secs(600);
+        g.goes_on();
+        assert_eq!(g.outage_wait, Duration::from_secs(600));
+        assert!(!g.is_unattended(), "a gateway that goes on may serve a chat");
+        let mut g = Gateway::standalone(vec![], None).expect("gateway");
+        g.no_one_answers();
+        assert!(g.is_unattended() && g.outage_wait.is_zero());
+    }
+
+    #[test]
     fn a_gateway_is_unattended_once_it_is_told_so() {
         let mut g = Gateway::new("http://localhost:1", Secret::new("k"), None).expect("gateway");
         assert!(!g.is_unattended());

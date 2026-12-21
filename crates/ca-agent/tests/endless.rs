@@ -218,7 +218,9 @@ async fn a_blocker_said_again_after_the_question_ends_the_turn_as_blocked() {
     assert!(out.expect("turn").blocked);
     assert_eq!(reqs.len(), 5);
     let asked = notes_in(&reqs[3], "(Code Arena: you said you are blocked: the disk is full.");
-    assert!(asked.len() == 1 && !asked[0].contains("nobody to answer") && asked[0].contains("ask them a plain question"));
+    assert!(
+        asked.len() == 1 && !asked[0].contains("nobody to answer") && asked[0].contains("ask them a plain question")
+    );
 }
 
 #[tokio::test]
@@ -317,6 +319,16 @@ async fn failing(
     body: Value,
     persist: Option<bool>,
 ) -> (Result<ca_agent::TurnOutcome, ca_agent::TurnError>, usize, Vec<String>) {
+    failing_as(true, fail, status, body, persist).await
+}
+
+async fn failing_as(
+    unattended: bool,
+    fail: usize,
+    status: u16,
+    body: Value,
+    persist: Option<bool>,
+) -> (Result<ca_agent::TurnOutcome, ca_agent::TurnError>, usize, Vec<String>) {
     let server = MockServer::start().await;
     let asked = Arc::new(AtomicUsize::new(0));
     let answers = vec![write(1, "a.txt"), say("a.txt is made.")];
@@ -325,7 +337,7 @@ async fn failing(
         .mount(&server)
         .await;
     let d = tempfile::tempdir().expect("temp");
-    let mut a = agent_over(&server, &d, persist, true);
+    let mut a = agent_over(&server, &d, persist, unattended);
     let mut told = Told::default();
     let out = a.turn("Make a.txt.", &mut told).await;
     (out, asked.load(Ordering::SeqCst), told.0.lock().expect("told").clone())
@@ -751,4 +763,145 @@ async fn a_goals_first_prompt_a_compaction_folded_away_is_still_kept_whole_throu
     let msgs: Vec<&str> = req["messages"].as_array().expect("m").iter().filter_map(|m| m["content"].as_str()).collect();
     assert_eq!(msgs[1], first.as_str(), "the first prompt, whole: {msgs:?}");
     assert_eq!(msgs[msgs.len() - 2], next, "{msgs:?}");
+}
+
+#[tokio::test]
+async fn in_a_chat_a_provider_that_stays_away_is_waited_for_with_a_notice_and_the_work_gets_done() {
+    let body = json!({"error": {"message": "service unavailable"}});
+    let (out, asked, told) = failing_as(false, 20, 503, body.clone(), Some(true)).await;
+    let out = out.expect("turn");
+    assert_eq!((out.answer.as_str(), out.unfinished), ("a.txt is made.", None));
+    assert_eq!(asked, 22);
+    let waited: Vec<&String> =
+        told.iter().filter(|t| t.contains("the task goes on until the work is done, so it waits")).collect();
+    assert_eq!(waited.len(), 3, "{told:?}");
+    assert!(
+        waited.iter().all(|t| t.contains("service unavailable") && t.contains("Stop")),
+        "reason and Stop: {waited:?}"
+    );
+    // Off, a chat gives up as before.
+    let (out, asked, _) = failing_as(false, 20, 503, body, Some(false)).await;
+    assert!(out.is_err());
+    assert_eq!(asked, 6);
+}
+
+#[tokio::test]
+async fn stop_ends_a_chats_wait_for_a_provider_and_its_wait_between_recoveries_at_once() {
+    // The gateway's own wait for a provider: a chat's turn, dropped (what Stop and Ctrl+C do) in the middle of a minute's wait.
+    let server = MockServer::start().await;
+    let asked = Arc::new(AtomicUsize::new(0));
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(Failing {
+            fail: 100,
+            status: 503,
+            body: json!({"error": {"message": "away"}}),
+            at: AtomicUsize::new(0),
+            answers: vec![],
+            asked,
+        })
+        .mount(&server)
+        .await;
+    let d = tempfile::tempdir().expect("temp");
+    let mut a = agent_over(&server, &d, Some(true), false);
+    a.gateway.retry_delay = Duration::from_secs(60);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    struct Shared(Arc<Mutex<Vec<String>>>);
+    impl ca_agent::Events for Shared {
+        fn notice(&mut self, text: &str) {
+            self.0.lock().expect("told").push(text.to_string());
+        }
+    }
+    let begun = std::time::Instant::now();
+    let r = tokio::time::timeout(Duration::from_secs(8), a.turn("Make a.txt.", &mut Shared(told.clone()))).await;
+    assert!(r.is_err(), "still waiting when dropped");
+    assert!(begun.elapsed() < Duration::from_secs(30));
+    assert!(told.lock().expect("told").iter().any(|t| t.contains("trying again in 60 s")), "{:?}", told.lock());
+    // The wait between recoveries that get nowhere.
+    let mut answers = vec![plan(), write(2, "a.txt")];
+    answers.extend((0..30).map(|_| say("I will carry on with b.txt next.")));
+    let (server, _seen) = model(answers, "unused").await;
+    let mut a = agent_over(&server, &d, Some(true), false);
+    a.gateway.retry_delay = Duration::from_secs(60);
+    told.lock().expect("told").clear();
+    let begun = std::time::Instant::now();
+    let r =
+        tokio::time::timeout(Duration::from_secs(8), a.turn("Make a.txt and b.txt.", &mut Shared(told.clone()))).await;
+    assert!(r.is_err(), "still waiting when dropped");
+    assert!(begun.elapsed() < Duration::from_secs(30));
+    assert!(told.lock().expect("told").iter().any(|t| t.contains("the task waits 60 s first")), "{:?}", told.lock());
+}
+
+/// What a session keeps: every message the agent adds, as `record` is told of them.
+struct Keeps(Arc<Mutex<Vec<ca_llm::Message>>>);
+impl ca_agent::Recorder for Keeps {
+    fn record(&mut self, message: &ca_llm::Message, _begins_turn: bool) -> Option<i64> {
+        let mut m = self.0.lock().expect("kept");
+        m.push(message.clone());
+        Some(m.len() as i64)
+    }
+}
+
+#[tokio::test]
+async fn a_chat_started_afresh_keeps_its_session_whole_and_the_session_taken_up_again_goes_on() {
+    let d = tempfile::tempdir().expect("temp");
+    let mut answers = vec![plan(), write(2, "a.txt")];
+    answers.extend((0..7).map(|_| say("I will carry on with b.txt next.")));
+    answers.extend([write(20, "b.txt"), all_done(21), say("Both files are made.")]);
+    let (server, seen) = model(answers, "unused").await;
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let mut a = agent_over(&server, &d, Some(true), false);
+    a.recorder = Some(Box::new(Keeps(kept.clone())));
+    a.history.push(ca_llm::Message::user("Earlier: name the project."));
+    a.history.push(ca_llm::Message::assistant("It is called arena."));
+    a.notes = vec![false, false];
+    let out = a.turn("Make a.txt and b.txt.", &mut Quiet).await.expect("turn");
+    assert_eq!(out.unfinished, None);
+    assert!(after_afresh(&all_requests(&seen)).0 > 0);
+    // The session holds the person's message, every step and every answer: none of the fresh start's own notes, and
+    // no message dropped from it.
+    let kept_now = kept.lock().expect("kept").clone();
+    assert!(kept_now.iter().all(|m| !m.content.starts_with("(Code Arena: this task goes on")), "{kept_now:?}");
+    assert_eq!(kept_now[0].content, "Make a.txt and b.txt.");
+    assert!(kept_now.iter().filter(|m| m.content.contains("I will carry on with b.txt next.")).count() >= 7);
+    assert_eq!(kept_now.last().expect("last").content, "Both files are made.");
+    // Taken up again from what the session holds (as `--resume` does): the model reads the task and the work.
+    let (server2, seen2) = model(vec![say("Seen.")], "unused").await;
+    let mut b = agent_over(&server2, &d, Some(true), false);
+    b.notes = vec![false; kept_now.len()];
+    b.history = kept_now;
+    b.turn("Check the files.", &mut Quiet).await.expect("resumed turn");
+    let reqs = all_requests(&seen2);
+    let msgs = reqs[0]["messages"].as_array().expect("m");
+    assert_eq!(msgs[1]["content"], "Make a.txt and b.txt.");
+    assert_eq!(msgs.last().expect("last")["content"], "Check the files.");
+    assert!(msgs.iter().any(|m| m["role"] == "tool"), "the steps the fresh start dropped are back in what it reads");
+    // And the same agent's next turn goes on from its short context, the first task kept.
+    let (server3, seen3) = model(vec![say("Fine.")], "unused").await;
+    let mut a = a;
+    a.gateway = agent_over(&server3, &d, Some(true), false).gateway;
+    a.turn("Is it right?", &mut Quiet).await.expect("next turn");
+    let reqs = all_requests(&seen3);
+    let msgs: Vec<&str> =
+        reqs[0]["messages"].as_array().expect("m").iter().filter_map(|m| m["content"].as_str()).collect();
+    assert!(msgs.contains(&"Make a.txt and b.txt.") && msgs.last() == Some(&"Is it right?"), "{msgs:?}");
+}
+
+#[tokio::test]
+async fn a_chat_that_says_done_with_a_step_open_is_sent_back_then_started_afresh_visibly_and_never_silently() {
+    // The model says the work is done five times while step 2 stays open, then makes the file.
+    let mut answers = vec![plan(), write(2, "a.txt")];
+    answers.extend((0..7).map(|_| say("Both files are made, the work is done.")));
+    answers.extend([write(20, "b.txt"), all_done(21), say("b.txt is made.")]);
+    let d = tempfile::tempdir().expect("temp");
+    let (server, seen) = model(answers, "unused").await;
+    let mut a = agent_over(&server, &d, Some(true), false);
+    let mut told = Told::default();
+    let out = a.turn("Make a.txt and b.txt.", &mut told).await.expect("turn");
+    assert_eq!(out.unfinished, None);
+    assert!(d.path().join("b.txt").exists());
+    let told = told.0.lock().expect("told").clone();
+    // Each send-back and the fresh start are told, with their reason.
+    assert!(told.iter().filter(|t| t.contains("the model is sent back to work")).count() >= 5, "{told:?}");
+    assert!(told.iter().any(|t| t.contains("The task goes on until the work is done")), "{told:?}");
+    assert!(all_requests(&seen).len() >= 10);
 }

@@ -1214,7 +1214,8 @@ impl Agent {
                 {
                     if waits_on_person {
                         out.blocked = true;
-                        out.unfinished = Some(format!("{}; {steps}", crate::persist::why_waiting(self.refused.len(), nobody)));
+                        out.unfinished =
+                            Some(format!("{}; {steps}", crate::persist::why_waiting(self.refused.len(), nobody)));
                         events.notice(&format!("The turn ends at {steps}."));
                         out.refused = std::mem::take(&mut self.refused);
                         return Ok(out);
@@ -1267,7 +1268,10 @@ impl Agent {
                     // Sent back to no avail while what is left waits for the person: nothing else can be done.
                     if endless && waits_on_person {
                         out.unfinished = Some(crate::persist::why_waiting(self.refused.len(), nobody));
-                        events.notice(&format!("The turn ends: {}.", crate::persist::why_waiting(self.refused.len(), nobody)));
+                        events.notice(&format!(
+                            "The turn ends: {}.",
+                            crate::persist::why_waiting(self.refused.len(), nobody)
+                        ));
                         out.refused = std::mem::take(&mut self.refused);
                         return Ok(out);
                     }

@@ -72,7 +72,11 @@ pub fn afresh(why: &str, advice: &str, wrote: &[String], plan_text: &str, refuse
         0 => String::new(),
         _ => format!(" {} {}", refused_list(refused, nobody), refused_wait(nobody)),
     };
-    let who = if nobody { "this run has nobody to answer and goes on until the work is done" } else { "this task goes on until the work is done" };
+    let who = if nobody {
+        "this run has nobody to answer and goes on until the work is done"
+    } else {
+        "this task goes on until the work is done"
+    };
     let end = if nobody {
         "If you really cannot go on, begin a line of your answer with \"BLOCKED:\" and say what blocks you."
     } else {
@@ -263,7 +267,14 @@ mod tests {
 
     #[test]
     fn a_fresh_start_says_why_and_lists_the_files_written() {
-        let n = afresh("the model kept repeating itself", "Go another way.", &["a.rs".into(), "b.rs".into()], "", &[], true);
+        let n = afresh(
+            "the model kept repeating itself",
+            "Go another way.",
+            &["a.rs".into(), "b.rs".into()],
+            "",
+            &[],
+            true,
+        );
         assert!(n.contains("and the model kept repeating itself. So your context"), "{n}");
         assert!(n.contains("Files this turn wrote: a.rs, b.rs.") && n.contains("Go another way."), "{n}");
         assert!(afresh("x", "", &[], "", &[], true).contains("wrote: none yet."));
