@@ -19,7 +19,7 @@ from a release's `code-arena-packaging-VERSION.tar.gz`.
 | Homebrew | macOS, Linux | `brew install binchitects/tap/code-arena` | `brew upgrade code-arena` | `brew uninstall code-arena` |
 | AUR | Arch Linux | `yay -S code-arena-bin` (or another AUR helper, or `makepkg -si` in a clone) | `yay -Syu` | `sudo pacman -R code-arena-bin` |
 | Nix | NixOS, Nix on Linux/macOS | `nix profile install github:Binchitects/code-arena-nix` (the flake in `packaging/nix/`) | `nix profile upgrade code-arena` | `nix profile remove code-arena` |
-| cargo | any with Rust 1.88+ | `cargo install --git https://github.com/Binchitects/code-arena --locked ca-cli` | the same with `--force` | `cargo uninstall ca-cli` |
+| cargo | any with Rust 1.89+ | `cargo install --git https://github.com/Binchitects/code-arena --locked ca-cli` | the same with `--force` | `cargo uninstall ca-cli` |
 | Archive | any | download `code-arena-VERSION-RID.tar.gz` (`.zip` on Windows), check it against `SHA256SUMS`, unpack, put the folder on PATH | `code-arena update` | delete the folder |
 
 ## apt (Debian, Ubuntu)

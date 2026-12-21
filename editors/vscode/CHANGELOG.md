@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.0 (2026-12-21)
+
+- A chat turn goes on until the work is done, and a thinking level the server refuses is dropped at once; see the program's changelog.
+
 ## 2.1.0 (2026-12-21)
 
 - **Settings, Skills, Memory, Hooks, Plugins, Providers, MCP Servers and Permissions.** One view in the chat, opened from

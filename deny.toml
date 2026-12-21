@@ -16,7 +16,15 @@ yanked = "warn"
 # Unmaintained packages are reported for the workspace's own direct dependencies only; deeper ones are listed in the
 # audit's output but not reported here, to keep the first runs readable. Revisit after the first green run.
 unmaintained = "workspace"
-ignore = []
+# Each entry is a finding seen in the first CI run that has no safe upgrade, with why it is accepted for now. None is a
+# known exploitable flaw in how this program uses the package; each is explained in docs/supply-chain.md.
+ignore = [
+  { id = "RUSTSEC-2025-0141", reason = "bincode 1.3.3 is unmaintained, no flaw is reported. Used only for the code index's own cache file (ca-tools code_index.rs), read and written by this program; to be moved to a maintained format." },
+  { id = "RUSTSEC-2026-0543", reason = "chrono is flagged unmaintained, with no flaw reported; used for dates and times in five crates. To be reviewed when a maintained path or a replacement is clear." },
+  { id = "RUSTSEC-2026-0248", reason = "im 15.1.0 is unmaintained. The native IDE uses im::Vector because floem's lists take it (ca-native); goes away when floem moves off im." },
+  { id = "RUSTSEC-2023-0126", reason = "Aliasing violation in im's OrdSet insertion. This repository uses im::Vector only and never OrdSet; goes away with im." },
+  { id = "RUSTSEC-2026-0255", reason = "Panic-safety unsoundness in sized-chunks (Chunk, RingBuffer, InlineArray), which im::Vector is built on, reached only if a panic happens inside those structures while they are being changed. Goes away with im." },
+]
 
 [licenses]
 confidence-threshold = 0.93

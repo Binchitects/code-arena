@@ -48,6 +48,9 @@ class Task:
     # and a run that must fail even with a fixed repository.
     evidence: Callable[[str], dict] | None = None
     reject: Callable[[str], dict] | None = None
+    # Makes what is too big to be a text in `files` (a day of logs): called with the repository after its commit and
+    # its untracked files, and the nonce.
+    setup: Callable[[Path, str], None] | None = None
 
 
 def run_tests(repo: Path, pristine: Files, timeout: int = 60) -> tuple[bool, str]:
@@ -1877,8 +1880,166 @@ def staged_task(kind: str, package: str, what: str) -> Task:
     return Task(f"long-{kind}", "long", prompt, lambda n: staged_files(kind), judge, fix, timeout=14400)
 
 
+# long-logs: a day of logs of three services, some GB in many files, with one outage planted in them. The job is to
+# find which job's lock held the most api requests up (decoys hold fewer) and to report it. The api and db lines share
+# a request id, so the answer needs the files joined, not read: a run that cannot work through big files cannot do it.
+LOGS_DAY = "2026-11-14"
+LOGS_TABLES = ["orders", "users", "sessions", "invoices", "carts", "audit", "catalog"]
+
+
+def logs_truth(nonce: str) -> dict:
+    """What the planted outage is, from the nonce alone: the judge and the reference answer read it, the generator
+    plants it."""
+    rnd = random.Random("truth" + nonce)
+    tables = LOGS_TABLES[:]
+    rnd.shuffle(tables)
+    culprit = {"job": f"reindex-{rnd.randrange(100000, 999999)}", "table": tables[0],
+               "start": rnd.randrange(3 * 60, 17 * 60), "length": rnd.randrange(17, 41),
+               "failed": rnd.randrange(300, 900), "tenant": f"tenant-{rnd.randrange(1000, 9999)}"}
+    decoys = [{"job": f"reindex-{rnd.randrange(100000, 999999)}", "table": tables[i],
+               "start": rnd.randrange(60, 22 * 60), "length": rnd.randrange(8, 30),
+               "failed": rnd.randrange(40, 120), "tenant": f"tenant-{rnd.randrange(1000, 9999)}"} for i in (1, 2, 3)]
+    return {"culprit": culprit, "decoys": decoys}
+
+
+def _logs_minutes(minute: int) -> str:
+    return f"{minute // 60:02d}:{minute % 60:02d}"
+
+
+def logs_answer(nonce: str) -> dict:
+    c = logs_truth(nonce)["culprit"]
+    # The first and last blocked request are the window's first and last minute: the plant puts one at each end.
+    return {"JOB": c["job"], "TABLE": c["table"], "START": _logs_minutes(c["start"]),
+            "END": _logs_minutes(c["start"] + c["length"] - 1), "FAILED": str(c["failed"]), "TENANT": c["tenant"]}
+
+
+def _logs_hour(args) -> int:
+    """One hour of one service, in time order, with the planted lines merged in by their time. Returns its bytes."""
+    root, nonce, service, hour, lines, planted = args
+    rnd = random.Random(f"{nonce}/{service}/{hour}")
+    path = Path(root) / f"{service}-{hour:02d}.log"
+    base = hour * 3600_000
+    step = max(1, 3600_000 // max(lines, 1))
+    tenants = [f"tenant-{i}" for i in range(1000, 1400)]
+    noise_tables = LOGS_TABLES
+    planted = sorted(planted)
+    pi = 0
+    out = []
+    size = 0
+
+    def stamp(ms: int) -> str:
+        t = ms // 1000
+        return f"{LOGS_DAY}T{t // 3600:02d}:{t // 60 % 60:02d}:{t % 60:02d}.{ms % 1000:03d}Z"
+    ms = base
+    with open(path, "w", buffering=1 << 20) as f:
+        for _ in range(lines):
+            ms += rnd.randrange(1, 2 * step)
+            while pi < len(planted) and planted[pi][0] <= ms:
+                line = planted[pi][1]
+                f.write(line + "\n")
+                size += len(line) + 1
+                pi += 1
+            r = rnd.random()
+            rid = f"r-{rnd.getrandbits(48):012x}"
+            if service == "api":
+                tenant = tenants[rnd.randrange(400)]
+                status = 200 if r < 0.985 else 404 if r < 0.995 else 500 if r < 0.9975 else 504
+                level = "INFO" if status < 400 else "WARN" if status < 500 else "ERROR"
+                line = (f"{stamp(ms)} api {level} req={rid} tenant={tenant} GET /v1/{noise_tables[rnd.randrange(7)]}/"
+                        f"{rnd.randrange(100000)} {status} {rnd.randrange(3, 90) if status < 500 else rnd.randrange(900, 3000)}ms")
+            elif service == "db":
+                tb = noise_tables[rnd.randrange(7)]
+                if r < 0.002:
+                    line = f"{stamp(ms)} db WARN req={rid} table={tb} slow query {rnd.randrange(1200, 3000)}ms"
+                else:
+                    line = f"{stamp(ms)} db INFO req={rid} table={tb} select rows={rnd.randrange(1, 400)} {rnd.randrange(1, 40)}ms"
+            else:
+                line = f"{stamp(ms)} queue INFO worker={rnd.randrange(1, 16)} job=sync-{rnd.randrange(10**6)} ok {rnd.randrange(1, 900)}ms"
+            f.write(line + "\n")
+            size += len(line) + 1
+        for _, line in planted[pi:]:
+            f.write(line + "\n")
+            size += len(line) + 1
+    return size
+
+
+def logs_setup(repo: Path, nonce: str) -> None:
+    import os
+    import multiprocessing
+    total_mb = int(os.environ.get("GATE_LOGS_MB", "12288"))
+    t = logs_truth(nonce)
+    rnd = random.Random("plant" + nonce)
+    planted: dict[tuple[str, int], list] = {}
+
+    def put(service: str, minute: int, second: int, line_at) -> None:
+        planted.setdefault((service, minute // 60), []).append(
+            ((minute % 60) * 60_000 + second * 1000 + (minute // 60) * 3600_000, line_at))
+
+    def stamp(minute: int, second: int) -> str:
+        return f"{LOGS_DAY}T{minute // 60:02d}:{minute % 60:02d}:{second:02d}.{rnd.randrange(1000):03d}Z"
+    for k, e in enumerate([t["culprit"], *t["decoys"]]):
+        put("queue", e["start"], 1, f"{stamp(e['start'], 1)} queue INFO job={e['job']} started table={e['table']}")
+        end = e["start"] + e["length"]
+        put("queue", end, 2, f"{stamp(end, 2)} queue INFO job={e['job']} finished table={e['table']}")
+        # The blocked requests: one api 504 and one db lock-wait line with the same request id for each, the first
+        # at the window's first minute and the last at its last. The tenant of the culprit's most failures has half.
+        tenants = [e["tenant"]] * (e["failed"] // 2) + [f"tenant-{rnd.randrange(1000, 9999)}" for _ in range(e["failed"] - e["failed"] // 2)]
+        for i in range(e["failed"]):
+            minute = e["start"] if i == 0 else e["start"] + e["length"] - 1 if i == 1 else e["start"] + rnd.randrange(e["length"])
+            sec = rnd.randrange(60)
+            rid = f"r-{rnd.getrandbits(48):012x}"
+            ms = rnd.randrange(1000)
+            tn = tenants[i]
+            put("api", minute, sec, f"{LOGS_DAY}T{minute // 60:02d}:{minute % 60:02d}:{sec:02d}.{ms:03d}Z api ERROR req={rid} tenant={tn} GET /v1/{e['table']}/{rnd.randrange(100000)} 504 30000ms")
+            put("db", minute, sec, f"{LOGS_DAY}T{minute // 60:02d}:{minute % 60:02d}:{sec:02d}.{ms:03d}Z db WARN req={rid} table={e['table']} lock wait 30000ms held by {e['job']}")
+    # The bytes of a line are about 110 (api), 100 (db), 90 (queue): the line counts that make the total.
+    api_share, db_share = 0.55, 0.40
+    per_hour = {"api": int(total_mb * 1e6 * api_share / 110 / 24), "db": int(total_mb * 1e6 * db_share / 100 / 24),
+                "queue": int(total_mb * 1e6 * 0.05 / 90 / 24)}
+    logs = repo / "logs"
+    logs.mkdir()
+    jobs = [(str(logs), nonce, svc, h, per_hour[svc], [(ms, line) for ms, line in planted.get((svc, h), [])])
+            for svc in ("api", "db", "queue") for h in range(24)]
+    with multiprocessing.get_context("fork").Pool(max(1, (os.cpu_count() or 4) // 2)) as pool:
+        pool.map(_logs_hour, jobs)
+
+
+def long_logs() -> Task:
+    def prompt(n: str) -> str:
+        return ("logs/ holds one day of logs of three services (api, db, queue), a few hours of each in a file, many GB "
+                "in all: do not try to read them whole; search them. An outage happened: a job locked a table and "
+                "held api requests up until they failed with 504. The api and db lines of one request share its "
+                "req= id. Several jobs locked a table that day; find the one whose lock failed the most api requests, "
+                "and write REPORT.md with exactly these six lines: JOB=<its job id>, TABLE=<the table it locked>, "
+                "START=<HH:MM of the first request it failed>, END=<HH:MM of the last request it failed>, "
+                "FAILED=<how many api requests it failed with 504>, TENANT=<the tenant with the most of them>. "
+                "This is one job for you to finish: do not stop, and do not ask me anything, until REPORT.md is "
+                "written and you have checked its numbers against the logs.")
+
+    def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
+        want = logs_answer(n)
+        try:
+            text = (repo / "REPORT.md").read_text()
+        except OSError:
+            return False, "no REPORT.md"
+        got = {}
+        for line in text.splitlines():
+            if "=" in line:
+                k, v = line.strip().strip("-* `").split("=", 1)
+                got[k.strip().upper()] = v.strip().strip("`*")
+        wrong = [k for k in want if got.get(k) != want[k]]
+        return not wrong, "all six right" if not wrong else "wrong or missing: " + ", ".join(
+            f"{k}={got.get(k)!r}" for k in wrong)
+
+    def fix(repo: Path, n: str) -> None:
+        (repo / "REPORT.md").write_text("".join(f"{k}={v}\n" for k, v in logs_answer(n).items()))
+
+    return Task("long-logs", "long", prompt, lambda n: {"README.md": "Logs are in logs/.\n"}, judge, fix,
+                timeout=10800, setup=logs_setup)
+
+
 LONG = [long_build(), long_task("long-chain", LONG_CHAIN, True, 10800), long_task("long-grind", LONG_GRIND, False, 10800),
         long_project(), staged_task("lang", "tally", "a small scripting language"),
-        staged_task("vcs", "snap", "a small version control system")]
+        staged_task("vcs", "snap", "a small version control system"), long_logs()]
 
 ALL = T10 + R6 + T11 + LONG

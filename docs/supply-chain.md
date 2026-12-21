@@ -93,3 +93,17 @@ A tag `vX.Y.Z` starts `.github/workflows/release.yml` (steps in `docs/releasing.
 
 No security contact is published yet. Until `SECURITY.md` exists, open a GitHub issue that says only that you have a
 security report, without details, and a maintainer will arrange a private channel.
+
+## Advisories accepted for now
+
+The first run of `cargo deny` that read the advisory database (cargo-deny 0.18.9) found nine things. Four were
+fixed by updating: `serde_json` to 1.0.157 (three advisories) and `rusqlite` to 0.41.1, which brings the fixed SQLite
+(`libsqlite3-sys` 0.39.1). The rest have no safe upgrade and are listed in `deny.toml` with a reason each:
+
+- `bincode` 1.3.3 (unmaintained): only the code index's own cache file uses it.
+- `chrono` (flagged unmaintained, no flaw reported): dates and times in five crates.
+- `im` 15.1.0 (unmaintained; an aliasing flaw in `OrdSet`, which is not used) and `sized-chunks` 0.6.5 (a panic-safety
+  flaw in the structures `im::Vector` is built on): the native IDE needs `im::Vector` because floem's lists do.
+
+None of them is a flaw this program is known to reach. Each is to be removed from `deny.toml` when its package is
+replaced. The job is not yet blocking: it is made blocking after one run that passes.

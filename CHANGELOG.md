@@ -15,25 +15,38 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## Unreleased
+## v2.2.0 (2026-12-21)
 
 ### :rocket: Epics and highlights
 
-- A chat, the IDE, the web page and the VS Code extension go on until the work is done, as `-p` does since 2.1.0.
+- **A chat, the IDE, the web page and the VS Code extension go on until the work is done, as `-p` does since 2.1.0.**
   Where a turn used to end with work left (five send-backs with no tool call, the repeat guard, 40 carries, four cut
   calls, a refused window) the model starts afresh with the task, the plan and the files written, and a provider that
   stays away past the gateway's tries is waited for (`agent.outageWait`). Each wait is a notice with its reason, and
   Stop, Ctrl+C or the IDE's stop button end it at once. The notes the model gets say what is true for a chat: the
   person is there, and a real question for them ends the turn as a question waiting for them. A goal in a chat no
-  longer ends as stuck. `agent.persistence: false` keeps the old end of a turn everywhere.
+  longer ends as stuck. `agent.persistence: false` keeps the old end of a turn everywhere. Live, through the editor's
+  channel (`ide --stdio`) on a local Arena with a 35B model: the `long-build` task (sixteen libraries from prose)
+  passed 2 of 2, and a task over a day of logs (12 GB in 72 files, a lock outage planted among decoys, api and db lines
+  to be joined by request id) passed with all six values right in 18 minutes. See `docs/long-tasks.md`.
 
 ### :sparkles: New features & Enhancements
 
 - The gateway keeps "goes on" apart from "nobody can answer" (`goes_on`, `no_one_answers`; `unattended` is both): a
   loop run with a person to ask goes on and still asks.
+- `scripts/quality/gate.py --chat` sends each prompt through `ide --stdio --client vscode`, as an editor does, and a new
+  task, `long-logs`, makes the day of logs (size by `GATE_LOGS_MB`, 12,288 by default) with a planted answer the judge
+  knows from the run's nonce.
 
 ### :bug: Bugs fixed
 
+- **A thinking level the server refuses no longer holds a chat up.** On a model whose template takes only some levels,
+  Arena's default level for the model (`medium`) was sent in a chat and answered by a 500 ("Unexpected reasoning
+  effort") every time; a `-p` run does not send it. The request is now asked again at once without a level, with a
+  notice, and the level is not sent again by that gateway (one gateway, not one model). Seen with a build of this
+  branch, where the going on waited on the refusal for hours; the code that sends the level is the same in 2.1.0.
+  Only this one template message is recognised: any other server error that repeats is waited for in a chat, up to
+  `agent.outageWait`, as in `-p`.
 - A chat's summary, second reading, `/commit` proposal and memory capture are not waited for through an outage for an
   hour with nothing shown: they fail soon as before; only the turn's own requests wait.
 - A call the person said no to is not got round: the turn ends waiting for their word instead of being sent back, and a
@@ -43,17 +56,41 @@ Sections used:
 - A message sent while the task waits between recoveries ends that wait at once. (A wait inside the gateway for a
   provider still ends at Stop; the message is read when it is over.)
 - A goal's wait after turns that did nothing is said before it begins.
-- The "Dependencies" check in CI reads the advisory database again: cargo-deny 0.18.5 could not parse an advisory with a
-  CVSS 4.0 score and stopped before checking anything, so 0.18.9 (which has the fixed parser) is pinned. It is still
-  not blocking, and not yet seen to pass.
+- The "Dependencies" check in CI reads the advisory database (cargo-deny 0.18.9 is pinned; 0.18.5 could not parse an
+  advisory with a CVSS 4.0 score). It is still not blocking.
+
+### :arrow_up: Deps updates
+
+- `serde_json` 1.0.154 to 1.0.157 (three advisories: a stack overflow on untrusted input, `RawValue` not validated,
+  a non-UTF-8 error message) and `rusqlite` 0.37 to 0.41 with `libsqlite3-sys` 0.39.1 (which fixes a SQLite CVE).
+  `rusqlite` 0.41 needs Rust 1.89 and adds two WebAssembly-only packages to the lock file (`sqlite-wasm-rs`,
+  `rsqlite-vfs`).
+- Five advisories with no safe upgrade (`bincode`, `chrono`, `im` with `sized-chunks`) are accepted in `deny.toml`, each
+  with a reason, and explained in `docs/supply-chain.md`.
+- The least Rust that builds the program is 1.89 (it was 1.88): `rusqlite` 0.41 needs it. The repository's own
+  toolchain file pins a newer one.
 
 ### Not in this release
 
+- **The live chat runs did not show the new recovery.** In them the only new notices were the one that drops a refused
+  thinking level (once a run) and compactions: no send-back, fresh start or wait for the gateway happened, so those
+  are covered by tests with scripted models and the stand-in server, not shown live in a chat. The runs were made with
+  a build before the dependency updates; one run of `long-build` through the chat on the release's own build is in the
+  notes of the tag.
+- **Hours, not days.** The longest run seen is 3 h 8 m (`long-project` through `-p`, passing 97 of 97). A run of days,
+  a machine that restarts in the middle of a task and a provider that is away for hours were not tried live.
+- **Big logs are shown on one task.** `read_file`, `grep` and `read_result` read a file of up to 4 GB a page at a time;
+  a log set of 12 GB was searched and joined to a right answer once, on one model. A single file over 4 GB is not
+  read, and no run correlated logs and other sources of tens of GB.
 - A sub-agent does not start afresh by itself: it reports and the agent that started it goes on. A loop run's waits
   show in the Tasks view only.
 - A fresh start in a chat is in the model's context only: a session taken up again reads its stored messages, which
   can be as long as the context that made the fresh start necessary.
-- Not checked against a live gateway: only scripted models.
+- The window the gateway's own retry sleeps in does not read a message sent meanwhile (Stop still ends it).
+- Chat's `long-project` (3 hours) was not run through the editor's channel; `-p` and the shorter chat tasks were.
+- Not run on macOS or Windows by hand, in a real VS Code or in a real signed-in Arena chat: the editor's channel was
+  driven by a script.
+- The release is not signed, and nothing was published to winget, apt, brew, scoop, choco, AUR or Nix.
 
 ## v2.1.0 (2026-12-21)
 

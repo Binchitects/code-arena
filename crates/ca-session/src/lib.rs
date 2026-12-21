@@ -1854,7 +1854,7 @@ mod tests {
         use std::sync::atomic::Ordering;
         let d = tempfile::tempdir().expect("temp");
         let path = d.path().join("sessions.db");
-        let s = Store::open(&path).expect("open");
+        let mut s = Store::open(&path).expect("open");
         let id = s.create("/p", "m", "ask").expect("session");
         s.db.busy_handler(Some(|_| {
             WAITS.store(true, Ordering::SeqCst);

@@ -69,6 +69,8 @@ def make_repo(task: T.Task, nonce: str) -> Path:
     subprocess.run(GIT + ["commit", "-qm", "start"], cwd=repo, check=True)
     for path, text in (task.untracked(nonce) if task.untracked else {}).items():
         (repo / path).write_text(text)
+    if task.setup:
+        task.setup(repo, nonce)
     return repo
 
 
@@ -1391,6 +1393,7 @@ def main() -> int:
     if args.command == "run":
         return cmd_run(args)
     if args.command == "selfcheck":
+        os.environ.setdefault("GATE_LOGS_MB", "24")  # the logs task's data is made small here
         return cmd_selfcheck(args)
     print(summarize(Path(args.out[0]).resolve()))
     return 0
