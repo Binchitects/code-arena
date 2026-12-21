@@ -14,6 +14,8 @@ use serde_json::{Map, Value, json};
 
 use crate::{Context, Kind, Output, Tool};
 
+pub mod file;
+
 pub const MOST_STEPS: usize = 200;
 /// What the plan tool's result holds of the plan at most: a longer plan is said a line a step.
 pub const RESULT_CHARS: usize = 8_000;
@@ -97,6 +99,10 @@ pub struct Plan {
     /// What a second reading said of it before the person's review (empty: it held); none: not read again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub critique: Option<String>,
+    /// Where the plan is kept as a file, below the folder's root, with `/` (`.code-arena/plans/<name>.md`): set when the
+    /// file is written (see [`file`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 /// The times a step's "done" is refused for its check before it is taken, with a note on the step.
@@ -398,6 +404,7 @@ impl Plan {
             steps,
             review: base.review.clone(),
             critique: base.critique.clone(),
+            file: base.file.clone(),
         };
         made.validate()?;
         Ok((made, mended))
@@ -721,6 +728,8 @@ pub struct PlanBook {
     /// The checklist on, as last heard from Arena (none: none is on, or the session is not kept there).
     checklist: Mutex<Option<Checklist>>,
     on_change: Mutex<Option<OnChange>>,
+    /// The plan's file in the folder, written after each change (none: plans are not kept as files).
+    file: Mutex<Option<Arc<file::PlanFile>>>,
     /// A step began: the checkpoints keep what its writes change, for `/plan undo N`.
     on_begin: Mutex<Option<OnBegin>>,
     /// Changes made in this session (`set`, not `load`): the plan is worked on here.
@@ -743,7 +752,10 @@ impl PlanBook {
     }
 
     /// Changes it, and tells the session.
-    pub fn set(&self, plan: Plan) {
+    pub fn set(&self, mut plan: Plan) {
+        if let Some(f) = self.file() {
+            f.sync(&mut plan);
+        }
         let before = self.get();
         let begun: Vec<u32> = plan
             .steps
@@ -798,6 +810,18 @@ impl PlanBook {
         if let Ok(mut g) = self.on_change.lock() {
             *g = Some(f);
         }
+    }
+
+    /// Keeps the plan as a file from now on (written after each change, by [`file::PlanFile::sync`]).
+    pub fn keep_file(&self, f: Arc<file::PlanFile>) {
+        if let Ok(mut g) = self.file.lock() {
+            *g = Some(f);
+        }
+    }
+
+    /// The plan's file, when plans are kept as files.
+    pub fn file(&self) -> Option<Arc<file::PlanFile>> {
+        self.file.lock().ok().and_then(|g| g.clone())
     }
 
     pub fn on_begin(&self, f: OnBegin) {
@@ -871,9 +895,21 @@ impl Tool for PlanTool {
 
     async fn run(&self, args: Value, ctx: &Context) -> Output {
         let book = &ctx.plan;
+        // The person's edit of the file, not yet read: taken first, so this call is made on it and does not write over it.
+        let edited = match book.file().map(|f| f.reload_if_changed(book)) {
+            Some(Ok(Some(words))) => Some(format!("The person edited the plan's file; it is read: {words}")),
+            Some(Err(e)) => Some(format!(
+                "The person edited the plan's file, and it cannot be read ({e}). Their version is kept beside it as NAME.edited.md."
+            )),
+            _ => None,
+        };
         let empty = args.as_object().is_none_or(|o| o.is_empty());
         if empty {
-            return Output::ok(book.get().text_within(RESULT_CHARS));
+            let mut text = book.get().text_within(RESULT_CHARS);
+            if let Some(e) = &edited {
+                text.push_str(&format!("\n{e}"));
+            }
+            return Output::ok(text);
         }
         let root = ctx.workspace.root().to_path_buf();
         let is_cmd = move |c: &str| is_command(c, &root);
@@ -893,7 +929,13 @@ impl Tool for PlanTool {
                     text.push_str(&format!("\n(Read so: {}.)", mended.join("; ")));
                 }
                 if plan.review.as_deref() == Some(PROPOSED) {
+                    if let Some(note) = file::plan_file_note(&book.get()) {
+                        text.push_str(&format!("\n{note}"));
+                    }
                     text.push_str("\nThe person reviews it now (approve, change a step, another way, reject): end your answer here, saying what the plan does and what you would like them to look at.");
+                }
+                if let Some(e) = &edited {
+                    text.push_str(&format!("\n{e}"));
                 }
                 Output::ok(text)
             }
@@ -910,5 +952,9 @@ impl Tool for PlanTool {
     }
 }
 
+#[cfg(test)]
+mod file_fix_tests;
+#[cfg(test)]
+mod file_tests;
 #[cfg(test)]
 mod tests;

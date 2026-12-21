@@ -528,6 +528,18 @@ pub static BACKLOG_ENABLED: Setting = Setting {
     section: "Agent",
 };
 
+// ---- The plan as a file (2.3) ----
+
+pub static PLAN_FILE: Setting = Setting {
+    key: "plan.file",
+    kind: Kind::Bool,
+    default: "true",
+    description: "The agent's plan is kept as a file in the project, .code-arena/plans/NAME.md (made when there is a plan to write), after each change: you can read it, edit it (/plan edit, then /plan reload; or just edit it before you approve the plan) and commit it. What you change is applied as your own change; the review stays as it is until you approve. false: no file is written.",
+    scope: Scope::User,
+    env: None,
+    section: "Agent",
+};
+
 pub static BACKLOG_LIST: Setting = Setting {
     key: "backlog.list",
     kind: Kind::String,
@@ -864,6 +876,7 @@ pub static ALL: &[&Setting] = &[
     &PLAN_SECOND_READING,
     &BACKLOG_ENABLED,
     &BACKLOG_LIST,
+    &PLAN_FILE,
     &HOOKS,
     &PLUGINS,
     &REMOTE_SEND_KEY,

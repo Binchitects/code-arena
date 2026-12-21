@@ -11,6 +11,10 @@
 //!   next turn, or by `plan_review{action, error}` when there is no plan to review or a step is wrong.
 //! - `plan_undo{step}`, `plan_resume`, `plan_clear` [R]: answered by `plan_undo{step, text | error}`,
 //!   `plan_resume{text | error}`, `plan_clear{text}`.
+//! - `plan_open` [R]: answered by `plan_open{file, path}` (the plan's file below the folder with `/`, and its path on
+//!   this system, written now when it is not there yet) or `plan_open{error}`; the IDE opens it in its own editor.
+//!   `plan_reload` [R]: the person saved it; answered by `plan_reload{text | error}` (the plan is read again as their
+//!   change; a line that cannot be read leaves the plan as it was and is named in `error`).
 //! - `plan_left_dismiss{session}` [T]: the plan left by that session is not offered again in this one (`tasks`
 //!   says it no more); answered by `tasks`, or `plan_left_dismiss{error}`.
 //!
@@ -40,6 +44,8 @@ impl Area for Here {
         ("plan_undo", Rule::Refuse("undo a step of the plan")),
         ("plan_resume", Rule::Refuse("carry on an earlier plan")),
         ("plan_clear", Rule::Refuse("clear the plan")),
+        ("plan_open", Rule::Refuse("open the plan's file")),
+        ("plan_reload", Rule::Refuse("read the plan's file again")),
         ("plan_left_dismiss", Rule::Turn),
         ("checklists", Rule::Turn),
         ("backlog", Rule::Turn),
@@ -106,6 +112,15 @@ impl Area for Here {
                 };
                 send(&out, said("plan_undo", Some(step), reply));
             }
+            "plan_open" => {
+                let book = &ctx.p.agent.ctx.plan;
+                let reply = crate::plan_file::path(book).map(|path| {
+                    let file = book.get().file.unwrap_or_default();
+                    json!({"type": "plan_open", "file": file, "path": path.to_string_lossy()})
+                });
+                send(&out, reply.unwrap_or_else(|e| json!({"type": "plan_open", "error": e})));
+            }
+            "plan_reload" => send(&out, said("plan_reload", None, crate::plan_file::reload(&ctx.p.agent.ctx.plan))),
             "plan_resume" => send(&out, said("plan_resume", None, crate::session::resume_plan(ctx.p))),
             "plan_clear" => {
                 ctx.p.agent.ctx.plan.set(ca_tools::plan::Plan::default());
