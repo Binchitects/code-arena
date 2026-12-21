@@ -42,6 +42,15 @@ as the head it starts from, on T10 and on R6 summed over the runs, with the same
      have a follow-up prompt run as a fresh session once the first has ended, in the same home (see below); signed in
      to an Arena, what the first session remembers goes to the account's memory there, so a run may leave one behind.
 
+- **feat** (`--suite feat`, kept out of `--suite all`): three tasks that need the v2.3 features, each saying in its
+  docstring which one. `feat-memory-correct`: three fresh sessions in one scratch home and one repository without a
+  remote (a throwaway project key): a fact is told, then corrected, then asked for from memory (`answer.txt` must hold
+  the new value and not the old). `feat-skill-find`: twelve skills with names that say nothing; only one holds the
+  method (a completion code) for the job. `feat-backlog-share`: six tasks with dependencies in the backlog, two done
+  by a sub-agent, and `BACKLOG_REPORT.md` that matches the end states in `.code-arena/backlog/*.json`. A task may have
+  `followups`: more prompts, each a fresh session, after the follow-up. `scripts/quality/run-feat.sh` runs long-build
+  at 16,384 through `-p` and through `--chat`, then the three (BIN and ARENA_* come from the environment).
+
 ## Running it
 
 It builds nothing: give it a binary.
