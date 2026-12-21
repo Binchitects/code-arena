@@ -15,8 +15,7 @@ use serde_json::json;
 fn plan(status: &str, review: Option<&str>) -> Plan {
     let mut s = Plan { title: "P".into(), review: review.map(Into::into), ..Plan::default() };
     for (n, st) in [(1, DONE), (2, status)] {
-        let step =
-            serde_json::from_value::<Step>(json!({"number": n, "title": "step", "status": st})).expect("step");
+        let step = serde_json::from_value::<Step>(json!({"number": n, "title": "step", "status": st})).expect("step");
         s.steps.push(step);
     }
     s
