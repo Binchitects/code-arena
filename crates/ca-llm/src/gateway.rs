@@ -642,10 +642,10 @@ impl Gateway {
                     if let Some(k) = body.get_mut("chat_template_kwargs").and_then(Value::as_object_mut) {
                         k.remove("reasoning_effort");
                     }
-                    if body.get("chat_template_kwargs").and_then(Value::as_object).is_some_and(|k| k.is_empty()) {
-                        if let Some(o) = body.as_object_mut() {
-                            o.remove("chat_template_kwargs");
-                        }
+                    if body.get("chat_template_kwargs").and_then(Value::as_object).is_some_and(|k| k.is_empty())
+                        && let Some(o) = body.as_object_mut()
+                    {
+                        o.remove("chat_template_kwargs");
                     }
                     self.effort_refused.store(true, std::sync::atomic::Ordering::Relaxed);
                     sink.notice(
