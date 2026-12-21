@@ -87,6 +87,17 @@ pub fn afresh(why: &str, advice: &str, wrote: &[String], plan_text: &str, refuse
     )
 }
 
+/// The calls the person said no to, told again after a fresh start: their no stands.
+pub fn denied(calls: &[String]) -> String {
+    let shown: Vec<String> = calls.iter().take(20).map(|c| c.chars().take(200).collect()).collect();
+    let more = calls.len().saturating_sub(shown.len());
+    let more = if more > 0 { format!(", and {more} more") } else { String::new() };
+    format!(
+        "(Code Arena: the person said no to these calls: {}{more}. Their no stands: do not run them again and do not get round them another way. Do the rest of the work, or ask what they would like instead.)",
+        shown.join("; ")
+    )
+}
+
 /// What is said of calls refused because nobody could ask: they wait for the person, and are not to be got round.
 fn refused_wait(nobody: bool) -> &'static str {
     if nobody {

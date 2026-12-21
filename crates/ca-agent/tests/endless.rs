@@ -456,7 +456,8 @@ async fn a_session_taken_up_again_keeps_its_earlier_task_through_a_fresh_start()
     let reqs = all_requests(&seen);
     let (_, req) = after_afresh(&reqs);
     let msgs: Vec<&str> = req["messages"].as_array().expect("m").iter().filter_map(|m| m["content"].as_str()).collect();
-    assert_eq!(msgs[1..3], ["Make a.txt and b.txt, each holding x.", "Go on."], "{msgs:?}");
+    // What the model said before the turn is kept, as far as it is short: a fresh start does not make it forget it.
+    assert_eq!(msgs[1..4], ["Make a.txt and b.txt, each holding x.", "I will start on it.", "Go on."], "{msgs:?}");
 }
 
 /// A model that never gets on, each answer counting 100 tokens.
@@ -702,7 +703,8 @@ async fn a_goals_first_prompt_is_kept_through_a_fresh_start_in_a_later_turn_and_
     let (_, req) = after_afresh(&reqs);
     let msgs: Vec<&str> = req["messages"].as_array().expect("m").iter().filter_map(|m| m["content"].as_str()).collect();
     assert_eq!(msgs[1], first.as_str(), "the first prompt, whole");
-    assert_eq!(msgs[2], third);
+    // The model's earlier replies are kept; the goal's own next prompts are not.
+    assert_eq!(msgs[2..5], ["Turn one.", "Turn two.", third], "{msgs:?}");
     assert!(!msgs.iter().any(|m| m.starts_with("(Code Arena) Goal (turn 2)")), "{msgs:?}");
 }
 
@@ -904,4 +906,54 @@ async fn a_chat_that_says_done_with_a_step_open_is_sent_back_then_started_afresh
     assert!(told.iter().filter(|t| t.contains("the model is sent back to work")).count() >= 5, "{told:?}");
     assert!(told.iter().any(|t| t.contains("The task goes on until the work is done")), "{told:?}");
     assert!(all_requests(&seen).len() >= 10);
+}
+
+#[tokio::test]
+async fn a_goals_wait_after_idle_turns_is_said_before_it_begins() {
+    use ca_agent::goal::{Budget, Check, Goal, GoalBook, TurnSpent};
+    let book = GoalBook::default();
+    book.persist(Some(Duration::from_secs(1)));
+    let check = Check { kind: "command".into(), text: "test -f b.txt".into(), by: "person".into(), root: false };
+    book.change(|g| g.set(Goal::new("make b.txt", Some(check), Budget::default()))).expect("set");
+    let spent = TurnSpent { steps: 1, ms: 10, tool_calls: 0, ..TurnSpent::default() };
+    let told = std::sync::Mutex::new(Vec::<String>::new());
+    let mut texts = vec![];
+    for _ in 0..4 {
+        texts.push(
+            ca_agent::goal::after_turn_saying(&book, spent, &Fails, &|t| told.lock().expect("told").push(t.into()))
+                .await,
+        );
+    }
+    // The first three idle turns do not wait; the fourth does, and says so as it begins (the text comes after).
+    let told = told.into_inner().expect("told");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("waiting 1 s before the next goal turn") && told[0].contains("Stop"), "{told:?}");
+    assert!(texts[3].contains("told to go another way"), "{texts:?}");
+}
+
+/// An approver whose person says no to every call.
+struct SaysNo;
+#[async_trait::async_trait]
+impl ca_agent::policy::Approver for SaysNo {
+    async fn ask(&self, _q: &ca_agent::policy::Question<'_>) -> Option<ca_agent::policy::Answer> {
+        Some(ca_agent::policy::Answer::No)
+    }
+}
+
+#[tokio::test]
+async fn in_a_chat_a_call_the_person_said_no_to_ends_the_turn_for_their_word_not_a_send_back() {
+    let answers = vec![plan(), write(2, "a.txt"), say("I will carry on with b.txt next."), say("Still going on.")];
+    let d = tempfile::tempdir().expect("temp");
+    let (server, seen) = model(answers, "unused").await;
+    let mut a = agent_over(&server, &d, Some(true), false);
+    a.policy = ca_agent::policy::Policy::new(Mode::Ask, ca_agent::policy::Rules::default());
+    a.approver = Arc::new(SaysNo);
+    let mut told = Told::default();
+    let out = a.turn("Make a.txt and b.txt.", &mut told).await.expect("turn");
+    assert!(!d.path().join("a.txt").exists());
+    assert!(out.unfinished.as_deref().is_some_and(|u| u.contains("said no")), "{:?}", out.unfinished);
+    // Not sent back to get round the person's no: the plan, the refused write, the model's words.
+    assert_eq!(all_requests(&seen).len(), 3);
+    let told = told.0.lock().expect("told").clone();
+    assert!(told.iter().all(|t| !t.contains("sent back to work")), "{told:?}");
 }

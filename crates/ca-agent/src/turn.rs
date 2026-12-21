@@ -696,6 +696,9 @@ impl Agent {
         // The writes when a call was last refused because nobody could ask (or when a fresh start was made while
         // such calls wait): no write since, and what is left waits for the person.
         let mut refusal_mark: Option<usize> = None;
+        // The writes when the person last said no to a call: with none since, a turn that ends with work left waits for
+        // their word rather than being sent back to get round their no.
+        let mut denial_mark: Option<usize> = None;
         let mut room_restarted = false;
         // What the model repeated, when the repeat guard asked its last word.
         let mut repeated = String::new();
@@ -863,7 +866,7 @@ impl Agent {
                         "The engine's shared cache is still full: the task goes on until the work is done, so it waits {} s and asks again ({shared_waits} in a row).",
                         wait.as_secs_f64().ceil() as u64
                     ));
-                    tokio::time::sleep(wait).await;
+                    Self::wait_unless_told(self.inbox.clone(), wait, out.steps > 0).await;
                     continue;
                 }
                 Err(LlmError::ContextOverflow { message, overflow }) if !overflowed => {
@@ -897,7 +900,8 @@ impl Agent {
                     room_restarted = true;
                     let why = format!("the window refused the request even after compacting ({message})");
                     let advice = "Keep what you read small: read long files in parts (offset and limit), put what you need from them in a notes file, and keep command output short.";
-                    self.start_afresh(events, &mut recovery, writes, &asked, &out.wrote, &why, advice).await;
+                    self.start_afresh(events, &mut recovery, writes, &asked, &out.wrote, &why, advice, out.steps > 0)
+                        .await;
                     (watch, sweep) = Default::default();
                     continue;
                 }
@@ -920,7 +924,7 @@ impl Agent {
                         "The request failed ({e}): the task goes on until the work is done, so it waits {} s and asks again ({waits} in a row; Stop or Ctrl+C ends it).",
                         wait.as_secs_f64().ceil() as u64
                     ));
-                    tokio::time::sleep(wait).await;
+                    Self::wait_unless_told(self.inbox.clone(), wait, out.steps > 0).await;
                     continue;
                 }
                 r => r?,
@@ -1013,7 +1017,17 @@ impl Agent {
                             cut.name
                         );
                         let advice = "Write in much smaller parts, each far within one answer: a long file as write_file of its first 100 lines or so, then write_file with append: true for each next part; a long command as a script file written in such parts.";
-                        self.start_afresh(events, &mut recovery, writes, &asked, &out.wrote, &why, advice).await;
+                        self.start_afresh(
+                            events,
+                            &mut recovery,
+                            writes,
+                            &asked,
+                            &out.wrote,
+                            &why,
+                            advice,
+                            out.steps > 0,
+                        )
+                        .await;
                         (watch, sweep) = Default::default();
                         (cuts, last_cut) = (0, None);
                         continue;
@@ -1040,6 +1054,9 @@ impl Agent {
                 // A call refused does not run: it has no `Ran`.
                 if !self.refused.is_empty() && ran.len() < calls.len() {
                     refusal_mark = Some(writes);
+                }
+                if self.said_no_in_tail(calls.len()) {
+                    denial_mark = Some(writes);
                 }
                 keep.step(&ran);
                 for r in &ran {
@@ -1105,7 +1122,8 @@ impl Agent {
                         "What you said of it then: \"{}\". Do not do the same again: go another way (other files, a smaller check, another tool, the code written differently).",
                         crate::persist::quoted(&words)
                     );
-                    self.start_afresh(events, &mut recovery, writes, &asked, &out.wrote, &why, &advice).await;
+                    self.start_afresh(events, &mut recovery, writes, &asked, &out.wrote, &why, &advice, out.steps > 0)
+                        .await;
                     (watch, sweep) = Default::default();
                     apart = true;
                     continue;
@@ -1146,7 +1164,7 @@ impl Agent {
             if endless && matches!(finish, Finish::Length | Finish::Dropped) {
                 let why = format!("your answer was cut off at the limit of one answer {carried} times in a row");
                 let advice = "Keep each answer short: put long text and code in files with write_file, in parts (append: true for each part after the first), and say only what was done.";
-                self.start_afresh(events, &mut recovery, writes, &asked, &out.wrote, &why, advice).await;
+                self.start_afresh(events, &mut recovery, writes, &asked, &out.wrote, &why, advice, out.steps > 0).await;
                 (watch, sweep) = Default::default();
                 carried = 0;
                 apart = true;
@@ -1248,6 +1266,15 @@ impl Agent {
                     .then(|| crate::persist::left(&self.ctx.plan.get(), list.as_ref()))
                     .flatten();
                 if left.is_some() || (out.tool_calls > 0 && crate::persist::goes_on(&words)) {
+                    // The person said no to a call, and nothing was written since: what is left is theirs to settle.
+                    // Not a blocker to recover from, so the model is not sent back to get round their no.
+                    if !nobody && denial_mark == Some(writes) {
+                        let why = "the person said no to a call, and the rest waits for their word";
+                        out.unfinished = Some(why.to_string());
+                        events.notice(&format!("The turn ends: {why}."));
+                        out.refused = std::mem::take(&mut self.refused);
+                        return Ok(out);
+                    }
                     if nudges < crate::persist::MOST_NUDGES && nudged_total < crate::persist::MOST_IN_TURN {
                         nudges += 1;
                         nudged_total += 1;
@@ -1292,7 +1319,17 @@ impl Agent {
                             "you ended your turn {times} after being sent back to work, with no tool call, while work is left ({what})"
                         );
                         let advice = "Do the next step now with a tool call, and mark each step done in the plan as soon as it is done and checked.";
-                        self.start_afresh(events, &mut recovery, writes, &asked, &out.wrote, &why, advice).await;
+                        self.start_afresh(
+                            events,
+                            &mut recovery,
+                            writes,
+                            &asked,
+                            &out.wrote,
+                            &why,
+                            advice,
+                            out.steps > 0,
+                        )
+                        .await;
                         if !self.refused.is_empty() {
                             refusal_mark = Some(writes);
                         }
@@ -2367,6 +2404,7 @@ impl Agent {
         wrote: &[PathBuf],
         why: &str,
         advice: &str,
+        listens: bool,
     ) {
         let (n, wait) = recovery.next(writes, self.gateway.retry_delay);
         if !wait.is_zero() {
@@ -2374,13 +2412,59 @@ impl Agent {
                 "Recovery {n} in a row with no file written between: the task waits {} s first (Stop or Ctrl+C ends it).",
                 wait.as_secs_f64().ceil() as u64
             ));
-            tokio::time::sleep(wait).await;
+            Self::wait_unless_told(self.inbox.clone(), wait, listens).await;
         }
         let said = why.strip_prefix("you ").map_or_else(|| why.to_string(), |w| format!("the model {w}"));
         events.notice(&format!(
             "The task goes on until the work is done: {said}. The model's context is started afresh with the task, the plan and the files written, and it is told to go another way."
         ));
         self.restart_context(asked, wrote, why, advice);
+    }
+
+    /// Whether one of the last `n` messages is the result of a call the person said no to.
+    fn said_no_in_tail(&self, n: usize) -> bool {
+        self.history.iter().rev().take(n).any(|m| m.role == ca_llm::Role::Tool && m.content.starts_with(SAID_NO))
+    }
+
+    /// The calls the person said no to since `from` in the history, each as the tool and the start of its arguments.
+    fn denied_calls(&self, from: usize) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for m in self.history.iter().skip(from) {
+            if m.role != ca_llm::Role::Tool || !m.content.starts_with(SAID_NO) {
+                continue;
+            }
+            let call = self
+                .history
+                .iter()
+                .flat_map(|a| a.tool_calls.iter())
+                .find(|c| Some(c.id.as_str()) == m.tool_call_id.as_deref());
+            if let Some(c) = call {
+                let line = format!("{} {}", c.name, c.arguments.chars().take(200).collect::<String>());
+                if !out.contains(&line) {
+                    out.push(line);
+                }
+            }
+        }
+        out
+    }
+
+    /// A wait of the task's own (between recoveries, for the engine's cache): ended at once by a message the person
+    /// sends meanwhile, which the turn reads where it asks again (`listens`: it reads them from now on). Stop drops
+    /// the future, which ends it where it is.
+    async fn wait_unless_told(
+        inbox: Option<Arc<std::sync::Mutex<Vec<String>>>>,
+        wait: std::time::Duration,
+        listens: bool,
+    ) {
+        let end = tokio::time::Instant::now() + wait;
+        loop {
+            let told = listens && inbox.as_ref().is_some_and(|i| i.lock().is_ok_and(|q| !q.is_empty()));
+            let left = end.saturating_duration_since(tokio::time::Instant::now());
+            if told || left.is_zero() {
+                return;
+            }
+            tokio::time::sleep(left.min(std::time::Duration::from_millis(250))).await;
+        }
     }
 
     /// What the model reads made new: the session's opening notes, what came before the turn as far as it is short
@@ -2420,12 +2504,28 @@ impl Agent {
         // are Code Arena's own words, made again each turn: not kept.
         // Kept apart from the history: a compaction may have folded its message into a summary.
         let first = self.first_task.clone().filter(|f| !asked.iter().any(|a| a == f));
-        let mut earlier: Vec<(bool, String)> = Vec::new();
+        // What the person said no to, in this turn: read before the history is cleared.
+        let denied = self.denied_calls(
+            (0..self.history.len())
+                .rev()
+                .find(|&i| self.is_persons(i) && asked.first().is_some_and(|a| *a == self.history[i].content))
+                .unwrap_or(0),
+        );
+        let mut earlier: Vec<(bool, bool, String)> = Vec::new();
         let mut room = ASKED_CHARS;
+        // Where this turn's own message is: what the model said in the turns before it (a chat that went on for many)
+        // is kept as far as it is short, so a fresh start inside a late turn does not make it forget the whole talk.
+        let turn_at = (0..self.history.len())
+            .rev()
+            .find(|&i| self.is_persons(i) && asked.first().is_some_and(|a| *a == self.history[i].content));
         for i in (0..self.history.len()).rev() {
             let summary = self.is_summary(i) && !self.is_opening(i);
             let content = &self.history[i].content;
-            if !(summary || self.is_persons(i))
+            let reply = turn_at.is_some_and(|t| i < t)
+                && self.history[i].role == ca_llm::Role::Assistant
+                && !content.trim().is_empty()
+                && !self.notes.get(i).copied().unwrap_or(false);
+            if !(summary || reply || self.is_persons(i))
                 || asked.iter().any(|a| a == content)
                 || first.as_ref() == Some(content)
                 || (!summary && crate::goal::goes_on_goal(content))
@@ -2439,10 +2539,10 @@ impl Agent {
             let kept: String = content.chars().take(n).collect();
             let kept = if n < content.chars().count() { format!("{kept}\n(Cut here.)") } else { kept };
             room -= n;
-            earlier.push((summary, kept));
+            earlier.push((summary, reply, kept));
         }
         if let Some(f) = first {
-            earlier.push((false, whole(&f, "task-first")));
+            earlier.push((false, false, whole(&f, "task-first")));
         }
         let asked: Vec<String> = asked.iter().enumerate().map(|(n, a)| whole(a, &format!("task-{}", n + 1))).collect();
         self.history.clear();
@@ -2451,8 +2551,8 @@ impl Agent {
         self.nothing_older_said = false;
         self.ctx.reads.clear();
         self.say_opening_again(&[]);
-        for (summary, text) in earlier.into_iter().rev() {
-            self.history.push(Message::user(text));
+        for (summary, reply, text) in earlier.into_iter().rev() {
+            self.history.push(if reply { Message::assistant(text) } else { Message::user(text) });
             self.notes.push(summary);
         }
         for a in asked {
@@ -2461,6 +2561,9 @@ impl Agent {
         }
         let refused: Vec<String> = self.refused.iter().map(|r| format!("{} {}", r.tool, r.subject)).collect();
         self.note(crate::persist::afresh(why, advice, &files, &plan_text, &refused, self.gateway.is_unattended()));
+        if !denied.is_empty() {
+            self.note(crate::persist::denied(&denied));
+        }
     }
 
     /// The lines of files a step read (each file as the workspace names it, and as the model named it), and whether
@@ -5050,6 +5153,43 @@ mod tests {
             "{cut}"
         );
         assert_eq!(std::fs::read_to_string(dir.path().join(".code-arena/task-1.md")).expect("kept"), task);
+    }
+
+    #[tokio::test]
+    async fn a_fresh_start_late_in_a_chat_keeps_the_earlier_replies_and_what_the_person_said_no_to() {
+        let (_server, mut a, _dir, _) = agent(vec![], Mode::Yolo).await;
+        let call = ToolCall { id: "c1".into(), name: "write_file".into(), arguments: r#"{"path":"x.txt"}"#.into() };
+        let mut asking = Message::assistant("");
+        asking.tool_calls = vec![call];
+        a.history = vec![
+            Message::user("name the project"),
+            Message::assistant("It is called arena."),
+            Message::user("now write x.txt"),
+            asking,
+            Message::tool("c1", format!("{SAID_NO}: ask what they would like instead, or find another way.")),
+        ];
+        a.notes = vec![false; 5];
+        a.first_task = Some("name the project".into());
+        a.restart_context(&["now write x.txt".to_string()], &[], "why", "advice");
+        let said: Vec<(ca_llm::Role, &str)> = a.history.iter().map(|m| (m.role, m.content.as_str())).collect();
+        assert!(said.contains(&(ca_llm::Role::Assistant, "It is called arena.")), "{said:?}");
+        assert!(said.iter().any(|(_, c)| c.contains("said no to these calls") && c.contains("write_file")), "{said:?}");
+        // The turn's own tool results are gone, as before.
+        assert!(a.history.iter().all(|m| m.role != ca_llm::Role::Tool));
+    }
+
+    #[tokio::test]
+    async fn a_wait_ends_when_the_person_sends_a_message_meanwhile_but_not_for_one_that_is_not_read() {
+        let (_server, mut a, _dir, _) = agent(vec![], Mode::Yolo).await;
+        let inbox = Arc::new(std::sync::Mutex::new(vec!["use the other API".to_string()]));
+        a.inbox = Some(inbox);
+        let began = std::time::Instant::now();
+        Agent::wait_unless_told(a.inbox.clone(), Duration::from_secs(60), true).await;
+        assert!(began.elapsed() < Duration::from_secs(2));
+        // Where the turn does not read its inbox yet, the wait is kept (a short one here).
+        let began = std::time::Instant::now();
+        Agent::wait_unless_told(a.inbox.clone(), Duration::from_millis(600), false).await;
+        assert!(began.elapsed() >= Duration::from_millis(550));
     }
 
     /// Core Intel's `change_impact`, as a fake: two lines use the symbol, one a test.
