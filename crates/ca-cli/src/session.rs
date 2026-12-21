@@ -3497,9 +3497,11 @@ mod tests {
             interactive: true,
             model: String::new(),
         };
-        let whole = instructions::system_prompt(&env, &[], None, None, "");
+        let mut whole = instructions::system_prompt(&env, &[], None, None, "");
         agent.system = whole.clone();
         tell_plan_kept(&mut agent);
+        // The session has the backlog tool: its line is added, after the plan's.
+        instructions::keep_backlog_line(&mut whole, true);
         assert_eq!(agent.system, whole);
         // Turned off (Configure Tools, /tools off): left out; deferred, or back, it is told again.
         let (off, on): (Vec<_>, Vec<_>) = agent.tools.drain(..).partition(|t| t.def().name == "plan");

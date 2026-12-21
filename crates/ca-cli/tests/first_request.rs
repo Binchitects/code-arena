@@ -339,6 +339,7 @@ const WIDE_TOOLS: &[&str] = &[
     "stop_command",
     "git",
     "plan",
+    "backlog",
     "code_search",
     "code_symbol",
     "code_outline",
