@@ -38,21 +38,100 @@ test("the fallbacks are only fallbacks: every colour variable the page reads is 
   }
 });
 
-test("corners are VS Code's 2 to 4px (the badge's pill and the status dot's circle apart)", () => {
-  for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    for (const r of m[2]!.matchAll(/(?:border-radius|--r-[a-z]+):\s*([^;]+);/g)) {
-      if (/\.badge\b/.test(m[1]!)) continue;
-      for (const px of r[1]!.matchAll(/(\d+(?:\.\d+)?)px/g)) assert.ok(Number(px[1]) <= 4, `${m[1]!.trim()}: ${r[0]}`);
+/** The rules of the sheet as [selector, body] pairs (at-rules flattened: their inner rules are read as rules). */
+function rules(): [string, string][] {
+  return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => [m[1]!.trim(), m[2]!]);
+}
+
+test("sizes are the editor's theme tokens, each with the 1.151 value as its fallback (a webview is not promised them)", () => {
+  const root = css.match(/:root\[data-host="vscode"\]\s*\{[^}]*--vs-xs[^}]*\}/)?.[0] ?? "";
+  const pinned: Record<string, string> = {
+    "--vs-xs": "var(--vscode-cornerRadius-xSmall, 2px)",
+    "--vs-sm": "var(--vscode-cornerRadius-small, 4px)",
+    "--vs-md": "var(--vscode-cornerRadius-medium, 6px)",
+    "--vs-lg": "var(--vscode-cornerRadius-large, 8px)",
+    "--vs-xl": "var(--vscode-cornerRadius-xLarge, 12px)",
+    "--vs-circle": "var(--vscode-cornerRadius-circle, 9999px)",
+    "--vs-stroke": "var(--vscode-strokeThickness, 1px)",
+    "--vs-icon": "var(--vscode-codiconFontSize, 16px)",
+  };
+  for (const [name, value] of Object.entries(pinned)) assert.ok(root.includes(`${name}: ${value};`), `${name}: ${value}`);
+  assert.match(root, /--shadow-pop:\s*var\(--vscode-shadow-lg, 0 0 12px/);
+  // The page's own radii follow the editor's: controls small, surfaces large.
+  assert.match(root, /--r-sm:\s*var\(--vs-sm\)/);
+  assert.match(root, /--r-lg:\s*var\(--vs-lg\)/);
+});
+
+test("every corner is a size token (or the badge's pill, or nothing): no literal radius of the old flat layer", () => {
+  for (const [sel, body] of rules()) {
+    for (const r of body.matchAll(/(?:border-radius|--r-[a-z]+):\s*([^;]+);/g)) {
+      if (/\.badge\b/.test(sel)) continue;
+      const value = r[1]!.trim();
+      // Allowed: var(--vs-*), a 3px checkbox corner of the editor's own, 0.
+      const ok = /^(?:var\(--vs-(?:xs|sm|md|lg|xl|circle)\)\s*)+$/.test(value) || value === "0" || value === "3px" || /^var\(--vs-[a-z]+\) var\(--vs-[a-z]+\) 0 0$/.test(value);
+      assert.ok(ok, `${sel}: ${r[0]}`);
     }
   }
+});
+
+test("a secondary button's edge is the theme's secondary border, not the primary's; the primary keeps its own", () => {
+  const base = css.match(/:where\(:root\[data-host="vscode"\]\) button \{[^}]*\}/)?.[0] ?? "";
+  assert.match(base, /border: var\(--vs-stroke\) solid var\(--vscode-button-secondaryBorder, var\(--vscode-button-border/);
+  assert.match(base, /padding: 4px 8px/);
+  assert.match(base, /font-size: 12px/);
+  assert.match(base, /border-radius: var\(--vs-sm\)/);
+  assert.match(css, /button\.primary,[^{]*\{[^}]*border-color: var\(--vscode-button-border/);
+  assert.match(css, /\.vs-button\.secondary \{[^}]*border-color: var\(--vscode-button-secondaryBorder/);
+});
+
+test("the chat input is one rounded container with a round Send, and its focus is the container's border alone", () => {
+  const box = css.match(/:root\[data-host="vscode"\] \.box \{[^}]*\}/)?.[0] ?? "";
+  assert.match(box, /border: var\(--vs-stroke\) solid var\(--vs-input-edge\)/);
+  assert.match(box, /border-radius: var\(--vs-lg\)/);
+  const focus = css.match(/\.box:focus-within \{[^}]*\}/)?.[0] ?? "";
+  assert.match(focus, /border-color: var\(--vscode-focusBorder\)/);
+  assert.doesNotMatch(focus, /outline/);
+  const send = css.match(/\.box > button \{[^}]*\}/)?.[0] ?? "";
+  assert.match(send, /width: var\(--vs-control\)/);
+  assert.match(send, /border-radius: var\(--vs-circle\)/);
+  assert.match(css, /--vs-control: 22px/);
+  assert.match(css, /:not\(\.box textarea\):focus-visible/, "the textarea of the box draws no ring of its own");
+});
+
+test("a container the page focuses only to move the keyboard into it draws no ring", () => {
+  assert.match(css, /\[tabindex\]:not\(\[tabindex="-1"\]\)/);
+  assert.match(css, /\[tabindex="-1"\]:focus-visible \{\s*outline-style: none;/);
+});
+
+test("menus are the editor's widgets: the large radius, a 1px edge, the soft shadow token, rows of the medium radius", () => {
+  const menu = css.match(/\.menu,\s*:root\[data-host="vscode"\] \.mm-menu,[^{]*\{[^}]*\}/)?.[0] ?? "";
+  assert.match(menu, /border-radius: var\(--vs-lg\)/);
+  assert.match(menu, /box-shadow: var\(--shadow-pop\)/);
+  assert.match(menu, /padding: 4px/);
+  assert.match(css, /\.mm-row \{[^}]*border-radius: var\(--vs-md\)/);
+  assert.match(css, /--vs-popup-edge:\s*var\(--vscode-editorHoverWidget-border/);
+});
+
+test("the dropdown and the checkbox are drawn, in the editor's colours, whatever the platform", () => {
+  const select = [...css.matchAll(/:root\[data-host="vscode"\] select \{[^}]*\}/g)].map((m) => m[0]).find((r) => /appearance/.test(r)) ?? "";
+  assert.match(select, /appearance: none/);
+  assert.match(select, /--vscode-dropdown-background/);
+  assert.match(select, /padding: 3px 23px 3px 8px/);
+  const box = css.match(/input\[type="checkbox"\] \{[^}]*\}/)?.[0] ?? "";
+  assert.match(box, /appearance: none/);
+  assert.match(box, /width: 18px/);
+  assert.match(box, /--vscode-checkbox-border/);
+  assert.match(css, /color-scheme: light/);
 });
 
 test("no control loses its focus ring, and the scrollbar is the webkit one the host styles", () => {
   assert.doesNotMatch(css, /outline:\s*(?:none|0)\b/);
   assert.match(css, /:focus-visible/);
   assert.match(css, /var\(--vscode-focusBorder/);
-  assert.doesNotMatch(css, /scrollbar-color|scrollbar-width/, "either switches the webkit scrollbar parts off");
+  // style.css sets thin scrollbars for the browser face, which switches the webkit parts off: here they are auto again.
+  for (const m of css.matchAll(/scrollbar-(?:color|width):\s*([^;]+);/g)) assert.equal(m[1], "auto");
   assert.match(css, /::-webkit-scrollbar-thumb:hover/);
+  assert.match(css, /::-webkit-scrollbar-button \{\s*display: none/);
 });
 
 test("reduced motion, high contrast and the editor's font are honoured", () => {
