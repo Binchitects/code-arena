@@ -1,0 +1,99 @@
+# Memory
+
+What Code Arena remembers between sessions, where it is kept, how it comes back, and how you and the model change it.
+
+## Stores
+
+| Store | Where | Who writes it | Shared |
+|---|---|---|---|
+| Arena's memory | Arena (the same as the web chat's) | the `remember` tool, `/remember`, the Memory view | per account; the company's are set by admins |
+| Memory files on this machine | the config folder (`memory.md`), `~/.code-arena/memory.md`, and this project's file in the data folder | the same, when Arena does not answer | no; they go to Arena at the next start and are kept beside as `.imported` |
+| The project's long memory | `.remember/` in the repository (`MEMORY.md` and topic files) | the `remember_project` tool, the automatic capture, you | with the team, when the folder is committed |
+
+Signed in to Arena, its memory is the session's. Without Arena (out of reach, not signed in) the files on this machine are. An Arena that denies you `feature.memory` gives nothing remembered or recalled. The project's `.remember/` follows the setting `memory.project`.
+
+## Scopes
+
+- **person**: for every project.
+- **project**: this project only (by its repository's key).
+- **company**: set by Arena's admins; pinned; read only here.
+- **remember**: a bullet of the project's `.remember/` files (how the lists below name it).
+
+## Formats
+
+**Memory files on this machine**: Markdown, one memory a line `- text`. Edit them freely.
+
+**`.remember/MEMORY.md`**: Markdown with `##` sections, kept short; details go in topic files.
+
+**Topic files** (`.remember/<topic>.md`) may start with front matter between two `---` lines:
+
+```
+---
+name: lessons
+description: What was corrected, and why
+type: feedback
+updated: 2026-12-17
+---
+```
+
+`type` is one of `user`, `feedback`, `project`, `reference`; `updated` is a day. Keys not listed here are kept as they are. A file without front matter works as it always did; the first write the model makes to it adds the front matter (never to `MEMORY.md`). A file made elsewhere with `name`, `description` and `type` is read as it is.
+
+**The generated index.** `MEMORY.md` may hold a block between `<!-- ca-index -->` and `<!-- /ca-index -->`, one line for each topic file: its path, `(type, updated DAY)` and its description. It is rewritten only when a memory write changes what it says (and left byte for byte as it is otherwise); the text outside it is never touched. The prompt works out ages ("3d ago") from the day, so a file never changes just because time passed. The prompt puts the index first, so a cut drops prose and never the index; with an index in `MEMORY.md` the prompt does not list the topic files a second time.
+
+## Recall
+
+Each message of yours brings what bears on it, without being asked for:
+
+1. Arena's recall (when it answered and has something to find), unchanged.
+2. Lines of the memory files here.
+3. Sections of `.remember/` (not `MEMORY.md` while the prompt holds it whole).
+
+Ranking of files and sections: a stem few sections hold counts more than a common one (idf over the sections searched); both terms before one; a word in a heading counts more; a short section before a long one; a section whose file says it was kept lately gets up to +20% (it halves every 90 days); a `feedback` or `user` section gets +15% when the message asks how things are to be done (always, never, prefer, avoid, should...). Ties are broken by file and place, never by the order the files were listed in. A short message needs all its words, as before. The model's own `recall` search also gives the best section with one of the words when nothing holds more.
+
+Each recalled section whose file has front matter carries `(type, age)`, and its heading says that memory is a hint from earlier work: a file, function or flag it names is to be checked before it is relied on. Lines of the files here have no date, so no label.
+
+## Tools (the model's)
+
+- `remember` keeps one or two sentences for later (scope person or project). A secret or an instruction to the model is refused. If a memory is wrong or outdated, fix it with `memory_edit`.
+- `recall` searches all of memory.
+- `remember_project` adds to or replaces a section of `.remember/` (MEMORY.md or a topic file). A secret or an instruction is refused; the model's write stamps `updated` and keeps the index current.
+- `memory_edit` with `action`: `list` (up to 30 entries as `id | scope | kind | age | text`, narrowed by `query` or `scope`), `update` (`id`, `text`), `forget` (`id`). Ids: an Arena id; `L:<8 hex>` for a line of a file here; `R:<file>:<8 hex>` for a bullet of `.remember/<file>` (the hex is a hash of the entry's words).
+  - The model may change only what it kept itself in this session in Arena, the bullets of `.remember/` (when `memory.project` is on) and the lines of the files here. Anything else, a pinned entry and the company's answer "pinned or older: ask the person".
+  - An id whose entry changed since the list answers "changed, list again".
+  - An Arena update keeps the new text first and forgets the old after; if the keep fails nothing is forgotten.
+  - Updates refuse a secret or an instruction, and are limited to 500 characters.
+  - The tool asks as an edit does (one kind for the whole tool).
+- `search_history` and `open_chat` read past chats (Arena).
+
+## Commands
+
+- `/memory`: what is remembered, numbered. `/memory forget N`.
+- `/memory search WORDS`: the memories (all stores) that bear on the words, best first.
+- `/memory stats`: counts by scope, the lines here, the bullets and size of `.remember/` against its caps, and how long the last recall took.
+- `/memory export [FILE.md]`: Markdown, one block for each memory (not the company's), with `name`, `type`, `scope` and `updated` (when known). Without a file it is printed; a file that exists is never overwritten.
+- `/memory import FILE.md|FOLDER`: reads the same Markdown back, and a topic file made elsewhere as one memory. It is additive and never repeats a memory that is there; a secret, an instruction or a memory over 500 characters is left out; at most 200 are taken.
+- `/remember TEXT` and `/remember --person TEXT` keep one.
+
+The editor's Memory view has the messages `memory`, `memory_remember` and `memory_forget`, and, additive, `memory_search{q}` (the `memory` reply with `q` and only the items that bear on it, each with its number in the whole list) and `memory_update{id, text}` (a notice, then `memory`). Items carry an optional `id` (and `updated`, when it is known).
+
+## Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `memory.project` | true | Read and keep the project's `.remember/`. |
+| `memory.indexChars` | 12000 | What of `MEMORY.md` the prompt carries (the index first). At most a tenth of the model's window (never under 2,000). |
+| `memory.recallChars` | 1500 | The most characters of remembered text that come with one message. At most 1% of the window's characters (a 16,384-token window gets about 570), never under 400. |
+| `memory.recallCount` | 5 | The most lines that come with one message; sections are at most this many, up to 3. |
+
+The shares use 3.5 characters a token. Where the window is not known the settings stand as they are.
+
+## Limits
+
+- A memory kept by hand or by the tools: 500 characters. A section: 20,000. A `.remember/` file: 200,000.
+- The automatic capture stops adding at 8,000 characters in one topic file and 60,000 in `.remember/`, and keeps at most 5 facts a turn.
+- An index lists at most 60 topic files.
+- A recalled section is at most 400 characters, label and tag included.
+
+## Not yet
+
+The automatic capture appends facts and does not merge or supersede earlier ones yet.

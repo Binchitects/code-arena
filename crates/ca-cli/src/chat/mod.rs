@@ -346,7 +346,7 @@ fn help() -> &'static str {
 /plan                 the working plan; /plan approve [ask] | change N what | another why | reject why reviews a proposed one;\n\
                       /plan undo N puts the files back as before step N; /plan resume carries on the last session's plan\n\
 /checklist [N|NAME|off]  your checklists; turn one on (the model ticks each item), tick N, new NAME: a; b, edit N: a; b, delete N\n\
-/memory [forget N]    what is remembered (Arena's, else this machine's); forget N forgets one\n\
+/memory [forget N | search W | stats | export [F.md] | import F.md]  what is remembered (Arena's, else this machine's)\n\
 /remember [--person] TEXT  keep a memory for this project (or, with --person, for every project)\n\
 /projects             your projects in Arena; /project N puts this session in one (off: none), and the folder's\n\
                       next sessions; on Arena's models a session needs one before anything is sent\n\

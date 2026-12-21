@@ -10,6 +10,7 @@ pub mod keys;
 pub mod local;
 mod manage;
 pub mod project;
+pub mod share;
 mod tools;
 pub mod typed;
 
@@ -133,7 +134,7 @@ impl Limits {
 }
 
 /// One memory as the IDE lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Item {
     pub text: String,
     /// "person", "project" or "company".
@@ -143,6 +144,10 @@ pub struct Item {
     pub pinned: bool,
     /// The person's own: theirs to forget.
     pub own: bool,
+    /// What names it for a change (`memory_update`): Arena's id, or `L:` and a hash for a line of a file here.
+    pub id: Option<String>,
+    /// The day it was kept, when that is known.
+    pub updated: Option<String>,
 }
 
 /// Who asks for memory: a person's message (Arena is asked when it is worth it; a short message finds only what holds all
@@ -554,6 +559,8 @@ impl Memory {
                                 kind: m.kind.clone(),
                                 pinned: m.pinned,
                                 own: m.mine && m.scope != "company",
+                                id: Some(m.id.clone()),
+                                updated: None,
                             },
                         )
                     })
@@ -565,7 +572,19 @@ impl Memory {
                 if out.iter().any(|(_, i)| i.scope == scope && i.text == text) {
                     continue;
                 }
-                out.push((None, Item { text, scope: scope.into(), kind: String::new(), pinned: false, own: true }));
+                let id = Some(format!("L:{}", local::id_of(&text)));
+                out.push((
+                    None,
+                    Item {
+                        text,
+                        scope: scope.into(),
+                        kind: String::new(),
+                        pinned: false,
+                        own: true,
+                        id,
+                        updated: None,
+                    },
+                ));
             }
         }
         out
@@ -687,5 +706,7 @@ mod tests;
 mod tests_manage;
 #[cfg(test)]
 mod tests_recall;
+#[cfg(test)]
+mod tests_share;
 #[cfg(test)]
 mod tests_typed;

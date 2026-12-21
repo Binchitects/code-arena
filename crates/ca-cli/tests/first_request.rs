@@ -350,6 +350,7 @@ const WIDE_TOOLS: &[&str] = &[
     "remember_project",
     "skill_save",
     "remember",
+    "memory_edit",
     "recall",
     "search_history",
     "open_chat",

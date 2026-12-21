@@ -67,6 +67,7 @@ mod import;
 mod import_legacy;
 mod index_cli;
 mod installed;
+mod memory_cmds;
 // What a native launch claims is not built into an IDE served only to a browser.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 mod instance;

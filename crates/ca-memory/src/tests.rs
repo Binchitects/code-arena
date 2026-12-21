@@ -538,7 +538,15 @@ async fn without_arena_at_the_start_the_cached_list_is_listed_and_forgotten_from
     );
     assert_eq!(
         m.items()[0],
-        Item { text: "Old fact.".into(), scope: "project".into(), kind: "fact".into(), pinned: false, own: true }
+        Item {
+            text: "Old fact.".into(),
+            scope: "project".into(),
+            kind: "fact".into(),
+            pinned: false,
+            own: true,
+            id: Some("m0".into()),
+            updated: None,
+        }
     );
     assert_eq!(m.forget(1).await, Ok("Old fact.".into()));
     assert_eq!(m.listed().len(), 1);

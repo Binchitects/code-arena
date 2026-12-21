@@ -11,6 +11,10 @@
 //! - `memory_remember{text, project}` [T]: a `notice{text, of, error?}` ("Remembered for this project, in Arena."
 //!   or "Remembered already.", or why not; `of` is the message answered, `error` is true for why not), then
 //!   `memory` again.
+//! - `memory_search{q, key?}` [T]: answered by `memory` as above with `q` and only the items that bear on it, best
+//!   first, each with its `n` in the whole list.
+//! - `memory_update{id, text}` [T]: a `notice{text, of, error?}` (what was updated, or why not), then `memory` again.
+//!   `id` is an item's optional `id` (with `updated`, when they are known).
 //! - `memory_forget{n, text?}` [T]: a `notice{text, of, error?}` (what was forgotten, or why not), then `memory`
 //!   again. With `text`, the memory at `n` must still be that one: the list may have changed since the view drew it.
 
@@ -26,8 +30,13 @@ const MOST: usize = 500;
 pub struct Here;
 
 impl Area for Here {
-    const MESSAGES: &'static [(&'static str, Rule)] =
-        &[("memory", Rule::Turn), ("memory_remember", Rule::Turn), ("memory_forget", Rule::Turn)];
+    const MESSAGES: &'static [(&'static str, Rule)] = &[
+        ("memory", Rule::Turn),
+        ("memory_remember", Rule::Turn),
+        ("memory_forget", Rule::Turn),
+        ("memory_search", Rule::Turn),
+        ("memory_update", Rule::Turn),
+    ];
 
     fn start(sh: &Shared) {
         follow_setting(sh);
@@ -76,6 +85,27 @@ impl Area for Here {
                         Ok(()) => sh.memory.forget(n).await.map(|t| format!("Forgot: {t}")),
                     };
                     send(&sh.out, notice("memory_forget", said));
+                    send(&sh.out, listed(&sh, &Value::Null));
+                });
+            }
+            "memory_search" => {
+                follow_setting(sh);
+                let q = m["q"].as_str().unwrap_or("").to_string();
+                send(&sh.out, searched(sh, &q, &m["key"]));
+            }
+            "memory_update" => {
+                let (sh, id, text) = (
+                    sh.clone(),
+                    m["id"].as_str().unwrap_or("").to_string(),
+                    m["text"].as_str().unwrap_or("").to_string(),
+                );
+                tokio::spawn(async move {
+                    let said = if text.trim().chars().count() > MOST {
+                        Err(format!("A memory is at most {MOST} characters."))
+                    } else {
+                        sh.memory.update_by_person(&id, &text).await
+                    };
+                    send(&sh.out, notice("memory_update", said));
                     send(&sh.out, listed(&sh, &Value::Null));
                 });
             }
@@ -158,13 +188,42 @@ fn listed(sh: &Shared, key: &Value) -> Value {
     v
 }
 
+/// The `memory` reply to a search: the items that bear on `q`, each with the number it has in the whole list (so that
+/// `memory_forget{n}` still names it), best first, and `q` said back.
+fn searched(sh: &Shared, q: &str, key: &Value) -> Value {
+    let mut v = listed(sh, key);
+    if let Some(all) = v["items"].as_array() {
+        v["items"] = json!(bearing_on(all, q, chrono::Local::now().date_naive()));
+    }
+    v["q"] = json!(q);
+    v
+}
+
+/// The items that bear on `q`, best first, at most 30 (a blank `q` leaves the list as it is).
+fn bearing_on(all: &[Value], q: &str, today: chrono::NaiveDate) -> Vec<Value> {
+    if q.trim().is_empty() {
+        return all.to_vec();
+    }
+    let texts: Vec<String> = all.iter().map(|i| i["text"].as_str().unwrap_or("").to_string()).collect();
+    ca_memory::local::rank_texts(q, &texts, today).into_iter().take(30).map(|i| all[i].clone()).collect()
+}
+
 /// The items as the reply says them, numbered from 1 in `/memory`'s order.
 fn items_of(items: &[ca_memory::Item]) -> Vec<Value> {
     items
         .iter()
         .enumerate()
         .map(|(i, m)| {
-            json!({"n": i + 1, "text": m.text, "kind": m.kind, "where": m.scope, "pinned": m.pinned, "own": m.own})
+            let mut v =
+                json!({"n": i + 1, "text": m.text, "kind": m.kind, "where": m.scope, "pinned": m.pinned, "own": m.own});
+            // Optional, for a client that changes one by its id (`memory_update`).
+            if let Some(id) = &m.id {
+                v["id"] = json!(id);
+            }
+            if let Some(u) = &m.updated {
+                v["updated"] = json!(u);
+            }
+            v
         })
         .collect()
 }
@@ -196,7 +255,14 @@ mod tests {
     use super::*;
 
     fn item(text: &str, scope: &str, own: bool) -> ca_memory::Item {
-        ca_memory::Item { text: text.into(), scope: scope.into(), kind: "fact".into(), pinned: scope == "company", own }
+        ca_memory::Item {
+            text: text.into(),
+            scope: scope.into(),
+            kind: "fact".into(),
+            pinned: scope == "company",
+            own,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -217,6 +283,31 @@ mod tests {
         assert!(still(&texts, 1, Some("b")).is_err());
         assert!(still(&texts, 3, None).is_err());
         assert!(still(&texts, 0, None).is_err());
+    }
+
+    #[test]
+    fn a_search_keeps_the_numbers_and_the_optional_fields_are_only_there_when_known() {
+        let mut with_id = item("Deploys go through staging", "project", true);
+        with_id.id = Some("m7".into());
+        with_id.updated = Some("2026-12-01".into());
+        let v = items_of(&[item("Answers in short sentences", "person", true), with_id]);
+        assert!(v[0].get("id").is_none() && v[0].get("updated").is_none());
+        assert_eq!(v[1]["id"], "m7");
+        assert_eq!(v[1]["updated"], "2026-12-01");
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 20).expect("day");
+        let found = bearing_on(&v, "how do deploys go to staging", today);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["n"], 2, "the number in the whole list");
+        assert_eq!(bearing_on(&v, "  ", today).len(), 2);
+        assert!(bearing_on(&v, "kubernetes", today).is_empty());
+    }
+
+    #[test]
+    fn the_messages_of_the_view_are_all_declared() {
+        let names: Vec<&str> = Here::MESSAGES.iter().map(|(n, _)| *n).collect();
+        for n in ["memory", "memory_remember", "memory_forget", "memory_search", "memory_update"] {
+            assert!(names.contains(&n), "{n}");
+        }
     }
 
     #[test]

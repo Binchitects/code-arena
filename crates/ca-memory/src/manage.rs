@@ -124,9 +124,18 @@ impl Memory {
     }
 
     /// An Arena memory the model may change: one it kept in this session, not pinned and not the company's.
-    fn changeable(&self, id: &str) -> Result<ca_arena::memory::Memory, String> {
+    ///
+    /// For the person (`person`): any of their own, pinned or not, but never the company's.
+    fn changeable(&self, id: &str, person: bool) -> Result<ca_arena::memory::Memory, String> {
         let st = self.state.lock().map_err(|_| CHANGED.to_string())?;
         let Some(m) = st.listed.iter().find(|m| m.id == id).cloned() else { return Err(CHANGED.into()) };
+        if person {
+            return if m.scope == "company" || !m.mine {
+                Err("That is the company's, or not yours: only Arena's admins change it.".into())
+            } else {
+                Ok(m)
+            };
+        }
         if m.pinned || m.scope == "company" || !st.made.iter().any(|i| i == id) {
             return Err(PINNED_OR_OLDER.into());
         }
@@ -159,8 +168,8 @@ impl Memory {
         }
     }
 
-    async fn update_in_arena(&self, id: &str, text: &str) -> Result<String, String> {
-        let m = self.changeable(id)?;
+    async fn update_in_arena(&self, id: &str, text: &str, person: bool) -> Result<String, String> {
+        let m = self.changeable(id, person)?;
         let Some(arena) = self.arena().filter(|_| self.online()) else {
             return Err("Arena is not answering: nothing was changed.".into());
         };
@@ -200,7 +209,7 @@ impl Memory {
     }
 
     async fn forget_in_arena(&self, id: &str) -> Result<String, String> {
-        let m = self.changeable(id)?;
+        let m = self.changeable(id, false)?;
         let Some(arena) = self.arena().filter(|_| self.online()) else {
             return Err("Arena is not answering: nothing was changed.".into());
         };
@@ -216,6 +225,32 @@ impl Memory {
             Ok(Err(e)) => Err(format!("Arena did not forget it: {e}")),
             Err(_) => Err("Arena did not answer in time: nothing was changed.".into()),
         }
+    }
+}
+
+impl Memory {
+    /// The person's own change of one memory by its id (the IDE's `memory_update`): any of theirs, pinned or not, in
+    /// Arena (the new text kept before the old is forgotten), in the files here, or in `.remember/`. Not the company's.
+    pub async fn update_by_person(&self, id: &str, text: &str) -> Result<String, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("Say what it should read.".into());
+        }
+        if self.denied() {
+            return Err(crate::DENIED.into());
+        }
+        if id.starts_with("R:") {
+            let change = bullet_change(self, id, Some(text))?;
+            local::write_atomic(&change.file, &change.after).map_err(|e| e.to_string())?;
+            return Ok(format!("Updated: {}", cut(&change.old)));
+        }
+        if let Some(hash) = id.strip_prefix("L:") {
+            return match self.files.rewrite_line(hash, Some(text)).map_err(|e| e.to_string())? {
+                Some((_, old)) => Ok(format!("Updated: {}", cut(&old))),
+                None => Err(CHANGED.into()),
+            };
+        }
+        self.update_in_arena(id, text, true).await
     }
 }
 
@@ -341,7 +376,7 @@ impl Tool for MemoryEdit {
             };
         }
         let done = match new {
-            Some(t) => m.update_in_arena(id, t).await,
+            Some(t) => m.update_in_arena(id, t, false).await,
             None => m.forget_in_arena(id).await,
         };
         match done {

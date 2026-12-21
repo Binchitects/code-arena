@@ -37,7 +37,7 @@ impl Tool for Remember {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: "remember".into(),
-            description: "Keep something for later sessions: about this project (how to build or test it, a convention, a decision and why, a lesson from something that went wrong), or about the person (a preference for every project, with scope person). One or two short sentences each; not secrets, not what is in the code already. If a memory is wrong or out of date, fix it with memory_edit, do not add a second one. The person sees it and can edit or forget it (/memory, and Memory in Arena).".into(),
+            description: "Keep something for later sessions: about this project (how to build or test it, a convention, a decision and why, a lesson from something that went wrong), or about the person (a preference for every project, with scope person). One or two short sentences each; not secrets, not what is in the code already. The person can edit or forget it (/memory). If wrong or outdated, fix it with memory_edit, not a second one.".into(),
             parameters: json!({"type": "object", "properties": {
                 "memory": {"type": "string", "description": "One or two sentences, as they should be read in a later session."},
                 "scope": {"type": "string", "enum": ["project", "person"], "description": "project (the default): this project only; person: every project."},
