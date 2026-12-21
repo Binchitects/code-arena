@@ -381,7 +381,7 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     }
     let mut progress = Progress::new(ui, args.output == OutputFormat::Text);
     progress.plan = vec![p.agent.ctx.plan.clone()];
-    p.memory.set_project_memory(app.settings.bool(&ca_settings::schema::PROJECT_MEMORY));
+    crate::ide_memory::apply(&p.memory, &app.settings, p.agent.window.size);
     if args.output == OutputFormat::StreamJson {
         line(json!({"type": "start", "session": p.session, "model": model, "edition": app.edition().name()}));
     }

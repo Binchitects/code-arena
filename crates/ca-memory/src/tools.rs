@@ -14,6 +14,7 @@ pub fn tools(memory: Arc<Memory>) -> Vec<Arc<dyn Tool>> {
         vec![Arc::new(RememberProject { memory: memory.clone() }), Arc::new(SkillSave { memory: memory.clone() })];
     if !memory.denied() {
         t.push(Arc::new(Remember { memory: memory.clone() }));
+        t.push(Arc::new(crate::manage::MemoryEdit { memory: memory.clone() }));
         t.push(Arc::new(Recall { memory: memory.clone() }));
     }
     if memory.arena().is_some() {
@@ -36,7 +37,7 @@ impl Tool for Remember {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: "remember".into(),
-            description: "Keep something for later sessions: about this project (how to build or test it, a convention, a decision and why, a lesson from something that went wrong), or about the person (a preference for every project, with scope person). One or two short sentences each; not secrets, not what is in the code already. The person sees it and can edit or forget it (/memory, and Memory in Arena).".into(),
+            description: "Keep something for later sessions: about this project (how to build or test it, a convention, a decision and why, a lesson from something that went wrong), or about the person (a preference for every project, with scope person). One or two short sentences each; not secrets, not what is in the code already. The person can edit or forget it (/memory). If wrong or outdated, fix it with memory_edit, not a second one.".into(),
             parameters: json!({"type": "object", "properties": {
                 "memory": {"type": "string", "description": "One or two sentences, as they should be read in a later session."},
                 "scope": {"type": "string", "enum": ["project", "person"], "description": "project (the default): this project only; person: every project."},
@@ -51,10 +52,13 @@ impl Tool for Remember {
         s(a, "memory").unwrap_or_default().chars().take(100).collect()
     }
     async fn run(&self, a: Value, _ctx: &Context) -> Output {
+        if let Some(why) = crate::guard::refusal(s(&a, "memory").unwrap_or_default()) {
+            return Output::error(why);
+        }
         let person = s(&a, "scope") == Some("person");
         let kind =
             s(&a, "kind").filter(|k| matches!(*k, "preference" | "decision" | "howto" | "lesson")).unwrap_or("fact");
-        match self.memory.remember(person, s(&a, "memory").unwrap_or_default(), kind).await {
+        match self.memory.remember_as_model(person, s(&a, "memory").unwrap_or_default(), kind).await {
             Ok((true, place)) => Output::ok(format!("Remembered {place}.")),
             Ok((false, place)) => Output::ok(format!("Already remembered {place}.")),
             Err(e) => Output::error(e),
@@ -120,12 +124,19 @@ impl Tool for RememberProject {
         if section.trim().is_empty() || text.trim().is_empty() {
             return Output::error("Give the section and the text.");
         }
-        let project::Prepared { file, after, .. } = match project::prepare(
+        if let Some(why) =
+            crate::guard::refusal_in_markdown(text).or_else(|| crate::guard::refusal_in_markdown(section))
+        {
+            return Output::error(why);
+        }
+        let stamp = project::Stamp { today: self.memory.today(), add: true };
+        let project::Prepared { file, after, name } = match project::prepare_on(
             &self.memory.root,
             s(&a, "file"),
             section,
             text,
             a.get("replace").and_then(Value::as_bool) == Some(true),
+            Some(stamp),
         ) {
             Ok(p) => p,
             Err(e) => return Output::error(e),
@@ -141,6 +152,18 @@ impl Tool for RememberProject {
         }
         let shown = ctx.workspace.display(&file);
         let mut o = Output::ok(format!("Kept in {shown} § {}.", section.trim()));
+        // A topic file written: MEMORY.md's index of them follows (when MEMORY.md is there to hold it).
+        if name != project::MAIN {
+            let main = self.memory.root.join(project::FOLDER).join(project::MAIN);
+            let now = std::fs::read_to_string(&main).ok();
+            if let Some(index) = crate::typed::refreshed(&self.memory.root.join(project::FOLDER), now.as_deref(), true)
+            {
+                ctx.checkpoints.before_write(&main, &ctx.owner);
+                if std::fs::write(&main, index).is_ok() {
+                    o.wrote.push(main);
+                }
+            }
+        }
         o.wrote.push(file);
         o
     }

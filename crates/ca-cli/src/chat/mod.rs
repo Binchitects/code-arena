@@ -346,7 +346,7 @@ fn help() -> &'static str {
 /plan                 the working plan; /plan approve [ask] | change N what | another why | reject why reviews a proposed one;\n\
                       /plan undo N puts the files back as before step N; /plan resume carries on the last session's plan\n\
 /checklist [N|NAME|off]  your checklists; turn one on (the model ticks each item), tick N, new NAME: a; b, edit N: a; b, delete N\n\
-/memory [forget N]    what is remembered (Arena's, else this machine's); forget N forgets one\n\
+/memory [forget N | search W | stats | export [F.md] | import F.md]  what is remembered (Arena's, else this machine's)\n\
 /remember [--person] TEXT  keep a memory for this project (or, with --person, for every project)\n\
 /projects             your projects in Arena; /project N puts this session in one (off: none), and the folder's\n\
                       next sessions; on Arena's models a session needs one before anything is sent\n\
@@ -569,7 +569,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         let auto_commit = app.settings.bool(&ca_settings::schema::AUTO_COMMIT);
         let dirty_before = if auto_commit { crate::commit::dirty(&p).await } else { vec![] };
         p.memory.end_capture();
-        p.memory.set_project_memory(app.settings.bool(&ca_settings::schema::PROJECT_MEMORY));
+        crate::ide_memory::apply(&p.memory, &app.settings, p.agent.window.size);
         session::begin_message_turn(&mut p, ui, &message).await;
         // A turn while a goal is worked on takes no more steps than its budget left; any other runs until it ends.
         crate::goals::budget_turn(&mut p);

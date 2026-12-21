@@ -40,30 +40,60 @@ pub fn root(folder: &Path) -> PathBuf {
 
 /// The prompt's part: MEMORY.md as it is now (cut past a size) and the topic files, or how to start it.
 pub fn for_prompt(root: &Path) -> String {
+    for_prompt_at(root, chrono::Local::now().date_naive(), PROMPT_CHARS)
+}
+
+/// [`for_prompt`] on a given day, with at most `cap` characters of MEMORY.md. Its index block (the topic files, one line
+/// each) comes first, so that a cut drops the prose and never the index.
+pub fn for_prompt_at(root: &Path, today: chrono::NaiveDate, cap: usize) -> String {
     let folder = root.join(FOLDER);
     let main = folder.join(MAIN);
     let Ok(text) = std::fs::read_to_string(&main) else {
         // No MEMORY.md, and topic files may be there (the automatic capture keeps its facts in them).
         let mut md = format!("\n# Project memory ({FOLDER}/)\n\n{NONE_YET}\n");
-        md.push_str(&topic_list(&folder, &main));
+        md.push_str(&topic_list(&folder, &main, today));
         return md;
     };
-    let mut text = text.trim().to_string();
-    if text.len() > PROMPT_CHARS {
-        let total = text.len();
-        text = cut_lines(&text, PROMPT_CHARS);
+    let (prose, index) = crate::typed::split_index(text.trim());
+    let mut text = prose;
+    let mut block = String::new();
+    // The index is read from the topic files as they are now: one added by hand or pulled since the last write is in it.
+    if index.is_some() {
+        let all = crate::typed::index_lines(&folder);
+        // At most half of what the prompt takes of MEMORY.md; the rest is said in a line.
+        let (mut shown, mut used) = (Vec::new(), 0);
+        for l in &all {
+            if used + l.len() + 1 > cap / 2 && !shown.is_empty() {
+                break;
+            }
+            used += l.len() + 1;
+            shown.push(crate::typed::aged(l, today));
+        }
+        if shown.len() < all.len() {
+            shown.push(format!("- … and {} more topic files ({FOLDER}/ lists them)", all.len() - shown.len()));
+        }
+        if !shown.is_empty() {
+            block = format!("### Topic files (read_file one when it matters)\n\n{}\n\n", shown.join("\n"));
+        }
+    }
+    let total = text.len() + block.len();
+    if total > cap {
+        text = cut_lines(&text, cap.saturating_sub(block.len()).max(cap / 4));
         text.push_str(&format!("\n\n[… MEMORY.md goes on ({total} characters): read_file {FOLDER}/{MAIN} for the rest, and keep it shorter: move details into topic files.]"));
     }
     let mut md = format!(
-        "\n# Project memory ({FOLDER}/)\n\n{INSTRUCTIONS}\n\n## {FOLDER}/{MAIN}, as this session started\n\n{text}\n"
+        "\n# Project memory ({FOLDER}/)\n\n{INSTRUCTIONS}\n\n## {FOLDER}/{MAIN}, as this session started\n\n{block}{text}\n"
     );
-    md.push_str(&topic_list(&folder, &main));
+    // The index lists the topic files already.
+    if block.is_empty() {
+        md.push_str(&topic_list(&folder, &main, today));
+    }
     md
 }
 
 /// The topic files as the prompt lists them (empty when there are none).
-fn topic_list(folder: &Path, main: &Path) -> String {
-    let topics = topics(folder, main);
+fn topic_list(folder: &Path, main: &Path, today: chrono::NaiveDate) -> String {
+    let topics = topics(folder, main, today);
     let mut md = String::new();
     if !topics.is_empty() {
         md.push_str("\n## Its topic files (read_file one when it matters)\n");
@@ -96,23 +126,108 @@ pub fn markdown_files(folder: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// The topic files: each with its first line.
-fn topics(folder: &Path, main: &Path) -> Vec<String> {
-    let files: Vec<PathBuf> = markdown_files(folder).into_iter().filter(|p| p != main).collect();
+/// The topic files: each with its first line, or, when it has front matter, `(type, age): description`.
+fn topics(folder: &Path, main: &Path, today: chrono::NaiveDate) -> Vec<String> {
+    let files: Vec<PathBuf> =
+        markdown_files(folder).into_iter().filter(|p| p != main && p.file_name().is_none_or(|n| n != MAIN)).collect();
     files
         .iter()
         .map(|f| {
-            let first = std::fs::read_to_string(f)
-                .ok()
-                .and_then(|t| {
-                    t.lines().map(|l| l.trim().trim_start_matches('#').trim().to_string()).find(|l| !l.is_empty())
-                })
-                .unwrap_or_default();
+            let text = std::fs::read_to_string(f).unwrap_or_default();
+            let front = crate::typed::parse(&text);
+            let first = front.description.clone().or_else(|| crate::typed::heading_of(&text)).unwrap_or_default();
             let rel = f.strip_prefix(folder).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
             let first: String = first.chars().take(100).collect();
-            format!("{FOLDER}/{rel}: {first}")
+            let tag = crate::typed::tag(&front, today);
+            let tag = if tag.is_empty() { String::new() } else { format!(" {tag}") };
+            format!("{FOLDER}/{rel}{tag}: {first}")
         })
         .collect()
+}
+
+/// One bullet of a memory file: a line `- text` outside the index block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bullet {
+    /// The file, as a path inside `.remember/` with `/`.
+    pub file: String,
+    /// The bullet's id (8 hex digits of its words).
+    pub id: String,
+    pub text: String,
+    /// The day its file says it was kept, when it says.
+    pub updated: Option<String>,
+}
+
+/// Whether a line is a bullet, and its text.
+fn bullet_text(line: &str) -> Option<&str> {
+    let t = line.trim_start();
+    let t = t.strip_prefix("- ").or_else(|| t.strip_prefix("* "))?.trim();
+    (t.chars().count() >= 3).then_some(t)
+}
+
+/// The lines of a text that are bullets, with their place, leaving the generated index out.
+fn bullet_lines(text: &str) -> Vec<(usize, &str)> {
+    let mut inside = false;
+    let mut fenced = false;
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+            fenced = !fenced;
+        } else if fenced {
+            continue;
+        } else if line.contains(crate::typed::BLOCK_START) {
+            inside = true;
+        } else if line.contains(crate::typed::BLOCK_END) {
+            inside = false;
+        } else if !inside && let Some(t) = bullet_text(line) {
+            out.push((i, t));
+        }
+    }
+    out
+}
+
+/// The most bullets one listing reads.
+const MOST_BULLETS: usize = 1_500;
+
+/// Every bullet of the memory files of `.remember/` (MEMORY.md too), by file and place.
+pub fn bullets(folder: &Path) -> Vec<Bullet> {
+    let mut out = Vec::new();
+    for f in markdown_files(folder) {
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        let file = f.strip_prefix(folder).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        let updated = crate::typed::parse(&text).updated;
+        for (_, t) in bullet_lines(&text) {
+            out.push(Bullet {
+                file: file.clone(),
+                id: crate::local::id_of(t),
+                text: t.to_string(),
+                updated: updated.clone(),
+            });
+            if out.len() >= MOST_BULLETS {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+/// A file's text with the bullet whose id is `id` rewritten to `new` (taken out when `new` is `None`), the rest of it
+/// as it was; and the bullet's old text. `None` when no bullet has that id.
+pub fn replace_bullet_in(text: &str, id: &str, new: Option<&str>) -> Option<(String, String)> {
+    let (at, old) = bullet_lines(text).into_iter().find(|(_, t)| crate::local::id_of(t) == id)?;
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    match new {
+        Some(n) => {
+            let line = &lines[at];
+            let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+            let marker = if line.trim_start().starts_with("* ") { "* " } else { "- " };
+            lines[at] = format!("{indent}{marker}{}", n.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+        None => {
+            lines.remove(at);
+        }
+    }
+    Some((lines.join(nl) + nl, old.to_string()))
 }
 
 /// A memory file's path inside `.remember` (MEMORY.md, or a topic file), or why it is not one.
@@ -137,13 +252,36 @@ pub struct Prepared {
 /// A section of a memory file added to or replaced, checked against the sizes a section and a file may have: what the
 /// `remember_project` tool and the automatic capture both write.
 pub fn prepare(root: &Path, file: Option<&str>, section: &str, text: &str, replace: bool) -> Result<Prepared, String> {
+    prepare_on(root, file, section, text, replace, None)
+}
+
+/// How a write marks the topic file it makes: today's day goes into `updated`, and a file with no front matter gets
+/// one (`add`) or is left plain.
+#[derive(Debug, Clone, Copy)]
+pub struct Stamp {
+    pub today: chrono::NaiveDate,
+    pub add: bool,
+}
+
+/// [`prepare`], and the file's front matter brought up to date (never MEMORY.md's: its prose is the person's).
+pub fn prepare_on(
+    root: &Path,
+    file: Option<&str>,
+    section: &str,
+    text: &str,
+    replace: bool,
+    stamp: Option<Stamp>,
+) -> Result<Prepared, String> {
     if text.len() > SECTION_CHARS {
         return Err(format!("A section holds at most {SECTION_CHARS} characters: put details in a topic file."));
     }
     let file = file_of(root, file)?;
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let existing = std::fs::read_to_string(&file).unwrap_or_default();
-    let after = keep(&existing, &name, section, text, replace);
+    let mut after = keep(&existing, &name, section, text, replace);
+    if let Some(st) = stamp.filter(|_| name != MAIN) {
+        after = crate::typed::touch(&after, &name, crate::typed::type_for(&name), st.today, st.add);
+    }
     if after.len() > FILE_CHARS {
         return Err(format!("{name} would pass {FILE_CHARS} characters: move details into a topic file."));
     }

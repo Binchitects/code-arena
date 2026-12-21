@@ -164,7 +164,7 @@ impl Memory {
             ask.thinking = thinking;
         }
         let done = tokio::time::timeout(LIMIT, gateway.complete(&ask, &mut ca_llm::Quiet)).await.ok()?.ok()?;
-        let saved = save(&self.root, &parse(&done.message.content));
+        let saved = save_on(&self.root, &parse(&done.message.content), self.today());
         saying(&saved)
     }
 }
@@ -233,7 +233,12 @@ pub fn parse(reply: &str) -> Vec<Entry> {
         let section = section.trim_start_matches('#').trim();
         let section = if section.is_empty() || section.chars().count() > 60 { default_section } else { section };
         let text = cut(text.trim().trim_start_matches(['-', '*']).trim(), ENTRY_CHARS);
-        if text.chars().count() < 8 || secret(&text) || out.iter().any(|e| e.text == text) {
+        if text.chars().count() < 8
+            || secret(&text)
+            || crate::guard::refusal(&text).is_some()
+            || crate::guard::refusal(section).is_some()
+            || out.iter().any(|e| e.text == text)
+        {
             continue;
         }
         out.push(Entry { topic, section: section.to_string(), text });
@@ -257,6 +262,11 @@ fn secret(text: &str) -> bool {
 /// Keeps the entries in `.remember/<topic>.md`, as the `remember_project` write does: those not there already (by the
 /// words that count) and within the sizes a file and the folder may reach. The entries kept, with the file of each.
 pub fn save(root: &Path, entries: &[Entry]) -> Vec<(Entry, String)> {
+    save_on(root, entries, chrono::Local::now().date_naive())
+}
+
+/// [`save`] on a given day (what `updated` of a typed file says).
+pub fn save_on(root: &Path, entries: &[Entry], today: chrono::NaiveDate) -> Vec<(Entry, String)> {
     let folder = root.join(project::FOLDER);
     // Everything there: its size, and its lines to tell what is there already.
     let mut total = 0;
@@ -281,7 +291,8 @@ pub fn save(root: &Path, entries: &[Entry]) -> Vec<(Entry, String)> {
         if known.iter().any(|k| same(&e.text, k)) {
             continue;
         }
-        let Ok(p) = project::prepare(root, Some(&name), &e.section, &bullet, false) else { continue };
+        let stamp = project::Stamp { today, add: false };
+        let Ok(p) = project::prepare_on(root, Some(&name), &e.section, &bullet, false, Some(stamp)) else { continue };
         if p.after.len() > FILE_CAP {
             continue;
         }
@@ -297,6 +308,14 @@ pub fn save(root: &Path, entries: &[Entry]) -> Vec<(Entry, String)> {
         total = (total + p.after.len()).saturating_sub(before);
         known.push(e.text.clone());
         kept.push((e.clone(), name));
+    }
+    // The index in MEMORY.md, when it has one, follows the files.
+    if !kept.is_empty() {
+        let main = folder.join(project::MAIN);
+        let now = std::fs::read_to_string(&main).ok();
+        if let Some(index) = crate::typed::refreshed(&folder, now.as_deref(), false) {
+            let _ = std::fs::write(&main, index);
+        }
     }
     kept
 }

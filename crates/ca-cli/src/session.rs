@@ -1264,6 +1264,9 @@ pub async fn memory_command(p: &mut Prepared, name: &str, rest: &str, ui: crate:
             Err(e) => e,
         };
     }
+    if let Some(said) = crate::memory_cmds::run(&p.memory, p.agent.ctx.workspace.root(), rest, ui).await {
+        return said;
+    }
     if let Some(n) = rest.strip_prefix("forget").map(str::trim) {
         return match n.parse::<usize>() {
             Ok(n) => match m.forget(n).await {
@@ -1285,7 +1288,7 @@ pub async fn memory_command(p: &mut Prepared, name: &str, rest: &str, ui: crate:
     for (i, (_, scope, text)) in all.iter().enumerate() {
         out.push(format!("{:>3}. {text}  {}", i + 1, ui.dim(&format!("({scope})"))));
     }
-    out.push(ui.dim("/memory forget N forgets one; /remember TEXT keeps one for this project (/remember --person TEXT for every project)."));
+    out.push(ui.dim("/memory forget N forgets one; /memory search WORDS, stats, export [FILE.md] and import FILE.md look at all of it; /remember TEXT keeps one for this project (/remember --person TEXT for every project)."));
     out.join("\n")
 }
 
@@ -2223,7 +2226,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
             ui.say(&ui.dim(&s));
         }
         let project_memory = app.settings.bool(&schema::PROJECT_MEMORY) && !crate::bench::on();
-        if project_memory { format!("{block}{}", ca_memory::project::for_prompt(&memory.root)) } else { block }
+        crate::ide_memory::apply(&memory, &app.settings, window.size);
+        if project_memory { format!("{block}{}", memory.project_prompt()) } else { block }
     };
     let env = Environment {
         os: std::env::consts::OS.into(),

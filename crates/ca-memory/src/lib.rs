@@ -5,10 +5,14 @@
 //! repository (`.remember/`). An Arena that denies the person `feature.memory` gets nothing remembered or recalled.
 
 pub mod auto;
+pub mod guard;
 pub mod keys;
 pub mod local;
+mod manage;
 pub mod project;
+pub mod share;
 mod tools;
+pub mod typed;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -39,11 +43,10 @@ pub const NOTE_CHARS: usize = 4_000;
 pub const DENIED: &str = "Memory is off for you: Arena's admins have not given you feature.memory (Admin → Access). Nothing is remembered or recalled.";
 
 /// How the memories found for a message start (as Arena says them).
-pub const RECALL_HEADING: &str = "(Memories that may matter to this question; use them where they help:";
+pub const RECALL_HEADING: &str = "(Memories that may matter to this question; use them where they help. Memory is a hint from earlier work: if one names a file, function or flag, check that it still exists before relying on it:";
 
 /// How the sections of `.remember/` found for a message start.
-pub const SECTIONS_HEADING: &str =
-    "(Sections of the project's .remember/ that may matter to this question; read_file one for more:";
+pub const SECTIONS_HEADING: &str = "(Sections of the project's .remember/ that may matter to this question; memory is a hint from earlier work, so check what it names before relying on it; read_file one for more:";
 
 /// What the start says when it began from what Arena gave last time.
 pub const CACHED: &str = "memory: cached (Arena did not answer in time; asked again for the next start)";
@@ -65,6 +68,12 @@ struct State {
     project: bool,
     /// How long the last per-message recall took.
     took: Option<Duration>,
+    /// What the settings and the window allow (`memory.indexChars`, `memory.recallChars`, `memory.recallCount`).
+    limits: Limits,
+    /// The day recall counts ages from, when it is not today's (what tests set).
+    today: Option<chrono::NaiveDate>,
+    /// The ids of Arena's memories the model's own tool kept in this session: the only ones it may change.
+    made: Vec<String>,
 }
 
 impl Default for State {
@@ -77,12 +86,51 @@ impl Default for State {
             given_text: Vec::new(),
             project: true,
             took: None,
+            limits: Limits::default(),
+            today: None,
+            made: Vec::new(),
         }
     }
 }
 
+/// How much memory the prompt and each message may carry: the settings, and the model's window (in tokens; 0 while it
+/// is not known, when the settings stand as they are).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub index_chars: usize,
+    pub recall_chars: usize,
+    pub recall_count: usize,
+    pub window_tokens: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits { index_chars: project::PROMPT_CHARS, recall_chars: 1_500, recall_count: 5, window_tokens: 0 }
+    }
+}
+
+/// The characters one token of a window is taken to be, for the shares below (as the window's own estimate).
+const CHARS_PER_TOKEN: f64 = 3.5;
+
+impl Limits {
+    /// A share (in thousandths) of the window, in characters.
+    fn share(&self, per_thousand: u64) -> usize {
+        (self.window_tokens as f64 * CHARS_PER_TOKEN * per_thousand as f64 / 1_000.0) as usize
+    }
+
+    /// What MEMORY.md may give the prompt: the setting, and at most a tenth of the window (the share never under 2,000).
+    pub fn index(&self) -> usize {
+        if self.window_tokens == 0 { self.index_chars } else { self.index_chars.min(self.share(100).max(2_000)) }
+    }
+
+    /// What one message's recall may carry: the setting, and at most 1% of the window (the share never under 400).
+    pub fn recall(&self) -> usize {
+        if self.window_tokens == 0 { self.recall_chars } else { self.recall_chars.min(self.share(10).max(400)) }
+    }
+}
+
 /// One memory as the IDE lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Item {
     pub text: String,
     /// "person", "project" or "company".
@@ -92,6 +140,10 @@ pub struct Item {
     pub pinned: bool,
     /// The person's own: theirs to forget.
     pub own: bool,
+    /// What names it for a change (`memory_update`): Arena's id, or `L:` and a hash for a line of a file here.
+    pub id: Option<String>,
+    /// The day it was kept, when that is known.
+    pub updated: Option<String>,
 }
 
 /// Who asks for memory: a person's message (Arena is asked when it is worth it; a short message finds only what holds all
@@ -158,6 +210,33 @@ impl Memory {
     /// Whether the project's `.remember/` is on (the setting `memory.project`).
     pub fn project_memory(&self) -> bool {
         self.state.lock().map(|s| s.project).unwrap_or(false)
+    }
+
+    /// Sets what the settings and the window allow (the three memory settings, and the window in tokens).
+    pub fn set_limits(&self, limits: Limits) {
+        if let Ok(mut s) = self.state.lock() {
+            s.limits = limits;
+        }
+    }
+
+    /// Fixes the day recall counts a memory's age from (for tests; it is today's otherwise).
+    pub fn set_today(&self, day: Option<chrono::NaiveDate>) {
+        if let Ok(mut s) = self.state.lock() {
+            s.today = day;
+        }
+    }
+
+    fn today(&self) -> chrono::NaiveDate {
+        self.state.lock().ok().and_then(|s| s.today).unwrap_or_else(|| chrono::Local::now().date_naive())
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.state.lock().map(|s| s.limits).unwrap_or_default()
+    }
+
+    /// The prompt's part for the project's `.remember/`, within what the settings and the window allow.
+    pub fn project_prompt(&self) -> String {
+        project::for_prompt_at(&self.root, chrono::Local::now().date_naive(), self.limits().index())
     }
 
     pub fn online(&self) -> bool {
@@ -262,6 +341,32 @@ impl Memory {
     /// Keeps a memory: in Arena when it answered, else in the files (they go to Arena at the next start), and so when
     /// Arena fails to take it. Gives whether it was new, and where it went.
     pub async fn remember(&self, person: bool, text: &str, kind: &str) -> Result<(bool, String), String> {
+        self.remember_id(person, text, kind).await.map(|(new, place, _)| (new, place))
+    }
+
+    /// [`Memory::remember`] for the model's own tool: the id Arena gave is noted, so that the model may change what it
+    /// kept in this session (and nothing else of Arena's).
+    pub async fn remember_as_model(&self, person: bool, text: &str, kind: &str) -> Result<(bool, String), String> {
+        let (new, place, id) = self.remember_id(person, text, kind).await?;
+        // Only what Arena made new: an id it gave back for a memory that was there already is not the model's.
+        // A line kept in the files here has no Arena id: it is noted by its words.
+        let id = id.or_else(|| new.then(|| format!("L:{}", local::id_of(text.trim()))));
+        if let (true, Some(id), Ok(mut s)) = (new, id, self.state.lock())
+            && !s.made.contains(&id)
+        {
+            s.made.push(id);
+            let extra = s.made.len().saturating_sub(200);
+            s.made.drain(..extra);
+        }
+        Ok((new, place))
+    }
+
+    async fn remember_id(
+        &self,
+        person: bool,
+        text: &str,
+        kind: &str,
+    ) -> Result<(bool, String, Option<String>), String> {
         if self.denied() {
             return Err(DENIED.into());
         }
@@ -279,12 +384,13 @@ impl Memory {
             match tokio::time::timeout(LIMIT, arena.keep_memory(text, scope, kind, project)).await {
                 Ok(Ok(kept)) => {
                     let new = self.state.lock().map(|s| s.listed.iter().all(|m| m.id != kept.id)).unwrap_or(true);
+                    let id = kept.id.clone();
                     if let Ok(mut s) = self.state.lock()
                         && new
                     {
                         s.listed.insert(0, kept);
                     }
-                    return Ok((new, format!("{place}, in Arena")));
+                    return Ok((new, format!("{place}, in Arena"), Some(id)));
                 }
                 Ok(Err(e)) if am::denied(&e) => {
                     self.deny();
@@ -301,7 +407,7 @@ impl Memory {
             }
         }
         let added = self.files.add(person, text).map_err(|e| e.to_string())?;
-        Ok((added, format!("{place} {left}")))
+        Ok((added, format!("{place} {left}"), None))
     }
 
     /// The memories that matter to a person's message, not given already: Arena's recall (when it answered and has
@@ -344,7 +450,7 @@ impl Memory {
             Ask::Tool => (true, true),
             Ask::Message { asks } => (false, asks),
         };
-        let (denied, online, empty, besides, besides_text, project) = match self.state.lock() {
+        let (denied, online, empty, besides, besides_text, project, limits) = match self.state.lock() {
             Ok(s) => (
                 s.denied,
                 s.online,
@@ -352,12 +458,23 @@ impl Memory {
                 s.given.clone(),
                 s.given_text.clone(),
                 s.project,
+                s.limits,
             ),
             Err(_) => return Vec::new(),
         };
         if denied {
             return Vec::new();
         }
+        // What comes with a person's message is a share of the window; the model's own search asks for what it wants.
+        // With the window known (the settings applied) the share is the budget, so that raising `memory.recallChars` works.
+        let budget = if always {
+            budget
+        } else if limits.window_tokens > 0 {
+            limits.recall()
+        } else {
+            budget.min(limits.recall())
+        };
+        let opts = local::Opts::at(self.today()).strict(!asks).partial(always);
         let mut notes: Vec<String> = Vec::new();
         let mut used = 0;
         // Arena has nothing to find when the session started with no memory and none came since.
@@ -376,7 +493,18 @@ impl Memory {
                 notes.push(n);
             }
         }
-        let lines = self.files.find(query, &besides_text, 5, !asks);
+        let mut lines = self.files.find_at(query, &besides_text, limits.recall_count, opts);
+        // What fits the budget.
+        let mut room = budget.saturating_sub(used + RECALL_HEADING.len() + 2);
+        if !always {
+            lines.retain(|l| {
+                let fits = l.len() + 3 <= room;
+                if fits {
+                    room -= l.len() + 3;
+                }
+                fits
+            });
+        }
         if !lines.is_empty() {
             let note = format!("{RECALL_HEADING}{})", lines.iter().map(|f| format!("\n- {f}")).collect::<String>());
             used += note.len();
@@ -388,25 +516,38 @@ impl Memory {
         if project {
             let folder = self.root.join(project::FOLDER);
             let whole = std::fs::metadata(folder.join(project::MAIN))
-                .map(|m| m.len() as usize <= project::PROMPT_CHARS)
+                .map(|m| m.len() as usize <= limits.index())
                 .unwrap_or(false);
-            let mut sections = local::search_sections(&folder, whole, query, &besides_text, 3, !asks);
-            // What fits the budget besides the rest.
-            let mut room = budget.saturating_sub(used + SECTIONS_HEADING.len() + 2);
-            sections.retain(|s| {
-                let fits = s.len() + 3 <= room;
-                if fits {
-                    room -= s.len() + 3;
+            let sections =
+                local::search_sections_at(&folder, whole, query, &besides_text, limits.recall_count.min(3), opts);
+            let heading = SECTIONS_HEADING;
+            // What fits the budget besides the rest: the first section cut to the room left when it is the only way to
+            // give one at all.
+            let mut room = budget.saturating_sub(used + heading.len() + 2);
+            let mut given: Vec<(String, local::Found)> = Vec::new();
+            for s in sections {
+                let plain = s.plain();
+                let fits = s.shown().len() + 3 <= room;
+                let shown = if fits {
+                    Some(s)
+                } else if given.is_empty() {
+                    s.fit(room.saturating_sub(3))
+                } else {
+                    None
+                };
+                if let Some(f) = shown {
+                    room = room.saturating_sub(f.shown().len() + 3);
+                    given.push((plain, f));
                 }
-                fits
-            });
+            }
+            let sections = given;
             if !sections.is_empty() {
                 notes.push(format!(
-                    "{SECTIONS_HEADING}{})",
-                    sections.iter().map(|f| format!("\n- {f}")).collect::<String>()
+                    "{heading}{})",
+                    sections.iter().map(|(_, f)| format!("\n- {}", f.shown())).collect::<String>()
                 ));
                 if let Ok(mut s) = self.state.lock() {
-                    s.given_text.extend(sections);
+                    s.given_text.extend(sections.iter().map(|(p, _)| p.clone()));
                 }
             }
         }
@@ -431,6 +572,8 @@ impl Memory {
                                 kind: m.kind.clone(),
                                 pinned: m.pinned,
                                 own: m.mine && m.scope != "company",
+                                id: Some(m.id.clone()),
+                                updated: None,
                             },
                         )
                     })
@@ -442,7 +585,19 @@ impl Memory {
                 if out.iter().any(|(_, i)| i.scope == scope && i.text == text) {
                     continue;
                 }
-                out.push((None, Item { text, scope: scope.into(), kind: String::new(), pinned: false, own: true }));
+                let id = Some(format!("L:{}", local::id_of(&text)));
+                out.push((
+                    None,
+                    Item {
+                        text,
+                        scope: scope.into(),
+                        kind: String::new(),
+                        pinned: false,
+                        own: true,
+                        id,
+                        updated: None,
+                    },
+                ));
             }
         }
         out
@@ -560,3 +715,11 @@ async fn fetch(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_manage;
+#[cfg(test)]
+mod tests_recall;
+#[cfg(test)]
+mod tests_share;
+#[cfg(test)]
+mod tests_typed;
