@@ -1,7 +1,8 @@
-//! A run that persists where nobody can answer (`-p`, `agent.persistence`) does not give up on its own while work is
-//! left: at each point where a chat's turn ends with work left it recovers (the model's context started afresh with
-//! the task, the plan and the files written; a provider waited for; a blocker questioned once), goes past the old
-//! limit, and ends once the work is done. With persistence off, or in a chat, each ends as it did.
+//! A run that persists (`agent.persistence`: `-p`, a chat, the IDE, the web page) does not give up on its own while
+//! work is left: at each point where a turn ended with work left it recovers (the model's context started afresh
+//! with the task, the plan and the files written; a provider waited for; a blocker questioned once), goes past the
+//! old limit, and ends once the work is done. With persistence off, each ends as it did. `unattended` below: nobody
+//! can answer (`-p`); not: a chat, where the person can.
 
 mod common;
 
@@ -15,6 +16,14 @@ use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, Request as WireRequest, Respond, ResponseTemplate};
 
 const AFRESH: &str = "(Code Arena: this run has nobody to answer and goes on until the work is done";
+const AFRESH_CHAT: &str = "(Code Arena: this task goes on until the work is done";
+
+/// The notes of a fresh start in a request, of either wording.
+fn afresh_notes(r: &Value) -> Vec<String> {
+    let mut n = notes_in(r, AFRESH);
+    n.extend(notes_in(r, AFRESH_CHAT));
+    n
+}
 
 fn tools() -> Vec<Arc<dyn ca_tools::Tool>> {
     let mut t = file_tools();
@@ -79,11 +88,11 @@ async fn run(
 
 /// The first request after a fresh start: it holds the note, and not what was read and said before it.
 fn after_afresh(reqs: &[Value]) -> (usize, &Value) {
-    reqs.iter().enumerate().find(|(_, r)| !notes_in(r, AFRESH).is_empty()).expect("a request after a fresh start")
+    reqs.iter().enumerate().find(|(_, r)| !afresh_notes(r).is_empty()).expect("a request after a fresh start")
 }
 
 fn assert_afresh(req: &Value, why: &str) {
-    let notes = notes_in(req, AFRESH);
+    let notes = afresh_notes(req);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains(why), "{}", notes[0]);
     let msgs = req["messages"].as_array().expect("messages");
@@ -107,7 +116,7 @@ async fn sent_back_five_times_to_no_avail_it_starts_afresh_and_goes_on_until_the
     let (at, req) = after_afresh(&reqs);
     assert_eq!(at, 9, "past the old limit of nine requests");
     assert_afresh(req, "you ended your turn 5 times in a row after being sent back to work");
-    let note = &notes_in(req, AFRESH)[0];
+    let note = &afresh_notes(req)[0];
     assert!(note.contains("Files this turn wrote: a.txt.") && note.contains("Make b.txt"), "{note}");
     assert!(
         note.contains("mark each step done in the plan")
@@ -130,22 +139,32 @@ async fn sent_back_again_and_again_with_no_file_written_it_starts_afresh_each_ti
             r["messages"]
                 .as_array()
                 .and_then(|m| m.last())
-                .is_some_and(|m| !notes_in(&json!({"messages": [m]}), AFRESH).is_empty())
+                .is_some_and(|m| !afresh_notes(&json!({"messages": [m]})).is_empty())
         })
         .count();
     assert_eq!(fresh, 3, "every sixth end, three times");
 }
 
 #[tokio::test]
-async fn in_a_chat_or_with_persistence_off_it_ends_as_before() {
+async fn in_a_chat_it_goes_on_too_and_with_persistence_off_it_ends_as_before() {
+    let mut answers = vec![plan(), write(2, "a.txt")];
+    answers.extend((0..7).map(|_| say("I will carry on with b.txt next.")));
+    answers.extend([write(20, "b.txt"), all_done(21), say("Both files are made.")]);
+    // A chat that persists: past the five send-backs it starts afresh, in words true of a chat, and finishes.
+    let (out, reqs, d) = run(Some(true), false, answers.clone()).await;
+    let out = out.expect("turn");
+    assert!(d.path().join("b.txt").exists());
+    assert_eq!(out.unfinished, None);
+    let (_, req) = after_afresh(&reqs);
+    let note = &afresh_notes(req)[0];
+    assert!(note.starts_with(AFRESH_CHAT) && !note.contains("nobody to answer"), "{note}");
+    assert!(note.contains("ask it as a plain question"), "{note}");
+    // Off, in a chat: five times in a row, then the turn ends and says why, as before.
+    let (out, reqs, _d) = run(Some(false), false, answers.clone()).await;
+    assert_eq!(out.expect("turn").unfinished, None);
+    assert_eq!(reqs.len(), 4);
     let mut answers = vec![plan(), write(2, "a.txt")];
     answers.extend((0..8).map(|_| say("I will carry on with b.txt next.")));
-    // A chat that persists: five times in a row, then the turn ends and says why.
-    let (out, reqs, _d) = run(Some(true), false, answers.clone()).await;
-    let why = out.expect("turn").unfinished.expect("why");
-    assert!(why.starts_with("stopped because the model ended its turn 5 times in a row"), "{why}");
-    assert_eq!(reqs.len(), 9);
-    assert!(reqs.iter().all(|r| notes_in(r, AFRESH).is_empty()));
     // Off, nobody to answer: the first answer with no tool call (after the plan keeper's own) ends it.
     let (out, reqs, _d) = run(Some(false), true, answers).await;
     assert_eq!(out.expect("turn").unfinished, None);
@@ -186,11 +205,20 @@ async fn a_blocker_said_again_after_the_question_ends_the_turn_as_blocked() {
     let why = out.unfinished.expect("why");
     assert!(why.starts_with("stopped at a blocker the model reported: the disk is still full"), "{why}");
     assert_eq!(reqs.len(), 5);
-    // In a chat that persists, a blocker ends the turn at once, as before.
-    let answers = vec![plan(), write(2, "a.txt"), say("BLOCKED: the disk is full."), say("never")];
+    // In a chat that persists, a blocker is questioned once too, in words true of a chat, and said twice ends it.
+    let answers = vec![
+        plan(),
+        write(2, "a.txt"),
+        say("BLOCKED: the disk is full."),
+        call(4, "list_dir", json!({"path": "."})),
+        say("BLOCKED: the disk is still full."),
+        say("never"),
+    ];
     let (out, reqs, _d) = run(Some(true), false, answers).await;
     assert!(out.expect("turn").blocked);
-    assert_eq!(reqs.len(), 3);
+    assert_eq!(reqs.len(), 5);
+    let asked = notes_in(&reqs[3], "(Code Arena: you said you are blocked: the disk is full.");
+    assert!(asked.len() == 1 && !asked[0].contains("nobody to answer") && asked[0].contains("ask them a plain question"));
 }
 
 #[tokio::test]
@@ -208,7 +236,7 @@ async fn the_repeat_guards_last_word_starts_it_afresh_with_what_it_said_and_it_g
     let (at, req) = after_afresh(&reqs);
     assert_eq!(at, 8);
     assert_afresh(req, "you kept repeating yourself (the same call again: list_dir");
-    assert!(notes_in(req, AFRESH)[0].contains("I should write the files instead"), "it is told what it said");
+    assert!(afresh_notes(req)[0].contains("I should write the files instead"), "it is told what it said");
     // Off: the turn ends at that word, unfinished, as before.
     let (out, reqs, _d) = run(Some(false), true, answers).await;
     let why = out.expect("turn").unfinished.expect("why");
@@ -227,11 +255,11 @@ async fn an_answer_still_cut_after_forty_carries_starts_afresh_and_the_turn_ends
     let (at, req) = after_afresh(&reqs);
     assert_eq!(at, 41, "past the forty carries");
     assert_afresh(req, "your answer was cut off at the limit of one answer 40 times in a row");
-    // A chat that persists ends unfinished there, as before.
-    let (out, reqs, _d) = run(Some(true), false, answers).await;
+    // Off, a chat ends unfinished there, as before.
+    let (out, reqs, _d) = run(Some(false), false, answers).await;
     let why = out.expect("turn").unfinished.expect("why");
-    assert!(why.contains("cut off at the limit of one answer 40 times in a row"), "{why}");
-    assert_eq!(reqs.len(), 41);
+    assert!(why.contains("cut off at the limit of one answer"), "{why}");
+    assert!(reqs.len() < 41, "{}", reqs.len());
 }
 
 #[tokio::test]
@@ -249,9 +277,13 @@ async fn a_call_cut_four_times_in_the_same_place_starts_afresh_and_is_then_writt
     let (at, req) = after_afresh(&reqs);
     assert_eq!(at, 4, "where the fourth cut used to fail the turn");
     assert_afresh(req, "your write_file call was cut off at the limit of one answer 4 times in the same place");
-    assert!(notes_in(req, AFRESH)[0].contains("first 100 lines"));
-    // A chat that persists fails the turn there, as before.
-    let (out, _reqs, _d) = run(Some(true), false, answers).await;
+    assert!(afresh_notes(req)[0].contains("first 100 lines"));
+    // A chat goes on too.
+    let (out, reqs, _d) = run(Some(true), false, answers.clone()).await;
+    assert_eq!(out.expect("turn").unfinished, None);
+    assert_eq!(after_afresh(&reqs).0, 4);
+    // Off, it fails the turn there, as before.
+    let (out, _reqs, _d) = run(Some(false), false, answers).await;
     assert!(matches!(out, Err(ca_agent::TurnError::Cut(_))), "{out:?}");
 }
 
@@ -315,7 +347,7 @@ async fn a_provider_that_stays_away_past_the_gateways_tries_is_waited_for_and_th
     let out = out.expect("turn");
     assert_eq!((out.answer.as_str(), out.unfinished), ("a.txt is made.", None));
     assert_eq!(asked, 22);
-    let waited = told.iter().filter(|t| t.contains("the run goes on until the work is done, so it waits")).count();
+    let waited = told.iter().filter(|t| t.contains("the task goes on until the work is done, so it waits")).count();
     assert_eq!(waited, 3, "{told:?}");
     // Off, the gateway's giving up ends the turn, as before.
     let (out, asked, _) = failing(20, 503, body, Some(false)).await;
@@ -484,7 +516,7 @@ impl Respond for FullUntilSmall {
         if n == 0 {
             return ResponseTemplate::new(200).set_body_string(write(1, "a.txt"));
         }
-        if notes_in(&body, AFRESH).is_empty() {
+        if afresh_notes(&body).is_empty() {
             return ResponseTemplate::new(400)
                 .set_body_json(json!({"error": {"message": "Context size has been exceeded."}}));
         }
@@ -572,7 +604,7 @@ async fn calls_refused_again_and_again_because_nobody_can_ask_end_the_turn_for_t
     assert!(why.starts_with("stopped because what is left waits for the person"), "{why}");
     let reqs = all_requests(&seen);
     assert_eq!(reqs.len(), 8, "the repeat guard's last word ends it");
-    assert!(reqs.iter().all(|r| notes_in(r, AFRESH).is_empty()), "never started afresh");
+    assert!(reqs.iter().all(|r| afresh_notes(r).is_empty()), "never started afresh");
 }
 
 #[tokio::test]
@@ -612,9 +644,14 @@ async fn a_plan_left_with_only_blocked_steps_is_questioned_once_and_then_ends_as
     let (out, _reqs, d) = run(Some(true), true, answers).await;
     let out = out.expect("turn");
     assert!(!out.blocked && out.unfinished.is_none() && d.path().join("b.txt").exists(), "{out:?}");
-    // In a chat, a plan left blocked ends the turn as before.
+    // In a chat, the plan this turn made and left blocked is questioned once too, then ends it.
     let (out, reqs, _d) =
         run(Some(true), false, vec![plan(), write(2, "a.txt"), block(3), say("Blocked."), say("x")]).await;
+    assert!(out.expect("turn").blocked);
+    assert_eq!(reqs.len(), 5);
+    // Off, it ends the turn as before.
+    let (out, reqs, _d) =
+        run(Some(false), false, vec![plan(), write(2, "a.txt"), block(3), say("Blocked."), say("x")]).await;
     assert!(!out.expect("turn").blocked);
     assert_eq!(reqs.len(), 4);
 }

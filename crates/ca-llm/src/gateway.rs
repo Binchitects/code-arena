@@ -211,14 +211,26 @@ impl Gateway {
         })
     }
 
-    /// This gateway serves a run nobody watches from here on: an outage, a limit (429) or an overload is waited
-    /// through for `unattended_wait`.
-    pub fn unattended(&mut self) {
+    /// This gateway serves a run that goes on until the work is done, a chat's too: an outage, a limit (429) or an
+    /// overload is waited through for `unattended_wait`. It says nothing of who can answer ([`Gateway::unattended`]).
+    pub fn goes_on(&mut self) {
         self.outage_wait = self.unattended_wait;
+    }
+
+    /// This gateway serves a run nobody can answer a question in: what would ask is refused.
+    pub fn no_one_answers(&mut self) {
         self.nobody_watches = true;
     }
 
-    /// Whether [`Gateway::unattended`] was called: the run has nobody to answer a question.
+    /// This gateway serves a run nobody watches from here on: it goes on ([`Gateway::goes_on`]) and nobody answers
+    /// ([`Gateway::no_one_answers`]).
+    pub fn unattended(&mut self) {
+        self.goes_on();
+        self.no_one_answers();
+    }
+
+    /// Whether [`Gateway::unattended`] or [`Gateway::no_one_answers`] was called: the run has nobody to answer a
+    /// question.
     pub fn is_unattended(&self) -> bool {
         self.nobody_watches
     }

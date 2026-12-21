@@ -209,7 +209,7 @@ fn start(
                     };
                     let mode = unattended(own.policy.mode(), edits);
                     own.policy.force(mode);
-                    own.gateway.unattended();
+                    own.gateway.goes_on();
                     let denied = match &s.asking {
                         Some(asking) => {
                             let (approver, denied) = (asking.ask)(id);
@@ -217,6 +217,7 @@ fn start(
                             Some(denied)
                         }
                         None => {
+                            own.gateway.no_one_answers();
                             own.approver = Arc::new(ca_agent::NoAsking);
                             None
                         }

@@ -2043,9 +2043,13 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         Err(_) if o.modelless || names_app => ca_llm::Gateway::standalone(Vec::new(), app.ca())?,
         Err(e) => return Err(e),
     };
-    // Nobody watches it (-p, a schedule's run): an outage is waited through.
+    // Nobody watches it (-p, a schedule's run): an outage is waited through, and what would ask is refused. A chat,
+    // the IDE, the web page and the VS Code extension go on through an outage too (`agent.persistence`), and the
+    // person there can answer.
     if !o.interactive {
         gateway.unattended();
+    } else if app.settings.bool(&schema::PERSISTENCE) {
+        gateway.goes_on();
     }
     // Managed: Arena's admins decide whether the person's own providers are used (its chat config's
     // codeArenaProviders; not said: they are), and the account when it compacts. The IDE takes them as they were
@@ -2467,6 +2471,10 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     }
     // Goal mode: the session's goals, kept and sent to Arena; goal_check for the agent.
     let goals = crate::goals::book(&store, &session, sync.clone());
+    // A session that goes on until the work is done (`agent.persistence`) never ends a goal as stuck, in a chat as in -p.
+    if agent.persist == Some(true) {
+        goals.persist(Some(agent.gateway.retry_delay));
+    }
     agent.tools.push(Arc::new(ca_agent::goal::GoalCheckTool { book: goals.clone() }));
     // Sub-agents: the task tool, starting from the session as it is at each turn.
     let crew: Arc<Mutex<Option<ca_agent::task::Crew>>> = Arc::new(Mutex::new(None));

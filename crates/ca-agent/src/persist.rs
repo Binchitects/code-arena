@@ -1,12 +1,12 @@
-//! A run that has nobody to answer (`-p`, a goal's run) does not end because the model stopped talking: while the
+//! A run that goes on until the work is done does not end because the model stopped talking: while the
 //! plan has steps doing or to do, or the model's last words say that it goes on ("next I will ...", "shall I
 //! continue?") after work was done, the model is sent back to its work with a note. It is sent back at most
 //! [`MOST_NUDGES`] times in a row with no tool call between them, and [`MOST_IN_TURN`] times in a turn; then the turn
 //! ends and says why, with what was left ([`crate::TurnOutcome::unfinished`]). A model that cannot go on says so by
 //! starting a line of its answer with `BLOCKED:`: that ends the turn as a real blocker, with its words.
 //!
-//! Where nobody can answer (`-p`, a goal's run) the run does not give up on its own while work is left: where a chat
-//! ends (sent back five times, an answer still cut after the carries, a call cut again and again, the repeat guard's
+//! Such a run (`-p`, a goal's run, a chat, the IDE, the web page and the VS Code extension: `agent.persistence`) does
+//! not give up on its own while work is left: where it would end (sent back five times, an answer still cut after the carries, a call cut again and again, the repeat guard's
 //! last word, a window that compacting could not make room in), it starts the model's context afresh with the task,
 //! the plan and the files written ([`afresh`]), and goes on; a provider that stays away is waited for, and a
 //! `BLOCKED:` is questioned once ([`challenge`]) before it ends the turn. Each recovery that follows another with no
@@ -60,7 +60,9 @@ impl Recovery {
 
 /// The note a fresh start ends with: why it was made, what the turn wrote, the calls refused because nobody could
 /// ask (each its tool and subject), what to do differently, and the plan.
-pub fn afresh(why: &str, advice: &str, wrote: &[String], plan_text: &str, refused: &[String]) -> String {
+///
+/// `nobody`: the run has nobody to answer (`-p`, a loop); in a chat the person is there.
+pub fn afresh(why: &str, advice: &str, wrote: &[String], plan_text: &str, refused: &[String], nobody: bool) -> String {
     let files = match wrote.len() {
         0 => "none yet".to_string(),
         n if n > 200 => format!("{}, and {} more", wrote[..200].join(", "), n - 200),
@@ -68,30 +70,50 @@ pub fn afresh(why: &str, advice: &str, wrote: &[String], plan_text: &str, refuse
     };
     let refused = match refused.len() {
         0 => String::new(),
-        _ => format!(" {} {REFUSED_WAIT}", refused_list(refused)),
+        _ => format!(" {} {}", refused_list(refused, nobody), refused_wait(nobody)),
+    };
+    let who = if nobody { "this run has nobody to answer and goes on until the work is done" } else { "this task goes on until the work is done" };
+    let end = if nobody {
+        "If you really cannot go on, begin a line of your answer with \"BLOCKED:\" and say what blocks you."
+    } else {
+        "If you need the person's decision, ask it as a plain question and end your answer with it: the turn then waits for their answer. If you cannot go on for any other reason, begin a line of your answer with \"BLOCKED:\" and say what blocks you."
     };
     format!(
-        "(Code Arena: this run has nobody to answer and goes on until the work is done, and {why}. So your context was started afresh: what you read and said before is gone from it (the session keeps every message), and the task above stands. Files this turn wrote: {files}.{refused} Read them, and look at the workspace, to see where the work stands; do not redo what is done. {advice} Then go on with the next step, with a tool call, until every step is done and checked. If you really cannot go on, begin a line of your answer with \"BLOCKED:\" and say what blocks you.){plan_text}"
+        "(Code Arena: {who}, and {why}. So your context was started afresh: what you read and said before is gone from it (the session keeps every message), and the task above stands. Files this turn wrote: {files}.{refused} Read them, and look at the workspace, to see where the work stands; do not redo what is done. {advice} Then go on with the next step, with a tool call, until every step is done and checked. {end}){plan_text}"
     )
 }
 
 /// What is said of calls refused because nobody could ask: they wait for the person, and are not to be got round.
-const REFUSED_WAIT: &str = "They wait for the person, who decides on them after the run: do not try them again, and do not get round them another way; do the rest of the work.";
+fn refused_wait(nobody: bool) -> &'static str {
+    if nobody {
+        "They wait for the person, who decides on them after the run: do not try them again, and do not get round them another way; do the rest of the work."
+    } else {
+        "They were not run, as the person's answer did not come: do not try them again unasked, and do not get round them another way; do the rest of the work, and ask again, in one plain question, only if nothing else is left."
+    }
+}
 
 /// The calls refused because nobody could ask, in a line.
-fn refused_list(refused: &[String]) -> String {
+fn refused_list(refused: &[String], nobody: bool) -> String {
     let shown: Vec<String> = refused.iter().take(20).map(|r| r.chars().take(200).collect()).collect();
     let more = refused.len().saturating_sub(shown.len());
     let more = if more > 0 { format!(", and {more} more") } else { String::new() };
-    format!("Calls refused because this run cannot ask the person: {}{more}.", shown.join("; "))
+    let because = if nobody { "this run cannot ask the person" } else { "the question to the person was not answered" };
+    format!("Calls refused because {because}: {}{more}.", shown.join("; "))
 }
 
 /// The note that sends the model back while calls wait for the person: the rest of the work is its to do.
-pub fn note_refused(left: Option<&str>, refused: &[String]) -> String {
+pub fn note_refused(left: Option<&str>, refused: &[String], nobody: bool) -> String {
     let left = left.map(|l| format!(" Left: {l}")).unwrap_or_default();
+    let who = if nobody { "this run has nobody to answer, and it is not done" } else { "the task is not done" };
+    let end = if nobody {
+        "If nothing else is left to do, say so in a line that begins with \"BLOCKED:\"."
+    } else {
+        "If nothing else is left to do, ask the person for what you need, as a plain question that ends your answer."
+    };
     format!(
-        "(Code Arena: this run has nobody to answer, and it is not done.{left} {} {REFUSED_WAIT} Carry on now with a step that needs none of them, with a tool call, and mark a step that needs one blocked in the plan. If nothing else is left to do, say so in a line that begins with \"BLOCKED:\".)",
-        refused_list(refused)
+        "(Code Arena: {who}.{left} {} {} Carry on now with a step that needs none of them, with a tool call, and mark a step that needs one blocked in the plan. {end})",
+        refused_list(refused, nobody),
+        refused_wait(nobody)
     )
 }
 
@@ -105,7 +127,12 @@ pub fn quoted(words: &str) -> String {
 }
 
 /// The note that questions a blocker the model said, once, before it ends the turn.
-pub fn challenge(why: &str) -> String {
+pub fn challenge(why: &str, nobody: bool) -> String {
+    if !nobody {
+        return format!(
+            "(Code Arena: you said you are blocked: {why}. Check it once more first: is it really so? Look again at what failed, and look for another way: another tool, another file, a smaller step, or doing without it. A call the person did not allow is not one to get round. If there is another way, go on with it now, with a tool call. If you need the person, ask them a plain question and end your answer with it. If you are still blocked, begin a line with \"BLOCKED:\" again and say what you tried.)"
+        );
+    }
     format!(
         "(Code Arena: you said you are blocked: {why}. This run has nobody to answer, so check it once more before it ends: is it really so? Look again at what failed, and look for another way: another tool, another file, a smaller step, or doing without it. A call refused because this run cannot ask the person is not one to get round: it waits for them. If there is another way, go on with it now, with a tool call. If you are still blocked, begin a line with \"BLOCKED:\" again and say what you tried.)"
     )
@@ -165,7 +192,7 @@ pub fn note(left: Option<&str>, nobody: bool) -> String {
     let ask = if nobody {
         "Do not ask whether to go on."
     } else {
-        "Do not stop to ask whether to go on: the person asked for all of it."
+        "Do not stop to ask whether to go on: the person asked for all of it. A real question for the person, that only they can answer, is the one reason to end your answer with a question."
     };
     match left {
         Some(l) => format!(
@@ -186,11 +213,17 @@ pub fn why_blocked(why: &str, left: Option<&str>) -> String {
 }
 
 /// Why a turn ended where what is left waits for the person: `n` calls refused because nobody could ask.
-pub fn why_waiting(n: usize) -> String {
-    format!(
-        "stopped because what is left waits for the person: {n} call{} refused because this run cannot ask, and nothing else was done since",
-        if n == 1 { " was" } else { "s were" }
-    )
+pub fn why_waiting(n: usize, nobody: bool) -> String {
+    let s = if n == 1 { " was" } else { "s were" };
+    if nobody {
+        format!(
+            "stopped because what is left waits for the person: {n} call{s} refused because this run cannot ask, and nothing else was done since"
+        )
+    } else {
+        format!(
+            "stopped because what is left waits for the person: {n} call{s} not run, as the question to the person was not answered, and nothing else was done since"
+        )
+    }
 }
 
 /// Why a turn ended with work left, as the run reports it.
@@ -230,17 +263,30 @@ mod tests {
 
     #[test]
     fn a_fresh_start_says_why_and_lists_the_files_written() {
-        let n = afresh("the model kept repeating itself", "Go another way.", &["a.rs".into(), "b.rs".into()], "", &[]);
+        let n = afresh("the model kept repeating itself", "Go another way.", &["a.rs".into(), "b.rs".into()], "", &[], true);
         assert!(n.contains("and the model kept repeating itself. So your context"), "{n}");
         assert!(n.contains("Files this turn wrote: a.rs, b.rs.") && n.contains("Go another way."), "{n}");
-        assert!(afresh("x", "", &[], "", &[]).contains("wrote: none yet."));
-        let n = afresh("x", "", &[], "", &["run_shell git push".into()]);
+        assert!(afresh("x", "", &[], "", &[], true).contains("wrote: none yet."));
+        let n = afresh("x", "", &[], "", &["run_shell git push".into()], true);
         assert!(
             n.contains("refused because this run cannot ask the person: run_shell git push.")
                 && n.contains("do not try them again"),
             "{n}"
         );
         assert_eq!(quoted(&"é".repeat(2000)).chars().count(), QUOTED + 1);
+    }
+
+    #[test]
+    fn what_a_chat_is_told_is_true_of_a_chat() {
+        let n = afresh("x", "", &[], "", &["run_shell git push".into()], false);
+        assert!(!n.contains("nobody to answer") && !n.contains("cannot ask"), "{n}");
+        assert!(n.contains("ask it as a plain question") && n.contains("not answered"), "{n}");
+        let n = note_refused(None, &["edit a.rs".into()], false);
+        assert!(!n.contains("nobody to answer") && !n.contains("cannot ask") && n.contains("plain question"), "{n}");
+        let n = challenge("no key", false);
+        assert!(!n.contains("nobody to answer") && n.contains("ask them a plain question"), "{n}");
+        assert!(!why_waiting(2, false).contains("cannot ask") && why_waiting(2, true).contains("cannot ask"));
+        assert!(!note(None, false).contains("nobody"));
     }
 
     #[test]

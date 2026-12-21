@@ -349,7 +349,7 @@ pub struct Agent {
     /// recovers rather than ending): the turn ends where they are used, as at its steps. None: no such limit.
     pub goal_left: Option<crate::goal::Left>,
     /// The turn is sent back to its work when it ends with the plan open or says it goes on ([`crate::persist`]).
-    /// `None`: as the run is, on where nobody can answer (`-p`, a loop), off in a chat.
+    /// `None`: off.
     pub persist: Option<bool>,
     pub system: String,
     pub history: Vec<Message>,
@@ -673,13 +673,15 @@ impl Agent {
         // Each of these holds only in a row: a step that went well clears it, so a long turn never runs out of them.
         // Answers cut at the output limit, carried on since the last step with tool calls.
         let mut carried = 0;
-        // A run nobody answers is sent back to its work when it ends half done ([`crate::persist`]).
+        // A run that goes on until the work is done is sent back to its work when it ends half done
+        // ([`crate::persist`]). `nobody`: nobody can answer a question in it (`-p`, a loop with no asker); in a chat
+        // the person is there, and a question to them ends the turn as a question waiting for them.
         let persists = self.persist.unwrap_or(false);
         let nobody = self.gateway.is_unattended();
         let (mut nudges, mut nudged_total, mut cuts) = (0usize, 0usize, 0usize);
-        // Where nobody can answer, a run that persists does not give up on its own while work is left: where a chat's
-        // turn would end, it recovers ([`crate::persist`]).
-        let endless = persists && nobody;
+        // A run that persists does not give up on its own while work is left, in a chat as where nobody can answer:
+        // where a turn would end, it recovers ([`crate::persist`]). `agent.persistence` off keeps the old end.
+        let endless = persists;
         let mut recovery = crate::persist::Recovery::default();
         // The person's words of this turn, kept for a fresh start: its message, and those sent while it worked.
         let mut asked = vec![words.clone()];
@@ -858,7 +860,7 @@ impl Agent {
                     shared_waits += 1;
                     let wait = crate::persist::pause(self.gateway.retry_delay, shared_waits.saturating_add(1));
                     events.notice(&format!(
-                        "The engine's shared cache is still full: the run goes on until the work is done, so it waits {} s and asks again ({shared_waits} in a row).",
+                        "The engine's shared cache is still full: the task goes on until the work is done, so it waits {} s and asks again ({shared_waits} in a row).",
                         wait.as_secs_f64().ceil() as u64
                     ));
                     tokio::time::sleep(wait).await;
@@ -915,7 +917,7 @@ impl Agent {
                     waits += 1;
                     let wait = crate::persist::pause(self.gateway.retry_delay, waits.saturating_add(1));
                     events.notice(&format!(
-                        "The request failed ({e}): the run goes on until the work is done, so it waits {} s and asks again ({waits} in a row; Stop or Ctrl+C ends it).",
+                        "The request failed ({e}): the task goes on until the work is done, so it waits {} s and asks again ({waits} in a row; Stop or Ctrl+C ends it).",
                         wait.as_secs_f64().ceil() as u64
                     ));
                     tokio::time::sleep(wait).await;
@@ -1088,8 +1090,8 @@ impl Agent {
             let waits_on_person = !self.refused.is_empty() && refusal_mark == Some(writes);
             if endless && waits_on_person && (stopping || crate::persist::blocked(&words).is_some()) {
                 out.blocked = crate::persist::blocked(&words).is_some();
-                out.unfinished = Some(crate::persist::why_waiting(self.refused.len()));
-                events.notice(&format!("The turn ends: {}.", crate::persist::why_waiting(self.refused.len())));
+                out.unfinished = Some(crate::persist::why_waiting(self.refused.len(), nobody));
+                events.notice(&format!("The turn ends: {}.", crate::persist::why_waiting(self.refused.len(), nobody)));
                 out.refused = std::mem::take(&mut self.refused);
                 return Ok(out);
             }
@@ -1127,7 +1129,7 @@ impl Agent {
                     events.notice(&format!(
                         "The model says it is blocked ({why}): it is asked to check once more and look for another way."
                     ));
-                    self.note(crate::persist::challenge(why));
+                    self.note(crate::persist::challenge(why, nobody));
                     apart = true;
                     continue;
                 }
@@ -1200,7 +1202,11 @@ impl Agent {
             let asks = !nobody && words.trim_end().ends_with('?');
             // Where nobody can answer, a plan whose only open steps are marked blocked is a blocker said: questioned
             // once, and again after a write since, as a `BLOCKED:` answer is; still so, the turn ends at it.
-            if endless && self.policy.mode() != crate::policy::Mode::Plan && keep.engaged() {
+            if endless
+                && self.policy.mode() != crate::policy::Mode::Plan
+                && keep.engaged()
+                && (nobody || keep.owns_plan())
+            {
                 let plan = self.ctx.plan.get();
                 let list = self.checklist_to_keep();
                 if crate::persist::left(&plan, list.as_ref()).is_none()
@@ -1208,7 +1214,7 @@ impl Agent {
                 {
                     if waits_on_person {
                         out.blocked = true;
-                        out.unfinished = Some(format!("{}; {steps}", crate::persist::why_waiting(self.refused.len())));
+                        out.unfinished = Some(format!("{}; {steps}", crate::persist::why_waiting(self.refused.len(), nobody)));
                         events.notice(&format!("The turn ends at {steps}."));
                         out.refused = std::mem::take(&mut self.refused);
                         return Ok(out);
@@ -1218,7 +1224,7 @@ impl Agent {
                         events.notice(&format!(
                             "The model left {steps}: it is asked to check once more and look for another way."
                         ));
-                        self.note(crate::persist::challenge(&steps));
+                        self.note(crate::persist::challenge(&steps, nobody));
                         apart = true;
                         continue;
                     }
@@ -1253,15 +1259,15 @@ impl Agent {
                         } else {
                             let refused: Vec<String> =
                                 self.refused.iter().map(|r| format!("{} {}", r.tool, r.subject)).collect();
-                            self.note(crate::persist::note_refused(left.as_deref(), &refused));
+                            self.note(crate::persist::note_refused(left.as_deref(), &refused, nobody));
                         }
                         apart = true;
                         continue;
                     }
                     // Sent back to no avail while what is left waits for the person: nothing else can be done.
                     if endless && waits_on_person {
-                        out.unfinished = Some(crate::persist::why_waiting(self.refused.len()));
-                        events.notice(&format!("The turn ends: {}.", crate::persist::why_waiting(self.refused.len())));
+                        out.unfinished = Some(crate::persist::why_waiting(self.refused.len(), nobody));
+                        events.notice(&format!("The turn ends: {}.", crate::persist::why_waiting(self.refused.len(), nobody)));
                         out.refused = std::mem::take(&mut self.refused);
                         return Ok(out);
                     }
@@ -2361,14 +2367,14 @@ impl Agent {
         let (n, wait) = recovery.next(writes, self.gateway.retry_delay);
         if !wait.is_zero() {
             events.notice(&format!(
-                "Recovery {n} in a row with no file written between: the run waits {} s first (Stop or Ctrl+C ends it).",
+                "Recovery {n} in a row with no file written between: the task waits {} s first (Stop or Ctrl+C ends it).",
                 wait.as_secs_f64().ceil() as u64
             ));
             tokio::time::sleep(wait).await;
         }
         let said = why.strip_prefix("you ").map_or_else(|| why.to_string(), |w| format!("the model {w}"));
         events.notice(&format!(
-            "The run goes on until the work is done: {said}. The model's context is started afresh with the task, the plan and the files written, and it is told to go another way."
+            "The task goes on until the work is done: {said}. The model's context is started afresh with the task, the plan and the files written, and it is told to go another way."
         ));
         self.restart_context(asked, wrote, why, advice);
     }
@@ -2450,7 +2456,7 @@ impl Agent {
             self.notes.push(false);
         }
         let refused: Vec<String> = self.refused.iter().map(|r| format!("{} {}", r.tool, r.subject)).collect();
-        self.note(crate::persist::afresh(why, advice, &files, &plan_text, &refused));
+        self.note(crate::persist::afresh(why, advice, &files, &plan_text, &refused, self.gateway.is_unattended()));
     }
 
     /// The lines of files a step read (each file as the workspace names it, and as the model named it), and whether
@@ -2839,9 +2845,14 @@ impl Agent {
                         Err(self.policy.secret_refusal(said.name, said.subject).unwrap_or_default())
                     }
                     None => Err(format!(
-                        "This run cannot ask, and {} asks in {} mode: it was not run. Say what you would have done; the person can run again with --mode auto-edit (edits) or --mode yolo (commands too).",
+                        "This run cannot ask, and {} asks in {} mode: it was not run. Say what you would have done; {}.",
                         said.name,
-                        self.policy.mode().name()
+                        self.policy.mode().name(),
+                        if self.gateway.is_unattended() {
+                            "the person can run again with --mode auto-edit (edits) or --mode yolo (commands too)"
+                        } else {
+                            "the person can allow it or change the mode in this chat, and you can ask them in a plain question"
+                        }
                     )),
                 }
             }

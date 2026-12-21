@@ -94,15 +94,17 @@ async fn a_chat_is_not_sent_back_and_off_is_off() {
 }
 
 #[tokio::test]
-async fn in_a_chat_a_model_that_will_not_go_on_is_sent_back_five_times_and_the_turn_says_why() {
-    let mut answers = vec![plan(), write(2, "a.txt")];
-    answers.extend((0..8).map(|_| say("I will carry on with b.txt next.")));
+async fn in_a_chat_a_real_question_for_the_person_ends_the_turn_as_a_question_waiting_for_them() {
+    let answers = vec![
+        plan(),
+        write(2, "a.txt"),
+        say("a.txt is made. Should b.txt be named b.txt or c.txt?"),
+        say("The plan is open on b.txt. Should it be named b.txt or c.txt?"),
+    ];
     let (out, reqs, _d) = run_as(Some(true), false, answers).await;
-    let why = out.unfinished.expect("it says why");
-    assert!(why.starts_with("stopped because the model ended its turn 5 times in a row"), "{why}");
-    assert!(why.contains("Make b.txt"), "it says what is left: {why}");
-    // The plan, a write, the answer (the plan keeper's own send-back), five answers sent back, and the sixth ends it.
-    assert_eq!(reqs.len(), 3 + 6, "{}", reqs.len());
+    assert!(out.unfinished.is_none() && !out.blocked, "{out:?}");
+    assert!(out.answer.ends_with("b.txt or c.txt?"), "{}", out.answer);
+    assert!(reqs.len() <= 4, "{}", reqs.len());
 }
 
 #[tokio::test]
