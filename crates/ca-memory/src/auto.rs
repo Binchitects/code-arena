@@ -281,7 +281,8 @@ pub fn save(root: &Path, entries: &[Entry]) -> Vec<(Entry, String)> {
         if known.iter().any(|k| same(&e.text, k)) {
             continue;
         }
-        let Ok(p) = project::prepare(root, Some(&name), &e.section, &bullet, false) else { continue };
+        let stamp = project::Stamp { today: chrono::Local::now().date_naive(), add: false };
+        let Ok(p) = project::prepare_on(root, Some(&name), &e.section, &bullet, false, Some(stamp)) else { continue };
         if p.after.len() > FILE_CAP {
             continue;
         }
@@ -297,6 +298,14 @@ pub fn save(root: &Path, entries: &[Entry]) -> Vec<(Entry, String)> {
         total = (total + p.after.len()).saturating_sub(before);
         known.push(e.text.clone());
         kept.push((e.clone(), name));
+    }
+    // The index in MEMORY.md, when it has one, follows the files.
+    if !kept.is_empty() {
+        let main = folder.join(project::MAIN);
+        let now = std::fs::read_to_string(&main).ok();
+        if let Some(index) = crate::typed::refreshed(&folder, now.as_deref(), false) {
+            let _ = std::fs::write(&main, index);
+        }
     }
     kept
 }

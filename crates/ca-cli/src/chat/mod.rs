@@ -569,7 +569,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         let auto_commit = app.settings.bool(&ca_settings::schema::AUTO_COMMIT);
         let dirty_before = if auto_commit { crate::commit::dirty(&p).await } else { vec![] };
         p.memory.end_capture();
-        p.memory.set_project_memory(app.settings.bool(&ca_settings::schema::PROJECT_MEMORY));
+        crate::ide_memory::apply(&p.memory, &app.settings, p.agent.window.size);
         session::begin_message_turn(&mut p, ui, &message).await;
         // A turn while a goal is worked on takes no more steps than its budget left; any other runs until it ends.
         crate::goals::budget_turn(&mut p);

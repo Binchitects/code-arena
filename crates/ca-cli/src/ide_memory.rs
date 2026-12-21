@@ -36,6 +36,7 @@ impl Area for Here {
     /// The model is the turn's: a capture of the turn before ends.
     async fn before_turn(ctx: &mut Ctx<'_>, _message: &str) {
         ctx.p.memory.end_capture();
+        apply(&ctx.p.memory, &ctx.sh.settings, ctx.p.agent.window.size);
     }
 
     /// What the turn taught, kept in `.remember/` in the background, and told in one line.
@@ -117,7 +118,20 @@ pub fn capture_after(
 /// What recall reads of `.remember/` follows the setting `memory.project`, as the prompt's part does. The list the view
 /// shows is the memory's own: what Arena answered after the start is in it when the view is next opened.
 fn follow_setting(sh: &Shared) {
-    sh.memory.set_project_memory(sh.settings.bool(&ca_settings::schema::PROJECT_MEMORY));
+    apply(&sh.memory, &sh.settings, sh.memory.limits().window_tokens);
+}
+
+/// What the settings say of memory, given to the memory: whether `.remember/` is read, and how much the prompt and each
+/// message may carry (within what the model's window of `window_tokens` allows; 0 when it is not known).
+pub fn apply(memory: &ca_memory::Memory, settings: &ca_settings::Settings, window_tokens: u64) {
+    memory.set_project_memory(settings.bool(&ca_settings::schema::PROJECT_MEMORY));
+    let size = |v: i64, default: usize| usize::try_from(v).unwrap_or(default);
+    memory.set_limits(ca_memory::Limits {
+        index_chars: size(settings.integer(&ca_settings::schema::MEMORY_INDEX_CHARS), ca_memory::project::PROMPT_CHARS),
+        recall_chars: size(settings.integer(&ca_settings::schema::MEMORY_RECALL_CHARS), 1_500),
+        recall_count: size(settings.integer(&ca_settings::schema::MEMORY_RECALL_COUNT), 5),
+        window_tokens,
+    });
 }
 
 /// The `memory` reply.

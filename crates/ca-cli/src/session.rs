@@ -2214,7 +2214,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
             ui.say(&ui.dim(&s));
         }
         let project_memory = app.settings.bool(&schema::PROJECT_MEMORY) && !crate::bench::on();
-        if project_memory { format!("{block}{}", ca_memory::project::for_prompt(&memory.root)) } else { block }
+        crate::ide_memory::apply(&memory, &app.settings, window.size);
+        if project_memory { format!("{block}{}", memory.project_prompt()) } else { block }
     };
     let env = Environment {
         os: std::env::consts::OS.into(),

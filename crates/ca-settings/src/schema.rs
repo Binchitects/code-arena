@@ -442,6 +442,40 @@ pub static PROJECT_MEMORY: Setting = Setting {
     section: "Memory",
 };
 
+// --- Memory v2: how much of the memory the prompt and each message may carry ---------------------------------------
+
+pub static MEMORY_INDEX_CHARS: Setting = Setting {
+    key: "memory.indexChars",
+    kind: Kind::Integer { min: 1_000, max: 60_000 },
+    default: "12000",
+    description: "The most characters of the project's .remember/MEMORY.md (its generated index of topic files first, then its prose) the prompt carries at a session's start. A smaller window takes at most a share of itself: the lower of this and a tenth of the window.",
+    scope: Scope::User,
+    env: None,
+    section: "Memory",
+};
+
+pub static MEMORY_RECALL_CHARS: Setting = Setting {
+    key: "memory.recallChars",
+    kind: Kind::Integer { min: 200, max: 20_000 },
+    default: "1500",
+    description: "The most characters of remembered text that come with one message of yours. On a small window it is at most 1% of the window's characters (a 16,384-token window takes about 570), never less than 400.",
+    scope: Scope::User,
+    env: None,
+    section: "Memory",
+};
+
+pub static MEMORY_RECALL_COUNT: Setting = Setting {
+    key: "memory.recallCount",
+    kind: Kind::Integer { min: 1, max: 20 },
+    default: "5",
+    description: "The most memory lines that come with one message of yours (the sections of .remember/ are at most this many, up to 3).",
+    scope: Scope::User,
+    env: None,
+    section: "Memory",
+};
+
+// --- end of Memory v2 -----------------------------------------------------------------------------------------------
+
 pub static EDITOR_SHARE_CONTEXT: Setting = Setting {
     key: "editor.shareContext",
     kind: Kind::Bool,
@@ -789,6 +823,9 @@ pub static ALL: &[&Setting] = &[
     &SYNC_CHATS,
     &ARENA_PROJECT,
     &PROJECT_MEMORY,
+    &MEMORY_INDEX_CHARS,
+    &MEMORY_RECALL_CHARS,
+    &MEMORY_RECALL_COUNT,
     &EDITOR_SHARE_CONTEXT,
     &BUILTIN_SKILLS,
     &PLAN_SECOND_READING,

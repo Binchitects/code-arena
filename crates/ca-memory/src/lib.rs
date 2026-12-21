@@ -5,10 +5,12 @@
 //! repository (`.remember/`). An Arena that denies the person `feature.memory` gets nothing remembered or recalled.
 
 pub mod auto;
+pub mod guard;
 pub mod keys;
 pub mod local;
 pub mod project;
 mod tools;
+pub mod typed;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -65,6 +67,8 @@ struct State {
     project: bool,
     /// How long the last per-message recall took.
     took: Option<Duration>,
+    /// What the settings and the window allow (`memory.indexChars`, `memory.recallChars`, `memory.recallCount`).
+    limits: Limits,
 }
 
 impl Default for State {
@@ -77,7 +81,44 @@ impl Default for State {
             given_text: Vec::new(),
             project: true,
             took: None,
+            limits: Limits::default(),
         }
+    }
+}
+
+/// How much memory the prompt and each message may carry: the settings, and the model's window (in tokens; 0 while it
+/// is not known, when the settings stand as they are).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub index_chars: usize,
+    pub recall_chars: usize,
+    pub recall_count: usize,
+    pub window_tokens: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits { index_chars: project::PROMPT_CHARS, recall_chars: 1_500, recall_count: 5, window_tokens: 0 }
+    }
+}
+
+/// The characters one token of a window is taken to be, for the shares below (as the window's own estimate).
+const CHARS_PER_TOKEN: f64 = 3.5;
+
+impl Limits {
+    /// A share (in thousandths) of the window, in characters.
+    fn share(&self, per_thousand: u64) -> usize {
+        (self.window_tokens as f64 * CHARS_PER_TOKEN * per_thousand as f64 / 1_000.0) as usize
+    }
+
+    /// What MEMORY.md may give the prompt: the setting, and at most a tenth of the window (never under 2,000).
+    pub fn index(&self) -> usize {
+        if self.window_tokens == 0 { self.index_chars } else { self.index_chars.min(self.share(100)).max(2_000) }
+    }
+
+    /// What one message's recall may carry: the setting, and at most 1% of the window (never under 400).
+    pub fn recall(&self) -> usize {
+        if self.window_tokens == 0 { self.recall_chars } else { self.recall_chars.min(self.share(10)).max(400) }
     }
 }
 
@@ -158,6 +199,22 @@ impl Memory {
     /// Whether the project's `.remember/` is on (the setting `memory.project`).
     pub fn project_memory(&self) -> bool {
         self.state.lock().map(|s| s.project).unwrap_or(false)
+    }
+
+    /// Sets what the settings and the window allow (the three memory settings, and the window in tokens).
+    pub fn set_limits(&self, limits: Limits) {
+        if let Ok(mut s) = self.state.lock() {
+            s.limits = limits;
+        }
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.state.lock().map(|s| s.limits).unwrap_or_default()
+    }
+
+    /// The prompt's part for the project's `.remember/`, within what the settings and the window allow.
+    pub fn project_prompt(&self) -> String {
+        project::for_prompt_at(&self.root, chrono::Local::now().date_naive(), self.limits().index())
     }
 
     pub fn online(&self) -> bool {
@@ -560,3 +617,5 @@ async fn fetch(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_typed;
