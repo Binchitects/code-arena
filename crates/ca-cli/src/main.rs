@@ -18,6 +18,7 @@ mod ide_agents;
 mod ide_arena;
 mod ide_attach;
 mod ide_automation;
+mod ide_backlog;
 mod ide_banners;
 mod ide_browser;
 mod ide_chat;
@@ -44,7 +45,6 @@ mod ide_memory;
 mod ide_metrics;
 mod ide_notebook;
 mod ide_places;
-mod ide_backlog;
 mod ide_plan;
 #[cfg(test)]
 mod ide_probe;

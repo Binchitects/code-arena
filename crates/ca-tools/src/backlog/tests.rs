@@ -8,9 +8,13 @@ const DAY: i64 = 24 * 3600;
 fn fake(start: i64) -> (Arc<AtomicI64>, Clock, Pause) {
     let now = Arc::new(AtomicI64::new(start));
     let (c, p) = (now.clone(), now.clone());
-    (now, Arc::new(move || c.load(Ordering::SeqCst)), Arc::new(move || {
-        p.fetch_add(1, Ordering::SeqCst);
-    }))
+    (
+        now,
+        Arc::new(move || c.load(Ordering::SeqCst)),
+        Arc::new(move || {
+            p.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
 }
 
 fn yielding() -> Pause {
@@ -101,7 +105,10 @@ fn a_week_after_it_is_done_a_task_is_dropped_when_read() {
     let dir = tempfile::tempdir().expect("temp");
     let (s, now) = store(dir.path(), "l", 1_000_000);
     s.change(|f, at| {
-        f.add(&[json!({"subject": "old"}), json!({"subject": "new"}), json!({"subject": "open", "blockedBy": [1]})], at)?;
+        f.add(
+            &[json!({"subject": "old"}), json!({"subject": "new"}), json!({"subject": "open", "blockedBy": [1]})],
+            at,
+        )?;
         f.update(&json!({"id": 1, "status": "completed"}), at)?;
         Ok(())
     })
@@ -232,7 +239,11 @@ async fn call(ctx: &Context, args: Value) -> Output {
 async fn the_tool_adds_updates_lists_gets_and_removes() {
     let (dir, mut ctx) = crate::testing::context();
     ctx.backlog = handle_in(dir.path(), "t");
-    let o = call(&ctx, json!({"op": "add", "tasks": [{"subject": "parse"}, {"subject": "test", "blockedBy": [1], "owner": "ann"}]})).await;
+    let o = call(
+        &ctx,
+        json!({"op": "add", "tasks": [{"subject": "parse"}, {"subject": "test", "blockedBy": [1], "owner": "ann"}]}),
+    )
+    .await;
     assert!(!o.is_error && o.text.contains("#1 parse") && o.text.contains("2 open of 2"), "{}", o.text);
     // A call with the tasks as a string of JSON is read as the list.
     let o = call(&ctx, json!({"op": "add", "tasks": "[{\"subject\": \"docs\"}]"})).await;
@@ -252,7 +263,13 @@ async fn the_tool_adds_updates_lists_gets_and_removes() {
     assert!(o.text.contains("Notes: started"), "{}", o.text);
     let o = call(&ctx, json!({"op": "remove", "id": 3})).await;
     assert!(o.text.contains("Removed #3 docs") && o.text.contains("2 open of 2"), "{}", o.text);
-    for bad in [json!({"op": "nonsense"}), json!({}), json!({"op": "get", "id": 9}), json!({"op": "add"}), json!({"op": "list", "status": "x"})] {
+    for bad in [
+        json!({"op": "nonsense"}),
+        json!({}),
+        json!({"op": "get", "id": 9}),
+        json!({"op": "add"}),
+        json!({"op": "list", "status": "x"}),
+    ] {
         assert!(call(&ctx, bad).await.is_error);
     }
 }
@@ -301,7 +318,8 @@ async fn the_tool_reads_and_writes_in_plan_mode_and_is_a_reading_tool() {
 async fn a_listing_fits_the_window_the_call_runs_in() {
     let (dir, mut ctx) = crate::testing::context();
     ctx.backlog = handle_in(dir.path(), "big");
-    let items: Vec<Value> = (0..50).map(|i| json!({"subject": format!("task number {i} {}", "x".repeat(150))})).collect();
+    let items: Vec<Value> =
+        (0..50).map(|i| json!({"subject": format!("task number {i} {}", "x".repeat(150))})).collect();
     call(&ctx, json!({"op": "add", "tasks": items})).await;
     for (result_chars, least, most) in [(3_000, 1_200, 1_550), (16_000, 7_500, 8_050), (200_000, 7_500, 8_050)] {
         ctx.result_chars = result_chars;

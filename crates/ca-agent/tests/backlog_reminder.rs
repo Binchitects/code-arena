@@ -28,7 +28,12 @@ fn script() -> Vec<String> {
 }
 
 /// The requests (by step) that end with a note starting `start`.
-async fn reminded(tools: Vec<Arc<dyn Tool>>, owner: Option<ca_tools::Owner>, start: &str, answers: Vec<String>) -> Vec<usize> {
+async fn reminded(
+    tools: Vec<Arc<dyn Tool>>,
+    owner: Option<ca_tools::Owner>,
+    start: &str,
+    answers: Vec<String>,
+) -> Vec<usize> {
     let dir = tempfile::tempdir().expect("temp");
     std::fs::write(dir.path().join("notes.txt"), "the answer is 42\n").expect("write");
     let (server, seen) = model(answers, "summary").await;
@@ -92,12 +97,8 @@ async fn no_backlog_reminder_where_the_plan_has_steps_or_there_is_no_tool_or_it_
     // A task left by an earlier session, the model without the tool.
     let dir = tempfile::tempdir().expect("temp");
     std::fs::write(dir.path().join("notes.txt"), "x\n").expect("write");
-    let store = ca_tools::backlog::Store::new(
-        dir.path(),
-        "s-test",
-        Arc::new(|| 1_000),
-        Arc::new(std::thread::yield_now),
-    );
+    let store =
+        ca_tools::backlog::Store::new(dir.path(), "s-test", Arc::new(|| 1_000), Arc::new(std::thread::yield_now));
     store.change(|f, at| f.add(&[json!({"subject": "left"})], at).map(|_| ())).expect("kept");
     let (server, seen) = model(reads(5).into_iter().chain([say("ok")]).collect(), "summary").await;
     let mut ag = agent(&server, dir.path(), file_tools(), ca_agent::Window::default(), Mode::Yolo, "sys");
@@ -139,7 +140,8 @@ fn the_prompt_has_the_backlog_line_while_the_tool_is_there() {
     assert_eq!(with, base, "gone as it came");
     // After the plan's lines; and the plan's lines may come and go around it.
     keep_backlog_line(&mut with, true);
-    let (plan_at, line_at) = (with.find("Task management:").expect("plan lines"), with.find("The backlog tool").expect("line"));
+    let (plan_at, line_at) =
+        (with.find("Task management:").expect("plan lines"), with.find("The backlog tool").expect("line"));
     assert!(plan_at < line_at);
     keep_task_management(&mut with, false);
     assert!(!with.contains("Task management:") && with.contains("The backlog tool"));

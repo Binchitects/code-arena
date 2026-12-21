@@ -2380,10 +2380,10 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     }
     // The backlog: the list is the setting's (or CODE_ARENA_BACKLOG's), else the session's own, so that a resumed
     // session finds it and the sub-agents (copies of this context) share it. Off: the tool is not offered.
-    agent.ctx.backlog.bind(
-        &ws_root,
-        &ca_tools::backlog::list_id(app.settings.string(&schema::BACKLOG_LIST).as_deref(), &session),
-    );
+    agent
+        .ctx
+        .backlog
+        .bind(&ws_root, &ca_tools::backlog::list_id(app.settings.string(&schema::BACKLOG_LIST).as_deref(), &session));
     if !app.settings.bool(&schema::BACKLOG_ENABLED) {
         agent.tools.retain(|t| t.def().name != "backlog");
     }

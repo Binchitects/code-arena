@@ -232,7 +232,9 @@ impl File {
             if let Some(id) = id
                 && self.waits_for(*b, id)
             {
-                return Err(format!("task #{id} cannot wait for #{b}: #{b} already waits for it, which would be a circle"));
+                return Err(format!(
+                    "task #{id} cannot wait for #{b}: #{b} already waits for it, which would be a circle"
+                ));
             }
         }
         Ok(())
@@ -270,11 +272,19 @@ impl File {
             next.tasks.push(Task {
                 id,
                 subject,
-                description: o.get("description").and_then(Value::as_str).map(|s| cut(s, TEXT_CHARS)).unwrap_or_default(),
+                description: o
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(|s| cut(s, TEXT_CHARS))
+                    .unwrap_or_default(),
                 status: PENDING.into(),
                 owner: o.get("owner").and_then(owner_of),
                 blocked_by,
-                active_form: o.get("activeForm").and_then(Value::as_str).map(|s| cut(s, FORM_CHARS)).filter(|s| !s.is_empty()),
+                active_form: o
+                    .get("activeForm")
+                    .and_then(Value::as_str)
+                    .map(|s| cut(s, FORM_CHARS))
+                    .filter(|s| !s.is_empty()),
                 notes: None,
                 created: now,
                 updated: now,
@@ -291,11 +301,8 @@ impl File {
         let was = self.find(id).cloned().ok_or_else(|| format!("there is no task #{id} (backlog list shows them)"))?;
         let mut t = was.clone();
         if let Some(v) = args.get("subject") {
-            t.subject = v
-                .as_str()
-                .map(|s| cut(s, SUBJECT_CHARS))
-                .filter(|s| !s.is_empty())
-                .ok_or("subject cannot be empty")?;
+            t.subject =
+                v.as_str().map(|s| cut(s, SUBJECT_CHARS)).filter(|s| !s.is_empty()).ok_or("subject cannot be empty")?;
         }
         if let Some(v) = args.get("description").and_then(Value::as_str) {
             t.description = cut(v, TEXT_CHARS);
@@ -484,8 +491,9 @@ impl Store {
     pub fn read(&self) -> Result<File, String> {
         let mut f = match std::fs::read_to_string(self.path()) {
             Ok(text) => {
-                let f: File = serde_json::from_str(&text)
-                    .map_err(|e| format!("the backlog file {} is not read: {e} (it is left as it is)", self.path().display()))?;
+                let f: File = serde_json::from_str(&text).map_err(|e| {
+                    format!("the backlog file {} is not read: {e} (it is left as it is)", self.path().display())
+                })?;
                 if f.version != 1 {
                     return Err(format!(
                         "the backlog file {} is of version {}, which this program does not know (it is left as it is)",
@@ -517,7 +525,9 @@ impl Store {
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     // A lock with no time in it was just made (its writer has not written yet): waited for a good
                     // while before it is taken for a dead writer's.
-                    let at = std::fs::read_to_string(&path).ok().and_then(|s| s.split_whitespace().nth(1)?.parse::<i64>().ok());
+                    let at = std::fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|s| s.split_whitespace().nth(1)?.parse::<i64>().ok());
                     let stale = match at {
                         Some(at) => (self.clock)().saturating_sub(at) > STALE_LOCK,
                         None => attempt >= self.tries / 2,
@@ -535,7 +545,12 @@ impl Store {
 
     /// Moves a dead writer's lock away by a name of ours, so that of several waiters one does; whether this one did.
     fn take_over(&self, path: &Path) -> bool {
-        let aside = self.dir.join(format!("{}.lock.stale-{}-{}", self.list, std::process::id(), TOKENS.fetch_add(1, Ordering::Relaxed)));
+        let aside = self.dir.join(format!(
+            "{}.lock.stale-{}-{}",
+            self.list,
+            std::process::id(),
+            TOKENS.fetch_add(1, Ordering::Relaxed)
+        ));
         if std::fs::rename(path, &aside).is_err() {
             return false;
         }
@@ -560,7 +575,12 @@ impl Store {
         let out = f(&mut file, now)?;
         if file != before {
             let text = serde_json::to_string_pretty(&file).map_err(|e| format!("the backlog is not written: {e}"))?;
-            let tmp = self.dir.join(format!("{}.json.{}-{}.tmp", self.list, std::process::id(), TOKENS.fetch_add(1, Ordering::Relaxed)));
+            let tmp = self.dir.join(format!(
+                "{}.json.{}-{}.tmp",
+                self.list,
+                std::process::id(),
+                TOKENS.fetch_add(1, Ordering::Relaxed)
+            ));
             std::fs::write(&tmp, text).map_err(|e| format!("the backlog is not written: {e}"))?;
             if let Err(e) = std::fs::rename(&tmp, self.path()) {
                 let _ = std::fs::remove_file(&tmp);
@@ -656,7 +676,8 @@ pub struct Summary {
 }
 
 fn summary_of(f: &File) -> Option<Summary> {
-    let open: Vec<(u64, String, String)> = f.open().iter().map(|t| (t.id, t.status.clone(), t.subject.clone())).collect();
+    let open: Vec<(u64, String, String)> =
+        f.open().iter().map(|t| (t.id, t.status.clone(), t.subject.clone())).collect();
     (!open.is_empty()).then(|| Summary { total: f.tasks.len(), done: f.tasks.len() - open.len(), open })
 }
 
@@ -795,7 +816,10 @@ impl Tool for BacklogTool {
                 let which: Vec<&Task> = f
                     .tasks
                     .iter()
-                    .filter(|t| status.is_none_or(|s| t.status == s) && owner.as_ref().is_none_or(|o| t.owner.as_ref() == Some(o)))
+                    .filter(|t| {
+                        status.is_none_or(|s| t.status == s)
+                            && owner.as_ref().is_none_or(|o| t.owner.as_ref() == Some(o))
+                    })
                     .collect();
                 Ok(listing(&f, &which, most))
             }),

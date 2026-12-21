@@ -11,7 +11,9 @@ pub(crate) fn said(handle: &ca_tools::backlog::Handle, root: &std::path::Path) -
         Err(e) => json!({"type": "backlog", "error": e}),
         Ok((list, f)) => {
             let mut tasks: Vec<&ca_tools::backlog::Task> = f.tasks.iter().collect();
-            tasks.sort_by_key(|t| (t.status != ca_tools::backlog::IN_PROGRESS, t.status == ca_tools::backlog::COMPLETED, t.id));
+            tasks.sort_by_key(|t| {
+                (t.status != ca_tools::backlog::IN_PROGRESS, t.status == ca_tools::backlog::COMPLETED, t.id)
+            });
             let open = f.tasks.iter().filter(|t| t.status != ca_tools::backlog::COMPLETED).count();
             let named: Vec<Value> = tasks
                 .iter()
@@ -36,11 +38,21 @@ mod tests {
         h.bind(dir.path(), "s-1");
         h.set_clock(Arc::new(|| 1_000));
         let empty = said(&h, dir.path());
-        assert_eq!((empty["type"].as_str(), empty["open"].as_u64(), empty["total"].as_u64()), (Some("backlog"), Some(0), Some(0)));
+        assert_eq!(
+            (empty["type"].as_str(), empty["open"].as_u64(), empty["total"].as_u64()),
+            (Some("backlog"), Some(0), Some(0))
+        );
         assert_eq!(empty["list"], "s-1");
         h.store(dir.path())
             .change(|f, at| {
-                f.add(&[json!({"subject": "a"}), json!({"subject": "b", "owner": "ann", "blockedBy": [1]}), json!({"subject": "c"})], at)?;
+                f.add(
+                    &[
+                        json!({"subject": "a"}),
+                        json!({"subject": "b", "owner": "ann", "blockedBy": [1]}),
+                        json!({"subject": "c"}),
+                    ],
+                    at,
+                )?;
                 f.update(&json!({"id": 3, "status": "in_progress"}), at)?;
                 f.update(&json!({"id": 1, "status": "completed"}), at)?;
                 Ok(())
