@@ -895,9 +895,21 @@ impl Tool for PlanTool {
 
     async fn run(&self, args: Value, ctx: &Context) -> Output {
         let book = &ctx.plan;
+        // The person's edit of the file, not yet read: taken first, so this call is made on it and does not write over it.
+        let edited = match book.file().map(|f| f.reload_if_changed(book)) {
+            Some(Ok(Some(words))) => Some(format!("The person edited the plan's file; it is read: {words}")),
+            Some(Err(e)) => Some(format!(
+                "The person edited the plan's file, and it cannot be read ({e}). Their version is kept beside it as NAME.edited.md."
+            )),
+            _ => None,
+        };
         let empty = args.as_object().is_none_or(|o| o.is_empty());
         if empty {
-            return Output::ok(book.get().text_within(RESULT_CHARS));
+            let mut text = book.get().text_within(RESULT_CHARS);
+            if let Some(e) = &edited {
+                text.push_str(&format!("\n{e}"));
+            }
+            return Output::ok(text);
         }
         let root = ctx.workspace.root().to_path_buf();
         let is_cmd = move |c: &str| is_command(c, &root);
@@ -922,6 +934,9 @@ impl Tool for PlanTool {
                     }
                     text.push_str("\nThe person reviews it now (approve, change a step, another way, reject): end your answer here, saying what the plan does and what you would like them to look at.");
                 }
+                if let Some(e) = &edited {
+                    text.push_str(&format!("\n{e}"));
+                }
                 Output::ok(text)
             }
             // Nothing changed: the plan as it stands goes with why, so the next call starts from it.
@@ -937,6 +952,8 @@ impl Tool for PlanTool {
     }
 }
 
+#[cfg(test)]
+mod file_fix_tests;
 #[cfg(test)]
 mod file_tests;
 #[cfg(test)]

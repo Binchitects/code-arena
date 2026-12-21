@@ -71,9 +71,6 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-agent/tests/usage_labels.rs", "std::env::var_os(LOG)"),
     ("ca-cli/tests/first_request.rs", "std::env::var(\"PATH\")"),
     ("ca-cli/tests/first_request.rs", "std::env::var(\"FIRST_REQUEST_OUT\")"),
-    // `/plan edit` opens the plan's file in the editor the person's shell names: the system's business, not a setting.
-    ("ca-cli/src/plan_file.rs", "std::env::var(\"VISUAL\")"),
-    ("ca-cli/src/plan_file.rs", "std::env::var(\"EDITOR\")"),
 ];
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {

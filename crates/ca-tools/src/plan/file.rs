@@ -552,6 +552,11 @@ pub fn is_plan_path(rel: &str) -> bool {
     })
 }
 
+/// The file's text without its `updated:` line: what tells a changed file from a rewritten one.
+fn without_time(text: &str) -> String {
+    text.lines().filter(|l| !l.starts_with("updated:")).collect::<Vec<_>>().join("\n")
+}
+
 /// A short, stable hash of text (FNV-1a), to tell whether the file changed.
 pub fn hash(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
@@ -615,31 +620,22 @@ impl PlanFile {
         self.state().error.clone()
     }
 
-    fn session_of(&self, path: &Path) -> Option<String> {
-        use std::io::Read;
-        let mut head = String::new();
-        std::fs::File::open(path).ok()?.take(4096).read_to_string(&mut head).ok()?;
-        head.lines().find_map(|l| l.strip_prefix("session:").map(|s| s.trim().to_string()))
-    }
-
-    /// The file for a plan with no file yet: its title's slug, with the session's name when another session's file
-    /// has it already.
+    /// The file for a plan with no file yet: its title's slug; a name that is taken (by another session's plan, an
+    /// earlier plan of this one, or a file the person wrote) gets the session's name, then a number. A file that is
+    /// there is never taken: it is whoever's, and is read as it is by nobody but its own plan.
     fn choose(&self, plan: &Plan) -> String {
         let base = slug(&plan.title);
-        let mine = |rel: &str| -> bool {
-            let path = self.root.join(rel);
-            !path.exists() || self.session_of(&path).is_none_or(|s| s == self.session || s.is_empty())
-        };
+        let free = |rel: &str| !self.root.join(rel).exists();
         let first = format!("{DIR}/{base}.md");
-        if mine(&first) {
+        if free(&first) {
             return first;
         }
         let who: String = self.session.chars().filter(char::is_ascii_alphanumeric).take(8).collect();
         let second = format!("{DIR}/{base}-{}.md", if who.is_empty() { "2".to_string() } else { who });
-        if mine(&second) {
+        if free(&second) {
             return second;
         }
-        (2..100).map(|n| format!("{DIR}/{base}-{n}.md")).find(|r| mine(r)).unwrap_or(second)
+        (2..1000).map(|n| format!("{DIR}/{base}-{n}.md")).find(|r| free(r)).unwrap_or(second)
     }
 
     /// Writes the plan after a change, and says its file in `plan.file`. Nothing is written for an empty plan; a
@@ -647,12 +643,19 @@ impl PlanFile {
     /// When the person edited the file and has not reloaded it, their version is kept beside it as `<name>.edited.md`.
     pub fn sync(&self, plan: &mut Plan) {
         if plan.is_empty() {
+            // A plan cleared or rejected: its file stays for the person to keep, and the next plan gets a file of
+            // its own.
+            *self.state() = State::default();
             return;
         }
         let rel = {
             let mut st = self.state();
-            if st.rel.is_none() {
-                st.rel = plan.file.clone().filter(|f| is_plan_path(f));
+            // A plan with another file than the one kept (loaded from the store): that file's, not written yet by us.
+            match plan.file.clone().filter(|f| is_plan_path(f)) {
+                Some(f) if st.rel.as_deref() != Some(f.as_str()) => *st = State { rel: Some(f), ..State::default() },
+                // A new plan after one was cleared or replaced (it has no file yet): a file of its own.
+                None if st.rel.is_some() => *st = State::default(),
+                _ => {}
             }
             st.rel.clone()
         };
@@ -688,13 +691,26 @@ impl PlanFile {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        // The person's edit, not yet applied: kept before it is written over.
+        // The person's edit, not yet applied (or a file of an earlier session this process has not read): kept
+        // beside it, a copy for each, before it is written over.
         let last = self.state().hash;
-        if let (Some(last), Ok(now)) = (last, std::fs::read_to_string(path))
-            && hash(&now) != last
+        if let Ok(now) = std::fs::read_to_string(path)
+            && last.is_none_or(|l| hash(&now) != l)
+            && without_time(&now) != without_time(text)
         {
-            let kept = path.with_extension("edited.md");
-            let _ = std::fs::write(kept, now);
+            let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("plan");
+            let kept = (1..1000)
+                .map(|n| {
+                    path.with_file_name(if n == 1 {
+                        format!("{name}.edited.md")
+                    } else {
+                        format!("{name}.edited-{n}.md")
+                    })
+                })
+                .find(|p| !p.exists());
+            if let Some(kept) = kept {
+                let _ = std::fs::write(kept, now);
+            }
         }
         let tmp = path.with_extension(format!("md.{}.tmp", std::process::id()));
         if let Err(e) = std::fs::write(&tmp, text) {
@@ -773,7 +789,19 @@ impl PlanFile {
         if plan.is_empty() {
             return Err("There is no plan.".into());
         }
-        if self.path().is_none_or(|p| !p.exists()) {
+        // The plan's own file, when it has one (a plan of an earlier session): what is in it is the person's, and is
+        // read before anything is written over it.
+        if self.rel().is_none()
+            && let Some(f) = plan.file.clone().filter(|f| is_plan_path(f))
+        {
+            self.state().rel = Some(f);
+        }
+        if self.path().is_some_and(|p| p.exists()) {
+            if self.state().hash.is_none() {
+                // A file that does not read stays as it is: the person mends it, and a write keeps a copy.
+                let _ = self.reload(book);
+            }
+        } else {
             self.sync(&mut plan);
             if let Some(e) = self.error() {
                 return Err(format!("The plan's file cannot be written: {e}"));

@@ -23,11 +23,12 @@ fn book(dir: &std::path::Path) -> PlanBook {
 }
 
 #[test]
-fn the_editor_is_the_visual_one_first_with_its_arguments() {
-    assert_eq!(editor_command(Some("code --wait"), Some("vi")), Some(("code".into(), vec!["--wait".into()])));
-    assert_eq!(editor_command(Some("  "), Some("vi")), Some(("vi".into(), vec![])));
-    assert_eq!(editor_command(None, None), None);
-    assert_eq!(editor_command(Some(""), Some("")), None);
+fn edit_says_where_the_file_is_and_starts_nothing() {
+    let dir = tempfile::tempdir().expect("dir");
+    let b = book(dir.path());
+    b.set(plan());
+    let said = edit(&b).expect("edit");
+    assert!(said.contains("fix-the-thing.md") && said.contains("/plan reload"), "{said}");
 }
 
 #[test]

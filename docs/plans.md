@@ -45,9 +45,8 @@ has the session's in it.
 
 ## Editing
 
-- Terminal chat: `/plan edit` opens the file in your editor (`VISUAL`, then `EDITOR`; `code --wait` works) and
-  reads it back when the editor ends. Without an editor it says the path. `/plan reload` reads the file again after
-  you saved it elsewhere.
+- Terminal chat: `/plan edit` writes the file if need be and says its path; no editor is started from the chat
+  (it holds the terminal), so open the file yourself, then `/plan reload` reads it.
 - IDE: the message `plan_open` answers `plan_open{file, path}` (the file below the folder with `/`, and its path on
   this system); the IDE opens it in its own editor and says `plan_reload` when it is saved, answered by
   `plan_reload{text | error}`.
@@ -72,7 +71,7 @@ The plan is changed by what you wrote, as your change:
 After a reload the file is written again in order, so its formatting is the plan's.
 
 When the plan changes while you have edited the file and not reloaded it, the plan's change is written over the file
-and your version is kept beside it as `NAME.edited.md` (one copy, the last).
+and your version is kept beside it as `NAME.edited.md` (numbered copies: `NAME.edited.md`, `NAME.edited-2.md`, ...).
 
 ## What the model reads
 

@@ -241,11 +241,11 @@ fn another_sessions_file_of_the_same_name_is_not_taken() {
     let (one, two) = (a.get().file.expect("a"), book.get().file.expect("b"));
     assert_ne!(one, two);
     assert_eq!(two, ".code-arena/plans/make-the-parser-stream-otherodd.md");
-    // The same session again (a new process) takes its own file back.
+    // A plan with no stored file is a new plan, even of the same session: it never takes a file that is there.
     let again = PlanBook::default();
     again.keep_file(Arc::new(PlanFile::new(dir.path(), "sess-1", clock())));
     again.set(rich());
-    assert_eq!(again.get().file.as_deref(), Some(one.as_str()));
+    assert_ne!(again.get().file.as_deref(), Some(one.as_str()));
 }
 
 #[test]
