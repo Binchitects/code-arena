@@ -349,6 +349,8 @@ impl Memory {
     pub async fn remember_as_model(&self, person: bool, text: &str, kind: &str) -> Result<(bool, String), String> {
         let (new, place, id) = self.remember_id(person, text, kind).await?;
         // Only what Arena made new: an id it gave back for a memory that was there already is not the model's.
+        // A line kept in the files here has no Arena id: it is noted by its words.
+        let id = id.or_else(|| new.then(|| format!("L:{}", local::id_of(text.trim()))));
         if let (true, Some(id), Ok(mut s)) = (new, id, self.state.lock())
             && !s.made.contains(&id)
         {

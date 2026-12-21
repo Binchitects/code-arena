@@ -202,7 +202,10 @@ fn head_of(path: &Path) -> String {
 /// The index block for the topic files of `.remember/`: a line for each, by path. Empty when there are none.
 pub fn index_lines(folder: &Path) -> Vec<String> {
     let main = folder.join(MAIN);
-    let files: Vec<_> = crate::project::markdown_files(folder).into_iter().filter(|p| *p != main).collect();
+    let files: Vec<_> = crate::project::markdown_files(folder)
+        .into_iter()
+        .filter(|p| *p != main && p.file_name().is_none_or(|n| n != MAIN))
+        .collect();
     let mut out: Vec<String> = Vec::new();
     for f in files.iter().take(MOST_LINES) {
         let rel = f.strip_prefix(folder).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();

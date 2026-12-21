@@ -154,7 +154,7 @@ impl Tool for RememberProject {
         let mut o = Output::ok(format!("Kept in {shown} § {}.", section.trim()));
         // A topic file written: MEMORY.md's index of them follows (when MEMORY.md is there to hold it).
         if name != project::MAIN {
-            let main = file.with_file_name(project::MAIN);
+            let main = self.memory.root.join(project::FOLDER).join(project::MAIN);
             let now = std::fs::read_to_string(&main).ok();
             if let Some(index) = crate::typed::refreshed(&self.memory.root.join(project::FOLDER), now.as_deref(), true)
             {

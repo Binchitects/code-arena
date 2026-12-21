@@ -128,7 +128,8 @@ pub fn markdown_files(folder: &Path) -> Vec<PathBuf> {
 
 /// The topic files: each with its first line, or, when it has front matter, `(type, age): description`.
 fn topics(folder: &Path, main: &Path, today: chrono::NaiveDate) -> Vec<String> {
-    let files: Vec<PathBuf> = markdown_files(folder).into_iter().filter(|p| p != main).collect();
+    let files: Vec<PathBuf> =
+        markdown_files(folder).into_iter().filter(|p| p != main && p.file_name().is_none_or(|n| n != MAIN)).collect();
     files
         .iter()
         .map(|f| {
@@ -166,9 +167,14 @@ fn bullet_text(line: &str) -> Option<&str> {
 /// The lines of a text that are bullets, with their place, leaving the generated index out.
 fn bullet_lines(text: &str) -> Vec<(usize, &str)> {
     let mut inside = false;
+    let mut fenced = false;
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
-        if line.contains(crate::typed::BLOCK_START) {
+        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+            fenced = !fenced;
+        } else if fenced {
+            continue;
+        } else if line.contains(crate::typed::BLOCK_START) {
             inside = true;
         } else if line.contains(crate::typed::BLOCK_END) {
             inside = false;

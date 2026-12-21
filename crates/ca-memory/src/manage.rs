@@ -135,6 +135,19 @@ impl Memory {
         out
     }
 
+    /// Whether the model kept the memory `key` (`L:<hash>`) in this session.
+    fn made_here(&self, key: &str) -> bool {
+        self.state.lock().is_ok_and(|s| s.made.iter().any(|i| i == key))
+    }
+
+    fn note_made(&self, key: &str) {
+        if let Ok(mut s) = self.state.lock()
+            && !s.made.iter().any(|i| i == key)
+        {
+            s.made.push(key.to_string());
+        }
+    }
+
     /// An Arena memory the model may change: one it kept in this session, not pinned and not the company's.
     ///
     /// For the person (`person`): any of their own, pinned or not, but never the company's.
@@ -258,7 +271,7 @@ impl Memory {
             return Err(crate::DENIED.into());
         }
         if id.starts_with("R:") {
-            let change = bullet_change(self, id, Some(text))?;
+            let change = bullet_change(self, id, Some(text), false)?;
             local::write_atomic(&change.file, &change.after).map_err(|e| e.to_string())?;
             return Ok(format!("Updated: {}", cut(&change.old)));
         }
@@ -279,13 +292,20 @@ struct BulletChange {
     old: String,
 }
 
-fn bullet_change(m: &Memory, id: &str, new: Option<&str>) -> Result<BulletChange, String> {
+fn bullet_change(m: &Memory, id: &str, new: Option<&str>, model: bool) -> Result<BulletChange, String> {
     if !m.project_memory() {
         return Err("The project's long memory is off (the setting memory.project): nothing was changed.".into());
     }
     let (file, hash) =
         id.strip_prefix("R:").and_then(|r| r.rsplit_once(':')).ok_or("That is not an id memory_edit list gave.")?;
     let path = project::file_of(&m.root, Some(file)).map_err(|_| CHANGED.to_string())?;
+    // MEMORY.md's prose is the person's (the model's own notes are in the topic files).
+    if model && path.file_name().is_some_and(|n| n == project::MAIN) {
+        return Err(format!(
+            "{} is the person's own text: ask them to change it (they edit it, or use /memory).",
+            project::MAIN
+        ));
+    }
     let text = std::fs::read_to_string(&path).map_err(|_| CHANGED.to_string())?;
     let (mut after, old) = project::replace_bullet_in(&text, hash, new).ok_or_else(|| CHANGED.to_string())?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -372,7 +392,7 @@ impl Tool for MemoryEdit {
         }
         let new = (action == "update").then_some(text);
         if id.starts_with("R:") {
-            return match bullet_change(m, id, new) {
+            return match bullet_change(m, id, new, true) {
                 Ok(change) => {
                     let said = match new {
                         Some(_) => format!("Updated in {}.", ctx.workspace.display(&change.file)),
@@ -384,9 +404,16 @@ impl Tool for MemoryEdit {
             };
         }
         if let Some(hash) = id.strip_prefix("L:") {
+            // A line of a file here is the model's to change only when it kept that line in this session.
+            if !m.made_here(id) {
+                return Output::error(PINNED_OR_OLDER);
+            }
             return match m.files.rewrite_line(hash, new) {
                 Ok(Some((_, old))) => Output::ok(match new {
-                    Some(_) => "Updated on this machine.".to_string(),
+                    Some(t) => {
+                        m.note_made(&format!("L:{}", local::id_of(t)));
+                        "Updated on this machine.".to_string()
+                    }
                     None => format!("Forgot: {}", cut(&old)),
                 }),
                 Ok(None) => Output::error(CHANGED),

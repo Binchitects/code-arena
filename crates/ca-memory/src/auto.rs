@@ -233,7 +233,12 @@ pub fn parse(reply: &str) -> Vec<Entry> {
         let section = section.trim_start_matches('#').trim();
         let section = if section.is_empty() || section.chars().count() > 60 { default_section } else { section };
         let text = cut(text.trim().trim_start_matches(['-', '*']).trim(), ENTRY_CHARS);
-        if text.chars().count() < 8 || secret(&text) || out.iter().any(|e| e.text == text) {
+        if text.chars().count() < 8
+            || secret(&text)
+            || crate::guard::refusal(&text).is_some()
+            || crate::guard::refusal(section).is_some()
+            || out.iter().any(|e| e.text == text)
+        {
             continue;
         }
         out.push(Entry { topic, section: section.to_string(), text });
