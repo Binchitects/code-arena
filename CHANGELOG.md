@@ -15,6 +15,45 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :rocket: Epics and highlights
+
+- **Memory, skills, a backlog and the plan as a file.** The agent can now correct what it remembers, find a skill by
+  meaning, keep a task list with the project that its sub-agents share, and write its plan where you can edit it.
+  What the agent was told before a compaction or a fresh start (the plan file's place, the backlog's open tasks, the
+  skills it loaded) is kept, within a share of the model's window.
+
+### :sparkles: New features & Enhancements
+
+- **Skills.** The `{{parameter}}` places of the 35 built-in skills are filled (they were left as written before): `/debug the
+  cache` fills `problem`. A skill may declare `when_to_use`, `argument-hint`, `disable-model-invocation`,
+  `user-invocable` and `parameters`. The `skill` tool takes `args`, `query` (the five best matches by meaning) and
+  `file`, and says the skill's folder. The skills note in the prompt has a budget that follows the window
+  (`skills.listChars`, 0 = automatic). `code-arena doctor` names a skill unused for 60 days. See docs/skills.md.
+- **Memory.** `.remember/` holds typed topic files with a generated index; recall ranks rare words, recent entries and
+  corrections higher and says each hit's type and age; a `memory_edit` tool lists, updates and forgets the entries the
+  model may change (it keeps the new text before it forgets the old, and a secret or an order is refused);
+  `/memory search|stats|export|import`; the editor's memory items may carry an id, with `memory_search` and
+  `memory_update` messages. See docs/memory.md.
+- **Backlog.** A `backlog` tool and `/backlog`: a longer task list kept in `.code-arena/backlog/NAME.json`, there after a
+  restart and shared with sub-agents (`backlog.enabled`, `backlog.list`, `CODE_ARENA_BACKLOG`). See docs/backlog.md.
+- **The plan as a file.** The plan is kept in `.code-arena/plans/NAME.md`; edit it, or `/plan edit` and `/plan reload`;
+  what you change is taken as yours (`plan.file`).
+- **The VS Code page follows VS Code 1.151's look** (rounded chat box with a round send button, toolbar-like footer,
+  widget menus, drawn dropdowns and checkboxes, the editor's size tokens with fallbacks). Only inside VS Code; the
+  browser page is unchanged.
+- **Gate.** A `feat` suite (a memory correction, a skill found by meaning among seventy, a backlog shared with a
+  sub-agent) and `scripts/quality/run-feat.sh`; a fake VS Code host to look at the page (`web/scripts/vscode-preview`).
+
+### Not in this release
+
+- Memory consolidation of the agent's own captures, forked skills, more hook events, and task views in every face are
+  not built.
+- The VS Code look was checked against the editor's own theme files and style sheet in a fake host, not in VS Code
+  itself; answer text is still not rendered as markdown there.
+- Runs of days are still not proven.
+
 ## v2.2.0 (2026-12-21)
 
 ### :rocket: Epics and highlights
