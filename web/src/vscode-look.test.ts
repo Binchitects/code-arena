@@ -134,6 +134,19 @@ test("the feature panels are the editor's views: section tabs wrap with an under
   assert.match(css, /hc"\] :is\(button:not\([^)]*\.pn-nav button/);
 });
 
+test("the bars stack on the chat input only when there are bars and the input follows; the footer dropdown keeps its chevron", () => {
+  assert.match(css, /\.bars:not\(:empty\) \+ \.box \{\s*border-top-left-radius: 0/);
+  assert.match(css, /\.bars:not\(:has\(\+ \.box\)\) > \.bar:last-child \{\s*border-bottom-left-radius: var\(--vs-lg\)/);
+  assert.doesNotMatch(css, /\n\.bars \+ \.box|\) \.bars \+ \.box/);
+  assert.match(css, /\.status \.pick select:not\([^{]*\{\s*padding-right: 22px;\s*background-image: var\(--vs-chevron\)/);
+});
+
+test("what the browser face shares with the editor's (the state pages' buttons) is only changed under the host's selector", () => {
+  assert.match(css, /\n\.vs-button \{\s*width: 100%;\s*text-align: center;\s*line-height: 18px;/);
+  assert.match(css, /\n\.state-actions \{[^}]*gap: 6px/);
+  assert.match(css, /:root\[data-host="vscode"\] \.vs-button \{\s*line-height: 16px/);
+});
+
 test("no control loses its focus ring, and the scrollbar is the webkit one the host styles", () => {
   assert.doesNotMatch(css, /outline:\s*(?:none|0)\b/);
   assert.match(css, /:focus-visible/);

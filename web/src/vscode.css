@@ -467,6 +467,9 @@
   gap: 0;
   margin-bottom: 0;
 }
+:root[data-host="vscode"] .bars:not(:has(+ .box)) {
+  margin-bottom: 8px;
+}
 :root[data-host="vscode"] .bars > .bar {
   background: var(--vscode-editor-background, var(--panel));
   border: var(--vs-stroke) solid var(--vs-input-edge);
@@ -474,13 +477,18 @@
   font-size: 12px;
 }
 :root[data-host="vscode"] .bars > .bar:first-child {
-  border-radius: var(--vs-lg) var(--vs-lg) 0 0;
+  border-top-left-radius: var(--vs-lg);
+  border-top-right-radius: var(--vs-lg);
+}
+:root[data-host="vscode"] .bars:not(:has(+ .box)) > .bar:last-child {
+  border-bottom-left-radius: var(--vs-lg);
+  border-bottom-right-radius: var(--vs-lg);
 }
 :root[data-host="vscode"] .bars > .bar + .bar,
-:root[data-host="vscode"] .bars + .box {
+:root[data-host="vscode"] .bars:not(:empty) + .box {
   margin-top: calc(-1 * var(--vs-stroke));
 }
-:root[data-host="vscode"] .bars + .box {
+:root[data-host="vscode"] .bars:not(:empty) + .box {
   border-top-left-radius: 0;
   border-top-right-radius: 0;
 }
@@ -535,7 +543,7 @@
   padding: 0 6px;
   border: 0;
   border-radius: var(--vs-sm);
-  background: transparent;
+  background-color: transparent;
   color: var(--vs-icon-fg);
   font-size: inherit;
   line-height: 1;
@@ -552,7 +560,7 @@
 :root[data-host="vscode"] .status :is(button, .pick select):not(:is(.menu, .mm-menu, .mm-fly) *):active:not(:disabled) {
   background-color: var(--vs-toolbar-active);
 }
-:root[data-host="vscode"] .status .pick select {
+:root[data-host="vscode"] .status .pick select:not(:is(.menu, .mm-menu, .mm-fly) *) {
   padding-right: 22px;
   background-image: var(--vs-chevron);
   background-repeat: no-repeat;
@@ -611,8 +619,8 @@
 
 /* High contrast: the theme's contrast borders outline what is otherwise flat (not the rows and icon buttons, which
    show the active border when hovered or focused). The radii stay the editor's. */
-:root[data-host="vscode"][data-theme-kind="hc"] :is(button:not(.quiet, .link, .ring, .tools-line, .bar-line, .ask-row, .pn-icon, .pn-nav button, .pn-tabs button, .pn-group h3 button, .pn-link, .status button:not(:is(.menu, .mm-menu, .mm-fly) *)), .box, .menu, .mm-menu, .card, .user, pre, select),
-:root[data-host="vscode"][data-theme-kind="hcLight"] :is(button:not(.quiet, .link, .ring, .tools-line, .bar-line, .ask-row, .pn-icon, .pn-nav button, .pn-tabs button, .pn-group h3 button, .pn-link, .status button:not(:is(.menu, .mm-menu, .mm-fly) *)), .box, .menu, .mm-menu, .card, .user, pre, select) {
+:root[data-host="vscode"][data-theme-kind="hc"] :is(button:not(.quiet, .link, .ring, .tools-line, .bar-line, .ask-row, .pn-icon, .pn-nav button, .pn-tabs button, .pn-group h3 button, .pn-link, .status button:not(:is(.menu, .mm-menu, .mm-fly) *)), .box, .menu, .mm-menu, .card, pre, select),
+:root[data-host="vscode"][data-theme-kind="hcLight"] :is(button:not(.quiet, .link, .ring, .tools-line, .bar-line, .ask-row, .pn-icon, .pn-nav button, .pn-tabs button, .pn-group h3 button, .pn-link, .status button:not(:is(.menu, .mm-menu, .mm-fly) *)), .box, .menu, .mm-menu, .card, pre, select) {
   border: var(--vs-stroke) solid var(--vscode-contrastBorder, currentColor);
 }
 :root[data-host="vscode"][data-theme-kind="hc"] :is(button, a, select, input):focus-visible,
@@ -682,12 +690,18 @@
   display: flex;
   flex-direction: column;
   align-self: stretch;
-  gap: 8px;
+  gap: 6px;
   margin-top: 4px;
 }
 .vs-button {
   width: 100%;
   text-align: center;
+  line-height: 18px;
+}
+:root[data-host="vscode"] .state-actions {
+  gap: 8px;
+}
+:root[data-host="vscode"] .vs-button {
   line-height: 16px;
 }
 :root[data-host="vscode"] .vs-button.secondary {
