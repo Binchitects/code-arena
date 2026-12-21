@@ -441,6 +441,7 @@ pub struct Store {
     list: String,
     clock: Clock,
     pause: Pause,
+    tries: u32,
 }
 
 static TOKENS: AtomicU64 = AtomicU64::new(0);
@@ -461,7 +462,13 @@ impl Drop for Held {
 
 impl Store {
     pub fn new(root: &Path, list: &str, clock: Clock, pause: Pause) -> Store {
-        Store { dir: root.join(".code-arena").join("backlog"), list: clean_name(list), clock, pause }
+        Store { dir: root.join(".code-arena").join("backlog"), list: clean_name(list), clock, pause, tries: LOCK_TRIES }
+    }
+
+    /// The tries at the lock before it is given up on (the wait between them is the given pause).
+    pub fn tries(mut self, tries: u32) -> Store {
+        self.tries = tries.max(2);
+        self
     }
 
     pub fn path(&self) -> PathBuf {
@@ -499,7 +506,7 @@ impl Store {
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("the backlog's folder is not made: {e}"))?;
         let path = self.lock_path();
         let token = format!("{}-{}", std::process::id(), TOKENS.fetch_add(1, Ordering::Relaxed));
-        for attempt in 0..LOCK_TRIES {
+        for attempt in 0..self.tries {
             let made = std::fs::OpenOptions::new().write(true).create_new(true).open(&path);
             match made {
                 Ok(mut f) => {
@@ -513,7 +520,7 @@ impl Store {
                     let at = std::fs::read_to_string(&path).ok().and_then(|s| s.split_whitespace().nth(1)?.parse::<i64>().ok());
                     let stale = match at {
                         Some(at) => (self.clock)().saturating_sub(at) > STALE_LOCK,
-                        None => attempt >= LOCK_TRIES / 2,
+                        None => attempt >= self.tries / 2,
                     };
                     if stale && self.take_over(&path) {
                         continue;

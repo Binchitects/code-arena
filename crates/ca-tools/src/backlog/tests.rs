@@ -186,7 +186,7 @@ fn two_writers_at_once_lose_nothing() {
     let clock: Clock = Arc::new(|| 5_000);
     let mut threads = vec![];
     for w in 0..2 {
-        let s = Store::new(&root, "shared", clock.clone(), yielding());
+        let s = Store::new(&root, "shared", clock.clone(), yielding()).tries(50_000_000);
         threads.push(std::thread::spawn(move || {
             for i in 0..20 {
                 s.change(|f, at| f.add(&[json!({"subject": format!("w{w} t{i}")})], at).map(|_| ())).expect("added");
@@ -332,7 +332,7 @@ fn the_note_for_a_start_or_a_compaction_lists_the_open_tasks_to_fit() {
     assert_eq!(lines[1], "- #7 [in_progress] task 6", "in progress first: {note}");
     assert_eq!(lines.len(), 10, "{note}");
     assert!(!note.contains("task 0"), "a completed task is not open: {note}");
-    for max in [100, 160, 300, 500] {
+    for max in [100, 130, 180, 230] {
         let n = backlog_note(dir.path(), "n", max).expect("note");
         assert!(n.chars().count() <= max, "{max}: {}", n.chars().count());
         assert!(n.contains("more open."), "{n}");

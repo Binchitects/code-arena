@@ -44,6 +44,7 @@ mod ide_memory;
 mod ide_metrics;
 mod ide_notebook;
 mod ide_places;
+mod ide_backlog;
 mod ide_plan;
 #[cfg(test)]
 mod ide_probe;
