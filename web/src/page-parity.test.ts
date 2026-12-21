@@ -22,7 +22,11 @@ test("every view the driver can open with ui_action has a place in the page", ()
 test("the page's panels stay in the editor's look: small corners, a focus ring, no colour of their own", () => {
   const css = readFileSync(new URL("./panels.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const editor = css.slice(css.indexOf(':root[data-host="vscode"]'));
-  for (const m of editor.matchAll(/border-radius:\s*([^;]+);/g)) for (const px of m[1]!.matchAll(/(\d+)px/g)) assert.ok(Number(px[1]) <= 4, m[0]);
+  // The editor's corners are its size tokens (vscode.css), a literal one only the old 2 to 4px.
+  for (const m of editor.matchAll(/border-radius:\s*([^;]+);/g)) {
+    if (/^var\(--vs-(?:xs|sm|md|lg|xl)/.test(m[1]!.trim())) continue;
+    for (const px of m[1]!.matchAll(/(\d+)px/g)) assert.ok(Number(px[1]) <= 4, m[0]);
+  }
   assert.doesNotMatch(css, /outline:\s*(?:none|0)\b/);
   assert.match(css, /:focus-visible/);
   assert.deepEqual(editor.replace(/var\([^;]*\)/g, "").match(/#[0-9a-fA-F]{3,8}\b/g) ?? [], []);
