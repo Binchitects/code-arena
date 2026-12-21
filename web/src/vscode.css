@@ -611,8 +611,8 @@
 
 /* High contrast: the theme's contrast borders outline what is otherwise flat (not the rows and icon buttons, which
    show the active border when hovered or focused). The radii stay the editor's. */
-:root[data-host="vscode"][data-theme-kind="hc"] :is(button:not(.quiet, .link, .ring, .tools-line, .bar-line, .ask-row, .pn-icon, .status button:not(:is(.menu, .mm-menu, .mm-fly) *)), .box, .menu, .mm-menu, .card, .user, pre, select),
-:root[data-host="vscode"][data-theme-kind="hcLight"] :is(button:not(.quiet, .link, .ring, .tools-line, .bar-line, .ask-row, .pn-icon, .status button:not(:is(.menu, .mm-menu, .mm-fly) *)), .box, .menu, .mm-menu, .card, .user, pre, select) {
+:root[data-host="vscode"][data-theme-kind="hc"] :is(button:not(.quiet, .link, .ring, .tools-line, .bar-line, .ask-row, .pn-icon, .pn-nav button, .pn-tabs button, .pn-group h3 button, .pn-link, .status button:not(:is(.menu, .mm-menu, .mm-fly) *)), .box, .menu, .mm-menu, .card, .user, pre, select),
+:root[data-host="vscode"][data-theme-kind="hcLight"] :is(button:not(.quiet, .link, .ring, .tools-line, .bar-line, .ask-row, .pn-icon, .pn-nav button, .pn-tabs button, .pn-group h3 button, .pn-link, .status button:not(:is(.menu, .mm-menu, .mm-fly) *)), .box, .menu, .mm-menu, .card, .user, pre, select) {
   border: var(--vs-stroke) solid var(--vscode-contrastBorder, currentColor);
 }
 :root[data-host="vscode"][data-theme-kind="hc"] :is(button, a, select, input):focus-visible,

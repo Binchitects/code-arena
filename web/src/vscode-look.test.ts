@@ -124,6 +124,16 @@ test("the dropdown and the checkbox are drawn, in the editor's colours, whatever
   assert.match(css, /color-scheme: light/);
 });
 
+test("the feature panels are the editor's views: section tabs wrap with an underline, rows have the small radius, the footer menu is above a wrapped footer", () => {
+  const nav = css.match(/\.pn-nav \{[^}]*\}/)?.[0] ?? "";
+  assert.match(nav, /flex-wrap: wrap/);
+  assert.match(css, /\.pn-nav button\.on,[^{]*\{[^}]*border-bottom: 2px solid var\(--vscode-panelTitle-activeBorder/);
+  assert.match(css, /\.pn-item,\s*:root\[data-host="vscode"\] \.pn-setting \{[^}]*border-radius: var\(--vs-sm\)/);
+  assert.match(css, /@media \(max-width: 560px\)[^{]*\{\s*:root\[data-host="vscode"\] \.pn-menu \{\s*bottom: 68px/);
+  // The high-contrast box round every button leaves the section tabs and group headers to their underline.
+  assert.match(css, /hc"\] :is\(button:not\([^)]*\.pn-nav button/);
+});
+
 test("no control loses its focus ring, and the scrollbar is the webkit one the host styles", () => {
   assert.doesNotMatch(css, /outline:\s*(?:none|0)\b/);
   assert.match(css, /:focus-visible/);
