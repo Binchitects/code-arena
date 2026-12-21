@@ -54,7 +54,7 @@ const TOOL_AT_HEAD: &[(&str, usize)] = &[
     ("session_search", 338),
     ("session_read", 292),
     ("search_sessions", 262),
-    ("skill", 392),
+    ("skill", 488),
     ("remember_project", 1016),
     ("skill_save", 1227),
     ("remember", 1039),

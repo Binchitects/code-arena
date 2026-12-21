@@ -2265,7 +2265,13 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
                     "There is no output style {style_name:?}: the default is used (/output-style lists them)."
                 )));
             }
-            instructions::system_prompt(&env, &read, style.as_ref(), library.skills_note_within(skills_chars).as_deref(), &remembered)
+            instructions::system_prompt(
+                &env,
+                &read,
+                style.as_ref(),
+                library.skills_note_within(skills_chars).as_deref(),
+                &remembered,
+            )
         },
         history,
         call_ids,

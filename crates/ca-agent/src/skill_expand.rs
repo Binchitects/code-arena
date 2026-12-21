@@ -212,7 +212,9 @@ fn named_values(args: &str, params: &[Param]) -> BTreeMap<String, String> {
 pub fn asks_for_arguments(body: &str, params: &[Param]) -> bool {
     body.contains("$ARGUMENTS")
         || (1..=9).any(|i| body.contains(&format!("${i}")))
-        || params.iter().any(|p| body.contains(&format!("{{{{{}}}}}", p.name)) || body.contains(&format!("{{{{ {} }}}}", p.name)))
+        || params
+            .iter()
+            .any(|p| body.contains(&format!("{{{{{}}}}}", p.name)) || body.contains(&format!("{{{{ {} }}}}", p.name)))
 }
 
 /// `$ARGUMENTS[N]`, N from 0: the Nth word (nothing where there is none).

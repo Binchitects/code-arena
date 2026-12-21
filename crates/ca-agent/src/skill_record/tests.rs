@@ -31,7 +31,10 @@ fn a_record_keeps_each_skill_once_in_the_order_it_was_last_loaded() {
     r.record("b", "two", 2);
     r.record("a", "three", 3);
     let got = r.list();
-    assert_eq!(got.iter().map(|i| (i.name.as_str(), i.body.as_str(), i.when)).collect::<Vec<_>>(), vec![("b", "two", 2), ("a", "three", 3)]);
+    assert_eq!(
+        got.iter().map(|i| (i.name.as_str(), i.body.as_str(), i.when)).collect::<Vec<_>>(),
+        vec![("b", "two", 2), ("a", "three", 3)]
+    );
     // The record is shared by its clones.
     let c = r.clone();
     c.record("z", "x", 4);
@@ -56,15 +59,22 @@ fn the_note_keeps_the_newest_bodies_within_its_size_and_drops_the_oldest_first()
     }
     let big = skills_in_use_text(&list, 5_000).expect("note");
     assert!(big.starts_with("Skills in use"));
-    let (o, m, n) = (big.find("name=\"old\"").expect("old"), big.find("name=\"mid\"").expect("mid"), big.find("name=\"new\"").expect("new"));
+    let (o, m, n) = (
+        big.find("name=\"old\"").expect("old"),
+        big.find("name=\"mid\"").expect("mid"),
+        big.find("name=\"new\"").expect("new"),
+    );
     assert!(o < m && m < n, "oldest first in the text");
     // Each body is at most a quarter of the size: 900 chars do not go whole into 2,000.
     let mid = skills_in_use_text(&list, 2_000).expect("note");
     assert!(!mid.contains(&"n".repeat(900)));
     assert!(mid.contains("(cut)"));
-    // Only room for the newest.
-    let small = skills_in_use_text(&list, 700).expect("note");
-    assert!(small.contains("name=\"new\"") && !small.contains("name=\"mid\"") && !small.contains("name=\"old\""), "{small}");
+    // Six skills in 1,000 characters: the newest are kept, the oldest are the ones left out.
+    let six: Vec<Invoked> = (0..6).map(|i| inv(&format!("s{i}"), &"x".repeat(900), i)).collect();
+    let small = skills_in_use_text(&six, 1_000).expect("note");
+    assert!(small.chars().count() <= 1_000);
+    assert!(small.contains("name=\"s5\"") && small.contains("name=\"s4\"") && small.contains("name=\"s3\""), "{small}");
+    assert!(!small.contains("name=\"s0\"") && !small.contains("name=\"s1\""), "{small}");
     assert!(skills_in_use_text(&[], 5_000).is_none());
     assert!(skills_in_use_text(&list, 10).is_none());
     assert!(SkillRecord::default().skills_in_use_note(5_000).is_none());
@@ -82,7 +92,11 @@ fn uses_are_counted_in_a_file_written_whole_and_unused_ones_found_by_the_given_t
     assert_eq!(usage["old"], Use { count: 2, last: 2_000 });
     assert_eq!(usage["fresh"], Use { count: 1, last: 100 * day });
     // No temporary file is left.
-    let left: Vec<String> = std::fs::read_dir(d.path()).expect("dir").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let left: Vec<String> = std::fs::read_dir(d.path())
+        .expect("dir")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
     assert_eq!(left, vec!["skills-usage.json"]);
     let names: Vec<String> = ["old", "fresh", "never"].iter().map(|s| s.to_string()).collect();
     let now = 100 * day + 10;

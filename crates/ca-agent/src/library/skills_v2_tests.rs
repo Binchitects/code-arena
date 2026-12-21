@@ -60,7 +60,10 @@ fn the_optional_keys_are_read_and_an_old_skill_has_the_defaults() {
     assert_eq!(full.argument_hint, "what");
     assert!(full.disable_model_invocation && !full.user_invocable);
     assert_eq!(full.allowed_tools, vec!["Bash(git:*)", "read_file"]);
-    assert_eq!((full.model.as_deref(), full.context.as_deref(), full.agent.as_deref()), (Some("small"), Some("fork"), Some("explore")));
+    assert_eq!(
+        (full.model.as_deref(), full.context.as_deref(), full.agent.as_deref()),
+        (Some("small"), Some("fork"), Some("explore"))
+    );
     assert_eq!(full.paths, vec!["src/**", "docs/**"]);
     assert_eq!(full.parameters.len(), 1);
     assert_eq!(full.description, "Does it");
@@ -74,7 +77,11 @@ fn the_optional_keys_are_read_and_an_old_skill_has_the_defaults() {
 #[test]
 fn a_skill_the_model_may_not_load_is_left_out_of_every_listing_and_refused_but_the_person_has_it() {
     let d = tempfile::tempdir().expect("temp");
-    put(d.path(), "skills/secret/SKILL.md", "---\nname: secret\ndescription: Only by hand\ndisable-model-invocation: true\n---\nDo the thing {{x}}.\nparameters-less");
+    put(
+        d.path(),
+        "skills/secret/SKILL.md",
+        "---\nname: secret\ndescription: Only by hand\ndisable-model-invocation: true\n---\nDo the thing {{x}}.\nparameters-less",
+    );
     put(d.path(), "skills/open/SKILL.md", "---\nname: open\ndescription: Open to all\n---\nOpen.");
     let srcs = vec![src("yours", d.path())];
     let lib = load(&srcs);
@@ -90,7 +97,8 @@ fn a_skill_the_model_may_not_load_is_left_out_of_every_listing_and_refused_but_t
     let found = futures_block(t.run(json!({"query": "only by hand"}), &c));
     assert!(!found.text.contains("secret"), "{}", found.text);
     // Only a disabled skill: no note at all.
-    let only = Library { skills: lib.skills.iter().filter(|k| k.name == "secret").cloned().collect(), ..Default::default() };
+    let only =
+        Library { skills: lib.skills.iter().filter(|k| k.name == "secret").cloned().collect(), ..Default::default() };
     assert!(only.skills_note().is_none());
 }
 
@@ -149,7 +157,10 @@ fn over_its_size_the_note_drops_arenas_lines_first_then_plugins_then_yours_then_
     assert!(four.contains("Built-in skills, load with skill: builtin-a"));
     // Room for two: the plugin's and yours go too, the project's stay.
     let two = lib.skills_note_within(fixed + 2 * line("proj-a") + 40).expect("note");
-    assert!(two.contains("proj-a") && two.contains("proj-b") && !two.contains("mine-a") && !two.contains("plug-a"), "{two}");
+    assert!(
+        two.contains("proj-a") && two.contains("proj-b") && !two.contains("mine-a") && !two.contains("plug-a"),
+        "{two}"
+    );
     assert!(two.contains("+4 more"), "{two}");
     // Room for none: only the header and the built-in names (always kept), and the count.
     let none = lib.skills_note_within(10).expect("note");
@@ -160,7 +171,11 @@ fn over_its_size_the_note_drops_arenas_lines_first_then_plugins_then_yours_then_
 #[test]
 fn a_long_line_is_cut_at_a_thousand_characters_with_when_to_use_after_the_description() {
     let d = tempfile::tempdir().expect("temp");
-    put(d.path(), "skills/long/SKILL.md", &format!("---\nname: long\ndescription: {}\nwhen_to_use: Never mind\n---\nx", "d".repeat(1_500)));
+    put(
+        d.path(),
+        "skills/long/SKILL.md",
+        &format!("---\nname: long\ndescription: {}\nwhen_to_use: Never mind\n---\nx", "d".repeat(1_500)),
+    );
     put(d.path(), "skills/short/SKILL.md", "---\nname: short\ndescription: Brief\nwhen_to_use: when brief\n---\nx");
     let note = load(&[src("yours", d.path())]).skills_note().expect("note");
     let long = note.lines().find(|l| l.starts_with("- long")).expect("long");
@@ -173,12 +188,17 @@ fn a_long_line_is_cut_at_a_thousand_characters_with_when_to_use_after_the_descri
 async fn the_tool_loads_with_args_records_the_skill_counts_it_and_lists_files_two_deep() {
     let d = tempfile::tempdir().expect("temp");
     let data = d.path().join("data");
-    put(d.path(), "skills/ship/SKILL.md", "---\nname: ship\ndescription: Ships\nparameters:\n  - { name: tag, default: v0 }\n---\nTag {{tag}} with ${SKILL_DIR}/tag.sh");
+    put(
+        d.path(),
+        "skills/ship/SKILL.md",
+        "---\nname: ship\ndescription: Ships\nparameters:\n  - { name: tag, default: v0 }\n---\nTag {{tag}} with ${SKILL_DIR}/tag.sh",
+    );
     put(d.path(), "skills/ship/scripts/tag.sh", "echo");
     put(d.path(), "skills/ship/notes.md", "n");
     put(d.path(), "skills/ship/scripts/deep/never.txt", "n");
     let rec = SkillRecord::counting_in(&data);
-    let t = SkillTool { record: rec.clone(), clock: Arc::new(|| 1_234), ..SkillTool::new(vec![src("yours", d.path())]) };
+    let t =
+        SkillTool { record: rec.clone(), clock: Arc::new(|| 1_234), ..SkillTool::new(vec![src("yours", d.path())]) };
     let c = ctx(d.path());
     let o = t.run(json!({"name": "ship", "args": "v2.3"}), &c).await;
     assert!(!o.is_error, "{}", o.text);
@@ -205,7 +225,11 @@ async fn the_tool_loads_with_args_records_the_skill_counts_it_and_lists_files_tw
 async fn query_answers_with_the_top_five_as_name_and_description() {
     let d = tempfile::tempdir().expect("temp");
     for i in 0..8 {
-        put(d.path(), &format!("skills/garden-{i}/SKILL.md"), &format!("---\nname: garden-{i}\ndescription: Water the garden bed {i}\n---\nx"));
+        put(
+            d.path(),
+            &format!("skills/garden-{i}/SKILL.md"),
+            &format!("---\nname: garden-{i}\ndescription: Water the garden bed {i}\n---\nx"),
+        );
     }
     put(d.path(), "skills/other/SKILL.md", "---\nname: other\ndescription: Something else\n---\nx");
     let t = SkillTool::new(vec![src("yours", d.path())]);

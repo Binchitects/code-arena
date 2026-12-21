@@ -284,7 +284,9 @@ fn flag(fm: &BTreeMap<String, String>, key: &str, default: bool) -> bool {
 }
 
 fn list_of(fm: &BTreeMap<String, String>, key: &str) -> Vec<String> {
-    fm.get(key).map(|v| v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default()
+    fm.get(key)
+        .map(|v| v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -518,7 +520,11 @@ impl Library {
             })
             .collect();
         let built: Vec<&str> = model_skills.iter().filter(|k| k.source == BUILT_IN).map(|k| k.name.as_str()).collect();
-        let built_line = if built.is_empty() { String::new() } else { format!("Built-in skills, load with skill: {}\n", built.join(", ")) };
+        let built_line = if built.is_empty() {
+            String::new()
+        } else {
+            format!("Built-in skills, load with skill: {}\n", built.join(", "))
+        };
         let size = |s: &str| s.chars().count();
         let mut total = size(head) + size(&built_line) + lines.iter().map(|l| size(&l.1)).sum::<usize>();
         let mut kept: Vec<bool> = vec![true; lines.len()];

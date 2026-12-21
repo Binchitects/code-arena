@@ -60,7 +60,10 @@ fn the_parameters_are_read_from_inline_maps_blocks_and_lists() {
 fn a_lone_parameter_takes_the_whole_text_and_falls_back_to_its_default() {
     let one = [p("topic", Some("this change"))];
     let d = Path::new("d");
-    assert_eq!(expand_skill("Look at {{topic}}.", &one, "the cache, and the queue", d), "Look at the cache, and the queue.");
+    assert_eq!(
+        expand_skill("Look at {{topic}}.", &one, "the cache, and the queue", d),
+        "Look at the cache, and the queue."
+    );
     assert_eq!(expand_skill("Look at {{ topic }}.", &one, "", d), "Look at this change.");
     let bare = [p("topic", None)];
     assert_eq!(expand_skill("Look at {{topic}}.", &bare, "  ", d), format!("Look at {NOT_GIVEN}."));

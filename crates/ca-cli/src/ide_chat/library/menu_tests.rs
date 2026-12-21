@@ -15,10 +15,15 @@ fn put(dir: &std::path::Path, rel: &str, text: &str) {
 fn the_menu_leaves_out_a_skill_that_is_not_user_invocable_and_each_skill_used_is_recorded() {
     let d = tempfile::tempdir().expect("temp");
     put(d.path(), "skills/shown/SKILL.md", "---\nname: shown\ndescription: Shown\n---\nShown body.");
-    put(d.path(), "skills/hidden/SKILL.md", "---\nname: hidden\ndescription: Hidden\nuser-invocable: false\n---\nHidden body.");
+    put(
+        d.path(),
+        "skills/hidden/SKILL.md",
+        "---\nname: hidden\ndescription: Hidden\nuser-invocable: false\n---\nHidden body.",
+    );
     let lib = load(&[Source { label: "yours".into(), dir: d.path().to_path_buf() }]);
     let menu = listed(&lib, serde_json::json!([]));
-    let names: Vec<&str> = menu["skills"].as_array().expect("skills").iter().filter_map(|k| k["name"].as_str()).collect();
+    let names: Vec<&str> =
+        menu["skills"].as_array().expect("skills").iter().filter_map(|k| k["name"].as_str()).collect();
     assert_eq!(names, vec!["shown"]);
     let rec = SkillRecord::default();
     let said = expand_recorded(&lib, "/shown /hidden now", &rec, 9).expect("expanded");
