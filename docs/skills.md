@@ -1,0 +1,103 @@
+# Skills
+
+A skill is a way of doing a task, written down in a folder: `skills/NAME/SKILL.md` with front matter and
+instructions, and any files beside it (scripts, notes, templates). The model loads one with the `skill` tool when a
+task matches it; the person starts one with `/NAME words`.
+
+## Where skills are read from, and which wins
+
+A skill is found by its `name:` (the folder's name when there is none). When several have the same name, the first
+of these wins, and the others are skipped:
+
+1. the project: `.code-arena/skills`, `.arena/skills`, and the folders of other tools named in `compat.agents`;
+2. yours: the config folder, `~/.code-arena`, and the home folders of the tools `compat.agents` names;
+3. extensions and plugins that bring skills;
+4. Arena's skills, as Arena last gave them;
+5. the skills that come with Code Arena (`skills.builtIn` turns them off).
+
+A command (`commands/NAME.md`) of the same name wins over a skill for `/NAME`. Files are read again at each message,
+so a skill added or changed works from the next one. A file over 200 kB is not read.
+
+## The file
+
+```
+---
+name: ship
+description: How this project cuts a release.
+when_to_use: When asked to tag, publish or ship a version.
+argument-hint: [version]
+parameters:
+  - { name: version, description: "the tag to cut", required: false, default: "the next patch version" }
+---
+Cut the release {{version}}. The script is ${SKILL_DIR}/tag.sh ...
+```
+
+All keys but `description` are optional; a skill with none of the new keys reads and renders as it always did.
+
+| Key | Meaning |
+| --- | --- |
+| `name` | The skill's name: lowercase letters, digits, `-` and `_` (a name that is shared must be so). |
+| `description` | What it is for. The model reads it in every request: keep it under 400 characters. |
+| `when_to_use` | When to use it. Follows the description on the skill's line of the note (the line is cut at 1,000 characters). |
+| `argument-hint` | What the words after the name are, for a menu to show (`[version]`). |
+| `disable-model-invocation` | `true`: the model does not see it in the note and the `skill` tool refuses it. The person's `/name` works. |
+| `user-invocable` | `false`: left out of the slash menu. |
+| `parameters` | Named values the body fills (below). |
+| `title`, `learned`, `updated`, `sessions`, `metadata` | Kept as they are; written by Code Arena or other tools. |
+
+### Keys read and kept, with no effect yet
+
+`allowed-tools`, `model`, `context` (`inline` or `fork`), `agent` and `paths` are read and kept with the skill, so a
+skill that has them loads, but nothing applies them yet: the skill runs as if they were not there. `code-arena
+doctor` says so for each skill that has one, and says of any other key that it is not a key a skill has.
+
+## Filling the body
+
+What is written after the name (`/ship v2.3`, or `args` of the `skill` tool) fills the body:
+
+- `{{name}}` for a declared parameter. With **one** parameter it takes all the words. With **several**, only
+  `name=value` fills one (`version=v2.3 target="the docs site"`). A parameter nothing filled takes its `default:`,
+  else the words `(not given: infer it or ask)`. A `{{...}}` that is not a declared parameter (such as a CI file's
+  `${{ secrets.TOKEN }}`) is left as written.
+- `$ARGUMENTS[N]`: the Nth word, counted from 0. `$ARGUMENTS`: all of the words. `$1` to `$9`: the words, from 1.
+- `${SKILL_DIR}`: the skill's folder, with `/` in it on every system.
+- Words that nothing took (the body has no placeholder for them, or several parameters were given as free words) are
+  added after the body, as they always were.
+
+A parameter is a map with `name` (letters, digits, `_`, `-`), and the optional `description`, `required` and
+`default`. It may be written inline as above, as a block (`- name: version` with its keys indented under it), or as
+a list of names (`parameters: [version, target]`).
+
+## What the model sees
+
+The note in the system prompt has a line `- name: description when_to_use` for each skill of the project's, yours,
+Arena's and the plugins', and one line of names for the built-in skills. It is held to `skills.listChars`
+characters; at its default it is the lower of 8,000 and 4% of the model's window, and never under 1,500 (about
+2,300 in a 16,384-token window, 8,000 from a 200,000-token one). When it is too long, lines go out in this order:
+Arena's, then the plugins' and extensions', then yours, the project's last; the built-in names stay. A last line says
+how many went (`+3 more: skill{query}`). Skills with `disable-model-invocation` are in none of it.
+
+### The `skill` tool
+
+- `skill{name}`: the instructions, filled. With `args`, the words that fill them. When the skill has files beside it,
+  the answer ends with its base directory and up to 10 of its files (two folders deep, sorted); `file` reads one of
+  them by its path in the skill's folder (a path with `..` is refused).
+- `skill{query}`: the five skills (built-in ones too) that best fit the words, as `name: description`, ranked by the
+  stems they share with a skill's name (first), description and `when_to_use`. For when the note does not show one.
+
+## What is kept of a session's skills
+
+- The skills loaded in a session (by the model or by `/name`, in order, each once, the last load counted) are kept in
+  a record the session shares with the model's tool and the person's commands. `skills_in_use_note(max_chars)` turns
+  it into the text that could keep their instructions through a compaction or a fresh start: the newest ones, each
+  cut to a quarter of `max_chars`, the oldest left out first. The note is built and tested, but a turn does not add
+  it to the context yet: until it does, a compaction drops a loaded skill's instructions as before. Whoever wires it
+  sizes `max_chars` from the window (a small share of it), not a fixed figure.
+- `skills-usage.json` in the data folder keeps `{name: {count, last}}`. `code-arena doctor` lists the skills it knows
+  were last used more than 60 days ago. A skill not in the file is not listed. The file is written whole (a new file
+  moved over the old), and counts are kept by each session on its own, so sessions that run at the same moment may
+  lose a count.
+
+## Setting
+
+`skills.listChars`: whole number, `0` (the default) is automatic as above.

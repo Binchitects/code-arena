@@ -170,6 +170,10 @@ pub fn front_matter(text: &str) -> (BTreeMap<String, String>, String) {
     let mut at = 0;
     while let Some(&line) = lines.get(at) {
         at += 1;
+        // The entries of `parameters:` are read by `skill_expand::parse_params`: their keys are not the skill's.
+        if indent(line) > 0 && last_key.as_deref() == Some("parameters") && !line.trim_start().starts_with("- ") {
+            continue;
+        }
         if let Some(item) = line.trim_start().strip_prefix("- ")
             && let Some(k) = &last_key
         {
@@ -254,6 +258,35 @@ pub struct Skill {
     pub description: String,
     pub path: PathBuf,
     pub source: String,
+    /// Optional front matter. `when_to_use` joins the description in the model's note.
+    pub when_to_use: String,
+    pub argument_hint: String,
+    /// The model may not load it (it is left out of the note and `skill` refuses it); `/name` still works.
+    pub disable_model_invocation: bool,
+    /// False: left out of the slash menu.
+    pub user_invocable: bool,
+    /// Kept, not applied yet: `allowed-tools`, `model`, `context`, `agent`, `paths`.
+    pub allowed_tools: Vec<String>,
+    pub model: Option<String>,
+    pub context: Option<String>,
+    pub agent: Option<String>,
+    pub paths: Vec<String>,
+    pub parameters: Vec<crate::skill_expand::Param>,
+}
+
+/// A front-matter flag: `true` (any case); anything else, or none, is `default`.
+fn flag(fm: &BTreeMap<String, String>, key: &str, default: bool) -> bool {
+    match fm.get(key).map(|v| v.trim().to_ascii_lowercase()) {
+        Some(v) if v == "true" => true,
+        Some(v) if v == "false" => false,
+        _ => default,
+    }
+}
+
+fn list_of(fm: &BTreeMap<String, String>, key: &str) -> Vec<String> {
+    fm.get(key)
+        .map(|v| v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,6 +360,7 @@ pub fn load(sources: &[Source]) -> Library {
                 let path = d.join("SKILL.md");
                 let Some(text) = read(&path) else { continue };
                 let (fm, _) = front_matter(&text);
+                let parameters = crate::skill_expand::parse_params(&text);
                 let name = fm
                     .get("name")
                     .cloned()
@@ -339,6 +373,16 @@ pub fn load(sources: &[Source]) -> Library {
                     description: fm.get("description").cloned().unwrap_or_default(),
                     path,
                     source: src.label.clone(),
+                    when_to_use: one_line(fm.get("when_to_use").map(String::as_str).unwrap_or_default()),
+                    argument_hint: fm.get("argument-hint").cloned().unwrap_or_default(),
+                    disable_model_invocation: flag(&fm, "disable-model-invocation", false),
+                    user_invocable: flag(&fm, "user-invocable", true),
+                    allowed_tools: list_of(&fm, "allowed-tools"),
+                    model: fm.get("model").cloned().filter(|m| !m.is_empty() && m != "inherit"),
+                    context: fm.get("context").cloned().filter(|m| !m.is_empty()),
+                    agent: fm.get("agent").cloned().filter(|m| !m.is_empty()),
+                    paths: list_of(&fm, "paths"),
+                    parameters,
                 });
             }
         }
@@ -403,51 +447,166 @@ and tests (remember_project writes them; write_file where it is off). Never secr
 5. End with the files written and the commands you checked.\n\n\
 Never invent a command or a path: write only what you found or ran.";
 
+/// The most characters of the skills' note, where the setting says none (`skills.listChars` 0) and the window is wide.
+pub const LIST_CHARS_MOST: usize = 8_000;
+/// The fewest the note is cut to: the built-in names and a few lines of the person's.
+pub const LIST_CHARS_LEAST: usize = 1_500;
+/// A skill's line in the note: its description with `when_to_use`, at most this many characters.
+const LINE_MOST: usize = 1_000;
+/// Characters a token is taken as in the note's share of the window.
+pub const CHARS_PER_TOKEN: f64 = 3.5;
+
+/// The characters the skills' note may take: `setting` (`skills.listChars`) when it is above 0, else the lower of
+/// 8,000 and 4% of the window (in tokens, at `chars_per_token`), and not below 1,500. A 16,384 window gives about
+/// 2,300; 262,144 gives 8,000.
+pub fn list_chars(setting: i64, window_tokens: u64, chars_per_token: f64) -> usize {
+    if setting > 0 {
+        return usize::try_from(setting).unwrap_or(LIST_CHARS_MOST).clamp(500, 200_000);
+    }
+    let share = (window_tokens as f64 * chars_per_token * 0.04) as usize;
+    share.clamp(LIST_CHARS_LEAST, LIST_CHARS_MOST)
+}
+
+/// Which lines of the note go first when it is too long: Arena's, then the plugins' and extensions', then yours, then
+/// the project's last.
+fn drop_rank(source: &str) -> u8 {
+    if source == "Arena's" {
+        0
+    } else if source.starts_with("the plugin") || source.starts_with("the extension") {
+        1
+    } else if source.starts_with("yours") {
+        2
+    } else {
+        3
+    }
+}
+
+fn cut_line(s: String, most: usize) -> String {
+    if s.chars().count() <= most {
+        return s;
+    }
+    let mut out: String = s.chars().take(most.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
 impl Library {
+    /// The note the model reads of the skills, with no cap (`validate` measures it so).
+    pub fn skills_note(&self) -> Option<String> {
+        self.skills_note_within(usize::MAX)
+    }
+
     /// The note the model reads of the skills: a line for each of the project's and the person's, to load with `skill`
     /// when a task needs it; the built-in ones as one line of names (the `skill` tool loads any by name, and gives its
-    /// description first), which keeps the note small in every request.
-    pub fn skills_note(&self) -> Option<String> {
-        if self.skills.is_empty() {
+    /// description first), which keeps the note small in every request. A skill the model may not load
+    /// (`disable-model-invocation`) is not in it. Within `max_chars` the lines go in the order of [`drop_rank`], the
+    /// last of a rank first, and a line says how many are left out and how to find them (`skill` with `query`).
+    pub fn skills_note_within(&self, max_chars: usize) -> Option<String> {
+        let model_skills: Vec<&Skill> = self.skills.iter().filter(|k| !k.disable_model_invocation).collect();
+        if model_skills.is_empty() {
             return None;
         }
-        let mut s = String::from(
-            "Skills: ways of doing tasks, written down. When a task matches one, load it with the skill tool first and follow it.\n",
-        );
-        for k in self.skills.iter().filter(|k| k.source != BUILT_IN) {
-            s.push_str(&format!("- {}: {}\n", k.name, one_line(&k.description)));
+        let head = "Skills: ways of doing tasks, written down. When a task matches one, load it with the skill tool first and follow it.\n";
+        let mut lines: Vec<(u8, String)> = model_skills
+            .iter()
+            .filter(|k| k.source != BUILT_IN)
+            .map(|k| {
+                let mut text = one_line(&k.description);
+                if !k.when_to_use.is_empty() {
+                    text.push(' ');
+                    text.push_str(&k.when_to_use);
+                }
+                (drop_rank(&k.source), format!("{}\n", cut_line(format!("- {}: {text}", k.name), LINE_MOST)))
+            })
+            .collect();
+        let built: Vec<&str> = model_skills.iter().filter(|k| k.source == BUILT_IN).map(|k| k.name.as_str()).collect();
+        let built_line = if built.is_empty() {
+            String::new()
+        } else {
+            format!("Built-in skills, load with skill: {}\n", built.join(", "))
+        };
+        let size = |s: &str| s.chars().count();
+        let mut total = size(head) + size(&built_line) + lines.iter().map(|l| size(&l.1)).sum::<usize>();
+        let mut kept: Vec<bool> = vec![true; lines.len()];
+        let mut left_out = 0usize;
+        loop {
+            let more_line = if left_out > 0 { format!("+{left_out} more: skill{{query}}\n").len() } else { 0 };
+            if total + more_line <= max_chars {
+                break;
+            }
+            let victim = (0..lines.len()).filter(|i| kept[*i]).min_by_key(|i| (lines[*i].0, std::cmp::Reverse(*i)));
+            let Some(i) = victim else { break };
+            kept[i] = false;
+            left_out += 1;
+            total -= size(&lines[i].1);
         }
-        let built: Vec<&str> = self.skills.iter().filter(|k| k.source == BUILT_IN).map(|k| k.name.as_str()).collect();
-        if !built.is_empty() {
-            s.push_str(&format!("Built-in skills, load with skill: {}\n", built.join(", ")));
+        let mut s = String::from(head);
+        for (i, (_, line)) in lines.drain(..).enumerate() {
+            if kept[i] {
+                s.push_str(&line);
+            }
         }
+        if left_out > 0 {
+            s.push_str(&format!("+{left_out} more: skill{{query}}\n"));
+        }
+        s.push_str(&built_line);
         Some(s)
     }
 
     /// `/NAME words`: a command (it wins over a skill of the same name), or a skill used by the person.
     pub fn slash(&self, line: &str) -> Option<String> {
+        self.slash_parts(line).map(|(text, _)| text)
+    }
+
+    /// As [`Library::slash`], and a skill used is put in `record` (and counted) at `now`.
+    pub fn slash_recorded(&self, line: &str, record: &crate::skill_record::SkillRecord, now: i64) -> Option<String> {
+        let (text, used) = self.slash_parts(line)?;
+        if let Some((name, body)) = used {
+            record.record(&name, &body, now);
+        }
+        Some(text)
+    }
+
+    /// The text, and for a skill its name and filled instructions.
+    fn slash_parts(&self, line: &str) -> Option<(String, Option<(String, String)>)> {
         let rest = line.strip_prefix('/')?;
         let (name, args) = rest.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())).unwrap_or((rest, ""));
         if let Some(c) = self.commands.iter().find(|c| c.name == name) {
-            return Some(c.expand(args));
+            return Some((c.expand(args), None));
         }
         let k = self.skills.iter().find(|k| k.name == name)?;
         let text = std::fs::read_to_string(&k.path).ok()?;
         let (_, body) = front_matter(&text);
+        let dir = k.path.parent().unwrap_or(Path::new("."));
+        let filled = crate::skill_expand::expand_skill(body.trim(), &k.parameters, args, dir);
         let mut out = format!(
-            "Use the skill {name}: follow its instructions below for this request.\n\n<skill name=\"{name}\">\n{}\n</skill>",
-            expand(body.trim(), args)
+            "Use the skill {name}: follow its instructions below for this request.\n\n<skill name=\"{name}\">\n{filled}\n</skill>"
         );
-        if !args.is_empty() && !body.contains("$ARGUMENTS") {
+        if !args.is_empty() && !crate::skill_expand::asks_for_arguments(&body, &k.parameters) {
             out.push_str(&format!("\n\nThe request: {args}"));
         }
-        Some(out)
+        Some((out, Some((name.to_string(), filled))))
     }
 }
 
 /// The `skill` tool: a skill's instructions, and the files beside it, one at a time.
 pub struct SkillTool {
     pub sources: Vec<Source>,
+    /// The skills loaded in the session (shared with it), and counted.
+    pub record: crate::skill_record::SkillRecord,
+    /// Unix seconds now; a test gives its own.
+    pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+/// Unix seconds by the system's clock.
+pub fn system_clock() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+impl SkillTool {
+    pub fn new(sources: Vec<Source>) -> Self {
+        Self { sources, record: Default::default(), clock: Arc::new(system_clock) }
+    }
 }
 
 #[async_trait::async_trait]
@@ -455,21 +614,40 @@ impl Tool for SkillTool {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: "skill".into(),
-            description: "Loads a skill's instructions by its name (the skills are listed in the system prompt); with `file`, one of the files beside its SKILL.md.".into(),
-            parameters: json!({"type": "object", "properties": {"name": {"type": "string"}, "file": {"type": "string", "description": "A file beside SKILL.md, by its path in the skill's folder."}}, "required": ["name"]}),
+            description: "Loads a skill's instructions by its name (the skills are listed in the system prompt), with `args` for what it is to do; `file`: one beside its SKILL.md. Not sure which fits: skill{query}.".into(),
+            parameters: json!({"type": "object", "properties": {"name": {"type": "string"}, "args": {"type": "string"}, "query": {"type": "string"}, "file": {"type": "string", "description": "A file beside SKILL.md, by its path in the skill's folder."}}, "required": []}),
         }
     }
     fn kind(&self) -> Kind {
         Kind::Read
     }
     fn subject(&self, args: &Value) -> String {
-        args.get("name").and_then(Value::as_str).unwrap_or_default().to_string()
+        let s = |k: &str| args.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
+        s("name").or(s("query")).unwrap_or_default().to_string()
     }
     async fn run(&self, args: Value, _ctx: &Context) -> Output {
-        let name = args.get("name").and_then(Value::as_str).unwrap_or_default();
+        let text = |k: &str| args.get(k).and_then(Value::as_str).filter(|v| !v.trim().is_empty());
         let lib = load(&self.sources);
-        let Some(k) = lib.skills.iter().find(|k| k.name == name) else {
-            let names: Vec<&str> = lib.skills.iter().map(|k| k.name.as_str()).collect();
+        let loadable: Vec<&Skill> = lib.skills.iter().filter(|k| !k.disable_model_invocation).collect();
+        let Some(name) = text("name") else {
+            let Some(query) = text("query") else {
+                return Output::error("Give the skill's name, or a query to find one by.");
+            };
+            let hits = crate::skill_record::rank(&loadable, query, 5);
+            if hits.is_empty() {
+                return Output::ok(format!("No skill matches \"{query}\"."));
+            }
+            let lines: Vec<String> = hits.iter().map(|k| format!("{}: {}", k.name, one_line(&k.description))).collect();
+            return Output::ok(lines.join("\n"));
+        };
+        let args_text = text("args").unwrap_or_default();
+        let Some(k) = loadable.iter().find(|k| k.name == name) else {
+            if lib.skills.iter().any(|k| k.name == name) {
+                return Output::error(format!(
+                    "The skill {name} is for the person to start (/{name}): the model does not load it."
+                ));
+            }
+            let names: Vec<&str> = loadable.iter().map(|k| k.name.as_str()).collect();
             return Output::error(format!("No skill named {name}. The skills: {}.", names.join(", ")));
         };
         let dir = k.path.parent().unwrap_or(Path::new("."));
@@ -486,16 +664,8 @@ impl Tool for SkillTool {
             return Output::error(format!("{} could not be read", k.path.display()));
         };
         let (_, body) = front_matter(&text);
-        let mut others = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for e in rd.flatten() {
-                let n = e.file_name().to_string_lossy().into_owned();
-                if n != "SKILL.md" {
-                    others.push(n);
-                }
-            }
-        }
-        others.sort();
+        let filled = crate::skill_expand::expand_skill(body.trim(), &k.parameters, args_text, dir);
+        self.record.record(&k.name, &filled, (self.clock)());
         // A built-in skill is listed by its name alone: its description comes with its instructions.
         let mut out = String::new();
         if k.source == BUILT_IN
@@ -504,17 +674,31 @@ impl Tool for SkillTool {
             out.push_str(first);
             out.push_str("\n\n");
         }
-        out.push_str(body.trim());
-        if !others.is_empty() {
-            out.push_str(&format!("\n\n(Files beside it, to read with skill and file: {}.)", others.join(", ")));
+        out.push_str(&filled);
+        let (files, more) = crate::skill_record::files_beside(dir, 10);
+        if !files.is_empty() {
+            let base = dir.to_string_lossy().replace('\\', "/");
+            let extra = if more > 0 { format!(" and {more} more") } else { String::new() };
+            out.push_str(&format!(
+                "\n\nBase directory: {base}\n(Files beside it, to read with skill and file: {}{extra}.)",
+                files.join(", ")
+            ));
         }
         Output::ok(out)
     }
 }
 
 pub fn skill_tool(sources: Vec<Source>) -> Arc<dyn Tool> {
-    Arc::new(SkillTool { sources })
+    Arc::new(SkillTool::new(sources))
 }
+
+/// The tool with the session's record of skills loaded (shared with its commands and its turns).
+pub fn skill_tool_recording(sources: Vec<Source>, record: crate::skill_record::SkillRecord) -> Arc<dyn Tool> {
+    Arc::new(SkillTool { record, ..SkillTool::new(sources) })
+}
+
+#[cfg(test)]
+mod skills_v2_tests;
 
 #[cfg(test)]
 mod builtin_tests {
@@ -610,11 +794,15 @@ mod builtin_tests {
         let first = k.description.lines().next().expect("description").to_string();
         let ws = ca_workspace::Workspace::open(&repo, &[]).expect("ws");
         let ctx = Context::new(Arc::new(ws), None, std::time::Duration::from_secs(5));
-        let o = SkillTool { sources: srcs }.run(json!({"name": "debug"}), &ctx).await;
+        let o = SkillTool::new(srcs).run(json!({"name": "debug"}), &ctx).await;
         assert!(!o.is_error, "{}", o.text);
         let text = std::fs::read_to_string(&k.path).expect("read");
         let (_, body) = front_matter(&text);
-        assert_eq!(o.text, format!("{first}\n\n{}", body.trim()));
+        // Its `{{problem}}` is filled (the default, with no arguments), not left in the text.
+        let dir = k.path.parent().expect("dir");
+        let filled = crate::skill_expand::expand_skill(body.trim(), &k.parameters, "", dir);
+        assert!(!filled.contains("{{"), "{filled}");
+        assert_eq!(o.text, format!("{first}\n\n{filled}"));
     }
 
     #[test]
@@ -739,11 +927,15 @@ mod tests {
         let d = tempfile::tempdir().expect("temp");
         write(&d.path().join(".code-arena/skills/release/SKILL.md"), "---\nname: release\n---\nTag it.");
         write(&d.path().join(".code-arena/skills/release/notes.md"), "Notes.");
-        let t = SkillTool { sources: sources(d.path(), &d.path().join("cfg"), None, None, &Default::default()) };
+        let t = SkillTool::new(sources(d.path(), &d.path().join("cfg"), None, None, &Default::default()));
         let ws = ca_workspace::Workspace::open(d.path(), &[]).expect("ws");
         let ctx = Context::new(Arc::new(ws), None, std::time::Duration::from_secs(5));
         let o = t.run(json!({"name": "release"}), &ctx).await;
-        assert_eq!(o.text, "Tag it.\n\n(Files beside it, to read with skill and file: notes.md.)");
+        let base = d.path().join(".code-arena/skills/release").to_string_lossy().replace('\\', "/");
+        assert_eq!(
+            o.text,
+            format!("Tag it.\n\nBase directory: {base}\n(Files beside it, to read with skill and file: notes.md.)")
+        );
         assert_eq!(t.run(json!({"name": "release", "file": "notes.md"}), &ctx).await.text, "Notes.");
         assert!(t.run(json!({"name": "release", "file": "../../x"}), &ctx).await.is_error);
     }

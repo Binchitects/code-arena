@@ -359,7 +359,9 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let model = p.agent.model.clone();
     // `-p "/NAME words"`: a command or a skill of the project's or yours.
     let prompt = if prompt.trim_start().starts_with('/') {
-        ca_agent::library::load(&p.sources).slash(prompt.trim()).unwrap_or(prompt)
+        ca_agent::library::load(&p.sources)
+            .slash_recorded(prompt.trim(), &p.skill_record, ca_agent::library::system_clock())
+            .unwrap_or(prompt)
     } else {
         prompt
     };

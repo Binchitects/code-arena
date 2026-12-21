@@ -23,7 +23,7 @@ fn listed(library: &Library, builtins: Value) -> Value {
     let skills: Vec<Value> = library
         .skills
         .iter()
-        .filter(|k| !library.commands.iter().any(|c| c.name == k.name))
+        .filter(|k| k.user_invocable && !library.commands.iter().any(|c| c.name == k.name))
         .map(|k| json!({"name": k.name, "description": k.description, "source": k.source, "path": k.path}))
         .collect();
     json!({"type": "library", "commands": commands, "skills": skills, "builtins": builtins})
@@ -50,7 +50,22 @@ pub fn asked(sh: &Shared, m: &Value) -> bool {
 
 /// A line beginning with `/` made what goes to the model: each `/NAME` at its start that is a command or a skill,
 /// given the words after them all. None: its first name is neither.
+#[cfg(test)]
 pub fn expand(library: &Library, line: &str) -> Option<String> {
+    expand_each(library, line, |one| library.slash(one))
+}
+
+/// As [`expand`], and each skill used is put in `record` (and counted) at `now`.
+pub fn expand_recorded(
+    library: &Library,
+    line: &str,
+    record: &ca_agent::skill_record::SkillRecord,
+    now: i64,
+) -> Option<String> {
+    expand_each(library, line, |one| library.slash_recorded(one, record, now))
+}
+
+fn expand_each(library: &Library, line: &str, slash: impl Fn(&str) -> Option<String>) -> Option<String> {
     let known =
         |name: &str| library.commands.iter().any(|c| c.name == name) || library.skills.iter().any(|k| k.name == name);
     let mut names = Vec::new();
@@ -64,9 +79,9 @@ pub fn expand(library: &Library, line: &str) -> Option<String> {
         rest = after[name.len()..].trim_start();
     }
     if names.len() < 2 {
-        return library.slash(line.trim_start());
+        return slash(line.trim_start());
     }
-    let each: Vec<String> = names.iter().filter_map(|name| library.slash(&format!("/{name} {rest}"))).collect();
+    let each: Vec<String> = names.iter().filter_map(|name| slash(&format!("/{name} {rest}"))).collect();
     Some(each.join("\n\n"))
 }
 
@@ -129,3 +144,6 @@ mod tests {
         assert_eq!(expand(&lib, "/nothing at all"), None);
     }
 }
+
+#[cfg(test)]
+mod menu_tests;

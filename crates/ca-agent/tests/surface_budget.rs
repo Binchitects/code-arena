@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 
 use ca_tools::Tool;
 
+// skill's grew with its `args` and `query` (392 B to the 488 B measured), on purpose.
 // task's grew with the built-in explore sub-agent it lists (+65 B over the 779 it was), on purpose.
 // run_code's grew with its safe mode (what a safe run may and may not do, its limits), on purpose.
 const BUDGETS: &[(&str, usize)] =
-    &[("skill", 412), ("task", 886), ("goal_check", 623), ("run_steps", 989), ("run_code", 2286)];
+    &[("skill", 488), ("task", 886), ("goal_check", 623), ("run_steps", 989), ("run_code", 2286)];
 
 const TOTAL: usize = 5_195;
 
