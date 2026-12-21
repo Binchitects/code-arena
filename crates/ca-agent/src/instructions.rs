@@ -249,6 +249,30 @@ const TASK_MANAGEMENT: &str = "\nTask management:\n\
 together in one call); change the plan when the approach changes.\n\
 - A successful tool call is not the task done: end when the steps are done, or say which are left and why.\n";
 
+/// What the model is told of the backlog where it has the tool: after the task management's lines.
+const BACKLOG_LINE: &str = "- The backlog tool holds the longer task list, kept with the project and shared with sub-agents; the plan is the verified steps of the current job. When both are open, use the plan for the current step.\n";
+
+/// The line about the backlog put in the system prompt where the session has the `backlog` tool, and taken out where
+/// it has not: right after the task management's lines (or where they would be). Changed only when the tool came or
+/// went, so the requests' start stays the same otherwise.
+pub fn keep_backlog_line(system: &mut String, backlog: bool) {
+    let has = system.contains(BACKLOG_LINE);
+    if has && !backlog {
+        *system = system.replacen(BACKLOG_LINE, "", 1);
+    } else if !has && backlog {
+        let at = match system.find(TASK_MANAGEMENT) {
+            Some(at) => Some(at + TASK_MANAGEMENT.len()),
+            None => system.find(HOW_TO_WORK).map(|at| {
+                let end = at + HOW_TO_WORK.len();
+                if system[end..].starts_with(HEADLESS) { end + HEADLESS.len() } else { end }
+            }),
+        };
+        if let Some(at) = at {
+            system.insert_str(at, BACKLOG_LINE);
+        }
+    }
+}
+
 /// The system prompt with how the plan is kept where the session has the plan tool (`plan`), and without it where
 /// the tool is off (Configure Tools, `/tools off`, an assistant's groups): put back after the rules of how to work,
 /// where [`system_prompt`] puts it. A prompt whose coding instructions an output style took the place of has none

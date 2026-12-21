@@ -388,7 +388,7 @@ fn sub_tools(list: &[Arc<dyn Tool>], def: Option<&crate::library::SubAgent>) -> 
     let reads_only = def.is_some_and(|d| is_explore(d) || is_verify(d));
     list.iter()
         .filter(|t| !SUB_TOOLS_LEFT_OUT.contains(&t.def().name.as_str()))
-        .filter(|t| !reads_only || t.kind() == Kind::Read)
+        .filter(|t| !reads_only || (t.kind() == Kind::Read && t.def().name != ca_tools::backlog::NAME))
         .filter(|t| def.is_none_or(|d| d.tools.is_empty() || d.tools.iter().any(|n| *n == t.def().name)))
         .cloned()
         .collect()
@@ -943,6 +943,23 @@ mod tests {
             source: String::new(),
         };
         assert_eq!(names(sub_tools(&listed, Some(&def))), ["browser_snapshot"]);
+    }
+
+    #[test]
+    fn a_crew_that_only_reads_is_not_given_the_backlog_which_changes_a_shared_list() {
+        let listed: Vec<Arc<dyn Tool>> = vec![Arc::new(Named("read_file")), Arc::new(ca_tools::backlog::BacklogTool)];
+        let names = |l: Vec<Arc<dyn Tool>>| l.iter().map(|t| t.def().name).collect::<Vec<_>>();
+        let explorer = crate::library::SubAgent {
+            name: EXPLORE.into(),
+            description: String::new(),
+            tools: vec![],
+            model: None,
+            instructions: String::new(),
+            path: Default::default(),
+            source: BUILT_IN.into(),
+        };
+        assert_eq!(names(sub_tools(&listed, Some(&explorer))), ["read_file"]);
+        assert_eq!(names(sub_tools(&listed, None)), ["read_file", "backlog"]);
     }
 
     #[tokio::test]

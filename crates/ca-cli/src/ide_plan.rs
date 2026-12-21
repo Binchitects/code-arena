@@ -22,6 +22,9 @@
 //!   `checklist_delete{id}` [Q]: answered under their own names with the keys they carried (and `error` when they
 //!   could not be done), then by `checklists`. A checklist turned on is said to the model, as `/checklist` does.
 //!
+//! - `backlog` [T]: answered by `backlog{list, open, total, tasks:[{id, subject, status, owner, blockedBy}], more}` (the
+//!   open tasks first, in progress first, at most 200), or `backlog{error}`. The backlog is the `backlog` tool's list.
+//!
 //! After each plan request, `tasks` (and `status`, for the mode an approval sets) are said again.
 
 use serde_json::{Value, json};
@@ -39,6 +42,7 @@ impl Area for Here {
         ("plan_clear", Rule::Refuse("clear the plan")),
         ("plan_left_dismiss", Rule::Turn),
         ("checklists", Rule::Turn),
+        ("backlog", Rule::Turn),
         ("checklist_on", Rule::Queue),
         ("checklist_off", Rule::Queue),
         ("checklist_tick", Rule::Queue),
@@ -58,6 +62,10 @@ impl Area for Here {
                 Ok(()) => send(&sh.out, crate::ide::tasks(sh)),
                 Err(e) => send(&sh.out, json!({"type": "plan_left_dismiss", "error": e})),
             }
+            return true;
+        }
+        if crate::ide_ext::kind(m) == "backlog" {
+            send(&sh.out, crate::ide_backlog::said(&sh.backlog, sh.workspace.root()));
             return true;
         }
         if crate::ide_ext::kind(m) != "checklists" {

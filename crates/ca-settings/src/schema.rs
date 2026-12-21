@@ -517,6 +517,27 @@ pub static PLAN_SECOND_READING: Setting = Setting {
     section: "Agent",
 };
 
+// The backlog (the `backlog` tool): a task list kept with the project, shared with sub-agents.
+pub static BACKLOG_ENABLED: Setting = Setting {
+    key: "backlog.enabled",
+    kind: Kind::Bool,
+    default: "true",
+    description: "The backlog tool: a longer task list than the plan, kept in .code-arena/backlog, there after a restart and shared with sub-agents. Off: the tool is not offered, and nothing is kept or reminded of.",
+    scope: Scope::User,
+    env: None,
+    section: "Agent",
+};
+
+pub static BACKLOG_LIST: Setting = Setting {
+    key: "backlog.list",
+    kind: Kind::String,
+    default: "\"\"",
+    description: "The name of the backlog's list (the file .code-arena/backlog/NAME.json). Empty: the session's own, found again when the session is resumed. The same name in several sessions shares one list.",
+    scope: Scope::Project,
+    env: Some("CODE_ARENA_BACKLOG"),
+    section: "Agent",
+};
+
 pub static HOOKS: Setting = Setting {
     key: "hooks",
     kind: Kind::Object,
@@ -841,6 +862,8 @@ pub static ALL: &[&Setting] = &[
     &BUILTIN_SKILLS,
     &SKILLS_LIST_CHARS,
     &PLAN_SECOND_READING,
+    &BACKLOG_ENABLED,
+    &BACKLOG_LIST,
     &HOOKS,
     &PLUGINS,
     &REMOTE_SEND_KEY,

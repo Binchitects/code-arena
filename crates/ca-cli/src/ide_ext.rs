@@ -373,6 +373,7 @@ pub struct Shared {
     pub workspace: Arc<ca_workspace::Workspace>,
     pub checkpoints: Arc<ca_tools::checkpoints::Checkpoints>,
     pub plan: Arc<ca_tools::plan::PlanBook>,
+    pub backlog: Arc<ca_tools::backlog::Handle>,
     pub goals: Arc<ca_agent::goal::GoalBook>,
     pub jobs: Option<Arc<ca_tools::jobs::Jobs>>,
     /// The folder's browser, the one the agent's browser tools drive.
@@ -450,6 +451,7 @@ impl Shared {
             workspace: p.agent.ctx.workspace.clone(),
             checkpoints: p.agent.ctx.checkpoints.clone(),
             plan: p.agent.ctx.plan.clone(),
+            backlog: p.agent.ctx.backlog.clone(),
             goals: p.goals.clone(),
             jobs: p.agent.ctx.jobs.clone(),
             browser: p.agent.ctx.browser.clone(),

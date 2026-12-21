@@ -1,5 +1,6 @@
 //! The agent's own tools: files, search, commands and git, inside the folders it may use.
 
+pub mod backlog;
 pub mod bigfile;
 pub mod browser;
 pub mod checkpoints;
@@ -132,6 +133,8 @@ pub struct Context {
     pub sandbox: Option<Arc<sandbox::Sandbox>>,
     /// The session's working plan.
     pub plan: Arc<plan::PlanBook>,
+    /// Where the session's backlog is (shared with its sub-agents).
+    pub backlog: Arc<backlog::Handle>,
     /// The mode is plan: a plan made now is proposed, for the person's review.
     pub planning: bool,
     /// The id of the call this run answers, when the turn says it (a sub-agent's progress is told by it).
@@ -194,6 +197,7 @@ impl Context {
             jobs: None,
             sandbox: None,
             plan: Arc::new(plan::PlanBook::default()),
+            backlog: Arc::default(),
             planning: false,
             call: None,
             allowed_as: None,
@@ -251,6 +255,7 @@ pub fn builtin() -> Vec<Arc<dyn Tool>> {
         Arc::new(StopCommand),
         Arc::new(Git),
         Arc::new(plan::PlanTool),
+        Arc::new(backlog::BacklogTool),
         Arc::new(code_index::tools::CodeSearch),
         Arc::new(code_index::tools::CodeSymbol),
         Arc::new(code_index::tools::CodeOutline),

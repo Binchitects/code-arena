@@ -369,11 +369,12 @@ fn told(out: &broadcast::Sender<String>, k: &Kept, run: u64, text: String) {
 }
 
 /// The crew a review's sub-agent is made from: the session's, with only its tools that read (those sent whole and
-/// those listed for it to load), in plan mode, asking nobody.
+/// those listed for it to load) but the backlog, which changes a shared list, in plan mode, asking nobody.
 fn reviewer(crew: &Crew, words: &str) -> Result<Crew, String> {
     let mut crew = crew.clone();
-    crew.tools.retain(|t| t.kind() == Kind::Read);
-    crew.deferred.retain(|t| t.kind() == Kind::Read);
+    let reads = |t: &Arc<dyn Tool>| t.kind() == Kind::Read && t.def().name != ca_tools::backlog::NAME;
+    crew.tools.retain(reads);
+    crew.deferred.retain(reads);
     if crew.tools.is_empty() {
         return Err("The reviewer has no tool to read the files with.".into());
     }
@@ -577,10 +578,12 @@ mod tests {
             team: None,
         };
         assert!(crew.deferred.iter().any(|t| t.kind() != Kind::Read), "the session lists tools that act");
+        assert!(crew.tools.iter().any(|t| t.def().name == "backlog"), "the session has the backlog");
         let r = reviewer(&crew, "Review it.").expect("reviewer");
         let acting: Vec<String> =
             r.tools.iter().chain(r.deferred.iter()).filter(|t| t.kind() != Kind::Read).map(|t| t.def().name).collect();
         assert!(acting.is_empty(), "{acting:?}");
+        assert!(r.tools.iter().chain(r.deferred.iter()).all(|t| t.def().name != "backlog"), "it changes a shared list");
         assert!(r.deferred.iter().any(|t| t.def().name == "browser_snapshot"));
         assert!(r.tools.iter().any(|t| t.def().name == "read_file"));
         assert_eq!(r.policy.mode(), ca_agent::Mode::Plan);

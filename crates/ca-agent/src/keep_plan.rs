@@ -21,6 +21,8 @@ const ITEM_CHARS: usize = 80;
 pub const REMINDER: &str = "(Code Arena: your plan";
 /// How a checklist's reminder begins when there is no plan.
 pub const LIST_REMINDER: &str = "(Code Arena: your checklist";
+/// How a backlog's reminder begins: sent on the same cadence, where tasks are open and the plan is empty.
+pub const BACKLOG_REMINDER: &str = "(Code Arena: your backlog";
 /// What a reminder asks, after the items.
 const KEEP: &str =
     "Keep it current; one step doing; mark steps done as you finish them; a successful tool call is not the task done.";
@@ -31,7 +33,7 @@ const PLANS: [&str; 2] = ["plan", "run_steps"];
 /// The checklist's tick: its result shows the checklist.
 const TICK: &str = "checklist_check";
 /// The calls that keep the books (the plan's, the checklist's, a goal's check): not work the plan should hear of.
-const BOOKKEEPING: [&str; 4] = ["plan", "run_steps", "checklist_check", "goal_check"];
+const BOOKKEEPING: [&str; 5] = ["plan", "run_steps", "checklist_check", "goal_check", "backlog"];
 
 /// One call of a step, as the keeping of the plan reads it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -158,6 +160,17 @@ fn said(plan: Option<&Plan>, list: Option<&Checklist>, most: (usize, usize)) -> 
     Some(format!("(Code Arena: {} {KEEP})", parts.join(" ")))
 }
 
+/// The reminder of a backlog's open tasks, in progress first, at most `most` of them named and the rest counted.
+pub fn backlog_reminder(s: &ca_tools::backlog::Summary, most: usize) -> String {
+    let items = s.open.iter().map(|(id, status, subject)| format!("#{id} [{status}] {}", short(subject))).collect();
+    format!(
+        "{BACKLOG_REMINDER}, {} of {} done; open: {}. Keep it current: one task in progress for each owner; mark tasks completed as you finish them.)",
+        s.done,
+        s.total,
+        listed(items, most)
+    )
+}
+
 /// What a run that must not end half done has left: the plan's steps doing or to do (not a plan waiting for the
 /// person's review, not a step marked blocked) and the checklist's items not ticked, said in a line.
 pub fn left_to_do(plan: &Plan, list: Option<&Checklist>) -> Option<String> {
@@ -259,12 +272,23 @@ pub struct Keeper {
     /// the next.
     told_plan: bool,
     told_list: bool,
+    /// The session's own agent, with the backlog tool: it is reminded of the backlog's open tasks.
+    backlog_on: bool,
+    /// Steps with tool results since the backlog was last shown (by a call, or a reminder).
+    since_backlog: usize,
+    told_backlog: bool,
 }
 
 impl Keeper {
     /// `worked_on`: the plan was changed in this session before this turn.
     pub fn new(on: bool, worked_on: bool) -> Self {
         Keeper { on, worked_on, ..Keeper::default() }
+    }
+
+    /// Whether the backlog is kept too: the session's own agent, with the backlog tool.
+    pub fn with_backlog(mut self, on: bool) -> Self {
+        self.backlog_on = on;
+        self
     }
 
     /// The turn changed the plan or did work: the plan's open steps are the turn's to carry on.
@@ -280,6 +304,10 @@ impl Keeper {
 
     /// A step's calls ran, in their order.
     pub fn step(&mut self, ran: &[Ran]) {
+        if self.backlog_on {
+            self.since_backlog =
+                if ran.iter().any(|r| r.ran && r.name == "backlog") { 0 } else { self.since_backlog.saturating_add(1) };
+        }
         if !self.on {
             return;
         }
@@ -321,6 +349,23 @@ impl Keeper {
             self.told_list = true;
         }
         Some(r)
+    }
+
+    /// The reminder of the backlog due after a step's results: the plan has no step open (empty, finished or waiting
+    /// for review: its own reminder is the one when it has), the backlog has tasks open and was not shown for [`EVERY`] steps. `open` reads the backlog, and is
+    /// asked only when a reminder is due. The first names up to [`MOST_ITEMS`] tasks, the later ones the next.
+    pub fn due_backlog(
+        &mut self,
+        plan: &Plan,
+        open: impl FnOnce() -> Option<ca_tools::backlog::Summary>,
+    ) -> Option<String> {
+        if !self.backlog_on || plan_open(plan) || self.since_backlog < EVERY {
+            return None;
+        }
+        let said = backlog_reminder(&open()?, if self.told_backlog { MOST_ITEMS_AGAIN } else { MOST_ITEMS });
+        self.since_backlog = 0;
+        self.told_backlog = true;
+        Some(said)
     }
 
     /// The turn would end: the note that sends it back to bring the plan up to date, once, when the plan has steps
