@@ -129,6 +129,86 @@ fn topics(folder: &Path, main: &Path, today: chrono::NaiveDate) -> Vec<String> {
         .collect()
 }
 
+/// One bullet of a memory file: a line `- text` outside the index block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bullet {
+    /// The file, as a path inside `.remember/` with `/`.
+    pub file: String,
+    /// The bullet's id (8 hex digits of its words).
+    pub id: String,
+    pub text: String,
+    /// The day its file says it was kept, when it says.
+    pub updated: Option<String>,
+}
+
+/// Whether a line is a bullet, and its text.
+fn bullet_text(line: &str) -> Option<&str> {
+    let t = line.trim_start();
+    let t = t.strip_prefix("- ").or_else(|| t.strip_prefix("* "))?.trim();
+    (t.chars().count() >= 3).then_some(t)
+}
+
+/// The lines of a text that are bullets, with their place, leaving the generated index out.
+fn bullet_lines(text: &str) -> Vec<(usize, &str)> {
+    let mut inside = false;
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        if line.contains(crate::typed::BLOCK_START) {
+            inside = true;
+        } else if line.contains(crate::typed::BLOCK_END) {
+            inside = false;
+        } else if !inside && let Some(t) = bullet_text(line) {
+            out.push((i, t));
+        }
+    }
+    out
+}
+
+/// The most bullets one listing reads.
+const MOST_BULLETS: usize = 1_500;
+
+/// Every bullet of the memory files of `.remember/` (MEMORY.md too), by file and place.
+pub fn bullets(folder: &Path) -> Vec<Bullet> {
+    let mut out = Vec::new();
+    for f in markdown_files(folder) {
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        let file = f.strip_prefix(folder).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        let updated = crate::typed::parse(&text).updated;
+        for (_, t) in bullet_lines(&text) {
+            out.push(Bullet {
+                file: file.clone(),
+                id: crate::local::id_of(t),
+                text: t.to_string(),
+                updated: updated.clone(),
+            });
+            if out.len() >= MOST_BULLETS {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+/// A file's text with the bullet whose id is `id` rewritten to `new` (taken out when `new` is `None`), the rest of it
+/// as it was; and the bullet's old text. `None` when no bullet has that id.
+pub fn replace_bullet_in(text: &str, id: &str, new: Option<&str>) -> Option<(String, String)> {
+    let (at, old) = bullet_lines(text).into_iter().find(|(_, t)| crate::local::id_of(t) == id)?;
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    match new {
+        Some(n) => {
+            let line = &lines[at];
+            let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+            let marker = if line.trim_start().starts_with("* ") { "* " } else { "- " };
+            lines[at] = format!("{indent}{marker}{}", n.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+        None => {
+            lines.remove(at);
+        }
+    }
+    Some((lines.join(nl) + nl, old.to_string()))
+}
+
 /// A memory file's path inside `.remember` (MEMORY.md, or a topic file), or why it is not one.
 pub fn file_of(root: &Path, name: Option<&str>) -> Result<PathBuf, String> {
     let mut file = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(MAIN).replace('\\', "/");

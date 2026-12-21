@@ -83,6 +83,56 @@ impl Files {
         Ok(true)
     }
 
+    /// The memory files and which are the person's, in the order they are read.
+    fn each_file(&self) -> Vec<(bool, &Path)> {
+        let mut v = vec![(true, self.person.as_path())];
+        if let Some(h) = &self.home {
+            v.push((true, h.as_path()));
+        }
+        v.push((false, self.project.as_path()));
+        v
+    }
+
+    /// Every line of the files with its id and whether it is the person's.
+    pub fn with_ids(&self) -> Vec<(String, bool, String)> {
+        let mut out: Vec<(String, bool, String)> = Vec::new();
+        for (person, path) in self.each_file() {
+            for text in Self::read_file(path) {
+                let id = id_of(&text);
+                if !out.iter().any(|(i, p, _)| *i == id && *p == person) {
+                    out.push((id, person, text));
+                }
+            }
+        }
+        out
+    }
+
+    /// Rewrites the line whose id is `id` to `new` (or takes it out when `new` is `None`), in the file it is in, the
+    /// rest of the file as it was. The line's person-ness and old text; `None` when no line has that id any more.
+    pub fn rewrite_line(&self, id: &str, new: Option<&str>) -> std::io::Result<Option<(bool, String)>> {
+        for (person, path) in self.each_file() {
+            let Ok(body) = std::fs::read_to_string(path) else { continue };
+            let mut lines: Vec<String> = body.lines().map(str::to_string).collect();
+            let at = lines.iter().position(|l| {
+                l.trim_start().strip_prefix("- ").map(str::trim).is_some_and(|t| !t.is_empty() && id_of(t) == id)
+            });
+            let Some(at) = at else { continue };
+            let old = lines[at].trim_start().trim_start_matches("- ").trim().to_string();
+            match new {
+                Some(n) => {
+                    let indent: String = lines[at].chars().take_while(|c| c.is_whitespace()).collect();
+                    lines[at] = format!("{indent}- {}", n.replace(['\n', '\r'], " ").trim());
+                }
+                None => {
+                    lines.remove(at);
+                }
+            }
+            write_atomic(path, &(lines.join("\n") + "\n"))?;
+            return Ok(Some((person, old)));
+        }
+        Ok(None)
+    }
+
     /// Both as the prompt gives them; empty when there are none.
     pub fn for_prompt(&self) -> String {
         let mut out = String::new();
@@ -156,6 +206,29 @@ impl Files {
         scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
         scored.into_iter().take(most).map(|(_, m)| m.clone()).collect()
     }
+}
+
+/// A memory's short id: 8 hex digits of the FNV-1a hash of its words in lower case with one space between (the same
+/// on every machine and in every version, and the same for a line written with other spacing).
+pub fn id_of(text: &str) -> String {
+    let norm = text.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut h: u32 = 0x811c_9dc5;
+    for b in norm.bytes() {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    format!("{h:08x}")
+}
+
+/// Writes a file whole through a temporary file beside it, which then takes its place (a reader sees the old text or the
+/// new, never half).
+pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.tmp"));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// What Arena last gave this project: its note, the ids the note holds and every memory it may read, so that a start
@@ -447,6 +520,37 @@ impl Query {
                 + 1.0 / (1.0 + (1.0 + len as f64 / 200.0).ln()),
         )
     }
+}
+
+/// The indices of `texts` that bear on a query, best first: as recall ranks them, and, when none holds enough of its
+/// words, the best that hold one.
+pub fn rank_texts(query: &str, texts: &[String], today: NaiveDate) -> Vec<usize> {
+    let opts = Opts::at(today);
+    for partial in [false, true] {
+        let q = Query::new(query).partial(partial);
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let hits: Vec<Hit> = texts
+            .iter()
+            .map(|t| {
+                let mut h = Hit::default();
+                q.scan(&t.to_lowercase(), false, &mut h);
+                h
+            })
+            .collect();
+        let w = q.weights(hits.iter());
+        let mut scored: Vec<(f64, usize)> = hits
+            .iter()
+            .enumerate()
+            .filter_map(|(i, h)| q.rank(h, texts[i].len(), &w, &Meta::default(), &opts).map(|s| (s, i)))
+            .collect();
+        if !scored.is_empty() {
+            scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            return scored.into_iter().map(|(_, i)| i).collect();
+        }
+    }
+    Vec::new()
 }
 
 /// A word without its ending (s, es, ed, ing, ion, ment, ly), when three letters or more are left.

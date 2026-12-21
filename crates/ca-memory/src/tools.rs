@@ -14,6 +14,7 @@ pub fn tools(memory: Arc<Memory>) -> Vec<Arc<dyn Tool>> {
         vec![Arc::new(RememberProject { memory: memory.clone() }), Arc::new(SkillSave { memory: memory.clone() })];
     if !memory.denied() {
         t.push(Arc::new(Remember { memory: memory.clone() }));
+        t.push(Arc::new(crate::manage::MemoryEdit { memory: memory.clone() }));
         t.push(Arc::new(Recall { memory: memory.clone() }));
     }
     if memory.arena().is_some() {
@@ -57,7 +58,7 @@ impl Tool for Remember {
         let person = s(&a, "scope") == Some("person");
         let kind =
             s(&a, "kind").filter(|k| matches!(*k, "preference" | "decision" | "howto" | "lesson")).unwrap_or("fact");
-        match self.memory.remember(person, s(&a, "memory").unwrap_or_default(), kind).await {
+        match self.memory.remember_as_model(person, s(&a, "memory").unwrap_or_default(), kind).await {
             Ok((true, place)) => Output::ok(format!("Remembered {place}.")),
             Ok((false, place)) => Output::ok(format!("Already remembered {place}.")),
             Err(e) => Output::error(e),

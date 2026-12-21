@@ -8,6 +8,7 @@ pub mod auto;
 pub mod guard;
 pub mod keys;
 pub mod local;
+mod manage;
 pub mod project;
 mod tools;
 pub mod typed;
@@ -74,6 +75,8 @@ struct State {
     limits: Limits,
     /// The day recall counts ages from, when it is not today's (what tests set).
     today: Option<chrono::NaiveDate>,
+    /// The ids of Arena's memories the model's own tool kept in this session: the only ones it may change.
+    made: Vec<String>,
 }
 
 impl Default for State {
@@ -88,6 +91,7 @@ impl Default for State {
             took: None,
             limits: Limits::default(),
             today: None,
+            made: Vec::new(),
         }
     }
 }
@@ -336,6 +340,29 @@ impl Memory {
     /// Keeps a memory: in Arena when it answered, else in the files (they go to Arena at the next start), and so when
     /// Arena fails to take it. Gives whether it was new, and where it went.
     pub async fn remember(&self, person: bool, text: &str, kind: &str) -> Result<(bool, String), String> {
+        self.remember_id(person, text, kind).await.map(|(new, place, _)| (new, place))
+    }
+
+    /// [`Memory::remember`] for the model's own tool: the id Arena gave is noted, so that the model may change what it
+    /// kept in this session (and nothing else of Arena's).
+    pub async fn remember_as_model(&self, person: bool, text: &str, kind: &str) -> Result<(bool, String), String> {
+        let (new, place, id) = self.remember_id(person, text, kind).await?;
+        if let (Some(id), Ok(mut s)) = (id, self.state.lock())
+            && !s.made.contains(&id)
+        {
+            s.made.push(id);
+            let extra = s.made.len().saturating_sub(200);
+            s.made.drain(..extra);
+        }
+        Ok((new, place))
+    }
+
+    async fn remember_id(
+        &self,
+        person: bool,
+        text: &str,
+        kind: &str,
+    ) -> Result<(bool, String, Option<String>), String> {
         if self.denied() {
             return Err(DENIED.into());
         }
@@ -353,12 +380,13 @@ impl Memory {
             match tokio::time::timeout(LIMIT, arena.keep_memory(text, scope, kind, project)).await {
                 Ok(Ok(kept)) => {
                     let new = self.state.lock().map(|s| s.listed.iter().all(|m| m.id != kept.id)).unwrap_or(true);
+                    let id = kept.id.clone();
                     if let Ok(mut s) = self.state.lock()
                         && new
                     {
                         s.listed.insert(0, kept);
                     }
-                    return Ok((new, format!("{place}, in Arena")));
+                    return Ok((new, format!("{place}, in Arena"), Some(id)));
                 }
                 Ok(Err(e)) if am::denied(&e) => {
                     self.deny();
@@ -375,7 +403,7 @@ impl Memory {
             }
         }
         let added = self.files.add(person, text).map_err(|e| e.to_string())?;
-        Ok((added, format!("{place} {left}")))
+        Ok((added, format!("{place} {left}"), None))
     }
 
     /// The memories that matter to a person's message, not given already: Arena's recall (when it answered and has
@@ -655,6 +683,8 @@ async fn fetch(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_manage;
 #[cfg(test)]
 mod tests_recall;
 #[cfg(test)]
