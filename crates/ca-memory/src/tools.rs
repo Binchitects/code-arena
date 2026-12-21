@@ -129,7 +129,7 @@ impl Tool for RememberProject {
         {
             return Output::error(why);
         }
-        let stamp = project::Stamp { today: chrono::Local::now().date_naive(), add: true };
+        let stamp = project::Stamp { today: self.memory.today(), add: true };
         let project::Prepared { file, after, name } = match project::prepare_on(
             &self.memory.root,
             s(&a, "file"),

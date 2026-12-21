@@ -153,6 +153,7 @@ async fn the_models_write_stamps_the_topic_file_and_brings_the_index_current() {
     std::fs::create_dir_all(repo.join(".git")).expect("repo");
     write(&repo, MAIN, "# Project memory\n\nIntro.\n");
     let m = Arc::new(Memory::new(None, &repo, &config, &data, None));
+    m.set_today(Some(day("2026-12-20")));
     let ws = ca_workspace::Workspace::open(&repo, &[]).expect("ws");
     let ctx = ca_tools::Context::new(Arc::new(ws), None, std::time::Duration::from_secs(5));
     let all = tools(m);
@@ -160,11 +161,14 @@ async fn the_models_write_stamps_the_topic_file_and_brings_the_index_current() {
     let o = run.run(json!({"section": "Test", "text": "- cargo nextest run", "file": "commands.md"}), &ctx).await;
     assert!(!o.is_error, "{}", o.text);
     let topic = read(&repo, "commands.md");
-    assert!(topic.starts_with("---\nname: commands\ndescription: commands\ntype: reference\nupdated: 20"), "{topic}");
+    assert!(
+        topic.starts_with("---\nname: commands\ndescription: commands\ntype: reference\nupdated: 2026-12-20\n---\n"),
+        "{topic}"
+    );
     assert!(topic.contains("# commands\n\n## Test\n\n- cargo nextest run\n"));
     let main = read(&repo, MAIN);
     assert!(main.starts_with("# Project memory\n\nIntro.\n"), "{main}");
-    assert!(main.contains("- [commands.md](commands.md) (reference, updated 20"), "{main}");
+    assert!(main.contains("- [commands.md](commands.md) (reference, updated 2026-12-20)"), "{main}");
     assert_eq!(o.wrote.len(), 2);
     // MEMORY.md itself never gets front matter.
     let o = run.run(json!({"section": "Build", "text": "make ci"}), &ctx).await;
@@ -216,6 +220,14 @@ fn secrets_and_orders_are_refused_and_facts_that_look_like_them_are_not() {
     ] {
         assert_eq!(guard::refusal(fine), None, "{fine}");
     }
+    // Text in any script is read without trouble, and a secret in it is still found.
+    for text in
+        ["ééééé日本語のメモ bearer", "پیام: رمز عبور ✓ Bearer", "日本語 token: 日本語 ééé", "A日本語B日本語C sk-"]
+    {
+        assert_eq!(guard::refusal(text), None, "{text}");
+    }
+    assert!(guard::refusal("日本語 password = hunter2xyz").is_some());
+    assert!(guard::refusal("پیام Bearer abcdefghijklmnopqrstuvwxyz0123").is_some());
     // Markdown text for the long memory has headings.
     assert_eq!(guard::refusal_in_markdown("## Build\n\nmake ci\n"), None);
     assert!(guard::refusal_in_markdown("## Build\n\ntoken = abcd1234efgh\n").is_some());
@@ -242,4 +254,32 @@ async fn remember_and_remember_project_refuse_a_secret_and_keep_nothing() {
     assert!(o.is_error);
     assert!(!repo.join(".remember").exists());
     assert!(by("remember").def().description.contains("memory_edit"));
+}
+
+#[test]
+fn the_prompts_index_is_read_from_the_files_now_and_is_bounded() {
+    let d = tempfile::tempdir().expect("temp");
+    let root = d.path();
+    write(
+        root,
+        MAIN,
+        "# Project memory\n\nIntro.\n\n<!-- ca-index -->\n- [old.md](old.md): stale line\n<!-- /ca-index -->\n",
+    );
+    write(root, "old.md", "# Old\n");
+    // A topic file added by hand since the last write is in the index the prompt shows; the stale line is not.
+    write(root, "added.md", "---\ndescription: Added by hand\ntype: project\nupdated: 2026-12-19\n---\n# Added\n");
+    let p = project::for_prompt_at(root, day("2026-12-20"), 12_000);
+    assert!(p.contains("- [added.md](added.md) (project, 1d ago): Added by hand"), "{p}");
+    assert!(p.contains("- [old.md](old.md): Old") && !p.contains("stale line"), "{p}");
+    // Sixty topic files at a small share: half of the share at most, and the rest said in a line.
+    for i in 0..60 {
+        write(
+            root,
+            &format!("topic-{i:02}.md"),
+            &format!("---\ndescription: Topic number {i} with a description\n---\n# T\n"),
+        );
+    }
+    let p = project::for_prompt_at(root, day("2026-12-20"), 2_000);
+    assert!(p.contains("more topic files"), "{p}");
+    assert!(p.len() < 3_000, "{}", p.len());
 }

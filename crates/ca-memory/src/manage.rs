@@ -112,13 +112,25 @@ impl Memory {
         if rows.is_empty() {
             return "Nothing remembered matches.".into();
         }
-        let shown = rows.len().min(MOST);
-        let mut out = format!(
-            "{shown} of {} (id | scope | kind | age | text); change one with memory_edit update or forget and its id:\n",
-            if query.is_some() { rows.len() } else { total }
-        );
+        // The rows are a share of the window too: at most 4 times what a message's recall may carry.
+        let room = self.limits().recall().saturating_mul(4);
+        let mut body = String::new();
+        let mut shown = 0;
         for r in rows.iter().take(MOST) {
-            out.push_str(&format!("{} | {} | {} | {} | {}\n", r.id, r.scope, r.kind, r.age, cut(&r.text)));
+            let row = format!("{} | {} | {} | {} | {}\n", r.id, r.scope, r.kind, r.age, cut(&r.text));
+            if shown > 0 && body.len() + row.len() > room {
+                break;
+            }
+            body.push_str(&row);
+            shown += 1;
+        }
+        let of = if query.is_some() { rows.len() } else { total };
+        let mut out = format!(
+            "{shown} of {of} (id | scope | kind | age | text); change one with memory_edit update or forget and its id:\n"
+        );
+        out.push_str(&body);
+        if shown < of {
+            out.push_str(&format!("… {} more: narrow with query or scope.\n", of - shown));
         }
         out
     }
@@ -132,6 +144,9 @@ impl Memory {
         if person {
             return if m.scope == "company" || !m.mine {
                 Err("That is the company's, or not yours: only Arena's admins change it.".into())
+            } else if m.pinned {
+                // A new memory cannot carry the pin: it is changed where it is pinned.
+                Err("That is pinned, and a changed memory would lose its pin: change it in Memory in Arena.".into())
             } else {
                 Ok(m)
             };
@@ -151,10 +166,11 @@ impl Memory {
                 st.listed.remove(at);
             }
             st.made.retain(|i| i != old);
-            if let Some(n) = &new {
-                if !st.listed.iter().any(|m| m.id == n.id) {
-                    st.listed.insert(at.unwrap_or(0), n.clone());
-                }
+            // An id Arena gave back for a memory that was listed already is not one the model made.
+            if let Some(n) = &new
+                && !st.listed.iter().any(|m| m.id == n.id)
+            {
+                st.listed.insert(at.unwrap_or(0), n.clone());
                 st.made.push(n.id.clone());
             }
         }
@@ -197,7 +213,9 @@ impl Memory {
             }
             _ => {
                 // Both are there now: the new one is the model's to change, the old one is told to the person.
-                if let Ok(mut st) = self.state.lock() {
+                if let Ok(mut st) = self.state.lock()
+                    && !st.listed.iter().any(|m| m.id == kept.id)
+                {
                     st.listed.insert(0, kept);
                     st.made.push(new_id.clone());
                 }

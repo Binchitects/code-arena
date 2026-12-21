@@ -304,3 +304,35 @@ fn an_id_is_the_same_for_the_same_words_however_they_are_spaced() {
     // Fixed forever: ids kept in a transcript stay good across versions.
     assert_eq!(crate::local::id_of("a"), "e40c292c");
 }
+
+#[tokio::test]
+async fn an_id_arena_gives_back_for_a_memory_that_was_there_is_not_the_models() {
+    let (_d, config, data, repo) = dirs();
+    // The keep answers with the older person memory's id.
+    let server = arena(&["p1"]).await;
+    let m = started(&server, &repo, &config, &data).await;
+    let c = ctx(&repo);
+    let (err, text) =
+        call(&remember_tool(&m), &c, json!({"memory": "Answers in short sentences", "scope": "person"})).await;
+    assert!(!err, "{text}");
+    let (err, text) = call(&edit(&m), &c, json!({"action": "forget", "id": "p1"})).await;
+    assert!(err && text.contains("pinned or older: ask the person"), "{text}");
+    assert!(sent(&server).await.iter().all(|r| !r.starts_with("DELETE")), "{:?}", sent(&server).await);
+}
+
+#[tokio::test]
+async fn a_listing_is_a_share_of_the_window() {
+    let (_d, config, data, repo) = dirs();
+    let m = Arc::new(Memory::new(None, &repo, &config, &data, None));
+    for i in 0..100 {
+        m.files.add(false, &format!("Line number {i}: {}", "words that fill the row ".repeat(6))).expect("add");
+    }
+    let c = ctx(&repo);
+    m.set_limits(crate::Limits { window_tokens: 262_144, ..crate::Limits::default() });
+    let (_, wide) = call(&edit(&m), &c, json!({"action": "list"})).await;
+    m.set_limits(crate::Limits { window_tokens: 16_384, ..crate::Limits::default() });
+    let (_, small) = call(&edit(&m), &c, json!({"action": "list"})).await;
+    assert!(wide.len() > small.len() * 2, "{} {}", wide.len(), small.len());
+    assert!(small.len() < 3_000 && small.contains("more: narrow with query or scope"), "{small}");
+    assert!(wide.contains("30 of 100"), "{}", wide.lines().next().unwrap_or(""));
+}

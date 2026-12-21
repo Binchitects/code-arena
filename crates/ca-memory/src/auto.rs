@@ -164,7 +164,7 @@ impl Memory {
             ask.thinking = thinking;
         }
         let done = tokio::time::timeout(LIMIT, gateway.complete(&ask, &mut ca_llm::Quiet)).await.ok()?.ok()?;
-        let saved = save(&self.root, &parse(&done.message.content));
+        let saved = save_on(&self.root, &parse(&done.message.content), self.today());
         saying(&saved)
     }
 }
@@ -257,6 +257,11 @@ fn secret(text: &str) -> bool {
 /// Keeps the entries in `.remember/<topic>.md`, as the `remember_project` write does: those not there already (by the
 /// words that count) and within the sizes a file and the folder may reach. The entries kept, with the file of each.
 pub fn save(root: &Path, entries: &[Entry]) -> Vec<(Entry, String)> {
+    save_on(root, entries, chrono::Local::now().date_naive())
+}
+
+/// [`save`] on a given day (what `updated` of a typed file says).
+pub fn save_on(root: &Path, entries: &[Entry], today: chrono::NaiveDate) -> Vec<(Entry, String)> {
     let folder = root.join(project::FOLDER);
     // Everything there: its size, and its lines to tell what is there already.
     let mut total = 0;
@@ -281,7 +286,7 @@ pub fn save(root: &Path, entries: &[Entry]) -> Vec<(Entry, String)> {
         if known.iter().any(|k| same(&e.text, k)) {
             continue;
         }
-        let stamp = project::Stamp { today: chrono::Local::now().date_naive(), add: false };
+        let stamp = project::Stamp { today, add: false };
         let Ok(p) = project::prepare_on(root, Some(&name), &e.section, &bullet, false, Some(stamp)) else { continue };
         if p.after.len() > FILE_CAP {
             continue;

@@ -57,9 +57,24 @@ pub fn for_prompt_at(root: &Path, today: chrono::NaiveDate, cap: usize) -> Strin
     let (prose, index) = crate::typed::split_index(text.trim());
     let mut text = prose;
     let mut block = String::new();
-    if let Some(lines) = index.filter(|l| !l.is_empty()) {
-        block = lines.iter().map(|l| crate::typed::aged(l, today)).collect::<Vec<_>>().join("\n");
-        block = format!("### Topic files (read_file one when it matters)\n\n{block}\n\n");
+    // The index is read from the topic files as they are now: one added by hand or pulled since the last write is in it.
+    if index.is_some() {
+        let all = crate::typed::index_lines(&folder);
+        // At most half of what the prompt takes of MEMORY.md; the rest is said in a line.
+        let (mut shown, mut used) = (Vec::new(), 0);
+        for l in &all {
+            if used + l.len() + 1 > cap / 2 && !shown.is_empty() {
+                break;
+            }
+            used += l.len() + 1;
+            shown.push(crate::typed::aged(l, today));
+        }
+        if shown.len() < all.len() {
+            shown.push(format!("- … and {} more topic files ({FOLDER}/ lists them)", all.len() - shown.len()));
+        }
+        if !shown.is_empty() {
+            block = format!("### Topic files (read_file one when it matters)\n\n{}\n\n", shown.join("\n"));
+        }
     }
     let total = text.len() + block.len();
     if total > cap {

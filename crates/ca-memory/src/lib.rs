@@ -46,11 +46,7 @@ pub const DENIED: &str = "Memory is off for you: Arena's admins have not given y
 pub const RECALL_HEADING: &str = "(Memories that may matter to this question; use them where they help. Memory is a hint from earlier work: if one names a file, function or flag, check that it still exists before relying on it:";
 
 /// How the sections of `.remember/` found for a message start.
-pub const SECTIONS_HEADING: &str =
-    "(Sections of the project's .remember/ that may matter to this question; read_file one for more:";
-
-/// How the sections of `.remember/` found for a message start when their files say what they are and how old.
-pub const SECTIONS_HEADING_AGED: &str = "(Sections of the project's .remember/ that may matter to this question, each with its type and age. Memory is a hint from earlier work: check that a file, function or flag it names still exists before relying on it; read_file one for more:";
+pub const SECTIONS_HEADING: &str = "(Sections of the project's .remember/ that may matter to this question; memory is a hint from earlier work, so check what it names before relying on it; read_file one for more:";
 
 /// What the start says when it began from what Arena gave last time.
 pub const CACHED: &str = "memory: cached (Arena did not answer in time; asked again for the next start)";
@@ -122,14 +118,14 @@ impl Limits {
         (self.window_tokens as f64 * CHARS_PER_TOKEN * per_thousand as f64 / 1_000.0) as usize
     }
 
-    /// What MEMORY.md may give the prompt: the setting, and at most a tenth of the window (never under 2,000).
+    /// What MEMORY.md may give the prompt: the setting, and at most a tenth of the window (the share never under 2,000).
     pub fn index(&self) -> usize {
-        if self.window_tokens == 0 { self.index_chars } else { self.index_chars.min(self.share(100)).max(2_000) }
+        if self.window_tokens == 0 { self.index_chars } else { self.index_chars.min(self.share(100).max(2_000)) }
     }
 
-    /// What one message's recall may carry: the setting, and at most 1% of the window (never under 400).
+    /// What one message's recall may carry: the setting, and at most 1% of the window (the share never under 400).
     pub fn recall(&self) -> usize {
-        if self.window_tokens == 0 { self.recall_chars } else { self.recall_chars.min(self.share(10)).max(400) }
+        if self.window_tokens == 0 { self.recall_chars } else { self.recall_chars.min(self.share(10).max(400)) }
     }
 }
 
@@ -352,7 +348,8 @@ impl Memory {
     /// kept in this session (and nothing else of Arena's).
     pub async fn remember_as_model(&self, person: bool, text: &str, kind: &str) -> Result<(bool, String), String> {
         let (new, place, id) = self.remember_id(person, text, kind).await?;
-        if let (Some(id), Ok(mut s)) = (id, self.state.lock())
+        // Only what Arena made new: an id it gave back for a memory that was there already is not the model's.
+        if let (true, Some(id), Ok(mut s)) = (new, id, self.state.lock())
             && !s.made.contains(&id)
         {
             s.made.push(id);
@@ -467,7 +464,14 @@ impl Memory {
             return Vec::new();
         }
         // What comes with a person's message is a share of the window; the model's own search asks for what it wants.
-        let budget = if always { budget } else { budget.min(limits.recall()) };
+        // With the window known (the settings applied) the share is the budget, so that raising `memory.recallChars` works.
+        let budget = if always {
+            budget
+        } else if limits.window_tokens > 0 {
+            limits.recall()
+        } else {
+            budget.min(limits.recall())
+        };
         let opts = local::Opts::at(self.today()).strict(!asks).partial(always);
         let mut notes: Vec<String> = Vec::new();
         let mut used = 0;
@@ -514,27 +518,34 @@ impl Memory {
                 .unwrap_or(false);
             let sections =
                 local::search_sections_at(&folder, whole, query, &besides_text, limits.recall_count.min(3), opts);
-            let aged = sections.iter().any(|s| !s.tag.is_empty());
-            let heading = if aged { SECTIONS_HEADING_AGED } else { SECTIONS_HEADING };
-            // What fits the budget besides the rest.
+            let heading = SECTIONS_HEADING;
+            // What fits the budget besides the rest: the first section cut to the room left when it is the only way to
+            // give one at all.
             let mut room = budget.saturating_sub(used + heading.len() + 2);
-            let sections: Vec<local::Found> = sections
-                .into_iter()
-                .filter(|s| {
-                    let fits = s.shown().len() + 3 <= room;
-                    if fits {
-                        room -= s.shown().len() + 3;
-                    }
-                    fits
-                })
-                .collect();
+            let mut given: Vec<(String, local::Found)> = Vec::new();
+            for s in sections {
+                let plain = s.plain();
+                let fits = s.shown().len() + 3 <= room;
+                let shown = if fits {
+                    Some(s)
+                } else if given.is_empty() {
+                    s.fit(room.saturating_sub(3))
+                } else {
+                    None
+                };
+                if let Some(f) = shown {
+                    room = room.saturating_sub(f.shown().len() + 3);
+                    given.push((plain, f));
+                }
+            }
+            let sections = given;
             if !sections.is_empty() {
                 notes.push(format!(
                     "{heading}{})",
-                    sections.iter().map(|f| format!("\n- {}", f.shown())).collect::<String>()
+                    sections.iter().map(|(_, f)| format!("\n- {}", f.shown())).collect::<String>()
                 ));
                 if let Ok(mut s) = self.state.lock() {
-                    s.given_text.extend(sections.iter().map(local::Found::plain));
+                    s.given_text.extend(sections.iter().map(|(p, _)| p.clone()));
                 }
             }
         }

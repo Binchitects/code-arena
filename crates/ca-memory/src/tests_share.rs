@@ -131,7 +131,8 @@ async fn the_person_may_update_what_is_pinned_or_older_but_not_the_companys() {
             "on": true, "note": null, "inNote": [],
             "memories": [
                 {"id": "c1", "text": "No deploys on Friday.", "scope": "company", "kind": "decision", "pinned": true, "mine": false},
-                {"id": "pin", "text": "Always run the gate.", "scope": "person", "kind": "howto", "pinned": true, "mine": true}
+                {"id": "pin", "text": "Always run the gate.", "scope": "person", "kind": "howto", "pinned": true, "mine": true},
+                {"id": "p1", "text": "Answers briefly.", "scope": "person", "kind": "preference", "pinned": false, "mine": true}
             ]
         })))
         .mount(&server)
@@ -159,7 +160,9 @@ async fn the_person_may_update_what_is_pinned_or_older_but_not_the_companys() {
     m.start(&|_| {}).await;
     assert!(m.update_by_person("c1", "Changed").await.is_err());
     assert!(m.update_by_person("nope", "Changed").await.expect_err("stale").starts_with("changed, list again"));
-    assert!(m.update_by_person("pin", "Always run the gate first").await.is_ok());
+    // A pinned one would lose its pin in a new memory: it is changed where it is pinned.
+    assert!(m.update_by_person("pin", "Always run the gate first").await.expect_err("pinned").contains("pinned"));
+    assert!(m.update_by_person("p1", "Answers briefly, in plain words").await.is_ok());
     let methods: Vec<String> = server
         .received_requests()
         .await
@@ -168,7 +171,7 @@ async fn the_person_may_update_what_is_pinned_or_older_but_not_the_companys() {
         .filter(|r| r.method.as_str() != "GET" && !r.url.path().ends_with("import"))
         .map(|r| format!("{} {}", r.method, r.url.path().rsplit('/').next().unwrap_or("")))
         .collect();
-    assert_eq!(methods, vec!["POST memories", "DELETE pin"]);
+    assert_eq!(methods, vec!["POST memories", "DELETE p1"]);
     // The files here, by their id.
     m.files.add(false, "Old line").expect("add");
     let id = format!("L:{}", crate::local::id_of("Old line"));

@@ -161,6 +161,7 @@ fn the_new_ranker_finds_the_answer_in_the_top_three_at_least_as_often_as_the_old
     let (_d, folder) = fixture();
     let (new3, old3) = (hits(&folder, false, 3), hits(&folder, true, 3));
     let (new1, old1) = (hits(&folder, false, 1), hits(&folder, true, 1));
+    println!("eval top 3: new {new3} old {old3}; top 1: new {new1} old {old1}");
     assert!(new3 >= old3, "top 3: new {new3} old {old3}");
     assert!(new1 >= old1, "top 1: new {new1} old {old1}");
     assert!(new3 >= 28 && new1 >= 26, "new: {new3} in the top 3 and {new1} first, of 30");
@@ -263,9 +264,9 @@ async fn recalled_sections_carry_type_and_age_the_hint_and_are_given_once() {
     let m = Memory::new(None, &repo, &config, &data, None);
     m.set_today(Some(day(TODAY)));
     let note = m.recall("should we unwrap errors in library code", 1_500).await.expect("found");
-    assert!(note.starts_with(crate::SECTIONS_HEADING_AGED), "{note}");
+    assert!(note.starts_with(crate::SECTIONS_HEADING), "{note}");
     assert!(note.contains("- .remember/style.md § Errors: (feedback, 3d ago) Never unwrap"), "{note}");
-    assert!(note.contains("check that a file, function or flag it names still exists"));
+    assert!(note.contains("memory is a hint from earlier work, so check what it names before relying on it"));
     // Given once, though the label would read the same: what is kept is the plain text.
     assert_eq!(m.recall("should we unwrap errors in library code", 1_500).await, None);
     // The model's own search strips the heading and keeps the labelled line.
@@ -327,4 +328,48 @@ async fn a_message_to_a_small_window_gets_a_small_note_and_a_large_one_the_whole
     m.set_limits(Limits { recall_count: 1, window_tokens: 262_144, ..Limits::default() });
     let one = m.recall(ask, 1_500).await.expect("found");
     assert_eq!(one.matches("\n- ").count(), 1, "{one}");
+}
+
+#[tokio::test]
+async fn a_typed_section_is_still_given_on_a_small_window() {
+    let (_d, config, data, repo) = dirs();
+    std::fs::create_dir_all(repo.join(".remember")).expect("dir");
+    let body = format!(
+        "# Style\n\n## Errors\n\nNever unwrap in library code: {}\n",
+        "use expect with a reason and say why. ".repeat(12)
+    );
+    std::fs::write(repo.join(".remember/style.md"), format!("---\ntype: feedback\nupdated: 2026-12-17\n---\n{body}"))
+        .expect("w");
+    let m = Memory::new(None, &repo, &config, &data, None);
+    m.set_today(Some(day(TODAY)));
+    m.set_limits(Limits { window_tokens: 16_384, ..Limits::default() });
+    let note = m.recall("should we unwrap errors in library code", 1_500).await.expect("a section is given");
+    assert!(note.len() <= 573 && note.contains("(feedback, 3d ago)") && note.contains('…'), "{} {note}", note.len());
+}
+
+#[tokio::test]
+async fn a_raised_recall_chars_setting_gives_more_where_the_window_allows() {
+    let (_d, config, data, repo) = dirs();
+    {
+        let m = Memory::new(None, &repo, &config, &data, None);
+        for i in 0..6 {
+            m.files
+                .add(false, &format!("Deploy step {i}: {}", "run the staging deploy and check the logs ".repeat(8)))
+                .expect("add");
+        }
+    }
+    let ask = "how do the staging deploy steps go";
+    let at = |chars: usize| {
+        let (repo, config, data) = (repo.clone(), config.clone(), data.clone());
+        async move {
+            let m = Memory::new(None, &repo, &config, &data, None);
+            m.set_limits(Limits { recall_chars: chars, window_tokens: 262_144, ..Limits::default() });
+            m.recall(ask, 1_500).await.map(|n| n.len()).unwrap_or(0)
+        }
+    };
+    // The caller's 1,500 no longer holds a raised setting back.
+    assert!(at(3_000).await > at(1_500).await);
+    // A setting under the floors is honoured.
+    assert_eq!(Limits { recall_chars: 200, window_tokens: 1_000, ..Limits::default() }.recall(), 200);
+    assert_eq!(Limits { index_chars: 1_000, window_tokens: 1_000, ..Limits::default() }.index(), 1_000);
 }

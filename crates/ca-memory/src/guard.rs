@@ -102,7 +102,10 @@ fn has_token(text: &str) -> bool {
         {
             return true;
         }
-        if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case("bearer ") && run(rest[7..].trim_start(), 16) {
+        // The first seven bytes are compared as bytes: a text in any script may have a character across that place.
+        if rest.as_bytes().get(..7).is_some_and(|b| b.eq_ignore_ascii_case(b"bearer "))
+            && run(rest[7..].trim_start(), 16)
+        {
             return true;
         }
     }

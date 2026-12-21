@@ -398,7 +398,7 @@ async fn recall_brings_sections_of_remember_within_the_budget_and_not_twice() {
     let note = m.recall("how do we deploy it to staging now", 1500).await.expect("found");
     assert_eq!(
         note,
-        "(Sections of the project's .remember/ that may matter to this question; read_file one for more:\n- .remember/build.md § Deployment: Run make deploy-staging, then promote.)"
+        "(Sections of the project's .remember/ that may matter to this question; memory is a hint from earlier work, so check what it names before relying on it; read_file one for more:\n- .remember/build.md § Deployment: Run make deploy-staging, then promote.)"
     );
     assert!(m.recall("how do we deploy it to staging now", 1500).await.is_none());
     // memory.project off: it is not read.

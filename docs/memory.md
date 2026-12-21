@@ -38,7 +38,7 @@ updated: 2026-12-17
 
 `type` is one of `user`, `feedback`, `project`, `reference`; `updated` is a day. Keys not listed here are kept as they are. A file without front matter works as it always did; the first write the model makes to it adds the front matter (never to `MEMORY.md`). A file made elsewhere with `name`, `description` and `type` is read as it is.
 
-**The generated index.** `MEMORY.md` may hold a block between `<!-- ca-index -->` and `<!-- /ca-index -->`, one line for each topic file: its path, `(type, updated DAY)` and its description. It is rewritten only when a memory write changes what it says (and left byte for byte as it is otherwise); the text outside it is never touched. The prompt works out ages ("3d ago") from the day, so a file never changes just because time passed. The prompt puts the index first, so a cut drops prose and never the index; with an index in `MEMORY.md` the prompt does not list the topic files a second time.
+**The generated index.** `MEMORY.md` may hold a block between `<!-- ca-index -->` and `<!-- /ca-index -->`, one line for each topic file: its path, `(type, updated DAY)` and its description. It is rewritten only when a memory write changes what it says (and left byte for byte as it is otherwise); the text outside it is never touched. The prompt works out ages ("3d ago") from the day, so a file never changes just because time passed. The prompt shows the index as the topic files are now (a file added by hand or pulled is in it), first, and takes at most half of `memory.indexChars` for it (the rest is said in one line), so a cut drops prose and never the index; with an index in `MEMORY.md` the prompt does not list the topic files a second time.
 
 ## Recall
 
@@ -50,7 +50,7 @@ Each message of yours brings what bears on it, without being asked for:
 
 Ranking of files and sections: a stem few sections hold counts more than a common one (idf over the sections searched); both terms before one; a word in a heading counts more; a short section before a long one; a section whose file says it was kept lately gets up to +20% (it halves every 90 days); a `feedback` or `user` section gets +15% when the message asks how things are to be done (always, never, prefer, avoid, should...). Ties are broken by file and place, never by the order the files were listed in. A short message needs all its words, as before. The model's own `recall` search also gives the best section with one of the words when nothing holds more.
 
-Each recalled section whose file has front matter carries `(type, age)`, and its heading says that memory is a hint from earlier work: a file, function or flag it names is to be checked before it is relied on. Lines of the files here have no date, so no label.
+Each recalled section whose file has front matter carries `(type, age)`; a file with no front matter or no `updated` has no label (no age is made up from the file's time). The heading of the lines and of the sections says that memory is a hint from earlier work: what it names (a file, function or flag) is to be checked before it is relied on. Lines of the files here have no date, so no label. Arena's own recall is as Arena words it.
 
 ## Tools (the model's)
 
@@ -74,6 +74,8 @@ Each recalled section whose file has front matter carries `(type, age)`, and its
 - `/memory import FILE.md|FOLDER`: reads the same Markdown back, and a topic file made elsewhere as one memory. It is additive and never repeats a memory that is there; a secret, an instruction or a memory over 500 characters is left out; at most 200 are taken.
 - `/remember TEXT` and `/remember --person TEXT` keep one.
 
+`memory_update` changes any of the person's own memories by its id, in Arena (the new text first, then the old forgotten), in the files here or in `.remember/`; one that is pinned is refused (a new memory could not carry the pin), and the company's are Arena's admins'.
+
 The editor's Memory view has the messages `memory`, `memory_remember` and `memory_forget`, and, additive, `memory_search{q}` (the `memory` reply with `q` and only the items that bear on it, each with its number in the whole list) and `memory_update{id, text}` (a notice, then `memory`). Items carry an optional `id` (and `updated`, when it is known).
 
 ## Settings
@@ -82,14 +84,14 @@ The editor's Memory view has the messages `memory`, `memory_remember` and `memor
 |---|---|---|
 | `memory.project` | true | Read and keep the project's `.remember/`. |
 | `memory.indexChars` | 12000 | What of `MEMORY.md` the prompt carries (the index first). At most a tenth of the model's window (never under 2,000). |
-| `memory.recallChars` | 1500 | The most characters of remembered text that come with one message. At most 1% of the window's characters (a 16,384-token window gets about 570), never under 400. |
+| `memory.recallChars` | 1500 | The most characters of remembered text that come with one message. At most 1% of the window's characters (a 16,384-token window gets about 570; that share is never under 400). A raised value is held to the same share. |
 | `memory.recallCount` | 5 | The most lines that come with one message; sections are at most this many, up to 3. |
 
-The shares use 3.5 characters a token. Where the window is not known the settings stand as they are.
+The shares use 3.5 characters a token. Where the window is not known the settings stand as they are. `memory_edit list` is held to four times the recall share (a long list says how many more there are).
 
 ## Limits
 
-- A memory kept by hand or by the tools: 500 characters. A section: 20,000. A `.remember/` file: 200,000.
+- A memory changed with `memory_edit`, kept from the editor's Memory view or imported: 500 characters (the model's `remember` is for one or two sentences and is not cut). A section: 20,000. A `.remember/` file: 200,000.
 - The automatic capture stops adding at 8,000 characters in one topic file and 60,000 in `.remember/`, and keeps at most 5 facts a turn.
 - An index lists at most 60 topic files.
 - A recalled section is at most 400 characters, label and tag included.

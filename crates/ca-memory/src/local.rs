@@ -448,7 +448,7 @@ impl Query {
         for h in hits {
             n += 1;
             for (i, d) in df.iter_mut().enumerate() {
-                if h.text >> i & 1 == 1 {
+                if (h.text >> i) & 1 == 1 {
                     *d += 1;
                 }
             }
@@ -484,7 +484,7 @@ impl Query {
         }
         let matched = hit.text.count_ones() as usize;
         let tell =
-            |bits: u64| -> f64 { (0..self.stems.len()).filter(|i| bits >> i & 1 == 1).map(|i| w.by_stem[i]).sum() };
+            |bits: u64| -> f64 { (0..self.stems.len()).filter(|i| (bits >> i) & 1 == 1).map(|i| w.by_stem[i]).sum() };
         let both = if matched >= 2 { 5.0 } else { 0.0 };
         let base = tell(hit.text) * 10.0
             + both
@@ -589,6 +589,22 @@ impl Found {
     /// `label: words`, as it is kept to give each section once.
     pub fn plain(&self) -> String {
         format!("{}: {}", self.label, self.words)
+    }
+
+    /// The section cut so that it shows in `room` characters, or `None` when that leaves too few words to be worth it.
+    pub fn fit(mut self, room: usize) -> Option<Found> {
+        let tag = if self.tag.is_empty() { 0 } else { self.tag.chars().count() + 1 };
+        let words_room = room.checked_sub(self.label.chars().count() + 2 + tag)?;
+        if words_room < 60 {
+            return None;
+        }
+        let mut cut: String = self.words.chars().take(words_room - 1).collect();
+        self.words = format!("{cut}…");
+        while self.shown().len() > room && !cut.is_empty() {
+            cut.pop();
+            self.words = format!("{cut}…");
+        }
+        Some(self)
     }
 
     /// `label: (type, age) words`, as the model reads it.
