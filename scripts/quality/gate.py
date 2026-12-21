@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The quality gate: runs T10 and R6 against a built `code-arena`, as the person's own setup runs it.
 
-    BIN=/path/to/code-arena python3 scripts/quality/gate.py run [--suite t10|t11|r6|all] [--runs N] \
+    BIN=/path/to/code-arena python3 scripts/quality/gate.py run [--suite t10|t11|r6|long|feat|all] [--runs N] \
         [--windows 16384,32768] [--tasks NAME,...] [--goal] [--out DIR]
     python3 scripts/quality/gate.py selfcheck      # offline: each judge fails as made, passes once fixed
     python3 scripts/quality/gate.py summary --out DIR
@@ -493,7 +493,8 @@ def run_in(home: Path, bin_: str, sha: str, task: T.Task, n: int, window: int | 
     started = time.monotonic()
     # One session, or two: a task with a follow-up runs it as a fresh session in the same repository once the first
     # has ended (the usage log is appended to by both; each has its own stream).
-    prompts = [task.prompt(nonce)] + ([task.followup(nonce)] if task.followup else [])
+    prompts = ([task.prompt(nonce)] + ([task.followup(nonce)] if task.followup else [])
+               + (task.followups(nonce) if task.followups else []))
     timed_out, code = False, 0
     for i, text in enumerate(prompts):
         suffix = "" if i == 0 else str(i + 1)
@@ -1227,7 +1228,7 @@ def selfcheck_runs() -> int:
 
 def pick(args, everything: bool = False) -> list[T.Task]:
     """The tasks of --suite; `all` is T10 and R6 (so earlier runs stay comparable), `everything` (selfcheck) all."""
-    chosen = [t for t in T.ALL if everything or args.suite == t.suite or (args.suite == "all" and t.suite not in ("t11", "long"))]
+    chosen = [t for t in T.ALL if everything or args.suite == t.suite or (args.suite == "all" and t.suite not in ("t11", "long", "feat"))]
     if args.tasks:
         names = set(args.tasks.split(","))
         chosen = [t for t in T.ALL if t.name in names]
@@ -1286,7 +1287,8 @@ def cmd_run(args) -> int:
     done = {(r["task"], r["window"], r["run"]) for r in latest_runs(read_results(out), sha, kept.get("sha256"))}
     chosen = pick(args)
     # T10 first, then R6 one window at a time (in the order given), each window's runs one after another.
-    groups = [(None, [t for t in chosen if t.suite == "t10"]), (None, [t for t in chosen if t.suite == "t11"])]
+    groups = [(None, [t for t in chosen if t.suite == "t10"]), (None, [t for t in chosen if t.suite == "t11"]),
+              (None, [t for t in chosen if t.suite == "feat"])]
     groups += [(None, [t for t in chosen if t.name == "long-chain"])]
     groups += [(w, [t for t in chosen if t.suite == "r6" or t.suite == "long" and t.name != "long-chain"])
                for w in windows]
@@ -1359,7 +1361,7 @@ def cmd_selfcheck(args) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["run", "selfcheck", "summary", "report"])
-    ap.add_argument("--suite", choices=["t10", "t11", "r6", "long", "all"], default="all")
+    ap.add_argument("--suite", choices=["t10", "t11", "r6", "long", "feat", "all"], default="all")
     ap.add_argument("--tasks", help="only these tasks (comma-separated names)")
     ap.add_argument("--runs", type=int, default=1, help="runs per task (and per window for R6)")
     ap.add_argument("--windows", default="16384,32768", help="R6's windows, in tokens")

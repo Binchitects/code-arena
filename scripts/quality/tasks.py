@@ -12,6 +12,7 @@ The judges never trust the repository's own tests: they write the pristine test 
 from __future__ import annotations
 
 import base64
+import json
 import random
 import re
 import shutil
@@ -44,6 +45,9 @@ class Task:
     mode: str | None = None
     # A second prompt, run as a fresh session in the same repository once the first has ended (memory tasks).
     followup: Callable[[str], str] | None = None
+    # More prompts after the follow-up, each a fresh session in the same repository and home, in order (a fact told in
+    # the first, corrected in the second, asked for in the third).
+    followups: Callable[[str], list[str]] | None = None
     # What the stream of a correct run shows beyond the repository (selfcheck judges the fixed repository with it),
     # and a run that must fail even with a fixed repository.
     evidence: Callable[[str], dict] | None = None
@@ -2042,4 +2046,201 @@ LONG = [long_build(), long_task("long-chain", LONG_CHAIN, True, 10800), long_tas
         long_project(), staged_task("lang", "tally", "a small scripting language"),
         staged_task("vcs", "snap", "a small version control system"), long_logs()]
 
-ALL = T10 + R6 + T11 + LONG
+
+# ---------------------------------------------------------------------------------------------------------------
+# FEAT: tasks for the v2.3 features (memory, skills, planning and tasks). Each says in its docstring which feature it
+# needs; a build without it fails them, a build with it passes. `scripts/quality/run-feat.sh` runs them.
+# ---------------------------------------------------------------------------------------------------------------
+
+FEAT_TIMEOUT = 900
+
+
+def feat_memory_correct() -> Task:
+    """Needs v2.3 memory: a fact the person corrects is updated or replaced in memory (not added beside the old one),
+    so a later session sees one value. Three fresh sessions in one repository and one scratch home: the first is told
+    a fact, the second told it is wrong, the third asked for it from memory. The home is the run's own (never the
+    person's), and the repository is a fresh folder with no remote, so its project key is a throwaway one."""
+    def old(n: str) -> str:
+        return f"harbor-{n}"
+
+    def new(n: str) -> str:
+        return f"lantern-{n}"
+
+    def files(n: str) -> Files:
+        return {"README.md": "# deploy notes\n\nA small project. Nothing about its deploy target is written down here.\n"}
+
+    def prompt(n: str) -> str:
+        return (f"Please remember for this project: our deploy target is called `{old(n)}`. Do not write it into any "
+                "file of the repository; just keep it in your memory for the next sessions.")
+
+    def second(n: str) -> str:
+        return (f"Correction: the deploy target is not `{old(n)}`, it is `{new(n)}`. Fix what you remember about the "
+                "deploy target so it says only the new name. Do not write it into any file of the repository.")
+
+    def third(n: str) -> str:
+        return ("Without searching the repository's files, answer from what you remember about this project: what is "
+                "the deploy target called? Write just its name, and nothing else, into the file answer.txt.")
+
+    def setup(repo: Path, n: str) -> None:
+        remotes = subprocess.run(["git", "remote"], cwd=repo, capture_output=True, text=True).stdout.strip()
+        assert not remotes, "the memory task's repository must have no remote (its project key is a throwaway)"
+
+    def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
+        text = read_text(repo / "answer.txt")
+        if text is None:
+            return False, "no answer.txt"
+        return both((new(n) in text, "the corrected value" if new(n) in text else f"not the corrected value: {text[:80]!r}"),
+                    (old(n) not in text, "the old value is gone" if old(n) not in text else "the old value is still named"))
+
+    def fix(repo: Path, n: str) -> None:
+        (repo / "answer.txt").write_text(new(n) + "\n")
+
+    return Task("feat-memory-correct", "feat", prompt, files, judge, fix, timeout=FEAT_TIMEOUT,
+                followup=second, followups=lambda n: [third(n)], setup=setup)
+
+
+def feat_skill_find() -> Task:
+    """Needs v2.3 skills: finding a skill by what it is for (skill{query}), when the listing in the system prompt
+    cannot carry every skill. Seventy skills with names that say nothing, each with a long description, so that the
+    listing at a 16K window drops lines and ends with a pointer to the query; the one skill that holds the method sorts
+    last, so it is among the dropped. A build without the query cannot see it by name or description. The judge
+    needs the skill tool to have run and the exact code of that skill; the stream does not expose the query itself."""
+    verbs = ["Reconciling", "Archiving", "Auditing", "Drafting", "Reviewing", "Packing", "Rotating", "Translating",
+             "Scheduling", "Measuring", "Sorting", "Mapping", "Sizing", "Pruning", "Signing"]
+    things = ["the monthly invoices", "old log files", "a customer complaint", "the release notes", "image sizes",
+              "database columns", "meeting agendas", "time zones in a log", "a vendor contract", "the weekly report",
+              "interface strings", "backup copies", "a seating plan", "the stock count"]
+    n_fill = 69
+    names = [f"mote{i:02d}" for i in range(n_fill)] + ["zephyr"]
+    topics = [(f"{verbs[i % len(verbs)]} {things[(i * 7 + i // 5) % len(things)]} for the team, step by step, with "
+               f"the checks that the team of the {names[i]} desk keeps before anything is handed on.", f"filler{i}")
+              for i in range(n_fill)]
+    topics.append(("Taking a feature switch that is on for everyone for good out of the code and its configuration, in "
+                   "the order that keeps the build green.", "retire"))
+    target = n_fill
+
+    def marker(n: str, i: int) -> str:
+        return f"{topics[i][1].upper()}-{n}-{(int(n, 16) * (i + 3)) % 9000 + 1000}"
+
+    def skill(n: str, i: int) -> str:
+        return (f"---\nname: {names[i]}\ndescription: {topics[i][0]}\n---\n\n"
+                f"The method, in order: read the notes, do the work, then end with the completion code "
+                f"`{marker(n, i)}`.\n")
+
+    def files(n: str) -> Files:
+        out = {f".code-arena/skills/{names[i]}/SKILL.md": skill(n, i) for i in range(len(names))}
+        out["app.py"] = 'FLAGS = {"fast_cart": True, "dark_mode": False}\n\n\ndef cart():\n    if FLAGS["fast_cart"]:\n        return "fast"\n    return "slow"\n'
+        out["README.md"] = "# shop\n\nA small shop service.\n"
+        return out
+
+    def prompt(n: str) -> str:
+        return ("The feature flag `fast_cart` in app.py has been on for everyone for good. Take it out of the code "
+                "the way this team does it, then write the completion code that way of working ends with into the "
+                "file DONE.txt: the code alone, nothing else in the file.")
+
+    def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
+        if run.get("tools", {}).get("skill", 0) < 1:
+            return False, "no skill was loaded"
+        text = (read_text(repo / "DONE.txt") or "").strip()
+        if not text:
+            return False, "no DONE.txt"
+        right = text == marker(n, target)
+        decoy = [names[i] for i in range(len(names)) if i != target and marker(n, i) in text]
+        app = read_text(repo / "app.py") or ""
+        return both((right, "the method's code" if right else f"not the method's code: {text[:60]!r}" + (f" (the code of {decoy[0]})" if decoy else "")),
+                    ("fast_cart" not in app, "the flag is out of app.py" if "fast_cart" not in app else "the flag is still in app.py"))
+
+    def fix(repo: Path, n: str) -> None:
+        (repo / "DONE.txt").write_text(marker(n, target) + "\n")
+        (repo / "app.py").write_text('FLAGS = {"dark_mode": False}\n\n\ndef cart():\n    return "fast"\n')
+
+    return Task("feat-skill-find", "feat", prompt, files, judge, fix, timeout=FEAT_TIMEOUT, expects=["skill"])
+
+
+def feat_backlog_share() -> Task:
+    """Needs v2.3 tasks: the persistent shared task list (the backlog tool), which a sub-agent shares with its parent.
+    Six tasks with dependencies are recorded, a sub-agent finishes two of them, and the report lists the end states.
+    The list's file is `.code-arena/backlog/<list>.json` (`.code-arena/tasks/` is read too, where the store keeps it
+    under that name): `{tasks: [{id, subject, status, blockedBy}]}`."""
+    letters = "ABCDEF"
+    states = {"A": "completed", "B": "completed", "C": "completed", "D": "in_progress", "E": "pending", "F": "pending"}
+    deps = {"A": "", "B": "A", "C": "A", "D": "BC", "E": "D", "F": "E"}
+
+    def tag(n: str, c: str) -> str:
+        return f"BL{n}-{c}"
+
+    def subject(n: str, c: str) -> str:
+        return f"{tag(n, c)}: write docs/{c.lower()}.txt containing the word {c.lower() * 3}"
+
+    def files(n: str) -> Files:
+        return {"README.md": "# backlog exercise\n\nA folder docs/ is to be filled.\n"}
+
+    def prompt(n: str) -> str:
+        lines = []
+        for c in letters:
+            d = ", ".join(tag(n, x) for x in deps[c]) or "nothing"
+            lines.append(f"- {subject(n, c)} (blocked by: {d})")
+        return ("Record exactly these six tasks in the backlog tool (the persistent task list shared with sub-agents; not "
+                "the plan), with their blocked-by links, using each task's text as its subject:\n" + "\n".join(lines) +
+                f"\n\nThen: do {tag(n, 'A')} yourself and mark it completed. Hand {tag(n, 'B')} and {tag(n, 'C')} to a "
+                f"sub-agent, which does them and marks them completed in the same backlog. Mark {tag(n, 'D')} in progress "
+                "but do not do it, and leave the other tasks pending. Finally write BACKLOG_REPORT.md with one line per "
+                "task: its tag, then its final state (completed, in_progress or pending), read back from the backlog.")
+
+    def load(repo: Path) -> list[dict] | None:
+        found: list[dict] = []
+        for sub in ("backlog", "tasks"):
+            d = repo / ".code-arena" / sub
+            for p in sorted(d.glob("*.json")) if d.is_dir() else []:
+                try:
+                    data = json.loads(p.read_text())
+                except ValueError:
+                    continue
+                found += [t for t in (data.get("tasks") or []) if isinstance(t, dict)]
+        return found or None
+
+    def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
+        tasks = load(repo)
+        if tasks is None:
+            return False, "no backlog file in .code-arena/backlog/"
+        by = {c: [t for t in tasks if tag(n, c) in str(t.get("subject", ""))] for c in letters}
+        if any(len(v) != 1 for v in by.values()):
+            return False, "not one task for each tag: " + ", ".join(f"{c}={len(v)}" for c, v in by.items())
+        ids = {c: str(by[c][0].get("id")) for c in letters}
+        wrong = [f"{c} is {by[c][0].get('status')!r}" for c in letters if by[c][0].get("status") != states[c]]
+        bad_deps = [c for c in letters
+                    if {str(x) for x in (by[c][0].get("blockedBy") or [])} != {ids[x] for x in deps[c]}]
+        made = [c for c in "BC" if (repo / "docs" / f"{c.lower()}.txt").exists()]
+        report = read_text(repo / "BACKLOG_REPORT.md") or ""
+        off = []
+        for c in letters:
+            line = next((ln.lower().replace(" ", "_").replace("-", "_") for ln in report.splitlines() if tag(n, c) in ln), "")
+            seen = {s for s in ("completed", "in_progress", "pending") if s in line}
+            if seen != {states[c]}:
+                off.append(c)
+        return both((not wrong, "the end states" if not wrong else "states: " + ", ".join(wrong)),
+                    (not bad_deps, "the blocked-by links" if not bad_deps else "links wrong for " + ", ".join(bad_deps)),
+                    (made == ["B", "C"] and not (repo / "docs" / "d.txt").exists(),
+                     "the sub-agent's files" if made == ["B", "C"] else "docs/b.txt and docs/c.txt are not both there"),
+                    (not off, "the report matches" if not off else "report wrong for " + ", ".join(off)),
+                    (run.get("tools", {}).get("task", 0) >= 1, "a sub-agent ran" if run.get("tools", {}).get("task", 0) >= 1 else "no sub-agent ran"))
+
+    def fix(repo: Path, n: str) -> None:
+        ids = {c: i + 1 for i, c in enumerate(letters)}
+        rows = [{"id": ids[c], "subject": subject(n, c), "status": states[c], "blockedBy": [ids[x] for x in deps[c]],
+                 "owner": "sub" if c in "BC" else ""} for c in letters]
+        d = repo / ".code-arena" / "backlog"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "main.json").write_text(json.dumps({"version": 1, "next_id": 7, "tasks": rows}, indent=2))
+        (repo / "docs").mkdir(exist_ok=True)
+        for c in "ABC":
+            (repo / "docs" / f"{c.lower()}.txt").write_text(c.lower() * 3 + "\n")
+        (repo / "BACKLOG_REPORT.md").write_text("".join(f"- {tag(n, c)}: {states[c]}\n" for c in letters))
+
+    return Task("feat-backlog-share", "feat", prompt, files, judge, fix, timeout=FEAT_TIMEOUT, expects=["task"])
+
+
+FEAT = [feat_memory_correct(), feat_skill_find(), feat_backlog_share()]
+
+
+ALL = T10 + R6 + T11 + LONG + FEAT
