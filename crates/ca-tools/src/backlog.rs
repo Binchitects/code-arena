@@ -627,6 +627,11 @@ impl Handle {
         Store::new(b.root.as_deref().unwrap_or(workspace_root), b.list.as_deref().unwrap_or("main"), b.clock, b.pause)
     }
 
+    /// The list as it stands (a week-old completed task not in it), with its name; nothing is written.
+    pub fn view(&self, workspace_root: &Path) -> Result<(String, File), String> {
+        self.store(workspace_root).read().map(|f| (self.list(), f))
+    }
+
     /// What is open of the list, for a reminder; none where nothing is, or the file cannot be read.
     pub fn summary(&self, workspace_root: &Path) -> Option<Summary> {
         let f = self.store(workspace_root).read().ok()?;
@@ -678,6 +683,12 @@ pub fn backlog_note(root: &Path, list: &str, max_chars: usize) -> Option<String>
         text.push_str(&format!("\n+{} more open.", open.len() - shown));
     }
     Some(text)
+}
+
+/// The list said as the tool's `list` says it, in `most` characters, for the terminal's `/backlog`.
+pub fn said(file: &File, most: usize) -> String {
+    let all: Vec<&Task> = file.tasks.iter().collect();
+    listing(file, &all, most)
 }
 
 /// The `backlog` tool.

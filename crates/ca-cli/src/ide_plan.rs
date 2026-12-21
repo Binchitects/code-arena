@@ -22,6 +22,9 @@
 //!   `checklist_delete{id}` [Q]: answered under their own names with the keys they carried (and `error` when they
 //!   could not be done), then by `checklists`. A checklist turned on is said to the model, as `/checklist` does.
 //!
+//! - `backlog` [T]: answered by `backlog{list, open, total, tasks:[{id, subject, status, owner, blockedBy}], more}` (the
+//!   open tasks first, in progress first, at most 200), or `backlog{error}`. The backlog is the `backlog` tool's list.
+//!
 //! After each plan request, `tasks` (and `status`, for the mode an approval sets) are said again.
 
 use serde_json::{Value, json};
@@ -39,6 +42,7 @@ impl Area for Here {
         ("plan_clear", Rule::Refuse("clear the plan")),
         ("plan_left_dismiss", Rule::Turn),
         ("checklists", Rule::Turn),
+        ("backlog", Rule::Turn),
         ("checklist_on", Rule::Queue),
         ("checklist_off", Rule::Queue),
         ("checklist_tick", Rule::Queue),
@@ -58,6 +62,10 @@ impl Area for Here {
                 Ok(()) => send(&sh.out, crate::ide::tasks(sh)),
                 Err(e) => send(&sh.out, json!({"type": "plan_left_dismiss", "error": e})),
             }
+            return true;
+        }
+        if crate::ide_ext::kind(m) == "backlog" {
+            send(&sh.out, backlog_said(&sh.backlog, sh.workspace.root()));
             return true;
         }
         if crate::ide_ext::kind(m) != "checklists" {
@@ -115,6 +123,28 @@ impl Area for Here {
     fn tasks(sh: &Shared, v: &mut Value) {
         if let Ok(s) = sh.store.lock() {
             tasks_of(&sh.plan, &s, &sh.folder, &sh.session, &crate::session::holder_runs, v);
+        }
+    }
+}
+
+/// The most tasks a `backlog` reply names.
+const MOST_SAID: usize = 200;
+
+/// The reply to `backlog`: the list's open tasks (in progress first), then the done, as the file holds them.
+fn backlog_said(handle: &ca_tools::backlog::Handle, root: &std::path::Path) -> Value {
+    match handle.view(root) {
+        Err(e) => json!({"type": "backlog", "error": e}),
+        Ok((list, f)) => {
+            let mut tasks: Vec<&ca_tools::backlog::Task> = f.tasks.iter().collect();
+            tasks.sort_by_key(|t| (t.status != ca_tools::backlog::IN_PROGRESS, t.status == ca_tools::backlog::COMPLETED, t.id));
+            let open = f.tasks.iter().filter(|t| t.status != ca_tools::backlog::COMPLETED).count();
+            let named: Vec<Value> = tasks
+                .iter()
+                .take(MOST_SAID)
+                .map(|t| json!({"id": t.id, "subject": t.subject, "status": t.status, "owner": t.owner, "blockedBy": t.blocked_by}))
+                .collect();
+            json!({"type": "backlog", "list": list, "open": open, "total": f.tasks.len(), "tasks": named,
+                "more": f.tasks.len().saturating_sub(MOST_SAID)})
         }
     }
 }

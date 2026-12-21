@@ -20,6 +20,7 @@ const BUDGETS: &[(&str, usize)] = &[
     ("stop_command", 290),
     ("git", 431),
     ("plan", 1696),
+    ("backlog", 963),
     ("code_search", 627),
     ("code_symbol", 482),
     ("code_outline", 454),
@@ -33,7 +34,7 @@ const BUDGETS: &[(&str, usize)] = &[
 ];
 
 /// All of them together (the VM tools are sent only where a hypervisor is installed).
-const TOTAL: usize = 14_846;
+const TOTAL: usize = 15_809;
 
 /// Every tool of this crate's a session may send: the built-in ones as a session takes them, and the VM tools
 /// whether or not a hypervisor is here. A tool added to them has no budget until it is given one, and fails here.

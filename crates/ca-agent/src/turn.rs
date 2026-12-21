@@ -650,7 +650,8 @@ impl Agent {
         for c in said.context {
             self.note(format!("(Code Arena: a hook of the person's says: {c})"));
         }
-        let mut keep = crate::keep_plan::Keeper::new(self.keeps_plan(), self.ctx.plan.changes() > 0);
+        let mut keep = crate::keep_plan::Keeper::new(self.keeps_plan(), self.ctx.plan.changes() > 0)
+            .with_backlog(self.keeps_backlog());
         if std::mem::take(&mut self.by_itself)
             && keep.on
             && let Some(r) = self.plan_reminder()
@@ -1083,7 +1084,13 @@ impl Agent {
                     self.note(found.note());
                 }
                 // Every third step, what the plan has open goes after the results (appended: what was sent stays).
-                if let Some(r) = keep.due(&self.ctx.plan.get(), self.checklist_to_keep().as_ref()) {
+                let plan_now = self.ctx.plan.get();
+                if let Some(r) = keep.due(&plan_now, self.checklist_to_keep().as_ref()) {
+                    self.note(r);
+                } else if let Some(r) =
+                    keep.due_backlog(&plan_now, || self.ctx.backlog.summary(self.ctx.workspace.root()))
+                {
+                    // The same, where the plan is empty: what the backlog has open.
                     self.note(r);
                 }
                 continue;
@@ -2233,6 +2240,12 @@ impl Agent {
     fn keeps_plan(&self) -> bool {
         matches!(self.ctx.owner, ca_tools::Owner::Session(_))
             && self.tools.iter().chain(self.deferred.iter()).any(|t| t.def().name == "plan")
+    }
+
+    /// The session's own agent, with the backlog tool: reminded of the backlog's open tasks.
+    fn keeps_backlog(&self) -> bool {
+        matches!(self.ctx.owner, ca_tools::Owner::Session(_))
+            && self.tools.iter().chain(self.deferred.iter()).any(|t| t.def().name == "backlog")
     }
 
     /// What the plan and the checklist have open, said short; none when nothing is.

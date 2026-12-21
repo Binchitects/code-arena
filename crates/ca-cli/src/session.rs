@@ -825,10 +825,24 @@ fn network_held(now: &ca_settings::Settings, running: Option<bool>) -> bool {
 /// Lines to say at the next prompt: each with whether it is a problem.
 pub type Notices = Arc<Mutex<Vec<(bool, String)>>>;
 
+/// `/backlog`: the backlog's tasks, in progress first, and where the list is kept.
+pub fn backlog_text(p: &Prepared) -> String {
+    let ctx = &p.agent.ctx;
+    match ctx.backlog.view(ctx.workspace.root()) {
+        Err(e) => e,
+        Ok((list, f)) if f.tasks.is_empty() => {
+            format!("The backlog is empty (list {list}): the agent keeps it with the backlog tool.")
+        }
+        Ok((list, f)) => format!("{}\n(List {list}, in .code-arena/backlog.)", ca_tools::backlog::said(&f, 6_000)),
+    }
+}
+
 /// How the plan is kept is told in the system prompt only while the plan tool is on, as the tools stand now.
 fn tell_plan_kept(agent: &mut Agent) {
     let plan = agent.tools.iter().chain(&agent.deferred).any(|t| t.def().name == "plan");
     instructions::keep_task_management(&mut agent.system, plan);
+    let backlog = agent.tools.iter().chain(&agent.deferred).any(|t| t.def().name == "backlog");
+    instructions::keep_backlog_line(&mut agent.system, backlog);
 }
 
 /// Before a turn: what the web added comes in (said, and read again by the model), and the chat is held.
@@ -2363,6 +2377,15 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         }));
         let cp = agent.ctx.checkpoints.clone();
         agent.ctx.plan.on_begin(Arc::new(move |n| cp.begin_step(n)));
+    }
+    // The backlog: the list is the setting's (or CODE_ARENA_BACKLOG's), else the session's own, so that a resumed
+    // session finds it and the sub-agents (copies of this context) share it. Off: the tool is not offered.
+    agent.ctx.backlog.bind(
+        &ws_root,
+        &ca_tools::backlog::list_id(app.settings.string(&schema::BACKLOG_LIST).as_deref(), &session),
+    );
+    if !app.settings.bool(&schema::BACKLOG_ENABLED) {
+        agent.tools.retain(|t| t.def().name != "backlog");
     }
     // A conversation keeps commands with no time limit and in the background; -p ends with its answer.
     if o.interactive {
