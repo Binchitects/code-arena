@@ -984,3 +984,20 @@
 :root[data-host="vscode"] .meter span {
   border-radius: var(--vs-xs);
 }
+
+/* Review fixes: the model name keeps its descenders, the allowed badge reads on light themes, the selected slash row's
+   description stays legible, and the Context header may wrap in a narrow pane. */
+:root[data-host="vscode"] .status .mm-button-name {
+  line-height: 1.4;
+}
+:root[data-host="vscode"][data-theme-kind="light"] .pn-badge.ok,
+:root[data-host="vscode"][data-theme-kind="hcLight"] .pn-badge.ok {
+  color: var(--vscode-charts-green, #388a34);
+}
+:root[data-host="vscode"] .slash-list > li.on .muted {
+  color: var(--vscode-editorSuggestWidget-selectedForeground, var(--vscode-foreground));
+  opacity: 0.85;
+}
+:root[data-host="vscode"] :is(.context-panel, .metrics-panel) :is(header, .head) {
+  flex-wrap: wrap;
+}
