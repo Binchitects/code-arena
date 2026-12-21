@@ -17,11 +17,34 @@ Sections used:
 
 ## Unreleased
 
+### :rocket: Epics and highlights
+
+- A chat, the IDE, the web page and the VS Code extension go on until the work is done, as `-p` does since 2.1.0.
+  Where a turn used to end with work left (five send-backs with no tool call, the repeat guard, 40 carries, four cut
+  calls, a refused window) the model starts afresh with the task, the plan and the files written, and a provider that
+  stays away past the gateway's tries is waited for (`agent.outageWait`). Each wait is a notice with its reason, and
+  Stop, Ctrl+C or the IDE's stop button end it at once. The notes the model gets say what is true for a chat: the
+  person is there, and a real question for them ends the turn as a question waiting for them. A goal in a chat no
+  longer ends as stuck. `agent.persistence: false` keeps the old end of a turn everywhere.
+
+### :sparkles: New features & Enhancements
+
+- The gateway keeps "goes on" apart from "nobody can answer" (`goes_on`, `no_one_answers`; `unattended` is both): a
+  loop run with a person to ask goes on and still asks.
+
 ### :bug: Bugs fixed
 
 - The "Dependencies" check in CI reads the advisory database again: cargo-deny 0.18.5 could not parse an advisory with a
   CVSS 4.0 score and stopped before checking anything, so 0.18.9 (which has the fixed parser) is pinned. It is still
   not blocking, and not yet seen to pass.
+
+### Not in this release
+
+- A sub-agent does not start afresh by itself: it reports and the agent that started it goes on. A loop run's waits
+  show in the Tasks view only.
+- A fresh start in a chat is in the model's context only: a session taken up again reads its stored messages, which
+  can be as long as the context that made the fresh start necessary.
+- Not checked against a live gateway: only scripted models.
 
 ## v2.1.0 (2026-12-21)
 

@@ -12,25 +12,27 @@ what keeps a run going now, what ends it, and how a run says which.
    - the turn did work and the model's last words say it goes on ("next I will ...", "I will continue",
      "shall I go on?"; English phrases only), or it said nothing at all,
 
-   it is sent back with a note from Code Arena (it names what is open). In a chat it is sent back at most 5 times in
-   a row with no tool call in between, and at most 100 times in a turn; then the turn ends and says why. Where nobody
-   can answer (`-p`, with or without `--goal`) the model then starts afresh instead (see "Where nobody can answer" below). Not sent back:
-   a step marked `blocked` (a blocker said, not work left; where nobody can answer it is questioned, below); a plan
-   the turn did not work on (taken up from an older session and only asked about); in a chat, a turn that refused a
-   call because nobody could ask (that is a blocker, exit 3; where nobody can answer the model is sent back to do the
-   rest, below); plan mode; and, in a chat, an answer that ends in a question to the person. A model that cannot go on begins a
-   line of its answer with `BLOCKED:` and says what blocks it: the turn ends there with `exit_reason` `blocked` (where
-   nobody can answer, after it is questioned once).
-   Loops and sub-agents do not get this (a sub-agent has 40 steps and then reports).
+   it is sent back with a note from Code Arena (it names what is open). It is sent back at most 5 times in a row
+   with no tool call in between, and at most 100 times in a turn; then the model starts afresh instead (see "A run
+   that goes on" below), in a chat, the IDE, the web page and the VS Code extension as in `-p`. Not sent back:
+   a step marked `blocked` (a blocker said, not work left; it is questioned once, below); a plan the turn did not
+   work on (taken up from an older session and only asked about; in a chat only: where nobody can answer, every
+   plan is the run's own); plan mode; and, where a person can answer, an answer that ends in a question to them:
+   that is the turn ending as a question waiting for them, not a stop. A model that cannot go on begins a
+   line of its answer with `BLOCKED:` and says what blocks it: the turn ends there with `exit_reason` `blocked`
+   (after it is questioned once). Loops and sub-agents: a sub-agent has 40 steps and then reports to the agent that
+   started it, which goes on; it does not start afresh on its own.
    Setting: `agent.persistence` (default `true`); `false` ends a turn at the model's first answer with no tool call,
-   as before.
-2. **Waiting for the provider** (`-p`, loops, schedules). A 408, 429, 500, 502, 503, 504, 529 or a refused connection
+   as before, everywhere.
+2. **Waiting for the provider** (every entry point: `-p`, loops, schedules, a chat, the IDE, the web page, the VS Code
+   extension; with `agent.persistence` off a chat keeps the old five tries). A 408, 429, 500, 502, 503, 504, 529 or a refused connection
    is tried again with a wait that doubles (2 s up to a minute, with jitter, `Retry-After` honoured), and the run
    goes on waiting past the 5 tries for `agent.outageWait` seconds for that one request (default 3600; the count
    starts again at every request that gets through, so a run can last days). The wait is shown: "the gateway
    answered 529: waiting for the gateway, trying again in 40 s (120 s of at most 3600 s waited ...)". A summary or
    other request on the side is not waited for through a limit or a server error. A request with fallback models
-   asks them after the wait, as for an outage before. A chat and the IDE keep the 5 tries, about a minute.
+   asks them after the wait, as for an outage before. In a chat the wait is a notice in the thread with its reason
+   and "Stop ends the wait"; Stop, Ctrl+C or the IDE's stop button end it at once.
 3. **Cut-off answers.** An answer cut at the output limit, or by a dropped stream, is carried on up to 40 times in a
    row (8 where persistence is off). A tool call cut at the limit twice in the same place is told to the model again,
    up to 4 times (2 where persistence is off), before the turn fails. An answer still cut after the last carry is
@@ -46,12 +48,19 @@ what keeps a run going now, what ends it, and how a run says which.
    up to four times in a turn, each stronger, and never ends the turn. A file the turn wrote itself (its notes file,
    its code) is read as often as the model needs with no such note.
 
-## Where nobody can answer: no end while work is left
+## A run that goes on: no end while work is left
 
-A run that persists and has nobody to answer (`-p`, with or without `--goal`, and a schedule's prompt run) does not
-give up on its own while work is left. Each point where a chat's turn ends with work left becomes a recovery:
+A run that persists (`agent.persistence`: `-p`, with or without `--goal`, a schedule's prompt run, a chat, the IDE, the
+web page and the VS Code extension) does not give up on its own while work is left. Each point where a turn used to
+end with work left becomes a recovery. Two things are kept apart: whether the run goes on (every entry point, unless
+persistence is off), and whether anybody can answer a question in it (`-p` and a loop with no asker: nobody). Where
+nobody can answer, a call that would ask is refused and counted, and what waits for the person ends the run (exit 3).
+Where a person is there, the call asks them and the turn waits for the answer (waiting for them is not stopping), and
+the notes the model gets say so: it may ask a real question as plain words ending in `?`, which ends the turn as a
+question waiting for them. A refusal there (the question went unanswered) is told the model without "this run has
+nobody to answer".
 
-| Where a chat's turn ends | What a run nobody answers does now |
+| Where a turn used to end | What a run that goes on does now |
 |---|---|
 | Sent back 5 times in a row with no tool call, or 100 times in a turn | The model's context is started afresh (below), told it ended its turn again and again while work is left, and how to mark a step done, or blocked with why; the counts start again |
 | The repeat guard's third level (the same calls again and again) | The model still gives its last word with no tool to call (what it tried); then its context is started afresh, quoting that word, told to go another way |
@@ -62,7 +71,7 @@ give up on its own while work is left. Each point where a chat's turn ends with 
 | The engine's cache shared by its requests still full after the one 2 s wait (the turn compacted, then failed) | Waited for again 3 times, the wait doubling from 2 s; then compacted, then started afresh (the request filling it may be the run's own: a single slot, a cache all requests share); still full after both, waited for without end |
 | The model wrote `BLOCKED:` | Questioned once: "check again, look for another way"; said again (with nothing written since), the turn ends `blocked` |
 | The plan's only open steps are marked `blocked` (the turn ended `completed`) | Questioned once as a `BLOCKED:` is, and again after a write since; still so, the turn ends `blocked` (exit 5), naming the steps |
-| A call refused because nobody could ask (the turn ended, exit 3) | Sent back while work is left, told the refused calls wait for the person and not to get round them, to do the rest; with nothing written since the refusal, the repeat guard's last word, a `BLOCKED:`, or 5 send-backs end the turn `needs_decision` (exit 3), never a fresh start |
+| A call refused because nobody could ask (the turn ended, exit 3; in a chat: the question went unanswered) | Sent back while work is left, told the refused calls wait for the person and not to get round them, to do the rest; with nothing written since the refusal, the repeat guard's last word, a `BLOCKED:`, or 5 send-backs end the turn `needs_decision` (exit 3), never a fresh start |
 | An error event in the stream, or a garbled one (the turn failed) | An overload, a server's or upstream's failure, a timeout or a full line is tried again before any of the answer, and waited for after it as a provider away is; a key, a quota, the safeguards or a bad request end the run |
 | A goal stuck: 3 turns in a row with no tool call while the check fails | The goal carries on; its next prompt says the turns did nothing and asks for another way; each turn more that does nothing waits longer first |
 | A goal stuck: no check written in 3 turns | Code Arena writes the check itself: a fresh reader judges whether the goal is met, from the goal's own words |
@@ -82,6 +91,12 @@ stands, and to go on with a tool call.
 doubling to 10 minutes (the base is the gateway's first wait before a try again; tests set it to zero). A provider
 waited for starts at 2 s too. Each wait is shown, and Stop or Ctrl+C ends it.
 
+**Many-turn chats.** A fresh start in a chat keeps the session's first task whole, the last summary and the person's
+last messages within 8,000 characters, the words of this turn (those sent while it worked too), the plan and the files
+this turn wrote. The stored session is not touched: the thread and the record keep every message and none of the
+fresh start's own notes, and a session taken up again (`--resume`) reads its stored messages, not the short context.
+A compaction after a fresh start counts what the session keeps from its end, so it folds at most as much as it did.
+
 **What still ends such a run:** `--max-turns` and `--max-seconds`; a goal's own budget (its steps, minutes and
 tokens end the turn where they are used, and then the goal); Stop or Ctrl+C; a call that needs a decision nobody can
 give (exit 3); a refusal waiting cannot cure (a key refused, a bad request, a missing model, a quota or plan spent, a
@@ -90,8 +105,10 @@ run, the safeguards refusing again after the plain summary; at a server that ans
 waited for); a window refused again right after a fresh start; a `BLOCKED:` said twice; and a hook that stops the
 session. A provider that never comes back is waited for without end: give an unattended run `--max-seconds`.
 
-A chat and the IDE (someone can answer) keep the limits above, as do sub-agents (40 steps, then a report) and loops.
-`agent.persistence: false` ends a turn at the model's first answer with no tool call and turns all of this off.
+Also ending a turn: a real question to the person that only they can answer (the turn waits for their answer; they
+send the next message). Sub-agents keep their 40 steps and then report to the agent that started it. Their waits for a
+provider show in the parent as a line, and the parent's Stop ends them at once. `agent.persistence: false` ends a turn
+at the model's first answer with no tool call and turns all of this off, in every entry point.
 
 **A reply of thinking alone.** A model can plan the whole work in its thinking and end there, with no words and no
 tool call; the thinking is not kept, so the next request would plan it all again. Where persistence is on, such a
@@ -103,11 +120,11 @@ the rest of the turn.
 | End | `exit_reason` | Exit code |
 |---|---|---|
 | The model answered and nothing is left (or the goal's check passed) | `completed` | 0 |
-| The turn ended with work left (a run with persistence off, or with someone to answer): sent back 5 times and no tool call; an answer still cut after 40 carries; the repeat guard ended the turn; a goal stuck | `unfinished` | 5 |
+| The turn ended with work left (a run with persistence off): sent back 5 times and no tool call; an answer still cut after 40 carries; the repeat guard ended the turn; a goal stuck | `unfinished` | 5 |
 | The model wrote `BLOCKED:` and what blocks it, or left only plan steps marked blocked (where nobody answers: twice, questioned between) | `blocked` | 5 |
 | A call needs a decision nobody can give | `needs_decision` | 3 |
 | `--max-turns` or `--max-seconds` | `max_turns`, `max_seconds` | 4 |
-| An error (a refusal waiting cannot cure; with someone to answer or persistence off, a provider that stayed away past `agent.outageWait`) | `error` | 1 |
+| An error (a refusal waiting cannot cure; with persistence off, a provider that stayed away past `agent.outageWait`) | `error` | 1 |
 | A goal's own budget (`--steps`, `--minutes`, `--tokens`) used | `completed`, as before: the limit was the person's | 0 |
 
 `--output json` has `unfinished`: the sentence saying why ("stopped because the model ended its turn 5 times in a
@@ -123,9 +140,11 @@ agent, with `--goal "TEXT --check COMMAND"` where it can be checked.
 - A goal is still the way to say how the work is checked; the persistence above ends a turn only by the model's own
   words and the plan.
 - A model that finishes but leaves a plan step unmarked is sent back 5 times and then, where nobody answers, started
-  afresh and told to mark it (in a chat, reported `unfinished`): say in the task that the plan is kept up to date, or
+  afresh and told to mark it, the wait growing each time with no file written (shown, and Stop ends it): say in the task that the plan is kept up to date, or
   turn persistence off.
 - A stalled stream (15 minutes with no byte) and a network error on sending are not retried by the gateway; a run
-  nobody answers waits and asks again (above), a chat's turn fails; the goal loop still ends on a failed turn.
+  that goes on waits and asks again (above); with persistence off a turn fails.
+- A sub-agent does not start afresh by itself: it reports what it could not do and the agent that started it goes on.
+  Loop runs show their waits in the Tasks view only.
 - The check Code Arena writes for a goal with none is judged by a model, which may find the goal met when it is not. Permissions are as before: a run that cannot ask refuses a call that would ask (exit 3);
   give it `--mode yolo` or `--allow-once`.
