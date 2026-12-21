@@ -224,6 +224,9 @@ fn skills_of(src: &Source, r: &mut Report) {
                 what: "no instructions after the front matter".into(),
             });
         }
+        for what in skill_key_findings(&text, &fm) {
+            r.findings.push(Finding { level: Level::Warning, path: file.clone(), what });
+        }
         match names.get(&name) {
             Some(first) => r.findings.push(Finding {
                 level: Level::Error,
@@ -235,6 +238,75 @@ fn skills_of(src: &Source, r: &mut Report) {
             }
         }
     }
+}
+
+/// The keys a skill's front matter may have. `title`, `learned`, `updated`, `sessions` and `metadata` are written by
+/// Code Arena itself or by other tools and are kept as they are.
+pub const SKILL_KEYS: &[&str] = &[
+    "name",
+    "description",
+    "when_to_use",
+    "argument-hint",
+    "disable-model-invocation",
+    "user-invocable",
+    "allowed-tools",
+    "model",
+    "context",
+    "agent",
+    "paths",
+    "parameters",
+    "title",
+    "learned",
+    "updated",
+    "sessions",
+    "metadata",
+];
+
+/// Of those, the keys that are read and kept but do nothing yet.
+pub const SKILL_KEYS_WITHOUT_EFFECT: &[&str] = &["allowed-tools", "model", "context", "agent", "paths"];
+
+/// What is wrong or idle in a skill's front matter keys and values.
+pub fn skill_key_findings(text: &str, fm: &BTreeMap<String, String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for k in crate::skill_expand::top_level_keys(text) {
+        if seen.contains(&k) {
+            continue;
+        }
+        if !SKILL_KEYS.contains(&k.as_str()) {
+            out.push(format!("`{k}:` is not a key a skill has: it is ignored"));
+        } else if SKILL_KEYS_WITHOUT_EFFECT.contains(&k.as_str()) {
+            out.push(format!("`{k}:` is read and kept, but has no effect yet"));
+        }
+        seen.push(k);
+    }
+    for k in ["disable-model-invocation", "user-invocable"] {
+        if let Some(v) = fm.get(k).map(|v| v.trim().to_ascii_lowercase())
+            && v != "true"
+            && v != "false"
+        {
+            out.push(format!("`{k}:` is {v:?}: it is true or false (it counts as not set)"));
+        }
+    }
+    if let Some(c) = fm.get("context").map(|c| c.trim())
+        && !c.is_empty()
+        && c != "inline"
+        && c != "fork"
+    {
+        out.push(format!("`context:` is {c:?}: it is inline or fork"));
+    }
+    let params = crate::skill_expand::parse_params(text);
+    let mut names: Vec<&str> = Vec::new();
+    for p in &params {
+        if names.contains(&p.name.as_str()) {
+            out.push(format!("the parameter \"{}\" is declared twice", p.name));
+        }
+        names.push(&p.name);
+    }
+    if fm.contains_key("parameters") && params.is_empty() {
+        out.push("`parameters:` declares none that has a name of letters, digits, `_` or `-`".into());
+    }
+    out
 }
 
 fn agents_of(src: &Source, r: &mut Report, tools: &[String]) {

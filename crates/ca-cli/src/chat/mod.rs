@@ -541,7 +541,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         // Read again at each message: a command or skill added or changed works now.
         let library = ca_agent::library::load(&p.sources);
         let line = if !carry_on && trimmed.starts_with('/') {
-            match library.slash(trimmed) {
+            match library.slash_recorded(trimmed, &p.skill_record, ca_agent::library::system_clock()) {
                 Some(expanded) => expanded,
                 None => {
                     ui.say(&ui.yellow(&format!(

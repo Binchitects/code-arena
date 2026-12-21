@@ -358,6 +358,21 @@ fn set_up(app: &App, folder: &std::path::Path, live: &[String]) -> anyhow::Resul
     Ok(ca_agent::validate::check(&sources, &tools, &read))
 }
 
+/// Skills whose last recorded use is more than 60 days before `now`, which the usage file (`skills-usage.json`) knows
+/// of; none is said when none is.
+fn say_unused_skills(app: &App, ui: Ui, folder: &std::path::Path, now: i64, say: &mut (dyn FnMut(String) + Send)) {
+    let library = ca_agent::library::load(&crate::session::library_sources(app, folder));
+    let names: Vec<String> = library.skills.iter().map(|k| k.name.clone()).collect();
+    let lines = ca_agent::skill_record::unused_lines(&app.paths.data, &names, now);
+    if lines.is_empty() {
+        return;
+    }
+    say(format!("\n{}", ui.bold("Skills not used for 60 days (skills-usage.json)")));
+    for l in lines {
+        say(format!("  {l}"));
+    }
+}
+
 /// The provider apps that can be a chat's source: where each is, its version, whether the person is signed in inside
 /// it (where the app says), and whether the person turned it on. Their files are never read.
 async fn say_apps(app: &App, ui: Ui, path: Option<&std::ffi::OsStr>, say: &mut (dyn FnMut(String) + Send)) {
@@ -406,6 +421,7 @@ pub async fn doctor_to(
         }
         Err(e) => say(format!("  {}", ui.red(&format!("could not be checked: {e}")))),
     }
+    say_unused_skills(app, ui, folder, ca_agent::library::system_clock(), say);
     let c = &app.connection;
     let providers = app.providers();
     if !providers.is_empty() {

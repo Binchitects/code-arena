@@ -18,6 +18,8 @@ pub mod persist;
 pub mod policy;
 pub mod repeats;
 pub mod review;
+pub mod skill_expand;
+pub mod skill_record;
 pub mod skill_transfer;
 pub mod steps;
 pub mod sweep;

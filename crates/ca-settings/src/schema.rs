@@ -462,6 +462,17 @@ pub static BUILTIN_SKILLS: Setting = Setting {
     section: "Skills",
 };
 
+// Skills' note (v2.3).
+pub static SKILLS_LIST_CHARS: Setting = Setting {
+    key: "skills.listChars",
+    kind: Kind::Integer { min: 0, max: 200_000 },
+    default: "0",
+    description: "The most characters of the skills' note the model reads in every request. 0 is automatic: the lower of 8,000 and 4% of the model's window (not below 1,500). Over the limit the lines of Arena's skills go first, then the plugins', then yours, the project's last, and the note says how many are left out (the model finds them with skill and query). The built-in skills' names are always kept.",
+    scope: Scope::User,
+    env: None,
+    section: "Skills",
+};
+
 pub static PLAN_SECOND_READING: Setting = Setting {
     key: "plan.secondReading",
     kind: Kind::Bool,
@@ -791,6 +802,7 @@ pub static ALL: &[&Setting] = &[
     &PROJECT_MEMORY,
     &EDITOR_SHARE_CONTEXT,
     &BUILTIN_SKILLS,
+    &SKILLS_LIST_CHARS,
     &PLAN_SECOND_READING,
     &HOOKS,
     &PLUGINS,

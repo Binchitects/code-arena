@@ -2068,7 +2068,12 @@ async fn turn(
     }
     // `/NAME words`: a command or a skill of the project's or yours (`/one /two words`: each of them).
     let message = if how == How::Typed && sent.model.starts_with('/') {
-        match crate::ide_chat::library::expand(&ca_agent::library::load(&p.sources), &sent.model) {
+        match crate::ide_chat::library::expand_recorded(
+            &ca_agent::library::load(&p.sources),
+            &sent.model,
+            &p.skill_record,
+            ca_agent::library::system_clock(),
+        ) {
             Some(expanded) => expanded,
             None => {
                 let name = sent.model.split_whitespace().next().unwrap_or(&sent.model);

@@ -59,6 +59,8 @@ pub struct Prepared {
     pub servers: crate::servers::Servers,
     /// Where commands, skills and sub-agents are read from (again at each message).
     pub sources: Vec<ca_agent::library::Source>,
+    /// The skills loaded in this session (by the model, by the person's `/name`), and counted in the usage file.
+    pub skill_record: ca_agent::skill_record::SkillRecord,
     /// Tools turned off for this session (`/tools off`).
     pub disabled: Vec<Arc<dyn ca_tools::Tool>>,
     /// The tools an assistant's tool groups set aside (in `disabled`), by name: back with `/assistant off`.
@@ -2209,6 +2211,13 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     );
     let sources = library_sources(app, ws.root());
     let library = ca_agent::library::load(&sources);
+    // The skills' note is a share of the window, so a small window keeps room for the work.
+    let skills_chars = ca_agent::library::list_chars(
+        app.settings.integer(&schema::SKILLS_LIST_CHARS),
+        window.size,
+        ca_agent::library::CHARS_PER_TOKEN,
+    );
+    let skill_record = ca_agent::skill_record::SkillRecord::counting_in(&app.paths.data);
     let remembered = {
         for s in memory_said.into_inner().unwrap_or_default() {
             ui.say(&ui.dim(&s));
@@ -2256,7 +2265,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
                     "There is no output style {style_name:?}: the default is used (/output-style lists them)."
                 )));
             }
-            instructions::system_prompt(&env, &read, style.as_ref(), library.skills_note().as_deref(), &remembered)
+            instructions::system_prompt(&env, &read, style.as_ref(), library.skills_note_within(skills_chars).as_deref(), &remembered)
         },
         history,
         call_ids,
@@ -2399,7 +2408,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     }
     // What the session's store gives the model: results kept aside, and the session's own messages.
     agent.tools.extend(crate::session_tools::tools(store.clone(), session.clone(), folder.clone()));
-    agent.tools.push(ca_agent::library::skill_tool(sources.clone()));
+    agent.tools.push(ca_agent::library::skill_tool_recording(sources.clone(), skill_record.clone()));
     let project_memory = app.settings.bool(&schema::PROJECT_MEMORY);
     if !crate::bench::on() {
         agent.tools.extend(
@@ -2519,6 +2528,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         resumed,
         servers,
         sources,
+        skill_record,
         disabled: vec![],
         sync,
         notices,
