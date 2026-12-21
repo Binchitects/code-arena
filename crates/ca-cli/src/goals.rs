@@ -196,7 +196,7 @@ pub async fn after_turn(
     took: std::time::Duration,
     say: &dyn Fn(String),
 ) -> Option<String> {
-    let said = GoalCheck::of(p, out, took)?.run().await;
+    let said = GoalCheck::of(p, out, took)?.run_saying(&|t| say(t.to_string())).await;
     if !said.is_empty() {
         say(said);
     }
@@ -226,9 +226,10 @@ impl GoalCheck {
         Some(GoalCheck { book: p.goals.clone(), spent, checker, text })
     }
 
-    /// The check run, and the goal met, carried on or ended. What to say.
-    pub async fn run(&self) -> String {
-        goal::after_turn(&self.book, self.spent, &self.checker).await
+    /// The check run, and the goal met, carried on or ended; the wait before the next goal turn (a run that does
+    /// nothing turn after turn waits longer each time) is said through `say` as it begins. What to say.
+    pub async fn run_saying(&self, say: &dyn Fn(&str)) -> String {
+        goal::after_turn_saying(&self.book, self.spent, &self.checker, say).await
     }
 
     /// The check stopped before it ended (its future dropped): the turn's spend is counted and the goal paused, as if

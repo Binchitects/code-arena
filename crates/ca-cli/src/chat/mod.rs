@@ -690,7 +690,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         // the check as it stops a turn: the goal is paused.
         if let Some(check) = crate::goals::GoalCheck::of(&mut p, outcome.as_ref(), started.elapsed()) {
             let checked = {
-                let running = check.run();
+                let wait_said = |t: &str| ui.say(&ui.dim(t));
+                let running = check.run_saying(&wait_said);
                 tokio::pin!(running);
                 loop {
                     tokio::select! {

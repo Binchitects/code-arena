@@ -542,6 +542,12 @@ pub fn check_stopped(book: &GoalBook, spent: TurnSpent, text: &str) -> String {
 /// A goal turn ended: what it spent is counted, the check is run, and the goal is met, carries on, or stops (its budget,
 /// no progress, the person). What to tell the person.
 pub async fn after_turn(book: &GoalBook, spent: TurnSpent, checker: &dyn Checker) -> String {
+    after_turn_saying(book, spent, checker, &|_| {}).await
+}
+
+/// [`after_turn`], with the wait before the next goal turn (a run that does nothing turn after turn waits longer
+/// each time) said through `say` before it begins, so a person sees why nothing happens for minutes.
+pub async fn after_turn_saying(book: &GoalBook, spent: TurnSpent, checker: &dyn Checker, say: &dyn Fn(&str)) -> String {
     let Some(goal) = book.get().current.filter(|g| g.status == WORKING) else { return String::new() };
     let mut goal = goal;
     spent.count(&mut goal);
@@ -653,6 +659,10 @@ pub async fn after_turn(book: &GoalBook, spent: TurnSpent, checker: &dyn Checker
     // Never at speed: each turn more that does nothing waits longer before the next.
     let wait = crate::persist::pause(persisting.unwrap_or_default(), idle_past);
     if !wait.is_zero() {
+        say(&format!(
+            "The goal's agent did nothing in its last turns: waiting {} s before the next goal turn (Ctrl+C or Stop ends the wait).",
+            wait.as_secs()
+        ));
         tokio::time::sleep(wait).await;
     }
     said

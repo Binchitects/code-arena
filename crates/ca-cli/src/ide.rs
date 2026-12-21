@@ -2350,7 +2350,8 @@ async fn check_goal(
     // Listened to before the check says anything.
     let mut replay = Replay::new(&out);
     let checked = {
-        let running = crate::ide_chat::times::own(check.run());
+        let wait_said = |t: &str| ide_ext::say(&out, t);
+        let running = crate::ide_chat::times::own(check.run_saying(&wait_said));
         tokio::pin!(running);
         loop {
             let (face, m) = tokio::select! {
