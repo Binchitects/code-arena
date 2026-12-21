@@ -351,15 +351,15 @@ impl Keeper {
         Some(r)
     }
 
-    /// The reminder of the backlog due after a step's results: the plan is empty (the plan's own reminder is the
-    /// one then), the backlog has tasks open and was not shown for [`EVERY`] steps. `open` reads the backlog, and is
+    /// The reminder of the backlog due after a step's results: the plan has no step open (empty, finished or waiting
+    /// for review: its own reminder is the one when it has), the backlog has tasks open and was not shown for [`EVERY`] steps. `open` reads the backlog, and is
     /// asked only when a reminder is due. The first names up to [`MOST_ITEMS`] tasks, the later ones the next.
     pub fn due_backlog(
         &mut self,
         plan: &Plan,
         open: impl FnOnce() -> Option<ca_tools::backlog::Summary>,
     ) -> Option<String> {
-        if !self.backlog_on || !plan.is_empty() || self.since_backlog < EVERY {
+        if !self.backlog_on || plan_open(plan) || self.since_backlog < EVERY {
             return None;
         }
         let said = backlog_reminder(&open()?, if self.told_backlog { MOST_ITEMS_AGAIN } else { MOST_ITEMS });

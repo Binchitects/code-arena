@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 
 use crate::{Context, Kind, Output, Tool};
 
+/// The tool's name. It changes the shared list although it is of [`Kind::Read`] (it never asks), so a crew
+/// that may only read leaves it out.
+pub const NAME: &str = "backlog";
 pub const PENDING: &str = "pending";
 pub const IN_PROGRESS: &str = "in_progress";
 pub const COMPLETED: &str = "completed";

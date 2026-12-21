@@ -16,7 +16,8 @@ resumed session finds it, and the sub-agents of a session work on the same list.
 | `get` | `id` | one task whole, with what it waits for |
 | `remove` | `id` | takes a task out, and out of what waited for it |
 
-The tool only reads and writes its own list file, so it works in plan mode and never asks.
+The tool only reads and writes its own list file, so it works in plan mode and never asks. It changes a list the
+session shares, so the crews that may only read (the explorer, the checker and a review's sub-agent) are not given it.
 
 ### The rules
 
