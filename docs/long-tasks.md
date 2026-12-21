@@ -30,7 +30,8 @@ what keeps a run going now, what ends it, and how a run says which.
    goes on waiting past the 5 tries for `agent.outageWait` seconds for that one request (default 3600; the count
    starts again at every request that gets through, so a run can last days). The wait is shown: "the gateway
    answered 529: waiting for the gateway, trying again in 40 s (120 s of at most 3600 s waited ...)". A summary or
-   other request on the side is not waited for through a limit or a server error. A request with fallback models
+   other request on the side is not waited for through a limit or a server error; in a chat (a person is there to see
+   nothing happen) it is not waited for through any outage, and fails soon as it did before. A request with fallback models
    asks them after the wait, as for an outage before. In a chat the wait is a notice in the thread with its reason
    and "Stop ends the wait"; Stop, Ctrl+C or the IDE's stop button end it at once.
 3. **Cut-off answers.** An answer cut at the output limit, or by a dropped stream, is carried on up to 40 times in a

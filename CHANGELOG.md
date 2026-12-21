@@ -34,6 +34,15 @@ Sections used:
 
 ### :bug: Bugs fixed
 
+- A chat's summary, second reading, `/commit` proposal and memory capture are not waited for through an outage for an
+  hour with nothing shown: they fail soon as before; only the turn's own requests wait.
+- A call the person said no to is not got round: the turn ends waiting for their word instead of being sent back, and a
+  fresh start tells the model the no stands.
+- A fresh start late in a chat keeps what the model said in the turns before (as far as it is short), not only the
+  person's messages.
+- A message sent while the task waits between recoveries ends that wait at once. (A wait inside the gateway for a
+  provider still ends at Stop; the message is read when it is over.)
+- A goal's wait after turns that did nothing is said before it begins.
 - The "Dependencies" check in CI reads the advisory database again: cargo-deny 0.18.5 could not parse an advisory with a
   CVSS 4.0 score and stopped before checking anything, so 0.18.9 (which has the fixed parser) is pinned. It is still
   not blocking, and not yet seen to pass.
