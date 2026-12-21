@@ -50,6 +50,7 @@ pub fn asked(sh: &Shared, m: &Value) -> bool {
 
 /// A line beginning with `/` made what goes to the model: each `/NAME` at its start that is a command or a skill,
 /// given the words after them all. None: its first name is neither.
+#[cfg(test)]
 pub fn expand(library: &Library, line: &str) -> Option<String> {
     expand_each(library, line, |one| library.slash(one))
 }

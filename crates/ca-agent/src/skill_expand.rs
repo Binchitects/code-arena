@@ -217,101 +217,100 @@ pub fn asks_for_arguments(body: &str, params: &[Param]) -> bool {
             .any(|p| body.contains(&format!("{{{{{}}}}}", p.name)) || body.contains(&format!("{{{{ {} }}}}", p.name)))
 }
 
-/// `$ARGUMENTS[N]`, N from 0: the Nth word (nothing where there is none).
-fn indexed(text: &str, words: &[&str]) -> (String, bool) {
-    const KEY: &str = "$ARGUMENTS[";
-    let mut out = String::new();
-    let mut rest = text;
-    let mut hit = false;
-    while let Some(i) = rest.find(KEY) {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + KEY.len()..];
-        let digits = after.chars().take_while(char::is_ascii_digit).count();
-        if digits > 0 && after[digits..].starts_with(']') {
-            let n: usize = after[..digits].parse().unwrap_or(usize::MAX);
-            out.push_str(words.get(n).copied().unwrap_or(""));
-            rest = &after[digits + 1..];
-            hit = true;
-        } else {
-            out.push_str(KEY);
-            rest = after;
-        }
-    }
-    out.push_str(rest);
-    (out, hit)
+/// What a one-pass fill took from the arguments.
+#[derive(Default)]
+struct Took {
+    used: bool,
+    args_taken: bool,
 }
 
-fn fill_params(text: &str, values: &BTreeMap<String, String>) -> (String, bool) {
-    let mut out = String::new();
-    let mut rest = text;
-    let mut hit = false;
-    while let Some(i) = rest.find("{{") {
-        let (before, after) = rest.split_at(i);
-        out.push_str(before);
-        let inner = &after[2..];
-        if let Some(j) = inner.find("}}")
-            && !before.ends_with('$')
-            && let Some(v) = values.get(inner[..j].trim())
-        {
-            out.push_str(v);
-            rest = &inner[j + 2..];
-            hit = true;
-            continue;
+/// `$ARGUMENTS[N]` (N from 0), `$ARGUMENTS`, `$1`..`$9` at the start of `s`: the text and the length it covers.
+/// `$10` is no placeholder (it stays as it is), as `$ARGUMENTS` is not read inside a longer word of capitals.
+fn dollar(s: &str, args: &str, words: &[&str]) -> Option<(String, usize)> {
+    if let Some(after) = s.strip_prefix("$ARGUMENTS") {
+        if let Some(inner) = after.strip_prefix('[') {
+            let digits = inner.chars().take_while(char::is_ascii_digit).count();
+            if digits > 0 && inner[digits..].starts_with(']') {
+                let n: usize = inner[..digits].parse().unwrap_or(usize::MAX);
+                let len = "$ARGUMENTS[".len() + digits + 1;
+                return Some((words.get(n).copied().unwrap_or("").to_string(), len));
+            }
         }
-        out.push_str("{{");
-        rest = inner;
+        return Some((args.to_string(), "$ARGUMENTS".len()));
     }
-    out.push_str(rest);
-    (out, hit)
+    let digit = s.strip_prefix('$')?.chars().next().filter(|c| ('1'..='9').contains(c))?;
+    if s[2..].starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let i = digit as usize - '0' as usize;
+    Some((words.get(i - 1).copied().unwrap_or("").to_string(), 2))
 }
 
 /// The skill's `body` filled from `args`; `dir` is its folder (`${SKILL_DIR}`).
+///
+/// One pass over the body: what is put in (the arguments, a parameter's value, the folder) is never read
+/// again for placeholders, so a person's `$5` or `{{x}}` in their own words stays theirs. `$ARGUMENTS`
+/// and `$1`..`$9` are filled only when there are arguments: with none, a shell `$1` of the skill stays.
 pub fn expand_skill(body: &str, params: &[Param], args: &str, dir: &Path) -> String {
     let words: Vec<&str> = args.split_whitespace().collect();
     let dir_text = dir.to_string_lossy().replace('\\', "/");
-    let mut out = body.replace("${SKILL_DIR}", &dir_text);
-    let mut used = false;
-    let mut args_taken = false;
+    let mut values = BTreeMap::new();
+    let mut took = Took::default();
     if !params.is_empty() {
         let named = if params.len() == 1 { BTreeMap::new() } else { named_values(args, params) };
-        let mut values = BTreeMap::new();
         for p in params {
             let given = if params.len() == 1 {
                 Some(args.trim().to_string()).filter(|a| !a.is_empty())
             } else {
                 named.get(&p.name).cloned()
             };
-            args_taken |= given.is_some();
+            took.args_taken |= given.is_some();
             values.insert(p.name.clone(), given.or_else(|| p.default.clone()).unwrap_or_else(|| NOT_GIVEN.to_string()));
         }
-        let (text, hit) = fill_params(&out, &values);
-        out = text;
-        used |= hit;
     }
-    let (text, hit) = indexed(&out, &words);
-    out = text;
-    used |= hit;
-    args_taken |= hit;
-    if out.contains("$ARGUMENTS") {
-        used = true;
-        args_taken = true;
-        out = out.replace("$ARGUMENTS", args);
-    }
-    for i in (1..=9).rev() {
-        let key = format!("${i}");
-        if out.contains(&key) {
-            used = true;
-            args_taken = true;
-            out = out.replace(&key, words.get(i - 1).copied().unwrap_or(""));
+    let has_args = !args.trim().is_empty();
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(i) = rest.find(['$', '{']) {
+        out.push_str(&rest[..i]);
+        let here = &rest[i..];
+        let prev_dollar = out.ends_with('$');
+        if let Some(after) = here.strip_prefix("${SKILL_DIR}") {
+            out.push_str(&dir_text);
+            rest = after;
+        } else if let Some(inner) = here.strip_prefix("{{") {
+            if let Some(j) = inner.find("}}")
+                && !prev_dollar
+                && let Some(v) = values.get(inner[..j].trim())
+            {
+                out.push_str(v);
+                took.used = true;
+                rest = &inner[j + 2..];
+            } else {
+                out.push_str("{{");
+                rest = inner;
+            }
+        } else if has_args && let Some((text, len)) = dollar(here, args.trim_end(), &words) {
+            out.push_str(&text);
+            took.used = true;
+            took.args_taken = true;
+            rest = &here[len..];
+        } else {
+            let c = here.chars().next().unwrap_or('$');
+            out.push(c);
+            rest = &here[c.len_utf8()..];
         }
     }
+    out.push_str(rest);
     // Arguments nothing took (no placeholder at all, or several parameters and no `name=value`) follow the body.
-    if (!used || !args_taken) && !args.trim().is_empty() {
+    if (!took.used || !took.args_taken) && has_args {
         out.push_str("\n\n");
         out.push_str(args.trim());
     }
     out
 }
 
+#[cfg(test)]
+mod one_pass_tests;
 #[cfg(test)]
 mod tests;

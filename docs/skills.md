@@ -89,8 +89,10 @@ how many went (`+3 more: skill{query}`). Skills with `disable-model-invocation` 
 
 - The skills loaded in a session (by the model or by `/name`, in order, each once, the last load counted) are kept in
   a record the session shares with the model's tool and the person's commands. `skills_in_use_note(max_chars)` turns
-  it into the text that keeps their instructions through a compaction or a fresh start: the newest ones, each cut to
-  a quarter of `max_chars`, the oldest left out first.
+  it into the text that could keep their instructions through a compaction or a fresh start: the newest ones, each
+  cut to a quarter of `max_chars`, the oldest left out first. The note is built and tested, but a turn does not add
+  it to the context yet: until it does, a compaction drops a loaded skill's instructions as before. Whoever wires it
+  sizes `max_chars` from the window (a small share of it), not a fixed figure.
 - `skills-usage.json` in the data folder keeps `{name: {count, last}}`. `code-arena doctor` lists the skills it knows
   were last used more than 60 days ago. A skill not in the file is not listed. The file is written whole (a new file
   moved over the old), and counts are kept by each session on its own, so sessions that run at the same moment may
