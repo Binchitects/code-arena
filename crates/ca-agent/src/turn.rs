@@ -6697,8 +6697,9 @@ mod tests {
         let (_s, mut a, _d, _) = agent(vec![], Mode::Ask).await;
         a.aside = Some(Box::new(Kept(Arc::new(std::sync::Mutex::new(vec![])))));
         a.window = Window::new(Some(16_384), Some(2_048), Some(80), 25);
-        // A prefix of about 45% of the window, as the tools' definitions and the instructions make it.
-        a.system = "s".repeat((5_500.0 * a.window.chars_per_token) as usize);
+        // A prefix of about 45% of the window, as the tools' definitions and the instructions make it (the system
+        // prompt's share is what the definitions of the built-in tools leave of it).
+        a.system = "s".repeat((5_250.0 * a.window.chars_per_token) as usize);
         a.history.push(Message::user("read the files"));
         a.sync_notes();
         let mut n = 0;
