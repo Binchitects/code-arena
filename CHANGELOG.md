@@ -15,6 +15,14 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :bug: Bugs fixed
+
+- The "Dependencies" check in CI reads the advisory database again: cargo-deny 0.18.5 could not parse an advisory with a
+  CVSS 4.0 score and stopped before checking anything, so 0.18.9 (which has the fixed parser) is pinned. It is still
+  not blocking, and not yet seen to pass.
+
 ## v2.1.0 (2026-12-21)
 
 ### :rocket: Epics and highlights

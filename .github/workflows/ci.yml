@@ -234,7 +234,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       # The version of cargo-deny; change it here to update it (the cache key follows).
-      CARGO_DENY_VERSION: "0.18.5"
+      CARGO_DENY_VERSION: "0.18.9"
     # Advisories, licences, bans and sources (deny.toml; docs/supply-chain.md). Not blocking until it has run green once:
     # the configuration was written without running cargo-deny. After the first green run, delete the next line so that
     # a finding fails the job.
