@@ -63,6 +63,8 @@ def main() -> int:
             v = lines[seen]
             seen += 1
             t = v.get("type")
+            if os.environ.get("CHAT_DRIVER_TRACE") and t != "alive":
+                print(f"driver: {t} {json.dumps(v)[:160]}", file=sys.stderr, flush=True)
             if t == "remote_hello" and version is None:
                 version = v.get("version")
                 say({"type": "remote_hello", "protocol": v.get("protocol"), "version": version, "client": "vscode",
