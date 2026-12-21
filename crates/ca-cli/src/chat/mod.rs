@@ -344,7 +344,8 @@ fn help() -> &'static str {
 /NAME [words]         a command or a skill, with your words\n\
 /mcp                  Arena's, Core Intel's and your MCP servers: connected or not, and why\n\
 /plan                 the working plan; /plan approve [ask] | change N what | another why | reject why reviews a proposed one;\n\
-                      /plan undo N puts the files back as before step N; /plan resume carries on the last session's plan\n\
+                      /plan undo N puts the files back as before step N; /plan resume carries on the last session's plan;\n\
+                      /plan edit opens the plan's file (.code-arena/plans) in your editor, /plan reload reads your changes\n\
 /checklist [N|NAME|off]  your checklists; turn one on (the model ticks each item), tick N, new NAME: a; b, edit N: a; b, delete N\n\
 /memory [forget N]    what is remembered (Arena's, else this machine's); forget N forgets one\n\
 /remember [--person] TEXT  keep a memory for this project (or, with --person, for every project)\n\
@@ -1557,6 +1558,15 @@ pub(crate) async fn command(
                     p.agent.ctx.plan.set(ca_tools::plan::Plan::default());
                     Ok(("The plan is cleared.".to_string(), false))
                 }
+                "edit" => {
+                    let book = p.agent.ctx.plan.clone();
+                    ui.say(&ui.dim("Opening the plan's file; the plan is read again when the editor ends."));
+                    match tokio::task::spawn_blocking(move || crate::plan_file::edit(&book)).await {
+                        Ok(r) => r.map(|s| (s, false)),
+                        Err(e) => Err(format!("The editor did not end well: {e}")),
+                    }
+                }
+                "reload" => crate::plan_file::reload(&p.agent.ctx.plan).map(|s| (s, false)),
                 "undo" => match more.trim_start_matches('#').parse::<u32>() {
                     Ok(n) => session::undo_step(p, n).map(|s| (s, false)),
                     Err(_) => Err("Say which step to undo: /plan undo 2.".to_string()),

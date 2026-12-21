@@ -1374,6 +1374,14 @@ pub fn review_plan(p: &mut Prepared, action: &str, rest: &str) -> Result<String,
     if plan.review.as_deref() != Some(PROPOSED) || plan.is_empty() {
         return Err("There is no plan waiting for its review: in plan mode (/mode plan) the agent proposes one.".into());
     }
+    // The person may have edited the plan's file: what they changed is read before anything is approved.
+    let reloaded = match (action, p.agent.ctx.plan.file()) {
+        ("approve", Some(f)) => {
+            f.reload_if_changed(&p.agent.ctx.plan).map_err(|e| format!("{e} Nothing is approved."))?
+        }
+        _ => None,
+    };
+    let plan = if reloaded.is_some() { p.agent.ctx.plan.get() } else { plan };
     let words = rest.trim();
     let why = if words.is_empty() {
         ".".to_string()
@@ -1387,7 +1395,10 @@ pub fn review_plan(p: &mut Prepared, action: &str, rest: &str) -> Result<String,
             let mut approved = plan;
             approved.review = Some(APPROVED.into());
             p.agent.ctx.plan.set(approved);
-            Ok("I approve the plan. Carry it out now, step by step: mark a step doing as you start it, run its check when it is done, mark it done only once the check passed, and change the plan (saying why) when something turns out otherwise.".into())
+            let edited = reloaded.map(|r| format!("{r} ")).unwrap_or_default();
+            Ok(format!(
+                "{edited}I approve the plan. Carry it out now, step by step: mark a step doing as you start it, run its check when it is done, mark it done only once the check passed, and change the plan (saying why) when something turns out otherwise."
+            ))
         }
         "change" => {
             let (n, what) = words.split_once(char::is_whitespace).unwrap_or((words, ""));
@@ -2363,6 +2374,14 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         }));
         let cp = agent.ctx.checkpoints.clone();
         agent.ctx.plan.on_begin(Arc::new(move |n| cp.begin_step(n)));
+    }
+    // The plan is also kept as a file in the folder (plan.file), for the person to read, edit and commit.
+    if app.settings.bool(&schema::PLAN_FILE) {
+        agent.ctx.plan.keep_file(Arc::new(ca_tools::plan::file::PlanFile::new(
+            agent.ctx.workspace.root(),
+            &session,
+            ca_tools::plan::file::system_clock(),
+        )));
     }
     // A conversation keeps commands with no time limit and in the background; -p ends with its answer.
     if o.interactive {

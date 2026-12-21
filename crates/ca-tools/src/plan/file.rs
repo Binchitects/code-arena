@@ -336,7 +336,10 @@ pub fn parse(text: &str) -> Result<Edited, ParseError> {
             continue;
         }
         if indent == 0 {
-            return bad(no, "a step is a line like - [ ] 1. title (its check:, files:, after: and notes: are indented)");
+            return bad(
+                no,
+                "a step is a line like - [ ] 1. title (its check:, files:, after: and notes: are indented)",
+            );
         }
         let Some((k, v)) = l.trim_start().split_once(':') else {
             return bad(no, "a step's lines are check:, files:, after: or notes:");
@@ -433,13 +436,8 @@ impl Changes {
 pub fn apply_edit(plan: &Plan, edited: &Edited, baseline: Option<&Edited>) -> Result<(Plan, Changes), ParseError> {
     let mut changes = Changes::default();
     // The numbers: the file's own, and the next ones for the steps added with none.
-    let mut next = plan
-        .steps
-        .iter()
-        .map(|s| s.number)
-        .chain(edited.steps.iter().filter_map(|s| s.number))
-        .max()
-        .unwrap_or(0);
+    let mut next =
+        plan.steps.iter().map(|s| s.number).chain(edited.steps.iter().filter_map(|s| s.number)).max().unwrap_or(0);
     let numbered: Vec<(u32, &EditedStep)> = edited
         .steps
         .iter()
@@ -458,7 +456,11 @@ pub fn apply_edit(plan: &Plan, edited: &Edited, baseline: Option<&Edited>) -> Re
         if let Some(d) = e.after.iter().find(|d| !have.contains(d) || *d == n) {
             return bad(
                 e.line,
-                if d == n { format!("step {n} waits for itself") } else { format!("step {n} waits for step {d}, which the file does not have") },
+                if d == n {
+                    format!("step {n} waits for itself")
+                } else {
+                    format!("step {n} waits for step {d}, which the file does not have")
+                },
             );
         }
         let old = plan.steps.iter().find(|s| s.number == *n);
@@ -545,10 +547,9 @@ pub fn slug(title: &str) -> String {
 
 /// Whether a stored path is one of ours: below the plans folder, one name, `/` only, no way out.
 pub fn is_plan_path(rel: &str) -> bool {
-    rel.strip_prefix(DIR)
-        .and_then(|r| r.strip_prefix('/'))
-        .and_then(|r| r.strip_suffix(".md"))
-        .is_some_and(|n| !n.is_empty() && !n.starts_with('.') && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    rel.strip_prefix(DIR).and_then(|r| r.strip_prefix('/')).and_then(|r| r.strip_suffix(".md")).is_some_and(|n| {
+        !n.is_empty() && !n.starts_with('.') && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    })
 }
 
 /// A short, stable hash of text (FNV-1a), to tell whether the file changed.
@@ -712,7 +713,8 @@ impl PlanFile {
             return Err("The plan has no file yet: it is written when the plan changes.".into());
         };
         let rel = self.rel().unwrap_or_default();
-        let meta = std::fs::metadata(&path).map_err(|_| format!("{rel} is not there: it is written again when the plan changes."))?;
+        let meta = std::fs::metadata(&path)
+            .map_err(|_| format!("{rel} is not there: it is written again when the plan changes."))?;
         if meta.len() > MOST_BYTES {
             return Err(format!("{rel} is larger than {MOST_BYTES} bytes: not read."));
         }
@@ -734,11 +736,12 @@ impl PlanFile {
     pub fn reload(&self, book: &PlanBook) -> Result<String, String> {
         let text = self.read()?;
         let rel = self.rel().unwrap_or_default();
-        let edited = parse(&text).map_err(|e| format!("{rel}, {e}: the plan is as it was; mend the line and reload."))?;
+        let edited =
+            parse(&text).map_err(|e| format!("{rel}, {e}: the plan is as it was; mend the line and reload."))?;
         let baseline = self.state().text.as_deref().and_then(|t| parse(t).ok());
         let plan = book.get();
-        let (made, changes) =
-            apply_edit(&plan, &edited, baseline.as_ref()).map_err(|e| format!("{rel}, {e}: the plan is as it was; mend it and reload."))?;
+        let (made, changes) = apply_edit(&plan, &edited, baseline.as_ref())
+            .map_err(|e| format!("{rel}, {e}: the plan is as it was; mend it and reload."))?;
         if made == plan {
             let mut st = self.state();
             st.hash = Some(hash(&text));
