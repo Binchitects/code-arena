@@ -2313,6 +2313,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         notes: vec![],
         opening: vec![],
         plain_summary: None,
+        skill_record: None,
         streamed: Default::default(),
         tags: vec![],
         skip: Arc::default(),
@@ -2460,6 +2461,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     }
     // What the session's store gives the model: results kept aside, and the session's own messages.
     agent.tools.extend(crate::session_tools::tools(store.clone(), session.clone(), folder.clone()));
+    agent.skill_record = Some(skill_record.clone());
     agent.tools.push(ca_agent::library::skill_tool_recording(sources.clone(), skill_record.clone()));
     let project_memory = app.settings.bool(&schema::PROJECT_MEMORY);
     if !crate::bench::on() {
@@ -3442,6 +3444,7 @@ mod tests {
             notes: vec![],
             opening: vec![],
             plain_summary: None,
+            skill_record: None,
             streamed: Default::default(),
             tags: vec![],
             skip: Arc::default(),

@@ -558,6 +558,7 @@ impl Tool for TaskTool {
             notes: vec![],
             opening: vec![],
             plain_summary: None,
+            skill_record: None,
             streamed: Default::default(),
             tags: vec![],
             skip: Arc::default(),

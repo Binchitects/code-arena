@@ -374,6 +374,8 @@ pub struct Agent {
     /// that quotes none of the model's words: put in its place where Arena's safeguards refuse the request that
     /// carries it.
     pub plain_summary: Option<(usize, String)>,
+    /// The skills the session loaded, kept through a compaction and a fresh start (none: nothing is recorded).
+    pub skill_record: Option<crate::skill_record::SkillRecord>,
     /// The answer being written, as streamed so far: kept when the turn is stopped (`keep_cut_answer`).
     pub streamed: Streamed,
     /// `chat:<id>`, `project:<id>`: where Arena's usage log counts the requests.
@@ -2228,12 +2230,41 @@ impl Agent {
                 .collect();
             format!("Checklist \"{}\" ({} of {} done):\n{}", c.name, c.done(), c.items.len(), items.join("\n"))
         });
-        match (plan.is_empty(), list) {
+        let base = match (plan.is_empty(), list) {
             (true, None) => String::new(),
             (true, Some(l)) => format!("{PLAN_HEADING}{l}"),
             (false, None) => format!("{PLAN_HEADING}{}", plan.text()),
             (false, Some(l)) => format!("{PLAN_HEADING}{}\n\n{l}", plan.text()),
+        };
+        format!("{base}{}", self.kept_notes(&plan))
+    }
+
+    /// What a compaction or a fresh start must not lose besides the plan: where the plan's file is, the backlog's open
+    /// tasks and the skills the session loaded. Each is capped by a share of the window, so a small window keeps the
+    /// plan first; none where there is nothing to say.
+    fn kept_notes(&self, plan: &ca_tools::plan::Plan) -> String {
+        let chars = (self.window.size as f64 * self.window.chars_per_token) as usize;
+        let mut out = String::new();
+        if let Some(n) = ca_tools::plan::file::plan_file_note(plan) {
+            out.push_str("\n\n");
+            out.push_str(&n);
         }
+        if self.keeps_backlog()
+            && let Some(n) = ca_tools::backlog::backlog_note(
+                self.ctx.workspace.root(),
+                &self.ctx.backlog.list(),
+                (chars / 40).clamp(400, 6_000),
+            )
+        {
+            out.push_str("\n\n");
+            out.push_str(&n);
+        }
+        if let Some(n) = self.skill_record.as_ref().and_then(|r| r.skills_in_use_note((chars / 20).clamp(600, 25_000)))
+        {
+            out.push_str("\n\n");
+            out.push_str(&n);
+        }
+        out
     }
 
     /// The session's own agent, given the plan tool: a sub-agent's or a loop's run keeps no plan of the session's.
@@ -3575,6 +3606,7 @@ mod tests {
             notes: vec![],
             opening: vec![],
             plain_summary: None,
+            skill_record: None,
             streamed: Streamed::default(),
             tags: vec![],
             skip: Arc::default(),
