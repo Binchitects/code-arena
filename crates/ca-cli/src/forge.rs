@@ -16,6 +16,7 @@
 pub mod draft;
 #[cfg(test)]
 pub mod fake;
+pub mod pull;
 pub mod run;
 
 use std::path::{Path, PathBuf};
@@ -183,6 +184,9 @@ pub fn known(host: &str, forges: &Value) -> Result<(Forge, String), String> {
     }
 }
 
+/// How the words of a program that answered with something else end: a whole answer, or one past what is read of it.
+const NOT_JSON: &str = "answered with something that is not JSON";
+
 /// What a program is started with, so that it asks nothing, colours nothing and never has Arena's key.
 fn quiet(cmd: &mut Command) {
     cmd.env("GH_PROMPT_DISABLED", "1")
@@ -322,8 +326,7 @@ impl Client {
         let ran = run::limited(cmd, body.map(|b| b.to_string().into_bytes()), WAIT, &self.stop, true)
             .map_err(|h| if h == Halt::Stopped { Refused::Stopped } else { Refused::Said(format!("{name}: {h}")) })?;
         if ran.ok {
-            return serde_json::from_str(ran.out.trim())
-                .map_err(|_| Refused::Said(format!("{name} answered with something that is not JSON")));
+            return serde_json::from_str(ran.out.trim()).map_err(|_| Refused::Said(format!("{name} {NOT_JSON}")));
         }
         Err(self.refused(ran.code, &ran.out, &ran.err))
     }
