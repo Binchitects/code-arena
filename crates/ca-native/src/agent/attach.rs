@@ -5,13 +5,13 @@
 //! its size (", cut to fit" when Arena kept only part of its text), or what went wrong ("Larger than 20 MB."). Its X
 //! takes it away. "MODEL cannot see images: it gets their names only." when the model chosen does not see pictures. The
 //! message waits for every upload; files alone are sent as "Look at these files.". At most ten go with one message, and
-//! there is no "Attach Files…" without Arena.
+//! without Arena there is "Attach Pictures…" in its place, which the session keeps itself (`state.attach.pictures`).
 //!
 //! Under a question, the files that went with it: pictures as small pictures, the rest as chips.
 //!
 //! The session's messages (see `ide_attach.rs`): `attach{key, name, from, dropped?}`, `attach_progress{key, pct}`,
 //! `attached_file{key, id, name, size, kind, cut, thumb?}` or `{key, error}`, `attach_pick{key}` →
-//! `attach_picked{key, paths, error?}`, and `state.attach` / `attach_limits{arena, most_bytes}`. A file dropped or
+//! `attach_picked{key, paths, error?}`, and `state.attach` / `attach_limits{arena, most_bytes, pictures?}`. A file dropped or
 //! pasted is sent `dropped` (in a window on an SSH host its process reads only those and the paths its own dialog
 //! gave); a pick's answer is taken once, for a pick this window asked for.
 
@@ -137,6 +137,8 @@ pub(super) struct Attach {
     /// What the last message took, to put back if the session refuses it.
     taken: RwSignal<Vec<Upload>>,
     pub(super) arena: RwSignal<bool>,
+    /// Pictures may be attached though there is no Arena.
+    pub(super) only_pictures: RwSignal<bool>,
     most: RwSignal<u64>,
     /// A line under the chips: too many files, the dialog not found.
     note: RwSignal<String>,
@@ -159,6 +161,7 @@ impl crate::ext::State for Attach {
             uploads: s.create_rw_signal(Vec::new()),
             taken: s.create_rw_signal(Vec::new()),
             arena: s.create_rw_signal(false),
+            only_pictures: s.create_rw_signal(false),
             most: s.create_rw_signal(DEFAULT_MOST),
             note: s.create_rw_signal(String::new()),
             next: s.create_rw_signal(1),
@@ -168,6 +171,11 @@ impl crate::ext::State for Attach {
             decoding: s.create_rw_signal(HashSet::new()),
         }
     }
+}
+
+/// Whether anything may be attached: any file with Arena, pictures without it where the session takes them.
+fn takes(me: Attach) -> bool {
+    me.arena.get_untracked() || me.only_pictures.get_untracked()
 }
 
 fn key_of(me: Attach, what: &str) -> String {
@@ -190,7 +198,7 @@ fn say_note(me: Attach, text: &str) {
 /// or pasted there by the person (not a pick's answer).
 pub fn add_path(ui: Ui, send: &Send, path: &Path, dropped: bool) {
     let me = ui.state::<Attach>();
-    if !me.arena.get_untracked() {
+    if !takes(me) {
         return;
     }
     if me.uploads.with_untracked(Vec::len) >= MOST_FILES {
@@ -364,7 +372,7 @@ fn chips(ui: Ui) -> impl IntoView {
     let blind = create_memo(move |_| {
         let model = ui.model.get();
         let pictures = me.uploads.with(|u| u.iter().any(|u| u.image && u.error.is_none()));
-        (pictures && !super::pickers::sees(ui, &model)).then_some(model)
+        (pictures && !super::pickers::sees(ui, &model, me.only_pictures.get())).then_some(model)
     });
     let blind_line = h_stack((
         icon("eye-closed", 14.0),
@@ -401,13 +409,16 @@ fn pick(ui: Ui, send: &Send) {
 }
 
 /// Its row of the Attach menu: with Arena (which reads Word, Excel, PowerPoint, PDF, text, code and pictures; a model
-/// that sees gets the pictures), else the row dimmed and saying why, so the button is never an empty menu.
+/// that sees gets the pictures), pictures alone where the session keeps them itself, else the row dimmed and saying
+/// why, so the button is never an empty menu.
 fn menu_rows(ui: Ui, send: &Send) -> Vec<crate::widgets::popup::Item> {
     let send = send.clone();
-    if !ui.state::<Attach>().arena.get_untracked() {
+    let me = ui.state::<Attach>();
+    if !takes(me) {
         return vec![crate::widgets::popup::entry("Attach Files… (needs Arena)", || {}).enabled(false).into()];
     }
-    vec![crate::widgets::popup::entry("Attach Files…", move || pick(ui, &send)).into()]
+    let name = if me.arena.get_untracked() { "Attach Files…" } else { "Attach Pictures…" };
+    vec![crate::widgets::popup::entry(name, move || pick(ui, &send)).into()]
 }
 
 /// The files that went with a question, under its bubble.
@@ -485,7 +496,7 @@ fn paste_key(ui: Ui, send: &Send, key: &Key, mods: Modifiers) -> bool {
     if !ctrl || !matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("v")) {
         return false;
     }
-    if !ui.state::<Attach>().arena.get_untracked() {
+    if !takes(ui.state::<Attach>()) {
         return false;
     }
     let Ok(text) = floem::Clipboard::get_contents() else { return false };
@@ -525,6 +536,10 @@ fn limits(me: Attach, v: &Value) {
     let arena = v["arena"] == true;
     if me.arena.get_untracked() != arena {
         me.arena.set(arena);
+    }
+    let only_pictures = !arena && v["pictures"] == true;
+    if me.only_pictures.get_untracked() != only_pictures {
+        me.only_pictures.set(only_pictures);
     }
     if let Some(most) = v["most_bytes"].as_u64().filter(|n| *n > 0)
         && me.most.get_untracked() != most
@@ -616,6 +631,22 @@ mod tests {
         crate::widgets::popup::choose(&rows, "Attach Files…");
         assert_eq!(sent.borrow()[0]["type"], "attach_pick");
         assert!(ui.state::<Attach>().picking.with_untracked(|p| p.len() == 1));
+    }
+
+    #[test]
+    fn pictures_are_attached_without_arena_where_the_session_takes_them() {
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        take(ui, &json!({"type": "state", "attach": {"arena": false, "most_bytes": 9, "pictures": true}}), &send);
+        assert_eq!(crate::widgets::popup::said(&menu_rows(ui, &send)), ["Attach Pictures…"]);
+        // Nothing said of a model is no reason to hold its pictures back; its list's word is.
+        let sees = |id: &str| super::super::pickers::sees(ui, id, true);
+        let info = json!([{"id": "new", "vision": false, "vision_unsaid": true}, {"id": "blind", "vision": false}]);
+        super::super::pickers::take(ui, &json!({"type": "state", "model_info": info}), &send);
+        assert_eq!(["new", "blind", "undescribed"].map(sees), [true, false, true]);
+        // An older session, which says nothing of pictures.
+        take(ui, &json!({"type": "state", "attach": {"arena": false, "most_bytes": 9}}), &send);
+        assert_eq!(crate::widgets::popup::said(&menu_rows(ui, &send)), ["Attach Files… (needs Arena) (dimmed)"]);
     }
 
     #[test]
