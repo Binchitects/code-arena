@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.0 (2026-12-22)
+
+- The page follows VS Code 1.151's look (rounded chat box with a round send button, toolbar-like footer, widget menus), and the skill, memory, backlog and plan-file work of the program; see the program's changelog.
+
 ## 2.2.0 (2026-12-21)
 
 - A chat turn goes on until the work is done, and a thinking level the server refuses is dropped at once; see the program's changelog.
