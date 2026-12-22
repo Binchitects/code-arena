@@ -4,8 +4,8 @@
 //! fields in `state` and `tasks`, its part around a turn). The reviewer itself (its words, its answer and how that
 //! is read) is `ca_agent::review`, and `review_run` runs it beside the session, reading only, never asking.
 //!
-//! - `review_start{base}` [T]: a review of the changes not yet committed (`base` null) or of the branch over
-//!   `base`. Answered by `review` (running), then `review_step{run, text}` as the reviewer works, then `review`
+//! - `review_start{base, model}` [T]: a review of the changes not yet committed (`base` null) or of the branch over
+//!   `base`, read by `model` (none: the `review` route's model of `agent.routes`, else the session's). Answered by `review` (running), then `review_step{run, text}` as the reviewer works, then `review`
 //!   again with its findings, and `problems{source: "review"}` with the open ones. One review runs at a time; one
 //!   asked while another runs is answered with the running one.
 //! - `review_stop{}` [T]: the running review stopped (`review` with `status: "stopped"`).
@@ -15,8 +15,8 @@
 //!   (`default_base`) and the branch checked out (`branch`).
 //! - `review_bases{}` [T] → `review_bases{items, branch}`: the branches a branch review may be over.
 //!
-//! `review{run, status, base, default_base, branch, verdict, summary, findings, open, total, error, steps}`:
-//! `status` is idle, running, done, stopped or failed; each finding is `ca_agent::review::Finding` with its
+//! `review{run, status, base, model, default_base, branch, verdict, summary, findings, open, total, error, steps}`:
+//! `status` is idle, running, done, stopped or failed; `model` the one it began with (null before a review); each finding is `ca_agent::review::Finding` with its
 //! `index` and `state`; `steps` are the last [`STEPS`] of the run. The review is kept for the folder, for as long
 //! as the driver runs.
 
@@ -110,6 +110,8 @@ struct St {
     status: &'static str,
     /// The branch it is over (none: the changes not yet committed).
     base: Option<String>,
+    /// The model that reads, as it began.
+    model: Option<String>,
     review: Option<Review>,
     /// Each finding's: open, dismissed or fixed.
     states: Vec<String>,
@@ -157,6 +159,7 @@ fn reply(st: &St) -> Value {
         "run": st.run,
         "status": if st.status.is_empty() { "idle" } else { st.status },
         "base": st.base,
+        "model": st.model,
         "default_base": st.default_base,
         "branch": st.branch,
         "verdict": st.review.as_ref().map(|r| r.verdict.clone()),
@@ -226,11 +229,21 @@ fn bases(sh: &Shared) {
     });
 }
 
-/// `review_start{base}`.
+/// The crew with `model` for its reviews, whatever the settings say; the rest of the kind's route stays.
+fn read_by(mut crew: Crew, model: Option<&str>) -> Crew {
+    if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        let route = crew.gateway.router.get("review").cloned().unwrap_or_default();
+        crew.gateway.router.set("review", Some(ca_llm::route::Route { model: Some(m.to_string()), ..route }));
+    }
+    crew
+}
+
+/// `review_start{base, model}`.
 fn begin(sh: &Shared, m: &Value) {
     let base = m["base"].as_str().map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
     let k = kept(sh);
     let crew = sh.crew.lock().ok().and_then(|c| c.clone()).map(ca_agent::task::Crew::without_team);
+    let crew = crew.map(|c| read_by(c, m["model"].as_str()));
     let run = {
         let mut st = lock(&k);
         if st.status == "running" {
@@ -241,6 +254,7 @@ fn begin(sh: &Shared, m: &Value) {
             run: st.run + 1,
             status: "running",
             base: base.clone(),
+            model: crew.as_ref().map(ca_agent::reviewer::model_of),
             default_base: st.default_base.take(),
             branch: st.branch.take(),
             ..St::default()
@@ -358,7 +372,8 @@ mod tests {
     use ca_tools::Kind;
 
     use super::*;
-    use crate::review_run::{added, diff_of, reviewer};
+    use crate::review_run::{added, diff_of};
+    use ca_agent::reviewer::reviewer;
 
     #[test]
     fn a_reviewer_has_no_tool_that_acts_sent_whole_or_listed() {
@@ -388,6 +403,9 @@ mod tests {
         };
         assert!(crew.deferred.iter().any(|t| t.kind() != Kind::Read), "the session lists tools that act");
         assert!(crew.tools.iter().any(|t| t.def().name == "backlog"), "the session has the backlog");
+        assert_eq!(ca_agent::reviewer::model_of(&crew), "m");
+        assert_eq!(ca_agent::reviewer::model_of(&read_by(crew.clone(), Some(" "))), "m");
+        assert_eq!(ca_agent::reviewer::model_of(&read_by(crew.clone(), Some("wise"))), "wise");
         let r = reviewer(&crew, "Review it.").expect("reviewer");
         let acting: Vec<String> =
             r.tools.iter().chain(r.deferred.iter()).filter(|t| t.kind() != Kind::Read).map(|t| t.def().name).collect();

@@ -322,6 +322,7 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
 }
 
 async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
+    let entered = std::time::Instant::now();
     let ui = app.ui;
     let prompt = read_prompt(&args.prompt)?;
     if prompt.trim().is_empty() {
@@ -412,6 +413,10 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let mut blocked = false;
     // The run's time, said with what it used.
     let began = std::time::Instant::now();
+    // A review after the turn ends in time for the run to end as done, a little before `--max-seconds` ends it.
+    if let (Some(c), Some(s)) = (p.agent.critic.as_mut(), args.max_seconds) {
+        c.until = Some(entered + std::time::Duration::from_secs(s.saturating_sub(5)));
+    }
     loop {
         let started = std::time::Instant::now();
         // A goal's turn takes no more steps than its budget left. Without --goal the run works on no goal, though the

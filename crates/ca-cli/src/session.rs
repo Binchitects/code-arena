@@ -512,6 +512,15 @@ pub fn keep_window(app: &App, p: &Prepared) {
     let _ = std::fs::write(windows_file(app), serde_json::to_string_pretty(&v).unwrap_or_default());
 }
 
+/// The review after a turn that changed files, where the person asked for it.
+fn critic(app: &App, crew: &Arc<Mutex<Option<ca_agent::task::Crew>>>) -> Option<ca_agent::critic::Critic> {
+    app.settings.bool(&schema::REVIEW_AFTER_TURN).then(|| ca_agent::critic::Critic {
+        crew: crew.clone(),
+        hand_back: app.settings.bool(&schema::REVIEW_HAND_BACK),
+        until: None,
+    })
+}
+
 /// The sub-agents' starting point, as the session is now (its model, mode, tools and instructions).
 /// How the model is given its tools, as the person's `tools.mode` says (else as Arena says for the model: not told
 /// yet, so both).
@@ -664,6 +673,7 @@ pub fn settings_changed(
             said.push(format!("{e}: no routes used."));
             Default::default()
         });
+        said.extend(router.skipped().iter().cloned());
         if let Ok(mut c) = p.crew.lock()
             && let Some(c) = c.as_mut()
         {
@@ -671,6 +681,7 @@ pub fn settings_changed(
         }
         p.agent.gateway.router = router;
     }
+    p.agent.critic = critic(app, &p.crew);
     let browser =
         [&schema::BROWSER_ENABLED, &schema::BROWSER_EXECUTABLE, &schema::BROWSER_HEADLESS, &schema::BROWSER_ARGS];
     if browser.into_iter().any(changed) {
@@ -2350,6 +2361,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         refused: vec![],
         first_task: None,
         team: None,
+        critic: None,
         apps: Default::default(),
     };
     agent.ctx.rules = Arc::new(rules.by_path);
@@ -2471,6 +2483,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // Sub-agents: the task tool, starting from the session as it is at each turn; a skill may run in one too.
     let crew: Arc<Mutex<Option<ca_agent::task::Crew>>> = Arc::new(Mutex::new(None));
     let tasks = Arc::new(ca_agent::task::TaskTool::new(crew.clone()));
+    agent.critic = critic(app, &crew);
     agent.tools.push(ca_agent::library::skill_tool_recording(sources.clone(), skill_record.clone(), tasks.clone()));
     let project_memory = app.settings.bool(&schema::PROJECT_MEMORY);
     if !crate::bench::on() {
@@ -3487,6 +3500,7 @@ mod tests {
             refused: vec![],
             first_task: None,
             team: None,
+            critic: None,
             apps: Default::default(),
         }
     }

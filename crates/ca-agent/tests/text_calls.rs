@@ -95,6 +95,7 @@ async fn run(answers: Vec<&str>) -> (ca_agent::TurnOutcome, Vec<Value>) {
         refused: vec![],
         first_task: None,
         team: None,
+        critic: None,
         apps: Default::default(),
     };
     let out = agent.turn("What does notes.txt say?", &mut Quiet).await.expect("the turn ends");

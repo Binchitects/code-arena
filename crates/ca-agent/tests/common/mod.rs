@@ -137,6 +137,7 @@ pub fn agent(
         refused: vec![],
         first_task: None,
         team: None,
+        critic: None,
         apps: Default::default(),
     }
 }
@@ -180,4 +181,69 @@ pub fn notes_in(request: &Value, start: &str) -> Vec<String> {
         .filter(|c| c.starts_with(start))
         .map(str::to_string)
         .collect()
+}
+
+/// A server of several models: each answers its own answers in turn, `Err(status)` a refusal, and one with none left (or
+/// not named) is not there. Every request is kept as (its model, itself), in the order they came.
+pub async fn models(said: &[(&str, Vec<Result<String, u16>>)]) -> (MockServer, Arc<Mutex<Vec<(String, Value)>>>) {
+    let left: Mutex<std::collections::HashMap<String, std::collections::VecDeque<Result<String, u16>>>> =
+        Mutex::new(said.iter().map(|(m, a)| (m.to_string(), a.clone().into())).collect());
+    let seen: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+    let kept = seen.clone();
+    let answer = move |r: &WireRequest| {
+        let body: Value = serde_json::from_slice(&r.body).expect("json");
+        let model = body["model"].as_str().expect("a model").to_string();
+        let next = left.lock().expect("lock").get_mut(&model).and_then(std::collections::VecDeque::pop_front);
+        kept.lock().expect("lock").push((model, body));
+        match next {
+            Some(Ok(said)) => ResponseTemplate::new(200).set_body_string(said),
+            Some(Err(status)) => ResponseTemplate::new(status).set_body_string("not now"),
+            None => ResponseTemplate::new(404).set_body_json(json!({"error": {"message": "no such model"}})),
+        }
+    };
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::path("/v1/chat/completions")).respond_with(answer).mount(&server).await;
+    (server, seen)
+}
+
+/// The models asked, in order.
+pub fn asked(seen: &Mutex<Vec<(String, Value)>>) -> Vec<String> {
+    seen.lock().expect("lock").iter().map(|(m, _)| m.clone()).collect()
+}
+
+/// The crew of `a`, as a session makes it.
+pub fn crew_of(a: &Agent) -> ca_agent::task::Crew {
+    ca_agent::task::Crew {
+        gateway: a.gateway.clone(),
+        model: a.model.clone(),
+        thinking: a.thinking.clone(),
+        ctx: a.ctx.clone(),
+        policy: a.policy.clone(),
+        approver: a.approver.clone(),
+        system: a.system.clone(),
+        tools: a.tools.clone(),
+        deferred: a.deferred.clone(),
+        library: Arc::default(),
+        sources: vec![],
+        hooks: a.hooks.clone(),
+        window: a.window.clone(),
+        say: Arc::new(|_| {}),
+        watch: None,
+        refused: Arc::default(),
+        team: None,
+    }
+}
+
+/// The notices of a turn.
+#[derive(Default)]
+pub struct Notices(pub Vec<String>);
+impl Events for Notices {
+    fn notice(&mut self, text: &str) {
+        self.0.push(text.to_string());
+    }
+}
+impl Notices {
+    pub fn has(&self, part: &str) -> bool {
+        self.0.iter().any(|n| n.contains(part))
+    }
 }

@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use crate::context::Window;
 use crate::library::Source;
 use crate::policy::{Approver, Policy};
+use crate::second_model::{self, Helper};
 use crate::{Agent, Call, Events, Refused, TurnError, TurnOutcome};
 
 /// What a sub-agent starts from: the session as it is (kept up to date by the session: its model, its mode).
@@ -60,9 +61,11 @@ pub struct Crew {
 
 impl Crew {
     /// The crew for work that is not the model's own `task` call (the person's tasks, loops, a goal's check, a
-    /// review): it starts sub-agents outside the message's team-mode count, and offers no checker.
+    /// review): it starts sub-agents outside the message's team-mode count, and offers no checker. Nor is it one of the
+    /// model's helpers: the model it works with is not the `subagent` route's.
     pub fn without_team(mut self) -> Crew {
         self.team = None;
+        self.gateway.router.set("subagent", None);
         self
     }
 
@@ -636,6 +639,24 @@ impl TaskTool {
                 ));
             }
         }
+        let explorer = def.as_ref().is_some_and(is_explore);
+        let checker = def.as_ref().is_some_and(is_verify);
+        let review = crew.gateway.agent.as_deref() == Some(crate::reviewer::AGENT);
+        let model_of = |m: Option<String>| m.filter(|m| !m.is_empty() && m != "inherit");
+        let named = model_of(model).or_else(|| model_of(def.as_ref().and_then(|d| d.model.clone())));
+        // Its kind of request, for a route of its own: a model its definition names wins over one.
+        let kinds: &[&str] = match (&named, review, checker) {
+            (Some(_), ..) => &[],
+            (_, true, _) => &["review"],
+            (_, _, true) => &["review", "subagent"],
+            _ => &["subagent"],
+        };
+        let Helper { mut gateway, mut model, mut window, second } = second_model::helper(&crew, kinds);
+        if let Some(named) = &named {
+            window = second_model::window_of(&gateway, &crew, named);
+            model.clone_from(named);
+        }
+        second_model::hold_back(&mut tools, &mut deferred, &window, &crew.window);
         let edits = tools.iter().chain(deferred.iter()).any(|t| t.kind() != Kind::Read);
         // Team mode starts no more than its cap for the message.
         if let Some(team) = &crew.team
@@ -643,8 +664,6 @@ impl TaskTool {
         {
             return Output::error(team.full());
         }
-        let explorer = def.as_ref().is_some_and(is_explore);
-        let checker = def.as_ref().is_some_and(is_verify);
         let system = if explorer {
             explore_system(crew.ctx.workspace.root())
         } else if checker {
@@ -667,7 +686,6 @@ impl TaskTool {
         ctx.owner = owner;
         // The usage log's name for it: its sort, this process's mark and a number, never the name the person gave an
         // agent. A session resumed appends to the same log, so the number alone would name two sub-agents the same.
-        let mut gateway = crew.gateway.clone();
         let kind = gateway.agent.take().unwrap_or_else(|| {
             match (explorer, checker) {
                 (true, _) => "explore",
@@ -682,15 +700,13 @@ impl TaskTool {
             (now.unwrap_or(0) as u32 ^ std::process::id()) & 0xff_ffff
         });
         gateway.agent = Some(format!("{kind}-{:06x}-{}", *RUN, NUMBER.fetch_add(1, Ordering::Relaxed)));
-        let model_of = |m: Option<String>| m.filter(|m| !m.is_empty() && m != "inherit");
-        let named = model_of(model).or_else(|| model_of(def.as_ref().and_then(|d| d.model.clone())));
         // A model its definition names wins over a route's for its steps.
         if named.is_some() {
             gateway.router.keep_model(&["turn", "followup"]);
         }
         let mut sub = Agent {
             gateway,
-            model: named.unwrap_or(crew.model.clone()),
+            model,
             thinking: crew.thinking.clone(),
             max_tokens: None,
             tools,
@@ -709,7 +725,7 @@ impl TaskTool {
             call_ids: Default::default(),
             recorder: None,
             inbox: None,
-            window: crew.window.clone(),
+            window,
             aside: None,
             notes: vec![],
             opening: vec![],
@@ -734,6 +750,7 @@ impl TaskTool {
             refused: vec![],
             first_task: None,
             team: None,
+            critic: None,
             apps: Default::default(),
         };
         (crew.say)(format!("  ↳ {name} starts: {description}"));
@@ -789,6 +806,30 @@ impl TaskTool {
         };
         // Kept now: a second turn starts its list anew.
         crew.keep_turns_refused(&result, &sub);
+        // A model of its own that cannot answer (away, refused, gone) does not end the work: the session's takes it over
+        // where it stands. A review starts its pass again instead, cut anew to the session's window.
+        if let Err(TurnError::Llm(e)) = &result
+            && second
+            && !review
+        {
+            events.notice(&format!("{} could not go on ({e}): {} takes over.", sub.model, crew.model));
+            sub.gateway.rest(&sub.model);
+            let mut gateway = crew.gateway.clone();
+            gateway.router.for_helper(None);
+            gateway.agent = sub.gateway.agent.take();
+            sub.gateway = gateway;
+            sub.model.clone_from(&crew.model);
+            sub.window = crew.window.clone();
+            let note = second_model::taken_over(&prompt, sub.context_used() > sub.window.threshold());
+            result = tokio::select! {
+                r = sub.turn(&note, &mut events) => r,
+                _ = stop.wait() => {
+                    crew.keep_refused(&sub.refused);
+                    return stopped(&name, &mut events, &mut ending);
+                }
+            };
+            crew.keep_turns_refused(&result, &sub);
+        }
         let mut limited = false;
         // Its steps are used: it is made to say what it has, and that is its report.
         if matches!(&result, Ok(o) if o.budget_spent) {

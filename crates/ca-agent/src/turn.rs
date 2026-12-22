@@ -433,6 +433,8 @@ pub struct Agent {
     /// Team mode, when it is on for the turns to come (see [`crate::team`]): the session sets it as each message
     /// begins.
     pub team: Option<crate::team::Team>,
+    /// Reads what each turn changed, when the person asked for that ([`crate::critic`]). None in a sub-agent.
+    pub critic: Option<crate::critic::Critic>,
     /// The provider apps the person turned on, and the one running, for a model that names an app
     /// (`copilot`, `codex:MODEL`): its turns go to that app ([`crate::apps`]).
     pub apps: crate::apps::Apps,
@@ -772,6 +774,9 @@ impl Agent {
         let mut pressure = context::Pressure::default();
         // The engine thought on a skip's request all the same: the rest of the turn switches thinking off instead.
         let mut budget_ignored = false;
+        // The turn said that the model for planning is too small for the conversation; its changes were reviewed, and
+        // what was found was handed back (`review.afterTurn`, `review.handBack`): each once.
+        let (mut plan_model_told, mut reviewed, mut handed_back) = (false, false, false);
         // Replies that were thinking and nothing else (no words, no call: what was thought is not kept), and whether
         // the next request is to act without thinking.
         let (mut thought_only, mut act_now) = (0usize, false);
@@ -842,7 +847,7 @@ impl Agent {
             let mut request = self.request(defs.clone(), stopping.then_some("none"));
             request.what = Some(if stopping { "wrapup" } else { "turn" });
             // The route first: a skip, and the switch for an engine that ignores the budget, have the last word.
-            match self.gateway.router.resolve(&mut request) {
+            match self.route_step(&mut request, &mut plan_model_told, events) {
                 Some(Thinking::Off) if budget_ignored => request.thinking = Thinking::Off,
                 Some(Thinking::Off) => self.without_thinking(&mut request),
                 Some(level) => request.thinking = level,
@@ -1011,6 +1016,14 @@ impl Agent {
                     ));
                     Self::wait_unless_told(self.inbox.clone(), wait, out.steps > 0).await;
                     continue;
+                }
+                // The work was done when its review was handed back: a failure of what follows does not undo it.
+                Err(e) if handed_back => {
+                    events.notice(&format!(
+                        "What the review found was not answered ({e}): the turn ends with its work done."
+                    ));
+                    out.refused = std::mem::take(&mut self.refused);
+                    return Ok(out);
                 }
                 r => r?,
             };
@@ -1439,6 +1452,16 @@ impl Agent {
             }
             if let Some(why) = &out.unfinished {
                 events.notice(&format!("The turn ends unfinished: {why}."));
+            }
+            // The turn's work is done: what it changed is reviewed, once, where the person asked for that.
+            if self.critic.is_some()
+                && out.unfinished.is_none()
+                && !std::mem::replace(&mut reviewed, true)
+                && let Some(found) = Box::pin(self.review_changes(seq, &mut out, events)).await
+            {
+                self.note(found);
+                (handed_back, apart) = (true, true);
+                continue;
             }
             out.refused = std::mem::take(&mut self.refused);
             return Ok(out);
@@ -3752,6 +3775,7 @@ mod tests {
             refused: vec![],
             first_task: None,
             team: None,
+            critic: None,
             apps: Default::default(),
         };
         (server, a, dir, seen)

@@ -1,0 +1,142 @@
+//! The passes of a review: the reviewer's, then the checker's, each a sub-agent of the session's that reads only and
+//! never asks. Its words and how its answer is read are [`crate::review`]. A review the person asks for (`/review`,
+//! the review view) and the one after a turn ([`crate::critic`]) both run here.
+//!
+//! The model is the `review` route's, else the session's as ever; what a pass is given to read is cut to the window
+//! of the model that reads it, and where the route's model cannot answer the pass starts again with the session's.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use ca_tools::{Kind, Tool};
+use serde_json::json;
+
+use crate::policy::{Mode, NoAsking};
+use crate::review::{self as engine, Review};
+use crate::second_model;
+use crate::task::{Crew, End, Stop, SubEvent, TaskTool, Work};
+
+/// What the usage log calls its sub-agents, by which the `task` tool knows a review's.
+pub const AGENT: &str = "review";
+
+/// What a review says while it runs.
+pub enum Heard {
+    /// A pass began: asked, this stops it where it is.
+    Began(Arc<Stop>),
+    /// A step of the reviewer's.
+    Step(String),
+}
+
+/// Who hears it.
+pub type Hear = Arc<dyn Fn(Heard) + Send + Sync>;
+
+/// The model a review by `crew` is read by, as things stand.
+pub fn model_of(crew: &Crew) -> String {
+    second_model::helper(crew, &["review"]).model
+}
+
+/// Reviews `diff`, which is of `scope` ([`engine::scope_words`]), in both passes. `run` names it among the reviews of
+/// this process. Dropped, it stops; `stopped` says that the person asked it to between its passes.
+pub async fn passes(
+    crew: &Crew,
+    run: u64,
+    hear: &Hear,
+    scope: &str,
+    diff: &str,
+    stopped: impl Fn() -> bool,
+) -> Result<Review, String> {
+    let ask = |most| engine::prompt(scope, diff, most);
+    let mut first = engine::parse(&pass(crew, run, hear, engine::REVIEWER, ask, "Review the changes").await?)?;
+    if first.findings.is_empty() || stopped() {
+        return Ok(first);
+    }
+    hear(Heard::Step("Checking each finding again".into()));
+    // The findings the checker had no room for are kept as the reviewer said them.
+    let given = AtomicUsize::new(0);
+    let ask = |most| {
+        let (prompt, n) = engine::check_prompt(scope, diff, &first, most);
+        given.store(n, Ordering::Relaxed);
+        prompt
+    };
+    let checked = pass(crew, run, hear, engine::CHECKER, ask, "Check the findings").await;
+    // A checker that could not answer leaves the reviewer's findings as they were.
+    let Some(mut checked) = checked.ok().and_then(|s| engine::parse(&s).ok()) else { return Ok(first) };
+    checked.findings.extend(first.findings.drain(given.load(Ordering::Relaxed)..));
+    engine::settle(&mut checked);
+    Ok(checked)
+}
+
+/// The crew a review's sub-agent is made from: the session's, with only its tools that read (those sent whole and
+/// those listed for it to load) but the backlog, which changes a shared list, in plan mode, asking nobody.
+pub fn reviewer(crew: &Crew, words: &str) -> Result<Crew, String> {
+    let mut crew = crew.clone();
+    let reads = |t: &Arc<dyn Tool>| t.kind() == Kind::Read && t.def().name != ca_tools::backlog::NAME;
+    crew.tools.retain(reads);
+    crew.deferred.retain(reads);
+    if crew.tools.is_empty() {
+        return Err("The reviewer has no tool to read the files with.".into());
+    }
+    crew.system = format!("{}\n\n{words}", crew.system);
+    crew.gateway.agent = Some(AGENT.into());
+    crew.policy.force(Mode::Plan);
+    crew.approver = Arc::new(NoAsking);
+    crew.say = Arc::new(|_| {});
+    Ok(crew)
+}
+
+/// One pass of the review: a sub-agent of the session's that reads only and never asks. Its last words. `ask` makes
+/// its task of how many characters of the changes it may be given.
+async fn pass(
+    crew: &Crew,
+    run: u64,
+    hear: &Hear,
+    words: &str,
+    ask: impl Fn(usize) -> String,
+    title: &str,
+) -> Result<String, String> {
+    let mut crew = reviewer(crew, words)?;
+    loop {
+        let helper = second_model::helper(&crew, &["review"]);
+        let prompt = ask(second_model::reading_room(&crew, &helper, engine::MOST_DIFF));
+        let (e, stopped) = match once(crew.clone(), run, hear, prompt, title).await {
+            Ok(report) => return Ok(report),
+            Err(e) => e,
+        };
+        if stopped || !helper.second {
+            return Err(e);
+        }
+        hear(Heard::Step(format!("{} could not review ({e}): {} does.", helper.model, crew.model)));
+        crew.gateway.rest(&helper.model);
+        crew.gateway.router.set("review", None);
+    }
+}
+
+/// A pass by one model: its last words, or why it has none and whether it was stopped.
+async fn once(mut crew: Crew, run: u64, hear: &Hear, prompt: String, title: &str) -> Result<String, (String, bool)> {
+    let end: Arc<Mutex<Option<End>>> = Arc::default();
+    let (h, e) = (hear.clone(), end.clone());
+    crew.watch = Some(Arc::new(move |ev| match ev {
+        SubEvent::Started(b) => h(Heard::Began(b.stop)),
+        SubEvent::Step { work: Work::ToolStart { name, subject, .. }, .. } => {
+            h(Heard::Step(format!("{name} {subject}").trim().to_string()))
+        }
+        SubEvent::Step { work: Work::Notice(t), .. } => h(Heard::Step(t)),
+        SubEvent::Step { .. } => {}
+        SubEvent::Ended { end, .. } => {
+            if let Ok(mut g) = e.lock() {
+                *g = Some(end);
+            }
+        }
+    }));
+    let mut ctx = crew.ctx.clone();
+    ctx.call = Some(format!("review-{run}"));
+    ctx.owner = ca_tools::Owner::Apart(format!("review {run}"));
+    let tool = TaskTool::new(Arc::new(Mutex::new(Some(crew))));
+    let o = tool.run(json!({"description": title, "prompt": prompt}), &ctx).await;
+    let ended = end.lock().ok().and_then(|mut g| g.take());
+    match ended {
+        Some(End { status: "done", report, .. }) => Ok(report),
+        Some(End { status, error, .. }) => Err((error.unwrap_or(o.text), status == "stopped")),
+        None => Err((o.text, false)),
+    }
+}
