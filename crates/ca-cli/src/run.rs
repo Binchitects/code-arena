@@ -357,6 +357,38 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     // What was not read as a hook, and what stays off: said before the turn, as well as what comes during it.
     crate::session::say_notices(&p.notices, ui);
     let model = p.agent.model.clone();
+    // `/pr` asks before it sends anything, and nobody can answer here: it says what it would do.
+    if crate::pull_request::is_ours(&prompt, &p.sources) {
+        let place = crate::pull_request::Place {
+            dir: p.agent.ctx.workspace.cwd().to_path_buf(),
+            data: app.paths.data.clone(),
+            root: p.agent.ctx.workspace.root().to_path_buf(),
+            forges: app.settings.value(&ca_settings::schema::FORGES),
+            path: Default::default(),
+            window: false,
+            stop: Default::default(),
+        };
+        let words = prompt.trim_start().trim_start_matches("/pr").to_string();
+        let said = tokio::task::spawn_blocking(move || crate::pull_request::unattended(&place, words.trim())).await?;
+        match args.output {
+            OutputFormat::Text => println!("{said}"),
+            _ => print_result(
+                args.output,
+                &said,
+                true,
+                Some(&p.session),
+                None,
+                Default::default(),
+                None,
+                &[],
+                "error",
+                None,
+                None,
+            ),
+        }
+        // It was not done, which whoever started the run must see.
+        return Ok(1);
+    }
     // `-p "/NAME words"`: a command or a skill of the project's or yours.
     let prompt = if prompt.trim_start().starts_with('/') {
         ca_agent::library::load(&p.sources)

@@ -282,6 +282,16 @@ pub static AUTO_COMMIT_REVIEW: Setting = Setting {
     section: "Git",
 };
 
+pub static FORGES: Setting = Setting {
+    key: "git.forges",
+    kind: Kind::Object,
+    default: "{}",
+    description: "What runs on a host of your own that a git remote names, so that /pr knows which program to use: {\"git.example.com\": \"gitlab\", \"code.example.com\": \"github\"}. An alias of your ssh settings is given the host it stands for: {\"work\": \"github.com\"}. github.com and gitlab.com are known already.",
+    scope: Scope::User,
+    env: None,
+    section: "Git",
+};
+
 pub static PROJECT_FOLDER: Setting = Setting {
     key: "workspace.projectFolder",
     kind: Kind::Bool,
@@ -859,6 +869,7 @@ pub static ALL: &[&Setting] = &[
     &PERMISSIONS,
     &AUTO_COMMIT,
     &AUTO_COMMIT_REVIEW,
+    &FORGES,
     &PROJECT_FOLDER,
     &UPDATE_CHECK,
     &UPDATE_GITHUB,

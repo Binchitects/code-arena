@@ -321,7 +321,7 @@ impl How {
 
     /// The settings for a git that only reads (a status, a log, a diff): no hook, and in a folder not trusted none
     /// of the repository's filters.
-    fn reading(&self) -> Result<Vec<String>, String> {
+    pub(crate) fn reading(&self) -> Result<Vec<String>, String> {
         let mut c: Vec<String> = SAFE_CONFIG.iter().map(|s| s.to_string()).collect();
         if !self.trusted {
             c.extend(self.drivers.as_ref().map_err(Clone::clone)?.own_off(true)?);
@@ -331,7 +331,7 @@ impl How {
 
     /// The settings for a git that writes the index, the working tree or a commit: in a folder not trusted, the
     /// repository's own filters are not run and not gone without, and nothing is signed.
-    fn writing(&self) -> Result<Vec<String>, String> {
+    pub(crate) fn writing(&self) -> Result<Vec<String>, String> {
         let safe = SAFE_CONFIG.iter().filter(|s| !self.hooks || **s != HOOKS_OFF);
         let mut c: Vec<String> = safe.map(|s| s.to_string()).collect();
         if !self.trusted {

@@ -22,6 +22,11 @@ stops it, and the chat goes on.
 In the window's chat and in the page `/review WORDS` is a message to the agent itself: it looks through the changes not
 committed yet, with an eye to WORDS, and answers in the chat.
 
+## `/pr [BASE] [draft|ready]`
+
+Sends this branch and opens a pull request (a merge request) for it through your own `gh` or `glab`, after it showed
+you what goes where and you said yes: see [pull-requests.md](pull-requests.md).
+
 ## `/export [FILE]` and `code-arena export`
 
 Writes the session to read or to share. In the chat, `/export` makes a Markdown file named after the session in the

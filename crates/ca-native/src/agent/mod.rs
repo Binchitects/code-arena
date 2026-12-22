@@ -39,6 +39,7 @@ pub mod model_menu;
 pub mod pickers;
 pub mod pieces;
 pub mod plan_bar;
+pub mod pr_bar;
 pub mod question;
 pub mod queue;
 pub mod quotes;

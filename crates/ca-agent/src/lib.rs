@@ -19,6 +19,7 @@ pub mod output_style;
 pub mod persist;
 pub mod pictures;
 pub mod policy;
+pub mod pull_request;
 pub mod repeats;
 pub mod review;
 pub mod rules;

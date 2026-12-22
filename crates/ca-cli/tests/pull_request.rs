@@ -1,0 +1,360 @@
+//! `/pr` against the program as people run it: in a terminal, from a page, and in a run that nobody sits at. The forge is
+//! a stand-in `gh`, and the remote a bare repository on this disk which git reaches in place of github.com.
+
+use std::ffi::OsString;
+use std::io::{BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message;
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+#[allow(dead_code)]
+#[path = "../src/forge/fake.rs"]
+mod fake;
+use fake::{Asked, Fake, git, git_says};
+
+/// A home, a folder on `feature` two commits past `main`, its remote, and a forge.
+struct World {
+    dir: tempfile::TempDir,
+    gh: Fake,
+    model: MockServer,
+}
+
+fn slashes(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+impl World {
+    async fn new() -> World {
+        let dir = tempfile::tempdir().expect("temp");
+        let w = World { dir, gh: Fake::new("gh"), model: MockServer::start().await };
+        // A model that writes the text by the tool it is given for it, and otherwise says a word.
+        Mock::given(path("/v1/chat/completions")).respond_with(Writes).mount(&w.model).await;
+        Mock::given(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "qwen"}]})))
+            .mount(&w.model)
+            .await;
+        for d in [w.work(), w.bare(), w.home().join("config"), w.home().join("data")] {
+            std::fs::create_dir_all(d).expect("folder");
+        }
+        let settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false,
+            "tools.sandbox": "off", "memory.autoCapture": false});
+        std::fs::write(w.home().join("config/settings.json"), settings.to_string()).expect("settings");
+        std::fs::write(w.home().join("config/credentials.json"), "{}").expect("credentials");
+        let work = w.work();
+        assert!(git(&w.bare(), &["init", "-q", "--bare"]));
+        assert!(git(&work, &["init", "-q"]) && git(&work, &["checkout", "-q", "-b", "main"]));
+        w.commit("a.txt", "one");
+        let key = format!("url.{}/.insteadOf", slashes(&w.dir.path().join("forge")));
+        assert!(git(&work, &["config", &key, "https://me:s3cret@github.com/"]));
+        assert!(git(&work, &["remote", "add", "origin", "https://me:s3cret@github.com/o/r.git"]));
+        assert!(git(&work, &["push", "-q", "origin", "main"]));
+        assert!(git(&work, &["checkout", "-q", "-b", "feature"]));
+        w.commit("b.txt", "feat: two");
+        w.commit("c.txt", "feat: three");
+        w.gh.says(Asked::Repo, json!({"full_name": "o/r", "default_branch": "main"}));
+        w.gh.says(Asked::Branch, json!({"commit": {"sha": git_says(&work, &["rev-parse", "main"])}}));
+        w.gh.says(Asked::Open, json!([]));
+        w.gh.says(Asked::Create, json!({"number": 7, "html_url": "https://github.com/o/r/pull/7", "draft": true}));
+        w
+    }
+
+    fn work(&self) -> PathBuf {
+        self.dir.path().join("work")
+    }
+
+    fn bare(&self) -> PathBuf {
+        self.dir.path().join("forge/o/r.git")
+    }
+
+    fn home(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
+    fn commit(&self, file: &str, message: &str) {
+        std::fs::write(self.work().join(file), message).expect("file");
+        assert!(git(&self.work(), &["add", file]) && git(&self.work(), &["commit", "-q", "-m", message]));
+    }
+
+    /// Its own programs, the stand-in first, and nothing of this machine's Arena.
+    fn env(&self) -> Vec<(String, String)> {
+        let mut path: Vec<PathBuf> = std::env::split_paths(&self.gh.path()).collect();
+        path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+        let path: OsString = std::env::join_paths(path).expect("path");
+        [
+            ("PATH", path.to_string_lossy().into_owned()),
+            ("CODE_ARENA_HOME", self.home().display().to_string()),
+            ("NO_COLOR", "1".into()),
+            ("NO_PROXY", "127.0.0.1,localhost".into()),
+            ("ARENA_URL", "http://127.0.0.1:9".into()),
+            ("ARENA_API_KEY", "sk-test-only".into()),
+            ("ARENA_PROJECT", "p-test".into()),
+            ("ARENA_GATEWAY_URL", self.model.uri()),
+            ("ARENA_MODEL", "qwen".into()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect()
+    }
+
+    fn program(&self) -> std::process::Command {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_code-arena"));
+        c.envs(self.env()).env_remove("ARENA_MCP_URL").env_remove("CODE_ARENA_MODE");
+        c
+    }
+
+    /// The commit `feature` is at on the remote (empty: it is not there).
+    fn there(&self) -> String {
+        git_says(&self.bare(), &["for-each-ref", "--format=%(objectname)", "refs/heads/feature"])
+    }
+
+    fn trust(&self) {
+        let root = std::fs::canonicalize(self.work()).expect("real");
+        let folders = json!({"folders": {root.display().to_string(): true}});
+        std::fs::write(self.home().join("data/trust.json"), folders.to_string()).expect("trust");
+    }
+
+    /// Nothing the program kept holds the remote's password.
+    fn kept_no_secret(&self) {
+        let mut folders = vec![self.home()];
+        while let Some(d) = folders.pop() {
+            for e in std::fs::read_dir(d).expect("read").flatten() {
+                if e.path().is_dir() {
+                    folders.push(e.path());
+                } else if let Ok(bytes) = std::fs::read(e.path()) {
+                    assert!(!String::from_utf8_lossy(&bytes).contains("s3cret"), "{}", e.path().display());
+                }
+            }
+        }
+    }
+}
+
+struct Writes;
+
+impl wiremock::Respond for Writes {
+    fn respond(&self, r: &wiremock::Request) -> ResponseTemplate {
+        let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+        let writes =
+            body["tools"].as_array().is_some_and(|t| t.iter().any(|t| t["function"]["name"] == "pull_request"));
+        let event = if writes {
+            assert!(body.to_string().contains("feat: three"), "the commits are in what it reads");
+            assert!(!body.to_string().contains("s3cret"));
+            let args = json!({"title": "feat: two and three", "body": "Written-by-the-model."}).to_string();
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+                "function": {"name": "pull_request", "arguments": args}}]}, "finish_reason": "tool_calls"}]})
+        } else {
+            json!({"choices": [{"delta": {"content": "A-word."}, "finish_reason": "stop"}]})
+        };
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_the_terminal_it_is_asked_even_in_yolo_and_opened_with_the_words_as_changed() {
+    let w = World::new().await;
+    let args: Vec<String> = ["chat", "/pr", "--mode", "yolo", "-C"]
+        .iter()
+        .map(|s| s.to_string())
+        .chain([w.work().display().to_string()])
+        .collect();
+    let program = Path::new(env!("CARGO_BIN_EXE_code-arena"));
+    let others = &["ARENA_MCP_URL", "CODE_ARENA_MODE"];
+    let mut pty = ca_pty::Pty::spawn_without(program, &args, &w.work(), &w.env(), others, 160, 60).expect("pty");
+    let (mut reader, mut keys) = (pty.reader().expect("reader"), pty.writer().expect("writer"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 || tx.send(String::from_utf8_lossy(&buf[..n]).into_owned()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut shown = String::new();
+    let mut until = |what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while !shown.contains(what) {
+            assert!(Instant::now() < deadline, "{what}: {shown}");
+            if let Ok(part) = rx.recv_timeout(Duration::from_millis(100)) {
+                shown.push_str(&part);
+            }
+        }
+    };
+    until("Written-by-the-model.");
+    until("yes opens it");
+    assert_eq!((w.there(), w.gh.posted()), (String::new(), None), "asked, and nothing sent");
+    keys.write_all(b"title fix: my-own-title\r").and_then(|()| keys.flush()).expect("typed");
+    until("Title: fix: my-own-title");
+    keys.write_all(b"yes\r").and_then(|()| keys.flush()).expect("typed");
+    until("https://github.com/o/r/pull/7");
+    pty.stop();
+    assert!(!shown.contains("s3cret"), "{shown}");
+    assert_eq!(w.there(), git_says(&w.work(), &["rev-parse", "HEAD"]));
+    let sent = w.gh.posted().expect("sent");
+    assert_eq!((&sent["title"], &sent["draft"]), (&json!("fix: my-own-title"), &json!(true)));
+    w.kept_no_secret();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_nobody_sits_at_says_what_it_would_do_and_fails() {
+    let w = World::new().await;
+    let o = w.program().args(["-p", "/pr ready", "--mode", "yolo", "-C"]).arg(w.work()).output().expect("runs");
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(o.status.code(), Some(1), "{said}");
+    assert!(said.contains("Nothing was done") && said.contains("feature") && !said.contains("s3cret"), "{said}");
+    let o = w.program().args(["-p", "/pr", "--output", "json", "-C"]).arg(w.work()).output().expect("runs");
+    let v: Value = serde_json::from_slice(&o.stdout).expect("json");
+    assert_eq!((&v["is_error"], &v["exit_reason"]), (&json!(true), &json!("error")), "{v}");
+    assert!(w.gh.calls().is_empty() && w.there().is_empty(), "nobody was asked");
+    assert!(
+        w.model.received_requests().await.is_some_and(|r| r.iter().all(|r| !r.url.path().ends_with("completions")))
+    );
+}
+
+struct Kill(std::process::Child);
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+type Page = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+fn ide(w: &World) -> (Kill, String) {
+    let mut child = w
+        .program()
+        .args(["ide", "--no-open", "--mode", "yolo", "-C"])
+        .arg(w.work())
+        .stderr(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("runs");
+    let stderr = child.stderr.take().expect("stderr");
+    let child = Kill(child);
+    let url = std::io::BufReader::new(stderr)
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|l| l.split("The IDE: ").nth(1).map(str::to_string))
+        .expect("the address");
+    (child, url)
+}
+
+async fn page(url: &str) -> Page {
+    let (base, key) = url.split_once("/?k=").expect("key in it");
+    let host = base.trim_start_matches("http://");
+    let mut r = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+        format!("ws://{host}/ws").as_str(),
+    )
+    .expect("request");
+    r.headers_mut().insert("cookie", format!("code_arena={key}").parse().expect("h"));
+    r.headers_mut().insert("origin", base.parse().expect("h"));
+    tokio_tungstenite::connect_async(r).await.expect("the page connects").0
+}
+
+/// The first message that is what is waited for; none before it holds the password.
+async fn until(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
+    let mut seen = Vec::new();
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(60), page.next())
+            .await
+            .unwrap_or_else(|_| panic!("in time, after {seen:#?}"))
+            .expect("open")
+            .expect("ok");
+        if let Message::Text(t) = m {
+            assert!(!t.as_str().contains("s3cret"), "{t}");
+            let v: Value = serde_json::from_str(t.as_str()).expect("json");
+            if is(&v) {
+                return v;
+            }
+            seen.push(v);
+        }
+    }
+}
+
+async fn say(page: &mut Page, m: Value) {
+    page.send(Message::text(m.to_string())).await.expect("send");
+}
+
+fn pr(state: &'static str) -> impl Fn(&Value) -> bool {
+    move |v| v["type"] == "pr" && v["state"] == state
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn from_a_page_every_face_sees_the_question_and_the_first_answer_decides() {
+    let w = World::new().await;
+    let (_child, url) = ide(&w);
+    let mut one = page(&url).await;
+    until(&mut one, |v| v["type"] == "state").await;
+    // The folder is not trusted yet: nothing is read of its remote.
+    say(&mut one, json!({"type": "send", "text": "/pr"})).await;
+    let no = until(&mut one, pr("failed")).await;
+    assert_eq!(no["kind"], "not_trusted", "{no}");
+    assert!(w.gh.calls().is_empty());
+    w.trust();
+    say(&mut one, json!({"type": "send", "text": "/pr"})).await;
+    let asked = until(&mut one, pr("question")).await;
+    assert_eq!(asked["proposal"]["title"], "feat: two and three");
+    // The test's git goes to the bare repository in its place, which is said too.
+    let address = asked["proposal"]["address"].as_str().expect("address");
+    assert!(address.starts_with("https://github.com/o/r.git (which git reaches through "), "{address}");
+    let words = until(&mut one, |v| v["type"] == "notice").await;
+    assert_eq!(words["card"], "pr");
+
+    // One that comes while it waits is told with the state, and answers first.
+    let mut two = page(&url).await;
+    let state = until(&mut two, |v| v["type"] == "state").await;
+    assert_eq!((&state["pr"]["id"], &state["pr"]["state"]), (&asked["id"], &json!("question")));
+    assert_eq!((w.there(), w.gh.posted()), (String::new(), None), "asked, and nothing sent");
+    say(&mut two, json!({"type": "pr_answer", "id": asked["id"], "yes": true, "title": "fix: other"})).await;
+    // The other's no comes too late (told once it saw that: two connections have no order between them).
+    until(&mut one, pr("opening")).await;
+    say(&mut one, json!({"type": "pr_answer", "id": asked["id"], "yes": false})).await;
+    let end = until(&mut one, pr("opened")).await;
+    assert_eq!((&end["url"], &end["number"]), (&json!("https://github.com/o/r/pull/7"), &json!(7)));
+    assert_eq!(w.gh.posted().expect("sent")["title"], "fix: other");
+    assert_eq!(w.there(), git_says(&w.work(), &["rev-parse", "HEAD"]));
+
+    // Typed, as in a face with no card.
+    say(&mut one, json!({"type": "send", "text": "/pr ready"})).await;
+    let asked = until(&mut one, pr("question")).await;
+    assert_eq!(asked["proposal"]["draft"], false);
+    say(&mut one, json!({"type": "send", "text": "/pr no"})).await;
+    until(&mut one, pr("closed")).await;
+    w.kept_no_secret();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pr_command_of_the_persons_own_keeps_every_word_given_to_it() {
+    let w = World::new().await;
+    let commands = w.home().join("config/commands");
+    std::fs::create_dir_all(&commands).expect("folder");
+    std::fs::write(commands.join("pr.md"), "Mine-was-asked: $ARGUMENTS").expect("command");
+    let (_child, url) = ide(&w);
+    let mut one = page(&url).await;
+    until(&mut one, |v| v["type"] == "state").await;
+    for words in ["title of it", "stop", "dev"] {
+        say(&mut one, json!({"type": "send", "text": format!("/pr {words}")})).await;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let asked = format!("Mine-was-asked: {words}");
+        while !w
+            .model
+            .received_requests()
+            .await
+            .expect("kept")
+            .iter()
+            .any(|r| String::from_utf8_lossy(&r.body).contains(&asked))
+        {
+            assert!(Instant::now() < deadline, "{words} did not reach the model");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    assert!(w.gh.calls().is_empty());
+}

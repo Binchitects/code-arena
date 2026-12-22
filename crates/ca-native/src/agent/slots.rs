@@ -9,7 +9,7 @@
 //! Around the box (`Slot`), from the top down:
 //!
 //! - `Bars`: rows between the thread and the box, each a bar of its own (`agent::bar` is their look). The orders in
-//!   use: the plan 10, the goal 20, the commands with no time limit 30; loops 40, the queue's note 50.
+//!   use: the plan 10, the goal 20, a pull request 25, the commands with no time limit 30; loops 40, the queue's note 50.
 //! - `BoxTop`: inside the box, over its text: what is sent with the next message. A quote 10, pieces of files 20,
 //!   attachments 30.
 //! - `BoxLeft`: in the box's toolbar, after the pickers: what says a state that is not the usual one. The tools

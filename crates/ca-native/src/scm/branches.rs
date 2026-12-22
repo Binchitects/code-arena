@@ -46,6 +46,7 @@ pub const PUSH: &str = "git.push";
 pub const PUSH_FORCE: &str = "git.pushForce";
 pub const PUBLISH: &str = "git.publish";
 pub const SYNC: &str = "git.sync";
+pub const PULL_REQUEST: &str = "git.openPullRequest";
 pub const COMMIT_PUSH: &str = "git.commitPush";
 pub const COMMIT_SYNC: &str = "git.commitSync";
 pub const MORE: &str = "git.moreActions";
@@ -489,6 +490,7 @@ fn more(ui: Ui, send: &Send) {
         r(PUSH, "Push"),
         r(CHECKOUT, "Checkout to..."),
         r(FETCH, "Fetch"),
+        r(PULL_REQUEST, "Open Pull Request..."),
         popup::line(),
         popup::submenu(
             "Commit",
@@ -728,6 +730,9 @@ pub fn register(_ui: Ui, _send: &Send) {
     add(git(PUSH_FORCE, "Push (Force with Lease)", push_force));
     add(git(PUBLISH, "Publish Branch...", publish));
     add(git(SYNC, "Sync", sync));
+    add(git(PULL_REQUEST, "Open Pull Request...", |ui, send| {
+        crate::agent::pr_bar::start(ui, send, &super::repos::selected(ui));
+    }));
     add(git(COMMIT_PUSH, "Commit & Push", |ui, send| commit_then(ui, send, "push")));
     add(git(COMMIT_SYNC, "Commit & Sync", |ui, send| commit_then(ui, send, "sync")));
     add(git(MORE, "More Actions...", more).hidden());

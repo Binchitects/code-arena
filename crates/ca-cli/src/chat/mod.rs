@@ -4,6 +4,7 @@
 mod editor;
 pub(crate) mod history;
 mod image;
+mod pr;
 mod question;
 mod review;
 
@@ -376,6 +377,8 @@ fn help() -> &'static str {
 /commit [yes|no]      commits of the working tree's changes, grouped and written by the model; yes makes them\n\
 /review [BASE]        a reviewer reads the changes not committed yet (or this branch over BASE) and says what is wrong,\n\
                       the worst first with path:line; it only reads, Ctrl+C stops it\n\
+/pr [BASE] [draft|ready] [--remote NAME]  open a pull request (GitLab: a merge request) for this branch through your
+                      gh or glab: the model writes it, you are shown what goes where, and nothing is sent before your yes\n\
 /loop [EVERY [--edits] PROMPT | stop N]  run PROMPT every 30m (2h, 1d) as a background sub-agent while the session is open\n\
 /hooks [trust]        the hooks that run; trust runs the project's own\n\
 /rate up|down [REASON] [words]  rate the last answer (a down one's REASON: wrong, incomplete, too_long, unsafe,
@@ -555,8 +558,11 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             shell_output = Some(format!("I ran `{cmd}` myself:\n{}", o.text));
             continue;
         }
-        if !carry_on && let Some(base) = trimmed.strip_prefix("/review").filter(|r| r.is_empty() || r.starts_with(' '))
-        {
+        // Two of the chat's commands work beside the prompt for a while, the keys read meanwhile.
+        let beside =
+            |name: &str| trimmed.strip_prefix(name).filter(|r| !carry_on && (r.is_empty() || r.starts_with(' ')));
+        let pr = beside("/pr").filter(|_| crate::pull_request::is_ours(trimmed, &p.sources));
+        if let Some(words) = pr.or_else(|| beside("/review")) {
             let mut typed = Editor::default();
             let (skip, live) = (p.agent.skip.clone(), p.agent.policy.live().cloned());
             let working = Working {
@@ -569,7 +575,13 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 after_turn: &mut after_turn,
                 mode: live.as_deref(),
             };
-            let found = review::run(base, &mut p, ui, &mut Keys { keys: &mut keys, secret: &secret }, working).await;
+            let mut keys = Keys { keys: &mut keys, secret: &secret };
+            let found = if pr.is_some() {
+                pr::run(words, &mut p, app, ui, &mut keys, working).await;
+                None
+            } else {
+                review::run(words, &mut p, ui, &mut keys, working).await
+            };
             shell_output = [shell_output.take(), found].into_iter().flatten().reduce(|a, b| format!("{a}\n\n{b}"));
             // What was typed meanwhile goes on: a line sent is the next message, one half written waits in the prompt.
             let left: Vec<String> = inbox.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
@@ -868,6 +880,13 @@ struct Working<'a> {
     after_turn: &'a mut std::collections::VecDeque<String>,
     /// The session's mode, which `/mode` and Shift+Tab change while it works.
     mode: Option<&'a ca_agent::LiveMode>,
+}
+
+impl Working<'_> {
+    /// The same, for one wait of several.
+    fn again(&mut self) -> Working<'_> {
+        Working { typed: &mut *self.typed, after_turn: &mut *self.after_turn, ..*self }
+    }
 }
 
 /// Shift+Tab's next mode: ask, auto-edit, plan and round again. Yolo is chosen only by name (`/mode yolo`), and

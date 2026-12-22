@@ -250,6 +250,8 @@ pub const MODULES: &[Module] = &[
     module!(workspaces),
     // The parts the window began with. They never take a message away.
     module!(activity_bar),
+    // Before the thread: the words of its question, which its card shows, are taken away.
+    module!(agent::pr_bar),
     module!(agent::header),
     module!(agent::question),
     module!(agent::queue),
