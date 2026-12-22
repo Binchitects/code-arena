@@ -4,6 +4,7 @@
 // failures pinned under the line, and the Commands list (the commands run, with the session's jobs).
 import { plain } from "./ask.ts";
 import { changeOf } from "./host.ts";
+import { saidIn } from "./question.ts";
 
 /** A call of a tool, as the session says it (`tool_waiting`, `tool_start`, `tool_end`, a kept step's `tool_calls`). */
 export type Tool = {
@@ -121,6 +122,7 @@ const VERBS: Record<string, [string, string, string]> = {
   search_sessions: ["Searched", "Searching", "Search"],
   session_search: ["Searched", "Searching", "Search"],
   list_dir: ["Listed", "Listing", "List"],
+  ask_person: ["Asked", "Asking", "Ask"],
 };
 
 /** A call's verb and main argument (`form`: 0 done, 1 doing, 2 to do). */
@@ -146,7 +148,8 @@ export function lineOf(t: Tool, running: boolean, secs = 0): string {
     case "waiting":
       return live(t, secs);
     case "done":
-      parts.push(said(t, 0), time);
+      // Of a question to the person: what they said, not how long they took.
+      parts.push(said(t, 0), t.name === "ask_person" ? saidIn(t.text ?? "") : time);
       break;
     case "failed": {
       const code = t.name === "run_shell" ? exitOf(t.text) : undefined;

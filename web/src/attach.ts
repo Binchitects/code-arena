@@ -49,6 +49,11 @@ export function attachmentsOf(v: unknown): Attachment[] | undefined {
   return all.length ? all : undefined;
 }
 
+/** The files of a question put back in the box, for its words to be changed: the session has them still. */
+export function uploadsOf(files: Attachment[], key: () => string): Upload[] {
+  return files.flatMap((f) => (f.id ? [{ key: key(), name: f.name, size: f.size, thumb: f.thumb, pct: 100, id: f.id, kind: f.kind }] : []));
+}
+
 /** A picture over the box, on its way with the next message. */
 export type Upload = {
   key: string;
@@ -61,6 +66,8 @@ export type Upload = {
   pct: number;
   /** The session has it. */
   id?: string;
+  /** Its kind, of one that went with a question before ("image"). */
+  kind?: string;
   error?: string;
 };
 
@@ -102,7 +109,11 @@ export function uploadsLost(all: Upload[], fresh: boolean): Upload[] {
 
 /** A message with the pictures the session has: named by it, and given words when it has none. */
 export function withPictures(text: string, all: Upload[], key: string): Record<string, unknown> {
-  const ids = all.flatMap((u) => (u.id === undefined ? [] : [u.id]));
+  const ids = all.flatMap((u) => {
+    if (u.id === undefined) return [];
+    // One of a question before is named whole: a session started since has not its bytes, and can say which it was.
+    return [u.kind === undefined ? u.id : { id: u.id, name: u.name, size: u.size, kind: u.kind }];
+  });
   return ids.length ? { type: "send", text: text || PICTURES_ALONE, attachments: ids, key } : { type: "send", text };
 }
 

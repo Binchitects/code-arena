@@ -184,3 +184,9 @@ test("a call that waits has no row of its own while its question is in the threa
   assert.deepEqual(aloneCalls(tools, true, () => [["run_shell", "make"]]), [tools[2]]);
   assert.deepEqual(aloneCalls(tools, true, () => []), [tools[1], tools[2]]);
 });
+
+test("a question to the person reads as what they said, not as how long they took", () => {
+  const asked: Tool = { name: "ask_person", subject: "Which store?", done: true, ok: true, ms: 61_000, text: "The person answered.\nQ: Which store?\nA: SQLite" };
+  assert.equal(summary([asked]), "Asked Which store? · SQLite");
+  assert.equal(liveLine([{ ...asked, done: false }], true), "Asking Which store?");
+});

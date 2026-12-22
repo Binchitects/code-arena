@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { TURN_ENDED, answerMessage, blank, closedOf, closedRow, keyOf, mayTakeFocus, pick, questionsOf, skipMessage, unanswered, write } from "./question.ts";
+import { TURN_ENDED, answerMessage, blank, closedOf, closedRow, keyOf, mayTakeFocus, pick, questionsOf, saidIn, skipMessage, unanswered, write } from "./question.ts";
 import { type Item, questionCame, questionClosed, questionsEnded } from "./thread.ts";
 
 const asked = {
@@ -58,7 +58,11 @@ test("the row says what was chosen, that it was skipped, or why it is no longer 
     what: "Store: SQLite · Checks: Tests, Lint, docs",
   });
   assert.deepEqual(row({ skipped: true }), { mark: "⊘", said: "Skipped", what: "Store, Checks" });
-  assert.deepEqual(row({ why: "No longer asked: the mode changed" }), { mark: "ℹ", said: "No longer asked: the mode changed", what: "Store, Checks" });
+  assert.deepEqual(row({ why: "a goal is being worked on now" }), { mark: "ℹ", said: "No longer asked: a goal is being worked on now", what: "Store, Checks" });
+  // As the driver says a turn stopped, and as the page says it itself.
+  assert.equal(row({ why: "the turn ended" }).said, "No longer asked: the turn ended");
+  assert.equal(closedRow([one], { why: TURN_ENDED }).said, "No longer asked: the turn ended");
+  assert.equal(row({}).said, "No longer asked");
   assert.equal(row({ answers: [null, { picked: ["Lint"] }] }).what, "Store: no answer · Checks: Lint");
   assert.equal(row({ answers: [] }).what, "Store: no answer · Checks: no answer");
 });
@@ -91,4 +95,13 @@ test("a question said again to a page that joined is one card, and the first wor
   questionCame(l, { ...asked, id: 9 });
   questionsEnded(l);
   assert.deepEqual(l[1]!.kind === "question" && l[1]!.closed, { why: TURN_ENDED });
+});
+
+test("the call's result says what the person answered, for a thread read again", () => {
+  const result = "The person answered.\nQ: Which store?\nA: Postgres\nQ: What should run?\nA: Tests, Lint; in their own words: and\nQ: is this one?";
+  assert.equal(saidIn(result), "Postgres · Tests, Lint; and");
+  assert.equal(saidIn("The person answered.\nQ: Which?\nA: (no answer: choose what fits best and say what you assumed)"), "no answer");
+  assert.equal(saidIn("The person skipped it: choose what fits best and say what you assumed."), "Skipped");
+  assert.equal(saidIn("A goal is being worked on, and nobody is waited for"), "");
+  assert.equal([...saidIn(`Q: a\nA: ${"é".repeat(200)}`)].length, 80);
 });

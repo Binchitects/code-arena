@@ -20,6 +20,7 @@ import {
   sizes,
   uploadsAfter,
   uploadsLost,
+  uploadsOf,
   withPictures,
   isBlind,
 } from "./attach";
@@ -43,7 +44,8 @@ listen((m) => {
   if (m.type === "state") setLimits(limitsOf(m.attach));
   else if (m.type === "attach_limits") setLimits(limitsAfter(limits(), m));
   else if (m.type === "attach_progress" || m.type === "attached_file") setUploads(uploadsAfter(uploads(), m));
-  else if (m.type === "refused" && taken && m.key === taken.key) {
+  // Refused, or answered by the session itself (`took`: a command of the chat's): the pictures went with no question.
+  else if ((m.type === "refused" || m.type === "took") && taken && m.key === taken.key) {
     setUploads([...taken.uploads, ...uploads()]);
     taken = undefined;
   } else if ((m.type === "user" || m.type === "queued") && taken && attachmentsOf(m.attachments)?.some((a) => taken!.uploads.some((u) => u.id === a.id))) {
@@ -129,6 +131,12 @@ export function sendWithPictures(text: string, key = newKey()): boolean {
   setUploads([]);
   setNote("");
   return true;
+}
+
+/** The files of a question whose words are back in the box to be changed, in place of what was attached. */
+export function putBack(files: Attachment[] | undefined): void {
+  setUploads(uploadsOf(files ?? [], newKey));
+  setNote("");
 }
 
 /** The box's hooks for pictures: a paste and a drop on it. */

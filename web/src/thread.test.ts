@@ -10,6 +10,7 @@ import {
   lastAnswer,
   lastOfQuestion,
   lastOfTurn,
+  lateCame,
   rated,
   openAsks,
   request,
@@ -147,4 +148,23 @@ test("a Deny leaves no row of its own where its call says it was not allowed; a 
   asks(6, "task", "look around");
   denied("c4");
   assert.ok(row(6, "no"), "a task call draws its own line, not 'Not allowed'");
+});
+
+test("a request read again shows the words as typed, not what the model read of them", () => {
+  const kept = [
+    { role: "user", text: "Use the skill audit: it runs as a sub-agent's task.", typed: "/audit input", q: 1, turn: 1, tools: [] },
+    { role: "user", text: "hi", q: 2, turn: 2, tools: [] },
+  ];
+  assert.deepEqual(fromStored(kept), [{ kind: "user", text: "/audit input", q: 1 }, { kind: "user", text: "hi", q: 2 }]);
+});
+
+test("what waited for the answer's end is one question once its turn begins, and a card keeps its call's place", () => {
+  const waits = (id: number | undefined, text: string): Item => ({ kind: "queued", text, id });
+  const l: Item[] = [waits(4, "see"), waits(5, "see"), { kind: "ask", id: 1, call: [3, 0] } as unknown as Item];
+  lateCame(l, { type: "user", text: "see", late: true, queued: [4] });
+  assert.deepEqual(l.map((x) => (x.kind === "queued" ? x.id : (x as { call?: [number, number] }).call)), [5, [2, 0]]);
+  // An older session numbers none: its words tell it, once.
+  const old: Item[] = [waits(undefined, "see"), waits(undefined, "see"), waits(undefined, "else")];
+  lateCame(old, { type: "user", text: "see", late: true });
+  assert.deepEqual(old.map((x) => x.kind === "queued" && x.text), ["see", "else"]);
 });

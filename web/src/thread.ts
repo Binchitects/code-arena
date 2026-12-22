@@ -34,7 +34,7 @@ export type Item =
     }
   | { kind: "notice"; text: string }
   | { kind: "error"; text: string }
-  | { kind: "queued"; text: string; attachments?: Attachment[] }
+  | { kind: "queued"; text: string; id?: number; attachments?: Attachment[] }
   /** Questions the agent put to the person (`question`), and how they ended. */
   | { kind: "question"; id: unknown; questions: Question[]; closed?: Closed }
   | ({
@@ -52,6 +52,8 @@ export type Answer = Extract<Item, { kind: "assistant" }>;
 export type Stored = {
   role: string;
   text: string;
+  /** The words as the person typed them, where the model read others (a command's text, the files sent with them). */
+  typed?: string;
   tools: string[];
   tool_calls?: Record<string, unknown>[];
   q?: number | null;
@@ -162,7 +164,7 @@ export function fromStored(messages: Stored[], running = false, withChange = fal
     const begins = m.turn === undefined || m.turn !== turn;
     turn = m.turn;
     if (m.role === "user") {
-      if (!m.note || begins) out.push(request(m.text, m.q, m.note, m.within, m.attachments));
+      if (!m.note || begins) out.push(request(m.typed || m.text, m.q, m.note, m.within, m.attachments));
     } else if (m.role === "assistant") {
       const a = current(out);
       if (m.text) a.text += (a.text ? "\n\n" : "") + m.text;
@@ -238,6 +240,20 @@ function deniedByCall(list: readonly Item[], q: Ask): boolean {
  * says already. */
 export function showsRow(list: readonly Item[], q: Ask): boolean {
   return leavesRow(q.answer, q.risk) && !(q.answer === "no" && deniedByCall(list, q));
+}
+
+/** What was sent while an answer was written begins its own turn (`user{late, queued}`): the row that waited goes, as the
+ * question now says it, by its number, or by its words where the session gives none. */
+export function lateCame(list: Item[], m: Record<string, unknown>): void {
+  const numbers = Array.isArray(m.queued) ? m.queued : [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const x = list[i]!;
+    if (x.kind !== "queued" || !(numbers.length ? numbers.includes(x.id) : x.text === m.text)) continue;
+    list.splice(i, 1);
+    // A card holds the place of its call.
+    for (const a of list) if (a.kind === "ask" && a.call && a.call[0] > i) a.call = [a.call[0] - 1, a.call[1]];
+    if (!numbers.length) return;
+  }
 }
 
 /** A `question` message taken into the thread. One that waits already (said again to a page that joined) is not put

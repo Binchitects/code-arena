@@ -177,7 +177,7 @@
   S.question = { lines: asking([QUESTION]) };
   S.questions = { lines: asking([QUESTION, CHECKS]), act: async (h) => { await h.click(".question-option input"); await h.click("input[type=checkbox]"); await h.type(".question:nth-child(2) .question-own", "and the docs' links"); } };
   S.answered = { lines: [...asking([QUESTION, CHECKS]), { type: "question_closed", id: 1, answers: [{ picked: ["Half up"] }, { picked: ["The cart's tests", "The linter"], text: "and the docs' links" }] },
-    { type: "question", id: 2, questions: [QUESTION] }, { type: "question_closed", id: 2, skipped: true }, { type: "question", id: 3, questions: [CHECKS] }, { type: "question_closed", id: 3, why: "No longer asked: the turn ended" }],
+    { type: "question", id: 2, questions: [QUESTION] }, { type: "question_closed", id: 2, skipped: true }, { type: "question", id: 3, questions: [CHECKS] }, { type: "question_closed", id: 3, why: "the turn ended" }],
     act: async (h) => { await h.click(".ask-row"); } };
   S.pictures = { lines: [state({ attach: { arena: false, pictures: true, most_bytes: 5242880 }, model_info: INFO.map((m) => ({ ...m, vision: false })), messages: [{ ...messages[0], attachments: [{ id: "f0", name: "cart.png", size: 18200, kind: "image", thumb: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='80'%3E%3Crect width='128' height='80' fill='%234a90d9'/%3E%3C/svg%3E" }] }, messages[2]] })],
     act: async (h) => {

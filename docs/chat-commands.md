@@ -15,9 +15,12 @@ A `PreCompact` hook is given `trigger` (`manual` or `auto`) and `custom_instruct
 
 A sub-agent that only reads looks through the changes not committed yet, or through this branch over `BASE`
 (`/review main`), and a second one tries to refute what it found. Their steps are shown while they work; then the
-findings, the worst first, each with its `path:line` and why it is a problem. It is the reviewer of the native window
-and the page. Nothing is changed: the findings go with your next message, so you can write "fix 1 and 3". Ctrl+C stops
-it, and the chat goes on.
+findings, the worst first, each with its `path:line` and why it is a problem. It is the reviewer of the native
+window's Review view. Nothing is changed: the findings go with your next message, so you can write "fix 1 and 3". Ctrl+C
+stops it, and the chat goes on.
+
+In the window's chat and in the page `/review WORDS` is a message to the agent itself: it looks through the changes not
+committed yet, with an eye to WORDS, and answers in the chat.
 
 ## `/export [FILE]` and `code-arena export`
 
