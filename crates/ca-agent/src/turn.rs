@@ -692,7 +692,7 @@ impl Agent {
             for c in said.context {
                 self.note(format!("(Code Arena: a hook of the person's says: {c})"));
             }
-            return self.app_turn(&words, events).await;
+            return self.app_turn(&crate::pictures::not_given(&words), events).await;
         }
         for c in said.context {
             self.note(format!("(Code Arena: a hook of the person's says: {c})"));

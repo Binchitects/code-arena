@@ -21,6 +21,7 @@ pub const END: &str = "\n</uploaded>";
 pub const SHOWN: &str = "(the picture is shown with this message)";
 pub const UNSEEN: &str = "(a picture: this model cannot see pictures, ask the person what it shows if it matters)";
 const REFUSED: &str = "(a picture the model refused: it is not shown, ask the person what it shows if it matters)";
+const NOT_GIVEN: &str = "(a picture that is not given to you: ask the person what it shows if it matters)";
 const GONE: &str = "(a picture that was shown with this message, and no longer is)";
 
 /// A picture, as its message sends it.
@@ -195,6 +196,11 @@ pub(crate) fn drop_refused(history: &mut [ca_llm::Message]) -> bool {
         }
     }
     any
+}
+
+/// A message's words for a provider's app, which is not given its pictures.
+pub(crate) fn not_given(text: &str) -> String {
+    text.replace(SHOWN, NOT_GIVEN)
 }
 
 /// Whether two texts are one message, whatever each says of its pictures: shown, refused since, or gone.
