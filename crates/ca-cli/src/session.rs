@@ -2511,7 +2511,14 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let theirs: Vec<String> =
         joined.iter().flat_map(|j| j.tools.iter().chain(&j.deferred)).map(|t| t.def().name).collect();
     let bench = crate::bench::on();
-    if !bench && ca_tools::web::offered(app.settings.string(&schema::WEB_FETCH).as_deref().unwrap_or("auto"), &theirs) {
+    let fetch = app.settings.string(&schema::WEB_FETCH);
+    let fetch = fetch.as_deref().unwrap_or("auto");
+    // A page the person names in a message is read by it whichever fetch the model has.
+    if !bench && fetch.trim() != "off" {
+        let reader = crate::web_fetch::tool(app.ca().map(std::path::Path::to_path_buf));
+        agent.ctx.pages = Some(ca_tools::web::Reader(reader));
+    }
+    if !bench && ca_tools::web::offered(fetch, &theirs) {
         // Arena's tool is called `web_fetch` too: the model gets one tool of the name, this one (`native` asks for it,
         // and `auto` never offers it where Arena's has joined). One that joins later is kept out the same way.
         for j in &mut joined {

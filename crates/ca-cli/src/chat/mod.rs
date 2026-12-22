@@ -3,6 +3,7 @@
 
 mod editor;
 pub(crate) mod history;
+mod image;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -330,6 +331,7 @@ fn help() -> &'static str {
 /resume [id]          the folder's sessions, or switch to one\n\
 /output-style [NAME]  how the agent talks: default, explanatory, learning, or one of yours\n\
 /fork [N]             carry on in a copy of this session (of before question N); this one stays as it was\n\
+/image [PATH | clear] a picture for your next message (@picture.png in it does the same); alone, what waits\n\
 /jobs [stop N]        commands run with no time limit or in the background; stop N stops one\n\
 /tools [on|off NAME]  the tools, by group; turn a tool or a server's tools on or off for this session\n\
 /index [off|on|rebuild] the code index: what it holds; off or on for this session, or read again whole\n\
@@ -445,6 +447,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     let mut status_due = true;
     let mut session_usage = ca_llm::Usage::default();
     let mut shell_output: Option<String> = None;
+    let mut pictures = image::Waiting::default();
     let mut first = args.first.clone();
     // Commands typed while a turn ran: they run when it ends, in order.
     let mut after_turn: std::collections::VecDeque<String> = std::collections::VecDeque::new();
@@ -537,6 +540,14 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             shell_output = Some(format!("I ran `{cmd}` myself:\n{}", o.text));
             continue;
         }
+        let sees = p.agent.gateway.sees_pictures(&p.agent.model);
+        if !carry_on
+            && let Some(said) =
+                pictures.command(trimmed, &p.agent.ctx.workspace, &p.agent.policy, (&p.agent.model, sees))
+        {
+            ui.say(&said);
+            continue;
+        }
         if !carry_on && trimmed.starts_with('/') && command(trimmed, &mut p, app, ui, &mut session_usage).await? {
             continue;
         }
@@ -592,6 +603,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             && let Some(crew) = c.as_mut()
         {
             crew.ctx.root_password = Some(password.clone());
+        }
+        if !carry_on {
+            p.agent.attached = pictures.take(p.agent.gateway.sees_pictures(&p.agent.model));
         }
         let result = {
             let turn = p.agent.turn(&message, &mut progress);
