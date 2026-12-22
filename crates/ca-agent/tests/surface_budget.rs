@@ -10,10 +10,12 @@ use ca_tools::Tool;
 // skill's grew with its `args` and `query` (392 B to the 488 B measured), on purpose.
 // task's grew with the built-in explore sub-agent it lists (+65 B over the 779 it was), on purpose.
 // run_code's grew with its safe mode (what a safe run may and may not do, its limits), on purpose.
+// ask_person is new (943 B measured, plus 5%; the total grew by the 943), on purpose: what a question holds is told to
+// the model in its schema. A small window is sent only its name.
 const BUDGETS: &[(&str, usize)] =
-    &[("skill", 488), ("task", 886), ("goal_check", 623), ("run_steps", 989), ("run_code", 2286)];
+    &[("skill", 488), ("task", 886), ("goal_check", 623), ("run_steps", 989), ("run_code", 2286), ("ask_person", 990)];
 
-const TOTAL: usize = 5_195;
+const TOTAL: usize = 6_138;
 
 /// What the task tool was before it listed the explorer, and what that may add at most.
 const TASK_BEFORE: usize = 779;
@@ -27,6 +29,11 @@ fn resident() -> Vec<Arc<dyn Tool>> {
         Arc::new(ca_agent::goal::GoalCheckTool { book: Arc::default() }),
         Arc::new(ca_agent::steps::RunSteps::new(Arc::new(Mutex::new(None)))),
         Arc::new(ca_agent::code_mode::RunCode::default()),
+        Arc::new(ca_agent::ask_person::AskPerson {
+            approver: Arc::new(ca_agent::NoAsking),
+            goals: Arc::default(),
+            hooks: Arc::default(),
+        }),
     ]
 }
 

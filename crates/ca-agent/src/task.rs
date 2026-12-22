@@ -380,7 +380,15 @@ fn folder_lock(root: PathBuf) -> Arc<tokio::sync::Mutex<()>> {
     all.entry(root).or_default().clone()
 }
 
-const SUB_TOOLS_LEFT_OUT: &[&str] = &["task", "plan", "run_steps", "goal_check", crate::code_mode::RUN_CODE];
+const SUB_TOOLS_LEFT_OUT: &[&str] = &[
+    "task",
+    "plan",
+    "run_steps",
+    "goal_check",
+    // The person is asked by the session's agent alone.
+    crate::ask_person::NAME,
+    crate::code_mode::RUN_CODE,
+];
 
 /// The tools of a list a sub-agent is given (sent whole, or listed for it to load): the crew's, but those only the
 /// session's agent has, and only those its definition names when it names some.
@@ -961,6 +969,14 @@ mod tests {
         };
         assert_eq!(names(sub_tools(&listed, Some(&explorer))), ["read_file"]);
         assert_eq!(names(sub_tools(&listed, None)), ["read_file", "backlog"]);
+        // Only the session's agent asks the person: not even a definition that names the tool is given it.
+        let asks: Vec<Arc<dyn Tool>> = vec![Arc::new(crate::ask_person::AskPerson {
+            approver: Arc::new(crate::NoAsking),
+            goals: Arc::default(),
+            hooks: Arc::default(),
+        })];
+        let named = crate::library::SubAgent { tools: vec!["ask_person".into()], source: "yours".into(), ..explorer };
+        assert!(sub_tools(&asks, None).is_empty() && sub_tools(&asks, Some(&named)).is_empty());
     }
 
     #[tokio::test]

@@ -2,6 +2,7 @@
 //! calls mended before they run, and the instructions it reads.
 
 pub mod apps;
+pub mod ask_person;
 pub mod builtin_skills;
 pub mod code_mode;
 pub mod commits;

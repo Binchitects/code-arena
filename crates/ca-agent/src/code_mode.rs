@@ -161,9 +161,9 @@ pub const MOST_CHARS: usize = 30_000;
 pub(crate) const OWN: &str = "Code Arena's own";
 
 /// The tools a program may not call: those that run code themselves, wait on or stop commands, hand work on to a
-/// sub-agent, or load tools into the requests.
+/// sub-agent, ask the person (a program has a time limit, a person none), or load tools into the requests.
 const NOT_FROM_CODE: &[&str] =
-    &[RUN_CODE, "command_output", "stop_command", "task", "run_steps", "goal_check", "load_tools"];
+    &[RUN_CODE, "command_output", "stop_command", "task", "run_steps", "goal_check", "ask_person", "load_tools"];
 
 /// How the model is given its tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

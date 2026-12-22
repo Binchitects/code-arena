@@ -403,6 +403,8 @@ pub struct GoalBook {
     /// Worked on where nobody can answer, in a run that goes on until the work is done ([`GoalBook::persist`]): the
     /// first wait before a goal that did nothing carries on. `None`: a goal that gets nowhere is ended as stuck.
     persisting: Mutex<Option<Duration>>,
+    /// Told of every change, for what waits until a goal is worked on ([`GoalBook::worked_on`]).
+    changed: tokio::sync::Notify,
 }
 
 impl std::fmt::Debug for GoalBook {
@@ -420,6 +422,7 @@ impl GoalBook {
         if let Ok(mut g) = self.goals.lock() {
             *g = goals;
         }
+        self.changed.notify_waiters();
     }
 
     /// The goals are worked on where nobody can answer, in a run that goes on until the work is done (`-p` with
@@ -481,7 +484,22 @@ impl GoalBook {
         if let Some(cb) = self.on_change.lock().ok().and_then(|c| c.clone()) {
             cb(&now);
         }
+        self.changed.notify_waiters();
         out
+    }
+
+    /// Waits until a goal is worked on (at once when one is).
+    pub async fn worked_on(&self) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            // Listened to before the goals are read, so that a change between the two is not missed.
+            changed.as_mut().enable();
+            if self.get().working() {
+                return;
+            }
+            changed.await;
+        }
     }
 }
 
