@@ -2,6 +2,7 @@
 //! server gone without a word is found out, Code Arena's User-Agent, and errors in words a person can act on.
 
 pub mod fetch;
+pub mod guarded;
 
 use std::path::Path;
 use std::time::Duration;

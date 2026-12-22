@@ -164,7 +164,7 @@ impl Resolve for Filtered {
 }
 
 /// The hosts of the system's proxies, as the environment names them.
-fn proxy_hosts() -> Vec<String> {
+pub(crate) fn proxy_hosts() -> Vec<String> {
     hosts_of(
         ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
             .iter()
