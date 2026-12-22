@@ -53,6 +53,11 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/ide_update.rs", "std::env::var(\"CODE_ARENA_INSTALL_DIR\")"),
     // A schedule's draft pull request looks for the person's own git hosting program on the search path they have.
     ("ca-cli/src/schedules/actions.rs", "std::env::var_os(\"PATH\")"),
+    // A pull request opened from the chat looks for it there too, and goes through the ssh the person set up for git.
+    ("ca-cli/src/pull_request.rs", "std::env::var_os(\"PATH\")"),
+    ("ca-cli/src/pull_request.rs", "std::env::var(\"GIT_SSH_COMMAND\")"),
+    // A test's own: the stand-in for that program goes before the system's.
+    ("ca-cli/tests/pull_request.rs", "std::env::var_os(\"PATH\")"),
     // A schedule's idle condition asks the login manager about the session the person is in.
     ("ca-cli/src/schedules/conditions.rs", "std::env::var_os(\"XDG_SESSION_ID\")"),
     // A test's own: it runs itself as the program that starts a browser, told the folder to start it in.

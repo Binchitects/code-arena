@@ -47,6 +47,7 @@ mod ide_metrics;
 mod ide_notebook;
 mod ide_places;
 mod ide_plan;
+mod ide_pr;
 #[cfg(test)]
 mod ide_probe;
 mod ide_problems;
@@ -79,6 +80,7 @@ mod log;
 mod loops;
 mod plugins;
 mod projects;
+mod pull_request;
 mod remote;
 mod remote_face;
 // The window's side of a host is the native window's.

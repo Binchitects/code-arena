@@ -12,6 +12,7 @@
 //! | `/compact [WORDS]` | the driver's `compact{instructions?}` |
 //! | `/rate up\|down [REASON] [words]`, `/rate clear` | the driver's `rate` of the last answer |
 //! | `/rewind N [code\|chat]` | the driver's `rewind{q, what}`; `/rewind` alone lists the questions |
+//! | `/pr [BASE] …`, `/pr yes\|no` | `ide_pr`'s `pr_start`, `pr_answer` (a command or skill of one's own named `pr` goes before it) |
 //! | `/clear`, `/new` | `ide_sessions`'s |
 //! | `/review [WHAT]` | a turn: the model reviews the changes not committed yet |
 //! | `/exit`, `/quit` | a notice: the window is closed to leave |
@@ -90,6 +91,10 @@ pub const BUILTINS: &[Builtin] = &[
     b("/loop", "Run a prompt every 30m (2h, 1d) while the session is open"),
     b("/commit", "Commit the working tree's changes, grouped and written by the model"),
     b("/review", "Review the changes not committed yet"),
+    b(
+        "/pr",
+        "Open a pull request (merge request) for this branch: BASE, draft or ready; you are asked before anything is sent",
+    ),
     b("/hooks", "Show the hooks that run; trust runs the project's own"),
     b("/rate", "Rate the last answer up or down, with a reason and words; clear takes it back"),
     b("/sync", "Show where this session stands with its chat in Arena"),
@@ -187,6 +192,7 @@ pub fn route(line: &str) -> Route {
             }
         }
         "/review" => Route::Review(rest.to_string()),
+        "/pr" => Route::Post(crate::ide_pr::typed(rest)),
         "/rate" => match super::rating::words(rest) {
             Ok(m) => Route::Post(m),
             Err(how) => Route::Say(how),
@@ -255,7 +261,10 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
         return;
     }
     let route = route(&line);
-    if route == Route::Leave {
+    // An answer to the question is always the chat's own; asking for one is not where the person has a `/pr`.
+    let theirs = matches!(&route, Route::Post(m) if m["type"] == "pr_start")
+        && !crate::pull_request::is_ours(&line, &ctx.p.sources);
+    if route == Route::Leave || theirs {
         return;
     }
     sent.done = true;
@@ -597,6 +606,8 @@ mod tests {
         assert_eq!(route("/compact  the port numbers "), Route::Post(wish));
         assert_eq!(route("/model qwen"), Route::Text);
         assert_eq!(route("/route followup thinking=off"), Route::Text);
+        assert_eq!(route("/pr dev"), Route::Post(json!({"type": "pr_start", "words": "dev"})));
+        assert_eq!(route("/pr yes"), Route::Post(json!({"type": "pr_answer", "yes": true})));
         assert_eq!(route("/review the parser"), Route::Review("the parser".into()));
         assert!(review_prompt("the parser").ends_with("Look especially at: the parser"));
         assert_eq!(ui_action("goal", "x"), json!({"type": "ui_action", "open": "goal", "text": "x"}));
