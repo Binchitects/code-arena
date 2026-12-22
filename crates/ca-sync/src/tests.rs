@@ -1405,3 +1405,42 @@ async fn a_hold_that_lands_after_its_turn_was_ended_twice_is_still_let_go() {
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     assert_eq!(holds(&server).await, ["POST", "DELETE"]);
 }
+
+#[tokio::test]
+async fn a_session_to_share_is_sent_whole_and_its_page_is_said() {
+    let (server, seen) = arena().await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    let (sync, _) = sync(&server, &store, &id);
+    let sending = sync.start();
+    let got = sync.share(Duration::from_secs(20)).await;
+    assert_eq!(got, Share::At { address: format!("{}/chat/chat-1", server.uri()), lacking: 0, why: None });
+    assert_eq!(seen.lock().expect("seen").len(), 1, "what Arena lacked went once");
+    sending.abort();
+    // Kept here only: nothing is sent, and no page is named though there is one.
+    sync.set_on(false);
+    assert_eq!(sync.share(Duration::from_secs(20)).await, Share::KeptHere);
+}
+
+#[tokio::test]
+async fn a_session_with_no_chat_says_why_there_is_none_to_share() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({"error": "not now"})))
+        .mount(&server)
+        .await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let empty = store.lock().expect("store").create("/w", "qwen", "ask").expect("create");
+    let (nothing, _) = sync(&server, &store, &empty);
+    assert!(
+        matches!(nothing.share(Duration::from_secs(5)).await, Share::NoChat(why) if why.contains("nothing has been said"))
+    );
+    let id = session(&store.lock().expect("store"));
+    let (sync, _) = sync(&server, &store, &id);
+    sync.hold_while(Some(Arc::new(|_: &str| Some("Pick a project.".to_string()))));
+    assert_eq!(sync.share(Duration::from_secs(5)).await, Share::NoChat("Pick a project.".into()));
+    sync.hold_while(None);
+    let sending = sync.start();
+    assert!(matches!(sync.share(Duration::from_secs(5)).await, Share::NoChat(_)));
+    sending.abort();
+}
