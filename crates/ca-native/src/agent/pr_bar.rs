@@ -4,9 +4,10 @@
 //! and no key of the card presses it. What came of it is said in the thread by the session, and an opened one is also a
 //! toast that opens its page.
 
-use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith};
+use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_rw_signal};
 use floem::style::TextOverflow;
 use floem::views::editor::Editor;
+use floem::views::editor::text::WrapMethod;
 use floem::views::{Decorators, dyn_container, empty, h_stack, label, scroll, text_editor, v_stack, v_stack_from_iter};
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
@@ -137,16 +138,25 @@ fn asks(ui: Ui, send: Send, id: u64, q: Question) -> AnyView {
     let form = Form::new(ui);
     // Enter in the title does nothing: what is sent to a remote is sent by the button alone.
     let title = form.named(ui, "Title", form.input(ui, st.title, "", || {}));
+    // In the font of the input under it, and with a caret only while it is written in.
+    let focused = create_rw_signal(false);
     let body = text_editor(q.body)
+        .styling(super::composer::BoxText::new(focused))
         .editor_style(move |s| {
             let c = t.get();
-            s.hide_gutter(true).cursor_color(c.cursor).selection_color(c.selection).placeholder_color(c.placeholder)
+            s.hide_gutter(true)
+                .wrap_method(WrapMethod::EditorWidth)
+                .cursor_color(c.cursor)
+                .selection_color(c.selection)
+                .placeholder_color(c.placeholder)
         })
         .takes_keys(Focus::Input)
         .style(move |s| {
             let c = t.get();
             s.width_full()
                 .height(140.0)
+                .padding_horiz(6.0)
+                .padding_vert(4.0)
                 .border(1.0)
                 .border_radius(look::R_MD)
                 .border_color(c.input_border)
@@ -154,7 +164,20 @@ fn asks(ui: Ui, send: Send, id: u64, q: Question) -> AnyView {
                 .color(c.input_fg)
                 .set(floem::views::editor::Foreground, c.input_fg)
         });
-    st.body.set(Some(body.editor().clone()));
+    let editor = body.editor().clone();
+    for (told, is) in [(editor.editor_view_focused, true), (editor.editor_view_focus_lost, false)] {
+        let ed = editor.clone();
+        create_effect(move |before: Option<()>| {
+            told.track();
+            if before.is_some() {
+                focused.set(is);
+                if let Some(id) = ed.editor_view_id.get_untracked() {
+                    id.request_paint();
+                }
+            }
+        });
+    }
+    st.body.set(Some(editor));
     let body = form.named(ui, "Description", body.into_any());
     let go = {
         let send = send.clone();
