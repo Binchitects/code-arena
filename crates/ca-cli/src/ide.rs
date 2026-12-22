@@ -2088,9 +2088,16 @@ async fn turn(
     }
     // `/NAME words`: a command or a skill of the project's or yours (`/one /two words`: each of them).
     let command = how == How::Typed && sent.model.starts_with('/');
+    // Mentions are read of what the person typed: not of the lines, the page or the files that go with it, whose
+    // words are not theirs. A command's own text is its author's, and names files as a message does.
+    let mut typed = sent.shown.clone();
     let message = if command {
+        let library = ca_agent::library::load(&p.sources);
+        if let Some(words) = crate::ide_chat::library::words_of(&library, &sent.shown) {
+            typed = words;
+        }
         match crate::ide_chat::library::expand_recorded(
-            &ca_agent::library::load(&p.sources),
+            &library,
             &sent.model,
             &p.skill_record,
             ca_agent::library::system_clock(),
@@ -2109,9 +2116,7 @@ async fn turn(
         }
         sent.model.clone()
     };
-    // Mentions are read of what the person typed: not of the lines, the page or the files that go with it, whose
-    // words are not theirs. A command's own text is its author's, and names files as a message does.
-    let typed = (!how.by_itself() && !command).then(|| sent.shown.clone());
+    let typed = (!how.by_itself()).then_some(typed);
     // The question's number (a goal's start is one); any other note's turn (as the session keeps its words) is no
     // question, but part of the answer of the last one (`within`, 0: before the first).
     let asked = session::questions(p).map(|qs| qs.len()).unwrap_or(0);
