@@ -109,9 +109,9 @@ async fn say(page: &mut Page, m: Value) {
     page.send(Message::text(m.to_string())).await.expect("send");
 }
 
-/// The model `m` writes a.rs when it is told to and says "Done." after; `wise` finds one thing. Every request's model is
+/// The model `m` writes a.rs when it is told to and says "Done." after; `wise` finds one thing, after the time given. Every request's model is
 /// kept.
-struct Models(Arc<Mutex<Vec<String>>>);
+struct Models(Arc<Mutex<Vec<String>>>, Duration);
 
 impl wiremock::Respond for Models {
     fn respond(&self, req: &wiremock::Request) -> ResponseTemplate {
@@ -131,16 +131,22 @@ impl wiremock::Respond for Models {
         } else {
             json!({"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]})
         };
+        let wait = if model == "wise" { self.1 } else { Duration::ZERO };
         all.push(model);
         ResponseTemplate::new(200)
+            .set_delay(wait)
             .insert_header("content-type", "text/event-stream")
             .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
     }
 }
 
 async fn models() -> (MockServer, Arc<Mutex<Vec<String>>>) {
+    models_with(Duration::ZERO).await
+}
+
+async fn models_with(wait: Duration) -> (MockServer, Arc<Mutex<Vec<String>>>) {
     let (gw, seen) = (MockServer::start().await, Arc::new(Mutex::new(Vec::new())));
-    Mock::given(path("/v1/chat/completions")).respond_with(Models(seen.clone())).mount(&gw).await;
+    Mock::given(path("/v1/chat/completions")).respond_with(Models(seen.clone(), wait)).mount(&gw).await;
     (gw, seen)
 }
 
@@ -215,4 +221,28 @@ async fn a_chat_takes_the_setting_as_it_is_changed_and_the_review_view_its_own_m
         }
     }
     panic!("no turn was reviewed: {:?}", seen.lock().expect("lock"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_persons_stop_ends_the_review_and_the_chat_goes_on_with_the_answer_kept() {
+    let (gw, seen) = models_with(Duration::from_secs(600)).await;
+    let on = json!({"agent.routes": {"review": {"model": "wise"}}, "review.afterTurn": true, "review.handBack": true});
+    let (home, folder) = (home(on), tempfile::tempdir().expect("folder"));
+    let (_child, url) = ide(home.path(), folder.path(), &gw.uri());
+    let mut page = page(&url).await;
+    say(&mut page, json!({"type": "mode", "mode": "yolo"})).await;
+    until(&mut page, |v| v["type"] == "status" && v["mode"] == "yolo").await;
+    say(&mut page, json!({"type": "send", "text": "write it"})).await;
+    until(&mut page, |v| v["type"] == "notice" && v["text"].as_str().is_some_and(|t| t.contains("with wise"))).await;
+    say(&mut page, json!({"type": "stop"})).await;
+    let ended = until(&mut page, |v| v["type"] == "turn_end").await;
+    assert!(!ended.iter().any(|v| v.to_string().contains("Panics")), "{ended:#?}");
+    assert!(folder.path().join("a.rs").exists(), "what the turn did stays");
+    // The next turn changes nothing, so nothing is reviewed, and the model has its own answer of before.
+    say(&mut page, json!({"type": "send", "text": "thanks"})).await;
+    until(&mut page, |v| v["type"] == "turn_end").await;
+    assert_eq!(count(&seen, "qwen"), 3, "{:?}", seen.lock().expect("lock"));
+    let sent = gw.received_requests().await.expect("kept");
+    let last = String::from_utf8_lossy(&sent.last().expect("one").body).into_owned();
+    assert!(last.contains("thanks") && last.matches("\"Done.").count() == 1, "{last}");
 }
