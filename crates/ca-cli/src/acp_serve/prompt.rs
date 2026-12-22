@@ -62,8 +62,10 @@ pub fn read(parts: &Value, with: &With<'_>) -> Result<Prompt, String> {
                 };
                 let kept = match r["text"].as_str() {
                     Some(text) => {
-                        let text = cut(text, with.chars.0.min(left));
-                        left = left.saturating_sub(text.len());
+                        let most = with.chars.0.min(left);
+                        // Counted in characters, as the share is: a text in Persian has twice as many bytes.
+                        left -= text.chars().take(most).count();
+                        let text = cut(text, most);
                         Kept { up: up("text"), text: Some(text), ..Default::default() }
                     }
                     // Bytes that are no text: the model is told of the file by its name.
@@ -128,7 +130,9 @@ fn link(uri: &str, name: Option<&str>, ws: &Workspace) -> String {
         if let Ok(real) = ws.resolve(&whole)
             && real.exists()
         {
-            let shown = format!("{}{lines}", ws.display(&real).replace('\\', "/"));
+            // Outside the working folder it is shown whole, on Windows without the `\\?\` of a resolved path.
+            let shown = crate::ide_files::person_path(std::path::Path::new(&ws.display(&real)));
+            let shown = format!("{}{lines}", shown.replace('\\', "/"));
             // A name that a mention cannot hold is written as it is, for read_file.
             return if shown.contains('"') { shown } else { format!("@\"{shown}\"") };
         }
@@ -212,6 +216,29 @@ mod tests {
         assert_eq!(s.matches("(cut: ").count(), 2, "{s}");
         assert_eq!(s.matches("</upload>").count(), 2, "its words close no block: {s}");
         assert!(!s.contains(&"y".repeat(21)), "{s}");
+    }
+
+    #[test]
+    fn the_share_of_files_sent_is_counted_in_characters_not_bytes() {
+        let (_d, ws) = folder();
+        let with = With { workspace: &ws, sees: false, chars: (20, 30) };
+        let r = |text: &str| json!({"type": "resource", "resource": {"uri": "editor:///a", "text": text}});
+        let p = read(&json!([r(&"س".repeat(20)), r(&"ب".repeat(10))]), &with).expect("read");
+        assert_eq!((p.attached.section.matches('س').count(), p.attached.section.matches('ب').count()), (20, 10));
+        assert!(!p.attached.section.contains("(cut: "), "{}", p.attached.section);
+    }
+
+    #[test]
+    fn a_link_into_an_added_folder_is_a_mention_that_is_sent() {
+        let (d, _) = folder();
+        let more = tempfile::tempdir().expect("temp");
+        std::fs::write(more.path().join("b.txt"), "added words").expect("write");
+        let ws = Workspace::open(d.path(), &[more.path().to_path_buf()]).expect("ws");
+        let with = With { workspace: &ws, sees: false, chars: (1000, 1000) };
+        let link = uri(&more.path().join("b.txt"));
+        let p = read(&json!([{"type": "resource_link", "uri": link, "name": "b"}]), &with).expect("read");
+        assert!(p.words.starts_with("@\"") && !p.words.contains('?'), "{}", p.words);
+        assert!(ca_agent::mentions::attach(&p.words, &ws).contains("added words"), "{}", p.words);
     }
 
     #[test]
