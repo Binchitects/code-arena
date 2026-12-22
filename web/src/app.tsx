@@ -44,6 +44,7 @@ import {
 } from "./stream";
 import { toHost, inserted, loaderShown, panelOf, type Panel } from "./host";
 import { Prose } from "./markdown-view";
+import { mayTakeFocus } from "./question";
 import { QuestionItem } from "./question-view";
 import { PictureButton, PictureChips, SentFiles, attached, attaching, picturesInto, sendWithPictures } from "./attach-view";
 import { ModelMenu } from "./model-menu-view";
@@ -793,7 +794,8 @@ function Status() {
 /** Whether the person writes nothing: a question that comes may then take the keyboard from the box. */
 const idle = () => {
   const at = document.activeElement;
-  return !draft() && !attached() && !attaching() && (!at || at === document.body || !!at.closest(".box"));
+  const place = !at || at === document.body ? "nowhere" : at.closest(".box") ? "box" : "elsewhere";
+  return mayTakeFocus({ page: document.hasFocus(), writing: !!draft() || attached() || attaching(), place });
 };
 
 /** The conversation, kept at its end while the person is there. */

@@ -16,16 +16,18 @@ export const TURN_ENDED = "No longer asked: the turn ended";
 const words = (v: unknown) => (typeof v === "string" ? v : "");
 const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x) => x && typeof x === "object") : []);
 
-/** The questions of a `question` message, those that cannot be asked (no words) left out. */
+/** The questions of a `question` message; none when none of them has words. One without words among others keeps its
+ * place: the answers are told apart by their order alone. */
 export function questionsOf(m: Record<string, unknown>): Question[] {
-  return list(m.questions)
+  const all = (Array.isArray(m.questions) ? m.questions : [])
+    .map((x) => (x && typeof x === "object" ? (x as Record<string, unknown>) : {}))
     .map((q) => ({
       header: words(q.header),
       question: words(q.question),
       options: list(q.options).flatMap((o) => (words(o.label) ? [{ label: words(o.label), description: words(o.description) || undefined }] : [])),
       multi: q.multi === true,
-    }))
-    .filter((q) => q.question || q.header);
+    }));
+  return all.some((q) => q.question || q.header) ? all : [];
 }
 
 /** How a `question_closed` message says the questions ended. */
@@ -33,9 +35,9 @@ export function closedOf(m: Record<string, unknown>): Closed {
   if (m.skipped === true) return { skipped: true };
   if (Array.isArray(m.answers)) {
     return {
-      answers: list(m.answers).map((a) => ({
-        picked: Array.isArray(a.picked) ? a.picked.filter((p): p is string => typeof p === "string") : [],
-        text: words(a.text) || undefined,
+      answers: m.answers.map((a: any) => ({
+        picked: Array.isArray(a?.picked) ? a.picked.filter((p: unknown): p is string => typeof p === "string") : [],
+        text: words(a?.text) || undefined,
       })),
     };
   }
@@ -97,6 +99,11 @@ export function closedRow(questions: Question[], c: Closed): { mark: "✓" | "�
   });
   return { mark: "✓", said: "Answered", what: what.join(" · ") };
 }
+
+/** Whether a question that comes may take the keyboard: the page has it (inside an editor it is often in the file being
+ * written, whose next digits and Enter would answer), nothing is written in the box, and it is in the box or nowhere. */
+export const mayTakeFocus = (at: { page: boolean; writing: boolean; place: "box" | "nowhere" | "elsewhere" }): boolean =>
+  at.page && !at.writing && at.place !== "elsewhere";
 
 /** What a key pressed in the card does: 1 to 4 picks that option (not while words are written), Enter sends. */
 export function keyOf(

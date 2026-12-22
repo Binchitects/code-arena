@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { TURN_ENDED, answerMessage, blank, closedOf, closedRow, keyOf, pick, questionsOf, skipMessage, unanswered, write } from "./question.ts";
+import { TURN_ENDED, answerMessage, blank, closedOf, closedRow, keyOf, mayTakeFocus, pick, questionsOf, skipMessage, unanswered, write } from "./question.ts";
 import { type Item, questionCame, questionClosed, questionsEnded } from "./thread.ts";
 
 const asked = {
@@ -13,10 +13,12 @@ const asked = {
 };
 const [one, many] = questionsOf(asked) as [ReturnType<typeof questionsOf>[0], ReturnType<typeof questionsOf>[0]];
 
-test("the questions are read as they were put, and what is no question is left out", () => {
+test("the questions are read as they were put, each in its place, and a message with none asks nothing", () => {
   assert.deepEqual(one, { header: "Store", question: "Which store?", options: [{ label: "Postgres", description: "A server" }, { label: "SQLite", description: undefined }], multi: false });
   assert.equal(many.multi, true);
-  assert.deepEqual(questionsOf({ questions: [null, 3, {}, { question: "Why?", options: [{}, "x"] }] }), [{ header: "", question: "Why?", options: [], multi: false }]);
+  const bare = { header: "", question: "", options: [], multi: false };
+  assert.deepEqual(questionsOf({ questions: [null, { question: "Why?", options: [{}, "x"] }] }), [bare, { ...bare, question: "Why?" }], "the answers go by the questions' order");
+  assert.deepEqual(questionsOf({ questions: [null, 3, {}] }), []);
   assert.deepEqual(questionsOf({}), []);
 });
 
@@ -57,7 +59,14 @@ test("the row says what was chosen, that it was skipped, or why it is no longer 
   });
   assert.deepEqual(row({ skipped: true }), { mark: "⊘", said: "Skipped", what: "Store, Checks" });
   assert.deepEqual(row({ why: "No longer asked: the mode changed" }), { mark: "ℹ", said: "No longer asked: the mode changed", what: "Store, Checks" });
+  assert.equal(row({ answers: [null, { picked: ["Lint"] }] }).what, "Store: no answer · Checks: Lint");
   assert.equal(row({ answers: [] }).what, "Store: no answer · Checks: no answer");
+});
+
+test("a question takes the keyboard only from an empty box of the page the person is in", () => {
+  assert.ok(mayTakeFocus({ page: true, writing: false, place: "box" }) && mayTakeFocus({ page: true, writing: false, place: "nowhere" }));
+  assert.ok(!mayTakeFocus({ page: false, writing: false, place: "nowhere" }), "the person writes in the editor beside the page");
+  assert.ok(!mayTakeFocus({ page: true, writing: true, place: "box" }) && !mayTakeFocus({ page: true, writing: false, place: "elsewhere" }));
 });
 
 test("1 to 4 pick and Enter sends, but a digit in the person's words is a digit", () => {
