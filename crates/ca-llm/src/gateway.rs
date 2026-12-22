@@ -49,6 +49,8 @@ impl LlmError {
         match self {
             LlmError::Refused(m) => crate::pictures::refused(m),
             LlmError::Status { status: 413, .. } => true,
+            // A server away or overloaded passes with time, whatever its page of HTML holds (`<img`, `image/…`).
+            LlmError::Status { status: 408 | 502..=504 | 529, .. } => false,
             LlmError::Status { message, .. } => crate::pictures::refused(message),
             _ => false,
         }
@@ -1670,6 +1672,16 @@ mod tests {
         let e = gateway(&server).complete(&request, &mut Quiet).await.expect_err("refused");
         assert!(e.refuses_pictures(), "{e}");
         assert_eq!(server.received_requests().await.expect("requests").len(), 1);
+    }
+
+    #[test]
+    fn a_server_that_is_away_refuses_no_picture_whatever_its_page_says() {
+        let page = "<html><style>.a{background-image:url(x)}</style>Bad gateway</html>";
+        let said = |n: u16| failure(StatusCode::from_u16(n).expect("status"), page, "u").refuses_pictures();
+        for away in [408, 502, 503, 504, 529] {
+            assert!(!said(away), "{away}");
+        }
+        assert!(said(500) && said(422) && said(413));
     }
 
     #[test]
