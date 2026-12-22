@@ -61,6 +61,10 @@ Limits you should know about:
 3. The **Get started with Code Arena** walkthrough (Command Palette: *Welcome: Open Walkthrough*) goes through
    folder, sign-in, adding a selection and reviewing a change.
 
+In the chat an answer is laid out as it is written in Markdown (headings, lists, tables, code, links), a file it names
+opens in the editor, and a question the agent asks is a card: pick with the mouse or `1` to `4`, or write your own words,
+then `Enter`. Pictures can be pasted in the box, dropped on it or chosen with the paperclip where the program takes them.
+
 Once the program is ready the side bar also has **Projects**, **Sessions** and **Tools** (see below).
 
 If the program cannot start, the view says why and offers the fix: **Copy install command**, **Open terminal**,

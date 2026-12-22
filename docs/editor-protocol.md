@@ -163,6 +163,16 @@ The page (`web/src`, in the browser and inside the extension's webview) handles 
   turns are asked for, is put at the start of that page. A reply may carry an optional `error` (no `messages`): the
   turns could not be read; the page lets go and may ask again. A page that gets no reply stops waiting after 15 seconds
   and when the connection is lost or comes back.
+- `question{id, questions}` is a card in the thread and `question_answer` its answer; `question_closed` makes it a quiet
+  row that says what was chosen. A `question` said again while it waits (to a page that joined) is the same card, and
+  the first `question_closed` stands. A turn's end closes what is still open.
+- `attach{key, name, data, mime}`, one a picture pasted in the box, dropped on it or chosen, while `state.attach.arena` or
+  the optional `state.attach.pictures` is true (pictures may be attached without Arena). A line of the page is at most
+  1 MiB, so a larger picture is drawn smaller first (a JPEG, at most 2048 pixels a side). Then `send{text, attachments,
+  key}`: a `refused` with that `key` puts the pictures back over the box. The `attachments` of `user`, `queued` and
+  `state.messages` are shown under the question; a `thumb` is drawn only when it is a `data:` picture.
+- An answer's text is read as Markdown and built as elements: HTML in it is words, a picture in it is a link (nothing is
+  fetched), a link opens only `http`, `https` and `mailto`, and one to a file of the folder asks the extension to open it.
 - `account`, `sign_in{url, user, password}`, `sign_in_code{code}`, `sign_out`, `providers`, `provider_add{name, url?,
   kind?, api_key?}`, `provider_remove{name}`. There is no device-code flow: Arena's sign-in is a password, then a
   second-factor code when the account has one. A password, a code and a key are read from their field when the line is
