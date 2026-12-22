@@ -9,6 +9,7 @@ import { percentShown, planShown } from "./shown";
 import { openAsks, showsRow } from "./thread";
 import { editorStatus } from "./editor-status";
 import { Glyph } from "./glyph";
+import { InFront } from "./in-front";
 import { allThemes, choice, custom, pickerOpen, setChoice, setPickerOpen, setPreview } from "./theme-store";
 import { BUILT_IN } from "./themes";
 import {
@@ -1209,6 +1210,33 @@ export function App() {
     const tick = setInterval(() => setNow(Date.now()), 1000);
     onCleanup(() => clearInterval(tick));
   });
+  // Whether the person is at the page, for the session's notices elsewhere. In VS Code the extension says it: the page
+  // there has the focus only while the chat has.
+  if (!vscode) {
+    const seat = new InFront((front) => send({ type: "in_front", front }), document.hasFocus() && !document.hidden, {
+      now: () => Date.now(),
+      setTimeout: (f, ms) => window.setTimeout(f, ms),
+      clearTimeout: (h) => window.clearTimeout(h as number | undefined),
+    });
+    createEffect(() => {
+      if (session.connected) seat.connected();
+    });
+    const used = () => seat.used();
+    const looks = () => seat.window(document.hasFocus() && !document.hidden);
+    const uses = ["keydown", "pointerdown", "pointermove", "wheel"] as const;
+    const turns = ["focus", "blur"] as const;
+    onMount(() => {
+      for (const e of uses) window.addEventListener(e, used, { capture: true, passive: true });
+      for (const e of turns) window.addEventListener(e, looks);
+      document.addEventListener("visibilitychange", looks);
+    });
+    onCleanup(() => {
+      seat.stop();
+      for (const e of uses) window.removeEventListener(e, used, true);
+      for (const e of turns) window.removeEventListener(e, looks);
+      document.removeEventListener("visibilitychange", looks);
+    });
+  }
   // Ctrl+K then Ctrl+T, as VS Code: the colour theme picker.
   onMount(() => {
     if (vscode) return;
