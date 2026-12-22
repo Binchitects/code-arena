@@ -19,6 +19,8 @@ use serde_json::json;
 
 use crate::app::App;
 
+pub mod reads;
+
 #[derive(Clone)]
 pub struct Opts {
     pub cwd: Option<PathBuf>,
