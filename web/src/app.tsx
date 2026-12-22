@@ -43,6 +43,10 @@ import {
   workbenchMode,
 } from "./stream";
 import { toHost, inserted, loaderShown, panelOf, type Panel } from "./host";
+import { Prose } from "./markdown-view";
+import { mayTakeFocus } from "./question";
+import { QuestionItem } from "./question-view";
+import { PictureButton, PictureChips, SentFiles, attached, attaching, picturesInto, sendWithPictures } from "./attach-view";
 import { ModelMenu } from "./model-menu-view";
 import { LiveLine, MetricsButton, MetricsPanel } from "./metrics-view";
 import { metrics } from "./metrics";
@@ -241,26 +245,6 @@ function Changes(props: { tool: Tool }) {
           </>
         )}
       </Show>
-    </div>
-  );
-}
-
-/** A paragraph with its `inline code` shown as code. */
-function Inline(props: { text: string }) {
-  const parts = () => props.text.split("`");
-  return (
-    <p>
-      <For each={parts()}>{(t, i) => (i() % 2 && i() < parts().length - 1 ? <code class="inline">{t}</code> : t)}</For>
-    </p>
-  );
-}
-
-/** Text with its fenced code blocks shown as code. */
-function Prose(props: { text: string }) {
-  const parts = () => props.text.split(/```[^\n]*\n?/);
-  return (
-    <div class="prose">
-      <For each={parts()}>{(p, i) => (i() % 2 ? <pre class="code">{p.replace(/\n$/, "")}</pre> : <Inline text={p.trim() ? p : ""} />)}</For>
     </div>
   );
 }
@@ -511,7 +495,8 @@ function User(props: { item: Extract<Item, { kind: "user" }> }) {
   };
   return (
     <div class="user-wrap">
-      <div class="user">{props.item.text}</div>
+      <div class="user" dir="auto">{props.item.text}</div>
+      <Show when={props.item.attachments}>{(f) => <SentFiles files={f()} />}</Show>
       <Show when={q() && !session.running}>
         <div class="user-actions">
           <button
@@ -659,15 +644,19 @@ function Box() {
   const text = draft;
   const setText = setDraft;
   let area!: HTMLTextAreaElement;
+  let form!: HTMLFormElement;
+  const over = picturesInto(() => form);
   const grow = () => {
     area.style.height = "auto";
     area.style.height = `${Math.min(area.scrollHeight, 240)}px`;
   };
   const submit = () => {
     const t = text().trim();
-    if (!t || projectGate().held) return;
+    if ((!t && !attached()) || attaching() || projectGate().held) return;
     // A command typed here carries this page's mark: the view it opens is opened here, and not by another face.
-    send(t.startsWith("/") ? { type: "send", text: t, key: pageKey } : { type: "send", text: t });
+    if (attached()) {
+      if (!sendWithPictures(t, t.startsWith("/") ? pageKey : undefined)) return;
+    } else send(t.startsWith("/") ? { type: "send", text: t, key: pageKey } : { type: "send", text: t });
     setText("");
     queueMicrotask(grow);
   };
@@ -701,13 +690,16 @@ function Box() {
       </p>
     </Show>
     <form
+      ref={form}
       class="box"
+      classList={{ over: over() }}
       onSubmit={(e) => {
         e.preventDefault();
         submit();
       }}
     >
       {slash.menu()}
+      <PictureChips />
       <textarea
         ref={area}
         {...slash.aria()}
@@ -734,10 +726,11 @@ function Box() {
           }
         }}
       />
+      <PictureButton disabled={projectGate().held} />
       <Show
         when={session.running}
         fallback={
-          <button type="submit" class="primary" disabled={!text().trim() || !session.connected || projectGate().held}>
+          <button type="submit" class="primary" title={attaching() ? "A picture is still on its way" : undefined} disabled={(!text().trim() && !attached()) || attaching() || !session.connected || projectGate().held}>
             Send
           </button>
         }
@@ -798,6 +791,13 @@ function Status() {
   );
 }
 
+/** Whether the person writes nothing: a question that comes may then take the keyboard from the box. */
+const idle = () => {
+  const at = document.activeElement;
+  const place = !at || at === document.body ? "nowhere" : at.closest(".box") ? "box" : "elsewhere";
+  return mayTakeFocus({ page: document.hasFocus(), writing: !!draft() || attached() || attaching(), place });
+};
+
 /** The conversation, kept at its end while the person is there. */
 function Thread() {
   let thread!: HTMLDivElement;
@@ -856,10 +856,12 @@ function Thread() {
               <Match when={item.kind === "user" && item}>{(u) => <User item={u()} />}</Match>
               <Match when={item.kind === "assistant" && item}>{(a) => <Assistant item={a()} index={i()} />}</Match>
               <Match when={item.kind === "ask" && item}>{(a) => <Ask item={a()} />}</Match>
+              <Match when={item.kind === "question" && item}>{(q) => <QuestionItem item={q()} takesFocus={idle} />}</Match>
               <Match when={item.kind === "queued" && item}>
                 {(q) => (
                   <div class="user queued">
                     {q().text}
+                    <Show when={q().attachments}>{(f) => <SentFiles files={f()} />}</Show>
                     <span class="tag">Sent while it worked</span>
                   </div>
                 )}

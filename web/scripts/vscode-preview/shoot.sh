@@ -4,7 +4,7 @@
 port=${1:-8765}; out=${2:-shots}; scenes=${3:-chat}; themes=${4:-2026-dark}; widths=${5:-400}
 mkdir -p "$out"
 for t in $themes; do for s in $scenes; do for w in $widths; do
-  h=900; case "$s" in chat|calls) h=1500;; esac
+  h=900; case "$s" in chat|calls|markdown) h=1900;; esac
   echo "$t $s $w $h"
 done; done; done | xargs -P 4 -L 1 sh -c '
   profile=$(mktemp -d)
