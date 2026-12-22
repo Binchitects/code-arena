@@ -2,6 +2,7 @@
 
 pub mod fim;
 mod gateway;
+mod known;
 pub mod limits;
 pub mod metrics;
 pub mod overflow;
@@ -15,4 +16,4 @@ pub mod thinking;
 pub mod types;
 
 pub use gateway::{Gateway, LlmError, ModelInfo};
-pub use types::{Completion, Finish, Message, Quiet, Request, Role, Sink, Thinking, ToolCall, ToolDef, Usage};
+pub use types::{Completion, Finish, Message, Quiet, Request, Role, Sink, Tally, Thinking, ToolCall, ToolDef, Usage};

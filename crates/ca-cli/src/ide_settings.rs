@@ -80,8 +80,8 @@ pub fn language_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || "+-_#.".contains(c))
 }
 
-/// What was not taken: the files' own problems, and routes that do not hold (they are read as a whole, where the
-/// models are asked).
+/// What was not taken: the files' own problems, and routes that do not hold (they are read where the models are
+/// asked: a kind not known is passed over alone).
 fn problems(s: &Settings) -> Vec<Value> {
     let mut all: Vec<Value> = s
         .problems
@@ -90,13 +90,15 @@ fn problems(s: &Settings) -> Vec<Value> {
         .map(|p| json!({"key": p.key, "file": person_path(&p.file), "error": p.message}))
         .collect();
     let (value, source) = s.resolve(&schema::ROUTES);
-    if let Err(error) = ca_llm::route::Router::parse(&value) {
-        let file = match source {
-            Source::User(f) | Source::Project(f) => person_path(&f),
-            _ => String::new(),
-        };
-        all.push(json!({"key": schema::ROUTES.key, "file": file, "error": error}));
-    }
+    let file = match source {
+        Source::User(f) | Source::Project(f) => person_path(&f),
+        _ => String::new(),
+    };
+    let errors = match ca_llm::route::Router::parse(&value) {
+        Ok(r) => r.skipped().to_vec(),
+        Err(e) => vec![e],
+    };
+    all.extend(errors.into_iter().map(|error| json!({"key": schema::ROUTES.key, "file": file, "error": error})));
     all
 }
 

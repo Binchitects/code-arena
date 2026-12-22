@@ -2,10 +2,11 @@
 //!
 //! A request is of a kind (`Request::what`, and whether it follows tool results): the turn's first request of a step
 //! (`turn`), one after tool results (`followup`), the wrap-up, a summary, a plan's second reading, the memory note, a
-//! commit message. A route says, for a kind, any of: a `model` (as the gateway lists it, or `provider:model`), a
-//! `thinking` (`default`, `off`, `low`, … as `/thinking` takes it) and a `fallback` list of models asked in turn when
-//! the first fails (the gateway away, the model not there, a stall). A kind with no route is asked as the session
-//! has it, so nothing changes until someone writes a route.
+//! commit message; and by whom or when it is made: a review's reader (`review`), the session's own steps while the
+//! mode is plan (`plan`), a helper the model starts (`subagent`). A route says, for a kind, any of: a `model` (as the
+//! gateway lists it, or `provider:model`), a `thinking` (`default`, `off`, `low`, … as `/thinking` takes it) and a
+//! `fallback` list of models asked in turn when the first fails (the gateway away, the model not there, a stall). A
+//! kind with no route is asked as the session has it, so nothing changes until someone writes a route.
 //!
 //! A route is resolved where the request is built ([`Router::resolve`]), so that what the caller decides after it (a
 //! skip of the thinking, the room an answer is given) goes by what is sent. The gateway only asks the fallback.
@@ -27,7 +28,13 @@ pub const KINDS: &[(&str, &str)] = &[
     ("second-reading", "the second reading of a plan"),
     ("memory", "the note kept in memory after a turn"),
     ("commits", "a commit message"),
+    ("review", "a review's reader and its checker, and the sub-agent that checks a result"),
+    ("plan", "the session's own steps while the mode is plan"),
+    ("subagent", "a helper whose definition names no model"),
 ];
+
+/// The routes a step of an agent may take: a helper's own route stands in the place of all of them.
+const STEPS: &[&str] = &["turn", "followup", "wrapup"];
 
 /// What one kind is routed to. Each part is optional: what is not said stays as the session has it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -41,6 +48,8 @@ pub struct Route {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Router {
     routes: BTreeMap<String, Route>,
+    /// What was passed over as the setting was read, in words: the kinds this version does not know.
+    skipped: Vec<String>,
 }
 
 fn kind_of(request: &Request) -> Option<&'static str> {
@@ -50,17 +59,22 @@ fn kind_of(request: &Request) -> Option<&'static str> {
 
 impl Router {
     /// From the `agent.routes` setting: `{"summary": {"model": "m", "thinking": "off", "fallback": ["a"]}}`. An
-    /// unknown kind or a part of the wrong shape is an error that says which: a route that is silently dropped would
-    /// be one nobody knows is not there.
+    /// kind this version does not know (a later one's, a slip of the hand) is passed over alone and said in
+    /// [`Router::skipped`], so that the other routes hold. A part of the wrong shape is an error that says which: a
+    /// route that is silently dropped would be one nobody knows is not there.
     pub fn parse(value: &Value) -> Result<Self, String> {
-        let mut routes = BTreeMap::new();
+        let (mut routes, mut skipped) = (BTreeMap::new(), Vec::new());
         let Some(map) = value.as_object() else {
             return if value.is_null() { Ok(Self::default()) } else { Err("agent.routes is an object".into()) };
         };
         for (kind, v) in map {
             if !KINDS.iter().any(|(k, _)| k == kind) {
                 let known: Vec<&str> = KINDS.iter().map(|(k, _)| *k).collect();
-                return Err(format!("agent.routes: no kind \"{kind}\" (the kinds are {})", known.join(", ")));
+                skipped.push(format!(
+                    "agent.routes: no kind \"{kind}\" in this version, so it is passed over and the other routes hold (the kinds are {})",
+                    known.join(", ")
+                ));
+                continue;
             }
             let Some(o) = v.as_object() else {
                 return Err(format!("agent.routes.{kind} is an object with model, thinking, fallback"));
@@ -87,7 +101,12 @@ impl Router {
             }
             routes.insert(kind.clone(), route);
         }
-        Ok(Self { routes })
+        Ok(Self { routes, skipped })
+    }
+
+    /// The kinds passed over as the setting was read, each in words for the person.
+    pub fn skipped(&self) -> &[String] {
+        &self.skipped
     }
 
     pub fn is_empty(&self) -> bool {
@@ -119,7 +138,36 @@ impl Router {
             request.routed_from = Some(std::mem::replace(&mut request.model, m.clone()));
         }
         request.fallback.clone_from(&route.fallback);
+        // Planning goes on with the session's own model where the plan's cannot answer: it is asked last, and the
+        // models before it are not waited for through an outage.
+        if self.plans(request)
+            && let Some(own) = request.routed_from.clone()
+        {
+            if !request.fallback.contains(&own) {
+                request.fallback.push(own);
+            }
+            request.brief = true;
+        }
         route.thinking.clone()
+    }
+
+    /// Whether the request takes the `plan` route.
+    fn plans(&self, request: &Request) -> bool {
+        request.plan && kind_of(request).is_some_and(|k| STEPS.contains(&k)) && self.routes.contains_key("plan")
+    }
+
+    /// The routes of a helper at work: its steps take `own` (none: what they take today), and never the session's
+    /// `plan`.
+    pub fn for_helper(&mut self, own: Option<Route>) {
+        self.set("plan", None);
+        if let Some(route) = own {
+            for k in STEPS {
+                self.set(k, None);
+            }
+            // The wrap-up is a step of its own kind; one after tool results takes the turn's where it has none.
+            self.set("turn", Some(route.clone()));
+            self.set("wrapup", Some(route));
+        }
     }
 
     /// The routes of these kinds without their model: for an agent whose model was chosen for it.
@@ -139,6 +187,9 @@ impl Router {
 
     /// The route a request takes: a request after tool results takes `followup` where there is one, else its kind's.
     pub fn for_request(&self, request: &Request) -> Option<&Route> {
+        if self.plans(request) {
+            return self.routes.get("plan");
+        }
         let kind = kind_of(request)?;
         let followup = (kind == "turn" && request.after_tools).then(|| self.routes.get("followup")).flatten();
         followup.or_else(|| self.routes.get(kind))
@@ -237,7 +288,7 @@ pub fn show(router: &Router, session: &Thinking) -> String {
     }
     let mut lines: Vec<String> = router.all().map(|(k, r)| format!("{k}: {}", r.describe())).collect();
     // The kinds that ask the session's own conversation: the others send a prompt of their own.
-    let rereads = ["turn", "followup", "wrapup", "summary"]
+    let rereads = ["turn", "followup", "wrapup", "summary", "plan"]
         .iter()
         .any(|k| router.get(k).and_then(|r| r.thinking.as_ref()).is_some_and(|t| *t != Thinking::Off && t != session));
     if rereads {
@@ -288,13 +339,59 @@ mod tests {
 
     #[test]
     fn a_wrong_route_says_what_is_wrong() {
-        let e = Router::parse(&json!({"sumary": {}})).expect_err("a wrong route");
-        assert!(e.contains("no kind \"sumary\"") && e.contains("summary"), "{e}");
         let e = Router::parse(&json!({"summary": {"modle": "x"}})).expect_err("a wrong route");
         assert!(e.contains("no part \"modle\""), "{e}");
         assert!(Router::parse(&json!({"summary": {"model": 3}})).is_err());
         assert!(Router::parse(&json!({"summary": {"fallback": "x"}})).is_err());
         assert!(Router::parse(&json!([])).is_err());
+    }
+
+    #[test]
+    fn a_kind_not_known_is_passed_over_alone_and_said() {
+        let r = Router::parse(&json!({"sumary": {"model": 3}, "summary": {"model": "small"}})).expect("the rest holds");
+        assert_eq!(r.get("summary").and_then(|x| x.model.as_deref()), Some("small"));
+        assert_eq!(r.all().count(), 1);
+        let said = r.skipped();
+        assert!(said.len() == 1 && said[0].contains("no kind \"sumary\"") && said[0].contains("summary"), "{said:?}");
+        assert!(Router::parse(&json!({"summary": {}})).expect("parses").skipped().is_empty());
+    }
+
+    #[test]
+    fn a_step_in_plan_mode_takes_the_plans_route_and_ends_at_the_sessions_model() {
+        let r = Router::parse(&json!({"plan": {"model": "wise", "fallback": ["b"]}, "followup": {"model": "f"}}))
+            .expect("parses");
+        let plan = |what, after| Request { model: "mine".into(), plan: true, ..req(what, after) };
+        for mut ask in [plan("turn", false), plan("turn", true), plan("wrapup", false)] {
+            r.resolve(&mut ask);
+            assert_eq!((ask.model.as_str(), ask.routed_from.as_deref(), ask.brief), ("wise", Some("mine"), true));
+            assert_eq!(ask.fallback, ["b", "mine"]);
+        }
+        // What is not a step of the session's, and a step in another mode, are as they were.
+        let mut summary = plan("summary", false);
+        r.resolve(&mut summary);
+        assert_eq!((summary.model.as_str(), summary.brief), ("mine", false));
+        let mut acts = Request { model: "mine".into(), ..req("turn", true) };
+        r.resolve(&mut acts);
+        assert_eq!((acts.model.as_str(), acts.brief, acts.fallback.len()), ("f", false, 0));
+        // With no route for plan, a step in plan mode is asked as any other.
+        let none = Router::parse(&json!({"turn": {"model": "t"}})).expect("parses");
+        let mut ask = plan("turn", false);
+        none.resolve(&mut ask);
+        assert_eq!((ask.model.as_str(), ask.brief), ("t", false));
+    }
+
+    #[test]
+    fn a_helpers_own_route_stands_for_every_step_of_its_and_the_plans_never_does() {
+        let all = json!({"plan": {"model": "p"}, "turn": {"model": "t"}, "followup": {"model": "f"}, "summary": {"model": "s"}});
+        let mut r = Router::parse(&all).expect("parses");
+        r.for_helper(None);
+        assert_eq!(r.get("plan"), None);
+        assert_eq!(r.for_request(&req("turn", true)).and_then(|x| x.model.as_deref()), Some("f"));
+        r.for_helper(Some(Route { thinking: Some(Thinking::Off), ..Default::default() }));
+        for ask in [req("turn", false), req("turn", true), req("wrapup", false)] {
+            assert_eq!(r.for_request(&ask).map(Route::describe).as_deref(), Some("thinking off"));
+        }
+        assert_eq!(r.get("summary").and_then(|x| x.model.as_deref()), Some("s"));
     }
 
     #[test]

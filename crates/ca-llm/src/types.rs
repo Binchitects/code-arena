@@ -218,6 +218,11 @@ pub struct Request {
     /// The model the request had before a route gave it another: the one asked when the route's model has too small
     /// a window. Never sent.
     pub routed_from: Option<String>,
+    /// The session's step is made while its mode is plan: the router's `plan` kind. Never sent.
+    pub plan: bool,
+    /// A model before the last of those it may be asked of (`model`, then `fallback`) is a preference: any failure of
+    /// its passes to the next, it is not waited for through an outage, and it is left out for a while. Never sent.
+    pub brief: bool,
 }
 
 impl Request {
@@ -267,6 +272,13 @@ impl Usage {
         self.completion += other.completion;
         self.reasoning += other.reasoning;
     }
+}
+
+/// What some work's requests used, added up as each is answered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub usage: Usage,
+    pub requests: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

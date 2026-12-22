@@ -1568,6 +1568,8 @@ impl Agent {
             after_tools: self.history.last().is_some_and(|m| m.role == ca_llm::types::Role::Tool),
             fallback: Vec::new(),
             routed_from: None,
+            plan: false,
+            brief: false,
         }
     }
 

@@ -202,6 +202,7 @@ pub fn request(model: &str, turn: &Turn) -> Request {
         after_tools: false,
         fallback: Vec::new(),
         routed_from: None,
+        ..Default::default()
     }
 }
 
