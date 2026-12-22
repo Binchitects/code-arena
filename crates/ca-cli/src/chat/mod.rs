@@ -3,6 +3,7 @@
 
 mod editor;
 pub(crate) mod history;
+mod review;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -361,6 +362,8 @@ fn help() -> &'static str {
                       CONDITION says how it is checked; until met unless --steps N --minutes N --tokens N give limits
                       (only those given count; --until-met drops them)\n\
 /commit [yes|no]      commits of the working tree's changes, grouped and written by the model; yes makes them\n\
+/review [BASE]        a reviewer reads the changes not committed yet (or this branch over BASE) and says what is wrong,\n\
+                      the worst first with path:line; it only reads, Ctrl+C stops it\n\
 /loop [EVERY [--edits] PROMPT | stop N]  run PROMPT every 30m (2h, 1d) as a background sub-agent while the session is open\n\
 /hooks [trust]        the hooks that run; trust runs the project's own\n\
 /rate up|down [REASON] [words]  rate the last answer (a down one's REASON: wrong, incomplete, too_long, unsafe,
@@ -535,6 +538,30 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             };
             ui::out(&format!("{}\n", o.text));
             shell_output = Some(format!("I ran `{cmd}` myself:\n{}", o.text));
+            continue;
+        }
+        if !carry_on && let Some(base) = trimmed.strip_prefix("/review").filter(|r| r.is_empty() || r.starts_with(' '))
+        {
+            let mut typed = Editor::default();
+            let (skip, live) = (p.agent.skip.clone(), p.agent.policy.live().cloned());
+            let working = Working {
+                ui,
+                pending: &pending,
+                skip: &skip,
+                inbox: &inbox,
+                typed: &mut typed,
+                after_turn: &mut after_turn,
+                mode: live.as_deref(),
+            };
+            let found = review::run(base, &mut p, ui, &mut Keys { keys: &mut keys, secret: &secret }, working).await;
+            shell_output = [shell_output.take(), found].into_iter().flatten().reduce(|a, b| format!("{a}\n\n{b}"));
+            // What was typed meanwhile goes on: a line sent is the next message, one half written waits in the prompt.
+            let left: Vec<String> = inbox.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+            if !left.is_empty() {
+                first = Some(left.join("\n"));
+            } else if !typed.text().is_empty() {
+                ed.set(&typed.text());
+            }
             continue;
         }
         if !carry_on && trimmed.starts_with('/') && command(trimmed, &mut p, app, ui, &mut session_usage).await? {
@@ -764,6 +791,29 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     // The sessions the MCP servers keep are ended (HTTP's DELETE), two seconds at most.
     crate::servers::close(&p.servers, Duration::from_secs(2)).await;
     Ok(0)
+}
+
+/// The keys of this terminal while something runs beside the prompt (a review, a skill's sub-agent).
+struct Keys<'a> {
+    keys: &'a mut mpsc::UnboundedReceiver<Event>,
+    secret: &'a Secret,
+}
+
+impl Keys<'_> {
+    /// Waits for `work` with the keys reaching what a turn's do; `None`: Ctrl+C stopped it.
+    async fn while_working<T>(&mut self, work: impl Future<Output = T>, mut working: Working<'_>) -> Option<T> {
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                done = &mut work => return Some(done),
+                Some(ev) = self.keys.recv() => {
+                    if !password_key(self.secret, &ev) && working.key(ev) {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// What a key pressed while the agent works (a turn, or the goal's check after it) reaches.

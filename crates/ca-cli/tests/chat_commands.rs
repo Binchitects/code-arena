@@ -1,0 +1,162 @@
+//! The terminal chat's own commands, as a person runs them: in a terminal of their own, against a scripted model.
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+const FINDINGS: &str = r#"{"verdict": "comments", "summary": "One thing.", "findings": [{"path": "a.txt", "line": 1, "severity": "warning", "title": "Wrong-number", "why": "It was one."}]}"#;
+
+/// Answers a review with its findings (after `slow`), and any other request with words; keeps every request.
+struct Model {
+    seen: Arc<Mutex<Vec<Value>>>,
+    slow: Duration,
+}
+
+impl Respond for Model {
+    fn respond(&self, r: &Request) -> ResponseTemplate {
+        let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+        let text = body.to_string();
+        let reviewing = text.contains("# You review code changes") || text.contains("# You check a code review");
+        self.seen.lock().expect("seen").push(body);
+        let says = if reviewing { format!("```json\n{FINDINGS}\n```") } else { "Noted-by-the-model.".into() };
+        let event = json!({"choices": [{"delta": {"content": says}, "finish_reason": "stop"}]});
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+            .set_delay(if reviewing { self.slow } else { Duration::ZERO })
+    }
+}
+
+async fn model(slow: Duration) -> (MockServer, Arc<Mutex<Vec<Value>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/chat/completions")).respond_with(Model { seen: seen.clone(), slow }).mount(&server).await;
+    Mock::given(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "qwen"}]})))
+        .mount(&server)
+        .await;
+    (server, seen)
+}
+
+/// A chat in a terminal: what it showed so far, and its keys.
+struct Chat {
+    pty: ca_pty::Pty,
+    keys: Box<dyn Write + Send>,
+    rx: std::sync::mpsc::Receiver<String>,
+    shown: String,
+}
+
+impl Chat {
+    fn start(home: &Path, folder: &Path, gateway: &MockServer, first: &str) -> Chat {
+        let config = home.join("config");
+        std::fs::create_dir_all(&config).expect("config");
+        let settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "tools.sandbox": "off",
+            "memory.autoCapture": false});
+        std::fs::write(config.join("settings.json"), settings.to_string()).expect("settings");
+        let env: Vec<(String, String)> = [
+            ("CODE_ARENA_HOME", home.display().to_string()),
+            ("NO_COLOR", "1".into()),
+            ("NO_PROXY", "127.0.0.1,localhost".into()),
+            ("ARENA_URL", "http://127.0.0.1:9".into()),
+            ("ARENA_API_KEY", "sk-test-only".into()),
+            ("ARENA_PROJECT", "p-test".into()),
+            ("ARENA_GATEWAY_URL", gateway.uri()),
+            ("ARENA_MODEL", "qwen".into()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let args: Vec<String> = vec!["chat".into(), first.into(), "-C".into(), folder.display().to_string()];
+        let program = Path::new(env!("CARGO_BIN_EXE_code-arena"));
+        let others = &["ARENA_MCP_URL", "CODE_ARENA_MODE"];
+        let pty = ca_pty::Pty::spawn_without(program, &args, folder, &env, others, 160, 40).expect("pty");
+        let mut reader = pty.reader().expect("reader");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(String::from_utf8_lossy(&buf[..n]).into_owned()).is_err() {
+                    break;
+                }
+            }
+        });
+        let keys = pty.writer().expect("writer");
+        Chat { pty, keys, rx, shown: String::new() }
+    }
+
+    fn press(&mut self, keys: &[u8]) {
+        self.keys.write_all(keys).and_then(|()| self.keys.flush()).expect("typed");
+    }
+
+    /// Waits until `is` holds of what is shown, 90 s at most.
+    fn until(&mut self, what: &str, is: impl Fn(&str) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while !is(&self.shown) {
+            assert!(Instant::now() < deadline, "{what}: {}", self.shown);
+            if let Ok(part) = self.rx.recv_timeout(Duration::from_millis(100)) {
+                self.shown.push_str(&part);
+            }
+        }
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let o = std::process::Command::new("git").args(args).current_dir(dir).output().expect("git");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+fn repository() -> tempfile::TempDir {
+    let d = tempfile::tempdir().expect("folder");
+    git(d.path(), &["init", "-q", "-b", "main"]);
+    git(d.path(), &["config", "user.email", "t@example.com"]);
+    git(d.path(), &["config", "user.name", "T"]);
+    std::fs::write(d.path().join("a.txt"), "one\n").expect("write");
+    git(d.path(), &["add", "."]);
+    git(d.path(), &["commit", "-qm", "a"]);
+    std::fs::write(d.path().join("a.txt"), "two\n").expect("write");
+    d
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_shows_its_findings_and_the_model_reads_them_with_the_next_message() {
+    let (gateway, seen) = model(Duration::ZERO).await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), repository());
+    let mut chat = Chat::start(home.path(), folder.path(), &gateway, "/review");
+    chat.until("the finding", |s| s.contains("a.txt:1") && s.contains("Wrong-number") && s.contains("which to fix"));
+    {
+        let asked = seen.lock().expect("seen");
+        assert_eq!(asked.len(), 2, "the reviewer, then the checker");
+        let first = asked[0].to_string();
+        assert!(first.contains("+two"), "the changes are in its task: {first}");
+        for t in asked[0]["tools"].as_array().expect("tools") {
+            let name = t["function"]["name"].as_str().unwrap_or_default();
+            assert!(!["write_file", "edit_file", "run_shell"].contains(&name), "it only reads: {name}");
+        }
+    }
+    chat.press(b"fix the first\r");
+    chat.until("the answer", |s| s.contains("Noted-by-the-model."));
+    let last = seen.lock().expect("seen").iter().map(Value::to_string).find(|t| t.contains("fix the first"));
+    assert!(last.is_some_and(|t| t.contains("1. warning a.txt:1 Wrong-number")), "the findings go with it");
+    chat.pty.stop();
+}
+
+/// The key as a Unix terminal sends it; a Windows console makes an event of its own of it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_c_stops_a_review_and_the_chat_goes_on() {
+    let (gateway, seen) = model(Duration::from_secs(300)).await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), repository());
+    let mut chat = Chat::start(home.path(), folder.path(), &gateway, "/review");
+    let asked = seen.clone();
+    chat.until("the reviewer is asked", |_| !asked.lock().expect("seen").is_empty());
+    chat.press(b"\x03");
+    chat.until("stopped", |s| s.contains("The review was stopped."));
+    chat.press(b"hello\r");
+    chat.until("the chat goes on", |s| s.contains("Noted-by-the-model."));
+    chat.pty.stop();
+}
