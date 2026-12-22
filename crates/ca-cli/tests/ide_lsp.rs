@@ -150,3 +150,107 @@ async fn a_persons_own_server_is_listed_started_relayed_and_stopped_with_the_tru
     let log = until(page, |v| v["type"] == "lsp_log").await;
     assert_eq!((log["server"].as_str(), log["running"].as_bool()), (Some("echo"), Some(false)), "{log}");
 }
+
+/// A language server of a shell's: it answers initialize, and each question about references with one place, twice.
+const SERVER: &str = r#"
+send() { printf 'Content-Length: %s\r\n\r\n%s' "${#1}" "$1"; }
+while IFS= read -r line; do
+  line=$(printf '%s' "$line" | tr -d '\r')
+  case "$line" in
+    [Cc]ontent-Length:*) n=${line#*:} ;;
+    "")
+      body=$(head -c "$n")
+      case "$body" in
+        *'"initialize"'*) send '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}' ;;
+        *'"textDocument/references"'*)
+          id=$(printf '%s' "$body" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+          uri=$(printf '%s' "$body" | sed 's/.*"uri":"\([^"]*\)".*/\1/')
+          answer='{"jsonrpc":"2.0","id":"'"$id"'","result":[{"uri":"'"$uri"'","range":{"start":{"line":1,"character":12},"end":{"line":1,"character":14}}}]}'
+          send "$answer"
+          send "$answer"
+          send '{"jsonrpc":"2.0","method":"window/logMessage","params":{"type":4,"message":"answered"}}' ;;
+        *'"shutdown"'*) send '{"jsonrpc":"2.0","id":"codeArena/shutdown","result":null}' ;;
+        *'"exit"'*) exit 0 ;;
+      esac ;;
+  esac
+done
+"#;
+
+/// Asks the servers for references once, then ends; keeps what it was sent.
+struct Asks(std::sync::Arc<std::sync::Mutex<Vec<Value>>>);
+
+impl wiremock::Respond for Asks {
+    fn respond(&self, r: &wiremock::Request) -> wiremock::ResponseTemplate {
+        let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+        let asked = body["messages"].as_array().is_some_and(|m| m.iter().any(|m| m["role"] == "tool"));
+        self.0.lock().expect("seen").push(body);
+        let args = json!({"action": "references", "symbol": "go", "path": "a.rs", "line": 1}).to_string();
+        let event = if asked {
+            json!({"choices": [{"delta": {"content": "Found."}, "finish_reason": "stop"}]})
+        } else {
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function":
+                {"name": "code_nav", "arguments": args}}]}, "finish_reason": "tool_calls"}]})
+        };
+        wiremock::ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+    }
+}
+
+#[tokio::test]
+async fn the_agent_asks_the_windows_server_and_the_window_never_sees_its_question_or_the_answer() {
+    let gateway = wiremock::MockServer::start().await;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(Asks(seen.clone()))
+        .mount(&gateway)
+        .await;
+    let home = tempfile::tempdir().expect("home");
+    let folder = tempfile::tempdir().expect("folder");
+    let root = std::fs::canonicalize(folder.path()).expect("real");
+    std::fs::write(root.join("a.rs"), "fn go() {}\nfn main() { go() }\n").expect("write");
+    let script = home.path().join("server.sh");
+    std::fs::write(&script, SERVER).expect("script");
+    let settings = json!({
+        "mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false, "tools.sandbox": "off",
+        "memory.autoCapture": false,
+        "languageServers": {"fake": {"command": ["sh", script.display().to_string()], "languages": ["rust"]}},
+    });
+    std::fs::create_dir_all(home.path().join("config")).expect("config");
+    std::fs::write(home.path().join("config/settings.json"), settings.to_string()).expect("settings");
+    std::fs::write(home.path().join("config/credentials.json"), "{}").expect("credentials");
+    std::fs::create_dir_all(home.path().join("data")).expect("data");
+    let trust = json!({"folders": {root.display().to_string(): true}}).to_string();
+    std::fs::write(home.path().join("data/trust.json"), trust).expect("trust");
+    let (_child, mut page) = ide(home.path(), &root, &gateway.uri()).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+    say(page, json!({"type": "lsp_start", "server": "fake", "client": "w"})).await;
+    let s = until(page, |v| v["type"] == "lsp_state").await;
+    assert_eq!(s["state"], "running", "{s}");
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}});
+    say(page, json!({"type": "lsp_send", "server": "fake", "client": "w", "msg": init})).await;
+    until(page, |v| v["type"] == "lsp_msg" && v["msg"]["id"] == 1).await;
+
+    // An id of the driver's own is refused to the window.
+    let theirs =
+        json!({"jsonrpc": "2.0", "id": "codeArena/agent/1", "method": "textDocument/references", "params": {}});
+    say(page, json!({"type": "lsp_send", "server": "fake", "client": "w", "msg": theirs})).await;
+    let no = until(page, |v| v["type"] == "lsp_msg" && v["msg"]["id"] == "codeArena/agent/1").await;
+    assert_eq!(no["msg"]["error"]["code"], -32600, "{no}");
+
+    say(page, json!({"type": "send", "text": "who calls go?"})).await;
+    // All the server says comes in order: what it logs after its two answers is what the window gets of it.
+    let first = until(page, |v| v["type"] == "lsp_msg").await;
+    assert_eq!(first["msg"]["method"], "window/logMessage", "{first}");
+    until(page, |v| v["type"] == "turn_end").await;
+    let seen = seen.lock().expect("seen");
+    let before = seen[0]["tools"].as_array().expect("tools");
+    assert!(before.iter().all(|t| t["function"]["name"] != "code_nav"), "listed, not sent whole");
+    let answer = seen.iter().flat_map(|b| b["messages"].as_array().cloned().unwrap_or_default());
+    let answer = answer.filter(|m| m["role"] == "tool").map(|m| m["content"].to_string()).next().expect("a result");
+    assert!(
+        answer.contains("fake on go (a.rs:1): 1 reference.") && answer.contains("2:13 fn main() { go() }"),
+        "{answer}"
+    );
+}

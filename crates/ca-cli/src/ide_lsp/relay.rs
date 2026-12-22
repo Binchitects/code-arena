@@ -19,7 +19,9 @@ use ca_tools::sandbox::Sandbox;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
+use super::agent::{self, Asking, Busy};
 use super::catalog::{self, Found, Look, Versions};
+use super::shown::Shown;
 use super::uris::{Uris, file_uri};
 use crate::ide_ext::send;
 
@@ -243,15 +245,20 @@ impl Servers {
 
     /// What the diagnostics read of each server running, by id: none (and no wait) when none runs.
     pub fn watches(&self) -> Vec<Arc<Watch>> {
+        self.watches_named().into_iter().map(|(_, w)| w).collect()
+    }
+
+    /// The same, each with its server's id.
+    pub fn watches_named(&self) -> Vec<(String, Arc<Watch>)> {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut all: Vec<(&String, Arc<Watch>)> = inner
+        let mut all: Vec<(String, Arc<Watch>)> = inner
             .info
             .iter()
             .filter(|(_, i)| i.running.is_some())
-            .filter_map(|(id, i)| i.watch.clone().map(|w| (id, w)))
+            .filter_map(|(id, i)| i.watch.clone().map(|w| (id.clone(), w)))
             .collect();
-        all.sort_by(|a, b| a.0.cmp(b.0));
-        all.into_iter().map(|(_, w)| w).collect()
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
     }
 
     /// A watch taken for a running server, for a test that plays the server itself.
@@ -303,8 +310,13 @@ impl Servers {
 /// A request to a server that does not run, answered as the protocol answers a failed one; a notification goes
 /// nowhere.
 fn not_running(out: &broadcast::Sender<String>, id: &str, client: Option<&str>, msg: &Value) {
+    refused(out, id, client, msg, -32803, &format!("The language server {id} is not running."));
+}
+
+/// A window's request answered with an error in the server's place.
+fn refused(out: &broadcast::Sender<String>, id: &str, client: Option<&str>, msg: &Value, code: i64, why: &str) {
     if msg.get("method").is_some() && msg.get("id").is_some_and(|i| !i.is_null()) {
-        let error = json!({"code": -32803, "message": format!("The language server {id} is not running.")});
+        let error = json!({"code": code, "message": why});
         let reply = json!({"jsonrpc": "2.0", "id": msg["id"], "error": error});
         send(out, json!({"type": "lsp_msg", "server": id, "client": client, "msg": reply}));
     }
@@ -519,6 +531,14 @@ impl Worker {
         };
         if !msg.is_object() {
             return;
+        }
+        // The driver's own requests are told apart by their ids: the window may neither use one nor cancel one.
+        if agent::is_drivers(&msg["params"]["id"]) && msg["method"] == "$/cancelRequest" {
+            return;
+        }
+        if msg.get("method").is_some() && agent::is_drivers(&msg["id"]) {
+            let why = "Request ids that begin with codeArena/ are Code Arena's own.";
+            return refused(&self.out, &self.id, client.as_deref(), &msg, -32600, why);
         }
         run.watch.window_said(&msg);
         run.uris.to_server(&mut msg);
@@ -795,6 +815,10 @@ impl Reading {
                         self.shut_down.store(true, Ordering::SeqCst);
                         continue;
                     }
+                    if self.watch.asking.answered(&msg) {
+                        // The answer to a request of the agent's, however late: never the window's.
+                        continue;
+                    }
                     if self.stopping.load(Ordering::SeqCst) {
                         // What it says while it stops goes nowhere: its window is gone, or is being told.
                         continue;
@@ -839,16 +863,43 @@ pub struct Watch {
     gone: AtomicBool,
     state: Mutex<WatchState>,
     news: tokio::sync::Notify,
+    /// The agent's requests of the server.
+    pub asking: Asking,
+    /// What the server says it is still at.
+    pub busy: Busy,
 }
 
 #[derive(Default)]
 struct WatchState {
     /// Counts every publication: what was published before a call began is not its answer.
     seq: u64,
-    window: HashMap<String, i64>,
-    /// The documents the driver opened, with the version last sent, oldest first.
-    owned: VecDeque<(String, i64)>,
+    /// The documents the window has open: the version last sent, and its text.
+    window: HashMap<String, (i64, Shown)>,
+    /// The documents the driver opened, oldest first.
+    owned: VecDeque<Owned>,
     published: HashMap<String, Published>,
+}
+
+/// A document the driver opened in the server.
+struct Owned {
+    uri: String,
+    /// The version last sent.
+    version: i64,
+    /// The file as it was when that was read, where it is known.
+    stamp: Option<Stamp>,
+}
+
+/// A file's length and time of change: whether it is still as it was read.
+pub type Stamp = (u64, std::time::SystemTime);
+
+/// What the server knows of a file it was told of: what is published after `seq`, of `version` or a later one, is of
+/// this text.
+#[derive(Debug, Clone, Copy)]
+pub struct Told {
+    pub seq: u64,
+    pub version: Option<i64>,
+    /// Something was sent: the server looks at the file anew.
+    pub fresh: bool,
 }
 
 struct Published {
@@ -873,6 +924,8 @@ impl Watch {
         Watch {
             languages,
             uris,
+            asking: Asking::new(to.clone()),
+            busy: Busy::default(),
             to,
             ready,
             gone: AtomicBool::new(false),
@@ -898,6 +951,7 @@ impl Watch {
     /// The server ended: what waits for it is answered at once, with nothing.
     pub fn end(&self) {
         self.gone.store(true, Ordering::SeqCst);
+        self.asking.end();
         self.news.notify_waiters();
     }
 
@@ -910,14 +964,17 @@ impl Watch {
         let mut st = self.state();
         match method {
             "textDocument/didOpen" => {
-                st.window.insert(uri.to_string(), doc["version"].as_i64().unwrap_or(0));
-                if let Some(at) = st.owned.iter().position(|(u, _)| u == uri) {
+                let shown = Shown::new(doc["text"].as_str().unwrap_or(""));
+                st.window.insert(uri.to_string(), (doc["version"].as_i64().unwrap_or(0), shown));
+                if let Some(at) = st.owned.iter().position(|o| o.uri == uri) {
                     st.owned.remove(at);
                     self.close(uri);
                 }
             }
             "textDocument/didChange" => {
-                st.window.insert(uri.to_string(), doc["version"].as_i64().unwrap_or(0));
+                let open = st.window.entry(uri.to_string()).or_default();
+                open.0 = doc["version"].as_i64().unwrap_or(0);
+                open.1.changed(&msg["params"]["contentChanges"]);
             }
             "textDocument/didClose" => {
                 st.window.remove(uri);
@@ -929,6 +986,10 @@ impl Watch {
 
     /// A message of the server's, before its URIs are the window's: what it publishes.
     pub fn server_said(&self, msg: &Value) {
+        if msg["method"] == "$/progress" {
+            self.busy.said(&msg["params"]);
+            return;
+        }
         if msg["method"] != "textDocument/publishDiagnostics" {
             return;
         }
@@ -961,46 +1022,101 @@ impl Watch {
         if !self.ready() {
             return None;
         }
-        let (seq, version) = {
-            let mut st = self.state();
-            let seq = st.seq;
-            let server_uri = self.uris.server_uri(&key);
-            if st.window.contains_key(&key) {
-                let change = json!({"changes": [{"uri": server_uri, "type": 2}]});
-                let _ = self.to.send(Some(
-                    json!({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": change}),
-                ));
-                (seq, None)
-            } else if let Some(at) = st.owned.iter().position(|(u, _)| *u == key) {
-                let version = st.owned[at].1 + 1;
-                st.owned[at].1 = version;
-                let params = json!({"textDocument": {"uri": server_uri, "version": version}, "contentChanges": [{"text": text}]});
-                let _ =
-                    self.to.send(Some(json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": params})));
-                (seq, Some(version))
-            } else {
-                let doc = json!({"uri": server_uri, "languageId": language, "version": 1, "text": text});
-                let _ = self.to.send(Some(
-                    json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": doc}}),
-                ));
-                st.owned.push_back((key.clone(), 1));
-                while st.owned.len() > OWNED_MOST {
-                    if let Some((old, _)) = st.owned.pop_front() {
-                        st.published.remove(&old);
-                        self.close(&old);
-                    }
-                }
-                (seq, Some(1))
-            }
+        let told = match self.window_wrote(&key) {
+            Some(told) => told,
+            None => self.tell(&key, language, &text, None),
         };
-        let until = tokio::time::Instant::now() + limit;
+        self.published(&key, told.seq, told.version, tokio::time::Instant::now() + limit).await
+    }
+
+    /// The file is open in the window and was written on disk: the server is told that it changed there. None for a
+    /// file the window has not open.
+    fn window_wrote(&self, key: &str) -> Option<Told> {
+        let st = self.state();
+        st.window.contains_key(key).then(|| {
+            let change = json!({"changes": [{"uri": self.uris.server_uri(key), "type": 2}]});
+            let _ = self
+                .to
+                .send(Some(json!({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": change})));
+            Told { seq: st.seq, version: None, fresh: true }
+        })
+    }
+
+    /// The whole text of a file the window has not open, for the server: opened, or changed where the driver opened it
+    /// before. A file whose `stamp` is the one it was told with is as it was: nothing is sent.
+    pub fn tell(&self, key: &str, language: &str, text: &str, stamp: Option<Stamp>) -> Told {
+        let mut st = self.state();
+        let seq = st.seq;
+        let server_uri = self.uris.server_uri(key);
+        if let Some(o) = st.owned.iter_mut().find(|o| o.uri == key) {
+            if stamp.is_some() && o.stamp == stamp {
+                return Told { seq, version: Some(o.version), fresh: false };
+            }
+            o.version += 1;
+            o.stamp = stamp;
+            let version = o.version;
+            let params =
+                json!({"textDocument": {"uri": server_uri, "version": version}, "contentChanges": [{"text": text}]});
+            let _ = self.to.send(Some(json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": params})));
+            return Told { seq, version: Some(version), fresh: true };
+        }
+        let doc = json!({"uri": server_uri, "languageId": language, "version": 1, "text": text});
+        let _ = self
+            .to
+            .send(Some(json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": doc}})));
+        st.owned.push_back(Owned { uri: key.to_string(), version: 1, stamp });
+        while st.owned.len() > OWNED_MOST {
+            if let Some(old) = st.owned.pop_front() {
+                st.published.remove(&old.uri);
+                self.close(&old.uri);
+            }
+        }
+        Told { seq, version: Some(1), fresh: true }
+    }
+
+    /// The driver's documents in the server, each with its file and how that was when it was last read.
+    pub fn owned(&self) -> Vec<(String, PathBuf, Option<Stamp>)> {
+        let st = self.state();
+        st.owned.iter().filter_map(|o| Some((o.uri.clone(), self.uris.window_path(&o.uri)?, o.stamp))).collect()
+    }
+
+    /// A document of the driver's whose file is gone is closed.
+    pub fn forget(&self, key: &str) {
+        let mut st = self.state();
+        if let Some(at) = st.owned.iter().position(|o| o.uri == key) {
+            st.owned.remove(at);
+            st.published.remove(key);
+            self.close(key);
+        }
+    }
+
+    /// The full path a URI of the server's names: none for one that is no file's.
+    pub fn path(&self, uri: &str) -> Option<PathBuf> {
+        self.uris.window_path(&self.uris.window_uri(uri))
+    }
+
+    /// The version and the text of a document the window has open (the text none where it is not known any more);
+    /// none for one it has not.
+    pub fn open_in_window(&self, key: &str) -> Option<(i64, Option<String>)> {
+        let mut st = self.state();
+        st.window.get_mut(key).map(|(version, shown)| (*version, shown.text()))
+    }
+
+    /// What is published for a document after `seq` for `version` or a later one, waited for until `until`.
+    pub async fn published(
+        &self,
+        key: &str,
+        seq: u64,
+        version: Option<i64>,
+        until: tokio::time::Instant,
+    ) -> Option<Vec<Value>> {
         loop {
             let news = self.news.notified();
             tokio::pin!(news);
             news.as_mut().enable();
             {
                 let st = self.state();
-                if let Some(p) = st.published.get(&key)
+                if let Some(p) = st.published.get(key)
                     && p.seq > seq
                     && version.is_none_or(|v| p.version.is_none_or(|pv| pv >= v))
                 {
@@ -1011,5 +1127,27 @@ impl Watch {
                 return None;
             }
         }
+    }
+
+    /// The number of what is published for a document now: a later publication's is higher.
+    pub fn seq_of(&self, key: &str) -> u64 {
+        self.state().published.get(key).map_or(0, |p| p.seq)
+    }
+
+    /// The server's URI of a document's.
+    pub fn server_uri(&self, key: &str) -> String {
+        self.uris.server_uri(key)
+    }
+
+    /// What is published for a document now, whatever text of it that is of.
+    pub fn last_published(&self, key: &str) -> Option<Vec<Value>> {
+        self.state().published.get(key).map(|p| p.items.clone())
+    }
+
+    /// What is published for every file of the folder.
+    pub fn all_published(&self) -> Vec<(PathBuf, Vec<Value>)> {
+        let st = self.state();
+        let inside = st.published.iter().filter(|(uri, _)| uri.starts_with("file:///"));
+        inside.filter_map(|(uri, p)| Some((self.uris.window_path(uri)?, p.items.clone()))).collect()
     }
 }

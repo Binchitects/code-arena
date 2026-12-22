@@ -72,7 +72,7 @@ impl ca_tools::diagnostics::Diagnostics for Lsp {
 }
 
 /// The editor's language id of a file by its ending.
-fn language(file: &Path) -> String {
+pub fn language(file: &Path) -> String {
     match ca_tools::formatters::language_of(file) {
         "plaintext" => {
             let ext = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
