@@ -9,6 +9,7 @@ import {
   MOST_SENT,
   NO_LIMITS,
   type Upload,
+  attachmentsOf,
   base64,
   busy,
   limitsAfter,
@@ -43,6 +44,9 @@ listen((m) => {
   else if (m.type === "attach_progress" || m.type === "attached_file") setUploads(uploadsAfter(uploads(), m));
   else if (m.type === "refused" && taken && m.key === taken.key) {
     setUploads([...taken.uploads, ...uploads()]);
+    taken = undefined;
+  } else if ((m.type === "user" || m.type === "queued") && taken && attachmentsOf(m.attachments)?.some((a) => taken!.uploads.some((u) => u.id === a.id))) {
+    // Taken by the session: a command's key is the page's own, and a later refusal under it is of something else.
     taken = undefined;
   }
 });
