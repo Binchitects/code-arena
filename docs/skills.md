@@ -67,6 +67,8 @@ the instructions and all it read stay out of the session, so nothing of them is 
 
 - `agent`: the sub-agent to use, of `agents/NAME.md` or the built-in `explore`; without it, a general one.
 - `model`: its model. It wins over the sub-agent's own; `inherit`, or no key, leaves that one or the session's.
+  When it is away or not there, or its window is too small for the task, the session's model does the work, and this is
+  said.
 - `allowed-tools`: what it may use of the tools the sub-agent has, by Code Arena's names. It takes tools away and
   never gives one. With a pattern, `run_shell(git log*)`, any other command is refused before you are asked. It gives
   no permission: the mode and your rules ask as they do for any sub-agent. When none of the names is a tool the

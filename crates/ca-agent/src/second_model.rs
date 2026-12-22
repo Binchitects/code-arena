@@ -4,7 +4,8 @@
 //! A helper works in a context of its own, so it is sized for the window of the model that reads it, and where that
 //! model cannot answer the session's own takes the work over from where it stands. The session's own steps in plan
 //! mode keep the session's conversation: one that does not fit the plan's model is asked of the session's, so
-//! planning neither overflows a smaller window nor has the conversation summarized for it.
+//! planning neither overflows a smaller window nor has the conversation summarized for it. Nor is a conversation with
+//! pictures asked of a model that does not see them.
 
 use std::sync::Arc;
 
@@ -108,6 +109,14 @@ pub(crate) fn hold_back(
     *listed = hold;
 }
 
+/// Whether a task of `chars` characters takes more than half of what `window` has beside the instructions and the tools:
+/// too much to do the work in it.
+pub(crate) fn too_long(crew: &Crew, window: &Window, chars: usize) -> bool {
+    let (mut tools, mut listed) = (crew.tools.clone(), crew.deferred.clone());
+    hold_back(&mut tools, &mut listed, window, &crew.window);
+    window.tokens(chars) * 2 > window.room(prefix(crew, &tools, window))
+}
+
 /// How many characters of something to read (a diff) a helper's first message may hold: under half of what its window
 /// has beside the instructions and the tools, so that it can still read around it, and never over `most`.
 pub(crate) fn reading_room(crew: &Crew, helper: &Helper, most: usize) -> usize {
@@ -127,39 +136,80 @@ pub(crate) fn taken_over(task: &str, too_long: bool) -> String {
     said
 }
 
+/// What a turn knows of the routes of its own steps.
+#[derive(Default)]
+pub(crate) struct Steps {
+    /// Said once each: the plan's model is too small for the conversation, and a route's model does not see its pictures.
+    too_long_said: bool,
+    unseen_said: bool,
+    /// A route's model refused the pictures: the session's own is asked while the conversation has some.
+    pub refused_pictures: bool,
+}
+
 impl Agent {
-    /// The route of a turn's own request put on it: in plan mode the plan's, where it fits that model's window. Said
-    /// once a turn (`told`) where it does not. Gives the thinking the route names.
+    /// The route of a turn's own request put on it: in plan mode the plan's, where the conversation fits that model's
+    /// window. A model that does not see is not asked about a conversation with pictures: the session's own is, which
+    /// was shown them. Each is said once a turn. Gives the thinking the route names.
     pub(crate) fn route_step(
         &self,
         request: &mut Request,
-        told: &mut bool,
+        steps: &mut Steps,
         events: &mut dyn Events,
     ) -> Option<Thinking> {
         let router = &self.gateway.router;
-        request.plan = self.policy.mode() == crate::policy::Mode::Plan && router.get("plan").is_some();
-        if !request.plan {
-            return router.resolve(request);
-        }
-        let chars = context::request_chars("", &request.messages, &request.tools);
-        let holds = |model: &str| {
-            let Some((size, most)) = self.gateway.window_of(model).filter(|_| model != self.model) else { return true };
-            self.window.tokens(chars) <= Window::new(Some(size), most, None, 25).limit()
+        // Where the session's own model does not see either, no other is kept from its work for them.
+        let pictures = request.messages.iter().any(|m| !m.images.is_empty())
+            && self.gateway.sees_pictures(&self.model) != Some(false);
+        let blind = |model: &str| {
+            pictures
+                && model != self.model
+                && (steps.refused_pictures || self.gateway.sees_pictures(model) == Some(false))
         };
-        let mut planned = Request { model: self.model.clone(), what: request.what, plan: true, ..Default::default() };
-        router.resolve(&mut planned);
-        if holds(&planned.model) {
-            let thinking = router.resolve(request);
-            request.fallback.retain(|m| holds(m));
-            return thinking;
+        let mut unseen = None;
+        request.plan = self.policy.mode() == crate::policy::Mode::Plan && router.get("plan").is_some();
+        if request.plan {
+            let chars = context::request_chars("", &request.messages, &request.tools);
+            let holds = |model: &str| {
+                let window = self.gateway.window_of(model).filter(|_| model != self.model);
+                let Some((size, most)) = window else { return true };
+                self.window.tokens(chars) <= Window::new(Some(size), most, None, 25).limit()
+            };
+            let mut planned =
+                Request { model: self.model.clone(), what: request.what, plan: true, ..Default::default() };
+            router.resolve(&mut planned);
+            if !holds(&planned.model) {
+                if !std::mem::replace(&mut steps.too_long_said, true) {
+                    events.notice(&format!(
+                        "This conversation is longer than the window of {}, the model for planning: {} plans on.",
+                        planned.model, self.model
+                    ));
+                }
+            } else if blind(&planned.model) {
+                unseen = Some(planned.model);
+            } else {
+                let thinking = router.resolve(request);
+                request.fallback.retain(|m| holds(m) && !blind(m));
+                return thinking;
+            }
+            request.plan = false;
         }
-        if !std::mem::replace(told, true) {
+        let mut thinking = router.resolve(request);
+        if blind(&request.model)
+            && let Some(own) = request.routed_from.take()
+        {
+            unseen = Some(std::mem::replace(&mut request.model, own));
+            thinking = None;
+        }
+        // One that refused them was told of then.
+        if let Some(model) = unseen
+            && !steps.refused_pictures
+            && !std::mem::replace(&mut steps.unseen_said, true)
+        {
             events.notice(&format!(
-                "This conversation is longer than the window of {}, the model for planning: {} plans on.",
-                planned.model, self.model
+                "{model} does not see the pictures of this conversation: {} is asked instead.",
+                self.model
             ));
         }
-        request.plan = false;
-        router.resolve(request)
+        thinking
     }
 }
