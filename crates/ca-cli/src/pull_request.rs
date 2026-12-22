@@ -206,6 +206,10 @@ fn programs(list: &str) -> Vec<String> {
                 || (k.starts_with("remote.") && matches!(last, "uploadpack" | "receivepack" | "vcs" | "proxy"))
                 || (k.starts_with("http.") && (last.starts_with("ssl") || last.starts_with("proxy")))
                 || (k.starts_with("protocol.") && last == "allow")
+                // Not of the way there, but run by a fetch or a push all the same.
+                || matches!(k.as_str(), "core.alternaterefscommand" | "gc.recentobjectshook")
+                // A hook that newer versions of git read from the settings: `core.hooksPath` does not turn it off.
+                || (k.starts_with("hook.") && last == "command")
         })
         .collect();
     found.sort();
@@ -214,20 +218,25 @@ fn programs(list: &str) -> Vec<String> {
 }
 
 /// The person's own ssh command, or ssh, told to ask nothing (a program that is not ssh is not told so: it would not
-/// know the option).
-fn ssh(own: Option<&str>) -> String {
-    let own = own.map(str::trim).filter(|c| !c.is_empty()).unwrap_or("ssh");
+/// know the option). None: the person has no command but names a program (`GIT_SSH`, as for PuTTY's), which git takes
+/// only where no command is given.
+fn ssh(own: Option<&str>, names_program: bool) -> Option<String> {
+    let own = own.map(str::trim).filter(|c| !c.is_empty());
+    if own.is_none() && names_program {
+        return None;
+    }
+    let own = own.unwrap_or("ssh");
     let program = own.split_whitespace().next().unwrap_or("").trim_matches(['"', '\'']);
-    match program.rsplit(['/', '\\']).next() {
+    Some(match program.rsplit(['/', '\\']).next() {
         Some("ssh" | "ssh.exe") => format!("{own} -o BatchMode=yes"),
         _ => own.to_string(),
-    }
+    })
 }
 
 impl Place {
     /// Git run here with these settings over the repository's own.
     fn run(&self, config: &[String], args: &[&str], limit: Duration) -> Result<Ran, No> {
-        self.run_over(config, args, limit, "ssh -o BatchMode=yes")
+        self.run_over(config, args, limit, Some("ssh -o BatchMode=yes"))
     }
 
     /// The same for what reaches a remote: through the ssh the person set up for it (a key of its own for this
@@ -237,10 +246,14 @@ impl Place {
             Ok(c) => Some(c),
             Err(_) => self.ask(how, &["config", "--get", "core.sshCommand"])?,
         };
-        self.run_over(config, args, limit, &ssh(own.as_deref()))
+        let program = std::env::var_os("GIT_SSH").is_some_and(|p| !p.is_empty());
+        // Nothing is tidied up after a fetch: that takes long, and runs what the settings name for it.
+        let config: Vec<String> =
+            config.iter().cloned().chain(["gc.auto=0".into(), "maintenance.auto=false".into()]).collect();
+        self.run_over(&config, args, limit, ssh(own.as_deref(), program).as_deref())
     }
 
-    fn run_over(&self, config: &[String], args: &[&str], limit: Duration, ssh: &str) -> Result<Ran, No> {
+    fn run_over(&self, config: &[String], args: &[&str], limit: Duration, ssh: Option<&str>) -> Result<Ran, No> {
         let mut cmd = Command::new("git");
         cmd.arg("-C").arg(&self.dir);
         for c in config {
@@ -250,8 +263,11 @@ impl Place {
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_PAGER", "cat")
-            .env("GIT_SSH_COMMAND", ssh)
             .env_remove("ARENA_API_KEY");
+        match ssh {
+            Some(ssh) => cmd.env("GIT_SSH_COMMAND", ssh),
+            None => cmd.env_remove("GIT_SSH_COMMAND"),
+        };
         own_group(&mut cmd);
         limited(cmd, None, limit, &self.stop, true).map_err(|h| match h {
             Halt::Stopped => No::Stopped,
@@ -355,7 +371,9 @@ impl Place {
         let Some(branch) = full.strip_prefix("refs/heads/").map(str::to_string) else {
             return no("No branch is checked out.");
         };
-        let head = self.ask(&reading, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
+        // Its name alone: in a clone that lacks a part of its objects, reading the commit could fetch it, before it is
+        // known whether a remote may be reached here.
+        let head = self.ask(&reading, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
         let Some(head) = head.filter(|h| is_commit(h)) else {
             return no(format!("The branch {} has no commit yet.", visible(&branch)));
         };
@@ -389,6 +407,13 @@ impl Place {
             }
         };
         let (forge, host) = found?;
+        if !hooks_run(&how.writing()?) && self.brought(&how, &secret)? {
+            return no(format!(
+                "Git's settings here send the remote {} to a repository inside this folder ({}), whose hooks would run. /pr does that only in a folder you trust: trust it in the Code Arena window, or push yourself.",
+                visible(&remote),
+                shown(&secret)
+            ));
+        }
         if let Some(d) = self.ask(&how, &["symbolic-ref", "--quiet", &format!("refs/remotes/{remote}/HEAD")])?
             && d.strip_prefix(&format!("refs/remotes/{remote}/")) == Some(branch.as_str())
         {
@@ -410,6 +435,15 @@ impl Place {
             host,
             path: at.path,
         })
+    }
+
+    /// Whether an address is a repository that lies in this one or in the project: what came with the folder.
+    fn brought(&self, how: &How, address: &str) -> Result<bool, No> {
+        let file = url::Url::parse(address).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
+        let top = self.ask(how, &["rev-parse", "--show-toplevel"])?.map_or_else(|| self.dir.clone(), PathBuf::from);
+        // Git reads a relative one from the repository's top.
+        let Ok(at) = std::fs::canonicalize(top.join(file.unwrap_or_else(|| address.into()))) else { return Ok(false) };
+        Ok([&top, &self.root].into_iter().filter_map(|d| std::fs::canonicalize(d).ok()).any(|d| at.starts_with(d)))
     }
 
     /// Whether the repository has a hook of its own before a push that will not run (the folder is not trusted).
@@ -684,12 +718,17 @@ impl Place {
         let new = New { title: &p.text.title, body: &p.text.body, draft: p.draft };
         let made = match forge.create(&f.base, &f.target, &f.head, &l.branch, &new) {
             Ok(made) => made,
+            Err(Refused::Stopped) => {
+                return no(format!(
+                    "Stopped while it was being opened. The branch {} is on {} now, and the {} may be open: /pr shows it if it is.",
+                    visible(&l.branch),
+                    visible(&l.remote),
+                    l.forge.request()
+                ));
+            }
             Err(e) => {
                 // It may be there all the same: an answer lost on its way, or one opened meanwhile.
-                let there = (e != Refused::Stopped)
-                    .then(|| forge.open_request(&f.base, &f.head, &l.branch).ok().flatten())
-                    .flatten();
-                match there {
+                match forge.open_request(&f.base, &f.head, &l.branch).ok().flatten() {
                     Some(r) => r,
                     None => {
                         let mut said = format!(

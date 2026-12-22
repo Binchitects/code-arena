@@ -56,6 +56,7 @@ const ALLOWED: &[(&str, &str)] = &[
     // A pull request opened from the chat looks for it there too, and goes through the ssh the person set up for git.
     ("ca-cli/src/pull_request.rs", "std::env::var_os(\"PATH\")"),
     ("ca-cli/src/pull_request.rs", "std::env::var(\"GIT_SSH_COMMAND\")"),
+    ("ca-cli/src/pull_request.rs", "std::env::var_os(\"GIT_SSH\")"),
     // A test's own: the stand-in for that program goes before the system's.
     ("ca-cli/tests/pull_request.rs", "std::env::var_os(\"PATH\")"),
     // A schedule's idle condition asks the login manager about the session the person is in.

@@ -398,9 +398,54 @@ fn the_terminal_runs_no_program_that_the_repositorys_own_settings_name() {
         ),
         ["credential.https://x.helper", "http.sslverify", "remote.o.uploadpack"]
     );
-    assert_eq!(ssh(None), "ssh -o BatchMode=yes");
-    assert_eq!(ssh(Some("/usr/bin/ssh -i key")), "/usr/bin/ssh -i key -o BatchMode=yes");
-    assert_eq!(ssh(Some("plink")), "plink");
+    // Run by a fetch or a push without being a transport's: asked for an alternate's commits, before a collection,
+    // and the hooks that newer versions of git read from the settings, which no folder of hooks turns off.
+    assert_eq!(
+        programs("core.alternateRefsCommand\0gc.recentObjectsHook\0hook.x.command\0hook.x.event"),
+        ["core.alternaterefscommand", "gc.recentobjectshook", "hook.x.command"]
+    );
+    assert_eq!(ssh(None, false).as_deref(), Some("ssh -o BatchMode=yes"));
+    assert_eq!(ssh(Some("/usr/bin/ssh -i key"), true).as_deref(), Some("/usr/bin/ssh -i key -o BatchMode=yes"));
+    assert_eq!(ssh(Some("plink"), false).as_deref(), Some("plink"));
+    assert_eq!(ssh(None, true), None, "a program the person names is left to git");
+}
+
+#[test]
+fn a_repository_that_the_folder_itself_brings_is_no_remote_until_it_is_trusted() {
+    let w = World::new();
+    // Its hooks would run on the push, as programs of a folder nobody trusts.
+    let inside = w.work().join("kept/o/r.git");
+    std::fs::create_dir_all(&inside).expect("inside");
+    assert!(git(&inside, &["init", "-q", "--bare"]));
+    assert!(git(&w.work(), &["remote", "set-url", "origin", "https://code.ghe.com/o/r.git"]));
+    for base in [slashes(&w.work().join("kept")), "./kept".to_string()] {
+        let key = format!("url.{base}/.insteadOf");
+        assert!(git(&w.work(), &["config", &key, "https://code.ghe.com/"]));
+        let why = w.facts("").err().expect("refused");
+        assert!(why.contains("inside this folder") && why.contains("trust"), "{why}");
+        assert!(git(&w.work(), &["config", "--unset", &key]));
+    }
+    assert!(w.gh.calls().is_empty());
+}
+
+#[test]
+fn a_stop_while_it_is_being_opened_does_not_say_that_nothing_was_opened() {
+    let w = World::new();
+    let p = w.proposal("");
+    w.gh.hangs();
+    let place = w.place();
+    let (stop, bare) = (place.stop.clone(), w.bare("o"));
+    let asks = std::thread::spawn(move || {
+        // The branch is there: what runs now is the forge's program.
+        while git_says(&bare, &["for-each-ref", "refs/heads/feature"]).is_empty() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        stop.ask();
+    });
+    let why = place.open(&p).expect_err("stopped").said();
+    asks.join().expect("joined");
+    assert!(why.contains("feature is on origin now") && why.contains("may be open"), "{why}");
 }
 
 #[cfg(unix)]
