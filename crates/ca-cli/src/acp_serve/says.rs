@@ -129,10 +129,17 @@ fn call_update(ws: &Workspace, id: &str, name: &str, subject: &str, arguments: &
     v
 }
 
-/// A file as text (`Some(None)`: there is none), when it is small enough to compare.
+/// Whether the file at `path`, where every link was followed, may hold secrets: what it has is then never read for a
+/// diff, which the editor would show and may keep with its thread.
+fn secret(path: &std::path::Path) -> bool {
+    holds_secrets(&path.to_string_lossy())
+}
+
+/// A file as text (`Some(None)`: there is none), when it is small enough to compare. Only a plain file is opened: a
+/// pipe would hold the turn until somebody wrote to it.
 fn file_text(path: &std::path::Path) -> Option<Option<String>> {
     match std::fs::metadata(path) {
-        Ok(m) if m.len() > MOST_DIFF => None,
+        Ok(m) if !m.is_file() || m.len() > MOST_DIFF => None,
         Ok(_) => String::from_utf8(std::fs::read(path).ok()?).ok().map(Some),
         Err(_) => Some(None),
     }
@@ -210,6 +217,7 @@ impl Events for Says {
     fn tool_start(&mut self, call: &Call<'_>) {
         if kind_of(call.name) == "edit"
             && let Some(p) = place(&self.workspace, call.arguments)
+            && !secret(&p)
             && let Some(text) = file_text(&p)
         {
             self.before.insert(call.id.to_string(), (p, text));
@@ -302,7 +310,7 @@ fn proposed(ws: &Workspace, q: &Question<'_>) -> Vec<Value> {
         "write_file" => {
             let Some(new) = a["content"].as_str() else { return vec![] };
             // Text put after what the file has: only it is shown.
-            if a["append"] == true || holds_secrets(q.subject) {
+            if a["append"] == true || holds_secrets(q.subject) || secret(&path) {
                 return vec![diff_part(&path, None, new)];
             }
             file_text(&path).map(|old| vec![diff_part(&path, old.as_deref(), new)]).unwrap_or_default()
@@ -468,6 +476,81 @@ mod tests {
         let edits = json!([{"old_string": "a", "new_string": "b"}, {"old_string": "c", "new_string": "d"}]);
         assert_eq!(old_of("edit_file", json!({"path": "a.txt", "edits": edits})), [json!("a"), json!("c")]);
         assert!(old_of("run_shell", json!({"command": "ls"})).is_empty());
+    }
+
+    /// What is written, kept to be read back once the writing is over.
+    #[derive(Clone, Default)]
+    struct Written(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Written {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("lock").extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sub_agents_question_is_about_a_call_the_editor_is_told_of_and_its_line_is_closed() {
+        let d = tempfile::tempdir().expect("temp");
+        let written = Written::default();
+        let (out, mut over) = Out::new(written.clone());
+        let asks = Asks::new(To { out: out.clone(), session: Arc::new(OnceLock::from("s".to_string())) });
+        let _ = asks.workspace.set(Arc::new(Workspace::open(d.path(), &[]).expect("ws")));
+        let args = json!({"command": "ls"});
+        let q = Question {
+            tool: "run_shell",
+            subject: "ls",
+            title: "Run this command?",
+            arguments: &args,
+            always: None,
+            risk: None,
+            timeless: false,
+            background: false,
+            withdrawn: None,
+        };
+        for (n, (option, answer)) in [("yes", Answer::Yes), ("no", Answer::No)].into_iter().enumerate() {
+            let said = json!({"outcome": {"outcome": "selected", "optionId": option}});
+            let (got, ()) = tokio::join!(asks.ask(&q), async { out.answered(&json!(n), Ok(said)) });
+            assert_eq!(got, Some(answer));
+        }
+        out.end();
+        over.recv().await;
+        let text = String::from_utf8(written.0.lock().expect("lock").clone()).expect("text");
+        let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).expect("JSON")).collect();
+        let states: Vec<(&str, &str)> = lines
+            .iter()
+            .map(|l| if l["id"].is_null() { &l["params"]["update"] } else { &l["params"]["toolCall"] })
+            .map(|c| (c["toolCallId"].as_str().unwrap_or(""), c["status"].as_str().unwrap_or("")))
+            .collect();
+        let (one, two) = ("ask-1", "ask-2");
+        assert_eq!(
+            states,
+            [
+                (one, "pending"),
+                (one, "pending"),
+                (one, "completed"),
+                (two, "pending"),
+                (two, "pending"),
+                (two, "failed")
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_that_may_hold_secrets_and_a_pipe_are_not_read_for_a_diff() {
+        let d = tempfile::tempdir().expect("temp");
+        std::fs::write(d.path().join(".env"), "KEY=1").expect("write");
+        std::os::unix::fs::symlink(d.path().join(".env"), d.path().join("plain.txt")).expect("link");
+        nix::unistd::mkfifo(&d.path().join("pipe"), nix::sys::stat::Mode::S_IRWXU).expect("mkfifo");
+        let ws = Workspace::open(d.path(), &[]).expect("ws");
+        let real = place(&ws, &json!({"path": "plain.txt"})).expect("inside");
+        assert!(secret(&real), "{}", real.display());
+        assert_eq!(file_text(&d.path().join("pipe")), None);
+        assert_eq!(file_text(d.path()), None);
     }
 
     #[test]
