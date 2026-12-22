@@ -2546,6 +2546,14 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         goals.persist(Some(agent.gateway.retry_delay));
     }
     agent.tools.push(Arc::new(ca_agent::goal::GoalCheckTool { book: goals.clone() }));
+    // A decision that is the person's, asked of them: only where a person sits at the session.
+    if o.interactive && !bench && app.settings.bool(&schema::QUESTIONS) {
+        agent.tools.push(Arc::new(ca_agent::ask_person::AskPerson {
+            approver: agent.approver.clone(),
+            goals: goals.clone(),
+            hooks: agent.hooks.clone(),
+        }));
+    }
     // Sub-agents: the task tool, starting from the session as it is at each turn.
     let crew: Arc<Mutex<Option<ca_agent::task::Crew>>> = Arc::new(Mutex::new(None));
     agent.tools.push(Arc::new(ca_agent::task::TaskTool::new(crew.clone())));
@@ -2668,12 +2676,14 @@ fn own_tool_names(app: &App, root: &std::path::Path, memory: &Arc<ca_memory::Mem
     // Kept for its own only where it is offered: a server of that name is skipped otherwise.
     let web = ca_tools::web::offered(app.settings.string(&schema::WEB_FETCH).as_deref().unwrap_or("auto"), &[])
         .then(|| ca_tools::web::NAME.to_string());
+    let questions = app.settings.bool(&schema::QUESTIONS).then(|| ca_agent::ask_person::NAME.to_string());
     tools
         .iter()
         .map(|t| t.def().name)
         .filter(|n| project_memory || n != "remember_project")
         .chain(later.map(String::from))
         .chain(web)
+        .chain(questions)
         .collect()
 }
 

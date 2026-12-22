@@ -517,6 +517,16 @@ pub static PLAN_SECOND_READING: Setting = Setting {
     section: "Agent",
 };
 
+pub static QUESTIONS: Setting = Setting {
+    key: "agent.questions",
+    kind: Kind::Bool,
+    default: "true",
+    description: "The agent may ask you a question with options to pick from (the ask_person tool) when a decision is yours. You can always answer in your own words, or skip it. It never asks while a goal is worked on, nor where nobody can answer. Off: the tool is not offered. Read when a session starts.",
+    scope: Scope::User,
+    env: None,
+    section: "Agent",
+};
+
 // The backlog (the `backlog` tool): a task list kept with the project, shared with sub-agents.
 pub static BACKLOG_ENABLED: Setting = Setting {
     key: "backlog.enabled",
@@ -874,6 +884,7 @@ pub static ALL: &[&Setting] = &[
     &BUILTIN_SKILLS,
     &SKILLS_LIST_CHARS,
     &PLAN_SECOND_READING,
+    &QUESTIONS,
     &BACKLOG_ENABLED,
     &BACKLOG_LIST,
     &PLAN_FILE,
