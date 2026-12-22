@@ -55,6 +55,46 @@ What it does not cover:
 - Only the keys above can be locked. Hooks, other settings and the person's own files are not managed by it.
 - It does not stop other programs on the computer, and the sandbox's own limits (see the sandbox notes) stay.
 
+## Command rules
+
+`permissions.deny` with a rule on `run_shell` (`run_shell(rm *)`) refuses a command in every mode. The rule is
+compared with each command the line is seen to run, not only with how the line begins. It sees through:
+
+- what starts another program: `env`, `timeout`, `nohup`, `nice`, `xargs`, `sudo`, `command`, `builtin`, `exec`,
+  `flock`, `time`, `watch`, `busybox` and others of their kind, one inside another, with their options; `find -exec`,
+  `fd -x`; `eval`, `trap`; git's own options before its subcommand (`git -C a push`);
+- variables set and redirects before the program (`A=1 rm x`, `>log rm x`), the shell's own words, loops, groups,
+  functions and `case` (`if true; then rm x; fi`, `(rm x)`), comments and here-documents beside it;
+- how the name is written: `r\m`, `"rm"`, `$'\x72m'`, `/bin/rm`, `RM`, `rm.exe`, cmd.exe's `r^m`;
+- what runs inside: `$(…)`, backticks, `<(…)`, the script of `sh -c`, `cmd /c`, `pwsh -Command` and `env -S`, and a
+  text given to a shell on the same line (`echo 'rm x' | sh`, `bash <<< 'rm x'`, a here-document).
+
+Words that only mention a command are left alone (`echo "rm x"`, `git rm x`, `grep -rn 'rm x' .`). A command nested
+more than 8 levels deep, or behind more than 32 such programs, is refused by any rule on `run_shell` that has a
+pattern: what it runs is not known.
+
+`permissions.allow` is not read this way. It passes a command only when every part of the line matches as it is
+written and nothing runs inside it, so `run_shell(npm test*)` does not pass `env npm test`.
+
+"Always for this session" on a command covers those that start with the same two words (`npm test`, `cargo build`).
+Where the words after those decide what is run, deleted or written, it covers only exactly that command, and the
+question says so: `find`, `xargs`, `env` and the like, `git -c`, `python -c` (any program given an option first, but
+for a few that only read, such as `ls` and `grep`), `rm`, `mv`, `cp`, `curl`, `sed`, `ssh`, `docker run` and others of
+their kind. It is not offered for a chain, a redirect, a script given to a shell, or a command longer than 300
+characters.
+
+What it does not cover:
+
+- A name made only as the line runs: `$X y`, `$(echo rm) y`, `eval "$(echo rm x)"`, `/bin/r? y`, `r{m,} y`, an alias,
+  PowerShell's `-EncodedCommand`.
+- What a program does itself: a script in a file (also one the line has just written), `make`, `npm run`,
+  `python -c "…"`, `awk`'s `system()`, a git alias or hook, `ssh host "…"`.
+- Another program with the same effect: `run_shell(rm *)` does not refuse `find . -delete`, `unlink x` or
+  PowerShell's `del x`.
+
+A deny rule keeps a mistake from happening; it does not hold back a program that means to get past it. The boundary is
+the sandbox (`tools.sandbox`): what a command cannot reach or write there, it cannot whatever its line says.
+
 ## Hook and plugin scripts
 
 - **A project's hooks** run only after you trust them (`/hooks` shows them, `/hooks trust` trusts them). What you
