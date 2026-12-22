@@ -69,6 +69,8 @@ struct Conn {
     live: Option<crate::LiveHeaders>,
     /// Who holds the tokens of the person's sign-in, for a server that takes one.
     sign_in: Option<Arc<dyn SignIn>>,
+    /// The last of them sent: a server may repeat it in what it says of a refusal.
+    sent: Mutex<Option<Secret>>,
     http: reqwest::Client,
     session: Mutex<Option<String>>,
     /// The revision agreed at `initialize`: `MCP-Protocol-Version` on every request after it.
@@ -127,6 +129,9 @@ impl Conn {
         let mut token = sign_in.token().await;
         let mut again = true;
         loop {
+            if let Ok(mut s) = self.sent.lock() {
+                s.clone_from(&token);
+            }
             let r = match &token {
                 Some(t) => make().bearer_auth(t.expose()),
                 None => make(),
@@ -229,6 +234,9 @@ impl Conn {
     }
 
     fn refusal(&self, status: u16, text: &str, had_session: bool, retry_after: Option<&str>) -> McpError {
+        // An error is shown and kept: the token it may repeat is not.
+        let sent = self.sent.lock().ok().and_then(|s| s.clone()).filter(|s| !s.expose().is_empty());
+        let text = &sent.map_or_else(|| text.to_string(), |s| text.replace(s.expose(), "…"));
         let body = serde_json::from_str::<Value>(text).ok();
         let rpc = body.as_ref().filter(|b| b.get("error").is_some_and(Value::is_object)).and_then(RpcError::of);
         match status {
@@ -299,6 +307,7 @@ impl HttpTransport {
             headers,
             live,
             sign_in: None,
+            sent: Mutex::default(),
             http: ca_net::client(ca)?,
             session: Mutex::new(None),
             version: Mutex::new(None),
