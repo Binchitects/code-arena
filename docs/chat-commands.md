@@ -19,6 +19,11 @@ findings, the worst first, each with its `path:line` and why it is a problem. It
 and the page. Nothing is changed: the findings go with your next message, so you can write "fix 1 and 3". Ctrl+C stops
 it, and the chat goes on.
 
+## `/pr [BASE] [draft|ready]`
+
+Sends this branch and opens a pull request (a merge request) for it through your own `gh` or `glab`, after it showed
+you what goes where and you said yes: see [pull-requests.md](pull-requests.md).
+
 ## `/export [FILE]` and `code-arena export`
 
 Writes the session to read or to share. In the chat, `/export` makes a Markdown file named after the session in the

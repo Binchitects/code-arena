@@ -150,6 +150,28 @@ a call: a client that does not know these lines passes over them and can still s
 
 There is no time limit, and the wait is counted in the turn's `wait_ms`, as a permission question's.
 
+## A pull request opened from the chat (`/pr`)
+
+What it does and asks is in `docs/pull-requests.md`. One is worked on at a time, also while a turn runs.
+
+- `pr_start{repo?, words?, base?, ready?, remote?}`, face to driver. `repo` is the repository's folder as the `git_`
+  messages name it (left out: the project's own). `words` are those typed after `/pr`; the other fields say the same.
+- `pr{id, repo, state, ...}`, driver to every face, and as `state.pr` for a face that joins, while one is worked on:
+  - `state: "preparing"`: the branch is read, the remote asked and the text written;
+  - `state: "question", proposal`: `{kind, forge, remote, address, branch, new_branch, base, repository, commit, commits,
+    total, draft, title, body, facts:[{name, text}]}`. `kind` is "pull request" or "merge request", `address` holds no
+    credential, `commits` is how many are sent. `facts` says all but the title and the body in words, in the order to
+    show them: a face needs no other field for its card. Said again when the title or the body changed;
+  - `state: "opening"`: the yes was given;
+  - its end: `"opened", url, number, said`, `"failed", error, kind?` (`kind: "not_trusted"`: the folder must be trusted
+    first) or `"closed", said` (a no, a stop, another session).
+- `pr_answer{id, yes, title?, body?}`, face to driver: `yes: true` opens it with the title and the body given, `yes:
+  false` leaves it. Without `yes` only the text changes. The first answer decides; one with another `id` changes nothing.
+- `pr_stop{}` stops what runs. While the question waits it is a no.
+
+The question and the end are also said as a `notice`. The question's has `card: "pr"`: a face that shows the card passes
+it over; one that knows nothing of this shows its words, which say how to answer by typing (`/pr yes`).
+
 ## Arena's tools for the editor's own agent (`can` holds "mcp")
 
 Off unless the client's hello says `"mcp"` in `can` (the VS Code extension does so only when its setting
