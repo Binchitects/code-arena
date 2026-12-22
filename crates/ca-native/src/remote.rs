@@ -114,6 +114,7 @@ const ASKED_BY_THE_PERSON: &[&str] = &[
     "queue_cancel",
     "queue_clear",
     "answer",
+    "question_answer",
     "skip",
     "stop",
     "job_stop",
@@ -708,6 +709,8 @@ mod tests {
         assert_eq!(toasts(), 1);
         take(ui, &down("task_run"), &send);
         assert_eq!(toasts(), 1);
+        // An answer to the agent's question, as one to a call's: the card stays, so it is said why.
+        assert!(ASKED_BY_THE_PERSON.contains(&"answer") && ASKED_BY_THE_PERSON.contains(&"question_answer"));
         // One the host's driver refused says it in the thread already.
         let by_the_driver = json!({"type": "refused", "of": "open", "reason": "Not now."});
         take(ui, &by_the_driver, &send);
