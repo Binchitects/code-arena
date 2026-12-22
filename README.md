@@ -123,7 +123,8 @@ text of a pull request, for `/pr`), `review`, `plan` and `subagent`; `/route` sh
 (`/route followup thinking=off`, `/route off`). On Arena's gateway `thinking: off` uses the same request shape as the 1.2 "skip thinking" path, so the server's prompt cache is expected to be kept (not measured
 live in 1.4.0). Any other level that differs from the session's changes what the model's template is told,
 so the server reads the whole prompt again. A sub-agent whose definition names a model keeps it over a `turn`,
-`followup`, `review` or `subagent` route.
+`followup`, `review` or `subagent` route. When that model cannot answer, the session's takes the work over, and this is
+said.
 
 Three kinds, new in 2.5, give a part of the work a model of its own; with none set, everything is asked as before:
 
@@ -136,7 +137,11 @@ Three kinds, new in 2.5, give a part of the work a model of its own; with none s
 A model of these kinds is a preference. When it is away, refused or gone, or its line is full, it is tried once more at
 most. Then its `fallback` and after that the session's model answer, this is said, and it is left alone for ten minutes.
 What a review or a helper reads is cut to the window of the model that reads it. A conversation longer than the plan
-model's window is not compacted for it: the session's model plans on, and a notice says so.
+model's window is not compacted for it: the session's model plans on, and a notice says so. A helper's task that would
+take more than half of what its model's window has free is done by the session's model.
+
+A model that does not see pictures is not asked about a conversation that has some, by a `turn`, `followup`, `wrapup` or
+`plan` route: the session's model is, where it sees, and the pictures stay in the conversation.
 
 Before 2.5 a kind the program does not know made it refuse the whole setting and use no routes at all. So if the same
 `settings.json` is also read by an older Code Arena, naming one of the three new kinds turns every route off there.

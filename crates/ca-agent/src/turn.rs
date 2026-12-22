@@ -785,9 +785,10 @@ impl Agent {
         let mut pressure = context::Pressure::default();
         // The engine thought on a skip's request all the same: the rest of the turn switches thinking off instead.
         let mut budget_ignored = false;
-        // The turn said that the model for planning is too small for the conversation; its changes were reviewed, and
-        // what was found was handed back (`review.afterTurn`, `review.handBack`): each once.
-        let (mut plan_model_told, mut reviewed, mut handed_back) = (false, false, false);
+        let mut routes = crate::second_model::Steps::default();
+        // The turn's changes were reviewed, and what was found was handed back (`review.afterTurn`,
+        // `review.handBack`): each once.
+        let (mut reviewed, mut handed_back) = (false, false);
         // Replies that were thinking and nothing else (no words, no call: what was thought is not kept), and whether
         // the next request is to act without thinking.
         let (mut thought_only, mut act_now) = (0usize, false);
@@ -859,7 +860,7 @@ impl Agent {
             let mut request = self.request(defs.clone(), stopping.then_some("none"));
             request.what = Some(if stopping { "wrapup" } else { "turn" });
             // The route first: a skip, and the switch for an engine that ignores the budget, have the last word.
-            match self.route_step(&mut request, &mut plan_model_told, events) {
+            match self.route_step(&mut request, &mut routes, events) {
                 Some(Thinking::Off) if budget_ignored => request.thinking = Thinking::Off,
                 Some(Thinking::Off) => self.without_thinking(&mut request),
                 Some(level) => request.thinking = level,
@@ -934,6 +935,23 @@ impl Agent {
                 }
             };
             let mut c = match answered {
+                // A route's model takes no pictures: the session's own may see them, so they stay in the conversation
+                // and it is asked (it was already, last, for a step of a plan).
+                Err(e)
+                    if e.refuses_pictures()
+                        && request.routed_from.is_some()
+                        && !request.plan
+                        && !routes.refused_pictures
+                        && self.gateway.sees_pictures(&self.model) != Some(false)
+                        && self.history.iter().any(|m| !m.images.is_empty()) =>
+                {
+                    routes.refused_pictures = true;
+                    events.notice(&format!(
+                        "{} refused the pictures ({e}): {} is asked instead.",
+                        request.model, self.model
+                    ));
+                    continue;
+                }
                 // The model or its server takes no pictures (nothing said so before), or not these: asked again once
                 // without them, each named as refused where it stood. With none left, it is not come to again.
                 Err(e) if e.refuses_pictures() && crate::pictures::drop_refused(&mut self.history) => {

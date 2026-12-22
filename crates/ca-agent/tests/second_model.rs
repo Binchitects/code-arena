@@ -255,3 +255,102 @@ async fn what_a_helper_wrote_before_its_work_was_taken_over_is_still_told() {
     let o = run(crew_of(&a), task(None)).await;
     assert!(!o.is_error && o.wrote.len() == 1, "{} {:?}", o.text, o.wrote);
 }
+
+/// What the server's list says of who sees pictures.
+fn sight(a: &ca_agent::Agent, models: &[(&str, bool)]) {
+    let list = |(id, vision): &(&str, bool)| ModelInfo { id: id.to_string(), vision: *vision, ..Default::default() };
+    a.gateway.with_levels(models.iter().map(list).collect());
+}
+
+fn pictures_in(seen: &Mutex<Vec<(String, Value)>>) -> Vec<bool> {
+    seen.lock().expect("lock").iter().map(|(_, b)| b["messages"].to_string().contains("image_url")).collect()
+}
+
+const PICTURE: &str = "data:image/png;base64,AA";
+
+#[tokio::test]
+async fn a_conversation_with_pictures_is_planned_by_the_sessions_model_where_the_plans_does_not_see() {
+    let d = tempfile::tempdir().expect("temp");
+    std::fs::write(d.path().join("a.txt"), "x\n").expect("write");
+    let (server, seen) = models(&[
+        ("wise", vec![Ok(say("I see no picture."))]),
+        ("m", vec![Ok(call(1, "read_file", json!({"path": "a.txt"}))), Ok(say("The plan."))]),
+    ])
+    .await;
+    let mut a = agent(&server, d.path(), file_tools(), Window::default(), Mode::Plan, "sys");
+    routed(&mut a, json!({"plan": {"model": "wise"}}));
+    sight(&a, &[("wise", false), ("m", true)]);
+    a.attached.images = vec![PICTURE.into()];
+    let mut said = Notices::default();
+    let out = a.turn("plan what it shows", &mut said).await.expect("turn");
+    assert_eq!(out.answer, "The plan.");
+    assert_eq!(asked(&seen), ["m", "m"]);
+    assert_eq!(pictures_in(&seen), [true, true]);
+    assert_eq!(said.0.iter().filter(|n| n.contains("wise") && n.contains("pictures")).count(), 1, "{:?}", said.0);
+}
+
+#[tokio::test]
+async fn a_routed_step_whose_model_takes_no_pictures_leaves_them_to_the_sessions_and_in_the_conversation() {
+    for known in [true, false] {
+        let d = tempfile::tempdir().expect("temp");
+        std::fs::write(d.path().join("a.txt"), "x\n").expect("write");
+        let read = || Ok(call(1, "read_file", json!({"path": "a.txt"})));
+        // Asked with a picture, the model of the steps after tool results refuses, as one that does not see does.
+        let (server, seen) =
+            models(&[("quick", vec![Err(413)]), ("m", vec![read(), read(), Ok(say("A red square."))])]).await;
+        let mut a = agent(&server, d.path(), file_tools(), Window::default(), Mode::Ask, "sys");
+        routed(&mut a, json!({"followup": {"model": "quick"}}));
+        if known {
+            sight(&a, &[("quick", false), ("m", true)]);
+        }
+        a.attached.images = vec![PICTURE.into()];
+        let out = a.turn("what does it show?", &mut Quiet).await.expect("turn");
+        assert_eq!(out.answer, "A red square.");
+        let all = if known { vec!["m", "m", "m"] } else { vec!["m", "quick", "m", "m"] };
+        assert_eq!(asked(&seen), all);
+        assert!(pictures_in(&seen).iter().all(|p| *p), "the picture stays in what the session's model reads");
+        assert!(a.history.iter().any(|m| !m.images.is_empty()), "and in the conversation");
+    }
+}
+
+#[tokio::test]
+async fn a_model_an_agents_definition_names_that_is_away_or_gone_leaves_the_work_to_the_sessions() {
+    for refusal in [Some(503), None] {
+        let d = tempfile::tempdir().expect("temp");
+        let (server, seen) =
+            models(&[("named", refusal.map(Err).into_iter().collect()), ("m", vec![Ok(say("Done."))])]).await;
+        let mut a = agent(&server, d.path(), file_tools(), Window::default(), Mode::Ask, "sys");
+        routed(&mut a, json!({}));
+        a.gateway.outage_wait = std::time::Duration::from_secs(3600);
+        let mut crew = crew_of(&a);
+        std::fs::create_dir_all(d.path().join("agents")).expect("mkdir");
+        std::fs::write(
+            d.path().join("agents/scout.md"),
+            "---\nname: scout\ndescription: s\nmodel: named\n---\nLook.\n",
+        )
+        .expect("write");
+        let sources = vec![ca_agent::library::Source { label: "yours".into(), dir: d.path().to_path_buf() }];
+        crew.library = Arc::new(ca_agent::library::load(&sources));
+        crew.sources = sources;
+        let run = run(crew, task(Some("scout")));
+        let o = tokio::time::timeout(std::time::Duration::from_secs(60), run).await.expect("not waited for an hour");
+        assert!(!o.is_error && o.text.contains("Done."), "{}", o.text);
+        assert_eq!(asked(&seen), ["named", "m"], "{refusal:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_task_too_long_for_the_helpers_model_is_done_by_the_sessions() {
+    let d = tempfile::tempdir().expect("temp");
+    let (server, seen) = models(&[("small", vec![Ok(say("Cut."))]), ("m", vec![Ok(say("Whole."))])]).await;
+    let session = Window::new(Some(200_000), None, Some(80), 25);
+    let mut a = agent(&server, d.path(), file_tools(), session, Mode::Ask, "sys");
+    routed(&mut a, json!({"subagent": {"model": "small"}}));
+    listed(&a, &[("small", 16_384), ("m", 200_000)]);
+    let mut args = task(None);
+    // What the files named in a message may take of the session's window, and more than the helper's whole one.
+    args["prompt"] = json!("a line of the file\n".repeat(4_000));
+    let o = run(crew_of(&a), args).await;
+    assert!(o.text.contains("Whole."), "{}", o.text);
+    assert_eq!(asked(&seen), ["m"]);
+}

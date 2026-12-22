@@ -663,11 +663,22 @@ impl TaskTool {
             (_, _, true) => &["review", "subagent"],
             _ => &["subagent"],
         };
-        let Helper { mut gateway, mut model, mut window, second } = second_model::helper(&crew, kinds);
-        if let Some(named) = &named {
-            window = second_model::window_of(&gateway, &crew, named);
-            model.clone_from(named);
+        let mut helper = second_model::helper(&crew, kinds);
+        if let Some(named) = named.as_ref().filter(|n| **n != crew.model) {
+            helper.window = second_model::window_of(&helper.gateway, &crew, named);
+            helper.model.clone_from(named);
+            // As with a route's: the session's model is there to go on with, so no outage of this one is waited through.
+            helper.second = true;
+            helper.gateway.outage_wait = Duration::ZERO;
         }
+        // What the task holds was sized for the session's window (a message's files): it is not cut for a smaller one. A
+        // review's is.
+        let chars = prompt.len() + with.section.len();
+        if helper.second && !review && second_model::too_long(&crew, &helper.window, chars) {
+            (crew.say)(format!("  ↳ {name}: the task is too long for {}: {} does it.", helper.model, crew.model));
+            helper = second_model::helper(&crew, &[]);
+        }
+        let Helper { mut gateway, model, window, second } = helper;
         second_model::hold_back(&mut tools, &mut deferred, &window, &crew.window);
         let edits = tools.iter().chain(deferred.iter()).any(|t| t.kind() != Kind::Read);
         // Team mode starts no more than its cap for the message.

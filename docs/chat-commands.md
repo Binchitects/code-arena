@@ -22,11 +22,6 @@ stops it, and the chat goes on.
 In the window's chat and in the page `/review WORDS` is a message to the agent itself: it looks through the changes not
 committed yet, with an eye to WORDS, and answers in the chat.
 
-## `/pr [BASE] [draft|ready]`
-
-Sends this branch and opens a pull request (a merge request) for it through your own `gh` or `glab`, after it showed
-you what goes where and you said yes: see [pull-requests.md](pull-requests.md).
-
 The model that reads is the session's, or the one the `review` kind of `agent.routes` names
 (`/route review model=NAME`). The Review view of the native window can pick another for its reviews ("Read by").
 
@@ -56,6 +51,11 @@ Two settings, both off until you turn them on in your own `settings.json`:
 - A `-p` run follows the settings too, as does each turn of a `--goal` run. The findings go to standard error (to
   `notice` lines with `--output stream-json`), so standard output has the agent's answer alone. With `--max-seconds` the
   review ends 5 seconds before the limit, so that the finished work is not lost.
+
+## `/pr [BASE] [draft|ready]`
+
+Sends this branch and opens a pull request (a merge request) for it through your own `gh` or `glab`, after it showed
+you what goes where and you said yes: see [pull-requests.md](pull-requests.md).
 
 ## `/export [FILE]` and `code-arena export`
 
