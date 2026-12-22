@@ -53,10 +53,14 @@ struct Chat {
 
 impl Chat {
     fn start(home: &Path, folder: &Path, gateway: &MockServer, first: &str) -> Chat {
-        let config = home.join("config");
-        std::fs::create_dir_all(&config).expect("config");
         let settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "tools.sandbox": "off",
             "memory.autoCapture": false});
+        Chat::start_with(home, folder, gateway, first, &settings)
+    }
+
+    fn start_with(home: &Path, folder: &Path, gateway: &MockServer, first: &str, settings: &Value) -> Chat {
+        let config = home.join("config");
+        std::fs::create_dir_all(&config).expect("config");
         std::fs::write(config.join("settings.json"), settings.to_string()).expect("settings");
         let env: Vec<(String, String)> = [
             ("CODE_ARENA_HOME", home.display().to_string()),
@@ -159,6 +163,34 @@ async fn ctrl_c_stops_a_review_and_the_chat_goes_on() {
     chat.press(b"hello\r");
     chat.until("the chat goes on", |s| s.contains("Noted-by-the-model."));
     chat.pty.stop();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_stopped_while_its_page_is_not_read_yet_is_kept_as_stopped() {
+    let (gateway, seen) = model(Duration::ZERO).await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let mut chat = Chat::start(home.path(), folder.path(), &gateway, "hello");
+    chat.until("the answer", |s| s.contains("Noted-by-the-model.") && s.contains("compacts"));
+    chat.pty.stop();
+    // A hook of web_fetch's that takes its time: the page is not read before it has ended.
+    let began = home.path().join("began");
+    let hook = json!({"type": "command", "command": format!("touch '{}'; sleep 60", began.display())});
+    let settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "tools.sandbox": "off",
+        "memory.autoCapture": false, "agent.mode": "yolo", "tools.webFetch": "native",
+        "hooks": {"PreToolUse": [{"matcher": "web_fetch", "hooks": [hook]}]}});
+    let mut chat = Chat::start_with(home.path(), folder.path(), &gateway, "read @https://docs.example/a", &settings);
+    chat.until("the hook runs", |_| began.exists());
+    chat.press(b"\x03");
+    chat.until("stopped", |s| s.contains("What was said is kept."));
+    chat.pty.stop();
+    assert_eq!(seen.lock().expect("seen").len(), 1, "the model was asked nothing more");
+    let store = ca_session::Store::open(&home.path().join("data").join("sessions.db")).expect("store");
+    let folder = folder.path().canonicalize().expect("folder");
+    let id = store.latest(&folder.display().to_string()).expect("read").expect("a session").id;
+    let page = store.page(&id, 9, None).expect("page");
+    let kept = page.messages.iter().find(|m| m.message.content.starts_with("read @https")).expect("kept");
+    assert_eq!(store.details(&id, 0).expect("details")[&kept.seq]["ended"], "stopped");
 }
 
 #[tokio::test(flavor = "multi_thread")]
