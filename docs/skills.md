@@ -110,7 +110,9 @@ how many went (`+3 more: skill{query}`). Skills with `disable-model-invocation` 
   the answer ends with its base directory and up to 10 of its files (two folders deep, sorted); `file` reads one of
   them by its path in the skill's folder (a path with `..` is refused).
 - `skill{query}`: the five skills (built-in ones too) that best fit the words, as `name: description`, ranked by the
-  stems they share with a skill's name (first), description and `when_to_use`. For when the note does not show one.
+  stems they share with a skill's name (first), description and `when_to_use`; a word that few skills hold counts for
+  more, and a tie goes to a skill that is not built in. It compares words, not meanings: a skill is found by the words
+  its description uses. For when the note does not show one.
 
 ## What is kept of a session's skills
 

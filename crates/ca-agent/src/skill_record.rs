@@ -271,25 +271,43 @@ fn stems(text: &str) -> Vec<String> {
 }
 
 /// The skills that best match `query` by the stems they share with its name (weight 3), description and
-/// `when_to_use`: at most `limit`, best first, a tie by name; only those that share something.
+/// `when_to_use`: at most `limit`, best first; only those that share something. A stem counts by how few of the skills
+/// hold it: sixty skills that all say "team" tell nothing apart, the one that says "feature" does. A tie goes to the
+/// skill that is not a built-in one (somebody wrote it for this work), then by name.
 pub fn rank<'a>(skills: &[&'a Skill], query: &str, limit: usize) -> Vec<&'a Skill> {
     let q = stems(query);
     if q.is_empty() {
         return Vec::new();
     }
-    let mut scored: Vec<(usize, &Skill)> = skills
+    let words: Vec<[Vec<String>; 3]> =
+        skills.iter().map(|k| [stems(&k.name), stems(&k.description), stems(&k.when_to_use)]).collect();
+    let weights: Vec<f64> = q
         .iter()
-        .map(|k| {
-            let (n, d, w) = (stems(&k.name), stems(&k.description), stems(&k.when_to_use));
-            let score: usize = q
+        .map(|s| {
+            let held = words.iter().filter(|w| w.iter().any(|part| part.contains(s))).count();
+            (1.0 + skills.len() as f64 / held.max(1) as f64).ln()
+        })
+        .collect();
+    let mut scored: Vec<(f64, &Skill)> = skills
+        .iter()
+        .zip(&words)
+        .map(|(k, [n, d, w])| {
+            let score = q
                 .iter()
-                .map(|s| 3 * usize::from(n.contains(s)) + usize::from(d.contains(s)) + usize::from(w.contains(s)))
+                .zip(&weights)
+                .map(|(s, weight)| {
+                    let places = 3 * u8::from(n.contains(s)) + u8::from(d.contains(s)) + u8::from(w.contains(s));
+                    f64::from(places) * weight
+                })
                 .sum();
             (score, *k)
         })
-        .filter(|(s, _)| *s > 0)
+        .filter(|(s, _)| *s > 0.0)
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    let built_in = |k: &Skill| k.source == crate::library::BUILT_IN;
+    scored.sort_by(|a, b| {
+        b.0.total_cmp(&a.0).then_with(|| built_in(a.1).cmp(&built_in(b.1))).then_with(|| a.1.name.cmp(&b.1.name))
+    });
     scored.into_iter().take(limit).map(|(_, k)| k).collect()
 }
 

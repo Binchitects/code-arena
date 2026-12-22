@@ -12,7 +12,7 @@ use ca_tools::{Context, Kind, Output, Tool};
 use serde_json::{Value, json};
 
 /// The label of the built-in skills' folder.
-const BUILT_IN: &str = "built in";
+pub(crate) const BUILT_IN: &str = "built in";
 
 /// Whose a file is, as `/commands` and `/skills` say it.
 #[derive(Debug, Clone, PartialEq, Eq)]

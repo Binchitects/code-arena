@@ -55,6 +55,9 @@ Sections used:
 - "Answer again" keeps the attached files of the question.
 - In the page: after a reload a question shows what you typed, not what the model was sent; a message that waited for a
   turn is no longer shown twice; and the thread stays at its end until you scroll away.
+- `skill{query}` finds the skill that fits when many others share common words with the search: a word that few skills
+  hold counts for more, and a tie goes to a skill that is not built in. The notes of 2.3.0 said that it searches by
+  meaning. That was wrong: it compares words.
 
 ### :boom: Breaking changes & Deprecations
 
