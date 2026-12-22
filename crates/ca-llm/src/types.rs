@@ -221,7 +221,7 @@ pub struct Request {
     /// The session's step is made while its mode is plan: the router's `plan` kind. Never sent.
     pub plan: bool,
     /// A model before the last of those it may be asked of (`model`, then `fallback`) is a preference: any failure of
-    /// its passes to the next, it is not waited for through an outage, and it is left out for a while. Never sent.
+    /// its passes to the next, it is tried once more at most and not waited for (an outage, a full line), and it is left out for a while. Never sent.
     pub brief: bool,
 }
 

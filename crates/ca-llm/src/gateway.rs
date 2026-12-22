@@ -116,6 +116,9 @@ pub struct Gateway {
     /// waited for, past the tries; zero:
     /// the tries alone, about a minute.
     pub outage_wait: Duration,
+    /// The steps asked by this gateway go to a model that is only a preference, with someone to go on without it (a
+    /// helper's route): each is [`Request::brief`], and the last model it may be asked of is not waited for either.
+    pub brief: bool,
     /// What `outage_wait` is for a run nobody watches (see [`Gateway::unattended`]).
     pub unattended_wait: Duration,
     /// [`Gateway::unattended`] was called.
@@ -177,6 +180,7 @@ impl Gateway {
             retries: RETRIES,
             retry_delay: Duration::from_secs(2),
             outage_wait: Duration::ZERO,
+            brief: false,
             unattended_wait: Duration::ZERO,
             nobody_watches: false,
             effort_refused: std::sync::Arc::default(),
@@ -560,6 +564,8 @@ impl Gateway {
     /// Where the request's own model had failed already, its failure is the answer, not the other's window: the
     /// caller is not to cut a conversation down for a model it was not built for.
     ///
+    /// A preference ([`Request::brief`]) is passed over whatever its failure, after one more try at most.
+    ///
     /// The router (`self.router`) is not applied here: whoever builds a request resolves it (`Router::resolve`).
     pub async fn complete(&self, request: &Request, sink: &mut dyn Sink) -> Result<Completion, LlmError> {
         if request.fallback.is_empty() && request.routed_from.is_none() {
@@ -569,19 +575,20 @@ impl Gateway {
             });
         }
         let own = request.routed_from.as_ref().unwrap_or(&request.model);
+        let brief = self.asks_briefly(request);
         let mut chain = vec![request.model.clone()];
         chain.extend(request.fallback.iter().cloned());
         let mut asked = request.clone();
         let mut at = 0;
         // A preference that lately did not answer is not asked again yet.
-        while request.brief && at + 1 < chain.len() && self.resting(&chain[at]) {
+        while brief && at + 1 < chain.len() && self.resting(&chain[at]) {
             at += 1;
         }
         let mut own_failed = None;
         loop {
             let model = chain[at].clone();
             asked.model.clone_from(&model);
-            asked.brief = request.brief && at + 1 < chain.len();
+            asked.brief = brief && at + 1 < chain.len();
             // No budget field goes to a provider: its model's thinking is switched off instead.
             if request.zero_thinking_budget {
                 asked.zero_thinking_budget = self.thinking_off_works(&model);
@@ -632,6 +639,12 @@ impl Gateway {
                 own_failed = Some(failed.error);
             }
         }
+    }
+
+    /// Whether a request's model is only a preference: one that does not answer is not waited for. What is asked on the
+    /// side (a summary) has its own way on.
+    fn asks_briefly(&self, request: &Request) -> bool {
+        request.brief || self.brief && matches!(request.what, Some("turn" | "wrapup"))
     }
 
     /// Whether the model is among those its server lists; `None` when the list cannot be had.
@@ -701,6 +714,9 @@ impl Gateway {
         } else {
             request.tools.iter().map(|t| t.name.clone()).collect()
         };
+        // One more try, for a passing slip: the next model is there to ask.
+        let brief = self.asks_briefly(request);
+        let retries = if brief { self.retries.min(1) } else { self.retries };
         let mut tries = 0;
         // The tries that count against `retries`: all of them, but those of an outage being waited through.
         let mut counted = 0;
@@ -712,6 +728,9 @@ impl Gateway {
         loop {
             let tried = std::time::Instant::now();
             match self.stream_once(&url, &auth, &body, &names, sink).await {
+                Err(Attempt::Busy { message, .. }) if brief => {
+                    return Err(Failed { error: LlmError::Away(message), another: Another::No });
+                }
                 Err(Attempt::Busy { message, again }) => {
                     // It answered: an outage after this one is waited for anew.
                     away = None;
@@ -760,7 +779,7 @@ impl Gateway {
                     // for every kind of outage and fails soon, as the run goes on without it.
                     let outage =
                         outage && !(side && (!self.nobody_watches || matches!(status, Some(408 | 429 | 500 | 529))));
-                    if outage && !request.brief && !self.outage_wait.is_zero() {
+                    if outage && !brief && !self.outage_wait.is_zero() {
                         let (since, planned) = away.get_or_insert((tokio::time::Instant::now(), Duration::ZERO));
                         // The waits, or the clock where the tries themselves took long.
                         let waited = since.elapsed().max(*planned);
@@ -781,17 +800,16 @@ impl Gateway {
                             self.outage_wait.as_secs()
                         ));
                     } else {
-                        if counted >= self.retries {
-                            let said = format!("{why}, and still after {} tries", self.retries);
+                        if counted >= retries {
+                            let said = format!("{why}, and still after {retries} tries");
                             // A wrong address or a missing --ca ends the run: waiting longer does not cure it.
                             let error = if lasting { LlmError::Refused(said) } else { LlmError::Away(said) };
                             return Err(Failed { error, another });
                         }
                         counted += 1;
                         sink.notice(&format!(
-                            "{why}: trying again in {} s ({counted} of {})",
-                            wait.as_secs_f64().ceil() as u64,
-                            self.retries
+                            "{why}: trying again in {} s ({counted} of {retries})",
+                            wait.as_secs_f64().ceil() as u64
                         ));
                     }
                     tries += 1;
@@ -3345,6 +3363,22 @@ mod tests {
         let asked = g.tally.as_ref().and_then(|t| t.lock().ok().map(|t| t.requests));
         assert_eq!(asked, Some(3), "the answers are counted, not the refusals");
         assert!(!g.resting("mine"));
+    }
+
+    #[tokio::test]
+    async fn a_preferred_model_is_tried_once_more_at_most_and_its_line_is_not_waited_in() {
+        let server = MockServer::start().await;
+        answers(&server, "away", ResponseTemplate::new(503), 2).await;
+        answers(&server, "full", refused(400, "full is busy: 2 answers wait for it. Try again in 300 seconds."), 1)
+            .await;
+        answers(&server, "mine", said("mine"), 2).await;
+        let g = gateway(&server);
+        for model in ["away", "full"] {
+            let mut ask = falling(model, "mine");
+            (ask.routed_from, ask.brief) = (Some("mine".into()), true);
+            let done = tokio::time::timeout(Duration::from_secs(60), g.complete(&ask, &mut Quiet)).await;
+            assert_eq!(done.expect("not waited for").expect("mine answers").message.content, "mine");
+        }
     }
 
     #[tokio::test]
