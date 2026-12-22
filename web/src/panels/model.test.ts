@@ -243,6 +243,7 @@ test("the skill name, the editable files and the plugin words", () => {
   assert.equal(partsOf({ name: "p", version: "1", description: "", parts: "3 commands", on: true, yours: true, project: false, servers: [], skills: [], commands: [], agents: [], hooks: [] }), "3 commands");
   assert.equal(serverState({ name: "n", title: "", url: "", state: "connected", tools: 1, error: null, next_try: null, protocol: null }), "Connected, 1 tool");
   assert.equal(serverState({ name: "n", title: "", url: "", state: "failed", tools: 0, error: "x", next_try: null, protocol: null }), "Failed");
+  assert.equal(serverState({ name: "n", title: "", url: "", state: "failed", tools: 0, error: "needs sign-in: run it", next_try: null, protocol: null, needs_sign_in: true }), "Needs sign-in");
   assert.deepEqual(waitingLines([{ event: "PostToolUse", command: "cargo fmt", from: "p" }]), ["PostToolUse: cargo fmt"]);
 });
 

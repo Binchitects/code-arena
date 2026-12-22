@@ -198,6 +198,13 @@ The extension's Projects, Sessions and Tools views (`docs/vscode-views.md`) ask 
 the areas' own documentation (`ide_sessions`, `ide_tools`, `ide_harness`, `ide_arena`). A driver that does not know one
 passes over it, so a client takes a list not answered in a few seconds for "this program does not send it".
 
+An item of `servers` whose person has to sign in (`docs/mcp-sign-in.md`) has `state: "failed"`, an `error` that names the
+command to run in a terminal, and `needs_sign_in: true`, which every other item leaves out. A client that knows the field
+may show the state as its own. No message signs in.
+
+`review_start{base, model?}` begins a review of the changes; `model`, optional, reads it in place of the one the settings
+name. `review{..., model}` says which one began it (null before a review).
+
 One field is added, optional: `state.project` and `status.project` = `{needed, held, current: {id, name} | null}`, said
 when the session is at rest. `needed`: signed in to Arena on an Arena that has projects; `held`: the next request would
 be refused for want of a project (Arena's models only: one of the person's own providers' needs none); `current`: the
