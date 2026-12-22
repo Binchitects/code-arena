@@ -197,6 +197,15 @@ pub(crate) fn drop_refused(history: &mut [ca_llm::Message]) -> bool {
     any
 }
 
+/// Whether two texts are one message, whatever each says of its pictures: shown, refused since, or gone.
+pub(crate) fn same_message(a: &str, b: &str) -> bool {
+    let bare = |t: &str| {
+        let t = t.replace(&format!("\n{REFUSED}"), "");
+        [SHOWN, REFUSED, GONE].iter().fold(t, |t, said| t.replace(said, ""))
+    };
+    a == b || bare(a) == bare(b)
+}
+
 /// A message's words where its pictures do not go with them (a summary's, a fresh start's).
 pub(crate) fn words_alone(text: &str) -> String {
     text.replace(SHOWN, GONE)

@@ -2650,19 +2650,25 @@ impl Agent {
         // Kept apart from the history: a compaction may have folded its message into a summary.
         let first = self.first_task.clone().filter(|f| !asked.iter().any(|a| a == f));
         // What the person said no to, in this turn: read before the history is cleared.
-        let denied = self.denied_calls(
-            (0..self.history.len())
-                .rev()
-                .find(|&i| self.is_persons(i) && asked.first().is_some_and(|a| *a == self.history[i].content))
-                .unwrap_or(0),
-        );
-        let mut earlier: Vec<(bool, bool, String)> = Vec::new();
-        let mut room = ASKED_CHARS;
-        // Where this turn's own message is: what the model said in the turns before it (a chat that went on for many)
-        // is kept as far as it is short, so a fresh start inside a late turn does not make it forget the whole talk.
+        // Where this turn's own message is (its words may say another thing of its pictures by now): what the model said
+        // in the turns before it (a chat that went on for many) is kept as far as it is short, so a fresh start inside
+        // a late turn does not make it forget the whole talk.
+        let same = crate::pictures::same_message;
         let turn_at = (0..self.history.len())
             .rev()
-            .find(|&i| self.is_persons(i) && asked.first().is_some_and(|a| *a == self.history[i].content));
+            .find(|&i| self.is_persons(i) && asked.first().is_some_and(|a| same(a, &self.history[i].content)));
+        let denied = self.denied_calls(turn_at.unwrap_or(0));
+        // And what they answered in it, which only a call's result holds (or the note of the fresh start before).
+        let answered: Vec<String> = self.history[turn_at.unwrap_or(0)..]
+            .iter()
+            .filter_map(|m| match m.role {
+                ca_llm::Role::Tool => m.content.strip_prefix(crate::ask_person::ANSWERED),
+                _ => m.content.strip_prefix(crate::persist::ANSWERED),
+            })
+            .map(str::to_string)
+            .collect();
+        let mut earlier: Vec<(bool, bool, String)> = Vec::new();
+        let mut room = ASKED_CHARS;
         for i in (0..self.history.len()).rev() {
             let summary = self.is_summary(i) && !self.is_opening(i);
             let content = &self.history[i].content;
@@ -2671,12 +2677,13 @@ impl Agent {
                 && !content.trim().is_empty()
                 && !self.notes.get(i).copied().unwrap_or(false);
             if !(summary || reply || self.is_persons(i))
-                || asked.iter().any(|a| a == content)
-                || first.as_ref() == Some(content)
+                || asked.iter().any(|a| same(a, content))
+                || first.as_ref().is_some_and(|f| same(f, content))
                 || (!summary && crate::goal::goes_on_goal(content))
             {
                 continue;
             }
+            let content = &crate::pictures::words_alone(content);
             let n = content.chars().count().min(room);
             if n == 0 {
                 continue;
@@ -2708,6 +2715,9 @@ impl Agent {
         self.note(crate::persist::afresh(why, advice, &files, &plan_text, &refused, self.gateway.is_unattended()));
         if !denied.is_empty() {
             self.note(crate::persist::denied(&denied));
+        }
+        if !answered.is_empty() {
+            self.note(format!("{}{}", crate::persist::ANSWERED, answered.join("\n")));
         }
     }
 
@@ -5323,6 +5333,35 @@ mod tests {
             "{cut}"
         );
         assert_eq!(std::fs::read_to_string(dir.path().join(".code-arena/task-1.md")).expect("kept"), task);
+    }
+
+    #[tokio::test]
+    async fn a_fresh_start_knows_the_turns_message_by_its_words_whatever_became_of_its_pictures_and_keeps_the_answers()
+    {
+        let (_server, mut a, _dir, _) = agent(vec![], Mode::Yolo).await;
+        let words = format!("make it like this{}", crate::pictures::SHOWN);
+        for refused in [false, true] {
+            let mut asked = Message::user(words.clone());
+            asked.images = vec!["data:image/png;base64,AA".into()];
+            a.history = vec![
+                Message::user("name the project"),
+                Message::assistant("It is called arena."),
+                asked,
+                Message::tool("c1", "The person answered.\nQ: Which store?\nA: SQLite"),
+            ];
+            a.notes = vec![false; 4];
+            if refused {
+                crate::pictures::drop_refused(&mut a.history);
+            }
+            for _ in 0..2 {
+                a.restart_context(&[crate::pictures::words_alone(&words)], &[], "why", "advice");
+            }
+            let said: Vec<&str> = a.history.iter().map(|m| m.content.as_str()).collect();
+            assert!(said.contains(&"It is called arena."), "{said:?}");
+            assert_eq!(said.iter().filter(|m| m.starts_with("make it like this")).count(), 1, "{said:?}");
+            assert!(!said.iter().any(|m| m.contains(crate::pictures::SHOWN)), "none is shown now: {said:?}");
+            assert!(said.iter().any(|m| m.contains("Q: Which store?\nA: SQLite")), "not asked again: {said:?}");
+        }
     }
 
     #[tokio::test]

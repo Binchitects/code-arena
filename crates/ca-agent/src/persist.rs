@@ -98,6 +98,10 @@ pub fn denied(calls: &[String]) -> String {
     )
 }
 
+/// How the note begins that says, after a fresh start, what the person answered in this turn (`ask_person`).
+pub const ANSWERED: &str =
+    "(Code Arena: the person answered your questions in this turn. Go by it, and do not ask it again.)\n";
+
 /// What is said of calls refused because nobody could ask: they wait for the person, and are not to be got round.
 fn refused_wait(nobody: bool) -> &'static str {
     if nobody {

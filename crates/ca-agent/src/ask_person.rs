@@ -81,6 +81,8 @@ pub struct Asking<'a> {
 
 /// What the model is told when the person skipped the questions.
 pub const SKIPPED: &str = "The person skipped it: choose what fits best and say what you assumed.";
+/// How a result with answers begins.
+pub(crate) const ANSWERED: &str = "The person answered.\n";
 const NOBODY: &str = "Nobody can be asked here: choose what fits best and say what you assumed.";
 const GOAL: &str =
     "A goal is being worked on, and nobody is waited for: choose what fits best, go on, and say what you assumed.";
@@ -241,8 +243,18 @@ pub fn result(questions: &[Ask], reply: &Reply) -> String {
         Reply::Answered(all) => {
             let lines: Vec<String> =
                 questions.iter().zip(all).map(|(q, s)| format!("Q: {}\nA: {}", q.question, answer_line(s))).collect();
-            format!("The person answered.\n{}", lines.join("\n"))
+            format!("{ANSWERED}{}", lines.join("\n"))
         }
+    }
+}
+
+/// What a call asks, on one line: the first question, and how many more.
+pub fn about(args: &Value) -> String {
+    let Ok(all) = read(args) else { return String::new() };
+    match all.as_slice() {
+        [] => String::new(),
+        [q] => q.question.clone(),
+        [q, rest @ ..] => format!("{} (and {} more)", q.question, rest.len()),
     }
 }
 
@@ -279,14 +291,8 @@ impl Tool for AskPerson {
         Kind::Read
     }
 
-    /// The first question, and how many more.
     fn subject(&self, args: &Value) -> String {
-        let Ok(all) = read(args) else { return String::new() };
-        match all.as_slice() {
-            [] => String::new(),
-            [q] => q.question.clone(),
-            [q, rest @ ..] => format!("{} (and {} more)", q.question, rest.len()),
-        }
+        about(args)
     }
 
     async fn run(&self, args: Value, _ctx: &Context) -> Output {
