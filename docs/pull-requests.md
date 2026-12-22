@@ -85,6 +85,8 @@ It says why, in words, when there is no remote; no branch is checked out; you ar
 to send; the branch on the remote has commits that are not here (pull first); one is open already (its link is shown);
 the program is missing or not signed in; or the remote pushes to several addresses at once.
 
+To have a request that is open already reviewed, see [review-requests.md](review-requests.md).
+
 ## Tested how
 
 With stand-in `gh` and `glab` programs and bare repositories on the same disk, not against a real forge.
