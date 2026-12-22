@@ -407,7 +407,7 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
           <Show when={liveLine(line(), turn(), callsNow())}>
             {(l) => (
               <span class="live" role="status">
-                <span class="spinner" aria-hidden="true" /> {l()}
+                <span class="spinner" aria-hidden="true" /> <span class="live-words">{l()}</span>
               </span>
             )}
           </Show>

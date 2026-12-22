@@ -10,8 +10,8 @@ export type Answer = { picked: string[]; text?: string };
 /** How a set of questions ended. */
 export type Closed = { answers: Answer[] } | { skipped: true } | { why: string };
 
-/** Why the questions are closed when the turn ends and nothing else said so. */
-export const TURN_ENDED = "No longer asked: the turn ended";
+/** Why the questions are closed when the turn ends and nothing else said so, in the session's own words. */
+export const TURN_ENDED = "the turn ended";
 
 const words = (v: unknown) => (typeof v === "string" ? v : "");
 const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x) => x && typeof x === "object") : []);
@@ -41,7 +41,7 @@ export function closedOf(m: Record<string, unknown>): Closed {
       })),
     };
   }
-  return { why: words(m.why) || "No longer asked" };
+  return { why: words(m.why) };
 }
 
 /** The answers as the card opens: nothing picked, nothing written. */
@@ -92,12 +92,28 @@ export function answerWords(a: Answer | undefined): string {
 export function closedRow(questions: Question[], c: Closed): { mark: "✓" | "⊘" | "ℹ"; said: string; what: string } {
   const heads = questions.map((q) => q.header || q.question).join(", ");
   if ("skipped" in c) return { mark: "⊘", said: "Skipped", what: heads };
-  if ("why" in c) return { mark: "ℹ", said: c.why, what: heads };
+  if ("why" in c) return { mark: "ℹ", said: c.why ? `No longer asked: ${c.why}` : "No longer asked", what: heads };
   const what = questions.map((q, i) => {
     const a = answerWords(c.answers[i]) || "no answer";
     return q.header ? `${q.header}: ${a}` : a;
   });
   return { mark: "✓", said: "Answered", what: what.join(" · ") };
+}
+
+/** What the person said, read from the result of the agent's `ask_person` call, for the call's own line: a thread read
+ * again has that line alone. In the native window's words (`said_of`, crates/ca-native/src/agent/ask_person.rs). */
+export function saidIn(result: string): string {
+  if (result.startsWith("The person skipped it")) return "Skipped";
+  const lines = result.split("\n");
+  const said: string[] = [];
+  for (let i = 0; i + 1 < lines.length; i++) {
+    // An answer comes right after its question: words of the person's that look like one are not taken for one.
+    if (!lines[i]!.startsWith("Q: ") || !lines[i + 1]!.startsWith("A: ")) continue;
+    const a = lines[++i]!.slice(3).replace("in their own words: ", "");
+    said.push(a.startsWith("(no answer") ? "no answer" : a);
+  }
+  const all = [...said.join(" · ")];
+  return all.length > 80 ? all.slice(0, 79).join("") + "…" : all.join("");
 }
 
 /** Whether a question that comes may take the keyboard: the page has it (inside an editor it is often in the file being

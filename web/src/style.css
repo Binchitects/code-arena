@@ -333,6 +333,8 @@ pre {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
+  text-align: start;
 }
 
 .chevron {
@@ -362,6 +364,18 @@ pre {
   align-items: center;
   gap: 6px;
   margin-left: 6px;
+  min-width: 0;
+}
+
+.tools-line .live .spinner {
+  flex: none;
+}
+
+/* What it runs may be long (a command, a question to the person): cut to the thread's width. */
+.live-words {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tools.pinned {
