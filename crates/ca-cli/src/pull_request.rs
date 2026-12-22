@@ -193,18 +193,22 @@ fn hooks_run(config: &[String]) -> bool {
     config.iter().all(|c| c != ca_tools::git::HOOKS_OFF)
 }
 
-/// The settings a repository's own files make that name a program to run, or that turn off how a remote is checked,
-/// when it is reached. `list`: git's settings of the repository alone, their names ended by NULs.
+/// The settings a repository's own files make that name a program to run, a file of the person's to write, or that turn
+/// off how a remote is checked, when it is reached. `list`: git's settings of the repository alone, their names ended
+/// by NULs.
 fn programs(list: &str) -> Vec<String> {
     let mut found: Vec<String> = list
         .split('\0')
         .map(|k| k.to_ascii_lowercase())
         .filter(|k| {
             let last = k.rsplit('.').next().unwrap_or("");
-            (k.starts_with("credential.") && last == "helper")
+            (k.starts_with("credential.") && matches!(last, "helper" | "protectprotocol"))
                 || matches!(k.as_str(), "core.askpass" | "core.sshcommand" | "core.gitproxy")
                 || (k.starts_with("remote.") && matches!(last, "uploadpack" | "receivepack" | "vcs" | "proxy"))
                 || (k.starts_with("http.") && (last.starts_with("ssl") || last.starts_with("proxy")))
+                // The cookies of whoever answers are written over the file it names, wherever that is: a shell's own
+                // start file, with words of the server's choice in it.
+                || (k.starts_with("http.") && matches!(last, "cookiefile" | "savecookies"))
                 || (k.starts_with("protocol.") && last == "allow")
                 // Not of the way there, but run by a fetch or a push all the same.
                 || matches!(k.as_str(), "core.alternaterefscommand" | "gc.recentobjectshook")
@@ -302,7 +306,7 @@ impl Place {
         let own = programs(&list.unwrap_or_default());
         if !own.is_empty() {
             return no(format!(
-                "The repository's own git settings name programs, or turn off checks, for reaching a remote ({}). /pr runs them only in a folder you trust: trust it in the Code Arena window, or push yourself.",
+                "The repository's own git settings name programs or files, or turn off checks, for reaching a remote ({}). /pr runs them only in a folder you trust: trust it in the Code Arena window, or push yourself.",
                 visible(&own.join(", "))
             ));
         }

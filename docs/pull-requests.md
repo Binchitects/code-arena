@@ -76,8 +76,8 @@ With several remotes it is the one the branch follows, else `origin`; when neith
 
 Git runs programs that a repository's own settings name, such as a credential helper or a hook. In the window a folder
 must be trusted before anything of this is done. In the terminal a folder that is not trusted is refused when its own
-settings name such a program or send the remote to a repository inside the folder, and its `pre-push` hook does not run,
-which the question says.
+settings name such a program, or a file to keep a server's cookies in, or send the remote to a repository inside the
+folder; and its `pre-push` hook does not run, which the question says.
 
 ## When it does nothing
 
