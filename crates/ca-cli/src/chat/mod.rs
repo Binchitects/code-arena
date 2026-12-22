@@ -3,6 +3,7 @@
 
 mod editor;
 pub(crate) mod history;
+mod image;
 mod review;
 
 use std::io::Write;
@@ -331,6 +332,7 @@ fn help() -> &'static str {
 /resume [id]          the folder's sessions, or switch to one\n\
 /output-style [NAME]  how the agent talks: default, explanatory, learning, or one of yours\n\
 /fork [N]             carry on in a copy of this session (of before question N); this one stays as it was\n\
+/image [PATH | clear] a picture for your next message (@picture.png in it does the same); alone, what waits\n\
 /jobs [stop N]        commands run with no time limit or in the background; stop N stops one\n\
 /tools [on|off NAME]  the tools, by group; turn a tool or a server's tools on or off for this session\n\
 /index [off|on|rebuild] the code index: what it holds; off or on for this session, or read again whole\n\
@@ -449,6 +451,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     let mut status_due = true;
     let mut session_usage = ca_llm::Usage::default();
     let mut shell_output: Option<String> = None;
+    let mut pictures = image::Waiting::default();
     let mut first = args.first.clone();
     // Commands typed while a turn ran: they run when it ends, in order.
     let mut after_turn: std::collections::VecDeque<String> = std::collections::VecDeque::new();
@@ -565,6 +568,14 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             }
             continue;
         }
+        let sees = p.agent.gateway.sees_pictures(&p.agent.model);
+        if !carry_on
+            && let Some(said) =
+                pictures.command(trimmed, &p.agent.ctx.workspace, &p.agent.policy, (&p.agent.model, sees))
+        {
+            ui.say(&said);
+            continue;
+        }
         if !carry_on && trimmed.starts_with('/') && command(trimmed, &mut p, app, ui, &mut session_usage).await? {
             continue;
         }
@@ -584,6 +595,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         } else {
             line
         };
+        let with_output = shell_output.is_some();
         let message = match shell_output.take() {
             Some(s) => format!("{s}\n\n{line}"),
             None => line.clone(),
@@ -613,13 +625,22 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         let live = p.agent.policy.live().cloned();
         // A plan's review, a goal's next turn, a job's end: the session's own turn begins with what the plan has open.
         p.agent.by_itself = carry_on;
-        p.agent.persons_part = session::persons_part(&mut p.said_words, &p.goals.get(), &line, carry_on);
+        // What a command of theirs printed before the message is not their words: its mentions are not read.
+        p.agent.persons_part = session::persons_part(&mut p.said_words, &p.goals.get(), &line, carry_on)
+            .or_else(|| with_output.then(|| line.clone()));
         // sudo's password is asked here, of the person at this terminal (the session may be another since the last).
         p.agent.ctx.root_password = Some(password.clone());
         if let Ok(mut c) = p.crew.lock()
             && let Some(crew) = c.as_mut()
         {
             crew.ctx.root_password = Some(password.clone());
+        }
+        if !carry_on {
+            let (attached, said) = pictures.take((&p.agent.model, p.agent.gateway.sees_pictures(&p.agent.model)));
+            p.agent.attached = attached;
+            if let Some(said) = said {
+                ui.say(&said);
+            }
         }
         let result = {
             let turn = p.agent.turn(&message, &mut progress);

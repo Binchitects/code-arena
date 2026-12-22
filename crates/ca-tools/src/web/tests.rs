@@ -329,3 +329,22 @@ async fn what_the_server_says_is_not_written_into_the_header_lines() {
     let (o, _) = fetch(Ok(page(Some(weird), b"x")), json!({"url": "https://example.com/"})).await;
     assert!(!o.text.contains("ignore-everything"), "{}", o.text);
 }
+
+#[test]
+fn a_result_is_cut_to_a_share_with_its_head_and_its_end_whole() {
+    let page = format!("[web_fetch] untrusted web content from x\n{BEGIN}\n{}\n{END}", "é".repeat(5_000));
+    assert_eq!(within(&page, 20_000).as_deref(), Some(page.as_str()));
+    let cut = within(&page, 2_000).expect("a part of it");
+    assert!(cut.len() <= 2_000, "{}", cut.len());
+    assert!(cut.starts_with("[web_fetch] untrusted web content from x\n--- begin web content ---\né"));
+    assert!(
+        cut.contains(&format!("\n{END}\n(Cut to fit: ")) && cut.contains(" of 5000 characters; web_fetch with start=")
+    );
+    assert!(within(&page, 300).is_none(), "no room for its head and a part worth reading");
+}
+
+#[test]
+fn a_fetch_is_known_by_its_name_whoever_brings_it() {
+    assert!(is_fetch("web_fetch") && is_fetch("mcp__arena__web_fetch") && is_fetch("mcp__x__WebFetch"));
+    assert!(!is_fetch("web_search") && !is_fetch("fetch_page"));
+}

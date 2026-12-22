@@ -83,6 +83,8 @@ pub struct ModelRow {
     pub tools: bool,
     pub thinking: bool,
     pub vision: bool,
+    /// Nothing says whether it sees pictures: it is sent them, and what it says of them is told.
+    pub vision_unsaid: bool,
     /// Whether it is loaded now (none: not said), and whether it is loaded when asked for.
     pub loaded: Option<bool>,
     pub on_request: bool,
@@ -102,6 +104,7 @@ impl ModelRow {
             tools: flag("tools", true),
             thinking: flag("thinking", true),
             vision: flag("vision", false),
+            vision_unsaid: flag("vision_unsaid", false),
             loaded: v["loaded"].as_bool(),
             on_request: flag("on_request", false),
             levels: v["levels"].as_array().map(|a| {
@@ -265,9 +268,12 @@ fn pending_of(list: &[(Picker, String)], which: Picker) -> Option<String> {
 }
 
 /// What a picker has in force, or what was chosen for it while a turn ran.
-/// Whether the session said the model sees pictures (one it did not describe does not, as the driver has it).
-pub fn sees(ui: Ui, model: &str) -> bool {
-    ui.state::<Pickers>().infos.with(|i| i.iter().any(|m| m.id == model && m.vision))
+/// Whether the model is sent pictures: the session said that it sees them, or that nothing says so. One it did not
+/// describe is taken as `undescribed`.
+pub fn sees(ui: Ui, model: &str, undescribed: bool) -> bool {
+    ui.state::<Pickers>()
+        .infos
+        .with(|i| i.iter().find(|m| m.id == model).map_or(undescribed, |m| m.vision || m.vision_unsaid))
 }
 
 fn current(ui: Ui, which: Picker) -> String {

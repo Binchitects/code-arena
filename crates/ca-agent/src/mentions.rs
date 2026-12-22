@@ -1,6 +1,7 @@
 //! `@files` in a message: `@src/parser.rs` sends the file with it, its lines numbered as read_file numbers them;
 //! `@src/parser.rs:40-60` (or `#L40-L60`) those lines with three around them; a folder its list; `@"a b.txt"` a
 //! name with spaces. Anything that is not a file the tools may read (`@Override`, an email address) stays as typed.
+//! A picture, `@sym:NAME` and `@https://…` are [`crate::mention_extras`]'s.
 
 use ca_workspace::Workspace;
 
@@ -21,6 +22,18 @@ pub struct Mention {
 /// The mentions in `text`, in order, each once.
 pub fn find(text: &str) -> Vec<Mention> {
     let mut out: Vec<Mention> = Vec::new();
+    for raw in raw(text) {
+        let m = parse(&raw);
+        if !out.contains(&m) {
+            out.push(m);
+        }
+    }
+    out
+}
+
+/// What is typed after each `@` that begins a mention, in order.
+pub(crate) fn raw(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
     while i < chars.len() {
@@ -51,10 +64,7 @@ pub fn find(text: &str) -> Vec<Mention> {
         if raw.is_empty() {
             continue;
         }
-        let m = parse(&raw);
-        if !out.contains(&m) {
-            out.push(m);
-        }
+        out.push(raw);
     }
     out
 }
@@ -106,6 +116,33 @@ pub fn attached(text: &str, ws: &Workspace) -> Vec<String> {
     expand(text, text, ws, (FILE_CHARS, MESSAGE_CHARS)).1
 }
 
+/// Lines `from` to `to` as read_file numbers them: whole lines, as many as the file's share holds, and where to read
+/// on when that is not all (`true`).
+pub(crate) fn numbered(lines: &[&str], from: usize, to: usize, file_chars: usize) -> (String, bool) {
+    let mut numbered = String::new();
+    let mut last = from.saturating_sub(1);
+    for (i, l) in lines.iter().enumerate().skip(from.saturating_sub(1)).take(to.saturating_sub(from.saturating_sub(1)))
+    {
+        // A line of a minified file is cut: it would be the whole file.
+        let l: String = l.chars().take(2_000).collect();
+        let line = format!("{:>6}\t{l}\n", i + 1);
+        if numbered.len() + line.len() > file_chars && !numbered.is_empty() {
+            break;
+        }
+        numbered.push_str(&line);
+        last = i + 1;
+    }
+    let cut = last < to;
+    if cut {
+        numbered.push_str(&format!(
+            "… lines {from}-{last} of {} shown; read on with read_file offset {}.\n",
+            lines.len(),
+            last + 1
+        ));
+    }
+    (numbered, cut)
+}
+
 /// The message with what goes with it, and the names of what went.
 fn expand(
     text: &str,
@@ -153,32 +190,8 @@ fn expand(
                 ),
                 None => (1, lines.len(), String::new()),
             };
-            // Whole lines, as many as the file's share holds; the rest is read on with read_file.
-            let mut numbered = String::new();
-            let mut last = from.saturating_sub(1);
-            for (i, l) in
-                lines.iter().enumerate().skip(from.saturating_sub(1)).take(to.saturating_sub(from.saturating_sub(1)))
-            {
-                // A line of a minified file is cut: it would be the whole file.
-                let l: String = l.chars().take(2_000).collect();
-                let line = format!("{:>6}\t{l}\n", i + 1);
-                if numbered.len() + line.len() > file_chars && !numbered.is_empty() {
-                    break;
-                }
-                numbered.push_str(&line);
-                last = i + 1;
-            }
-            let cut = last < to;
-            let note = if cut {
-                numbered.push_str(&format!(
-                    "… lines {from}-{last} of {} shown; read on with read_file offset {}.\n",
-                    lines.len(),
-                    last + 1
-                ));
-                String::new()
-            } else {
-                note
-            };
+            let (numbered, cut) = numbered(&lines, from, to, file_chars);
+            let note = if cut { String::new() } else { note };
             format!("<file path=\"{shown}\">\n{numbered}</file>{note}")
         } else {
             continue;

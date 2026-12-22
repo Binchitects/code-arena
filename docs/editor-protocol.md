@@ -99,6 +99,20 @@ person reads them (the first character of a file is line 1, column 1; the editor
 - A path is read from the folder's top as the page's "Changes to PATH" says it (the repository's root when the folder
   is inside one).
 
+## Attached files, pictures and mentions
+
+- `state.attach{arena, most_bytes, pictures?}`: with `arena: true` any file may be attached (Arena reads it). With
+  `pictures: true` (only without Arena) pictures alone may be: PNG, JPEG, GIF and WebP, known by their first bytes. With
+  neither, nothing is attached. `most_bytes` is the most one file may hold.
+- `attach{key, name, from? | data?}` gives a file by its path or its bytes in base64. It is answered with
+  `attached_file{key, id, name, size, kind, cut, content_type, thumb?}`, or `{key, error}` with words to show. The `id`s
+  go in `send{text, attachments:[id]}`. The messages are the same with Arena and without.
+- `model_info[]` says `vision` and, with `vision: false`, may say `vision_unsaid: true`: nothing tells whether the model
+  sees pictures, and it is sent them. A face warns that a model does not see only when both are false or missing.
+- `attached{q, labels}` names what the `@` mentions of question `q` sent from this machine: `src/a.rs:12-30`, `src/`, a
+  picture's path, the lines of a symbol. What could not be sent, and a picture refused by the provider, is a `notice`.
+- `symbols{q, limit}` lists the names for `@sym:`.
+
 ## Metrics (the Metrics view and the live line)
 
 - `metrics{key?, scope?, since?}` asks for the numbers of the session (the default), `scope: "project"` or `"all"`, from

@@ -7,13 +7,15 @@
 //! spaces), Escape closes the list. A range of lines typed after the name (`@cart:12-30`) is kept with the path
 //! chosen, and the lines are what is sent. A whole path (`/`, `~/`, `C:/`) lists that folder on this machine: a
 //! folder chosen goes in, a file is put in the box whole. Only what is typed opens the list: text put in the box
-//! by the rest of the window does not.
+//! by the rest of the window does not. After `@sym:` it lists the project's functions and types by name instead, each
+//! with its file and line; the one chosen is put as `@sym:Car.go `, and the session sends its lines.
 //!
 //! Under a question, a chip for each file, folder or range of lines its mentions sent with it, as the session
 //! says (`attached`); a chip opens its file.
 //!
 //! The session's messages: `files` (the project's, as Quick Open takes them), `folders{path, key}` →
-//! `folders{path, dir, parent, entries, more, error, key}`, and `attached{q, labels}` after a `user`.
+//! `folders{path, dir, parent, entries, more, error, key}`, `symbols{q, limit}` →
+//! `symbols{q, items, building}` (Quick Open's too), and `attached{q, labels}` after a `user`.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -251,6 +253,38 @@ pub fn folder_rows(listing: &Listing, begun: &str, pages: usize) -> (Vec<Entry>,
     (rows, total)
 }
 
+/// What a mention of a symbol begins with, after its `@`.
+const SYMBOL: &str = "sym:";
+
+/// The symbols the session found for a name, as rows.
+pub struct Symbols {
+    pub q: String,
+    pub rows: Vec<Entry>,
+    pub building: bool,
+}
+
+impl Symbols {
+    pub fn from_json(m: &Value) -> Symbols {
+        let mut seen = HashSet::new();
+        let rows = m["items"].as_array().into_iter().flatten().filter_map(|i| {
+            let s = |k: &str| i[k].as_str().unwrap_or("");
+            if s("name").is_empty() || s("kind") == "heading" {
+                return None;
+            }
+            let container = s("container");
+            let whole = if container.is_empty() { s("name").to_string() } else { format!("{container}.{}", s("name")) };
+            // Two of one name are one mention: the session lists where each is.
+            if !seen.insert(whole.clone()) {
+                return None;
+            }
+            let place = format!("{}:{}", s("path"), i["line"].as_u64().unwrap_or(1));
+            let row = Row::new(&whole, &place, Vec::new(), "", crate::palette::Pick::File(String::new()));
+            Some(Entry { row, folder: false, choice: Choice::Put(format!("{SYMBOL}{whole}")) })
+        });
+        Symbols { q: m["q"].as_str().unwrap_or("").to_string(), rows: rows.collect(), building: m["building"] == true }
+    }
+}
+
 /// "N of M matches" over the rows (empty: none to say).
 pub fn count_line(shown: usize, total: usize) -> String {
     match total {
@@ -283,6 +317,10 @@ pub struct Mentions {
     listing: RwSignal<Option<Rc<Listing>>>,
     asked: RwSignal<(String, String)>,
     next_key: RwSignal<u64>,
+    /// The symbols found last, and the name asked for whose answer has not come: one is asked at a time, the newest
+    /// once that answer is here.
+    symbols: RwSignal<Option<Rc<Symbols>>>,
+    symbol_asked: RwSignal<Option<String>>,
     /// What each question's mentions sent with it, by its number.
     attached: RwSignal<HashMap<u64, Rc<Vec<String>>>>,
     /// The session they are of: another's thread has none of them.
@@ -307,6 +345,8 @@ impl crate::ext::State for Mentions {
             listing: s.create_rw_signal(None),
             asked: s.create_rw_signal((String::new(), String::new())),
             next_key: s.create_rw_signal(1),
+            symbols: s.create_rw_signal(None),
+            symbol_asked: s.create_rw_signal(None),
             attached: s.create_rw_signal(HashMap::new()),
             session: s.create_rw_signal(String::new()),
             pending: s.create_rw_signal(false),
@@ -335,6 +375,7 @@ fn refresh(ui: Ui, send: &Send) {
     let pages = me.pages.get_untracked();
     let (path, _) = lines_of(&typed.query);
     let (rows, total, note) = match whole_path(path) {
+        _ if typed.query.starts_with(SYMBOL) => symbol_rows(me, &typed.query[SYMBOL.len()..], send),
         Some((dir, begun)) => match me.listing.get_untracked().filter(|l| l.path == dir) {
             Some(listing) => {
                 let (rows, total) = folder_rows(&listing, begun, pages);
@@ -381,8 +422,40 @@ fn refresh(ui: Ui, send: &Send) {
     }
 }
 
+/// The rows for a symbol's name begun: those found for it, or for the letters before while it is asked for.
+fn symbol_rows(me: Mentions, typed: &str, send: &Send) -> (Vec<Entry>, usize, String) {
+    // The session looks for a name alone: what is before its last dot chooses among what it found.
+    let q = typed.rsplit(['.', ':']).next().unwrap_or("").trim();
+    if q.is_empty() {
+        return (Vec::new(), 0, "Type the name of a function or a type".into());
+    }
+    let found = me.symbols.get_untracked();
+    let here = found.as_ref().is_some_and(|f| f.q == q);
+    if !here && me.symbol_asked.with_untracked(Option::is_none) {
+        me.symbol_asked.set(Some(q.to_string()));
+        send(json!({"type": "symbols", "q": q, "limit": PAGE}));
+    }
+    let mut rows = found.as_ref().map(|f| f.rows.clone()).unwrap_or_default();
+    if typed.contains(['.', ':']) {
+        let within = typed[..typed.len() - q.len()].replace("::", ".").to_lowercase();
+        rows.retain(|e| e.row.name.to_lowercase().contains(&within));
+    }
+    let note = match (here, rows.is_empty()) {
+        (false, _) => "Looking for it…",
+        (true, _) if found.is_some_and(|f| f.building) => "The code index is still being read: more may come.",
+        (true, true) => "No matching functions or types",
+        (true, false) => "",
+    };
+    let total = rows.len();
+    (rows, total, note.into())
+}
+
 fn close(ui: Ui) {
     let me = ui.state::<Mentions>();
+    // A session that ended before it answered is asked again.
+    if me.symbol_asked.with_untracked(Option::is_some) {
+        me.symbol_asked.set(None);
+    }
     if me.open.with_untracked(Option::is_some) {
         me.open.set(None);
         me.rows.set(Rc::new(Vec::new()));
@@ -421,7 +494,7 @@ fn choose(ui: Ui, send: &Send, n: usize) {
     let (Some(typed), Some(entry)) = (me.open.get_untracked(), me.rows.with_untracked(|r| r.get(n).cloned())) else {
         return;
     };
-    let (_, lines) = lines_of(&typed.query);
+    let lines = if typed.query.starts_with(SYMBOL) { "" } else { lines_of(&typed.query).1 };
     match entry.choice {
         Choice::More => {
             me.pages.update(|p| *p += 1);
@@ -516,7 +589,12 @@ fn row_view(ui: Ui, send: Send, n: usize, entry: Entry) -> impl IntoView {
     let selected = create_memo(move |_| me.at.get() == n);
     let more = entry.choice == Choice::More;
     // "Show N more" has none (hidden).
-    let name = if entry.folder { "folder" } else { "file" };
+    let symbol = matches!(&entry.choice, Choice::Put(p) if p.starts_with(SYMBOL));
+    let name = match (entry.folder, symbol) {
+        (true, _) => "folder",
+        (_, true) => "symbol-method",
+        _ => "file",
+    };
     let row = entry.row.clone();
     h_stack((
         icon(name, 16.0).style(move |s| s.flex_shrink(0.0_f32).apply_if(more, |s| s.hide())),
@@ -567,6 +645,7 @@ fn menu(ui: Ui, send: Send) -> impl IntoView {
         create_effect(move |_| {
             ui.quick_files.track();
             me.listing.track();
+            me.symbols.track();
             if me.open.with_untracked(Option::is_some) {
                 refresh(ui, &again);
             }
@@ -721,6 +800,17 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             let asked = me.asked.with_untracked(|(path, key)| m["path"] == path.as_str() && m["key"] == key.as_str());
             if asked {
                 me.listing.set(Some(Rc::new(Listing::from_json(m))));
+            }
+        }
+        // Quick Open asks for symbols too: only what the list asked for, or shows, is its own.
+        "symbols" => {
+            let q = m["q"].as_str().unwrap_or("");
+            let asked = me.symbol_asked.with_untracked(|a| a.as_deref() == Some(q));
+            if asked {
+                me.symbol_asked.set(None);
+            }
+            if asked || me.symbols.with_untracked(|f| f.as_ref().is_some_and(|f| f.q == q)) {
+                me.symbols.set(Some(Rc::new(Symbols::from_json(m))));
             }
         }
         // A question numbered as one before it (a rewind, another session): what that one sent is not its.
@@ -884,6 +974,40 @@ mod tests {
         // The same session again (a window that came back): its chips stay.
         take(ui, &json!({"type": "state", "session": ""}), &send);
         assert!(me.attached.with_untracked(|a| a.contains_key(&2)));
+    }
+
+    #[test]
+    fn symbols_are_offered_after_sym_and_asked_for_one_name_at_a_time() {
+        let ui = Ui::new();
+        let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let to = sent.clone();
+        let send: Send = Rc::new(move |m: Value| to.borrow_mut().push(m["q"].as_str().unwrap_or("").to_string()));
+        let me = ui.state::<Mentions>();
+        let typed = |q: &str| {
+            me.open.set(Some(Typed { at: 0, end: q.len() + 1, query: q.into(), quoted: false }));
+            refresh(ui, &send);
+            me.rows.with_untracked(|r| r.iter().map(|e| (e.row.name.clone(), e.choice.clone())).collect::<Vec<_>>())
+        };
+        assert!(typed("sym:").is_empty() && sent.borrow().is_empty());
+        typed("sym:g");
+        typed("sym:go");
+        assert_eq!(*sent.borrow(), ["g"], "the next waits for the answer");
+        take(ui, &json!({"type": "symbols", "q": "else", "items": []}), &send);
+        assert!(me.symbols.with_untracked(Option::is_none), "Quick Open's");
+        take(ui, &json!({"type": "symbols", "q": "g", "items": []}), &send);
+        typed("sym:go");
+        assert_eq!(*sent.borrow(), ["g", "go"]);
+        let item = |name: &str, container: &str, line: u64| json!({"name": name, "container": container, "kind": "method", "path": "src/car.rs", "line": line});
+        let items = json!([item("go", "Car", 6), item("go", "Bus", 20), item("go", "Car", 40), item("goal", "", 3)]);
+        assert!(!take(ui, &json!({"type": "symbols", "q": "go", "items": items}), &send), "others have it too");
+        let put = |s: &str| Choice::Put(format!("sym:{s}"));
+        assert_eq!(
+            typed("sym:go"),
+            [("Car.go".into(), put("Car.go")), ("Bus.go".into(), put("Bus.go")), ("goal".into(), put("goal"))]
+        );
+        assert_eq!(typed("sym:car.go"), [("Car.go".into(), put("Car.go"))]);
+        assert_eq!(mention("sym:Car.go", "", true), "@sym:Car.go ");
+        assert_eq!(me.rows.with_untracked(|r| r[0].row.detail.clone()), "src/car.rs:6");
     }
 
     #[test]

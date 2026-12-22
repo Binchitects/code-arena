@@ -171,6 +171,9 @@ pub struct Context {
     pub reads: Arc<stamps::ReadStamps>,
     /// The project's rules by path, said with the result of the call that reads or changes a file they are for.
     pub rules: Arc<rules::Rules>,
+    /// What reads a page the person names in a message (`@https://…`); `None` where the web is not read
+    /// (`tools.webFetch` off, a benchmark's run).
+    pub pages: Option<web::Reader>,
 }
 
 /// What shows a call's progress: given the call's id, so much done, of how much when known, and its words.
@@ -219,6 +222,7 @@ impl Context {
             diagnostics: None,
             reads: Arc::default(),
             rules: Arc::default(),
+            pages: None,
         }
     }
 }

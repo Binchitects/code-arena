@@ -60,6 +60,12 @@ the path: a deny rule written as an address (`web_fetch(https://evil.com/*)`) is
 allow rule written that way allows nothing (it cannot be kept to a path). A deny rule wins over an
 allow rule in every mode. `web_fetch` alone names the tool.
 
+## An address in your message
+
+`@https://…` in a message sends the page with it, read by this same tool: the same addresses are refused, the text is
+marked as data from the web in the same words, and it is read only where the rules or the mode would run `web_fetch`
+without asking ([mentions.md](mentions.md)). It is there with `auto` and `native`, whichever fetch the model has.
+
 ## Setting
 
 `tools.webFetch`: `auto` (default) offers the tool when none of your MCP servers has a tool whose name ends in

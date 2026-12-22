@@ -202,6 +202,8 @@ impl Skip {
 pub struct Streamed {
     text: String,
     reasoning: String,
+    /// The person's message, while what it names (a page, the code index) is still read: a turn stopped then keeps it.
+    asked: Option<Message>,
 }
 
 impl Streamed {
@@ -610,7 +612,7 @@ impl Agent {
 
     pub async fn turn(&mut self, text: &str, events: &mut dyn Events) -> Result<TurnOutcome, TurnError> {
         // Taken first: files of a message a hook blocks do not go with the next one.
-        let attached = std::mem::take(&mut self.attached);
+        let mut attached = std::mem::take(&mut self.attached);
         let persons_part = std::mem::take(&mut self.persons_part);
         self.streamed = Streamed::default();
         self.nothing_older_said = false;
@@ -664,8 +666,20 @@ impl Agent {
                 (text, from) = (text.replace(&f.said, &f.inline), from.replace(&f.said, &f.inline));
             }
         }
-        let mentioned = crate::mentions::attach_from(&text, &from, &self.ctx.workspace, self.window.mention_chars());
-        let words = mentioned + &attached.section;
+        let (file_chars, message_chars) = self.window.mention_chars();
+        let mentioned = crate::mentions::attach_from(&text, &from, &self.ctx.workspace, (file_chars, message_chars));
+        // Pictures, symbols and pages, within what the files left of the message's share.
+        let left = message_chars.saturating_sub(mentioned.len() - text.len());
+        if crate::mention_extras::any(&from) {
+            let mut said = Message::user(format!("{mentioned}{}", attached.section));
+            said.images.clone_from(&attached.images);
+            self.streamed.asked = Some(said);
+        }
+        let (more, seen) = self.mention_extras(&from, &text, (file_chars, left), &attached.images, events).await;
+        self.streamed.asked = None;
+        attached.section.push_str(&seen.section);
+        attached.images.extend(seen.images);
+        let words = mentioned + &more + &attached.section;
         let mut asked = Message::user(words.clone());
         let pictures = !attached.images.is_empty();
         asked.images = attached.images;
@@ -718,10 +732,13 @@ impl Agent {
         let endless = persists;
         let mut recovery = crate::persist::Recovery::default();
         // The person's words of this turn, kept for a fresh start: its message, and those sent while it worked.
+        // Its pictures do not go with them.
+        let words = crate::pictures::words_alone(&words);
         let mut asked = vec![words.clone()];
         if self.first_task.is_none() {
             let first = (0..self.history.len()).find(|&i| self.is_persons(i));
-            self.first_task = Some(first.map_or_else(|| words.clone(), |i| self.history[i].content.clone()));
+            self.first_task =
+                Some(first.map_or_else(|| words.clone(), |i| crate::pictures::words_alone(&self.history[i].content)));
         }
         // Files written by the turn's calls, counted each time; requests failed in a row and waited for; the writes
         // when a blocker was questioned; a fresh start made for room since the last request that went through.
@@ -900,6 +917,15 @@ impl Agent {
                 }
             };
             let mut c = match answered {
+                // The model or its server takes no pictures (nothing said so before), or not these: asked again once
+                // without them, each named as refused where it stood. With none left, it is not come to again.
+                Err(e) if e.refuses_pictures() && crate::pictures::drop_refused(&mut self.history) => {
+                    events.notice(&format!(
+                        "{} refused the pictures ({e}): asking again without them. It is given their names only.",
+                        request.model
+                    ));
+                    continue;
+                }
                 // llama.cpp's cache, shared by the requests it runs at once, was full (others filled it): asked
                 // again after two seconds as it is, compacted only if refused again.
                 Err(LlmError::ContextOverflow { overflow, .. }) if overflow.shared_cache && !shared_waited => {
@@ -1771,6 +1797,11 @@ impl Agent {
         // Refused with the longer answer's room (the count of what it holds is an estimate): asked with what is kept.
         if matches!(first, Err(LlmError::ContextOverflow { .. })) && request.max_tokens > Some(allowed as u32) {
             request.max_tokens = Some(allowed as u32);
+            first = self.gateway.complete(&request, &mut ca_llm::Quiet).await;
+        }
+        // A summary may go to a model that takes no pictures: it is asked again once with their names alone.
+        if first.as_ref().is_err_and(LlmError::refuses_pictures) && crate::pictures::drop_refused(&mut request.messages)
+        {
             first = self.gateway.complete(&request, &mut ca_llm::Quiet).await;
         }
         let mut first = first?;
@@ -3280,7 +3311,12 @@ impl Agent {
     /// streamed), kept as its answer: the model reads it next turn, and the thread shows it after a reload. Nothing
     /// when it had written no words (thinking alone is not an answer a model takes back). Whether it was kept.
     pub fn keep_cut_answer(&mut self) -> bool {
-        let Streamed { text, reasoning } = std::mem::take(&mut self.streamed);
+        let Streamed { text, reasoning, asked } = std::mem::take(&mut self.streamed);
+        // Stopped before the model was asked at all: the person's message is kept, with nothing answered.
+        if let Some(asked) = asked {
+            self.add(asked, true);
+            return false;
+        }
         if text.trim().is_empty() {
             return false;
         }
@@ -3509,6 +3545,7 @@ fn kept_summary(text: &str) -> Option<&str> {
 
 /// The person's message as a long turn's kept summary carries it: whole, or its first [`ASKED_CHARS`] characters.
 fn asked_words(text: &str) -> String {
+    let text = &crate::pictures::words_alone(text);
     let n = text.chars().count();
     if n <= ASKED_CHARS {
         return text.to_string();

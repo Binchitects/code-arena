@@ -43,6 +43,19 @@ pub enum LlmError {
 }
 
 impl LlmError {
+    /// Whether it is the pictures of the request that were refused, for a request that held some: the model or its
+    /// server takes none, or these are too many or too large. Asked again as it is, it would be refused again.
+    pub fn refuses_pictures(&self) -> bool {
+        match self {
+            LlmError::Refused(m) => crate::pictures::refused(m),
+            LlmError::Status { status: 413, .. } => true,
+            // A server away or overloaded passes with time, whatever its page of HTML holds (`<img`, `image/…`).
+            LlmError::Status { status: 408 | 502..=504 | 529, .. } => false,
+            LlmError::Status { message, .. } => crate::pictures::refused(message),
+            _ => false,
+        }
+    }
+
     /// Whether waiting longer may cure it: the gateway away, limited or overloaded past its tries and waits, its
     /// line full, an answer that stalled, a connection that failed or timed out, a server's error (an `error` the
     /// stream sent among them). Not a key or a request refused (401, 400, 403, 404), a certificate or a name at a
@@ -74,6 +87,9 @@ pub struct ModelInfo {
     pub tools: bool,
     pub thinking: bool,
     pub vision: bool,
+    /// Nothing says whether it sees pictures (`vision` is false then).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub vision_unsaid: bool,
     /// The levels of thinking it offers beside "default" (see [`crate::thinking`]); none: not said (a list kept by an
     /// older version), and an empty list: no level reaches it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -123,6 +139,9 @@ pub struct Gateway {
     pub agent: Option<String>,
     /// Which model answers a kind of request, how much it thinks, and what is asked when it fails (see [`crate::route`]).
     pub router: crate::route::Router,
+    /// Whether each model sees pictures, as the list last taken said it; one it says nothing of is not in it. Shared
+    /// by every clone.
+    sight: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<String, bool>>>,
     /// What Arena's chat config says of thinking (its presets and default level), when it said it.
     arena_thinking: Option<std::sync::Arc<crate::thinking::Arena>>,
     /// Arena's models held, and why (a Farzan project still to be chosen): shared by every clone, a sub-agent's too.
@@ -163,6 +182,7 @@ impl Gateway {
             session: None,
             agent: None,
             router: Default::default(),
+            sight: Default::default(),
             arena_thinking: None,
             held: Default::default(),
             sampling: None,
@@ -177,14 +197,28 @@ impl Gateway {
     }
 
     /// The models with the levels each offers: Arena's that think take Arena's presets (else the levels Code Arena
-    /// has always offered), a provider's keep those its listing found.
+    /// has always offered), a provider's keep those its listing found. The list is the session's from here on: what
+    /// it says of which models see pictures is kept (see [`Gateway::sees_pictures`]).
     pub fn with_levels(&self, mut models: Vec<ModelInfo>) -> Vec<ModelInfo> {
+        if let Ok(mut sight) = self.sight.write() {
+            *sight = models.iter().filter(|m| !m.vision_unsaid).map(|m| (m.id.clone(), m.vision)).collect();
+        }
         for m in &mut models {
             if self.route(&m.id).is_none() {
                 self.arena_levels(m);
             }
         }
         models
+    }
+
+    /// Whether a model sees pictures, as its list says; none: nothing is said of it.
+    pub fn sees_pictures(&self, model: &str) -> Option<bool> {
+        self.sight.read().ok()?.get(model).copied()
+    }
+
+    /// Whether a model is one of the person's own providers', not Arena's.
+    pub fn is_providers(&self, model: &str) -> bool {
+        self.route(model).is_some()
     }
 
     fn arena_levels(&self, m: &mut ModelInfo) {
@@ -311,6 +345,8 @@ impl Gateway {
         let mut reported: std::collections::HashMap<String, Vec<crate::thinking::Level>> = Default::default();
         // The window its list says a model is served with (vLLM's `max_model_len`, `context_length` elsewhere).
         let mut windows: std::collections::HashMap<String, u64> = Default::default();
+        // Whether its list says a model sees pictures.
+        let mut sight: std::collections::HashMap<String, bool> = Default::default();
         let ids: Vec<String> = if !p.models.is_empty() {
             p.models.clone()
         } else {
@@ -331,6 +367,9 @@ impl Gateway {
                 let id = m["id"].as_str()?.to_string();
                 if let Some(w) = listed_window(m) {
                     windows.insert(id.clone(), w);
+                }
+                if let Some(s) = crate::pictures::listed_sight(m) {
+                    sight.insert(id.clone(), s);
                 }
                 if p.kind == Kind::Anthropic
                     && let Some(l) = crate::thinking::anthropic_reported(&id, m)
@@ -353,7 +392,10 @@ impl Gateway {
                     }
                     Kind::OpenAi => p.thinking.levels(),
                 };
+                let sees = sight.get(&id).copied();
                 ModelInfo {
+                    vision: sees == Some(true),
+                    vision_unsaid: sees.is_none(),
                     context: p.context.or(windows.get(&id).copied()).or(known.map(|l| l.context)),
                     id: format!("{}:{id}", p.name),
                     max_output: known.and_then(|l| l.max_output),
@@ -440,7 +482,13 @@ impl Gateway {
                     .find(|r| r.get("model_name").and_then(Value::as_str) == Some(id.as_str()))
                     .and_then(|r| r.get("model_info"));
                 let Some(mi) = mi else {
-                    return Some(ModelInfo { id, tools: true, thinking: true, ..Default::default() });
+                    return Some(ModelInfo {
+                        id,
+                        tools: true,
+                        thinking: true,
+                        vision_unsaid: true,
+                        ..Default::default()
+                    });
                 };
                 if mi.get("mode").and_then(Value::as_str).is_some_and(|m| m != "chat") {
                     return None;
@@ -452,6 +500,7 @@ impl Gateway {
                     tools: flag("supports_function_calling", true),
                     thinking: flag("supports_reasoning", true),
                     vision: flag("supports_vision", false),
+                    vision_unsaid: !mi.get("supports_vision").is_some_and(Value::is_boolean),
                     id,
                     ..Default::default()
                 })
@@ -871,7 +920,9 @@ impl Gateway {
                 return Err(Attempt::Busy { message: m, again });
             }
             let refusal = failure(status, &text, &url);
-            if !matches!(refusal, LlmError::ContextOverflow { .. }) && transient(status, &text) {
+            // A server that takes no pictures says so with a 500 (llama.cpp): asked again as it is, it says it again.
+            let pictures = refusal.refuses_pictures() && status != StatusCode::TOO_MANY_REQUESTS && has_pictures(body);
+            if !matches!(refusal, LlmError::ContextOverflow { .. }) && !pictures && transient(status, &text) {
                 let said = match &refusal {
                     LlmError::Refused(m) | LlmError::Status { message: m, .. } => {
                         m.chars().take(160).collect::<String>()
@@ -971,6 +1022,12 @@ impl Gateway {
 /// `n_ctx_train`, which is the model's training length, not the server's window.
 fn listed_window(m: &Value) -> Option<u64> {
     ["max_model_len", "context_length", "context_window"].iter().find_map(|k| m.get(*k)?.as_u64()).filter(|w| *w > 0)
+}
+
+/// Whether a request's body holds a picture, as either kind of provider is sent one.
+fn has_pictures(body: &Value) -> bool {
+    let mut parts = body["messages"].as_array().into_iter().flatten().filter_map(|m| m["content"].as_array()).flatten();
+    parts.any(|p| p["type"] == "image_url" || p["type"] == "image")
 }
 
 fn local_engine(p: &Provider) -> bool {
@@ -1514,6 +1571,8 @@ fn failure(status: StatusCode, body: &str, url: &str) -> LlmError {
     }
     match status {
         StatusCode::UNAUTHORIZED => LlmError::Key,
+        // Some answer so where no server of theirs takes a picture for the model.
+        StatusCode::NOT_FOUND if message.to_ascii_lowercase().contains("image input") => LlmError::Refused(message),
         StatusCode::NOT_FOUND => LlmError::NoApi { url: url.to_string() },
         s if s == StatusCode::TOO_MANY_REQUESTS || s == StatusCode::BAD_REQUEST || s == StatusCode::FORBIDDEN => {
             LlmError::Refused(message)
@@ -1585,6 +1644,7 @@ mod tests {
                 tools: true,
                 thinking: true,
                 vision: true,
+                vision_unsaid: false,
                 thinking_levels: Some(
                     crate::thinking::ARENA_FALLBACK.iter().map(|l| crate::thinking::Level::new(l)).collect()
                 ),
@@ -1592,6 +1652,53 @@ mod tests {
             }
         );
         assert_eq!(models[1].id, "bare");
+        assert!(models[1].vision_unsaid, "nothing is said of it");
+    }
+
+    #[tokio::test]
+    async fn a_servers_500_that_takes_no_picture_is_not_waited_out() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(500).set_body_json(
+                    serde_json::json!({"error": {"code": 500, "message": "image input is not supported"}}),
+                ),
+            )
+            .mount(&server)
+            .await;
+        let mut m = Message::user("this?");
+        m.images = vec!["data:image/png;base64,AAAA".into()];
+        let request = Request { model: "m".into(), messages: vec![m], ..Default::default() };
+        let e = gateway(&server).complete(&request, &mut Quiet).await.expect_err("refused");
+        assert!(e.refuses_pictures(), "{e}");
+        assert_eq!(server.received_requests().await.expect("requests").len(), 1);
+    }
+
+    #[test]
+    fn a_server_that_is_away_refuses_no_picture_whatever_its_page_says() {
+        let page = "<html><style>.a{background-image:url(x)}</style>Bad gateway</html>";
+        let said = |n: u16| failure(StatusCode::from_u16(n).expect("status"), page, "u").refuses_pictures();
+        for away in [408, 502, 503, 504, 529] {
+            assert!(!said(away), "{away}");
+        }
+        assert!(said(500) && said(422) && said(413));
+    }
+
+    #[test]
+    fn a_model_is_known_to_see_or_not_from_the_list_and_nothing_is_said_of_the_rest() {
+        let g = Gateway::new("http://127.0.0.1:9", Secret::new("k"), None).expect("gateway");
+        let model = |id: &str, vision: bool, vision_unsaid: bool| ModelInfo {
+            id: id.into(),
+            vision,
+            vision_unsaid,
+            ..Default::default()
+        };
+        g.with_levels(vec![model("sees", true, false), model("blind", false, false), model("new", false, true)]);
+        let copy = g.clone();
+        assert_eq!(
+            ["sees", "blind", "new", "other"].map(|m| copy.sees_pictures(m)),
+            [Some(true), Some(false), None, None]
+        );
     }
 
     #[tokio::test]

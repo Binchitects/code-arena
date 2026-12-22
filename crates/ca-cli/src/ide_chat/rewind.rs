@@ -70,15 +70,15 @@ fn shown_count<'a>(stored: impl Iterator<Item = &'a ca_session::Stored>) -> usiz
 }
 
 /// Question `q` as it was asked: the words the model read and the details kept beside them (as typed, its quote, the
-/// lines sent with it).
-pub fn asked_as(p: &Prepared, q: usize) -> Option<(String, Value)> {
+/// lines sent with it), and the pictures it was sent with.
+pub fn asked_as(p: &Prepared, q: usize) -> Option<(String, Value, Vec<String>)> {
     let store = p.store.lock().ok()?;
     let (_, seq, _) = questions_in(&store, &p.session).ok()?.into_iter().find(|(k, _, _)| *k == q)?;
     let turns = store.summary(&p.session).ok()?.turns;
     let page = store.page(&p.session, turns.max(1), None).ok()?;
-    let content = page.messages.into_iter().find(|m| m.seq == seq)?.message.content;
+    let message = page.messages.into_iter().find(|m| m.seq == seq)?.message;
     let details = store.details(&p.session, seq).ok()?.remove(&seq).unwrap_or(Value::Null);
-    Some((content, details))
+    Some((message.content, details, message.images))
 }
 
 /// What a face is told after going back to before question `q`.
@@ -118,8 +118,8 @@ const SENT_WITH: [&str; 4] = ["quote", "files", "attachments", "skill"];
 
 /// The question asked again: `m` is the `again` message, `asked` the question as it was asked (from
 /// [`asked_as`]). None when there are no words to ask.
-pub fn again(m: &Value, asked: Option<(String, Value)>) -> Option<Sent> {
-    let (content, details) = asked.unwrap_or_default();
+pub fn again(m: &Value, asked: Option<(String, Value, Vec<String>)>) -> Option<Sent> {
+    let (content, details, pictures) = asked.unwrap_or_default();
     let new = m["text"].as_str().map(str::trim).filter(|t| !t.is_empty());
     let mut sent = match new {
         Some(text) => Sent::new(m, text.to_string(), false),
@@ -128,6 +128,8 @@ pub fn again(m: &Value, asked: Option<(String, Value)>) -> Option<Sent> {
             if let Some(typed) = details["typed"].as_str().filter(|t| !t.is_empty()) {
                 sent.shown = typed.to_string();
             }
+            // The words name its pictures already: they go with them as they did.
+            sent.attached.images = pictures;
             sent
         }
         None => return None,
@@ -175,10 +177,12 @@ mod tests {
         let asked = Some((
             "@a.rs\n```\nfn a() {}\n```\nexplain".to_string(),
             json!({"typed": "explain", "quote": "the part", "files": [{"path": "a.rs"}], "taken_in": true}),
+            vec!["data:image/png;base64,AA".to_string()],
         ));
         let sent = again(&json!({"type": "again", "q": 2}), asked.clone()).expect("asked");
         assert_eq!(sent.shown, "explain");
         assert!(sent.model.starts_with("@a.rs"), "the model reads what it read before");
+        assert_eq!(sent.attached.images.len(), 1, "and sees what it saw");
         assert_eq!(sent.fields["quote"], "the part");
         assert_eq!(sent.fields["files"][0]["path"], "a.rs");
         assert!(!sent.fields.contains_key("typed") && !sent.fields.contains_key("taken_in"));
@@ -188,11 +192,13 @@ mod tests {
         // New words: the old lines go, the quote stays unless taken away.
         let sent = again(&json!({"type": "again", "q": 2, "text": " say more "}), asked.clone()).expect("asked");
         assert_eq!((sent.shown.as_str(), sent.model.as_str()), ("say more", "say more"));
+        assert!(sent.attached.images.is_empty(), "the words that named them are gone");
         assert!(!sent.fields.contains_key("files") && sent.fields["quote"] == "the part");
         let sent = again(&json!({"type": "again", "q": 2, "text": "x", "quote": ""}), asked).expect("asked");
         assert!(!sent.fields.contains_key("quote"));
         // Asked shorter before: the next again asks only what it asks itself.
-        let was = Some((format!("explain\n\n{}", length_said("shorter").unwrap_or("")), json!({"rating": "up"})));
+        let was =
+            Some((format!("explain\n\n{}", length_said("shorter").unwrap_or("")), json!({"rating": "up"}), vec![]));
         let sent = again(&json!({"type": "again", "q": 2}), was.clone()).expect("asked");
         assert_eq!(sent.model, "explain");
         assert!(sent.fields.is_empty(), "a rating is not the question's to send again");

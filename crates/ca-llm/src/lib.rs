@@ -5,6 +5,7 @@ mod gateway;
 pub mod limits;
 pub mod metrics;
 pub mod overflow;
+pub mod pictures;
 pub mod providers;
 pub mod route;
 pub mod sampling;
