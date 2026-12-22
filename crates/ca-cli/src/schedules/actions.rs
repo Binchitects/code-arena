@@ -306,6 +306,7 @@ fn ask(a: &After<'_>, prompt: &str, summary: &str) -> Result<String, String> {
         .arg(told)
         .arg("--max-seconds")
         .arg(PROMPT_SECS.to_string())
+        .arg("--no-notice")
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log);

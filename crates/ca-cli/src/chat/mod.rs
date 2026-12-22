@@ -20,6 +20,8 @@ use unicode_width::UnicodeWidthChar;
 use zeroize::Zeroizing;
 
 use crate::app::App;
+use crate::push::What;
+use crate::push::teller::{Seat, Teller};
 use crate::run::{Progress, usage_line};
 use crate::session::{self, Opts, Prepared, Resume};
 use crate::ui::{self, Ui};
@@ -32,27 +34,53 @@ const PROMPT: &str = "› ";
 struct RawMode;
 
 impl RawMode {
-    fn on() -> std::io::Result<Self> {
+    /// `focus`: the terminal is asked to say when it comes to the front and goes behind.
+    fn on(focus: bool) -> std::io::Result<Self> {
         terminal::enable_raw_mode()?;
         let _ = execute!(std::io::stdout(), event::EnableBracketedPaste);
+        FOCUS.store(focus, std::sync::atomic::Ordering::SeqCst);
+        say_focus(true);
         ui::set_raw(true);
         Ok(RawMode)
     }
 }
 
+/// Whether the terminal was asked to say when it is in front (for Ctrl+Z, which gives the terminal back meanwhile).
+static FOCUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Asks the terminal to say when it is in front, or no longer, where the chat has it so.
+fn say_focus(on: bool) {
+    if FOCUS.load(std::sync::atomic::Ordering::SeqCst) {
+        let _ = match on {
+            true => execute!(std::io::stdout(), event::EnableFocusChange),
+            false => execute!(std::io::stdout(), event::DisableFocusChange),
+        };
+    }
+}
+
 impl Drop for RawMode {
     fn drop(&mut self) {
+        say_focus(false);
         let _ = execute!(std::io::stdout(), event::DisableBracketedPaste);
         let _ = terminal::disable_raw_mode();
         ui::set_raw(false);
     }
 }
 
-/// The keys, from a thread of their own: the terminal is read by nothing else.
-fn spawn_input() -> mpsc::UnboundedReceiver<Event> {
+/// The keys, from a thread of their own: the terminal is read by nothing else. What says whether the person is at it
+/// (`seat`) is taken here: whether it is in front goes no further.
+fn spawn_input(seat: Arc<Seat>) -> mpsc::UnboundedReceiver<Event> {
     let (tx, rx) = mpsc::unbounded_channel();
     std::thread::spawn(move || {
         while let Ok(e) = event::read() {
+            match &e {
+                Event::FocusGained | Event::FocusLost => {
+                    seat.front(e == Event::FocusGained);
+                    continue;
+                }
+                Event::Key(_) | Event::Paste(_) => seat.key(),
+                _ => {}
+            }
             if tx.send(e).is_err() {
                 break;
             }
@@ -148,12 +176,14 @@ struct KeyPassword {
     secret: Secret,
     /// Held while one is asked: two commands ask one after another.
     asking: tokio::sync::Mutex<()>,
+    teller: Arc<Teller>,
 }
 
 #[async_trait::async_trait]
 impl ca_tools::root::Password for KeyPassword {
     async fn ask(&self, command: &str) -> Option<Zeroizing<String>> {
         let _one = self.asking.lock().await;
+        let _told = self.teller.waits();
         let (tx, rx) = oneshot::channel();
         if let Ok(mut s) = self.secret.lock() {
             *s = Some((Zeroizing::new(String::new()), tx));
@@ -218,12 +248,15 @@ struct KeyApprover {
     asked: question::Asked,
     /// Held while a question waits: sub-agents reading together ask one after another.
     asking: tokio::sync::Mutex<()>,
+    /// Tells a person who is away that a question waits.
+    teller: Arc<Teller>,
 }
 
 #[async_trait::async_trait]
 impl Approver for KeyApprover {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
         let _one = self.asking.lock().await;
+        let _told = self.teller.waits();
         // Made before the answer's channel, so that it is let go after it.
         let _taken_back = TakenBack { approver: self, why: q.withdrawn };
         let (tx, rx) = oneshot::channel();
@@ -244,6 +277,7 @@ impl Approver for KeyApprover {
 
     async fn question(&self, q: &ca_agent::ask_person::Asking<'_>) -> ca_agent::ask_person::Reply {
         let _one = self.asking.lock().await;
+        let _told = self.teller.waits();
         question::ask(self.ui, &self.asked, q).await
     }
 
@@ -410,11 +444,31 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     let ui = app.ui;
     let pending: Pending = Arc::new(Mutex::new(None));
     let asked = question::Asked::default();
-    let approver =
-        Arc::new(KeyApprover { ui, pending: pending.clone(), asked: asked.clone(), asking: Default::default() });
+    // Whether the person is at this terminal, and the notices to them when they are not (`push`).
+    let seat = Arc::new(Seat::default());
+    let unsent = Arc::new(Mutex::new(None::<String>));
+    let teller = {
+        let (seat, unsent) = (seat.clone(), unsent.clone());
+        Arc::new(Teller::new(Arc::new(move || Some(seat.away())), move |why| {
+            if let Ok(mut u) = unsent.lock() {
+                *u = Some(why);
+            }
+        }))
+    };
+    let approver = Arc::new(KeyApprover {
+        ui,
+        pending: pending.clone(),
+        asked: asked.clone(),
+        asking: Default::default(),
+        teller: teller.clone(),
+    });
     let secret: Secret = Arc::default();
-    let password =
-        ca_tools::root::Asker(Arc::new(KeyPassword { ui, secret: secret.clone(), asking: Default::default() }));
+    let password = ca_tools::root::Asker(Arc::new(KeyPassword {
+        ui,
+        secret: secret.clone(),
+        asking: Default::default(),
+        teller: teller.clone(),
+    }));
     let mut resume = args.resume.clone();
     if args.choose {
         let chosen = choose_session(app, &args.opts)?;
@@ -424,8 +478,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         };
     }
     // Keys are read from the start: what is typed while the session gets ready waits for the prompt.
-    let raw = RawMode::on()?;
-    let mut keys = spawn_input();
+    let tells = crate::push::Sender::of(&app.settings, &app.paths.config, std::path::Path::new(""), true).is_some();
+    let raw = RawMode::on(tells)?;
+    let mut keys = spawn_input(seat);
     let mut p = session::prepare(app, &args.opts, approver.clone(), resume).await?;
     let inbox = Arc::new(Mutex::new(Vec::<String>::new()));
     p.agent.inbox = Some(inbox.clone());
@@ -492,6 +547,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 listening = Some(s.clone());
             }
             session::say_notices(&p.notices, ui);
+            if let Some(why) = unsent.lock().ok().and_then(|mut u| u.take()) {
+                ui.say(&ui.dim(&why));
+            }
             // The person's status line, after each turn (not each time the prompt is drawn again).
             if status_due {
                 status_due = false;
@@ -648,6 +706,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         // A turn while a goal is worked on takes no more steps than its budget left; any other runs until it ends.
         crate::goals::budget_turn(&mut p);
         let started = Instant::now();
+        let place = p.agent.ctx.workspace.cwd().to_path_buf();
+        teller.begins(crate::push::Sender::of(&app.settings, &app.paths.config, &place, true));
         let mut progress = Progress::new(ui, true);
         progress.show_thinking = true;
         progress.plan = vec![p.agent.ctx.plan.clone()];
@@ -727,6 +787,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             p.agent.close_open_calls();
             p.agent.keep_cut_answer();
         }
+        let stopped = result.is_none();
         // Its request (none: never kept, as a hook blocked it): what it used is kept by it.
         let request = p.store.lock().ok().and_then(|store| session::end_turn(&store, &p.session, ended));
         let took = started.elapsed();
@@ -816,6 +877,13 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 p.said_next = Some(next);
             }
         }
+        // The run is over when nothing carries it on: a goal's next turn, or a line the person sent meanwhile.
+        let how = match (&outcome, stopped) {
+            (Some(o), _) => Some(What::of_turn(o, &p.goals.get())),
+            (None, stopped) => (!stopped).then_some(What::Failed),
+        };
+        let goes_on = p.said_next.is_some() || !after_turn.is_empty() || inbox.lock().is_ok_and(|q| !q.is_empty());
+        teller.ended(how, goes_on);
         // What the turn taught is kept in the background, after the commit and the goal's check (their requests are the
         // person's to wait for), and said at the next prompt.
         if let Some(o) = &outcome {
@@ -1079,10 +1147,12 @@ async fn read_line(
 fn suspend() {
     #[cfg(unix)]
     {
+        say_focus(false);
         let _ = terminal::disable_raw_mode();
         ui::set_raw(false);
         let _ = nix::sys::signal::raise(nix::sys::signal::Signal::SIGTSTP);
         let _ = terminal::enable_raw_mode();
+        say_focus(true);
         ui::set_raw(true);
     }
 }
@@ -2291,8 +2361,13 @@ mod tests {
         let live = ca_agent::LiveMode::new(Mode::Ask);
         let pending: Pending = Arc::new(Mutex::new(None));
         let asked = question::Asked::default();
-        let approver =
-            KeyApprover { ui: capture.ui, pending: pending.clone(), asked: asked.clone(), asking: Default::default() };
+        let approver = KeyApprover {
+            ui: capture.ui,
+            pending: pending.clone(),
+            asked: asked.clone(),
+            asking: Default::default(),
+            teller: Arc::new(Teller::new(Arc::new(|| None), |_| {})),
+        };
         let skip = ca_agent::Skip::default();
         let inbox = Mutex::new(Vec::new());
         let mut typed = Editor::default();

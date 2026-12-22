@@ -149,6 +149,8 @@ struct PageApprover {
     questions: Arc<crate::ide_question::Questions>,
     /// The running turn's clock: the time a question waits is the person's.
     times: Arc<TurnTimes>,
+    /// Tells a person who is away that a question waits.
+    notices: Arc<crate::ide_notify::Notices>,
 }
 
 #[async_trait::async_trait]
@@ -161,6 +163,7 @@ impl Approver for PageApprover {
             self.times.ask(std::time::Instant::now(), true);
         }
         send(&self.out, ask_message(id, q));
+        let _told = self.notices.waits();
         let mut taken_back = TakenBack { approver: self, id, why: q.withdrawn, answered: false, turns };
         // A turn stopped (its questions dropped) answers no.
         let answer = rx.await.unwrap_or(Answer::No);
@@ -170,6 +173,7 @@ impl Approver for PageApprover {
 
     async fn question(&self, q: &ca_agent::ask_person::Asking<'_>) -> ca_agent::ask_person::Reply {
         let id = self.asks.number();
+        let _told = self.notices.waits();
         self.questions.ask(id, q, &self.out, &self.times).await
     }
 
@@ -1694,6 +1698,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         asks: pending.clone(),
         questions: kept.of(),
         times: kept.of::<TurnTimes>(),
+        notices: kept.of(),
     });
     let opts = Opts { interactive: true, modelless: true, kept_account: true, ..args.opts.clone() };
     let mut p = session::prepare(app, &opts, approver.clone(), args.resume).await?;
@@ -1839,6 +1844,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         };
         let mut msg = msg;
         crate::ide_root::seen(&sh, face, &mut msg);
+        crate::ide_notify::seen(&sh, face, &msg);
         if side.handle(&msg) {
             continue;
         }
@@ -2210,6 +2216,7 @@ async fn turn(
             };
             let mut m = m;
             crate::ide_root::seen(sh, face, &mut m);
+            crate::ide_notify::seen(sh, face, &m);
             // `state{running: true}` with the thread before the turn, then the turn so far, in one go: the face that
             // asked (every face, at the driver's own ask) draws its thread again from them (one that saw the turn as
             // well, so none shows it twice); the others go on with the thread they have.
@@ -2327,6 +2334,8 @@ async fn turn(
     ide_ext::after_turn(&mut Ctx { app: &mut *app, p: &mut *p, side: &mut *side, drv: &mut *drv, sh: &*sh }, &end)
         .await;
     chain_ends(&end, &mut p.said_next);
+    let goes_on = p.said_next.is_some() || drv.inbox.lock().is_ok_and(|q| !q.is_empty());
+    crate::ide_notify::ended(sh, &end, goes_on);
     // A review dropped with the chain takes its words with it.
     if p.said_next.is_none() {
         p.said_words = None;
@@ -2418,6 +2427,7 @@ async fn check_goal(
             };
             let mut m = m;
             crate::ide_root::seen(sh, face, &mut m);
+            crate::ide_notify::seen(sh, face, &m);
             // The turn is kept: a face that comes now is shown the thread as it is, the turn still running, and what
             // the check said since.
             if matches!(ide_ext::kind(&m), "hello" | "state") {

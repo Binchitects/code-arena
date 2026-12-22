@@ -300,3 +300,57 @@ async fn it_is_offered_only_where_a_person_can_answer_and_the_setting_allows_it(
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(!offered(&seen), "nobody can answer a -p run");
 }
+
+/// What a push server here was sent.
+async fn pushed(s: &MockServer, most: usize) -> Vec<String> {
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let got = s.received_requests().await.expect("kept");
+        if got.len() >= most {
+            return got.iter().map(|r| String::from_utf8_lossy(&r.body).into_owned()).collect();
+        }
+        assert!(std::time::Instant::now() < end, "waited too long: {} came", got.len());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_person_who_is_not_at_the_window_is_pushed_that_it_waits_and_that_it_ended() {
+    let (gw, _seen) = model().await;
+    let push = MockServer::start().await;
+    Mock::given(path("/s3cret-topic")).respond_with(ResponseTemplate::new(200)).mount(&push).await;
+    let home = home(json!({"notify.afterSeconds": 0, "notify.push": {
+        "url": format!("{}/s3cret-topic", push.uri()), "privateHost": "127.0.0.1"}}));
+    let folder = tempfile::tempdir().expect("folder");
+    let (_child, url) = ide(home.path(), folder.path(), &gw.uri());
+    let mut face = page(&url).await;
+    let face = &mut face;
+    let mut heard = until(face, is("state")).await;
+    say(face, json!({"type": "settings"})).await;
+    heard.extend(until(face, is("settings")).await);
+
+    // They are at it: a whole turn with a question, and nothing is pushed.
+    say(face, json!({"type": "in_front", "front": true})).await;
+    say(face, json!({"type": "send", "text": "ask"})).await;
+    let q = until(face, is("question")).await.pop().expect("question");
+    say(face, json!({"type": "question_answer", "id": q["id"], "skipped": true})).await;
+    heard.extend(until(face, is("turn_end")).await);
+
+    // They go: the next question is pushed while it waits, and the end once it is over.
+    say(face, json!({"type": "in_front", "front": false})).await;
+    say(face, json!({"type": "send", "text": "ask"})).await;
+    let q = until(face, is("question")).await.pop().expect("question");
+    let first = pushed(&push, 1).await;
+    assert!(first.len() == 1 && first[0].starts_with("Waits for you: "), "{first:?}");
+    say(face, json!({"type": "question_answer", "id": q["id"], "answers": [{"picked": ["SQLite"]}]})).await;
+    heard.extend(until(face, is("turn_end")).await);
+    let all = pushed(&push, 2).await;
+    assert!(all.len() == 2 && all[1].starts_with("Done: "), "{all:?}");
+    let name = folder.path().file_name().expect("name").to_string_lossy().into_owned();
+    for said in &all {
+        assert!(said.contains(&name) && !said.contains("SQLite") && !said.contains("store"), "{said}");
+        assert!(!said.contains('/') && !said.contains('\\'), "no path: {said}");
+    }
+    let heard = json!(heard).to_string();
+    assert!(heard.contains("notify.afterSeconds") && !heard.contains("s3cret-topic"), "no face is told the address");
+}

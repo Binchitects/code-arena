@@ -71,7 +71,10 @@ pub const WAIT: Duration = Duration::from_secs(5 * 60);
 /// Who asks for sudo's password here: the faces, when one that can ask in private is here.
 pub fn asker(sh: &Shared) -> Option<Asker> {
     let waiting = sh.kept.of::<Waiting>();
-    waiting.is_here().then(|| Asker(Arc::new(Faces { waiting: waiting.clone(), out: sh.out.clone(), within: WAIT })))
+    waiting.is_here().then(|| {
+        let faces: Arc<dyn Password> = Arc::new(Faces { waiting: waiting.clone(), out: sh.out.clone(), within: WAIT });
+        Asker(Arc::new(crate::ide_notify::Told::new(sh, faces)))
+    })
 }
 
 /// A face's message, with the face that sent it (none: the driver's own), as the driver reads it, first: one that

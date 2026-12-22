@@ -776,6 +776,7 @@ macro_rules! listed {
             ide_memory,
             ide_metrics,
             ide_notebook,
+            ide_notify,
             ide_places,
             ide_plan,
             ide_pr,
