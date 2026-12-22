@@ -438,7 +438,36 @@
   border-color: var(--vscode-chat-requestCodeBorder, var(--vs-input-edge));
 }
 
-/* The pictures over the input: chips of the editor's sizes. */
+/* The agent's questions and the pictures over the input: rows and chips of the editor's sizes. */
+:root[data-host="vscode"] .question-option {
+  border: var(--vs-stroke) solid var(--vs-input-edge);
+  border-radius: var(--vs-sm);
+  padding: 4px 8px;
+}
+:root[data-host="vscode"] .question-option:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+:root[data-host="vscode"] .question-option.on {
+  border-color: var(--vscode-focusBorder);
+}
+:root[data-host="vscode"] .question-option input {
+  margin-top: 1px;
+}
+:root[data-host="vscode"] .question-option input[type="radio"] {
+  accent-color: var(--vscode-button-background);
+}
+:root[data-host="vscode"] .question-option kbd {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  color: var(--muted);
+}
+:root[data-host="vscode"] .question-tag {
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+  border: 0;
+  border-radius: var(--vs-sm);
+}
 :root[data-host="vscode"] :is(.attach-chips li, .sent-files img) {
   border: var(--vs-stroke) solid var(--vs-input-edge);
   border-radius: var(--vs-sm);

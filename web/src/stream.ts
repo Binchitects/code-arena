@@ -4,7 +4,7 @@ import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { type Mode as CallsMode, type Tool, callOf, modeOf as callsModeOf } from "./calls.ts";
 import { canRate, endLine, ratingOf, startedHere } from "./answer.ts";
-import { type Item, answerCame, askCame, current, fromStored, lastAnswer, rated, request } from "./thread.ts";
+import { type Item, answerCame, askCame, current, fromStored, lastAnswer, questionCame, questionClosed, questionsEnded, rated, request } from "./thread.ts";
 import { attachmentsOf } from "./attach.ts";
 import { Deltas } from "./deltas.ts";
 import { Asked, type Mode, modeOf } from "./mode.ts";
@@ -413,6 +413,12 @@ export function onMessage(m: any): void {
     case "answered":
       setItems(produce((l) => answerCame(l, m)));
       break;
+    case "question":
+      setItems(produce((l) => questionCame(l, m)));
+      break;
+    case "question_closed":
+      setItems(produce((l) => questionClosed(l, m)));
+      break;
     case "queued":
       setItems(produce((l) => void l.push({ kind: "queued", text: m.text, attachments: attachmentsOf(m.attachments) })));
       break;
@@ -429,6 +435,7 @@ export function onMessage(m: any): void {
       setItems(
         produce((l) => {
           for (const x of l) if (x.kind === "ask" && !x.answer) x.answer = "gone";
+          questionsEnded(l);
         }),
       );
       // Its time however it ended: under its last answer, else (the model said nothing) on the line saying it ended.

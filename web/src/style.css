@@ -570,6 +570,102 @@ button.link {
   color: var(--text);
 }
 
+/* The agent's own questions (question-view.tsx): each its words, its options as rows, a line for other words. */
+.questions {
+  gap: 16px;
+}
+
+.question {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.question-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.question-head:empty {
+  display: none;
+}
+
+.question-tag {
+  border: 1px solid color-mix(in srgb, var(--text) 22%, transparent);
+  border-radius: var(--r-sm);
+  padding: 0 6px;
+  color: var(--muted);
+}
+
+.question-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.question-option {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  border: 1px solid color-mix(in srgb, var(--text) 22%, transparent);
+  border-radius: var(--r-md);
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.question-option:hover {
+  background: var(--hover);
+}
+
+.question-option.on {
+  border-color: var(--accent);
+}
+
+.question-option input {
+  flex: none;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+
+.question-words {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.question-words .muted {
+  font-size: 12px;
+}
+
+.question-option kbd {
+  flex: none;
+  font: 11px/1.6 var(--mono);
+  color: var(--muted);
+}
+
+.question-own {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--input);
+  color: inherit;
+  border: 1px solid var(--line);
+  font: inherit;
+  padding: 6px 10px;
+}
+
+.question-what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Pictures over the box's words (attach-view.tsx), the paperclip, and those that went with a question. */
 .attach-chips {
   flex: 1 0 100%;

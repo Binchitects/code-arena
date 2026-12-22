@@ -3,6 +3,7 @@
 import { type Rating, type Usage, ratingOf, storedEndLine } from "./answer.ts";
 import { type Tool, stateOf, storedCalls } from "./calls.ts";
 import { type Attachment, attachmentsOf } from "./attach.ts";
+import { type Closed, type Question, TURN_ENDED, closedOf, questionsOf } from "./question.ts";
 import { type Asked, askOf, asks, leavesRow, plain } from "./ask.ts";
 
 export type Item =
@@ -34,6 +35,8 @@ export type Item =
   | { kind: "notice"; text: string }
   | { kind: "error"; text: string }
   | { kind: "queued"; text: string; attachments?: Attachment[] }
+  /** Questions the agent put to the person (`question`), and how they ended. */
+  | { kind: "question"; id: unknown; questions: Question[]; closed?: Closed }
   | ({
       kind: "ask";
       id: number;
@@ -235,4 +238,22 @@ function deniedByCall(list: readonly Item[], q: Ask): boolean {
  * says already. */
 export function showsRow(list: readonly Item[], q: Ask): boolean {
   return leavesRow(q.answer, q.risk) && !(q.answer === "no" && deniedByCall(list, q));
+}
+
+/** A `question` message taken into the thread. One that waits already (said again to a page that joined) is not put
+ * twice: the card, and what is filled in on it, stays. */
+export function questionCame(list: Item[], m: Record<string, unknown>): void {
+  const questions = questionsOf(m);
+  if (!questions.length || list.some((x) => x.kind === "question" && x.id === m.id && !x.closed)) return;
+  list.push({ kind: "question", id: m.id, questions });
+}
+
+/** A `question_closed` message: how its questions ended. The first word on it stands. */
+export function questionClosed(list: Item[], m: Record<string, unknown>): void {
+  for (const x of list) if (x.kind === "question" && x.id === m.id && !x.closed) x.closed = closedOf(m);
+}
+
+/** The turn ended: what it still asked is asked no longer. */
+export function questionsEnded(list: Item[]): void {
+  for (const x of list) if (x.kind === "question" && !x.closed) x.closed = { why: TURN_ENDED };
 }

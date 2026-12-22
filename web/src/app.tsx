@@ -44,6 +44,7 @@ import {
 } from "./stream";
 import { toHost, inserted, loaderShown, panelOf, type Panel } from "./host";
 import { Prose } from "./markdown-view";
+import { QuestionItem } from "./question-view";
 import { PictureButton, PictureChips, SentFiles, attached, attaching, picturesInto, sendWithPictures } from "./attach-view";
 import { ModelMenu } from "./model-menu-view";
 import { LiveLine, MetricsButton, MetricsPanel } from "./metrics-view";
@@ -789,6 +790,12 @@ function Status() {
   );
 }
 
+/** Whether the person writes nothing: a question that comes may then take the keyboard from the box. */
+const idle = () => {
+  const at = document.activeElement;
+  return !draft() && !attached() && !attaching() && (!at || at === document.body || !!at.closest(".box"));
+};
+
 /** The conversation, kept at its end while the person is there. */
 function Thread() {
   let thread!: HTMLDivElement;
@@ -847,6 +854,7 @@ function Thread() {
               <Match when={item.kind === "user" && item}>{(u) => <User item={u()} />}</Match>
               <Match when={item.kind === "assistant" && item}>{(a) => <Assistant item={a()} index={i()} />}</Match>
               <Match when={item.kind === "ask" && item}>{(a) => <Ask item={a()} />}</Match>
+              <Match when={item.kind === "question" && item}>{(q) => <QuestionItem item={q()} takesFocus={idle} />}</Match>
               <Match when={item.kind === "queued" && item}>
                 {(q) => (
                   <div class="user queued">
