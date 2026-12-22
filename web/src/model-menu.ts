@@ -27,6 +27,8 @@ export type Info = {
   default_thinking?: string;
   /** Whether it sees pictures. */
   vision?: boolean;
+  /** With `vision: false`: nothing says whether it sees them, so it is sent them. */
+  vision_unsaid?: boolean;
 };
 
 export type Model = { id: string; note: string; enabled: boolean };

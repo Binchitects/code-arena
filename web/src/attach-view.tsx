@@ -21,6 +21,7 @@ import {
   uploadsAfter,
   uploadsLost,
   withPictures,
+  isBlind,
 } from "./attach";
 import { Glyph } from "./glyph";
 import { listen, send, session, vscode } from "./stream";
@@ -177,7 +178,7 @@ export function picturesInto(form: () => HTMLFormElement) {
 }
 
 /** Whether the model chosen is said not to see pictures. */
-const blind = () => session.modelInfo.find((m) => m.id === session.model)?.vision === false;
+const blind = () => isBlind(session.modelInfo.find((m) => m.id === session.model));
 
 /** The chips over the box's words, and what there is to say of them. */
 export function PictureChips() {

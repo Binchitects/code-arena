@@ -119,3 +119,7 @@ export function base64(bytes: Uint8Array): string {
   for (let i = 0; i < bytes.length; i += 0x6000) out += btoa(String.fromCharCode(...bytes.subarray(i, i + 0x6000)));
   return out;
 }
+
+/** Whether a model is said not to see pictures. One of which nothing is said (`vision_unsaid`) is sent them. */
+export const isBlind = (m: { vision?: boolean; vision_unsaid?: boolean } | undefined): boolean =>
+  m?.vision === false && !m.vision_unsaid;
