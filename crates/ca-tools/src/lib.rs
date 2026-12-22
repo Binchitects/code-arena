@@ -5,6 +5,7 @@ pub mod bigfile;
 pub mod browser;
 pub mod checkpoints;
 pub mod code_index;
+pub mod code_nav;
 pub mod commits;
 pub mod diagnostics;
 mod edit;
@@ -168,6 +169,8 @@ pub struct Context {
     pub progress: Option<Reporter>,
     /// Who tells what is wrong in a file the agent wrote; `None` where nothing checks code (`-p`).
     pub diagnostics: Option<Arc<dyn diagnostics::Diagnostics>>,
+    /// Who answers questions about code (the window's language servers); `None` where none run (a terminal, `-p`).
+    pub navigator: Option<Arc<dyn code_nav::Navigator>>,
     /// What the session has read of each file: write_file replaces only a file read whole.
     pub reads: Arc<stamps::ReadStamps>,
     /// The project's rules by path, said with the result of the call that reads or changes a file they are for.
@@ -221,6 +224,7 @@ impl Context {
             browser: Arc::default(),
             progress: None,
             diagnostics: None,
+            navigator: None,
             reads: Arc::default(),
             rules: Arc::default(),
             pages: None,
