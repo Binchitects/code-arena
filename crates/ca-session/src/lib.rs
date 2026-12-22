@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 pub mod legacy;
 mod spill;
+mod undo;
 pub use spill::{SpillPolicy, SpillReport};
+pub use undo::{ACCEPTED, APART, Undo, UndoBefore, UndoChange, UndoCopy, UndoGiven, UndoPolicy, UndoReport, undo_file};
 
 use ca_llm::Message;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -285,7 +287,7 @@ fn missing(db: &Connection) -> Result<Vec<&'static (&'static str, &'static str, 
 /// opening the store at once add each column once, the second finding it there.
 fn add_missing(db: &Connection) -> Result<()> {
     if retried(|| missing(db))?.is_empty() {
-        return retried(|| Ok(db.execute_batch(ADDED_INDEXES)?));
+        return retried(|| added_tables(db));
     }
     writing(db, |tx| {
         for (table, column, decl) in missing(tx)? {
@@ -294,8 +296,14 @@ fn add_missing(db: &Connection) -> Result<()> {
                 forks_keep_their_parents_ratings(tx)?;
             }
         }
-        Ok(tx.execute_batch(ADDED_INDEXES)?)
+        added_tables(tx)
     })
+}
+
+/// The tables and indexes added within a schema's version, where the store lacks them.
+fn added_tables(db: &Connection) -> Result<()> {
+    db.execute_batch(ADDED_INDEXES)?;
+    Ok(db.execute_batch(undo::TABLES)?)
 }
 
 /// A fork made before ratings were sent by the sync holds its parent's ratings as they were then, shared or not, and
@@ -825,7 +833,7 @@ impl Store {
     }
 
     /// A fork: a new session in the same folder with this one's messages before `before` (all of them: `None`), its
-    /// summaries, results kept aside, plan and goals. It has no chat in Arena yet (its own is made when it syncs, with
+    /// summaries, results kept aside, plan, goals and the copies `/rewind` puts back. It has no chat in Arena yet (its own is made when it syncs, with
     /// all of it); the session it came from stays as it was. The new id.
     ///
     /// The ratings it takes are shown and counted as they were, but are the session's it came from: that session
@@ -874,6 +882,7 @@ impl Store {
                  WHERE id = ?1",
                 params![new, cut, turns, s.title, id, cut, whole],
             )?;
+            undo::forked(tx, id, &new, cut)?;
             Ok(new)
         })
     }
@@ -1069,9 +1078,10 @@ impl Store {
             .flatten())
     }
 
-    /// The session cut back to before message `seq` (a rewind): later messages and compactions go.
+    /// The session cut back to before message `seq` (a rewind): later messages and compactions go. The copies of what
+    /// the later turns wrote are the turn's before them (see `undo.rs`).
     pub fn truncate(&self, id: &str, seq: i64) -> Result<()> {
-        self.write(|tx| {
+        let unnamed = self.write(|tx| {
             let sent: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM messages WHERE session = ?1 AND seq >= ?2 AND arena IS NOT NULL",
                 params![id, seq],
@@ -1089,8 +1099,10 @@ impl Store {
                 "UPDATE sessions SET messages = ?2, turns = ?3, updated = ?4 WHERE id = ?1",
                 params![id, seq, turns, now()],
             )?;
-            Ok(())
-        })
+            undo::fold(tx, id, seq)
+        })?;
+        self.let_go_undo(unnamed);
+        Ok(())
     }
 
     /// A tool result kept aside (`r1`, `r2`…), for `read_result`. The same text kept again keeps its name, so a pass
