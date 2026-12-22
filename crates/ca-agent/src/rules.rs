@@ -34,21 +34,40 @@ fn folders(root: &Path, config_dir: &Path) -> [(PathBuf, bool); 2] {
     [(config_dir.join("rules"), false), (root.join(".code-arena").join("rules"), true)]
 }
 
-/// The Markdown files under `dir`, in the order of their names.
-fn md_under(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+/// The Markdown files under one folder of rules.
+struct Walk<'a> {
+    /// Where its folders must be (none: anywhere), and those that are not.
+    within: Option<&'a Path>,
+    outside: Vec<PathBuf>,
+    /// The folders looked into, as they really are: a link back to one of them ends there.
+    seen: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+}
+
+/// The files under `dir`, in the order of their names. A folder that leads out of `within` is not looked into.
+fn md_under(dir: &Path, depth: usize, w: &mut Walk<'_>) {
+    let Ok(real) = std::fs::canonicalize(dir) else { return };
+    if w.within.is_some_and(|root| !real.starts_with(root)) {
+        w.outside.push(dir.to_path_buf());
+        return;
+    }
+    if w.seen.contains(&real) {
+        return;
+    }
+    w.seen.push(real);
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
     entries.sort();
     for p in entries {
-        if out.len() >= MOST_FILES {
+        if w.files.len() >= MOST_FILES {
             return;
         }
         if p.is_dir() {
             if depth < DEEPEST {
-                md_under(&p, depth + 1, out);
+                md_under(&p, depth + 1, w);
             }
         } else if p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) {
-            out.push(p);
+            w.files.push(p);
         }
     }
 }
@@ -78,12 +97,15 @@ pub fn load(root: &Path, config_dir: &Path, window: u64) -> Found {
     let real_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut read: Vec<PathBuf> = Vec::new();
     for (dir, projects) in folders(root, config_dir) {
-        let mut files = Vec::new();
-        md_under(&dir, 0, &mut files);
-        for file in files {
+        let within = projects.then_some(real_root.as_path());
+        let mut walk = Walk { within, outside: vec![], seen: vec![], files: vec![] };
+        md_under(&dir, 0, &mut walk);
+        let outside = |p: PathBuf| (p, "a link out of the project: it is not followed".to_string());
+        found.problems.extend(walk.outside.into_iter().map(outside));
+        for file in walk.files {
             let Ok(real) = std::fs::canonicalize(&file) else { continue };
             if projects && !real.starts_with(&real_root) {
-                found.problems.push((file, "a link out of the project: it is not followed".into()));
+                found.problems.push(outside(file));
                 continue;
             }
             // Reached twice, by a link beside it.
@@ -149,9 +171,12 @@ pub fn lines(rules: &Rules, history: &[ca_llm::Message]) -> Vec<String> {
     always.chain(by_path).collect()
 }
 
-/// Whether the conversation holds the rule that begins with `marker`: a tool's result brought it in.
+/// Whether the conversation holds the rule that begins with `marker`: a tool's result brought it in. A result
+/// condensed since does not count: it may have kept the rule's first line and lost the rest.
 pub(crate) fn is_said(history: &[ca_llm::Message], marker: &str) -> bool {
-    history.iter().any(|m| m.role == ca_llm::Role::Tool && m.content.contains(marker))
+    history.iter().any(|m| {
+        m.role == ca_llm::Role::Tool && m.content.contains(marker) && !m.content.starts_with(crate::context::SUMMARISED)
+    })
 }
 
 /// The rules in `doctor`'s report: each named, with what is broken in it and whether any file matches it.
@@ -259,6 +284,26 @@ mod tests {
         link(root.join(".code-arena/rules"), "again");
         let f = load(&root, &config, 200_000);
         assert_eq!(f.always.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["Within."]);
-        assert!(f.problems.iter().any(|(_, w)| w.contains("out of the project")), "{:?}", f.problems);
+        // The folder itself is named, not what is in it: it is not looked into.
+        let mut out: Vec<_> = f.problems.iter().filter(|(_, w)| w.contains("out of the project")).collect();
+        out.sort();
+        let names: Vec<_> = out.iter().filter_map(|(p, _)| p.file_name()).collect();
+        assert_eq!(names, ["file.md", "folder"], "{:?}", f.problems);
+        // Nor is it when the rules' own folder is such a link.
+        std::fs::remove_dir_all(root.join(".code-arena/rules")).expect("remove");
+        std::os::unix::fs::symlink(d.path().join("outside"), root.join(".code-arena/rules")).expect("link");
+        let f = load(&root, &config, 200_000);
+        assert!(f.always.is_empty() && f.problems[0].0.ends_with("rules"), "{:?}", f.problems);
+    }
+
+    #[test]
+    fn a_rule_in_a_condensed_result_counts_as_not_said() {
+        let marker = "<rule from=\"api.md\"";
+        let rule: String = (0..40).map(|n| format!("Line {n} of the rule.\n")).collect();
+        let whole = format!("one\n\n{marker} for=\"src/**\">\n{rule}</rule>");
+        assert!(is_said(&[ca_llm::Message::tool("c1", whole.clone())], marker));
+        let condensed = crate::context::condensed(&whole, None, false);
+        assert!(condensed.contains(marker) && !condensed.contains("Line 20"), "its start is kept: {condensed}");
+        assert!(!is_said(&[ca_llm::Message::tool("c1", condensed)], marker));
     }
 }
