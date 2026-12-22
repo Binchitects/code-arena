@@ -1,7 +1,8 @@
 // A fake VS Code webview host, to look at the chat page (web/, built with `vite build --mode vscode`) without VS Code.
 // README: `cd web && npx vite build --mode vscode --outDir dist-vscode && node scripts/vscode-preview/build.mjs`, serve
 // dist-vscode with any static server, open /preview.html?theme=2026-dark&scene=chat. Options: theme (2026-dark,
-// 2026-light, dark_modern, light_modern, hc_black, hc_light), scene (see scenes.js: chat, calls, running, empty, ask,
+// 2026-light, dark_modern, light_modern, hc_black, hc_light), scene (see scenes.js: chat, markdown, rtl, question,
+// questions, answered, pictures, calls, running, empty, ask,
 // risky, plan, notices, menu, moremodels, slash, more, context, metrics, goal, tasks, account, signin, schedules, trust,
 // starting, nofolder, nocli, gate, settings, skills, memory, hooks, plugins, providers, servers, permissions), tokens=1 (also define the --vscode-cornerRadius-*,
 // strokeThickness and shadow size tokens the editor has; off by default: a webview is not promised them).
@@ -134,6 +135,10 @@
       // The trust dialog opens by itself when hooks wait for a yes: only in the scenes that look at it.
       if (v.type === "hooks" && sceneName !== "hooks" && sceneName !== "trust") a = { ...a, trusted: true, waiting: [] };
       setTimeout(() => line(v.key ? { ...a, key: v.key } : a), 5);
+    } else if (v.type === "attach") {
+      // The second picture stays on its way, to look at both.
+      const n = out.filter((x) => x.t === "out" && x.line.includes('"attach"')).length;
+      setTimeout(() => line(n > 1 ? { type: "attach_progress", key: v.key, name: v.name, pct: 40 } : { type: "attached_file", key: v.key, id: "f1", name: v.name, size: 18200, kind: "image" }), 5);
     } else if (v.type === "context") {
       const c = (scene.lines || []).find((x) => x.type === "context_detail");
       if (c) setTimeout(() => line(c), 5);

@@ -161,6 +161,39 @@
     starting: { status: { state: "starting", text: "Starting Code Arena…" }, lines: [] },
     gate: { lines: [state({ messages: messages.slice(0, 3) }), { t: "gate", held: true, text: "No Arena project is chosen for this folder. Choose one to start." }] },
   };
+  // An answer with every kind of block, the questions of the agent (waiting, and closed), and pictures over the box.
+  const MARKDOWN =
+    "# What I found\n\nThe total is wrong in **two places**, *not one*, and ~~the test~~ no test covers it. See [the guide](https://example.com/guide \"Guide\"), [src/cart.rs](src/cart.rs#L41) and https://example.com/a_b?c=1.\n\n" +
+    "## Steps\n\n1. Read `Cart::total`\n   - it sums prices\n   - it leaves out:\n     - quantities\n     - discounts\n2. Change it:\n   ```rust:src/cart.rs\n   let sub: Money = self.items.iter().map(|i| i.price * i.qty).sum();\n   ```\n10. Run the tests again, all of them, since a line this long has to wrap to the next one under its own words\n\n" +
+    "- [x] the sum\n- [ ] the checkout page\n\n### Before and after\n\n| Case | Before | After | Where it is read |\n|:--|--:|--:|:-:|\n| 2 x 9.99 | 9.99 | **19.98** | `checkout.tsx` |\n| 3 x 5.00, 10% off | 5.00 | 13.50 | `order.rs` |\n\n" +
+    "> A quote of the issue,\n> over two lines.\n>\n> > And one inside it.\n\n> [!WARNING]\n> The old field is still read by the checkout page.\n\n> [!TIP] A title of its own\n> - run `cargo test cart`\n\n    an indented block\n      of code\n\n---\n\n<b>HTML</b> stays words, and ![a picture](https://example.com/p.png) is a link. As the notes say[^1], see [the docs][d].\n\n[^1]: Rounding is a change of its own.\n[d]: https://example.com/docs";
+  const RTL = "## نتیجه\n\nجمع سبد خرید **اشتباه** بود و در `Cart::total` درست شد.\n\n- تعداد ضرب می‌شود\n- تخفیف یک بار کم می‌شود\n  1. اول\n\n> نقل قول\n\n| حالت | بعد |\n|---|---|\n| دو عدد | 19.98 |\n\nAnd a line in English.";
+  const said = (text) => state({ messages: [messages[0], { role: "assistant", text, turn: 1, q: 1, tools: [], ended: "ok" }] });
+  const QUESTION = { header: "Rounding", question: "How should a line's total be rounded?", multi: false, options: [{ label: "Half up", description: "As the old code did, and the invoices expect" }, { label: "Half to even", description: "Less drift over many lines" }, { label: "Not at all" }] };
+  const CHECKS = { header: "Checks", question: "What should run before I commit?", multi: true, options: [{ label: "The cart's tests" }, { label: "The whole suite", description: "About a minute" }, { label: "The linter" }] };
+  const asking = (questions) => [state({ messages: messages.slice(0, 2), running: true }), { type: "question", id: 1, questions }];
+  S.markdown = { lines: [said(MARKDOWN)] };
+  S.rtl = { lines: [said(RTL)] };
+  S.question = { lines: asking([QUESTION]) };
+  S.questions = { lines: asking([QUESTION, CHECKS]), act: async (h) => { await h.click(".question-option input"); await h.click("input[type=checkbox]"); await h.type(".question:nth-child(2) .question-own", "and the docs' links"); } };
+  S.answered = { lines: [...asking([QUESTION, CHECKS]), { type: "question_closed", id: 1, answers: [{ picked: ["Half up"] }, { picked: ["The cart's tests", "The linter"], text: "and the docs' links" }] },
+    { type: "question", id: 2, questions: [QUESTION] }, { type: "question_closed", id: 2, skipped: true }, { type: "question", id: 3, questions: [CHECKS] }, { type: "question_closed", id: 3, why: "No longer asked: the turn ended" }],
+    act: async (h) => { await h.click(".ask-row"); } };
+  S.pictures = { lines: [state({ attach: { arena: false, pictures: true, most_bytes: 5242880 }, model_info: INFO.map((m) => ({ ...m, vision: false })), messages: [{ ...messages[0], attachments: [{ id: "f0", name: "cart.png", size: 18200, kind: "image", thumb: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='80'%3E%3Crect width='128' height='80' fill='%234a90d9'/%3E%3C/svg%3E" }] }, messages[2]] })],
+    act: async (h) => {
+      const d = new DataTransfer();
+      for (const [name, w] of [["a-screenshot-with-a-long-name.png", 640], ["huge.png", 3000]]) {
+        const c = document.createElement("canvas");
+        [c.width, c.height] = [w, 400];
+        const g = c.getContext("2d");
+        const px = g.createImageData(w, 400);
+        for (let i = 0; i < px.data.length; i++) px.data[i] = i % 4 === 3 ? 255 : (i * 2654435761) >>> (w > 640 ? 24 : 30);
+        g.putImageData(px, 0, 0);
+        d.items.add(new File([await new Promise((r) => c.toBlob(r))], name, { type: "image/png" }));
+      }
+      document.querySelector(".box").dispatchEvent(new DragEvent("drop", { dataTransfer: d, bubbles: true, cancelable: true }));
+      await h.wait(600);
+    } };
   S.trust = { lines: [state({ messages: messages.slice(0, 3) })] };
   for (const id of ["settings", "skills", "memory", "hooks", "plugins", "providers", "servers", "permissions"]) {
     S[id] = { lines: [state({ messages: messages.slice(0, 3) }), open(id)] };
