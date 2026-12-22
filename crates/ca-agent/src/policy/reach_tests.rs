@@ -1,4 +1,4 @@
-//! The tricks a deny rule has to see through, the harmless text it has to leave alone.
+//! The tricks a deny rule has to see through, the harmless text it has to leave alone, and what "always" covers.
 
 use super::super::*;
 use serde_json::json;
@@ -336,7 +336,99 @@ fn an_allow_rule_passes_none_of_these_readings() {
 }
 
 #[test]
-fn past_the_bound_a_deny_rule_refuses() {
+fn always_covers_only_the_very_command_where_later_words_decide_what_runs() {
+    for (said, other) in [
+        ("find . -name x", "find . -delete"),
+        ("fd x", "fd x -x rm"),
+        ("git -c a=b status", "git -c core.pager=evil log"),
+        ("git -C sub status", "git -C sub push"),
+        ("git --no-pager log", "git --no-pager push"),
+        ("git submodule status", "git submodule foreach evil"),
+        ("git config user.name", "git config alias.x !evil"),
+        ("xargs ls", "xargs ls -la"),
+        ("env ls", "env ls -la"),
+        ("env A=1 ls", "env A=1 rm x"),
+        ("timeout 5 npm test", "timeout 5 rm x"),
+        ("nice npm test", "nice npm publish"),
+        ("nohup npm test", "nohup npm publish"),
+        ("command npm test", "command npm publish"),
+        ("A=1 B=2 ls", "A=1 B=2 rm x"),
+        ("A=1 npm test", "A=1 npm publish"),
+        ("! npm test", "! npm publish"),
+        ("python3 -c pass", "python3 -c 'import evil'"),
+        ("python3.12 -m pytest", "python3.12 -m evil"),
+        ("node -e 1", "node -e 2"),
+        ("node --test a.js", "node --test evil.js"),
+        ("perl -e 1", "perl -e 2"),
+        ("ruby -e 1", "ruby -e 2"),
+        ("deno eval 1", "deno eval 2"),
+        ("awk 1 f", "awk 1 g"),
+        ("sed s/a/b/ f", "sed s/a/b/ -i g"),
+        ("rm a", "rm a b"),
+        ("/bin/rm a", "/bin/rm a b"),
+        ("\"rm\" a", "\"rm\" a b"),
+        ("mv a b", "mv a c"),
+        ("tee a", "tee a b"),
+        ("dd if=a", "dd if=a of=b"),
+        ("curl http://a", "curl http://a -o b"),
+        ("sort a", "sort a -o b"),
+        ("ssh host ls", "ssh host rm x"),
+        ("docker run a", "docker run a rm x"),
+        ("npm --prefix a test", "npm --prefix a publish"),
+        ("npm \"run a\" b", "npm \"run c\" b"),
+        ("npm exec a", "npm exec b"),
+        ("make -C a", "make -C a install"),
+        ("rg foo", "rg foo --pre evil"),
+        ("eval ls", "eval ls x"),
+        ("source a", "source a b"),
+        ("RM.EXE a", "RM.EXE a b"),
+        ("Remove-Item a", "Remove-Item a b"),
+        ("del a", "del a b"),
+    ] {
+        let p = Policy::new(Mode::Ask, Rules::default());
+        p.remember("run_shell", Kind::Shell, said);
+        assert_eq!(p.decide("run_shell", Kind::Shell, other), Decision::Ask, "always for {said:?} covers {other:?}");
+        // Narrower and not taken away: the same command again is not asked about, and the question says so.
+        assert_eq!(p.decide("run_shell", Kind::Shell, said), Decision::Run, "{said}");
+        assert_eq!(
+            p.always_text("run_shell", Kind::Shell, said),
+            Some(format!("Always for this session: no more questions for exactly this command: \"{said}\".")),
+        );
+        let background = format!("[in the background] {said}");
+        assert_eq!(p.decide("run_shell", Kind::Shell, &background), Decision::Ask, "another way of waiting");
+    }
+    // An "always" for a command's first words never covers the narrower kind, nor the other way round.
+    let p = Policy::new(Mode::Ask, Rules::default());
+    p.remember("run_shell", Kind::Shell, "find .");
+    assert_eq!(p.decide("run_shell", Kind::Shell, "find . -delete"), Decision::Ask);
+}
+
+#[test]
+fn always_keeps_an_ordinary_commands_first_two_words() {
+    for (said, other) in [
+        ("npm test", "npm test -- a"),
+        ("npm run dev", "npm run build"),
+        ("cargo build", "cargo build --release"),
+        ("cargo test -p a", "cargo test -p b"),
+        ("git status", "git status --short"),
+        ("git diff a", "git diff b"),
+        ("make test", "make test V=1"),
+        ("go test ./...", "go test ./a"),
+        ("python3 manage.py test", "python3 manage.py test a"),
+        ("./gradlew build", "./gradlew build --info"),
+        ("ls -la", "ls -la src"),
+        ("cat a", "cat a b"),
+        ("cd foo", "cd foo"),
+        ("npm test", "npm test"),
+    ] {
+        let p = Policy::new(Mode::Ask, Rules::default());
+        p.remember("run_shell", Kind::Shell, said);
+        assert_eq!(p.decide("run_shell", Kind::Shell, other), Decision::Run, "always for {said:?}, then {other:?}");
+    }
+}
+
+#[test]
+fn past_the_bound_a_deny_rule_refuses_and_always_is_not_offered() {
     let p = denying("run_shell(rm *)");
     let nested = |n: usize, inner: &str| format!("{}{inner}{}", "echo $(".repeat(n), ")".repeat(n));
     assert!(!refused(&p, &nested(5, "ls")), "a few levels are read");
@@ -349,6 +441,12 @@ fn past_the_bound_a_deny_rule_refuses() {
     assert_eq!(denying("read_file(x)").decide("run_shell", Kind::Shell, &wrappers), Decision::Ask);
     let Decision::Refuse(why) = p.decide("run_shell", Kind::Shell, &wrappers) else { panic!("refused") };
     assert!(why.contains("run_shell(rm *)") && why.contains("too deep"), "{why}");
+    let p = Policy::new(Mode::Ask, Rules::default());
+    assert_eq!(p.always_text("run_shell", Kind::Shell, &wrappers), None);
+    p.remember("run_shell", Kind::Shell, &wrappers);
+    assert_eq!(p.decide("run_shell", Kind::Shell, &wrappers), Decision::Ask);
+    // Too long to be shown whole in the question, so it could not be said what "always" covers.
+    assert_eq!(p.always_text("run_shell", Kind::Shell, &format!("find . -name {}", "x".repeat(400))), None);
 }
 
 /// The work is counted, not timed: a walk that doubled at each level would not end at all, and one that called itself

@@ -8,9 +8,12 @@
 use std::collections::HashSet;
 
 use super::{
-    MOST_NESTED, MOST_WRAPPERS, Reading, SHELL_WORDS, SHELLS, Word, base_name, by_name, is_name, past_flags,
-    past_wrapper, reading_limit, scan, scan_as, shell_script, shell_words, wildcard,
+    MOST_NESTED, MOST_WRAPPERS, Reading, SHELL_WORDS, SHELLS, Word, base_name, by_name, elevator, is_name, past_flags,
+    past_wrapper, reading_limit, scan, scan_as, shell_script, shell_words, wildcard, wrapper,
 };
+
+/// The longest command an "always" for exactly that command is offered for: the question shows it whole.
+pub(super) const SHOWN_WHOLE: usize = 300;
 
 /// The commands a line is seen to run, each as a rule's pattern may name it.
 #[derive(Debug)]
@@ -357,6 +360,148 @@ fn printed(part: &str) -> Vec<String> {
     let whole = words.join(" ");
     words.into_iter().chain([whole]).collect()
 }
+
+/// Whether the words after a command's first two decide what it runs, deletes or writes, so that "always" for those
+/// two would cover far more than the person saw. Read off the command as it is, one plain part.
+pub(super) fn later_words_decide(command: &str) -> bool {
+    let (w, _) = shell_words(command);
+    let Some(first) = w.first() else { return true };
+    // A word of the shell's own, a variable set, or a program only known as the line runs, before what is asked about.
+    if first.mark || assigns(&first.text) || first.text.contains('$') || SHELL_WORDS.contains(&first.text.as_str()) {
+        return true;
+    }
+    let names = names(first, command);
+    let name = names.last().map_or("", String::as_str);
+    let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if wrapper(name).is_some() || elevator(name) || RUN_OR_WRITE.contains(&name) || RUN_OR_WRITE.contains(&bare) {
+        return true;
+    }
+    let Some(second) = w.get(1) else { return false };
+    // The two words are cut at blanks, so a quoted one may not be whole.
+    second.quoted
+        || (second.text.starts_with('-') && !ONLY_READ.contains(&name))
+        || RUN_BY_SUBCOMMAND.iter().any(|(p, subs)| *p == name && subs.contains(&second.text.as_str()))
+}
+
+/// Programs whose later words, whatever the first is, name what they run, delete or write.
+const RUN_OR_WRITE: &[&str] = &[
+    // They run what they are told to.
+    "find",
+    "gfind",
+    "bfs",
+    "fd",
+    "fdfind",
+    "rg",
+    "eval",
+    "source",
+    ".",
+    "trap",
+    "alias",
+    "ssh",
+    "su",
+    "script",
+    "iex",
+    "invoke-expression",
+    "start",
+    "start-process",
+    "forfiles",
+    "cmd",
+    "pwsh",
+    "powershell",
+    "npx",
+    "bunx",
+    "pnpx",
+    "uvx",
+    "awk",
+    "gawk",
+    "mawk",
+    "nawk",
+    "sed",
+    "gsed",
+    "vi",
+    "vim",
+    "nvim",
+    "ex",
+    "ed",
+    "emacs",
+    "gdb",
+    "lldb",
+    "osascript",
+    // They delete.
+    "rm",
+    "rmdir",
+    "unlink",
+    "shred",
+    "truncate",
+    "del",
+    "erase",
+    "rd",
+    "remove-item",
+    "ri",
+    "kill",
+    "pkill",
+    "killall",
+    // They write where they are told to.
+    "mv",
+    "cp",
+    "ln",
+    "dd",
+    "tee",
+    "install",
+    "rsync",
+    "scp",
+    "sftp",
+    "chmod",
+    "chown",
+    "chgrp",
+    "touch",
+    "curl",
+    "wget",
+    "sort",
+    "tar",
+    "zip",
+    "unzip",
+    "patch",
+    "move",
+    "copy",
+    "xcopy",
+    "robocopy",
+    "ren",
+    "move-item",
+    "copy-item",
+    "set-content",
+    "add-content",
+    "out-file",
+    "new-item",
+    "invoke-webrequest",
+    "iwr",
+    "tree",
+    "export",
+];
+
+/// Subcommands that run what the words after them say.
+const RUN_BY_SUBCOMMAND: &[(&str, &[&str])] = &[
+    ("git", &["submodule", "bisect", "rebase", "filter-branch", "difftool", "mergetool", "config", "grep"]),
+    ("npm", &["exec", "x"]),
+    ("pnpm", &["exec", "dlx"]),
+    ("yarn", &["exec", "dlx"]),
+    ("bun", &["x", "run"]),
+    ("deno", &["eval", "run"]),
+    ("go", &["run"]),
+    ("uv", &["run"]),
+    ("poetry", &["run"]),
+    ("pipx", &["run"]),
+    ("docker", &["run", "exec", "compose"]),
+    ("podman", &["run", "exec", "compose"]),
+    ("kubectl", &["exec", "run", "delete"]),
+];
+
+/// Programs that only read, whatever options they are given: with an option first, "always" is for it still. Any
+/// other's first option says nothing of what follows (`git -C a …`, `python -m …`, `make -C a …`).
+const ONLY_READ: &[&str] = &[
+    "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "du", "df", "ps", "pwd", "echo", "stat", "uname",
+    "which", "diff",
+];
 
 #[cfg(test)]
 #[path = "reach_tests.rs"]

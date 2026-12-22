@@ -1513,7 +1513,8 @@ impl Policy {
     }
 
     /// "Always", for this session: every file edit; a plain command of one part by its first two words, its
-    /// program and subcommand (`npm test …`); a browser call by its tool and its page's site. Nothing is kept for a call [`Policy::always_text`] offers none.
+    /// program and subcommand (`npm test …`), or as it is, where later words decide what runs
+    /// ([`reach::later_words_decide`]: `find`, `env`, `python -c`); a browser call by its tool and its page's site. Nothing is kept for a call [`Policy::always_text`] offers none.
     pub fn remember(&self, tool: &str, kind: Kind, subject: &str) {
         if let Some(k) = self.always_key(tool, kind, subject)
             && let Ok(mut a) = self.always.write()
@@ -1524,7 +1525,7 @@ impl Policy {
 
     /// What "always" would spare the person, in the words of the question: "Always for this session: no more
     /// questions about file edits."; `None` for a call that asks every time: stopping a command, a command that is
-    /// not one plain part (a chain, a substitution, a redirect, `sh -c`), a full `run_code` outside a sandbox with
+    /// not one plain part (a chain, a substitution, a redirect, `sh -c`) or is nested too deep, a full `run_code` outside a sandbox with
     /// no network (a safe one where safe runs are not contained), and a safe one while a kept rule keeps files from
     /// being read.
     pub fn always_text(&self, tool: &str, kind: Kind, subject: &str) -> Option<String> {
@@ -1537,7 +1538,12 @@ impl Policy {
                     (_, true, _) => " in the background",
                     _ => "",
                 };
-                format!("for commands that start with \"{}\"{how}", first_words(subject))
+                let command = waits(subject).2.trim();
+                if reach::later_words_decide(command) {
+                    format!("for exactly this command: \"{command}\"{how}")
+                } else {
+                    format!("for commands that start with \"{}\"{how}", first_words(subject))
+                }
             }
             _ if self.secret_read(tool, subject) => format!("about reading {subject}"),
             _ if self.safe(tool, subject) => format!("for {tool} in safe mode"),
@@ -1560,11 +1566,18 @@ impl Policy {
             (_, Kind::Edit) => Some("edit".into()),
             // How it waits stays in the key: "always" for one way of waiting does not cover another.
             ("run_shell", Kind::Shell) => {
-                let s = scan(waits(subject).2);
-                (s.plain && s.parts.len() == 1).then(|| {
-                    let how = &subject[..subject.len() - waits(subject).2.len()];
-                    format!("run_shell:{how}{}", first_words(subject))
-                })
+                let command = waits(subject).2;
+                let s = scan(command);
+                if !s.plain || s.parts.len() != 1 || reach::reach(command).too_deep() {
+                    return None;
+                }
+                let how = &subject[..subject.len() - command.len()];
+                if !reach::later_words_decide(command) {
+                    return Some(format!("run_shell:{how}{}", first_words(subject)));
+                }
+                // Said of the command as it is, which the question then shows whole: not offered for one too long.
+                let command = command.trim();
+                (command.chars().count() <= reach::SHOWN_WHOLE).then(|| format!("run_shell exactly:{how}{command}"))
             }
             // Safe runs apart where they are contained: an "always" for them never covers a full run.
             ("run_code", _) if self.safe(tool, subject) => Some("run_code:safe".into()),
