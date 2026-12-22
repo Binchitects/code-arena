@@ -118,12 +118,30 @@ are asked when it fails. In `settings.json`:
 }
 ```
 
-The kinds are `turn`, `followup`, `wrapup`, `summary`, `second-reading`, `memory` and `commits`; `/route` shows and
-changes them for one session (`/route followup thinking=off`, `/route off`). On Arena's gateway `thinking: off` uses the
+The kinds are `turn`, `followup`, `wrapup`, `summary`, `second-reading`, `memory`, `commits`, `review`, `plan` and
+`subagent`; `/route` shows and changes them for one session (`/route followup thinking=off`,
+`/route off`). On Arena's gateway `thinking: off` uses the
 same request shape as the 1.2 "skip thinking" path, so the server's prompt cache is expected to be kept (not measured
 live in 1.4.0). Any other level that differs from the session's changes what the model's template is told,
-so the server reads the whole prompt again. A sub-agent whose definition names a model keeps it over a `turn` or
-`followup` route.
+so the server reads the whole prompt again. A sub-agent whose definition names a model keeps it over a `turn`,
+`followup`, `review` or `subagent` route.
+
+Three kinds, new in 2.5, give a part of the work a model of its own; with none set, everything is asked as before:
+
+- `review`: both passes of `/review`, the Review view and the [review after a turn](docs/chat-commands.md), and the
+  built-in `verify` sub-agent (which takes the `subagent` route where there is no `review` one).
+- `plan`: the session's own steps while its mode is plan. It goes before a `turn` or `followup` route there.
+- `subagent`: a helper the model starts whose definition names no model. A task you start yourself, a loop and a goal's
+  check are not helpers: they keep the session's model.
+
+A model of these kinds is a preference. When it is away, refused or gone, its `fallback` and then the session's model
+answer at once, this is said, and it is left alone for ten minutes. What a review or a helper reads is cut to the
+window of the model that reads it. A conversation longer than the plan model's window is not compacted for it: the
+session's model plans on, and a notice says so.
+
+Before 2.5 a kind the program does not know made it refuse the whole setting and use no routes at all. So if the same
+`settings.json` is also read by an older Code Arena, naming one of the three new kinds turns every route off there.
+From 2.5 on an unknown kind is passed over alone, and said.
 
 ## Benchmarks
 

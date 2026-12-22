@@ -12,7 +12,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [mentions.md](mentions.md) | What an `@` in a message sends (files, pictures, symbols, pages), and pictures without Arena |
 | [run-code-safe-mode.md](run-code-safe-mode.md) | What a safe `run_code` run may and may not do, per system, with its limits |
 | [app-sources.md](app-sources.md) | Using the sign-in of a provider's own app as a chat's source |
-| [chat-commands.md](chat-commands.md) | `/compact WORDS`, `/review`, exporting a session as Markdown or HTML, and rules by path |
+| [chat-commands.md](chat-commands.md) | `/compact WORDS`, `/review` and the review after a turn, exporting a session as Markdown or HTML, and rules by path |
 | [stats.md](stats.md) | The speed, time and token numbers, the live line, the Metrics view and the exports |
 | [trust.md](trust.md) | What stays on this machine |
 | [install.md](install.md) | Every way to install: the script, winget, apt, dnf, Homebrew, Scoop, Chocolatey, the AUR, Nix, cargo |
