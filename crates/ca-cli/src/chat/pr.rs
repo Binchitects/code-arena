@@ -99,7 +99,8 @@ fn read(line: &str) -> Said {
     let line = line.trim();
     let (word, rest) = line.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())).unwrap_or((line, ""));
     match (word.to_lowercase().as_str(), rest.is_empty()) {
-        ("y" | "yes", true) => Said::Yes,
+        // The whole word: a `y` may be meant for a permission question that came between (a background sub-agent's).
+        ("yes", true) => Said::Yes,
         ("n" | "no", true) => Said::No,
         ("draft", true) => Said::Draft(true),
         ("ready", true) => Said::Draft(false),
@@ -183,8 +184,9 @@ mod tests {
 
     #[test]
     fn only_a_yes_is_a_yes() {
-        assert_eq!((read(" Yes "), read("y")), (Said::Yes, Said::Yes));
-        for other in ["yes please", "ok", "sure", "/pr yes", "1"] {
+        assert_eq!(read(" Yes "), Said::Yes);
+        // The letter alone answers the permission questions, one of which (a background sub-agent's) may come between.
+        for other in ["y", "yes please", "ok", "sure", "/pr yes", "1"] {
             assert_eq!(read(other), Said::Other, "{other}");
         }
         assert_eq!(read("no"), Said::No);
