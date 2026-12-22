@@ -216,3 +216,7 @@ test("the feature panels' icons are drawn in the 16px box with plain path comman
     for (const s of shapes) assert.match(s.d, /^[MmLlHhVvCcSsQqTtAaZz0-9 .,-]+$/, `${name}: ${s.d}`);
   }
 });
+
+test("a notice of more than one line keeps its lines", () => {
+  assert.match(read("style.css").match(/^\.notice \{[^}]*\}/m)?.[0] ?? "", /white-space:\s*pre-wrap/);
+});

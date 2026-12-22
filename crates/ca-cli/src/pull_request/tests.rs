@@ -404,6 +404,11 @@ fn the_terminal_runs_no_program_that_the_repositorys_own_settings_name() {
         programs("core.alternateRefsCommand\0gc.recentObjectsHook\0hook.x.command\0hook.x.event"),
         ["core.alternaterefscommand", "gc.recentobjectshook", "hook.x.command"]
     );
+    // The cookies of the server that answers are kept in the file named, over what it held.
+    assert_eq!(
+        programs("http.cookieFile\0http.https://x/.saveCookies\0http.extraHeader\0credential.protectProtocol"),
+        ["credential.protectprotocol", "http.cookiefile", "http.https://x/.savecookies"]
+    );
     assert_eq!(ssh(None, false).as_deref(), Some("ssh -o BatchMode=yes"));
     assert_eq!(ssh(Some("/usr/bin/ssh -i key"), true).as_deref(), Some("/usr/bin/ssh -i key -o BatchMode=yes"));
     assert_eq!(ssh(Some("plink"), false).as_deref(), Some("plink"));

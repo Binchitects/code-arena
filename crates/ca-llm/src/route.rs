@@ -58,7 +58,7 @@ fn kind_of(request: &Request) -> Option<&'static str> {
 }
 
 impl Router {
-    /// From the `agent.routes` setting: `{"summary": {"model": "m", "thinking": "off", "fallback": ["a"]}}`. An
+    /// From the `agent.routes` setting: `{"summary": {"model": "m", "thinking": "off", "fallback": ["a"]}}`. A
     /// kind this version does not know (a later one's, a slip of the hand) is passed over alone and said in
     /// [`Router::skipped`], so that the other routes hold. A part of the wrong shape is an error that says which: a
     /// route that is silently dropped would be one nobody knows is not there.

@@ -584,9 +584,15 @@ fn key_in_box(ui: Ui, send: &Send, map: &KeypressMap, editor: &Editor, press: &K
 }
 
 /// The box's text as it is styled: the workbench's font, and a caret only while the box has the keys.
-struct BoxText {
+pub(super) struct BoxText {
     family: Vec<FamilyOwned>,
     focused: RwSignal<bool>,
+}
+
+impl BoxText {
+    pub(super) fn new(focused: RwSignal<bool>) -> Self {
+        BoxText { family: FamilyOwned::parse_list(&UI_FONT).collect(), focused }
+    }
 }
 
 impl Styling for BoxText {
@@ -817,7 +823,7 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
         let editor = editor.get_untracked();
         if key_in_box(ui, &keys, &map, &editor, press, mods) { CommandExecuted::Yes } else { CommandExecuted::No }
     })
-    .styling(BoxText { family: FamilyOwned::parse_list(&UI_FONT).collect(), focused })
+    .styling(BoxText::new(focused))
     .editor_style(move |s| {
         let c = t.get();
         s.hide_gutter(true)

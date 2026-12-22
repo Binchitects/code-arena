@@ -886,3 +886,19 @@ fn a_server_the_managed_file_does_not_name_is_left_out_and_said() {
     only_allowed(&mut servers, &managed.expect("read"));
     assert_eq!(servers.len(), 1);
 }
+
+#[test]
+fn what_a_server_says_with_its_need_of_a_sign_in_repeats_none_of_the_persons_own_values() {
+    let url = "https://h.test/mcp?token=fake-in-address";
+    let headers = vec![("X-Team".to_string(), Secret::new("fake-team-value"))];
+    let spec = Spec::Http { url: url.into(), key: None, headers, live: None, ca: None };
+    let s = Server::new("docs", "docs", spec, true, false);
+    let said = format!("no: fake-team-value at {url}");
+    let why = s.why(&McpError::NeedsSignIn { url: url.into(), said, scope: None });
+    assert!(why.starts_with("needs sign-in: run code-arena mcp login docs (it says: no: … at "), "{why}");
+    assert!(!why.contains("fake-"), "{why}");
+    // The same of a refusal that is no question of a sign-in, in the list and in what a call gives the model.
+    let refused = McpError::Refused { url: url.into(), status: 401, message: "sent fake-team-value".into() };
+    let why = s.why(&refused);
+    assert!(why.contains("401") && why.contains("https://h.test/mcp") && !why.contains("fake-"), "{why}");
+}

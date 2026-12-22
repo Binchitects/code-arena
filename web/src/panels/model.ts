@@ -87,7 +87,7 @@ export type Plugin = {
 };
 export type Provider = { name: string; kind: string; url: string; key: "here" | "env" | "none"; key_env?: string; models: string[]; more: number };
 export type KnownProvider = { name: string; kind: string; url: string; key_env: string; about: string };
-export type Server = { name: string; title: string; url: string; state: string; tools: number; error: string | null; next_try: number | null; protocol: string | null };
+export type Server = { name: string; title: string; url: string; state: string; tools: number; error: string | null; next_try: number | null; protocol: string | null; needs_sign_in?: boolean };
 export type Rule = { rule: string; allow: boolean };
 export type Account = { signed_in: boolean; name?: string; user?: string; host?: string; url?: string; admin?: boolean; problem?: string };
 
@@ -394,7 +394,8 @@ export function serverState(s: Server): string {
     case "unavailable":
       return "Not reachable";
     case "failed":
-      return "Failed";
+      // Nothing is broken: its error says the command that signs in.
+      return s.needs_sign_in ? "Needs sign-in" : "Failed";
     default:
       return s.state;
   }

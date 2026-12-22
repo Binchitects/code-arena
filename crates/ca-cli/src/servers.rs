@@ -221,12 +221,14 @@ impl Server {
         true
     }
 
-    /// Why it is not connected, without what may be secret in an address the error names.
+    /// Why it is not connected, without what may be secret in an address the error names and without the values of
+    /// its configuration: a server may repeat in its answer what it was sent.
     pub fn shown_error(&self, text: &str) -> String {
-        match &self.spec {
+        let text = match &self.spec {
             Spec::Http { url, .. } => plain_error(Some(url), text),
             Spec::Stdio(_) => plain_error(None, text),
-        }
+        };
+        self.secrets().iter().fold(text, |t, s| t.replace(s.as_str(), "…"))
     }
 
     /// Where it is reached, for the faces: an address without what may be secret in it (its user, password and
@@ -260,10 +262,11 @@ impl Server {
     /// Why it is not connected, in words: a sign-in it needs with the command that makes it.
     fn why(&self, e: &McpError) -> String {
         match e {
+            // Its words are cleaned before the command is put in front of them: a scope may be an address.
             McpError::NeedsSignIn { said, scope, .. } => {
-                crate::mcp_auth::command::needs(&self.name, said, scope.as_deref())
+                crate::mcp_auth::command::needs(&self.name, &self.shown_error(said), scope.as_deref())
             }
-            e => e.to_string(),
+            e => self.shown_error(&e.to_string()),
         }
     }
 
@@ -1457,13 +1460,15 @@ pub fn describe(servers: &Servers) -> Vec<String> {
     servers
         .iter()
         .map(|s| {
+            // The lines go to an editor's thread too (`code-arena acp`), which keeps them.
             let state = match s.state() {
                 State::Connecting => "connecting".to_string(),
                 State::Connected { tools, protocol: Some(p) } => format!("connected, {tools} tools, MCP {p}"),
                 State::Connected { tools, protocol: None } => format!("connected, {tools} tools"),
-                State::Unavailable(w) => format!("not available here ({w})"),
+                State::Unavailable(w) => format!("not available here ({})", s.shown_error(&w)),
                 State::NeedsSignIn(w) => w,
                 State::Failed(w) => {
+                    let w = s.shown_error(&w);
                     match s.next_try().and_then(|t| t.duration_since(std::time::SystemTime::now()).ok()) {
                         Some(d) => format!("not connected: {w} (trying again in {} s)", d.as_secs() + 1),
                         None => format!("not connected: {w}"),

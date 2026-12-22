@@ -820,6 +820,9 @@ button.link {
   color: var(--muted);
   font-size: 13px;
   margin: 6px 0;
+  /* A notice may be a list, a line to each thing (what the review after a turn found). */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .error {
