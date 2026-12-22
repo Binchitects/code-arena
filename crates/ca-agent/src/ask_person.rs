@@ -66,6 +66,8 @@ pub enum Reply {
     Skipped,
     /// Nobody can be asked.
     Nobody,
+    /// Taken back: a goal is to be worked on once the turn is over, and nobody is waited for.
+    Goal,
 }
 
 /// The questions as an approver is given them.
@@ -83,7 +85,7 @@ const NOBODY: &str = "Nobody can be asked here: choose what fits best and say wh
 const GOAL: &str =
     "A goal is being worked on, and nobody is waited for: choose what fits best, go on, and say what you assumed.";
 /// What the faces are told of a question a goal took back.
-const WITHDRAWN: &str = "a goal is being worked on now: the agent chooses by itself";
+pub const WITHDRAWN: &str = "a goal is being worked on now: the agent chooses by itself";
 /// What an answer's line says of a question left open among others answered.
 const OPEN: &str = "(no answer: choose what fits best and say what you assumed)";
 
@@ -99,10 +101,12 @@ fn line(v: &Value) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A character no terminal or card should be given in a text: a control character, or one that turns the direction of
-/// what comes after it (a label would read as another).
+/// A character no terminal or card should be given in a text: a control character, one that turns the direction of
+/// what comes after it (a label would read as another), or a space of no width (two labels would look the same). The
+/// joiners and the marks that some languages are written with are not among them.
 fn hidden(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2028}' | '\u{2029}')
+    c.is_control()
+        || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}' | '\u{200b}' | '\u{feff}')
 }
 
 /// The first `most` characters, a longer text ending in "…".
@@ -233,6 +237,7 @@ pub fn result(questions: &[Ask], reply: &Reply) -> String {
     match reply {
         Reply::Skipped => SKIPPED.into(),
         Reply::Nobody => NOBODY.into(),
+        Reply::Goal => GOAL.into(),
         Reply::Answered(all) => {
             let lines: Vec<String> =
                 questions.iter().zip(all).map(|(q, s)| format!("Q: {}\nA: {}", q.question, answer_line(s))).collect();

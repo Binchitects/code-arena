@@ -248,6 +248,35 @@ async fn a_question_is_let_go_when_the_turn_stops_and_when_a_goal_is_gone_on_wit
 }
 
 #[tokio::test]
+async fn a_goal_set_while_a_question_waits_takes_it_back_so_that_the_goal_begins() {
+    let (gw, _seen) = model().await;
+    let (home, folder) = (home(json!({})), tempfile::tempdir().expect("folder"));
+    let (_child, url) = ide(home.path(), folder.path(), &gw.uri());
+    let mut face = page(&url).await;
+    let face = &mut face;
+    until(face, is("state")).await;
+    say(face, json!({"type": "send", "text": "ask"})).await;
+    let q = until(face, is("question")).await.pop().expect("question");
+    // One that is no goal leaves the question as it is: the next thing closed is closed by the answer.
+    say(face, json!({"type": "goal_set", "text": " "})).await;
+    say(face, json!({"type": "question_answer", "id": q["id"], "answers": [{"picked": ["SQLite"]}]})).await;
+    let closed = until(face, is("question_closed")).await.pop().expect("closed");
+    assert_eq!(closed["answers"], json!([{"picked": ["SQLite"]}]), "{closed}");
+    until(face, is("turn_end")).await;
+
+    say(face, json!({"type": "send", "text": "ask"})).await;
+    let q = until(face, is("question")).await.pop().expect("question");
+    say(face, json!({"type": "goal_set", "text": "the notes are kept", "check": null})).await;
+    let closed = until(face, is("question_closed")).await.pop().expect("closed");
+    assert_eq!(closed["id"], q["id"]);
+    assert!(closed["why"].as_str().is_some_and(|w| w.contains("a goal")), "{closed}");
+    let said = until(face, |v| v["type"] == "goal_set").await;
+    let result = said.iter().find(|v| v["type"] == "tool_end").expect("the call's end");
+    assert!(result["text"].as_str().is_some_and(|t| t.starts_with("A goal")), "{result}");
+    assert!(said.last().is_some_and(|v| v["said"].is_string()), "{said:?}");
+}
+
+#[tokio::test]
 async fn it_is_offered_only_where_a_person_can_answer_and_the_setting_allows_it() {
     // A small window is not sent it whole.
     for (more, whole, by_name) in [

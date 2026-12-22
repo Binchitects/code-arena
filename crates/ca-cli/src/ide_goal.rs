@@ -96,6 +96,7 @@ impl Area for Here {
         match kind(m) {
             "_goal_carry" => carry(ctx),
             "goal_set" => {
+                ctx.sh.kept.of::<crate::ide_question::Questions>().goal_came();
                 let mut reply = match goal_of(m) {
                     Ok(goal) => said("goal_set", ctx.p.goals.change(|g| g.set(goal))),
                     Err(e) => said("goal_set", Err(e)),
@@ -216,6 +217,12 @@ fn goal_json(g: &Goal) -> Value {
                    "until_met": g.budget.unlimited()},
         "steps": g.steps, "tokens": g.tokens, "ms": g.ms, "passed": g.passed, "said": g.said, "outcome": g.outcome,
     })
+}
+
+/// Whether a `goal_set` would be worked on at once: a goal that can be set, with none before it to wait for.
+pub fn begins(goals: &ca_agent::goal::Goals, m: &Value) -> bool {
+    let mut then = goals.clone();
+    !then.working() && goal_of(m).is_ok_and(|g| then.set(g).is_ok()) && then.working()
 }
 
 /// The goal a `goal_set` asks for, or what is wrong with it.
@@ -378,6 +385,18 @@ mod tests {
 
     fn waiting(g: &Goals) -> Vec<&str> {
         g.next.iter().map(|n| n.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_goal_set_begins_at_once_only_with_none_before_it() {
+        let m = json!({"text": "ship it", "check": null});
+        let mut goals = ca_agent::goal::Goals::default();
+        assert!(begins(&goals, &m));
+        assert!(!begins(&goals, &json!({"text": " "})), "no goal");
+        goals.set(goal_of(&m).expect("goal")).expect("set");
+        assert!(!begins(&goals, &m), "one is worked on: the tool knows of that one");
+        crate::goals::pause(&mut goals).expect("paused");
+        assert!(!begins(&goals, &m), "it waits behind the paused one");
     }
 
     #[test]

@@ -1990,7 +1990,11 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
         ide_ext::meanwhile(&kept, &mut drv.later, &drv.out);
         return false;
     }
+    let goal = ide_ext::kind(m) == "goal_set" && !drv.later.full() && crate::ide_goal::begins(&sh.goals.get(), m);
     if !ide_ext::meanwhile(m, &mut drv.later, &drv.out) {
+        if goal {
+            sh.kept.of::<crate::ide_question::Questions>().goal_comes(&drv.out);
+        }
         return false;
     }
     let out = &drv.out;

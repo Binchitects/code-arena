@@ -124,7 +124,7 @@ a call: a client that does not know these lines passes over them and can still s
   person's own words. An entry with neither leaves that question to the agent; when all are so, it is a skip.
 - `question_answer{id, skipped: true}`: the person skipped all of it.
 - `question_closed{id, answers}`, `question_closed{id, skipped: true}` or `question_closed{id, why}`, driver to every
-  face, once it is over: answered, skipped, or taken back (the turn ended, a goal was gone on with). The first face to answer
+  face, once it is over: answered, skipped, or taken back (the turn ended, a goal was set or gone on with). The first face to answer
   decides; an answer that comes later, or again, changes nothing.
 
 There is no time limit, and the wait is counted in the turn's `wait_ms`, as a permission question's.

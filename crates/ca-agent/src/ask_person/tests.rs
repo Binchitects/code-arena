@@ -58,6 +58,11 @@ fn control_characters_never_reach_a_terminal() {
     let shown = serde_json::to_string(&all).expect("json");
     assert!(!shown.contains("\\u00") && !shown.contains('\u{202e}') && !shown.contains('\u{9c}'), "{shown}");
     assert_eq!(all[0].question, "Which one?");
+    // Nor what turns the direction of the text after it, or cannot be seen: two labels would look the same.
+    let odd = read(&q(json!(["a\u{2067}b\u{2069}", "c\u{feff}", "می\u{200c}خواهم"]))).expect("cleaned");
+    let labels: Vec<&str> = odd[0].options.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(labels, ["a b", "c", "می\u{200c}خواهم"], "the joiners that words are written with stay");
+    assert!(read(&q(json!(["yes", "yes\u{200b}"]))).is_err(), "one option, twice");
     let Reply::Answered(said) = fitted(&all, &[picked(&[], Some("two\u{1b}[1m\r\nlines"))]) else { panic!("answered") };
     assert_eq!(said[0].text.as_deref(), Some("two [1m\nlines"));
 }

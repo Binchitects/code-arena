@@ -9,9 +9,10 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use ca_agent::ask_person::{Ask, Asking, Reply, Said, fitted};
+use ca_agent::ask_person::{Ask, Asking, Reply, Said, WITHDRAWN, fitted};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
@@ -23,7 +24,11 @@ const TURN_ENDED: &str = "the turn ended";
 
 /// The questions that wait, by their number.
 #[derive(Default)]
-pub(crate) struct Questions(Mutex<HashMap<u64, Waits>>);
+pub(crate) struct Questions {
+    waiting: Mutex<HashMap<u64, Waits>>,
+    /// A goal set meanwhile waits for the turn's end: what the turn asks until then is not waited for either.
+    goal: AtomicBool,
+}
 
 struct Waits {
     asked: Vec<Ask>,
@@ -32,7 +37,7 @@ struct Waits {
 
 impl Questions {
     fn held(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Waits>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Puts the questions to every face as number `id`, and waits for as long as the person takes: the time is theirs.
@@ -43,6 +48,9 @@ impl Questions {
         out: &broadcast::Sender<String>,
         times: &TurnTimes,
     ) -> Reply {
+        if self.goal.load(Ordering::SeqCst) {
+            return Reply::Goal;
+        }
         let (tx, rx) = oneshot::channel();
         self.held().insert(id, Waits { asked: q.questions.to_vec(), tx });
         let turns = crate::ide_chat::times::turns_own();
@@ -72,6 +80,23 @@ impl Questions {
         };
         held.remove(&id)?.tx.send(reply).ok()?;
         Some(closed)
+    }
+
+    /// A goal set while a turn runs begins once the turn is over: the questions the turn waits on are taken back in
+    /// every face, and it waits on no other, so that the goal does not wait for somebody who set it and left.
+    pub(crate) fn goal_comes(&self, out: &broadcast::Sender<String>) {
+        self.goal.store(true, Ordering::SeqCst);
+        let waiting: Vec<(u64, Waits)> = self.held().drain().collect();
+        for (id, w) in waiting {
+            if w.tx.send(Reply::Goal).is_ok() {
+                send(out, json!({"type": "question_closed", "id": id, "why": WITHDRAWN}));
+            }
+        }
+    }
+
+    /// The goal that waited is set (or was refused): from here on the goals themselves say whether to wait.
+    pub(crate) fn goal_came(&self) {
+        self.goal.store(false, Ordering::SeqCst);
     }
 }
 
@@ -192,5 +217,23 @@ mod tests {
             assert_eq!(said[1], json!({"type": "question_closed", "id": 3, "why": why.unwrap_or(TURN_ENDED)}));
             assert!(all.held().is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn a_goal_that_waits_for_the_turns_end_takes_back_what_waits_and_what_is_asked_until_it_is_set() {
+        let (out, mut rx) = broadcast::channel(16);
+        let (all, times, questions, withdrawn) = (Questions::default(), TurnTimes::default(), asked(), OnceLock::new());
+        let q = Asking { questions: &questions, withdrawn: &withdrawn };
+        let (reply, ()) = tokio::join!(all.ask(3, &q, &out, &times), async { all.goal_comes(&out) });
+        assert_eq!(reply, Reply::Goal);
+        let said = got(&mut rx);
+        assert_eq!(said.len(), 2, "asked, and closed once: {said:?}");
+        assert_eq!(said[1], json!({"type": "question_closed", "id": 3, "why": WITHDRAWN}));
+        assert_eq!(all.ask(4, &q, &out, &times).await, Reply::Goal, "asked again in the same turn");
+        assert!(got(&mut rx).is_empty(), "no face is asked it");
+        all.goal_came();
+        let asking = all.ask(5, &q, &out, &times);
+        tokio::pin!(asking);
+        assert!(futures_util::poll!(&mut asking).is_pending(), "the goals decide again");
     }
 }
