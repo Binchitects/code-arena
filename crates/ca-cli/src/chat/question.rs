@@ -175,40 +175,45 @@ fn said_question(ui: Ui, q: &Ask, at: usize, of: usize) -> String {
 }
 
 /// What a line answers: the numbers of options (several where that is allowed), a label as it is written, else the
-/// person's own words; nothing: left to the agent. `Err` says what to type instead.
+/// person's own words; nothing: left to the agent. `Err` says what to type instead. The numbers come first: an option
+/// labelled "2" may stand under another number, and the number is what the person is told to type.
 fn read(q: &Ask, line: &str) -> Result<Said, String> {
     let line = line.trim();
     if line.is_empty() {
         return Ok(Said::default());
     }
-    let label = |i: usize| q.options[i].label.clone();
-    if let Some(i) = q.options.iter().position(|o| o.label.to_lowercase() == line.to_lowercase()) {
-        return Ok(Said { picked: vec![label(i)], text: None });
+    let numbers = numbered(q, line);
+    if let Some(Ok(said)) = numbers {
+        return Ok(said);
     }
-    let words = || Ok(Said { picked: vec![], text: Some(line.to_string()) });
+    if let Some(o) = q.options.iter().find(|o| o.label.to_lowercase() == line.to_lowercase()) {
+        return Ok(Said { picked: vec![o.label.clone()], text: None });
+    }
+    numbers.unwrap_or_else(|| Ok(Said { picked: vec![], text: Some(line.to_string()) }))
+}
+
+/// The options a line of numbers picks, or what is wrong with them. None when it is not one: each is one digit, as a
+/// larger number (a port, a year) is an answer in the person's own words.
+fn numbered(q: &Ask, line: &str) -> Option<Result<Said, String>> {
     let parts: Vec<&str> = line.split([',', ' ']).filter(|p| !p.is_empty()).collect();
-    // One digit each: a larger number (a port, a year) is an answer in the person's own words.
-    if !parts.iter().all(|p| p.len() == 1 && p.as_bytes()[0].is_ascii_digit()) {
-        return words();
+    if parts.is_empty() || !parts.iter().all(|p| p.len() == 1 && p.as_bytes()[0].is_ascii_digit()) {
+        return None;
     }
     let mut picked: Vec<usize> = Vec::new();
     for p in &parts {
         let n = usize::from(p.as_bytes()[0] - b'0');
         if n == 0 || n > q.options.len() {
-            return Err(format!("There is no option {n}: type 1 to {}, or your own words.", q.options.len()));
+            return Some(Err(format!("There is no option {n}: type 1 to {}, or your own words.", q.options.len())));
         }
         if !picked.contains(&(n - 1)) {
             picked.push(n - 1);
         }
     }
-    if picked.is_empty() {
-        return words();
-    }
     if picked.len() > 1 && !q.multi {
-        return Err("Only one can be picked: type its number, or your own words.".into());
+        return Some(Err("Only one can be picked: type its number, or your own words.".into()));
     }
     picked.sort_unstable();
-    Ok(Said { picked: picked.into_iter().map(label).collect(), text: None })
+    Some(Ok(Said { picked: picked.into_iter().map(|i| q.options[i].label.clone()).collect(), text: None }))
 }
 
 #[cfg(test)]
@@ -219,6 +224,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use ca_agent::ask_person::Choice;
 
     fn asks() -> Vec<Ask> {
         ca_agent::ask_person::read(&json!({"questions": [
@@ -253,6 +259,12 @@ mod tests {
         assert_eq!(read(one, "DuckDB"), words("DuckDB"));
         assert_eq!(read(one, ","), words(","));
         assert_eq!(read(one, "  "), Ok(Said::default()));
+        // Labels that are numbers: the number before an option is what is typed, and a label that is no option's number
+        // is still taken as the label.
+        let sizes =
+            Ask { options: ["2", "4"].map(|l| Choice { label: l.into(), description: None }).into(), ..one.clone() };
+        assert_eq!(read(&sizes, "2"), picked(&["4"]), "the second option, as it is numbered");
+        assert_eq!(read(&sizes, "4"), picked(&["4"]));
         assert!(read(one, "3").expect_err("none").contains("no option 3: type 1 to 2"));
         assert!(read(one, "1 2").expect_err("one").contains("Only one"));
     }
