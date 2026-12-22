@@ -86,4 +86,5 @@ VS Code has an extension of Code Arena's own, which does more than the protocol 
 
 - An editor that speaks another version is answered with version 1, and ends the connection if it cannot speak that.
 - A line that is not a message, or is longer than 64 MB, is answered with an error, and the session goes on.
-- When the editor goes, or stops reading, every turn is stopped, its session kept, and the program ends.
+- When the editor goes, or closes the pipe it reads from, every turn is stopped, its session kept, and the program ends.
+  One that keeps the pipe and only does not read is waited for: what is said is held in memory for it.
