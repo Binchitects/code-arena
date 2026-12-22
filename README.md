@@ -134,10 +134,10 @@ Three kinds, new in 2.5, give a part of the work a model of its own; with none s
 - `subagent`: a helper the model starts whose definition names no model. A task you start yourself, a loop and a goal's
   check are not helpers: they keep the session's model.
 
-A model of these kinds is a preference. When it is away, refused or gone, its `fallback` and then the session's model
-answer at once, this is said, and it is left alone for ten minutes. What a review or a helper reads is cut to the
-window of the model that reads it. A conversation longer than the plan model's window is not compacted for it: the
-session's model plans on, and a notice says so.
+A model of these kinds is a preference. When it is away, refused or gone, or its line is full, it is tried once more at
+most. Then its `fallback` and after that the session's model answer, this is said, and it is left alone for ten minutes.
+What a review or a helper reads is cut to the window of the model that reads it. A conversation longer than the plan
+model's window is not compacted for it: the session's model plans on, and a notice says so.
 
 Before 2.5 a kind the program does not know made it refuse the whole setting and use no routes at all. So if the same
 `settings.json` is also read by an older Code Arena, naming one of the three new kinds turns every route off there.

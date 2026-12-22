@@ -223,3 +223,35 @@ async fn a_review_whose_model_is_gone_is_read_whole_by_the_sessions() {
     assert!(size(0) > 100_000 && size(1) < 8_192 * 3, "{} {}", size(0), size(1));
     assert!(steps.lock().expect("lock").iter().any(|s| s.contains("gone could not review")));
 }
+
+#[tokio::test]
+async fn a_helpers_fallback_answers_for_whatever_failed_and_the_model_away_is_not_asked_at_each_step() {
+    for refusal in [401, 503] {
+        let d = tempfile::tempdir().expect("temp");
+        std::fs::write(d.path().join("notes.txt"), "42\n").expect("write");
+        let (server, seen) = models(&[
+            ("small", vec![Err(refusal); 9]),
+            ("b", vec![Ok(call(1, "read_file", json!({"path": "notes.txt"}))), Ok(say("It is 42."))]),
+        ])
+        .await;
+        let mut a = agent(&server, d.path(), file_tools(), Window::default(), Mode::Ask, "sys");
+        routed(&mut a, json!({"subagent": {"model": "small", "fallback": ["b"]}}));
+        let o = run(crew_of(&a), task(None)).await;
+        assert!(!o.is_error && o.text.contains("It is 42."), "{}", o.text);
+        assert_eq!(asked(&seen), ["small", "b", "b"], "{refusal}");
+    }
+}
+
+#[tokio::test]
+async fn what_a_helper_wrote_before_its_work_was_taken_over_is_still_told() {
+    let d = tempfile::tempdir().expect("temp");
+    let (server, _seen) = models(&[
+        ("small", vec![Ok(call(1, "write_file", json!({"path": "a.txt", "content": "x\n"}))), Err(401)]),
+        ("m", vec![Ok(say("Written."))]),
+    ])
+    .await;
+    let mut a = agent(&server, d.path(), file_tools(), Window::default(), Mode::Yolo, "sys");
+    routed(&mut a, json!({"subagent": {"model": "small"}}));
+    let o = run(crew_of(&a), task(None)).await;
+    assert!(!o.is_error && o.wrote.len() == 1, "{} {:?}", o.text, o.wrote);
+}

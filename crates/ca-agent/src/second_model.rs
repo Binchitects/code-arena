@@ -62,8 +62,10 @@ pub(crate) fn helper(crew: &Crew, kinds: &[&str]) -> Helper {
     let window = window_of(&gateway, crew, &model);
     let second = model != crew.model;
     if second {
-        // The session's model is there to go on with: an outage of this one is not waited through.
+        // The session's model is there to go on with: an outage of this one is not waited through,
+        // and each model before the last of its own is passed over whatever its failure.
         gateway.outage_wait = std::time::Duration::ZERO;
+        gateway.brief = true;
     }
     gateway.router.for_helper(Some(route));
     Helper { gateway, model, window, second }

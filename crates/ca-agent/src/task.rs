@@ -386,6 +386,8 @@ struct Steps {
     text: String,
     told: Instant,
     tokens: u64,
+    /// The files its calls wrote, for a turn that fails and is taken over: its outcome says none.
+    wrote: Vec<std::path::PathBuf>,
 }
 
 impl Steps {
@@ -444,6 +446,11 @@ impl Events for Steps {
         self.tell(Work::ToolStart { id: call.id.into(), name: call.name.into(), subject: call.subject.into() });
     }
     fn tool_end(&mut self, call: &Call<'_>, o: &Output, took: Duration) {
+        for w in &o.wrote {
+            if !self.wrote.contains(w) {
+                self.wrote.push(w.clone());
+            }
+        }
         let s: String = call.subject.lines().next().unwrap_or("").chars().take(80).collect();
         (self.say)(format!("  ↳ {}: ● {} {s}{}", self.name, call.name, if o.is_error { " (failed)" } else { "" }));
         self.flush();
@@ -781,6 +788,7 @@ impl TaskTool {
             text: String::new(),
             told: Instant::now(),
             tokens: 0,
+            wrote: vec![],
         };
         // Those that may change the folder go one at a time, and four at most run at once; a waiting one holds a
         // place only once it has the folder, and it may be stopped while it waits.
@@ -829,6 +837,9 @@ impl TaskTool {
                 }
             };
             crew.keep_turns_refused(&result, &sub);
+            if let Ok(out) = &mut result {
+                out.wrote.clone_from(&events.wrote);
+            }
         }
         let mut limited = false;
         // Its steps are used: it is made to say what it has, and that is its report.
@@ -967,6 +978,7 @@ mod tests {
             text: String::new(),
             told: Instant::now(),
             tokens: 0,
+            wrote: vec![],
         }
     }
 
