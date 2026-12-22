@@ -107,19 +107,36 @@ fn short(remote: &str) -> Option<(&str, &str)> {
 
 /// A remote's address as it may be shown: no user, password, query or anything else that may be a secret in it.
 pub fn shown(remote: &str) -> String {
+    const UNREAD: &str = "an address that cannot be read";
     let remote = remote.trim();
+    // `HELPER::…`, for a program of git's own that reaches the remote: what follows is an address or its own words.
+    if let Some((helper, rest)) = remote.split_once("::")
+        && !helper.is_empty()
+        && helper.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '+' | '.'))
+    {
+        return format!("{helper}::{}", if rest.contains("://") { shown(rest) } else { "…".into() });
+    }
     if remote.contains("://") {
-        let Ok(mut url) = url::Url::parse(remote) else { return "an address that cannot be read".into() };
+        let Ok(mut url) = url::Url::parse(remote) else { return UNREAD.into() };
+        // No host is read in it, so nor is what stands before the host.
+        if url.cannot_be_a_base() {
+            return UNREAD.into();
+        }
         let _ = url.set_username("");
         let _ = url.set_password(None);
         url.set_query(None);
         url.set_fragment(None);
         return visible(url.as_str());
     }
+    // A name and a password written before the host without `https://`, or with it written wrong: none of it is said.
+    let cut = |text: &str| text.rsplit_once('@').map(|(_, rest)| format!("***@{rest}"));
     match short(remote) {
-        Some((host, path)) => visible(&format!("{host}:{path}")),
-        // A folder.
-        None => visible(&remote.replace('\\', "/")),
+        Some((host, path)) => visible(&cut(path).unwrap_or_else(|| format!("{host}:{path}"))),
+        None => {
+            let folder = remote.replace('\\', "/");
+            let named = folder.starts_with(['/', '.', '~']) || folder.get(1..3) == Some(":/");
+            visible(&if named { folder } else { cut(&folder).unwrap_or(folder) })
+        }
     }
 }
 

@@ -40,6 +40,14 @@ fn a_shown_address_has_no_credential_in_it() {
         "https://github.com/o/r.git?private_token=s3cret#s3cret",
         "ssh://s3cret@github.com/o/r.git",
         "s3cret@github.com:o/r.git",
+        // Written wrong, or for a helper of git's own: the address is no use, and still not said whole.
+        "me:s3cret@github.com:o/r.git",
+        "s3cret:x-oauth-basic@github.com/o/r.git",
+        "https:/me:s3cret@github.com/o/r.git",
+        "s3cret@github.com/o/r.git",
+        "gcrypt::https://me:s3cret@github.com/o/r.git",
+        "keep::s3cret",
+        "a:s3cret@b://github.com/o/r.git",
     ] {
         let s = shown(remote);
         assert!(!s.contains("s3") && !s.contains("cr@et"), "{remote}: {s}");
@@ -47,6 +55,8 @@ fn a_shown_address_has_no_credential_in_it() {
     assert_eq!(shown("https://me:s3cret@github.com/o/r.git"), "https://github.com/o/r.git");
     assert_eq!(shown("git@github.com:o/r.git"), "github.com:o/r.git");
     assert_eq!(shown("C:\\src\\r"), "C:/src/r");
+    assert_eq!(shown("C:\\a@b\\r"), "C:/a@b/r");
+    assert_eq!(shown("/srv/a@b/r"), "/srv/a@b/r", "a folder's own name");
     assert_eq!(visible("a\u{202e}b\u{1b}[31mc\u{200b}\n\td"), "ab[31mc\n\td");
 }
 
