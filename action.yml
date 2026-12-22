@@ -1,0 +1,47 @@
+# Code Arena in a GitHub workflow: a review of a pull request, or a prompt that reads and answers. docs/ci.md
+name: Code Arena
+description: Reviews a pull request, or answers a prompt about the repository, with tools that only read.
+inputs:
+  version:
+    description: The release to run, such as 2.6.0. There is no "latest" - a workflow runs what it was written for.
+    required: true
+  pr:
+    description: The number of the pull request to review. Give this or prompt.
+    default: ""
+  post:
+    description: '"true" puts the review up on the pull request. Otherwise it is only printed.'
+    default: "false"
+  prompt:
+    description: A prompt to answer in the log. It is the workflow's own text - put nothing in it that a stranger wrote.
+    default: ""
+  model:
+    description: The model, when it is not the one the Arena gives first.
+    default: ""
+  arena-url:
+    description: The Arena's address.
+    default: ""
+  arena-api-key:
+    description: The API key, from a secret.
+    default: ""
+  github-token:
+    description: What the pull request is read with, and with post written to.
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    # Every value goes through the environment: written into the script, a title or a branch's name could be a command.
+    - shell: sh
+      run: sh "$ACTION_FOLDER/scripts/action-run.sh"
+      env:
+        ACTION_FOLDER: ${{ github.action_path }}
+        RUN_VERSION: ${{ inputs.version }}
+        RUN_PR: ${{ inputs.pr }}
+        RUN_POST: ${{ inputs.post }}
+        RUN_PROMPT: ${{ inputs.prompt }}
+        RUN_MODEL: ${{ inputs.model }}
+        RUN_REPOSITORY: ${{ github.repository }}
+        RUN_FROM: ${{ github.event.pull_request.head.repo.full_name }}
+        RUN_OF_REQUEST: ${{ github.event.pull_request.number }}
+        ARENA_URL: ${{ inputs.arena-url }}
+        ARENA_API_KEY: ${{ inputs.arena-api-key }}
+        GH_TOKEN: ${{ inputs.github-token }}

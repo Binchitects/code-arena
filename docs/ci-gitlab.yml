@@ -1,0 +1,23 @@
+# A review of each merge request by Code Arena, to copy into .gitlab-ci.yml. docs/ci.md says what it needs.
+code-arena-review:
+  stage: test
+  # An image of yours with git, curl and glab, best named by its digest.
+  image: YOUR-IMAGE
+  timeout: 30 minutes
+  allow_failure: true
+  interruptible: false
+  resource_group: code-arena-review-$CI_MERGE_REQUEST_IID
+  rules:
+    # Never for a fork's request: this job holds a key.
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_MERGE_REQUEST_PROJECT_ID
+  variables:
+    CODE_ARENA_VERSION: "2.6.0"
+    CODE_ARENA_INSTALL_DIR: /tmp/code-arena/bin
+    CODE_ARENA_HOME: /tmp/code-arena/home
+  script:
+    - curl -fsSL --proto '=https' -o /tmp/install.sh "https://github.com/Binchitects/code-arena/releases/download/v$CODE_ARENA_VERSION/install.sh"
+    # The installer has no use for the keys.
+    - env -u ARENA_API_KEY -u GITLAB_TOKEN sh /tmp/install.sh
+    - /tmp/code-arena/bin/code-arena review --pr "$CI_MERGE_REQUEST_IID" --post
+    # Or a prompt, in plan mode with tools that only read:
+    # - echo "List the TODO comments that are done." | /tmp/code-arena/bin/code-arena -p - --mode plan --only-tools read_file,list_dir,glob,grep
