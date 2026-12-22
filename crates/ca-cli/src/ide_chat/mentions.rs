@@ -7,7 +7,8 @@
 //!   whole path, `parent` the one above it (null at the top); a folder that cannot be read says why in `error`.
 //!   A `key` the request carries is said again.
 //! - `attached{q, labels}` after `user`: what the engine's mention expansion (`ca_agent::mentions`) sent with
-//!   question `q`, each as a chip names it (`src/a.rs:12-30`, `src/`). Not sent when nothing went.
+//!   question `q`, each as a chip names it (`src/a.rs:12-30`, `src/`), a picture and a symbol's lines too. Not sent
+//!   when nothing went.
 
 use std::path::{Path, PathBuf};
 
@@ -96,8 +97,11 @@ pub async fn before_turn(ctx: &mut Ctx<'_>, message: &str) {
     }
     let q = crate::session::questions(ctx.p).map(|qs| qs.len() + 1).unwrap_or(0);
     let (ws, out, message) = (ctx.sh.workspace.clone(), ctx.sh.out.clone(), message.to_string());
+    let (policy, index) = (ctx.p.agent.policy.clone(), ctx.p.agent.ctx.index.clone());
     let work = move || {
-        let labels = ca_agent::mentions::attached(&message, &ws);
+        let mut labels = ca_agent::mentions::attached(&message, &ws);
+        // The size does not matter here: only what went is named.
+        labels.extend(ca_agent::mention_extras::look(&message, &ws, &policy, index.as_deref(), 1_000).labels());
         if !labels.is_empty() {
             send(&out, json!({"type": "attached", "q": q, "labels": labels}));
         }

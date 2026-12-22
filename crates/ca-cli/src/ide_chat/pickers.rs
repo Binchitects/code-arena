@@ -6,6 +6,8 @@
 //!   is still the list). `levels: [{level, label?}]` are the levels of thinking the model offers beside `default`
 //!   (from its provider's report, Arena's presets, or its family; empty: none reaches it), `default_thinking` the
 //!   level `default` sends it (Arena's default level).
+//!   `vision_unsaid: true` with `vision: false`: nothing says whether it sees pictures, and it is sent them (a model of
+//!   the person's own, or any where there is no Arena).
 //! - `thinking_levels: [name]`: the levels for a model with no `levels` of its own, `default` (the model's own) and
 //!   `off` first.
 //! - `modes: [{name, description}]`: the four of `ca_agent::Mode`, in the order a picker shows them.
@@ -84,7 +86,17 @@ fn row(m: &ModelInfo) -> Value {
 /// The pickers' part of `state`.
 pub fn state(sh: &Shared, v: &mut Value) {
     let infos = sh.kept.of::<Infos>().all();
-    v["model_info"] = infos.iter().filter(|m| sh.models.contains(&m.id)).map(row).collect();
+    v["model_info"] = infos
+        .iter()
+        .filter(|m| sh.models.contains(&m.id))
+        .map(|m| {
+            let mut v = row(m);
+            if m.vision_unsaid && (sh.arena.is_none() || sh.gateway.is_providers(&m.id)) {
+                v["vision_unsaid"] = json!(true);
+            }
+            v
+        })
+        .collect();
     v["thinking_levels"] = json!(THINKING_LEVELS);
     v["modes"] = MODES.iter().map(|(name, description)| json!({"name": name, "description": description})).collect();
 }

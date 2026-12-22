@@ -4,6 +4,10 @@
 //! message, between `<uploaded>` and `</uploaded>`, and sees a picture when it can (a part of its own; named
 //! otherwise). The session keeps that, and the request's details keep the files for its bubble.
 //!
+//! Without Arena (the person's own key, a local model) pictures alone may be attached: PNG, JPEG, GIF and WebP, known by
+//! their first bytes. The driver keeps them itself under the same messages, and they go as the message's images
+//! ([`ca_agent::pictures`]).
+//!
 //! One of the IDE's areas: `ide_ext` says how an area joins the driver.
 //!
 //! - `attach{key, name, from? | data?, mime?}` [T]: the file at `from` on this machine, or `data` (base64: a
@@ -15,14 +19,16 @@
 //! - `send{attachments: [id]}`: the files go with the message (see above); the `user` (and `queued`) message carries
 //!   `attachments: [{id, name, size, kind, cut, thumb?}]`. Sent while a turn runs, it waits for its own turn: the
 //!   running turn reads only words.
-//! - `state.attach: {arena, most_bytes}`: whether files may be attached at all (only with Arena), and the most one
-//!   may hold. `attach_limits{arena, most_bytes}` says it again once Arena has said its limit.
+//! - `state.attach: {arena, most_bytes, pictures?}`: whether any file may be attached (only with Arena), and the most
+//!   one may hold; `pictures: true` where pictures alone may be (without Arena). `attach_limits{arena, most_bytes}` says
+//!   it again once Arena has said its limit.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
+use ca_agent::pictures::{self, END, MARKER, Picture, SHOWN, UNSEEN};
 use ca_arena::attachments::{DEFAULT_MOST_BYTES, MOST_FILES, Uploaded};
 use serde_json::{Value, json};
 
@@ -38,9 +44,6 @@ const MOST_PICTURE_BYTES: u64 = 5 * 1024 * 1024;
 
 /// The side of a picture's small copy, in pixels (twice the chip's, for a sharp one).
 const THUMB: u32 = 128;
-
-pub const MARKER: &str = "\n\n<uploaded>";
-pub const END: &str = "\n</uploaded>";
 
 /// This area in the driver.
 pub struct Here;
@@ -134,8 +137,21 @@ impl Area for Here {
                 })
             })
             .collect();
-        let sees = sh.kept.of::<crate::ide_chat::pickers::Infos>().sees(&sh.was.model);
-        sent.attached = read(&kept, sees);
+        let model = &sh.was.model;
+        let said = sh.gateway.sees_pictures(model);
+        sent.attached = if sh.arena.is_none() {
+            let pictures: Vec<Picture> = kept.iter().map(as_picture).collect();
+            if said == Some(false) && !sent.meanwhile {
+                let names: Vec<&str> = pictures.iter().map(|p| p.name.as_str()).collect();
+                crate::ide_ext::say(&sh.out, &ca_agent::mention_extras::blind(model, &names.join(", ")));
+            }
+            pictures::attached(&pictures, said, &[])
+        } else {
+            // A provider's model of which nothing is said is shown them: a refusal is seen to by the turn.
+            let sees = sh.kept.of::<crate::ide_chat::pickers::Infos>().sees(model)
+                || (sh.gateway.is_providers(model) && said != Some(false));
+            read(&kept, sees)
+        };
         sent.fields.insert("attachments".into(), kept.iter().map(shown).collect());
         // The running turn reads only words: files wait for a turn of their own.
         if sent.meanwhile {
@@ -144,8 +160,39 @@ impl Area for Here {
     }
 
     fn state(sh: &Shared, _p: Option<&Prepared>, v: &mut Value) {
-        v["attach"] = json!({"arena": sh.arena.is_some(), "most_bytes": sh.kept.of::<Files>().most()});
+        v["attach"] = if sh.arena.is_some() {
+            json!({"arena": true, "most_bytes": sh.kept.of::<Files>().most()})
+        } else {
+            json!({"arena": false, "most_bytes": pictures::MOST_BYTES, "pictures": true})
+        };
     }
+}
+
+/// A picture kept here without Arena, as its message sends it.
+fn as_picture(k: &Kept) -> Picture {
+    Picture {
+        id: k.up.id.clone(),
+        name: if k.up.file_name.is_empty() { "picture".into() } else { k.up.file_name.clone() },
+        kind: k.up.content_type.clone(),
+        size: k.up.size,
+        url: k.picture.clone().unwrap_or_default(),
+    }
+}
+
+/// What a file is kept as without Arena: a picture, or the words of why it is not taken.
+fn kept_here(name: &str, bytes: &[u8]) -> Result<Kept, String> {
+    let p = Picture::of(name, bytes)?.ok_or(
+        "Only pictures (png, jpeg, gif, webp) are attached without Arena: sign in to it to attach other files.",
+    )?;
+    let up = Uploaded {
+        id: p.id,
+        file_name: p.name,
+        size: p.size,
+        kind: "image".into(),
+        content_type: p.kind,
+        truncated: false,
+    };
+    Ok(Kept { up, thumb: thumb(bytes).unwrap_or_default(), text: None, picture: Some(p.url) })
 }
 
 /// A file as a face shows it under its question.
@@ -199,13 +246,11 @@ pub fn read(files: &[Kept], sees: bool) -> ca_agent::Attached {
             "image" if sees => match &f.picture {
                 Some(p) => {
                     images.push(p.clone());
-                    section.push_str("(the picture is shown with this message)</upload>");
+                    section.push_str(&format!("{SHOWN}</upload>"));
                 }
                 None => section.push_str("(a picture that could not be read from Arena)</upload>"),
             },
-            "image" => section.push_str(
-                "(a picture: this model cannot see pictures, ask the person what it shows if it matters)</upload>",
-            ),
+            "image" => section.push_str(&format!("{UNSEEN}</upload>")),
             other => {
                 let what = match other {
                     "audio" => "a sound",
@@ -279,10 +324,37 @@ async fn upload(sh: Shared, m: Value) {
         .or_else(|| m["name"].as_str().filter(|n| !n.is_empty()).map(str::to_string))
         .unwrap_or_else(|| "pasted".to_string());
     let failed = |e: String| send(&out, json!({"type": "attached_file", "key": key, "name": name, "error": e}));
-    let Some(arena) = sh.arena.clone() else {
-        return failed("Attaching files needs Arena: sign in to it first.".into());
-    };
     let files = sh.kept.of::<Files>();
+    let Some(arena) = sh.arena.clone() else {
+        let (n, given) = (name.clone(), m.clone());
+        let kept = tokio::task::spawn_blocking(move || {
+            let bytes = match (given["from"].as_str(), given["data"].as_str()) {
+                // Only its first bytes are read where it is no picture, or one too large.
+                (Some(from), _) => match Picture::read(std::path::Path::new(from), &n)? {
+                    Some(_) => std::fs::read(from).map_err(|e| format!("{n} could not be read: {e}"))?,
+                    None if std::path::Path::new(from).is_file() => vec![],
+                    None => return Err(format!("{n} could not be read: there is no such file.")),
+                },
+                (None, Some(data)) => base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .map_err(|_| "What was pasted could not be read.".to_string())?,
+                (None, None) => return Err("There is no file to attach.".into()),
+            };
+            kept_here(&n, &bytes)
+        });
+        return match kept.await {
+            Ok(Ok(kept)) => {
+                let mut reply = shown(&kept);
+                reply["type"] = json!("attached_file");
+                reply["key"] = key.clone();
+                reply["content_type"] = json!(kept.up.content_type);
+                files.keep(kept);
+                send(&out, reply);
+            }
+            Ok(Err(why)) => failed(why),
+            Err(_) => failed(format!("{name} could not be read.")),
+        };
+    };
     let bytes = match (m["from"].as_str(), m["data"].as_str()) {
         (Some(from), _) => match tokio::fs::read(from).await {
             Ok(b) => b,
