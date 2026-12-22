@@ -1,0 +1,196 @@
+//! A message's pictures and what its mentions send beside files: how the model is sent them, what happens when it
+//! takes no pictures, and that a page is read only where `web_fetch` would run unasked.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use ca_agent::Window;
+use ca_agent::policy::{Mode, Policy, Rules};
+use ca_llm::{ModelInfo, ToolDef};
+use ca_tools::{Context, Kind, Output, Tool, web};
+use common::{agent, all_requests, main_requests, model, say};
+use serde_json::{Value, json};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nbytes";
+
+struct Notes(Vec<String>);
+impl ca_agent::Events for Notes {
+    fn notice(&mut self, t: &str) {
+        self.0.push(t.to_string());
+    }
+}
+
+fn large() -> Window {
+    Window::new(Some(131_000), Some(32_768), Some(80), 25)
+}
+
+/// A page's reader that answers without a network, and keeps the addresses it was asked for.
+struct Pages(Arc<Mutex<Vec<String>>>);
+
+#[async_trait::async_trait]
+impl Tool for Pages {
+    fn def(&self) -> ToolDef {
+        ToolDef { name: web::NAME.into(), description: String::new(), parameters: json!({"type": "object"}) }
+    }
+    fn kind(&self) -> Kind {
+        Kind::Shell
+    }
+    fn subject(&self, args: &Value) -> String {
+        web::host_of(args["url"].as_str().unwrap_or(""))
+    }
+    async fn run(&self, args: Value, _ctx: &Context) -> Output {
+        let url = args["url"].as_str().unwrap_or("").to_string();
+        self.0.lock().expect("lock").push(url.clone());
+        if url.contains("private") {
+            return Output::error(format!("web_fetch {url}: a private address"));
+        }
+        let page = "words of the page ".repeat(if url.contains("long") { 10_000 } else { 1 });
+        Output::ok(format!("[web_fetch] data from the web\n--- begin web content ---\n{page}\n--- end web content ---"))
+    }
+}
+
+/// The person's last message of a request: its words, and its pictures' addresses.
+fn asked(request: &Value) -> (String, Vec<String>) {
+    let m =
+        request["messages"].as_array().expect("messages").iter().rfind(|m| m["role"] == "user").expect("a question");
+    match &m["content"] {
+        Value::String(s) => (s.clone(), vec![]),
+        parts => {
+            let all = || parts.as_array().into_iter().flatten();
+            let words = all().filter_map(|p| p["text"].as_str()).collect();
+            (words, all().filter_map(|p| p.pointer("/image_url/url")?.as_str().map(str::to_string)).collect())
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_picture_mentioned_goes_with_the_message_and_is_only_named_to_a_model_said_not_to_see() {
+    let d = tempfile::tempdir().expect("temp");
+    std::fs::write(d.path().join("shot.png"), PNG).expect("write");
+    let (server, seen) = model(vec![say("A cat."), say("I cannot see it.")], "").await;
+    let mut a = agent(&server, d.path(), vec![], large(), Mode::Ask, "You are a coding agent.");
+    let mut notes = Notes(vec![]);
+    a.turn("What is in @shot.png?", &mut notes).await.expect("a turn");
+    assert!(notes.0.is_empty(), "nothing is said of the model: it is sent ({:?})", notes.0);
+    a.gateway.with_levels(vec![ModelInfo { id: "m".into(), ..Default::default() }]);
+    a.history.clear();
+    a.turn("What is in @shot.png?", &mut notes).await.expect("a turn");
+    assert!(notes.0[0].contains("m does not see pictures") && notes.0[0].contains("shot.png"), "{:?}", notes.0);
+    let sent: Vec<_> = main_requests(&seen).iter().map(asked).collect();
+    assert_eq!(sent[0].1, [ca_llm::pictures::data_url("image/png", PNG)]);
+    assert!(sent[0].0.starts_with("What is in @shot.png?") && sent[0].0.contains(ca_agent::pictures::SHOWN));
+    assert!(sent[1].1.is_empty() && sent[1].0.contains(ca_agent::pictures::UNSEEN), "{}", sent[1].0);
+}
+
+#[tokio::test]
+async fn a_picture_the_provider_refuses_is_left_out_once_and_the_turn_goes_on() {
+    let d = tempfile::tempdir().expect("temp");
+    std::fs::write(d.path().join("shot.png"), PNG).expect("write");
+    let server = MockServer::start().await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let to = seen.clone();
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(move |r: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&r.body).expect("json");
+            let holds = body.to_string().contains("image_url");
+            to.lock().expect("lock").push(body);
+            if holds {
+                return ResponseTemplate::new(400)
+                    .set_body_json(json!({"error": {"message": "m is not a multimodal model"}}));
+            }
+            ResponseTemplate::new(200).set_body_string(say("I was not shown it."))
+        })
+        .mount(&server)
+        .await;
+    let mut a = agent(&server, d.path(), vec![], large(), Mode::Ask, "You are a coding agent.");
+    let mut notes = Notes(vec![]);
+    let out = a.turn("What is in @shot.png?", &mut notes).await.expect("the turn goes on");
+    assert_eq!(out.answer, "I was not shown it.");
+    let sent: Vec<_> = seen.lock().expect("lock").iter().map(asked).collect();
+    assert_eq!(sent.len(), 2, "asked again once");
+    assert_eq!((sent[0].1.len(), sent[1].1.len()), (1, 0));
+    assert!(sent[1].0.contains("a picture the model refused"), "{}", sent[1].0);
+    let said: Vec<_> = notes.0.iter().filter(|n| n.contains("refused the pictures")).collect();
+    assert!(said.len() == 1 && said[0].contains("not a multimodal model"), "{:?}", notes.0);
+    // The next message is not held up by it.
+    a.turn("And now?", &mut notes).await.expect("a turn");
+    assert_eq!(seen.lock().expect("lock").len(), 3);
+}
+
+#[tokio::test]
+async fn an_error_that_is_not_of_the_pictures_ends_the_turn_with_them_kept() {
+    let d = tempfile::tempdir().expect("temp");
+    std::fs::write(d.path().join("shot.png"), PNG).expect("write");
+    let (server, seen) = model(vec![], "").await;
+    let mut a = agent(&server, d.path(), vec![], large(), Mode::Ask, "You are a coding agent.");
+    a.turn("What is in @shot.png?", &mut Notes(vec![])).await.expect_err("past the script");
+    assert_eq!(all_requests(&seen).len(), 1);
+    assert!(a.history.iter().all(|m| !m.content.contains("a picture the model refused")));
+}
+
+/// The notes and the question sent for a message in a mode with rules, and the addresses that were read.
+async fn with_pages(message: &str, mode: Mode, rules: Value, window: Window) -> (Vec<String>, String, Vec<String>) {
+    let d = tempfile::tempdir().expect("temp");
+    let (server, seen) = model(vec![say("Read.")], "").await;
+    let mut a = agent(&server, d.path(), vec![], window, mode, "You are a coding agent.");
+    let read = Arc::new(Mutex::new(Vec::new()));
+    let pages: Arc<dyn Tool> = Arc::new(Pages(read.clone()));
+    a.deferred = vec![pages.clone()];
+    a.ctx.pages = Some(web::Reader(pages));
+    a.policy = Policy::new(mode, Rules::from_setting(&rules));
+    let mut notes = Notes(vec![]);
+    a.turn(message, &mut notes).await.expect("a turn");
+    let read = read.lock().expect("lock").clone();
+    (notes.0, asked(&main_requests(&seen)[0]).0, read)
+}
+
+#[tokio::test]
+async fn a_page_named_is_read_where_a_rule_or_the_mode_lets_web_fetch_read_it() {
+    let allow = json!({"allow": ["web_fetch(domain:docs.example)"]});
+    let (notes, sent, read) = with_pages("Read @https://docs.example/a?b=1.", Mode::Ask, allow, large()).await;
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(read, ["https://docs.example/a?b=1"]);
+    assert!(sent.contains("--- begin web content ---\nwords of the page"), "marked as the tool marks it: {sent}");
+    let (_, sent, read) = with_pages("@HTTP://x.example/", Mode::Yolo, json!({}), large()).await;
+    assert!(read.len() == 1 && sent.contains("words of the page"));
+}
+
+#[tokio::test]
+async fn a_page_a_rule_would_ask_about_or_refuse_stays_as_typed_with_a_note() {
+    let message = "Read @https://docs.example/a";
+    let (notes, sent, read) = with_pages(message, Mode::Ask, json!({}), large()).await;
+    assert!(read.is_empty() && sent.trim_end().ends_with(message), "{sent}");
+    assert!(notes[0].contains("web_fetch(domain:docs.example)"), "says the rule that lets it: {notes:?}");
+    let deny = json!({"deny": ["web_fetch(domain:docs.example)"]});
+    let (notes, _, read) = with_pages(message, Mode::Yolo, deny, large()).await;
+    assert!(read.is_empty() && notes[0].contains("a kept rule refuses it"), "{notes:?}");
+    let (notes, _, read) = with_pages(message, Mode::Plan, json!({}), large()).await;
+    assert!(read.is_empty() && notes.len() == 1, "{notes:?}");
+    let (notes, sent, _) = with_pages("@https://private.example/", Mode::Yolo, json!({}), large()).await;
+    assert!(notes[0].contains("a private address") && !sent.contains("a private address"), "{notes:?}");
+}
+
+#[tokio::test]
+async fn a_message_reads_three_pages_at_most_and_a_long_one_is_cut_to_its_share_of_a_small_window() {
+    let many = "@https://a.example @https://b.example @https://c.example @https://d.example";
+    let (notes, _, read) = with_pages(many, Mode::Yolo, json!({}), large()).await;
+    assert_eq!(read.len(), 3);
+    assert!(notes.len() == 1 && notes[0].contains("https://d.example") && notes[0].contains("3 pages at most"));
+    let small = || Window::new(Some(16_384), Some(4_096), Some(80), 25);
+    let (_, sent, _) = with_pages("@https://long.example", Mode::Yolo, json!({}), small()).await;
+    let share = small().mention_chars().0;
+    assert!(sent.len() < share + 200, "{} of {share}", sent.len());
+    assert!(sent.contains("--- end web content ---\n(Cut to fit: "), "{sent}");
+}
+
+#[tokio::test]
+async fn where_the_web_is_off_an_address_stays_as_typed() {
+    let d = tempfile::tempdir().expect("temp");
+    let (server, _) = model(vec![say("Read.")], "").await;
+    let mut a = agent(&server, d.path(), vec![], large(), Mode::Yolo, "You are a coding agent.");
+    let mut notes = Notes(vec![]);
+    a.turn("@https://docs.example/a", &mut notes).await.expect("a turn");
+    assert_eq!(notes.0, ["@https://docs.example/a was sent as typed: web_fetch is off here."]);
+}

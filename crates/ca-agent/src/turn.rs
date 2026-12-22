@@ -598,7 +598,7 @@ impl Agent {
 
     pub async fn turn(&mut self, text: &str, events: &mut dyn Events) -> Result<TurnOutcome, TurnError> {
         // Taken first: files of a message a hook blocks do not go with the next one.
-        let attached = std::mem::take(&mut self.attached);
+        let mut attached = std::mem::take(&mut self.attached);
         let persons_part = std::mem::take(&mut self.persons_part);
         self.streamed = Streamed::default();
         self.nothing_older_said = false;
@@ -632,8 +632,14 @@ impl Agent {
             None if self.by_itself => "",
             None => text,
         };
-        let mentioned = crate::mentions::attach_from(text, from, &self.ctx.workspace, self.window.mention_chars());
-        let words = mentioned + &attached.section;
+        let (file_chars, message_chars) = self.window.mention_chars();
+        let mentioned = crate::mentions::attach_from(text, from, &self.ctx.workspace, (file_chars, message_chars));
+        // Pictures, symbols and pages, within what the files left of the message's share.
+        let left = message_chars.saturating_sub(mentioned.len() - text.len());
+        let (more, seen) = self.mention_extras(from, (file_chars, left), &attached.images, events).await;
+        attached.section.push_str(&seen.section);
+        attached.images.extend(seen.images);
+        let words = mentioned + &more + &attached.section;
         let mut asked = Message::user(words.clone());
         let pictures = !attached.images.is_empty();
         asked.images = attached.images;
@@ -687,10 +693,13 @@ impl Agent {
         let endless = persists;
         let mut recovery = crate::persist::Recovery::default();
         // The person's words of this turn, kept for a fresh start: its message, and those sent while it worked.
+        // Its pictures do not go with them.
+        let words = crate::pictures::words_alone(&words);
         let mut asked = vec![words.clone()];
         if self.first_task.is_none() {
             let first = (0..self.history.len()).find(|&i| self.is_persons(i));
-            self.first_task = Some(first.map_or_else(|| words.clone(), |i| self.history[i].content.clone()));
+            self.first_task =
+                Some(first.map_or_else(|| words.clone(), |i| crate::pictures::words_alone(&self.history[i].content)));
         }
         // Files written by the turn's calls, counted each time; requests failed in a row and waited for; the writes
         // when a blocker was questioned; a fresh start made for room since the last request that went through.
@@ -844,6 +853,15 @@ impl Agent {
                 }
             };
             let mut c = match answered {
+                // The model or its server takes no pictures (nothing said so before), or not these: asked again once
+                // without them, each named as refused where it stood. With none left, it is not come to again.
+                Err(e) if e.refuses_pictures() && crate::pictures::drop_refused(&mut self.history) => {
+                    events.notice(&format!(
+                        "{} refused the pictures ({e}): asking again without them. It is given their names only.",
+                        request.model
+                    ));
+                    continue;
+                }
                 // llama.cpp's cache, shared by the requests it runs at once, was full (others filled it): asked
                 // again after two seconds as it is, compacted only if refused again.
                 Err(LlmError::ContextOverflow { overflow, .. }) if overflow.shared_cache && !shared_waited => {
@@ -3421,6 +3439,7 @@ fn kept_summary(text: &str) -> Option<&str> {
 
 /// The person's message as a long turn's kept summary carries it: whole, or its first [`ASKED_CHARS`] characters.
 fn asked_words(text: &str) -> String {
+    let text = &crate::pictures::words_alone(text);
     let n = text.chars().count();
     if n <= ASKED_CHARS {
         return text.to_string();
