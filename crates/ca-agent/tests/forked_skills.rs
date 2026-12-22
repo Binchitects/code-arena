@@ -24,18 +24,23 @@ fn skill(dir: &Path, name: &str, keys: &str, body: &str) {
 
 /// An agent with the skills under `dir`, a crew of its own tools (with `task`, unless told otherwise), and its record.
 fn session(server: &MockServer, dir: &Path, with_task: bool) -> (Agent, SkillRecord) {
+    let record = SkillRecord::counting_in(dir);
+    let window = Window::new(Some(32_768), Some(1_000), Some(80), 25);
+    let mut a = common::agent(server, dir, common::shell_tools(), window, Mode::Yolo, "system");
+    a.skill_record = Some(record.clone());
+    crewed(&mut a, &record, dir, with_task);
+    (a, record)
+}
+
+/// Gives the agent its skill tool (and `task`), and a crew as the agent is now.
+fn crewed(a: &mut Agent, record: &SkillRecord, dir: &Path, with_task: bool) {
     let sources = vec![Source { label: "yours".into(), dir: dir.to_path_buf() }];
     let crew: Arc<Mutex<Option<Crew>>> = Arc::default();
     let tasks = Arc::new(TaskTool::new(crew.clone()));
-    let record = SkillRecord::counting_in(dir);
-    let mut tools = common::shell_tools();
-    tools.push(skill_tool_recording(sources.clone(), record.clone(), tasks.clone()));
+    a.tools.push(skill_tool_recording(sources.clone(), record.clone(), tasks.clone()));
     if with_task {
-        tools.push(tasks);
+        a.tools.push(tasks);
     }
-    let window = Window::new(Some(32_768), Some(1_000), Some(80), 25);
-    let mut a = common::agent(server, dir, tools, window, Mode::Yolo, "system");
-    a.skill_record = Some(record.clone());
     *crew.lock().expect("crew") = Some(Crew {
         gateway: a.gateway.clone(),
         model: a.model.clone(),
@@ -55,7 +60,6 @@ fn session(server: &MockServer, dir: &Path, with_task: bool) -> (Agent, SkillRec
         refused: Arc::default(),
         team: None,
     });
-    (a, record)
 }
 
 /// `/NAME words` as every face makes it a message.
@@ -143,8 +147,86 @@ async fn where_no_sub_agent_can_be_started_the_skill_is_followed_inline() {
     assert_eq!(record.list().len(), 1, "they are in the session, and kept as any skill's");
     // No skill tool at all: the message has them.
     a.tools.retain(|t| t.def().name != "skill");
+    std::fs::write(d.path().join("cart.txt"), "FILE-WORDS\n").expect("write");
+    a.turn(&typed(d.path(), &record, "/audit @cart.txt"), &mut Quiet).await.expect("turn");
+    let asked = common::all_requests(&seen);
+    let said = last(&asked[1]);
+    assert!(said.starts_with("Use the skill audit: follow its instructions below"), "{said}");
+    assert!(said.contains("FILE-WORDS"), "a file named first after it goes with it, as with any skill: {said}");
+}
+
+#[tokio::test]
+async fn a_rule_that_refuses_sub_agents_is_not_got_round_by_a_skill() {
+    let (server, seen) = common::model(vec![say("Done.")], "").await;
+    let d = tempfile::tempdir().expect("temp");
+    skill(d.path(), "audit", "context: fork\n", "THE-STEPS.");
+    let (mut a, record) = session(&server, d.path(), true);
+    let rules = ca_agent::policy::Rules::from_setting(&json!({"deny": ["task"]}));
+    a.policy = ca_agent::policy::Policy::new(Mode::Yolo, rules);
+    a.tools.retain(|t| t.def().name != "skill" && t.def().name != "task");
+    crewed(&mut a, &record, d.path(), true);
     a.turn(&typed(d.path(), &record, "/audit"), &mut Quiet).await.expect("turn");
-    assert!(last(&common::all_requests(&seen)[1]).starts_with("Use the skill audit: follow its instructions below"));
+    let asked = common::all_requests(&seen);
+    assert_eq!(asked.len(), 1, "no sub-agent's request");
+    assert!(last(&asked[0]).contains("THE-STEPS."), "followed inline: {}", last(&asked[0]));
+}
+
+#[tokio::test]
+async fn a_message_that_got_no_turn_leaves_no_ask_and_sent_again_runs_its_skill_once() {
+    let answers = vec![say("REPORT."), say("Done."), call(1, "skill", json!({"name": "look"})), say("I cannot.")];
+    let (server, seen) = common::model(answers, "").await;
+    let d = tempfile::tempdir().expect("temp");
+    skill(d.path(), "look", "context: fork\ndisable-model-invocation: true\n", "THE-STEPS.");
+    let (mut a, record) = session(&server, d.path(), true);
+    // A hook stopped the first: only its words were made.
+    let blocked = typed(d.path(), &record, "/look it");
+    let text = typed(d.path(), &record, "/look it");
+    assert_eq!(blocked, text);
+    let out = a.turn(&text, &mut Quiet).await.expect("turn");
+    assert_eq!((out.tool_calls, common::all_requests(&seen).len()), (1, 2), "one call of it");
+    typed(d.path(), &record, "/look there");
+    a.turn("something else", &mut Quiet).await.expect("turn");
+    let asked = common::all_requests(&seen);
+    assert!(last(&asked[3]).contains("is for the person to start"), "{}", last(&asked[3]));
+}
+
+#[tokio::test]
+async fn a_message_asked_again_runs_its_skill_again() {
+    let (server, seen) = common::model(vec![say("R1."), say("Done."), say("R2."), say("Done.")], "").await;
+    let d = tempfile::tempdir().expect("temp");
+    skill(d.path(), "look", "context: fork\ndisable-model-invocation: true\n", "THE-STEPS.");
+    let (mut a, record) = session(&server, d.path(), true);
+    let text = typed(d.path(), &record, "/look at \"it\"");
+    a.turn(&text, &mut Quiet).await.expect("turn");
+    // As it was kept, with what an answer asked for shorter puts after it.
+    let again = format!("{text}\n\n(Shorter than before.)");
+    load(&[Source { label: "yours".into(), dir: d.path().to_path_buf() }]).ask_again(&again, &record);
+    a.turn(&again, &mut Quiet).await.expect("turn");
+    let asked = common::all_requests(&seen);
+    assert_eq!(asked.len(), 4);
+    assert!(last(&asked[2]).contains("THE-STEPS.") && last(&asked[2]).ends_with("The request: at \"it\""));
+    assert!(last(&asked[3]).contains("R2."), "{}", last(&asked[3]));
+}
+
+#[tokio::test]
+async fn a_path_that_climbs_out_of_a_tools_pattern_is_refused() {
+    let answers = vec![
+        call(1, "read_file", json!({"path": "src/a.txt"})),
+        call(2, "read_file", json!({"path": "src/../b.txt"})),
+        say("REPORT."),
+        say("Done."),
+    ];
+    let (server, seen) = common::model(answers, "").await;
+    let d = tempfile::tempdir().expect("temp");
+    std::fs::create_dir(d.path().join("src")).expect("mkdir");
+    std::fs::write(d.path().join("src/a.txt"), "INSIDE\n").expect("write");
+    std::fs::write(d.path().join("b.txt"), "OUTSIDE\n").expect("write");
+    skill(d.path(), "look", "context: fork\nallowed-tools: read_file(src/*)\n", "Look.");
+    let (mut a, record) = session(&server, d.path(), true);
+    a.turn(&typed(d.path(), &record, "/look"), &mut Quiet).await.expect("turn");
+    let asked = common::all_requests(&seen);
+    assert!(last(&asked[1]).contains("INSIDE"), "{}", last(&asked[1]));
+    assert!(last(&asked[2]).contains("allows only read_file(src/*)"), "{}", last(&asked[2]));
 }
 
 #[tokio::test]

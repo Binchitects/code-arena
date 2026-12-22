@@ -48,19 +48,26 @@ pub struct Asked {
 }
 
 impl SkillRecord {
-    /// The person asked for a forked skill (the last few are kept: a message that was never sent leaves its own).
+    /// The person asked for a forked skill. The same words asked again are one ask: a message a hook blocked leaves
+    /// its own, and sent again it runs the skill once.
     pub fn ask(&self, a: Asked) {
-        if let Ok(mut l) = self.asked.lock() {
+        if let Ok(mut l) = self.asked.lock()
+            && !l.contains(&a)
+        {
             l.push(a);
-            let extra = l.len().saturating_sub(16);
-            l.drain(..extra);
         }
     }
 
-    /// The forked skills the message `text` asks for.
+    /// The forked skills the message `text`, whose turn begins, asks for. What was asked in a message that never got
+    /// its turn is forgotten: the person's word for a skill the model may not choose is for that message alone.
     pub fn asked_in(&self, text: &str) -> Vec<Asked> {
-        let all = self.asked.lock().map(|l| l.clone()).unwrap_or_default();
-        all.into_iter().filter(|a| text.contains(&a.said)).collect()
+        self.asked
+            .lock()
+            .map(|mut l| {
+                l.retain(|a| text.contains(&a.said));
+                l.clone()
+            })
+            .unwrap_or_default()
     }
 
     /// Takes away what was asked of the skill `name`: whether the person had asked for it.

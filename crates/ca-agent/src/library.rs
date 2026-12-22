@@ -577,6 +577,24 @@ impl Library {
         Some(text)
     }
 
+    /// A message made of `/NAME` earlier (`text`) begins a turn once more: the forked skills it asks for are asked
+    /// for again, so that the turn runs them as it did.
+    pub fn ask_again(&self, text: &str, record: &crate::skill_record::SkillRecord) {
+        for k in self.skills.iter().filter(|k| k.forks()) {
+            let says = forked_says(&k.name);
+            for rest in text.split(&says).skip(1) {
+                let call = serde_json::Deserializer::from_str(rest).into_iter::<Value>().next();
+                let Some(Ok(call)) = call else { continue };
+                let line = format!("/{} {}", k.name, call["args"].as_str().unwrap_or_default());
+                if let Some((said, Some(Used::Forked(asked)))) = self.slash_parts(&line)
+                    && text.contains(&said)
+                {
+                    record.ask(asked);
+                }
+            }
+        }
+    }
+
     /// The text, and for a skill what is kept of its use.
     fn slash_parts(&self, line: &str) -> Option<(String, Option<Used>)> {
         let rest = line.strip_prefix('/')?;
@@ -599,9 +617,7 @@ impl Library {
             // The turn makes this call itself, first ([`crate::Agent::turn`]); where the message joins a turn that
             // runs, the model makes it.
             let call = json!({"name": name, "args": args});
-            let said = format!(
-                "Use the skill {name}: it runs as a sub-agent's task. Call skill with {call}, once, and go by its report."
-            );
+            let said = format!("{}{call}, once, and go by its report.", forked_says(name));
             let asked = crate::skill_record::Asked {
                 name: name.to_string(),
                 args: args.to_string(),
@@ -612,6 +628,11 @@ impl Library {
         }
         Some((out, Some(Used::Inline(name.to_string(), filled))))
     }
+}
+
+/// How the message of a forked skill begins, before the call.
+fn forked_says(name: &str) -> String {
+    format!("Use the skill {name}: it runs as a sub-agent's task. Call skill with ")
 }
 
 /// A skill the person used by `/NAME`: its name and filled instructions, or one that runs in a sub-agent.

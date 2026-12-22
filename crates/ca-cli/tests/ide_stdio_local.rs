@@ -363,6 +363,11 @@ async fn a_typed_skill_with_context_fork_begins_the_turn_with_its_sub_agent() {
         .collect();
     assert!(asked[0].contains("THE-STEPS."), "the sub-agent is asked first: {}", asked[0]);
     assert!(!asked.iter().any(|a| a.contains("THE-STEPS") && !a.contains("# You are a sub-agent")));
+    // Asked again, it runs again: the model is not left to make the call.
+    driver.say(json!({"type": "again", "q": 1}));
+    let end = driver.until(|v| v["type"] == "tool_end").to_string();
+    assert!(end.contains("reports (the skill look, "), "{end}");
+    driver.until(|v| v["type"] == "turn_end");
     driver.say(json!({"type": "quit"}));
     driver.until(|v| v["type"] == "bye");
 }

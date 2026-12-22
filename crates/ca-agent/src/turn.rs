@@ -644,21 +644,24 @@ impl Agent {
             None if self.by_itself => "",
             None => text,
         };
-        let mentioned = crate::mentions::attach_from(text, from, &self.ctx.workspace, self.window.mention_chars());
-        let words = mentioned + &attached.section;
         // Skills the person typed `/NAME` for that run in a sub-agent: the turn begins with those calls. Where it
-        // cannot make them (an app's turn, a session with no skill tool) their instructions are in the message.
-        let mut forks = self.skill_record.as_ref().map(|r| r.asked_in(&words)).unwrap_or_default();
+        // cannot make them (an app's turn, a session with no skill tool) their instructions are in the message, put
+        // there before its `@files` are looked for, as any skill's are.
+        let mut forks = self.skill_record.as_ref().map(|r| r.asked_in(text)).unwrap_or_default();
         let providers = self.gateway.providers().map(|p| p.name.as_str());
         let of_app = self.apps.source(&self.model, providers).is_some();
-        let words = if !forks.is_empty() && (of_app || !(self.load("skill") || self.tool("skill").is_some())) {
-            std::mem::take(&mut forks).iter().fold(words, |w, f| {
-                self.skill_record.as_ref().map(|r| r.take_asked(&f.name));
-                w.replacen(&f.said, &f.inline, 1)
-            })
-        } else {
-            words
-        };
+        let inline = !forks.is_empty() && (of_app || !(self.load("skill") || self.tool("skill").is_some()));
+        let (mut text, mut from) = (text.to_string(), from.to_string());
+        if inline {
+            for f in std::mem::take(&mut forks) {
+                if let Some(r) = &self.skill_record {
+                    r.take_asked(&f.name);
+                }
+                (text, from) = (text.replace(&f.said, &f.inline), from.replace(&f.said, &f.inline));
+            }
+        }
+        let mentioned = crate::mentions::attach_from(&text, &from, &self.ctx.workspace, self.window.mention_chars());
+        let words = mentioned + &attached.section;
         let mut asked = Message::user(words.clone());
         let pictures = !attached.images.is_empty();
         asked.images = attached.images;
@@ -3428,10 +3431,6 @@ impl Agent {
         }
     }
 
-    /// A result as the model reads it: whole within the result budget (the one a read fills with whole lines), else
-    /// kept aside and read by its start and its end. One the tool gave whole apart (a command's long output) is kept
-    /// whole, and the view is of the whole, with the lines it leaves out that look like errors. The size is the
-    /// tool's own: a hook's `words`, then `note`, follow what it gives.
     /// The project's rules for the files a call read or changed, to go after its result: each once, as long as the
     /// conversation holds it ([`ca_tools::rules`]).
     fn rules_for(&self, args: &Value, o: &Output) -> String {
@@ -3446,6 +3445,10 @@ impl Agent {
         rules.words_for(ws.root(), &files, |marker| crate::rules::is_said(&self.history, marker))
     }
 
+    /// A result as the model reads it: whole within the result budget (the one a read fills with whole lines), else
+    /// kept aside and read by its start and its end. One the tool gave whole apart (a command's long output) is kept
+    /// whole, and the view is of the whole, with the lines it leaves out that look like errors. The size is the
+    /// tool's own: a hook's `words`, then `note`, follow what it gives.
     fn push_result(&mut self, call: &ToolCall, o: Output, words: &str, note: Option<String>) {
         let most = self.ctx.result_chars;
         let full = o.whole.as_deref().unwrap_or(&o.text);

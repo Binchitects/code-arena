@@ -2082,6 +2082,10 @@ async fn turn(
             }
         }
     } else {
+        // Asked again: what the model reads is what `/NAME` was made then, and its forked skill runs once more.
+        if how == How::Typed && sent.msg["type"] == "again" {
+            ca_agent::library::load(&p.sources).ask_again(&sent.model, &p.skill_record);
+        }
         sent.model.clone()
     };
     // The question's number (a goal's start is one); any other note's turn (as the session keeps its words) is no

@@ -269,11 +269,15 @@ impl TaskTool {
     }
 
     /// Runs a skill as a sub-agent's task: `prompt` is its instructions, filled, and its report is the result. `None`
-    /// where the session starts no sub-agents (a run without them, `task` turned off): the skill is followed inline.
+    /// where the session starts no sub-agents (a run without them, `task` turned off or refused by a rule): the skill is followed inline.
     pub async fn fork(&self, f: Fork<'_>, prompt: String, ctx: &Context) -> Option<Output> {
         let crew = self.crew.lock().ok().and_then(|c| c.clone())?;
         let listed = crew.tools.iter().chain(&crew.deferred).any(|t| t.def().name == "task");
-        if !listed || crew.policy.tool_limit().is_some_and(|l| !crate::policy::tool_listed(l, "task")) {
+        // What the person said of `task` (a rule that refuses it, a setting that has it ask) is not got round by a
+        // skill: only where it would run unasked does the skill run in a sub-agent.
+        let description = format!("the skill {}", f.skill);
+        let subject = f.agent.map_or_else(|| description.clone(), |n| format!("{n}: {description}"));
+        if !listed || crew.policy.decide("task", Kind::Read, &subject) != crate::policy::Decision::Run {
             return None;
         }
         let def = match f.agent.map(|n| Self::agent_named(&crew, n)).transpose() {
@@ -283,7 +287,7 @@ impl TaskTool {
         let job = Job {
             name: def.as_ref().map_or_else(|| "sub-agent".into(), |d| d.name.clone()),
             def,
-            description: format!("the skill {}", f.skill),
+            description,
             prompt,
             model: f.model.map(str::to_string),
             skill: Some((f.skill, f.allowed)),
@@ -321,15 +325,16 @@ impl Tool for Narrowed {
     fn arena_tool(&self) -> Option<String> {
         self.tool.arena_tool()
     }
-    fn own(&self) -> Option<Arc<dyn Tool>> {
-        self.tool.own()
-    }
     fn given(&self, args: Value) -> Value {
         self.tool.given(args)
     }
     fn refuses(&self, subject: &str) -> Option<String> {
+        // A `*` spans folders, so a path that climbs could match by its start and lead anywhere.
+        let climbs = !matches!(self.tool.def().name.as_str(), "run_shell" | ca_tools::web::NAME)
+            && subject.split(['/', '\\']).any(|part| part == "..");
         // Asked as of a command, since the gate lets every read pass.
-        let passes = self.gate.decide(&self.tool.def().name, Kind::Shell, subject) == crate::policy::Decision::Run;
+        let passes =
+            !climbs && self.gate.decide(&self.tool.def().name, Kind::Shell, subject) == crate::policy::Decision::Run;
         (!passes).then(|| self.why.clone())
     }
 }
