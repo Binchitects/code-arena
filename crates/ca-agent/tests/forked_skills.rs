@@ -296,3 +296,51 @@ async fn a_skill_whose_tools_or_agent_are_not_there_says_so_and_runs_nothing() {
     assert!(last(&asked[0]).contains("none of its allowed-tools (Teleport)"), "{}", last(&asked[0]));
     assert!(last(&asked[1]).contains("There is no sub-agent nobody"), "{}", last(&asked[1]));
 }
+
+/// The words of a request's last message, and how many pictures it has.
+fn last_with_pictures(request: &Value) -> (String, usize) {
+    let content = &request["messages"].as_array().and_then(|m| m.last()).expect("a message")["content"];
+    let Some(parts) = content.as_array() else { return (content.as_str().unwrap_or_default().into(), 0) };
+    let words = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+    (words, parts.iter().filter(|p| p["image_url"].is_object()).count())
+}
+
+#[tokio::test]
+async fn what_a_typed_message_names_goes_to_the_skills_sub_agent_too_and_once_when_asked_again() {
+    let (server, seen) = common::model(vec![say("R1."), say("Done."), say("R2."), say("Done.")], "").await;
+    let d = tempfile::tempdir().expect("temp");
+    std::fs::write(d.path().join("shot.png"), b"\x89PNG\r\n\x1a\nx").expect("write");
+    std::fs::write(d.path().join("my notes.md"), "NOTE-WORDS\n").expect("write");
+    skill(d.path(), "look", "context: fork\n", "THE-STEPS.");
+    let (mut a, record) = session(&server, d.path(), true);
+    // The first is at the very start of the call's arguments, the second has quotes of its own.
+    let text = typed(d.path(), &record, "/look @shot.png beside @\"my notes.md\"");
+    a.turn(&text, &mut Quiet).await.expect("turn");
+    let kept = a.history[0].clone();
+    // Asked again, as a face does it: the words the model read, their pictures, and what was typed.
+    a.history.clear();
+    load(&[Source { label: "yours".into(), dir: d.path().to_path_buf() }]).ask_again(&kept.content, &record);
+    a.attached.images = kept.images.clone();
+    a.persons_part = Some("/look @shot.png beside @\"my notes.md\"".into());
+    a.turn(&kept.content, &mut Quiet).await.expect("turn");
+    assert_eq!(a.history[0], kept, "nothing is sent twice");
+    let asked = common::all_requests(&seen);
+    assert_eq!(asked.len(), 4);
+    for n in [0, 2] {
+        let (words, pictures) = last_with_pictures(&asked[n]);
+        assert_eq!(pictures, 1, "{words}");
+        assert!(words.starts_with("THE-STEPS.") && words.matches("NOTE-WORDS").count() == 1, "{words}");
+    }
+}
+
+#[tokio::test]
+async fn a_message_sent_while_a_typed_skill_runs_is_read_by_the_first_request_after_it() {
+    let (server, seen) = common::model(vec![say("REPORT."), say("Done.")], "").await;
+    let d = tempfile::tempdir().expect("temp");
+    skill(d.path(), "look", "context: fork\n", "THE-STEPS.");
+    let (mut a, record) = session(&server, d.path(), true);
+    a.inbox = Some(Arc::new(Mutex::new(vec!["only the summary, please".into()])));
+    a.turn(&typed(d.path(), &record, "/look"), &mut Quiet).await.expect("turn");
+    let asked = common::all_requests(&seen);
+    assert_eq!(last(&asked[1]), "only the summary, please");
+}

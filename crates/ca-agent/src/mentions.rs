@@ -93,6 +93,11 @@ fn parse(raw: &str) -> Mention {
     Mention { path: raw.to_string(), lines: None }
 }
 
+/// The files of `from`'s mentions, as they really are.
+pub(crate) fn files(from: &str, ws: &Workspace) -> Vec<std::path::PathBuf> {
+    find(from).iter().filter_map(|m| ws.resolve(&m.path).ok()).filter(|p| p.is_file()).collect()
+}
+
 /// What goes with the message: each mentioned file or folder the tools may read, after the words typed.
 pub fn attach(text: &str, ws: &Workspace) -> String {
     expand(text, text, ws, (FILE_CHARS, MESSAGE_CHARS)).0
@@ -196,6 +201,11 @@ fn expand(
         } else {
             continue;
         };
+        // A question asked again holds what it sent the first time: that is not sent twice.
+        if text.contains(&piece) {
+            names.push(name);
+            continue;
+        }
         if piece.len() > budget {
             out.push_str(&format!(
                 "\n\n(@{shown} was not sent: the message's files are past {message_chars} characters.)"

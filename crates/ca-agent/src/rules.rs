@@ -171,11 +171,14 @@ pub fn lines(rules: &Rules, history: &[ca_llm::Message]) -> Vec<String> {
     always.chain(by_path).collect()
 }
 
-/// Whether the conversation holds the rule that begins with `marker`: a tool's result brought it in. A result
-/// condensed since does not count: it may have kept the rule's first line and lost the rest.
+/// Whether the conversation holds the rule that begins with `marker`: a tool's result brought it in, or a message
+/// that named a file. A result condensed since, or a message cut, does not count: it may have kept the rule's first
+/// line and lost the rest.
 pub(crate) fn is_said(history: &[ca_llm::Message], marker: &str) -> bool {
-    history.iter().any(|m| {
-        m.role == ca_llm::Role::Tool && m.content.contains(marker) && !m.content.starts_with(crate::context::SUMMARISED)
+    history.iter().any(|m| match m.role {
+        ca_llm::Role::Tool => m.content.contains(marker) && !m.content.starts_with(crate::context::SUMMARISED),
+        ca_llm::Role::User => m.content.split_once(marker).is_some_and(|(_, rest)| rest.contains("</rule>")),
+        _ => false,
     })
 }
 

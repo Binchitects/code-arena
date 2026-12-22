@@ -60,7 +60,8 @@ Every handler checks the token before it reads the body.
   and the model is told where to read it.
 - A link that leads out of the project is not followed.
 
-A file is brought in by the tools that name one: `read_file`, `write_file`, `edit_file` and the like. A search or a
+A file is brought in by the tools that name one: `read_file`, `write_file`, `edit_file` and the like, and by an `@` in
+your message that sends it (`@src/api/a.ts`, `@sym:handler`): its rules go with the message. A search or a
 command that touches a file does not bring its rules in, nor does a turn a provider's app runs.
 
 `/context` lists the rules and which of them the model has read; `code-arena doctor` lists them too, with what is wrong

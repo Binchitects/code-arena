@@ -577,6 +577,15 @@ impl Library {
         Some(text)
     }
 
+    /// The words of `/NAME words` whose mentions are read: the command's or the skill's text, filled, and of a forked
+    /// skill, whose text is its sub-agent's, what was typed after its name.
+    pub fn slash_words(&self, line: &str) -> Option<String> {
+        Some(match self.slash_parts(line)? {
+            (_, Some(Used::Forked(asked))) => asked.args,
+            (text, _) => text,
+        })
+    }
+
     /// A message made of `/NAME` earlier (`text`) begins a turn once more: the forked skills it asks for are asked
     /// for again, so that the turn runs them as it did.
     pub fn ask_again(&self, text: &str, record: &crate::skill_record::SkillRecord) {
@@ -624,6 +633,7 @@ impl Library {
                 said: said.clone(),
                 inline: out,
                 body: filled,
+                with: Default::default(),
             };
             return Some((said, Some(Used::Forked(asked))));
         }
@@ -697,8 +707,9 @@ impl Tool for SkillTool {
         };
         let args_text = text("args").unwrap_or_default();
         // One the person typed `/NAME` for may be loaded, this once, though the model may not choose it.
-        let asked = ctx.owner.is_session() && self.record.take_asked(name);
-        let Some(k) = lib.skills.iter().find(|k| k.name == name && (asked || !k.disable_model_invocation)) else {
+        let asked = ctx.owner.is_session().then(|| self.record.take_asked(name)).flatten();
+        let Some(k) = lib.skills.iter().find(|k| k.name == name && (asked.is_some() || !k.disable_model_invocation))
+        else {
             if lib.skills.iter().any(|k| k.name == name) {
                 return Output::error(format!(
                     "The skill {name} is for the person to start (/{name}): the model does not load it."
@@ -737,6 +748,7 @@ impl Tool for SkillTool {
                 agent: k.agent.as_deref(),
                 model: k.model.as_deref(),
                 allowed: &k.allowed_tools,
+                with: asked.unwrap_or_default(),
             };
             if let Some(o) = tasks.fork(fork, prompt, ctx).await {
                 self.record.count(&k.name, (self.clock)());

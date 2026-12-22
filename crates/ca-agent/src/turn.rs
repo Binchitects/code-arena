@@ -666,6 +666,10 @@ impl Agent {
                 (text, from) = (text.replace(&f.said, &f.inline), from.replace(&f.said, &f.inline));
             }
         }
+        // A forked skill's words are a call's arguments in the message: its mentions are read as they were typed.
+        if let Some(r) = &self.skill_record {
+            from = r.typed_in(&from);
+        }
         let (file_chars, message_chars) = self.window.mention_chars();
         let mentioned = crate::mentions::attach_from(&text, &from, &self.ctx.workspace, (file_chars, message_chars));
         // Pictures, symbols and pages, within what the files left of the message's share.
@@ -675,11 +679,18 @@ impl Agent {
             said.images.clone_from(&attached.images);
             self.streamed.asked = Some(said);
         }
-        let (more, seen) = self.mention_extras(&from, &text, (file_chars, left), &attached.images, events).await;
+        let (more, seen, mut files) =
+            self.mention_extras(&from, &text, (file_chars, left), &attached.images, events).await;
         self.streamed.asked = None;
         attached.section.push_str(&seen.section);
         attached.images.extend(seen.images);
-        let words = mentioned + &more + &attached.section;
+        // The rules for the files the message sends, as for one the model reads (an app reads its own).
+        files.extend(crate::mentions::files(&from, &self.ctx.workspace));
+        let rules = if of_app { String::new() } else { self.rules_of(&files, &text) };
+        let words = mentioned + &more + &rules + &attached.section;
+        if let Some(r) = self.skill_record.as_ref().filter(|_| !forks.is_empty()) {
+            r.goes_with(&words, text.len(), &attached.images);
+        }
         let mut asked = Message::user(words.clone());
         let pictures = !attached.images.is_empty();
         asked.images = attached.images;
@@ -819,7 +830,8 @@ impl Agent {
             }
             self.take_joins(events);
             self.tell_mode();
-            if out.steps > 0 {
+            // What was sent while a forked skill of the message ran is read by the first request after it.
+            if out.steps > 0 || !forks.is_empty() {
                 let waiting: Vec<String> = match &self.inbox {
                     Some(i) => i.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default(),
                     None => vec![],
@@ -3484,15 +3496,20 @@ impl Agent {
     /// The project's rules for the files a call read or changed, to go after its result: each once, as long as the
     /// conversation holds it ([`ca_tools::rules`]).
     fn rules_for(&self, args: &Value, o: &Output) -> String {
-        let rules = &self.ctx.rules;
-        if rules.list.is_empty() || o.is_error {
+        if self.ctx.rules.list.is_empty() || o.is_error {
             return String::new();
         }
         let ws = &self.ctx.workspace;
         let named = ["path", "file_path"].iter().find_map(|k| args.get(k).and_then(Value::as_str));
         let named = named.and_then(|p| ws.resolve(p).ok()).filter(|p| p.is_file());
         let files: Vec<std::path::PathBuf> = o.wrote.iter().cloned().chain(named).collect();
-        rules.words_for(ws.root(), &files, |marker| crate::rules::is_said(&self.history, marker))
+        self.rules_of(&files, "")
+    }
+
+    /// The rules for `files` that neither the conversation nor `text` (a message about to join it) holds.
+    fn rules_of(&self, files: &[PathBuf], text: &str) -> String {
+        let said = |marker: &str| text.contains(marker) || crate::rules::is_said(&self.history, marker);
+        self.ctx.rules.words_for(self.ctx.workspace.root(), files, said)
     }
 
     /// A result as the model reads it: whole within the result budget (the one a read fills with whole lines), else

@@ -72,7 +72,8 @@ the instructions and all it read stay out of the session, so nothing of them is 
   no permission: the mode and your rules ask as they do for any sub-agent. When none of the names is a tool the
   sub-agent has, the skill does not run, and says so. A path with `..` in it matches no pattern.
 - It is the same whether the model loads the skill or you type `/NAME words`. For yours, the turn begins with the
-  sub-agent, before the model is asked anything.
+  sub-agent, before the model is asked anything. It is given what your message sent: the files, symbols and pages you
+  named with `@`, and the pictures.
 - Inside a sub-agent a forked skill is followed inline: a sub-agent starts none of its own. So it is where the `task`
   or the `skill` tool is turned off, refused by a rule or set to ask, and in a turn a provider's app runs; `agent`,
   `model` and `allowed-tools` do not hold there.

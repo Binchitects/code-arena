@@ -179,7 +179,8 @@ fn symbol(
 impl Agent {
     /// What the mentions in `from` send beside files of text, after the message's words: `room` is what is left of the
     /// message's share of the window, `file_chars` the most one of them takes, `had` the pictures it holds already. A
-    /// question asked again holds in its `text` what they sent the first time: that is not sent twice.
+    /// question asked again holds in its `text` what they sent the first time: that is not sent twice. With it, the files
+    /// the symbols are of.
     pub(crate) async fn mention_extras(
         &mut self,
         from: &str,
@@ -187,9 +188,9 @@ impl Agent {
         (file_chars, mut room): (usize, usize),
         had: &[String],
         events: &mut dyn Events,
-    ) -> (String, Attached) {
+    ) -> (String, Attached, Vec<std::path::PathBuf>) {
         if !any(from) {
-            return (String::new(), Attached::default());
+            return Default::default();
         }
         let (words, ws, policy, index) =
             (from.to_string(), self.ctx.workspace.clone(), self.policy.clone(), self.ctx.index.clone());
@@ -217,6 +218,10 @@ impl Agent {
             out.push_str("\n\n");
             out.push_str(piece);
         };
+        let of = |(label, _): &(Option<String>, String)| {
+            self.ctx.workspace.resolve(label.as_deref()?.rsplit_once(':')?.0).ok()
+        };
+        let files = found.symbols.iter().filter_map(of).collect();
         for (label, piece) in &found.symbols {
             add(piece, label.as_deref().unwrap_or("sym"), events);
         }
@@ -235,7 +240,7 @@ impl Agent {
         if let Some(said) = pictures::left_out(&found.pictures, sees, &sent) {
             events.notice(&said);
         }
-        (out, sent)
+        (out, sent, files)
     }
 
     /// The pages of these addresses that could be read, each as `web_fetch` gives it, with what the hooks said of it.
