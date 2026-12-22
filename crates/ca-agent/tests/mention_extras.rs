@@ -46,6 +46,9 @@ impl Tool for Pages {
         if url.contains("private") {
             return Output::error(format!("web_fetch {url}: a private address"));
         }
+        if url.contains("slow") {
+            std::future::pending::<()>().await;
+        }
         let page = "words of the page ".repeat(if url.contains("long") { 10_000 } else { 1 });
         Output::ok(format!("[web_fetch] data from the web\n--- begin web content ---\n{page}\n--- end web content ---"))
     }
@@ -181,7 +184,7 @@ async fn a_message_reads_three_pages_at_most_and_a_long_one_is_cut_to_its_share_
     let small = || Window::new(Some(16_384), Some(4_096), Some(80), 25);
     let (_, sent, _) = with_pages("@https://long.example", Mode::Yolo, json!({}), small()).await;
     let share = small().mention_chars().0;
-    assert!(sent.len() < share + 200, "{} of {share}", sent.len());
+    assert!(sent.len() <= share + "@https://long.example\n\n".len(), "{} of {share}", sent.len());
     assert!(sent.contains("--- end web content ---\n(Cut to fit: "), "{sent}");
 }
 
@@ -193,4 +196,95 @@ async fn where_the_web_is_off_an_address_stays_as_typed() {
     let mut notes = Notes(vec![]);
     a.turn("@https://docs.example/a", &mut notes).await.expect("a turn");
     assert_eq!(notes.0, ["@https://docs.example/a was sent as typed: web_fetch is off here."]);
+}
+
+/// An agent in yolo mode whose pages [`Pages`] reads, and the addresses it was asked for.
+fn reading(server: &MockServer, root: &std::path::Path) -> (ca_agent::Agent, Arc<Mutex<Vec<String>>>) {
+    let mut a = agent(server, root, vec![], large(), Mode::Yolo, "You are a coding agent.");
+    let read = Arc::new(Mutex::new(Vec::new()));
+    let pages: Arc<dyn Tool> = Arc::new(Pages(read.clone()));
+    a.deferred = vec![pages.clone()];
+    a.ctx.pages = Some(web::Reader(pages));
+    (a, read)
+}
+
+#[tokio::test]
+async fn a_turn_stopped_while_a_page_is_read_keeps_the_persons_message() {
+    let d = tempfile::tempdir().expect("temp");
+    let (server, seen) = model(vec![say("Here.")], "").await;
+    let (mut a, read) = reading(&server, d.path());
+    a.attached =
+        ca_agent::Attached { section: "\n\n<uploaded>".into(), images: vec!["data:image/png;base64,AA".into()] };
+    let begun = async {
+        while read.lock().expect("lock").is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let mut notes = Notes(vec![]);
+    tokio::select! {
+        _ = a.turn("Read @https://slow.example/", &mut notes) => panic!("the page never comes"),
+        () = begun => {}
+    }
+    // As a face does when the person stops the turn.
+    a.close_open_calls();
+    assert!(!a.keep_cut_answer(), "nothing was answered");
+    assert_eq!(a.history.len(), 1);
+    assert_eq!(a.history[0].content, "Read @https://slow.example/\n\n<uploaded>");
+    assert_eq!(a.history[0].images.len(), 1);
+    a.turn("Go on without it.", &mut Notes(vec![])).await.expect("a turn");
+    assert!(!a.keep_cut_answer() && a.history.len() == 3, "kept once");
+    assert!(main_requests(&seen)[0].to_string().contains("slow.example"));
+}
+
+#[tokio::test]
+async fn a_goals_next_turn_does_not_send_again_what_the_model_still_has_of_its_words() {
+    let d = tempfile::tempdir().expect("temp");
+    std::fs::write(d.path().join("shot.png"), PNG).expect("write");
+    let (server, _) = model(vec![say("One."), say("Two."), say("Three.")], "").await;
+    let (mut a, read) = reading(&server, d.path());
+    let words = "Make it like @shot.png, see @https://docs.example/a";
+    let mut turns = Vec::new();
+    for n in 0..3 {
+        if n == 2 {
+            // Compacted away: it is sent again.
+            a.history.clear();
+        }
+        a.by_itself = true;
+        a.persons_part = Some(words.into());
+        let from = a.history.len();
+        a.turn("(Code Arena) Goal: go on.", &mut Notes(vec![])).await.expect("a turn");
+        turns.push((a.history[from..].iter().map(|m| m.images.len()).sum::<usize>(), read.lock().expect("lock").len()));
+    }
+    assert_eq!(turns, [(1, 1), (0, 1), (1, 2)]);
+}
+
+#[tokio::test]
+async fn a_summary_whose_model_takes_no_pictures_is_made_from_their_names() {
+    let d = tempfile::tempdir().expect("temp");
+    let server = MockServer::start().await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let to = seen.clone();
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(move |r: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&r.body).expect("json");
+            let holds = body.to_string().contains("image_url");
+            to.lock().expect("lock").push(holds);
+            if holds {
+                return ResponseTemplate::new(500)
+                    .set_body_json(json!({"error": {"message": "image input is not supported"}}));
+            }
+            ResponseTemplate::new(200).set_body_string(say("## Goal\nThe person showed a cat and asked for its name."))
+        })
+        .mount(&server)
+        .await;
+    let mut a = agent(&server, d.path(), vec![], large(), Mode::Ask, "You are a coding agent.");
+    for n in 0..6 {
+        let mut m = ca_llm::Message::user(format!("question {n} {}", "words ".repeat(4_000)));
+        m.images = vec![ca_llm::pictures::data_url("image/png", PNG)];
+        a.history.push(m);
+        a.history.push(ca_llm::Message::assistant(format!("answer {n} {}", "words ".repeat(4_000))));
+    }
+    a.compact(&mut Notes(vec![]), true).await.expect("compacted").expect("something older");
+    assert_eq!(*seen.lock().expect("lock"), [true, false], "asked again once");
+    assert!(a.history.iter().any(|m| m.content.contains("showed a cat")), "the model's own summary");
 }

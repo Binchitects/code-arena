@@ -202,6 +202,8 @@ impl Skip {
 pub struct Streamed {
     text: String,
     reasoning: String,
+    /// The person's message, while what it names (a page, the code index) is still read: a turn stopped then keeps it.
+    asked: Option<Message>,
 }
 
 impl Streamed {
@@ -636,7 +638,13 @@ impl Agent {
         let mentioned = crate::mentions::attach_from(text, from, &self.ctx.workspace, (file_chars, message_chars));
         // Pictures, symbols and pages, within what the files left of the message's share.
         let left = message_chars.saturating_sub(mentioned.len() - text.len());
-        let (more, seen) = self.mention_extras(from, (file_chars, left), &attached.images, events).await;
+        if crate::mention_extras::any(from) {
+            let mut said = Message::user(format!("{mentioned}{}", attached.section));
+            said.images.clone_from(&attached.images);
+            self.streamed.asked = Some(said);
+        }
+        let (more, seen) = self.mention_extras(from, text, (file_chars, left), &attached.images, events).await;
+        self.streamed.asked = None;
         attached.section.push_str(&seen.section);
         attached.images.extend(seen.images);
         let words = mentioned + &more + &attached.section;
@@ -1733,6 +1741,11 @@ impl Agent {
         // Refused with the longer answer's room (the count of what it holds is an estimate): asked with what is kept.
         if matches!(first, Err(LlmError::ContextOverflow { .. })) && request.max_tokens > Some(allowed as u32) {
             request.max_tokens = Some(allowed as u32);
+            first = self.gateway.complete(&request, &mut ca_llm::Quiet).await;
+        }
+        // A summary may go to a model that takes no pictures: it is asked again once with their names alone.
+        if first.as_ref().is_err_and(LlmError::refuses_pictures) && crate::pictures::drop_refused(&mut request.messages)
+        {
             first = self.gateway.complete(&request, &mut ca_llm::Quiet).await;
         }
         let mut first = first?;
@@ -3224,7 +3237,12 @@ impl Agent {
     /// streamed), kept as its answer: the model reads it next turn, and the thread shows it after a reload. Nothing
     /// when it had written no words (thinking alone is not an answer a model takes back). Whether it was kept.
     pub fn keep_cut_answer(&mut self) -> bool {
-        let Streamed { text, reasoning } = std::mem::take(&mut self.streamed);
+        let Streamed { text, reasoning, asked } = std::mem::take(&mut self.streamed);
+        // Stopped before the model was asked at all: the person's message is kept, with nothing answered.
+        if let Some(asked) = asked {
+            self.add(asked, true);
+            return false;
+        }
         if text.trim().is_empty() {
             return false;
         }

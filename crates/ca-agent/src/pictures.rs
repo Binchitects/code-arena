@@ -106,14 +106,10 @@ pub fn at(path: &str, ws: &ca_workspace::Workspace, policy: &crate::policy::Poli
 /// Why `read_file` may not read a file the person named, by the path as typed or as shown. A tool the person set to
 /// ask does not hold it back: naming the file is their word.
 pub(crate) fn no_reading(path: &str, shown: &str, policy: &crate::policy::Policy) -> Option<String> {
-    [path, shown].into_iter().find_map(|p| {
-        if policy.secret_read("read_file", p) {
-            return Some("it may hold secrets".to_string());
-        }
-        match policy.decide("read_file", ca_tools::Kind::Read, p) {
-            crate::Decision::Refuse(why) => Some(why),
-            _ => None,
-        }
+    [path, shown].into_iter().find_map(|p| match policy.decide("read_file", ca_tools::Kind::Read, p) {
+        crate::Decision::Refuse(why) => Some(why),
+        crate::Decision::Ask if policy.secret_read("read_file", p) => Some("it may hold secrets".to_string()),
+        _ => None,
     })
 }
 
@@ -159,6 +155,30 @@ pub fn attached(pictures: &[Picture], sees: Option<bool>, had: &[String]) -> Att
     }
     section.push_str(END);
     Attached { section, images }
+}
+
+/// What the person is told of the pictures that do not go with their message though the model may see them: those past
+/// what a message carries, and those whose bytes are no longer kept. None: all of them go.
+pub fn left_out(pictures: &[Picture], sees: Option<bool>, sent: &Attached) -> Option<String> {
+    if sees == Some(false) {
+        return None;
+    }
+    let names = |gone: bool| {
+        let out = pictures.iter().filter(|p| p.url.is_empty() == gone && !sent.images.contains(&p.url));
+        out.map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
+    };
+    let mut said = Vec::new();
+    let (past, gone) = (names(false), names(true));
+    if !past.is_empty() {
+        said.push(format!(
+            "The model is not shown {past}: a message carries {MOST} pictures at most, of {} MB together.",
+            MOST_TOGETHER >> 20
+        ));
+    }
+    if !gone.is_empty() {
+        said.push(format!("The model is not shown {gone}: it is no longer kept here. Attach it again to show it."));
+    }
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 /// The pictures taken out of what the model reads, once it refused them: each is named as refused where it stood.
@@ -214,8 +234,31 @@ mod tests {
         assert_eq!(a.images.len(), MOST);
         assert!(a.section.contains("(a picture not shown: a message carries 10 at most, of 20 MB together)"));
         assert_eq!(attached(&many, None, &["x".into(), "y".into()]).images.len(), MOST - 2);
+        assert_eq!(left_out(&many[..MOST], None, &a), None);
         let large = Picture { size: 9 << 20, ..picture("b.png") };
         assert_eq!(attached(&[large.clone(), large.clone(), large], None, &[]).images.len(), 2);
+    }
+
+    #[test]
+    fn the_person_is_told_which_pictures_do_not_go() {
+        let of = |name: &str, url: &str| Picture { url: url.into(), size: 9 << 20, ..picture(name) };
+        let all = [of("a.png", "data:a"), of("b.png", "data:b"), of("c.png", "data:c"), of("d.png", "")];
+        let said = left_out(&all, None, &attached(&all, None, &[])).expect("said");
+        assert!(said.contains("not shown c.png: a message carries 10 pictures at most, of 20 MB together"), "{said}");
+        assert!(said.contains("not shown d.png: it is no longer kept here"), "{said}");
+        // A model that does not see is told of in words of its own.
+        assert_eq!(left_out(&all, Some(false), &attached(&all, Some(false), &[])), None);
+    }
+
+    #[test]
+    fn a_file_named_as_secrets_are_is_read_where_a_rule_or_the_mode_lets_read_file() {
+        let no_asking = |mode, rules: serde_json::Value| {
+            no_reading(".env", ".env", &Policy::new(mode, Rules::from_setting(&rules)))
+        };
+        assert_eq!(no_asking(Mode::Ask, serde_json::json!({})).as_deref(), Some("it may hold secrets"));
+        assert_eq!(no_asking(Mode::Ask, serde_json::json!({"allow": ["read_file(.env)"]})), None);
+        assert_eq!(no_asking(Mode::Yolo, serde_json::json!({})), None);
+        assert!(no_asking(Mode::Yolo, serde_json::json!({"deny": ["read_file(.env)"]})).is_some());
     }
 
     #[test]

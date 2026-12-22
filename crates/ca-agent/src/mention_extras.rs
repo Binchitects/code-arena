@@ -139,6 +139,9 @@ fn symbol(
             let lines: Vec<&str> = body.lines().collect();
             // The index ends a declaration where the next begins: the empty lines between are not its own.
             let mut end = s.end.max(s.line).min(lines.len());
+            if end < s.line {
+                return Err(unread("changed since the index read it"));
+            }
             while end > s.line && lines[end - 1].trim().is_empty() {
                 end -= 1;
             }
@@ -175,10 +178,12 @@ fn symbol(
 
 impl Agent {
     /// What the mentions in `from` send beside files of text, after the message's words: `room` is what is left of the
-    /// message's share of the window, `file_chars` the most one of them takes, `had` the pictures it holds already.
+    /// message's share of the window, `file_chars` the most one of them takes, `had` the pictures it holds already. A
+    /// question asked again holds in its `text` what they sent the first time: that is not sent twice.
     pub(crate) async fn mention_extras(
         &mut self,
         from: &str,
+        text: &str,
         (file_chars, mut room): (usize, usize),
         had: &[String],
         events: &mut dyn Events,
@@ -189,7 +194,16 @@ impl Agent {
         let (words, ws, policy, index) =
             (from.to_string(), self.ctx.workspace.clone(), self.policy.clone(), self.ctx.index.clone());
         let looked = tokio::task::spawn_blocking(move || look(&words, &ws, &policy, index.as_deref(), file_chars));
-        let found = looked.await.unwrap_or_default();
+        let mut found = looked.await.unwrap_or_default();
+        found.pictures.retain(|p| !had.contains(&p.url));
+        found.symbols.retain(|(_, piece)| !text.contains(piece.as_str()));
+        found.pages.retain(|url| !text.contains(&page_mark(url)));
+        // A goal's words come again with each of its turns: what the model still has of them is not sent again.
+        if self.by_itself {
+            let theirs = || self.history.iter().filter(|m| m.role == ca_llm::Role::User);
+            found.pictures.retain(|p| !theirs().any(|m| m.images.contains(&p.url)));
+            found.pages.retain(|url| !theirs().any(|m| m.content.contains(&page_mark(url))));
+        }
         for n in &found.notes {
             events.notice(n);
         }
@@ -206,8 +220,8 @@ impl Agent {
         for (label, piece) in &found.symbols {
             add(piece, label.as_deref().unwrap_or("sym"), events);
         }
-        for (url, page) in self.pages(&found.pages, events).await {
-            match web::within(&page, file_chars) {
+        for (url, page, hooks) in self.pages(&found.pages, events).await {
+            match fitted(&url, &page, &hooks, file_chars) {
                 Some(page) => add(&page, &url, events),
                 None => events.notice(&format!("@{url} was sent as typed: the window has no room for the page.")),
             }
@@ -217,11 +231,15 @@ impl Agent {
             let names: Vec<&str> = found.pictures.iter().map(|p| p.name.as_str()).collect();
             events.notice(&blind(&self.model, &names.join(", ")));
         }
-        (out, pictures::attached(&found.pictures, sees, had))
+        let sent = pictures::attached(&found.pictures, sees, had);
+        if let Some(said) = pictures::left_out(&found.pictures, sees, &sent) {
+            events.notice(&said);
+        }
+        (out, sent)
     }
 
-    /// The pages of these addresses that could be read, each as `web_fetch` gives it.
-    async fn pages(&mut self, urls: &[String], events: &mut dyn Events) -> Vec<(String, String)> {
+    /// The pages of these addresses that could be read, each as `web_fetch` gives it, with what the hooks said of it.
+    async fn pages(&mut self, urls: &[String], events: &mut dyn Events) -> Vec<(String, String, String)> {
         let mut reads = Vec::new();
         for (n, url) in urls.iter().enumerate() {
             if n >= MOST_PAGES {
@@ -244,7 +262,7 @@ impl Agent {
             match o {
                 Ok(o) if !o.is_error => {
                     let words = self.post_tool(web::NAME, &args, &o, events).await;
-                    out.push((url, format!("{}{words}", o.text)));
+                    out.push((url, o.text, words));
                 }
                 // The first line says what went wrong: what follows is the page's own.
                 Ok(o) => {
@@ -291,6 +309,19 @@ impl Agent {
         }
         Ok((tool, args))
     }
+}
+
+/// The line before a page named in a message, by which a later turn of the same words knows that it has it.
+fn page_mark(url: &str) -> String {
+    format!("(The page @{url} of the message:)\n")
+}
+
+/// A page as its message sends it, within `most` characters: what the hooks said of it stays whole after its end mark,
+/// and the page's text alone is cut.
+fn fitted(url: &str, page: &str, hooks: &str, most: usize) -> Option<String> {
+    let mark = page_mark(url);
+    let page = web::within(page, most.checked_sub(mark.len() + hooks.len())?)?;
+    Some(format!("{mark}{page}{hooks}"))
 }
 
 /// What the person is told when the model's list says it does not see the pictures of their message.
@@ -360,6 +391,18 @@ mod tests {
         assert_eq!(f, Found { pages: vec!["https://docs.example.com:8080/a?b=1#L3-L5".into()], ..Default::default() });
         // An address with a parenthesis in it is typed in quotes.
         assert_eq!(look_at("@\"https://x.example/a_(b)\"", &ws, json!({})).pages, ["https://x.example/a_(b)"]);
+    }
+
+    #[test]
+    fn a_page_cut_to_its_share_keeps_the_words_of_a_hook_after_its_end() {
+        let page =
+            format!("[web_fetch] x\n--- begin web content ---\n{}\n--- end web content ---", "word ".repeat(2_000));
+        let hook = "\n(A hook of the person's adds: mind the date)";
+        let sent = fitted("https://x.example", &page, hook, 2_000).expect("a part of it");
+        assert!(sent.len() <= 2_000 && sent.ends_with(hook), "{sent}");
+        assert_eq!(sent.matches("--- end web content ---").count(), 1);
+        assert!(sent.contains(" of 10000 characters;"), "the page's own are counted: {sent}");
+        assert!(fitted("https://x.example", &page, &hook.repeat(60), 2_000).is_none());
     }
 
     #[test]
