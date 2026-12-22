@@ -46,6 +46,8 @@ export const DEEPEST_QUOTE = 8;
 /** The longest address and label looked for. */
 const MOST_ADDRESS = 4000;
 const MOST_LABEL = 400;
+/** The most columns a table has; what has more is words. */
+const MOST_COLUMNS = 128;
 
 // ---- the words of a block ----
 
@@ -75,6 +77,8 @@ class Words {
   private ticks = new Map<number, number[]>();
   /** Where the `]` of each `[` is. */
   private pairs = new Map<number, number>();
+  /** Where the `)` of each `(` on the same line is, for the links' addresses. */
+  private parens = new Map<number, number>();
   /** By mark: from where its end was last looked for, and where it was found (Infinity: nowhere). */
   private ends = new Map<string, { from: number; at: number }>();
   private noAngle = Infinity;
@@ -99,6 +103,15 @@ class Words {
         else if (c === "`") i = this.pastCode(i) - 1;
         else if (c === "[") open.push(i);
         else if (c === "]" && open.length) this.pairs.set(open.pop()!, i);
+      }
+    }
+    if (s.includes("](")) {
+      let open: number[] = [];
+      for (let i = 0; i < s.length; i++) {
+        const c = s[i];
+        if (c === "(") open.push(i);
+        else if (c === ")" && open.length) this.parens.set(open.pop()!, i);
+        else if (c === "\n") open = [];
       }
     }
   }
@@ -229,18 +242,13 @@ class Words {
     const end = this.pairs.get(at);
     if (end === undefined || end >= to) return undefined;
     if (s[end + 1] === "(") {
-      let depth = 0;
-      const most = Math.min(to, end + MOST_ADDRESS);
-      for (let j = end + 2; j < most && s[j] !== "\n"; j++) {
-        read.looked++;
-        if (s[j] === "(") depth++;
-        else if (s[j] === ")" && depth-- === 0) {
-          const inner = s.slice(end + 2, j).trim();
-          const address = inner.startsWith("<") ? inner.slice(1).split(">")[0]! : (inner.split(/\s/)[0] ?? "");
-          const of = this.walk(at + 1, end, deep + 1, true);
-          if (linked) return [{ k: "link", to: "", of }, j + 1];
-          return [{ k: "link", to: address, of: of.length ? of : [address] }, j + 1];
-        }
+      const j = this.parens.get(end + 1);
+      if (j !== undefined && j < Math.min(to, end + MOST_ADDRESS)) {
+        const inner = s.slice(end + 2, j).trim();
+        const address = inner.startsWith("<") ? inner.slice(1).split(">")[0]! : (inner.split(/\s/)[0] ?? "");
+        const of = this.walk(at + 1, end, deep + 1, true);
+        if (linked) return [{ k: "link", to: "", of }, j + 1];
+        return [{ k: "link", to: address, of: of.length ? of : [address] }, j + 1];
       }
     }
     const words = s.slice(at + 1, Math.min(end, at + 1 + MOST_LABEL + 1));
@@ -319,7 +327,8 @@ function cells(row: string): string[] {
 function delimiter(line: string | undefined): Align[] | undefined {
   if (!line || !line.includes("-") || !line.includes("|") || /[^\s|:-]/.test(line)) return undefined;
   const all = cells(line);
-  if (!all.every((c) => /^:?-+:?$/.test(c))) return undefined;
+  // Every row is filled up to its columns, so their number is bounded.
+  if (all.length > MOST_COLUMNS || !all.every((c) => /^:?-+:?$/.test(c))) return undefined;
   return all.map((c) => (c.startsWith(":") ? (c.endsWith(":") && c.length > 1 ? "center" : "left") : c.endsWith(":") ? "right" : undefined));
 }
 
@@ -344,8 +353,12 @@ function definition(rest: string): [string, string] | undefined {
 /** A definition's address: a word or one in angle brackets, and after it nothing or a title. Anything else is no
  * definition: a line of a log (`[INFO]: server started`) is words. */
 function destination(after: string): string | undefined {
-  const m = /^(?:<([^>]+)>|(\S+))\s*(?:"[^]*"|'[^]*'|\([^]*\))?$/.exec(after);
-  return (m?.[1] ?? m?.[2])?.trim() || undefined;
+  const m = /^(?:<([^>]+)>|(\S+))/.exec(after);
+  if (!m) return undefined;
+  // By its ends, not by a pattern over it: a line of thousands of quotes would be tried from each of them.
+  const title = after.slice(m[0].length).trim();
+  const titled = !title || (title.length >= 2 && ['""', "''", "()"].includes(title[0]! + title[title.length - 1]!));
+  return titled ? (m[1] ?? m[2])!.trim() || undefined : undefined;
 }
 
 const CALLOUT = /^\[!(note|tip|important|warning|caution)\](.*)$/i;
@@ -420,7 +433,9 @@ function readOn(src: string, start: number, levels: number[], out: Block[], r: R
         if (!next.text.trim()) blank.push("");
         else if (text === next.text) break;
         else {
-          lines.push(...blank, text);
+          // One by one: a call takes only so many arguments.
+          for (const b of blank) lines.push(b);
+          lines.push(text);
           blank = [];
           at = next.next;
         }
@@ -593,9 +608,10 @@ export class Stream {
       known.set(key, v);
       return v;
     };
-    const words = (raw: string) => once(raw, () => inline(raw));
+    // A row's key is told from words' by its first letter: words may hold a number, a line break and a row.
+    const words = (raw: string) => once(`w${raw}`, () => inline(raw));
     const row = (raw: string, columns: number) =>
-      once(`${columns}\n${raw}`, () => {
+      once(`r${columns}\n${raw}`, () => {
         const all = cells(raw).slice(0, columns);
         return Array.from({ length: columns }, (_, i) => inline(all[i] ?? ""));
       });
@@ -683,7 +699,9 @@ export function targetOf(to: string, root = ""): Target | undefined {
   }
   path = path.replace(/\\/g, "/");
   const base = root.replace(/\\/g, "/").replace(/\/+$/, "");
-  if (base && path.startsWith(`${base}/`)) path = path.slice(base.length + 1);
+  // On Windows a path is the same in any case, and an editor often says the drive's letter small.
+  const plain = (p: string) => (/^[A-Za-z]:/.test(base) ? p.toLowerCase() : p);
+  if (base && plain(path.slice(0, base.length + 1)) === plain(`${base}/`)) path = path.slice(base.length + 1);
   path = path.replace(/^(?:\.\/)+/, "");
   if (!path || /^[/#?]|^[A-Za-z][A-Za-z0-9+.-]*:|[\u0000-\u001f#?]/.test(path) || path.split("/").some((p) => p === ".." || p === "." || p === "")) return undefined;
   const n = Number(at?.[2] ?? at?.[3] ?? 0);

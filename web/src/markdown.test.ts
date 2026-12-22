@@ -71,6 +71,8 @@ test("only pages and files of the folder are opened", () => {
   assert.deepEqual(targetOf("src\\a%20b.rs"), { file: "src/a b.rs" });
   assert.deepEqual(targetOf("/w/shop/src/a.rs:2", "/w/shop"), { file: "src/a.rs", line: 2 });
   assert.deepEqual(targetOf("C:\\w\\src\\a.rs", "C:\\w"), { file: "src/a.rs" });
+  assert.deepEqual(targetOf("C:\\Work\\src\\A.rs:4", "c:\\work"), { file: "src/A.rs", line: 4 }, "Windows paths in any case");
+  assert.equal(targetOf("/W/shop/a.rs", "/w/shop"), undefined, "elsewhere the case counts");
   for (const bad of [
     "javascript:alert(1)",
     "JaVaScRiPt:alert(1)",
@@ -234,7 +236,7 @@ test("a long list or table still going on reads each item's words once", () => {
 test("text full of open marks is looked through in steps that grow as it does", () => {
   const n = 5_000;
   const texts = [
-    "*a ", "**a ", "_a ", "*a _b ", "~~a ", "~a ~~b ", "`a ``b ", "[", "![", "[a][", "[^a", "<", "<https://a ", "(*a [b `c ", "https://", "***a **b *c ",
+    "*a ", "**a ", "_a ", "*a _b ", "~~a ", "~a ~~b ", "`a ``b ", "[", "![", "[a](", "[a](b ", "[a][", "[^a", "<", "<https://a ", "(*a [b `c ", "https://", "***a **b *c ",
     "\\", "> ", ">", "- ", "|", "| a ", "#", "a|b\n", "a\n", "- - ", "**a*", "\n    a\n",
   ].map((mark) => mark.repeat(n));
   texts.push("*(a ".repeat(n) + " b)*".repeat(n), " *a _b".repeat(n) + "b_ a*".repeat(n), `${"[".repeat(n)}${"]".repeat(n)}(x)`);
@@ -243,12 +245,28 @@ test("text full of open marks is looked through in steps that grow as it does", 
     parse(src);
     assert.ok(read.words + read.looked <= 40 * src.length, `${read.words + read.looked} steps for ${src.length} of ${src.slice(0, 12)}`);
   }
-  // An address is looked for only so far.
-  for (const mark of ["[a](", "[a](b "]) {
-    read.looked = 0;
-    parse(mark.repeat(n));
-    assert.ok(read.looked <= 4000 * n);
-  }
+});
+
+test("a definition's title is told by its ends, and a line of nothing but quotes is no work", () => {
+  const to = (s: string) => parse(s).map((b) => (b.k === "definition" ? b.to : b.k));
+  assert.deepEqual(["[a]: b 'T'", "[a]: b (T)", "[a]: <b c> \"T\"", "[a]: b \"", "[a]: b \"T\" more", "[a]: b T"].map((s) => to(s)[0]), ["b", "b", "b c", "paragraph", "paragraph", "paragraph"]);
+  // As a pattern tried from every quote this took minutes.
+  assert.deepEqual(kinds(`[a]: ${'"'.repeat(1_000_000)} x`), ["paragraph"]);
+});
+
+test("words that look like a row's own key are not taken for the row", () => {
+  const t = parse("2\n| a | b |\n\n| a | b |\n|---|---|\n| a | b |\n");
+  assert.deepEqual(t, [
+    { k: "paragraph", text: ["2\n| a | b |"] },
+    { k: "table", head: [["a"], ["b"]], align: [undefined, undefined], rows: [[["a"], ["b"]]], under: 0 },
+  ]);
+});
+
+test("odd sizes are read: thousands of blank lines in indented code, a table of thousands of columns", () => {
+  const code = parse(`    a\n${"\n".repeat(300_000)}    b`);
+  assert.ok(code.length === 1 && code[0]!.k === "code" && code[0]!.text.length === 300_003);
+  const wide = (n: number) => parse(`${"|a".repeat(n)}|\n${"|-".repeat(n)}|\n|1|`)[0]!.k;
+  assert.deepEqual([wide(100), wide(3000)], ["table", "paragraph"]);
 });
 
 test("a quote and a table read the way their first letter does", () => {
