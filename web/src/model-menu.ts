@@ -25,6 +25,8 @@ export type Info = {
   on_request?: boolean;
   levels?: { level: string; label?: string }[];
   default_thinking?: string;
+  /** Whether it sees pictures. */
+  vision?: boolean;
 };
 
 export type Model = { id: string; note: string; enabled: boolean };

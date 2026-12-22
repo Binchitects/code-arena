@@ -5,6 +5,7 @@ import { createStore, produce } from "solid-js/store";
 import { type Mode as CallsMode, type Tool, callOf, modeOf as callsModeOf } from "./calls.ts";
 import { canRate, endLine, ratingOf, startedHere } from "./answer.ts";
 import { type Item, answerCame, askCame, current, fromStored, lastAnswer, rated, request } from "./thread.ts";
+import { attachmentsOf } from "./attach.ts";
 import { Deltas } from "./deltas.ts";
 import { Asked, type Mode, modeOf } from "./mode.ts";
 import { listedModels } from "./models.ts";
@@ -336,7 +337,7 @@ export function onMessage(m: any): void {
     case "user":
       // A note's turn (a job's end, a goal's next turn) is no question: it is part of the answer of question `within`.
       // A goal's start is one.
-      setItems(produce((l) => void l.push(request(m.text, m.q, m.note, m.within))));
+      setItems(produce((l) => void l.push(request(m.text, m.q, m.note, m.within, m.attachments))));
       break;
     case "turn_start":
       setSession({ running: true, startedAt: startedHere(m.at, m.now, Date.now()) });
@@ -413,7 +414,7 @@ export function onMessage(m: any): void {
       setItems(produce((l) => answerCame(l, m)));
       break;
     case "queued":
-      setItems(produce((l) => void l.push({ kind: "queued", text: m.text })));
+      setItems(produce((l) => void l.push({ kind: "queued", text: m.text, attachments: attachmentsOf(m.attachments) })));
       break;
     case "turn_end": {
       setSession({ running: false, startedAt: undefined });

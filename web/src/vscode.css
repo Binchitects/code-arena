@@ -438,6 +438,20 @@
   border-color: var(--vscode-chat-requestCodeBorder, var(--vs-input-edge));
 }
 
+/* The pictures over the input: chips of the editor's sizes. */
+:root[data-host="vscode"] :is(.attach-chips li, .sent-files img) {
+  border: var(--vs-stroke) solid var(--vs-input-edge);
+  border-radius: var(--vs-sm);
+}
+:root[data-host="vscode"] .attach-chips li.failed {
+  border-color: var(--danger);
+}
+:root[data-host="vscode"] :is(.attach-chips li button, .box-attach button) {
+  width: var(--vs-control);
+  height: var(--vs-control);
+  padding: 0;
+}
+
 /* The person's message is the request bubble of the 2026 themes (its own colour, the medium radius, 8px by 12px). */
 :root[data-host="vscode"] .user {
   background: var(--vscode-chat-requestBubbleBackground, var(--vscode-list-hoverBackground, var(--user)));

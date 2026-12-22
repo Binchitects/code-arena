@@ -44,6 +44,7 @@ import {
 } from "./stream";
 import { toHost, inserted, loaderShown, panelOf, type Panel } from "./host";
 import { Prose } from "./markdown-view";
+import { PictureButton, PictureChips, SentFiles, attached, attaching, picturesInto, sendWithPictures } from "./attach-view";
 import { ModelMenu } from "./model-menu-view";
 import { LiveLine, MetricsButton, MetricsPanel } from "./metrics-view";
 import { metrics } from "./metrics";
@@ -493,6 +494,7 @@ function User(props: { item: Extract<Item, { kind: "user" }> }) {
   return (
     <div class="user-wrap">
       <div class="user" dir="auto">{props.item.text}</div>
+      <Show when={props.item.attachments}>{(f) => <SentFiles files={f()} />}</Show>
       <Show when={q() && !session.running}>
         <div class="user-actions">
           <button
@@ -640,15 +642,19 @@ function Box() {
   const text = draft;
   const setText = setDraft;
   let area!: HTMLTextAreaElement;
+  let form!: HTMLFormElement;
+  const over = picturesInto(() => form);
   const grow = () => {
     area.style.height = "auto";
     area.style.height = `${Math.min(area.scrollHeight, 240)}px`;
   };
   const submit = () => {
     const t = text().trim();
-    if (!t || projectGate().held) return;
+    if ((!t && !attached()) || attaching() || projectGate().held) return;
     // A command typed here carries this page's mark: the view it opens is opened here, and not by another face.
-    send(t.startsWith("/") ? { type: "send", text: t, key: pageKey } : { type: "send", text: t });
+    if (attached()) {
+      if (!sendWithPictures(t, t.startsWith("/") ? pageKey : undefined)) return;
+    } else send(t.startsWith("/") ? { type: "send", text: t, key: pageKey } : { type: "send", text: t });
     setText("");
     queueMicrotask(grow);
   };
@@ -682,13 +688,16 @@ function Box() {
       </p>
     </Show>
     <form
+      ref={form}
       class="box"
+      classList={{ over: over() }}
       onSubmit={(e) => {
         e.preventDefault();
         submit();
       }}
     >
       {slash.menu()}
+      <PictureChips />
       <textarea
         ref={area}
         {...slash.aria()}
@@ -715,10 +724,11 @@ function Box() {
           }
         }}
       />
+      <PictureButton disabled={projectGate().held} />
       <Show
         when={session.running}
         fallback={
-          <button type="submit" class="primary" disabled={!text().trim() || !session.connected || projectGate().held}>
+          <button type="submit" class="primary" title={attaching() ? "A picture is still on its way" : undefined} disabled={(!text().trim() && !attached()) || attaching() || !session.connected || projectGate().held}>
             Send
           </button>
         }
@@ -841,6 +851,7 @@ function Thread() {
                 {(q) => (
                   <div class="user queued">
                     {q().text}
+                    <Show when={q().attachments}>{(f) => <SentFiles files={f()} />}</Show>
                     <span class="tag">Sent while it worked</span>
                   </div>
                 )}

@@ -2,6 +2,7 @@
 // turn and a question's answer end, and the thread read again from what the session kept.
 import { type Rating, type Usage, ratingOf, storedEndLine } from "./answer.ts";
 import { type Tool, stateOf, storedCalls } from "./calls.ts";
+import { type Attachment, attachmentsOf } from "./attach.ts";
 import { type Asked, askOf, asks, leavesRow, plain } from "./ask.ts";
 
 export type Item =
@@ -14,6 +15,8 @@ export type Item =
        * question). A goal's start is a question, numbered as one. */
       note?: boolean;
       within?: number;
+      /** The files that went with it. */
+      attachments?: Attachment[];
     }
   | {
       kind: "assistant";
@@ -30,7 +33,7 @@ export type Item =
     }
   | { kind: "notice"; text: string }
   | { kind: "error"; text: string }
-  | { kind: "queued"; text: string }
+  | { kind: "queued"; text: string; attachments?: Attachment[] }
   | ({
       kind: "ask";
       id: number;
@@ -52,6 +55,7 @@ export type Stored = {
   turn?: number;
   note?: boolean;
   within?: number | null;
+  attachments?: unknown;
   usage?: Usage;
   rating?: unknown;
   /** How the turn ended, on its last message, and why when it failed. */
@@ -70,9 +74,11 @@ function asked(x: Extract<Item, { kind: "user" }>): number | undefined {
   return beginsQuestion(x) ? x.q : (x.within ?? 0);
 }
 
-/** A request as the session says it: a note that is no question with the question its turn is part of. */
-export function request(text: string, q: number | null | undefined, note?: boolean, within?: number | null): Item {
-  if (!note) return { kind: "user", text, q: q ?? undefined };
+/** A request as the session says it, with the files that went with it: a note that is no question with the question its
+ * turn is part of. */
+export function request(text: string, q: number | null | undefined, note?: boolean, within?: number | null, attachments?: unknown): Item {
+  const files = attachmentsOf(attachments);
+  if (!note) return { kind: "user", text, q: q ?? undefined, ...(files ? { attachments: files } : {}) };
   return q == null ? { kind: "user", text, note: true, within: within ?? 0 } : { kind: "user", text, note: true, q };
 }
 
@@ -153,7 +159,7 @@ export function fromStored(messages: Stored[], running = false, withChange = fal
     const begins = m.turn === undefined || m.turn !== turn;
     turn = m.turn;
     if (m.role === "user") {
-      if (!m.note || begins) out.push(request(m.text, m.q, m.note, m.within));
+      if (!m.note || begins) out.push(request(m.text, m.q, m.note, m.within, m.attachments));
     } else if (m.role === "assistant") {
       const a = current(out);
       if (m.text) a.text += (a.text ? "\n\n" : "") + m.text;
