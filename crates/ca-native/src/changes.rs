@@ -387,7 +387,7 @@ fn ask_revert_folder(ui: Ui, send: &Send, folder: &str) {
         "Are you sure you want to revert the agent's changes to the {} files in '{name}'?",
         under.len()
     ))
-    .detail("Each file goes back to how it was before the agent changed it; a file the agent made is deleted.")
+    .detail("Each file goes back to how it was before the agent changed it; a file the agent made is deleted. What commands changed is not put back.")
     .button("Revert")
     .destructive();
     if let Some(v) = ui.state::<Review>().tree.view() {
