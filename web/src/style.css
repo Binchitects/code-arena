@@ -150,6 +150,162 @@ textarea:focus-visible {
   margin: 0 0 8px;
 }
 
+/* An answer's Markdown (markdown-view.tsx): headings a little above the text's size, lists by their depth, quotes by a
+   line at their side, wide tables and code in boxes of their own that scroll. */
+.prose {
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.md-heading {
+  font-size: 1em;
+  font-weight: 600;
+  line-height: 1.35;
+  margin: 18px 0 8px;
+}
+
+.md-heading[data-level="1"] {
+  font-size: 1.35em;
+}
+
+.md-heading[data-level="2"] {
+  font-size: 1.2em;
+}
+
+.md-heading[data-level="3"] {
+  font-size: 1.08em;
+}
+
+.prose > :first-child,
+.md-quote > :first-child {
+  margin-top: 0;
+}
+
+.prose > :last-child,
+.md-quote > :last-child {
+  margin-bottom: 0;
+}
+
+.md-list {
+  margin: 0 0 10px;
+}
+
+.md-item {
+  white-space: pre-wrap;
+  margin: 3px 0;
+  padding-inline-start: calc(1.6em * (var(--depth, 0) + 1));
+}
+
+.md-marker {
+  display: inline-block;
+  min-width: 1.6em;
+  margin-inline-start: -1.6em;
+  white-space: pre;
+  color: var(--muted);
+}
+
+.md-quote {
+  margin: 0 0 10px;
+  padding: 2px 12px;
+  background: none;
+  border: 0 solid var(--line);
+  border-inline-start-width: 3px;
+  color: var(--muted);
+}
+
+.md-quote[data-callout] {
+  --mark: var(--accent);
+  border-color: var(--mark);
+  color: inherit;
+}
+
+.md-quote[data-callout="tip"] {
+  --mark: var(--ok);
+}
+
+.md-quote[data-callout="warning"],
+.md-quote[data-callout="important"] {
+  --mark: var(--warning);
+}
+
+.md-quote[data-callout="caution"] {
+  --mark: var(--danger);
+}
+
+.prose .md-callout {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.md-code,
+.md-table {
+  margin: 8px 0 12px;
+  margin-inline-start: calc(1.6em * var(--under, 0));
+}
+
+.md-code pre {
+  margin: 0;
+}
+
+.md-code-name {
+  font: 11px/1.4 var(--mono);
+  color: var(--muted);
+  padding: 0 2px 3px;
+  user-select: none;
+}
+
+.md-table {
+  overflow-x: auto;
+}
+
+.md-table table {
+  border-collapse: collapse;
+}
+
+.md-table th,
+.md-table td {
+  border: 1px solid var(--line);
+  padding: 4px 10px;
+  text-align: start;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: normal;
+}
+
+.md-table th {
+  font-weight: 600;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.md-note {
+  font-size: 0.92em;
+  color: var(--muted);
+}
+
+.prose hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 16px 0;
+}
+
+.prose sup {
+  line-height: 0;
+}
+
+.prose a {
+  color: var(--accent);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.prose a:hover {
+  text-decoration: underline;
+}
+
+.prose a code {
+  color: inherit;
+}
+
 code.inline {
   font: 0.9em var(--mono);
   background: var(--code);

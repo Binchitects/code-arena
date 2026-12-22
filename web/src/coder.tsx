@@ -15,6 +15,7 @@ import { current, setPickerOpen } from "./theme-store";
 import { base, monacoColors, monacoRules, terminalColors } from "./themes";
 import { type Symbol as OutlineSymbol, outline } from "./outline";
 import { layoutKey } from "./mode";
+import { filesOpenWith } from "./markdown-view";
 import { listen, send, session, setDetail, workbenchMode } from "./stream";
 
 (self as any).MonacoEnvironment = { getWorker: () => new EditorWorker() };
@@ -185,6 +186,9 @@ function openFile(path: string, line?: number) {
   if (!models.has(path)) send({ type: "open", path });
   else showModel(path);
 }
+
+// The files an answer names open here too.
+filesOpenWith(openFile);
 
 /** A file's language as Monaco names it, by its name or extension ("plaintext" when none is known). */
 function languageOf(path: string): string {

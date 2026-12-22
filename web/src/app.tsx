@@ -43,6 +43,7 @@ import {
   workbenchMode,
 } from "./stream";
 import { toHost, inserted, loaderShown, panelOf, type Panel } from "./host";
+import { Prose } from "./markdown-view";
 import { ModelMenu } from "./model-menu-view";
 import { LiveLine, MetricsButton, MetricsPanel } from "./metrics-view";
 import { metrics } from "./metrics";
@@ -241,26 +242,6 @@ function Changes(props: { tool: Tool }) {
           </>
         )}
       </Show>
-    </div>
-  );
-}
-
-/** A paragraph with its `inline code` shown as code. */
-function Inline(props: { text: string }) {
-  const parts = () => props.text.split("`");
-  return (
-    <p>
-      <For each={parts()}>{(t, i) => (i() % 2 && i() < parts().length - 1 ? <code class="inline">{t}</code> : t)}</For>
-    </p>
-  );
-}
-
-/** Text with its fenced code blocks shown as code. */
-function Prose(props: { text: string }) {
-  const parts = () => props.text.split(/```[^\n]*\n?/);
-  return (
-    <div class="prose">
-      <For each={parts()}>{(p, i) => (i() % 2 ? <pre class="code">{p.replace(/\n$/, "")}</pre> : <Inline text={p.trim() ? p : ""} />)}</For>
     </div>
   );
 }
@@ -511,7 +492,7 @@ function User(props: { item: Extract<Item, { kind: "user" }> }) {
   };
   return (
     <div class="user-wrap">
-      <div class="user">{props.item.text}</div>
+      <div class="user" dir="auto">{props.item.text}</div>
       <Show when={q() && !session.running}>
         <div class="user-actions">
           <button

@@ -417,6 +417,27 @@
   font-size: 0.92em;
 }
 
+/* An answer's Markdown: the editor's link, quote and table colours, its own sizes. */
+:root[data-host="vscode"] .prose a {
+  color: var(--vscode-textLink-foreground);
+}
+:root[data-host="vscode"] .prose a:hover {
+  color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground));
+}
+:root[data-host="vscode"] .md-code pre {
+  margin: 0;
+}
+:root[data-host="vscode"] .md-quote {
+  background: none;
+  border-color: var(--vscode-textBlockQuote-border, var(--vs-input-edge));
+}
+:root[data-host="vscode"] .md-quote[data-callout] {
+  border-color: var(--mark);
+}
+:root[data-host="vscode"] :is(.md-table th, .md-table td) {
+  border-color: var(--vscode-chat-requestCodeBorder, var(--vs-input-edge));
+}
+
 /* The person's message is the request bubble of the 2026 themes (its own colour, the medium radius, 8px by 12px). */
 :root[data-host="vscode"] .user {
   background: var(--vscode-chat-requestBubbleBackground, var(--vscode-list-hoverBackground, var(--user)));
