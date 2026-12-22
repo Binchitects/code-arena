@@ -108,8 +108,9 @@ Read from the code, not from your files:
 - **`settings.json`** holds no key. An MCP server's header may name a variable (`${TOKEN}`), which is read from the
   environment; a key typed into a server's `headers` or `env` by hand stays in the file as typed.
 - **The system's keyring** (Secret Service through `secret-tool`, the macOS Keychain, Windows Credential Manager) is
-  read for the sign-ins of virtual machines and for an optional Context7 key. It is not used for the Arena key or the
-  providers' keys.
+  read for the sign-ins of virtual machines and for an optional Context7 key, and holds your sign-ins to MCP servers
+  ([mcp-sign-in.md](mcp-sign-in.md)), which are kept nowhere else. It is not used for the Arena key or the providers'
+  keys.
 
 The gap: the keys in `credentials.json` are readable by anything running as you. Using the keyring for them needs no
 new crate (the program that reaches it is already called for the sign-ins above), but it has not been built: it
