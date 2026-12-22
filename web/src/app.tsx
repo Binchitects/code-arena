@@ -44,6 +44,7 @@ import {
 } from "./stream";
 import { toHost, inserted, loaderShown, panelOf, type Panel } from "./host";
 import { Prose } from "./markdown-view";
+import { follows } from "./follow";
 import { mayTakeFocus } from "./question";
 import { QuestionItem } from "./question-view";
 import { PictureButton, PictureChips, SentFiles, attached, attaching, picturesInto, putBack, sendWithPictures } from "./attach-view";
@@ -505,8 +506,8 @@ function User(props: { item: Extract<Item, { kind: "user" }> }) {
             onClick={() => {
               send({ type: "rewind", q: q(), what: "both" });
               setDraft(props.item.text);
-            }}
               putBack(props.item.attachments);
+            }}
           >
             Edit
           </button>
@@ -805,13 +806,19 @@ function Thread() {
   let thread!: HTMLDivElement;
   let column!: HTMLDivElement;
   let stick = true;
+  // How tall the thread was when it was last put at its end.
+  let tall = 0;
   // Followed as what it draws grows (words streamed, a call, a line opened), told by the column's size: not by
   // reading the whole thread at each change, which grows with it.
   onMount(() => {
     const grown = new ResizeObserver(() => {
-      if (stick) thread.scrollTop = thread.scrollHeight;
+      if (!stick) return;
+      thread.scrollTop = thread.scrollHeight;
+      tall = thread.scrollHeight;
     });
     grown.observe(column);
+    // The box takes room from it (its pictures, the bars over it): the end stays in sight.
+    grown.observe(thread);
     onCleanup(() => grown.disconnect());
   });
   // Earlier turns are put before the thread: what the person reads stays where it was, by the height they added.
@@ -833,7 +840,8 @@ function Thread() {
       class="thread"
       ref={thread}
       onScroll={() => {
-        stick = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 60;
+        const now = thread.scrollHeight;
+        stick = follows(stick, now - thread.scrollTop - thread.clientHeight, tall, now);
         if (thread.scrollTop < 120) more();
       }}
       aria-live={paging().loading ? "off" : "polite"}
