@@ -515,6 +515,58 @@ async fn a_command_does_not_outlive_its_turn_nor_the_client() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_picture_reaches_a_model_that_sees() {
+    let at = place();
+    let gw = model(|_| Reply::Say("Seen.")).await;
+    let info = json!({"data": [{"model_name": "qwen", "model_info": {"supports_vision": true}}]});
+    Mock::given(path("/v1/model/info")).respond_with(ResponseTemplate::new(200).set_body_json(info)).mount(&gw).await;
+    let mut c = Client::begun(&at, &gw.uri());
+    let s = c.new_session(&at.root);
+    let picture = json!([{"type": "text", "text": "what is it"},
+        {"type": "image", "mimeType": "image/png", "data": "AAAA"}]);
+    let v = c.ask("session/prompt", json!({"sessionId": s, "prompt": picture}));
+    assert_eq!(v["result"]["stopReason"], "end_turn", "{v}");
+    let first = sent(&gw).await;
+    assert!(first.contains("data:image/png;base64,AAAA"), "{first}");
+    assert!(!c.text_of("agent_thought_chunk").contains("does not see pictures"));
+}
+
+/// A signal is Unix's; on Windows an editor ends the program or closes its input.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signal_in_the_middle_of_a_turn_ends_it_in_order() {
+    let at = place();
+    let gw = model(|_| Reply::Never).await;
+    let mut c = Client::begun(&at, &gw.uri());
+    let s = c.new_session(&at.root);
+    let p = c.prompt(&s, "take your time");
+    // The mode is answered in the turn too: from then on it runs.
+    c.ask("session/set_mode", json!({"sessionId": s, "modeId": "plan"}));
+    let pid = nix::unistd::Pid::from_raw(i32::try_from(c.child.id()).expect("a pid"));
+    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).expect("signal");
+    assert_eq!(c.answer(p)["result"]["stopReason"], "cancelled");
+    assert_eq!(c.ended(), Some(128 + 15), "{}", c.stderr());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_of_a_file_that_may_hold_secrets_never_sends_what_else_it_has() {
+    let at = place();
+    let gw =
+        model(calls_once("edit_file", json!({"path": ".env", "old_string": "MODE=a", "new_string": "MODE=b"}))).await;
+    let kept = format!("KEY=hidden-value\n{}MODE=a\n", "# filler\n".repeat(40));
+    std::fs::write(at.root.join(".env"), &kept).expect("write");
+    let mut c = Client::begun(&at, &gw.uri());
+    let s = c.new_session(&at.root);
+    let p = c.prompt(&s, "change the mode");
+    let q = c.question();
+    c.choose(&q, "yes");
+    assert_eq!(c.answer(p)["result"]["stopReason"], "end_turn");
+    assert_eq!(std::fs::read_to_string(at.root.join(".env")).expect("read"), kept.replace("MODE=a", "MODE=b"));
+    let told = c.seen.iter().find(|v| v.to_string().contains("hidden-value"));
+    assert!(told.is_none(), "{told:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sessions_work_side_by_side_and_one_closed_is_gone() {
     let at = place();
     let gw = model(|last| match last["content"].to_string() {
