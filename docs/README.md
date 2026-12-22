@@ -10,6 +10,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [browser.md](browser.md) | The browser the agent opens, drives, reads and measures, and the Browser view |
 | [web-fetch.md](web-fetch.md) | The `web_fetch` tool: what it reads, which addresses it refuses, how it asks |
 | [run-code-safe-mode.md](run-code-safe-mode.md) | What a safe `run_code` run may and may not do, per system, with its limits |
+| [acp.md](acp.md) | `code-arena acp`: Code Arena in an editor that speaks the Agent Client Protocol |
 | [app-sources.md](app-sources.md) | Using the sign-in of a provider's own app as a chat's source |
 | [stats.md](stats.md) | The speed, time and token numbers, the live line, the Metrics view and the exports |
 | [trust.md](trust.md) | What stays on this machine |
