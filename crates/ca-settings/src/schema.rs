@@ -644,7 +644,27 @@ pub static ROUTES: Setting = Setting {
     key: "agent.routes",
     kind: Kind::Object,
     default: "{}",
-    description: "Which model answers a kind of request, how much it thinks, and what is asked when it fails: {\"followup\": {\"thinking\": \"off\"}, \"summary\": {\"model\": \"small\", \"thinking\": \"off\", \"fallback\": [\"big\"]}}. The kinds: turn (a step's first request), followup (a step after tool results), wrapup, summary, second-reading, memory, commits. A kind with no route is asked as the session has it. A thinking level other than the session's changes what the model's template is told, so the server reads the whole prompt again; \"off\" is expected not to, on Arena's gateway (the same request shape as the 1.2 skip-thinking path; not measured live in 1.4.0). /route shows and changes them for one session.",
+    description: "Which model answers a kind of request, how much it thinks, and what is asked when it fails: {\"followup\": {\"thinking\": \"off\"}, \"summary\": {\"model\": \"small\", \"thinking\": \"off\", \"fallback\": [\"big\"]}}. The kinds: turn (a step's first request), followup (a step after tool results), wrapup, summary, second-reading, memory, commits, review (a review's reader and its checker, and the verify sub-agent), plan (the session's own steps in plan mode), subagent (a helper whose definition names no model). A kind with no route is asked as the session has it; one this version does not know is passed over alone and said (before 2.5 it put every route aside). A thinking level other than the session's changes what the model's template is told, so the server reads the whole prompt again; \"off\" is expected not to, on Arena's gateway (the same request shape as the 1.2 skip-thinking path; not measured live in 1.4.0). /route shows and changes them for one session.",
+    scope: Scope::User,
+    env: None,
+    section: "Agent",
+};
+
+pub static REVIEW_AFTER_TURN: Setting = Setting {
+    key: "review.afterTurn",
+    kind: Kind::Bool,
+    default: "false",
+    description: "After a turn whose tools changed files, what it changed is read by the reviewer of /review (two passes, reading only) and what it finds is shown to you, once a turn. It is part of the turn: Stop ends it, its tokens are the turn's, and a review that fails leaves the turn as it was. Never in a sub-agent; in -p too. The review route of agent.routes says which model reads.",
+    scope: Scope::User,
+    env: None,
+    section: "Agent",
+};
+
+pub static REVIEW_HAND_BACK: Setting = Setting {
+    key: "review.handBack",
+    kind: Kind::Bool,
+    default: "false",
+    description: "With review.afterTurn: what the review finds is also given back to the agent, once a turn, to fix what holds. What it changes then is not reviewed again. Without review.afterTurn it does nothing.",
     scope: Scope::User,
     env: None,
     section: "Agent",
@@ -895,6 +915,8 @@ pub static ALL: &[&Setting] = &[
     &BUILTIN_SKILLS,
     &SKILLS_LIST_CHARS,
     &PLAN_SECOND_READING,
+    &REVIEW_AFTER_TURN,
+    &REVIEW_HAND_BACK,
     &QUESTIONS,
     &BACKLOG_ENABLED,
     &BACKLOG_LIST,

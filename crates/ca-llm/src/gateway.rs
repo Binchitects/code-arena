@@ -116,6 +116,9 @@ pub struct Gateway {
     /// waited for, past the tries; zero:
     /// the tries alone, about a minute.
     pub outage_wait: Duration,
+    /// The steps asked by this gateway go to a model that is only a preference, with someone to go on without it (a
+    /// helper's route): each is [`Request::brief`], and the last model it may be asked of is not waited for either.
+    pub brief: bool,
     /// What `outage_wait` is for a run nobody watches (see [`Gateway::unattended`]).
     pub unattended_wait: Duration,
     /// [`Gateway::unattended`] was called.
@@ -144,6 +147,11 @@ pub struct Gateway {
     sight: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<String, bool>>>,
     /// What Arena's chat config says of thinking (its presets and default level), when it said it.
     arena_thinking: Option<std::sync::Arc<crate::thinking::Arena>>,
+    /// What is known of each model's window and of those that lately did not answer, shared by every clone.
+    known: crate::known::Known,
+    /// What this gateway's requests used, added up as each is answered: set for work whose tokens someone counts (a
+    /// review), shared by every clone made after.
+    pub tally: Option<std::sync::Arc<std::sync::Mutex<crate::types::Tally>>>,
     /// Arena's models held, and why (a Farzan project still to be chosen): shared by every clone, a sub-agent's too.
     held: std::sync::Arc<std::sync::RwLock<Option<String>>>,
     /// A temperature and a seed asked of every model (benchmark mode); none by default, and then no request changes.
@@ -172,6 +180,7 @@ impl Gateway {
             retries: RETRIES,
             retry_delay: Duration::from_secs(2),
             outage_wait: Duration::ZERO,
+            brief: false,
             unattended_wait: Duration::ZERO,
             nobody_watches: false,
             effort_refused: std::sync::Arc::default(),
@@ -184,6 +193,8 @@ impl Gateway {
             router: Default::default(),
             sight: Default::default(),
             arena_thinking: None,
+            known: Default::default(),
+            tally: None,
             held: Default::default(),
             sampling: None,
             reached: Default::default(),
@@ -203,6 +214,7 @@ impl Gateway {
         if let Ok(mut sight) = self.sight.write() {
             *sight = models.iter().filter(|m| !m.vision_unsaid).map(|m| (m.id.clone(), m.vision)).collect();
         }
+        self.known.list(&models);
         for m in &mut models {
             if self.route(&m.id).is_none() {
                 self.arena_levels(m);
@@ -214,6 +226,32 @@ impl Gateway {
     /// Whether a model sees pictures, as its list says; none: nothing is said of it.
     pub fn sees_pictures(&self, model: &str) -> Option<bool> {
         self.sight.read().ok()?.get(model).copied()
+    }
+
+    /// A model's window and its longest answer, in tokens, as the list last taken says them, the window less where an
+    /// engine said since that it holds less; none: nothing says the window.
+    pub fn window_of(&self, model: &str) -> Option<(u64, Option<u64>)> {
+        self.known.window_of(model)
+    }
+
+    /// The window an engine said it holds as it refused a request, kept for who sizes what `model` reads next.
+    fn learn_window(&self, model: &str, e: &LlmError) {
+        if let LlmError::ContextOverflow { overflow, .. } = e
+            && !overflow.shared_cache
+            && let Some(n) = overflow.context
+        {
+            self.known.holds(model, n);
+        }
+    }
+
+    /// Whether a model that is only a preference did not answer lately, so that the next one is asked at once.
+    pub fn resting(&self, model: &str) -> bool {
+        self.known.resting(model)
+    }
+
+    /// A model that is only a preference did not answer: it is left out for a while.
+    pub fn rest(&self, model: &str) {
+        self.known.rest(model)
     }
 
     /// Whether a model is one of the person's own providers', not Arena's.
@@ -526,20 +564,31 @@ impl Gateway {
     /// Where the request's own model had failed already, its failure is the answer, not the other's window: the
     /// caller is not to cut a conversation down for a model it was not built for.
     ///
+    /// A preference ([`Request::brief`]) is passed over whatever its failure, after one more try at most.
+    ///
     /// The router (`self.router`) is not applied here: whoever builds a request resolves it (`Router::resolve`).
     pub async fn complete(&self, request: &Request, sink: &mut dyn Sink) -> Result<Completion, LlmError> {
         if request.fallback.is_empty() && request.routed_from.is_none() {
-            return self.complete_one(request, sink).await.map_err(|f| f.error);
+            return self.complete_one(request, sink).await.map_err(|f| {
+                self.learn_window(&request.model, &f.error);
+                f.error
+            });
         }
         let own = request.routed_from.as_ref().unwrap_or(&request.model);
+        let brief = self.asks_briefly(request);
         let mut chain = vec![request.model.clone()];
         chain.extend(request.fallback.iter().cloned());
         let mut asked = request.clone();
         let mut at = 0;
+        // A preference that lately did not answer is not asked again yet.
+        while brief && at + 1 < chain.len() && self.resting(&chain[at]) {
+            at += 1;
+        }
         let mut own_failed = None;
         loop {
             let model = chain[at].clone();
             asked.model.clone_from(&model);
+            asked.brief = brief && at + 1 < chain.len();
             // No budget field goes to a provider: its model's thinking is switched off instead.
             if request.zero_thinking_budget {
                 asked.zero_thinking_budget = self.thinking_off_works(&model);
@@ -550,19 +599,24 @@ impl Gateway {
                 Ok(c) => return Ok(c),
                 Err(f) => f,
             };
+            self.learn_window(&model, &failed.error);
             let shown = watched.any && sink.keeps();
             let other = model != *own;
             let next = if let LlmError::ContextOverflow { overflow, .. } = &mut failed.error {
                 overflow.other_model = other;
                 // The shared cache full is a wait, not a window: the caller asks again.
-                let on = other && !overflow.shared_cache;
+                let on = other && (!overflow.shared_cache || asked.brief);
                 if on && at + 1 == chain.len() && !chain.contains(own) {
                     chain.push(own.clone());
                 }
                 on && at + 1 < chain.len()
             } else {
+                if asked.brief {
+                    self.rest(&model);
+                }
                 at + 1 < chain.len()
                     && match failed.another {
+                        _ if asked.brief => true,
                         Another::Yes => true,
                         Another::No => false,
                         Another::IfNotListed => self.lists(&model).await == Some(false),
@@ -585,6 +639,12 @@ impl Gateway {
                 own_failed = Some(failed.error);
             }
         }
+    }
+
+    /// Whether a request's model is only a preference: one that does not answer is not waited for. What is asked on the
+    /// side (a summary) has its own way on.
+    fn asks_briefly(&self, request: &Request) -> bool {
+        request.brief || self.brief && matches!(request.what, Some("turn" | "wrapup"))
     }
 
     /// Whether the model is among those its server lists; `None` when the list cannot be had.
@@ -654,6 +714,9 @@ impl Gateway {
         } else {
             request.tools.iter().map(|t| t.name.clone()).collect()
         };
+        // One more try, for a passing slip: the next model is there to ask.
+        let brief = self.asks_briefly(request);
+        let retries = if brief { self.retries.min(1) } else { self.retries };
         let mut tries = 0;
         // The tries that count against `retries`: all of them, but those of an outage being waited through.
         let mut counted = 0;
@@ -665,6 +728,9 @@ impl Gateway {
         loop {
             let tried = std::time::Instant::now();
             match self.stream_once(&url, &auth, &body, &names, sink).await {
+                Err(Attempt::Busy { message, .. }) if brief => {
+                    return Err(Failed { error: LlmError::Away(message), another: Another::No });
+                }
                 Err(Attempt::Busy { message, again }) => {
                     // It answered: an outage after this one is waited for anew.
                     away = None;
@@ -713,7 +779,7 @@ impl Gateway {
                     // for every kind of outage and fails soon, as the run goes on without it.
                     let outage =
                         outage && !(side && (!self.nobody_watches || matches!(status, Some(408 | 429 | 500 | 529))));
-                    if outage && !self.outage_wait.is_zero() {
+                    if outage && !brief && !self.outage_wait.is_zero() {
                         let (since, planned) = away.get_or_insert((tokio::time::Instant::now(), Duration::ZERO));
                         // The waits, or the clock where the tries themselves took long.
                         let waited = since.elapsed().max(*planned);
@@ -734,17 +800,16 @@ impl Gateway {
                             self.outage_wait.as_secs()
                         ));
                     } else {
-                        if counted >= self.retries {
-                            let said = format!("{why}, and still after {} tries", self.retries);
+                        if counted >= retries {
+                            let said = format!("{why}, and still after {retries} tries");
                             // A wrong address or a missing --ca ends the run: waiting longer does not cure it.
                             let error = if lasting { LlmError::Refused(said) } else { LlmError::Away(said) };
                             return Err(Failed { error, another });
                         }
                         counted += 1;
                         sink.notice(&format!(
-                            "{why}: trying again in {} s ({counted} of {})",
-                            wait.as_secs_f64().ceil() as u64,
-                            self.retries
+                            "{why}: trying again in {} s ({counted} of {retries})",
+                            wait.as_secs_f64().ceil() as u64
                         ));
                     }
                     tries += 1;
@@ -767,6 +832,10 @@ impl Gateway {
                     return Err(Failed { error, another });
                 }
                 Ok((c, said, first, think)) => {
+                    if let Some(mut t) = self.tally.as_ref().and_then(|t| t.lock().ok()) {
+                        t.usage.add(c.usage);
+                        t.requests += 1;
+                    }
                     // Its speed, for the turn's stored usage (the session it is for; a call of a sub-agent is its own).
                     if let (Some(session), None) = (self.session.as_deref(), self.agent.as_deref()) {
                         let thought = if said.reasoning { c.usage.reasoning } else { 0 };
@@ -3272,6 +3341,44 @@ mod tests {
         answers(&server, "b", said("from b"), 1).await;
         let done = impatient(&server).complete(&falling("gone", "b"), &mut Quiet).await.expect("b answers");
         assert_eq!(done.message.content, "from b");
+    }
+
+    #[tokio::test]
+    async fn a_preferred_model_that_fails_is_passed_over_at_once_and_then_left_out_for_a_while() {
+        // Whatever it says, a bad key too: the last one asked is the request's own way on.
+        let server = MockServer::start().await;
+        answers(&server, "wise", refused(401, "no"), 1).await;
+        answers(&server, "away", ResponseTemplate::new(503).set_body_string("away"), 1).await;
+        answers(&server, "mine", said("mine"), 3).await;
+        let mut g = impatient(&server);
+        g.outage_wait = Duration::from_secs(3600);
+        g.tally = Some(Default::default());
+        for model in ["wise", "away", "wise"] {
+            let mut ask = falling(model, "mine");
+            (ask.routed_from, ask.brief) = (Some("mine".into()), true);
+            let done = g.complete(&ask, &mut Quiet).await.expect("the session's model answers");
+            assert_eq!(done.message.content, "mine");
+            assert!(g.resting(model));
+        }
+        let asked = g.tally.as_ref().and_then(|t| t.lock().ok().map(|t| t.requests));
+        assert_eq!(asked, Some(3), "the answers are counted, not the refusals");
+        assert!(!g.resting("mine"));
+    }
+
+    #[tokio::test]
+    async fn a_preferred_model_is_tried_once_more_at_most_and_its_line_is_not_waited_in() {
+        let server = MockServer::start().await;
+        answers(&server, "away", ResponseTemplate::new(503), 2).await;
+        answers(&server, "full", refused(400, "full is busy: 2 answers wait for it. Try again in 300 seconds."), 1)
+            .await;
+        answers(&server, "mine", said("mine"), 2).await;
+        let g = gateway(&server);
+        for model in ["away", "full"] {
+            let mut ask = falling(model, "mine");
+            (ask.routed_from, ask.brief) = (Some("mine".into()), true);
+            let done = tokio::time::timeout(Duration::from_secs(60), g.complete(&ask, &mut Quiet)).await;
+            assert_eq!(done.expect("not waited for").expect("mine answers").message.content, "mine");
+        }
     }
 
     #[tokio::test]

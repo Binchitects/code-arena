@@ -118,6 +118,12 @@ impl Checkpoints {
         self.inner.lock().map(|g| g.turns.contains_key(&seq)).unwrap_or(false)
     }
 
+    /// Each file the turn at `seq` wrote, its sub-agents' writes among them, as it was before the first of those writes.
+    pub fn before_turn(&self, seq: i64) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        let Ok(g) = self.inner.lock() else { return vec![] };
+        g.turns.get(&seq).cloned().map(bare).unwrap_or_default().into_iter().collect()
+    }
+
     /// Each file the agent wrote in this run, as it was before the first of those writes (`None`: it was not there):
     /// what the agent's changes are compared with.
     pub fn originals(&self) -> Vec<(PathBuf, Option<Vec<u8>>)> {
@@ -270,6 +276,7 @@ mod tests {
         assert_eq!(c.preview(4), vec![(a.clone(), false), (made.clone(), true)]);
         // What the changes are compared with: a.txt as before the first turn, made.txt as not there.
         assert_eq!(c.originals(), vec![(a.clone(), Some(b"one".to_vec())), (made.clone(), None)]);
+        assert_eq!(c.before_turn(4), vec![(a.clone(), Some(b"three".to_vec())), (made.clone(), None)]);
         let r = c.rewind(4);
         assert_eq!(std::fs::read_to_string(&a).expect("r"), "three");
         assert!(!made.exists());

@@ -27,6 +27,35 @@ committed yet, with an eye to WORDS, and answers in the chat.
 Sends this branch and opens a pull request (a merge request) for it through your own `gh` or `glab`, after it showed
 you what goes where and you said yes: see [pull-requests.md](pull-requests.md).
 
+The model that reads is the session's, or the one the `review` kind of `agent.routes` names
+(`/route review model=NAME`). The Review view of the native window can pick another for its reviews ("Read by").
+
+### A review after each turn
+
+Two settings, both off until you turn them on in your own `settings.json`:
+
+| Setting | What it does |
+|---|---|
+| `review.afterTurn` | When a turn's tools changed files, the same reviewer reads what the turn changed, and what it finds is shown to you |
+| `review.handBack` | With the first only: the findings also go back to the agent, which fixes what holds. Once a turn; what it changes then is not reviewed again |
+
+- It is part of the turn: a notice says when it begins and which model reads, and Stop (or Ctrl+C) ends it. The turn's
+  work and answer are kept.
+- Its tokens and requests are the turn's. They count toward `--max-turns` and a goal's budget, and the review ends when
+  one is reached. Two passes over a large change can cost more than the change did. What the agent does for findings
+  handed back counts too: a limit reached there ends the run as that limit does.
+- A review that fails, or takes longer than 20 minutes, is said and changes nothing: the turn ends as it would have. So
+  it does when the agent cannot answer findings handed back (its model away, a call cut off).
+- An answer that ends with a question to you is yours to answer: the findings are shown, and not handed back.
+- It does not run in plan mode, in a sub-agent, for a turn that ended with work left, or when you have already sent the
+  next message.
+- It reads what the file tools wrote in the turn. A file changed only by a shell command is not in it, nor is one
+  outside the working folder, one that holds secrets, a link to either, or Code Arena's own `.code-arena` folder. With an app as the
+  chat's source it does not run: `/review` does.
+- A `-p` run follows the settings too, as does each turn of a `--goal` run. The findings go to standard error (to
+  `notice` lines with `--output stream-json`), so standard output has the agent's answer alone. With `--max-seconds` the
+  review ends 5 seconds before the limit, so that the finished work is not lost.
+
 ## `/export [FILE]` and `code-arena export`
 
 Writes the session to read or to share. In the chat, `/export` makes a Markdown file named after the session in the

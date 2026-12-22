@@ -22,6 +22,7 @@ mod shell;
 pub mod stamps;
 mod syntax;
 pub mod text;
+pub mod turn_diff;
 pub mod vm;
 pub mod web;
 

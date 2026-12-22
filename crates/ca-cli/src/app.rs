@@ -94,7 +94,12 @@ impl App {
         let wait = self.settings.integer(&ca_settings::schema::OUTAGE_WAIT).max(0) as u64;
         g.unattended_wait = std::time::Duration::from_secs(wait);
         match ca_llm::route::Router::parse(&self.settings.value(&ca_settings::schema::ROUTES)) {
-            Ok(r) => g.router = r,
+            Ok(r) => {
+                for s in r.skipped() {
+                    self.ui.say(&self.ui.yellow(s));
+                }
+                g.router = r;
+            }
             Err(e) => self.ui.say(&self.ui.yellow(&format!("{e}: no routes used."))),
         }
         Ok(g)
