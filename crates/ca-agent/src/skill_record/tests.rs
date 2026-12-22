@@ -138,6 +138,41 @@ fn a_query_ranks_by_stems_with_the_name_first_and_gives_five_at_most() {
     assert_eq!(rank(&rev, "gardening", 5).iter().map(|k| k.name.clone()).collect::<Vec<_>>(), names("gardening"));
 }
 
+/// The searches a model made in live runs, among sixty-nine skills that all speak of a team and its desk and the
+/// built-in ones, some of which speak of features and of removing things: the words that many skills share hid the one
+/// that fits.
+#[test]
+fn a_word_that_few_skills_hold_counts_for_more_than_words_that_all_of_them_hold() {
+    let mut all: Vec<Skill> = (0..69)
+        .map(|i| {
+            let what = format!(
+                "Reconciling the invoices for the team, step by step, with the checks that the team of the mote{i:02} \
+                 desk keeps before anything is handed on."
+            );
+            skill(&format!("mote{i:02}"), &what, "")
+        })
+        .collect();
+    let why = "Taking a feature switch that is on for everyone for good out of the code and its configuration, in the \
+               order that keeps the build green.";
+    all.push(skill("zephyr", why, ""));
+    for (name, text) in crate::builtin_skills::ALL {
+        let (fm, _) = crate::library::front_matter(text);
+        let mut k = skill(name, fm.get("description").map_or("", String::as_str), "");
+        k.source = crate::library::BUILT_IN.into();
+        all.push(k);
+    }
+    let refs: Vec<&Skill> = all.iter().collect();
+    for q in [
+        "remove feature flag",
+        "feature flag removal team desk",
+        "remove feature flag cleanup team convention",
+        "remove a feature flag that is permanently on",
+    ] {
+        let found: Vec<&str> = rank(&refs, q, 5).iter().map(|k| k.name.as_str()).collect();
+        assert!(found.contains(&"zephyr"), "{q}: {found:?}");
+    }
+}
+
 #[test]
 fn the_files_beside_a_skill_are_two_deep_sorted_and_cut_at_the_limit() {
     let d = tempfile::tempdir().expect("temp");
