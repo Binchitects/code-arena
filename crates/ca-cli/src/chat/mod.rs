@@ -246,6 +246,10 @@ impl Approver for KeyApprover {
         let _one = self.asking.lock().await;
         question::ask(self.ui, &self.asked, q).await
     }
+
+    fn shows_questions(&self) -> bool {
+        true
+    }
 }
 
 /// A question taken back while it waited (the mode changed to one that refuses its call): the next key is not its

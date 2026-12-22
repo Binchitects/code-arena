@@ -19,8 +19,8 @@ code-arena mcp logout tickets    # forgets it, and tells the authorization serve
 A server that wants a sign-in stands as **needs sign-in** in `/mcp` and in the MCP Servers view, with the command to
 run. The session goes on without it; no browser ever opens by itself. Once you signed in, in any terminal, the sessions
 that are running take the server in within a few seconds. In a conversation in the terminal, `/mcp login NAME` and
-`/mcp logout NAME` do the same (Esc stops the sign-in). The window, the page and VS Code name the command instead:
-a sign-in is made in a terminal.
+`/mcp logout NAME` do the same (Esc stops the sign-in). The window, the page, VS Code and an editor
+connected through [`code-arena acp`](acp.md) name the command instead: a sign-in is made in a terminal.
 
 **Without a browser** (over SSH, with no display, or with `--no-browser`) the address is printed. Open it anywhere; its
 last page (`http://127.0.0.1:…/callback?…`) does not load on another computer: copy that page's whole address and paste

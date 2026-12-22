@@ -21,7 +21,7 @@ mod prompt;
 mod says;
 mod wire;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 use crate::app::App;
+use crate::servers::State;
 use crate::session::{self, Opts, Prepared, Resume};
 use crate::ui::{Capture, Ui};
 use says::{Asks, Says, To};
@@ -372,6 +373,8 @@ struct Session {
     watching: Option<tokio::task::JoinHandle<()>>,
     /// The mode the editor was last told of.
     mode: Mode,
+    /// The person's MCP servers whose need of a sign-in was said, by name.
+    unsigned: HashSet<String>,
 }
 
 /// The session made ready and its request answered; none when it could not be (the request is answered with why).
@@ -447,6 +450,7 @@ async fn ready(start: Start, stop: &mut watch::Receiver<Stop>, reply: Reply) -> 
         asks,
         said,
         mode,
+        unsigned: HashSet::new(),
     };
     s.say_commands();
     let plan = s.p.agent.ctx.plan.get();
@@ -489,12 +493,31 @@ impl Session {
     }
 
     /// What waited to be said to the person, said.
-    fn say_waiting(&self) {
+    fn say_waiting(&mut self) {
         session::say_notices(&self.p.notices, self.said.ui);
-        for line in self.said.lines() {
+        let mut lines = self.said.lines();
+        // A server may say that it needs a sign-in long after the session began, and again once a sign-in ended.
+        for s in self.p.servers.iter() {
+            let State::NeedsSignIn(what) = s.state() else {
+                self.unsigned.remove(&s.name);
+                continue;
+            };
+            if self.unsigned.insert(s.name.clone()) && !lines.iter().any(|l| l.contains(&what)) {
+                lines.push(format!("{} {what}", s.title));
+            }
+        }
+        for line in lines {
             eprintln!("{line}");
             self.to.notice(&line);
         }
+    }
+
+    /// Whether the model is shown a prompt's pictures: one of Arena's when its list says that it sees, a provider's of
+    /// the person's own unless its list says that it does not (a refusal is seen to by the turn).
+    fn sees(&self, model: &str) -> bool {
+        let gateway = &self.p.agent.gateway;
+        let of_arena = self.app.arena().is_ok() && !gateway.is_providers(model);
+        gateway.sees_pictures(model).unwrap_or(!of_arena)
     }
 
     fn set_mode(&mut self, word: &str, reply: Reply) {
@@ -518,12 +541,7 @@ impl Session {
         }
         ca_agent::library::load(&self.p.sources)
             .slash_recorded(line, &self.p.skill_record, ca_agent::library::system_clock())
-            .ok_or_else(|| {
-                format!(
-                    "There is no command or skill {name} here. The terminal's own commands (code-arena chat, /help) \
-                     are not in the editor."
-                )
-            })
+            .ok_or_else(|| not_here(line, &self.p.session))
     }
 
     async fn prompt(
@@ -536,7 +554,7 @@ impl Session {
         let model = self.p.agent.model.clone();
         let with = prompt::With {
             workspace: &self.p.agent.ctx.workspace,
-            sees: self.p.listed.iter().any(|m| m.id == model && m.vision),
+            sees: self.sees(&model),
             chars: self.p.agent.window.mention_chars(),
         };
         let asked = match prompt::read(parts, &with) {
@@ -685,6 +703,41 @@ impl Session {
     }
 }
 
+/// What a `/NAME` that is no command or skill is answered: for one of the terminal's own, where it is done instead.
+fn not_here(line: &str, session: &str) -> String {
+    let (name, rest) = line.split_once(char::is_whitespace).map_or((line, ""), |(n, r)| (n, r.trim()));
+    match name {
+        "/pr" => "A pull request is not opened from this editor: you are shown what goes where before anything is \
+                  sent, and the editor has no place for that. Nothing was done. In a terminal, run code-arena chat in \
+                  this folder and type /pr there."
+            .into(),
+        "/review" => "The reviewer is not started from this editor. In a terminal, run code-arena chat in this folder \
+                      and type /review there. To have what each turn changed reviewed, here too, turn on \
+                      review.afterTurn in your settings."
+            .into(),
+        "/mcp" => {
+            let server = match rest.split_once(char::is_whitespace) {
+                Some(("login", server)) => server.trim(),
+                _ => "NAME",
+            };
+            format!(
+                "Your MCP servers are seen to in a terminal. {} signs in to one of them there, and it joins this \
+                 session by itself then. /mcp in code-arena chat lists them all.",
+                crate::mcp_auth::command::to_run(server, None)
+            )
+        }
+        "/mode" => "The mode is changed with the editor's own choice of modes, also while a turn runs.".into(),
+        _ if crate::ide_chat::builtins::BUILTINS.iter().any(|c| c.name == name) => format!(
+            "{name} is a command of the terminal's own, and is not in the editor. Run code-arena chat in this folder \
+             for it (code-arena --resume {session} for this session, once it is closed here)."
+        ),
+        _ => format!(
+            "There is no command or skill {name} here. The terminal's own commands (code-arena chat, /help) are not \
+             in the editor."
+        ),
+    }
+}
+
 /// The mode `word` names, when the session may be put in it; else why not.
 fn allowed_mode(policy: &ca_agent::policy::Policy, word: &str) -> Result<Mode, String> {
     // Only the ids that were offered: `Mode::parse` takes other spellings too.
@@ -735,6 +788,22 @@ mod tests {
         let agent = &v["agent_servers"]["Code Arena"];
         assert_eq!(agent["args"], json!(["acp"]));
         assert!(std::path::Path::new(agent["command"].as_str().expect("a path")).is_absolute());
+    }
+
+    #[test]
+    fn a_command_of_the_terminals_is_answered_with_where_it_is_done() {
+        for (line, said) in [
+            ("/pr main draft", "Nothing was done"),
+            ("/review main", "review.afterTurn"),
+            ("/mcp login tickets", "code-arena mcp login tickets signs in"),
+            ("/mcp", "code-arena mcp login NAME signs in"),
+            ("/goal make it work", "/goal is a command of the terminal's own"),
+        ] {
+            let answer = not_here(line, "s-1");
+            assert!(answer.contains(said) && answer.contains("code-arena chat"), "{line}: {answer}");
+        }
+        assert!(not_here("/mode yolo", "s-1").contains("choice of modes"));
+        assert!(not_here("/no-such thing", "s-1").starts_with("There is no command or skill /no-such here."));
     }
 
     #[test]

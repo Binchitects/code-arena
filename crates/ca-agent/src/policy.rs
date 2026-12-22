@@ -1246,6 +1246,11 @@ pub trait Approver: Send + Sync {
     async fn question(&self, _q: &crate::ask_person::Asking<'_>) -> crate::ask_person::Reply {
         crate::ask_person::Reply::Nobody
     }
+
+    /// Whether it can show those questions: the model is offered `ask_person` only where they can be answered.
+    fn shows_questions(&self) -> bool {
+        false
+    }
 }
 
 /// A run that cannot ask (`-p`): what would ask is refused, with a reason the model passes on.

@@ -76,11 +76,17 @@ struct Place {
 
 /// A folder, and a home with no server and no sync; a turn whose plan is not done ends all the same.
 fn place() -> Place {
+    place_with(json!({}))
+}
+
+/// The same, with `more` in the person's settings.
+fn place_with(more: Value) -> Place {
     let home = tempfile::tempdir().expect("home");
     let config = home.path().join("config");
     std::fs::create_dir_all(&config).expect("config");
-    let settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false,
+    let mut settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false,
         "tools.sandbox": "off", "agent.persistence": false});
+    settings.as_object_mut().expect("object").extend(more.as_object().cloned().unwrap_or_default());
     std::fs::write(config.join("settings.json"), settings.to_string()).expect("settings");
     std::fs::write(config.join("credentials.json"), "{}").expect("credentials");
     let folder = tempfile::tempdir().expect("folder");
@@ -650,6 +656,136 @@ async fn a_file_sent_and_a_command_of_the_projects_reach_the_model_and_the_plan_
     let p = c.prompt(&s, "/no-such thing");
     assert_eq!(c.answer(p)["result"]["stopReason"], "end_turn");
     assert!(c.text_of("agent_message_chunk").contains("no command or skill /no-such"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agents_own_questions_are_not_offered_and_one_asked_all_the_same_holds_nothing_up() {
+    let at = place();
+    let ask = json!({"questions": [{"header": "Store", "question": "Which one?",
+        "options": [{"label": "A file"}, {"label": "A database"}]}]});
+    let gw = model(calls_once("ask_person", ask)).await;
+    let mut c = Client::begun(&at, &gw.uri());
+    let s = c.new_session(&at.root);
+    let p = c.prompt(&s, "make a store");
+    assert_eq!(c.answer(p)["result"]["stopReason"], "end_turn");
+    assert_eq!(c.text_of("agent_message_chunk"), "Done.");
+    let first: Value = serde_json::from_str(sent(&gw).await.lines().next().expect("asked")).expect("JSON");
+    let tools: Vec<&str> =
+        first["tools"].as_array().expect("tools").iter().filter_map(|t| t["function"]["name"].as_str()).collect();
+    assert!(tools.contains(&"read_file") && !tools.contains(&"ask_person"), "{tools:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_of_the_terminals_says_where_it_is_done_and_asks_the_model_nothing() {
+    let at = place();
+    let gw = model(|_| Reply::Say("Hello.")).await;
+    let mut c = Client::begun(&at, &gw.uri());
+    let s = c.new_session(&at.root);
+    for (line, said) in [("/pr main", "type /pr there"), ("/review", "type /review there"), ("/goal x", "/goal is a")] {
+        let p = c.prompt(&s, line);
+        assert_eq!(c.answer(p)["result"]["stopReason"], "end_turn");
+        assert!(c.text_of("agent_message_chunk").contains(said), "{line}");
+    }
+    assert_eq!(sent(&gw).await, "");
+}
+
+/// The model that writes a.rs, and the reviewer that reads it (`reads`), told apart by what they are asked.
+fn writes_and_reads(reads: impl Fn() -> Reply + Send + Sync) -> impl Fn(&Value) -> Reply + Send + Sync {
+    move |last| match last["content"].to_string() {
+        t if last["role"] == "tool" || t.contains("was reviewed, once") => Reply::Say("Done."),
+        t if t.contains("has just made to the working folder") => reads(),
+        _ => Reply::Call("write_file", json!({"path": "a.rs", "content": "let a = 1;\n"})),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turns_changes_are_reviewed_where_the_person_asked_for_that_and_handed_back_once() {
+    const FOUND: &str = r#"{"verdict": "changes", "summary": "s", "findings": [{"path": "a.rs", "line": 1,
+        "severity": "error", "title": "Panics", "why": "It does.", "fix": ""}]}"#;
+    let at = place_with(json!({"review.afterTurn": true, "review.handBack": true, "agent.mode": "auto-edit"}));
+    let gw = model(writes_and_reads(|| Reply::Say(FOUND))).await;
+    let mut c = Client::begun(&at, &gw.uri());
+    let s = c.new_session(&at.root);
+    let p = c.prompt(&s, "make it");
+    assert_eq!(c.answer(p)["result"]["stopReason"], "end_turn");
+    let told = c.text_of("agent_thought_chunk");
+    assert!(told.contains("handed back to the agent once") && told.contains("error a.rs:1  Panics"), "{told}");
+    assert_eq!(c.text_of("agent_message_chunk"), "Done.Done.", "the findings are not the answer's words");
+    assert_eq!(told.matches("Reviewing what this turn changed").count(), 1, "{told}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_during_the_review_keeps_the_turns_work() {
+    let at = place_with(json!({"review.afterTurn": true, "agent.mode": "auto-edit"}));
+    let gw = model(writes_and_reads(|| Reply::Never)).await;
+    let mut c = Client::begun(&at, &gw.uri());
+    let s = c.new_session(&at.root);
+    let p = c.prompt(&s, "make it");
+    c.until("review", |v| v.to_string().contains("Reviewing what this turn changed"));
+    c.notify("session/cancel", json!({"sessionId": s}));
+    assert_eq!(c.answer(p)["result"]["stopReason"], "cancelled");
+    assert_eq!(c.text_of("agent_message_chunk"), "Done.");
+    assert_eq!(std::fs::read_to_string(at.root.join("a.rs")).expect("written"), "let a = 1;\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_that_runs_in_a_sub_agent_does_so_when_it_is_typed_in_the_editor() {
+    let at = place();
+    let skill = at.root.join(".code-arena").join("skills").join("look");
+    std::fs::create_dir_all(&skill).expect("mkdir");
+    let text = "---\nname: look\ndescription: Looks closely\ncontext: fork\n---\nLook closely at $ARGUMENTS.\n";
+    std::fs::write(skill.join("SKILL.md"), text).expect("write");
+    let gw = model(|last| match last["content"].to_string() {
+        t if last["role"] != "tool" && t.contains("Look closely at") => Reply::Say("It is fine."),
+        _ => Reply::Say("Looked."),
+    })
+    .await;
+    let mut c = Client::begun(&at, &gw.uri());
+    let s = c.new_session(&at.root);
+    let p = c.prompt(&s, "/look the door");
+    assert_eq!(c.answer(p)["result"]["stopReason"], "end_turn");
+    let told = c.updates("tool_call");
+    assert!(told.iter().any(|u| u["title"].as_str().is_some_and(|t| t.starts_with("skill"))), "{told:?}");
+    let ended = c.updates("tool_call_update").pop().expect("ended");
+    assert!(ended["status"] == "completed" && ended.to_string().contains("It is fine."), "{ended}");
+    assert_eq!(c.text_of("agent_message_chunk"), "Looked.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_of_the_persons_that_needs_a_sign_in_says_so_once_with_the_command() {
+    let gw = model(|_| Reply::Say("Hello.")).await;
+    let refused = ResponseTemplate::new(401).insert_header("www-authenticate", "Bearer error=\"invalid_token\"");
+    Mock::given(path("/tickets")).respond_with(refused).mount(&gw).await;
+    let at = place_with(json!({"mcpServers": {"tickets": {"url": format!("{}/tickets", gw.uri())}}}));
+    let mut c = Client::begun(&at, &gw.uri());
+    let s = c.new_session(&at.root);
+    let end = std::time::Instant::now() + WAIT;
+    // The server may answer after the session began: it is said with the next message then.
+    while !c.text_of("agent_thought_chunk").contains("needs sign-in") {
+        assert!(std::time::Instant::now() < end, "not said: {}", c.stderr());
+        let p = c.prompt(&s, "hi");
+        assert_eq!(c.answer(p)["result"]["stopReason"], "end_turn");
+    }
+    let p = c.prompt(&s, "hi");
+    c.answer(p);
+    let told = c.text_of("agent_thought_chunk");
+    assert_eq!(told.matches("needs sign-in: run code-arena mcp login tickets").count(), 1, "{told}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_of_the_persons_own_provider_of_which_nothing_is_said_is_shown_a_picture() {
+    let gw = model(|_| Reply::Say("Seen.")).await;
+    let at = place();
+    let own = json!({"providers": {"gpu": {"url": gw.uri()}}});
+    std::fs::write(at.home.path().join("config").join("credentials.json"), own.to_string()).expect("credentials");
+    let mut c = Client::start(&at, None, &["--model", "gpu:qwen"]);
+    c.ask("initialize", json!({"protocolVersion": 1}));
+    let s = c.new_session(&at.root);
+    let picture = json!([{"type": "image", "mimeType": "image/png", "data": "AAAA"}]);
+    let v = c.ask("session/prompt", json!({"sessionId": s, "prompt": picture}));
+    assert_eq!(v["result"]["stopReason"], "end_turn", "{v}");
+    assert!(sent(&gw).await.contains("data:image/png;base64,AAAA"));
+    assert!(!c.text_of("agent_thought_chunk").contains("does not see pictures"));
 }
 
 #[test]

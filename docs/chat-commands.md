@@ -52,6 +52,7 @@ Two settings, both off until you turn them on in your own `settings.json`:
 - It reads what the file tools wrote in the turn. A file changed only by a shell command is not in it, nor is one
   outside the working folder, one that holds secrets, a link to either, or Code Arena's own `.code-arena` folder. With an app as the
   chat's source it does not run: `/review` does.
+- It also runs in an editor connected through [`code-arena acp`](acp.md), where the findings are among the thinking.
 - A `-p` run follows the settings too, as does each turn of a `--goal` run. The findings go to standard error (to
   `notice` lines with `--output stream-json`), so standard output has the agent's answer alone. With `--max-seconds` the
   review ends 5 seconds before the limit, so that the finished work is not lost.

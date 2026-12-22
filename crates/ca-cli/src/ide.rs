@@ -172,6 +172,10 @@ impl Approver for PageApprover {
         let id = self.asks.number();
         self.questions.ask(id, q, &self.out, &self.times).await
     }
+
+    fn shows_questions(&self) -> bool {
+        true
+    }
 }
 
 /// A card that waits: taken back when the mode changed to one that refuses its call (its asking dropped with why),

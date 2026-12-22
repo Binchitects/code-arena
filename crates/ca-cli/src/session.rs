@@ -2575,8 +2575,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         goals.persist(Some(agent.gateway.retry_delay));
     }
     agent.tools.push(Arc::new(ca_agent::goal::GoalCheckTool { book: goals.clone() }));
-    // A decision that is the person's, asked of them: only where a person sits at the session.
-    if o.interactive && !bench && app.settings.bool(&schema::QUESTIONS) {
+    // A decision that is the person's, asked of them: only where a person sits at the session, and its face can
+    // show the question.
+    if o.interactive && agent.approver.shows_questions() && !bench && app.settings.bool(&schema::QUESTIONS) {
         agent.tools.push(Arc::new(ca_agent::ask_person::AskPerson {
             approver: agent.approver.clone(),
             goals: goals.clone(),

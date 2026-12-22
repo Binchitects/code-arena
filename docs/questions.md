@@ -23,6 +23,8 @@ thread keeps one row, "Asked Which database? · SQLite", also in a session opene
 - In a run nobody sits at (`-p`, a schedule, a loop, the benchmarks) and for sub-agents, the tool is not offered.
 - While a goal is being worked on, the agent is told at once to choose by itself. A question that waits when a
   goal is set, or a paused one is resumed, is taken back in the same way.
+- In an editor connected through [`code-arena acp`](acp.md), whose protocol has no such question, the tool is not
+  offered.
 - With `agent.questions` off (it is on by default; read when a session starts), the tool is not offered at all.
 
 In a small context window the tool is only listed by name, and loaded when the agent wants it.
