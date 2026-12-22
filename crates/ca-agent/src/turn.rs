@@ -324,9 +324,21 @@ pub struct Refused {
 /// Who asked for a compaction: the person (`/compact`), or the agent itself, at the threshold or when the window
 /// refused a request.
 #[derive(Debug, Clone, Copy)]
-enum Trigger {
-    Manual,
+enum Trigger<'a> {
+    /// With what the person wants the summary to keep in mind (`/compact WORDS`), when they said something.
+    Manual(Option<&'a str>),
     Auto,
+    /// The second part of a compaction whose `PreCompact` has run, with the same wish.
+    Told(Option<&'a str>),
+}
+
+impl<'a> Trigger<'a> {
+    fn wish(self) -> Option<&'a str> {
+        match self {
+            Trigger::Manual(w) | Trigger::Told(w) => w,
+            Trigger::Auto => None,
+        }
+    }
 }
 
 pub struct Agent {
@@ -2058,7 +2070,19 @@ impl Agent {
     /// the window, from a message of the person's). The session keeps every message; only what the model reads
     /// changes. Gives the summary, or `None` when there is nothing older to summarize.
     pub async fn compact(&mut self, events: &mut dyn Events, force: bool) -> Result<Option<String>, LlmError> {
-        self.compact_as(events, force, None, Trigger::Manual).await
+        self.compact_with(events, force, None).await
+    }
+
+    /// [`compact`](Self::compact), with what the person asked the summary to keep in mind. It is added to what every
+    /// summary is asked for, so the work left, the files and the plan stay.
+    pub async fn compact_with(
+        &mut self,
+        events: &mut dyn Events,
+        force: bool,
+        wish: Option<&str>,
+    ) -> Result<Option<String>, LlmError> {
+        let wish = wish.map(str::trim).filter(|w| !w.is_empty());
+        self.compact_as(events, force, None, Trigger::Manual(wish)).await
     }
 
     /// [`compact`](Self::compact), the summary asked for as an extension of the request last sent: `sent` holds the
@@ -2078,7 +2102,7 @@ impl Agent {
         events: &mut dyn Events,
         force: bool,
         sent: Option<&[Message]>,
-        trigger: Trigger,
+        trigger: Trigger<'_>,
     ) -> Result<Option<String>, LlmError> {
         let budget_chars = self.tail_chars(0);
         // From the end back, as far as the target allows, then on back to a message of the person's.
@@ -2125,8 +2149,8 @@ impl Agent {
             // A summary just made rewrote the history: what was sent no longer stands at the same places.
             let sent = sent.filter(|_| earlier.is_none());
             // One compaction, one `PreCompact`: not again for the steps after the earlier turns.
-            let hook = earlier.is_none().then_some(trigger);
-            return Ok(self.compact_steps(events, from, steps_chars, force, sent, hook).await?.or(earlier));
+            let trigger = if earlier.is_none() { trigger } else { Trigger::Told(trigger.wish()) };
+            return Ok(self.compact_steps(events, from, steps_chars, force, sent, trigger).await?.or(earlier));
         }
         // Only earlier summaries before what is kept: nothing older to summarize at the threshold, which what is
         // kept, or the system prompt and the tools, keep passing. Any other note (a `!` command's output, a hook's)
@@ -2139,12 +2163,15 @@ impl Agent {
         self.summarize(events, kept_from, force, sent, trigger).await
     }
 
-    async fn pre_compact(&mut self, trigger: Trigger) {
-        let trigger = match trigger {
-            Trigger::Manual => "manual",
+    /// `PreCompact`, told who asked and what the person wants kept in mind (empty: nothing said).
+    async fn pre_compact(&mut self, trigger: Trigger<'_>) {
+        let name = match trigger {
+            Trigger::Manual(_) => "manual",
             Trigger::Auto => "auto",
+            Trigger::Told(_) => return,
         };
-        let _ = self.hooks.run("PreCompact", trigger, serde_json::json!({"trigger": trigger})).await;
+        let input = serde_json::json!({"trigger": name, "custom_instructions": trigger.wish().unwrap_or_default()});
+        let _ = self.hooks.run("PreCompact", name, input).await;
     }
 
     /// The conversation before `kept_from` (a message of the person's) summarized, and kept so with the session.
@@ -2154,7 +2181,7 @@ impl Agent {
         kept_from: usize,
         force: bool,
         sent: Option<&[Message]>,
-        trigger: Trigger,
+        trigger: Trigger<'_>,
     ) -> Result<Option<String>, LlmError> {
         self.pre_compact(trigger).await;
         events.notice("Compacting: the older part of the conversation is being summarized.");
@@ -2167,6 +2194,7 @@ impl Agent {
         let merge = kept_from > 0 && self.is_summary(0);
         let lists = context::file_lists(&older, self.summaries_in(0..kept_from).as_deref());
         let ask = if merge { context::merge_ask(allowed) } else { context::summary_ask(allowed) };
+        let ask = context::with_wish(ask, trigger.wish());
         let now = self.summary_request(&older, &ask, allowed);
         let tried = match sent.filter(|_| !force) {
             Some(sent) => {
@@ -2306,7 +2334,7 @@ impl Agent {
         budget_chars: usize,
         force: bool,
         sent: Option<&[Message]>,
-        hook: Option<Trigger>,
+        trigger: Trigger<'_>,
     ) -> Result<Option<String>, LlmError> {
         self.sync_notes();
         let mut keep_from = self.history.len();
@@ -2330,9 +2358,7 @@ impl Agent {
         if keep_from <= from + 2 || (from + 1..keep_from).all(|i| self.is_summary(i) || self.is_opening(i)) {
             return Ok(None);
         }
-        if let Some(trigger) = hook {
-            self.pre_compact(trigger).await;
-        }
+        self.pre_compact(trigger).await;
         events.notice("Compacting this turn's earlier steps: the work so far is summarized, your message kept.");
         let older: Vec<Message> = self.history[from + 1..keep_from].to_vec();
         let older_notes = self.notes[from + 1..keep_from].to_vec();
@@ -2342,7 +2368,7 @@ impl Agent {
         // person's message and the steps alone.
         let merge = self.is_summary(from + 1) && self.history[from + 1].content.starts_with(STEPS_PART);
         let lists = context::file_lists(&older, self.summaries_in(from + 1..keep_from).as_deref());
-        let ask = context::steps_ask(allowed, merge);
+        let ask = context::with_wish(context::steps_ask(allowed, merge), trigger.wish());
         let alone = self.summary_request(&self.history[from..keep_from], &ask, allowed);
         let tried = if force {
             self.summary_of(alone, allowed).await
@@ -6666,8 +6692,11 @@ mod tests {
             for n in 0..16 {
                 step_of(&mut a, n, "read_file", &format!("f{n}.rs"), 3_000);
             }
-            let done =
-                if asked { a.compact(&mut Quiet, force).await } else { a.compact_from(&mut Quiet, force, None).await };
+            let done = if asked {
+                a.compact_with(&mut Quiet, force, Some("KEEP-THIS")).await
+            } else {
+                a.compact_from(&mut Quiet, force, None).await
+            };
             assert!(done.expect("compaction").is_some(), "{earlier} {force} {asked}");
             let log = std::fs::read_to_string(d.path().join("seen.log")).unwrap_or_default();
             let said: Vec<&str> = log
@@ -6676,6 +6705,7 @@ mod tests {
                 .map(|l| if l.contains("\"trigger\":\"manual\"") { "manual" } else { "auto" })
                 .collect();
             assert_eq!(said, [if asked { "manual" } else { "auto" }], "{earlier} {force} {asked}");
+            assert_eq!(log.contains("\"custom_instructions\":\"KEEP-THIS\""), asked, "the hook is told: {log}");
         }
     }
 

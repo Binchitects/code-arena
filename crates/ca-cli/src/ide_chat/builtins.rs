@@ -9,7 +9,7 @@
 //! | `/tasks`, `/context`, `/projects`, `/loop`, `/goal TEXT` | open their views: `ui_action{open, text?}` (`/loop EVERY ...`, `/goal` alone and `/goal` with a word of its own or a `--` are `ide_goal`'s) |
 //! | `/resume` | opens the Sessions view; `/resume ID` switches to that session |
 //! | `/fork [N]` | `session_fork{before_q?}`, as the Sessions view sends it |
-//! | `/compact` | the driver's `compact` |
+//! | `/compact [WORDS]` | the driver's `compact{instructions?}` |
 //! | `/rate up\|down [REASON] [words]`, `/rate clear` | the driver's `rate` of the last answer |
 //! | `/rewind N [code\|chat]` | the driver's `rewind{q, what}`; `/rewind` alone lists the questions |
 //! | `/clear`, `/new` | `ide_sessions`'s |
@@ -57,7 +57,7 @@ pub const BUILTINS: &[Builtin] = &[
     b("/route", "Show or set which model and thinking a kind of request takes: /route summary thinking=off"),
     b("/cost", "Show the tokens spent in this session"),
     b("/context", "Show what fills the model's window"),
-    b("/compact", "Summarize the older part of the conversation now"),
+    b("/compact", "Summarize the older part of the conversation now; words after it are kept in mind"),
     b("/btw", "Ask a question on the side: answered from the conversation, not kept in it"),
     b("/recap", "A few lines on where this session stands, not kept in the conversation"),
     b("/clear", "Start a new session (the last stays saved)"),
@@ -167,7 +167,8 @@ pub fn route(line: &str) -> Route {
             Ok(q) => Route::Post(json!({"type": "session_fork", "before_q": q})),
             Err(_) => Route::Text,
         },
-        "/compact" => Route::Post(json!({"type": "compact"})),
+        "/compact" if rest.is_empty() => Route::Post(json!({"type": "compact"})),
+        "/compact" => Route::Post(json!({"type": "compact", "instructions": rest})),
         "/rewind" if rest.is_empty() => Route::Text,
         "/rewind" => {
             let mut words = rest.split_whitespace();
@@ -591,6 +592,8 @@ mod tests {
         assert_eq!(route("/rate"), Route::Say(super::super::rating::USAGE));
         assert_eq!(route("/rewind all"), Route::Text, "the terminal lists the questions");
         assert_eq!(route("/compact"), Route::Post(json!({"type": "compact"})));
+        let wish = json!({"type": "compact", "instructions": "the port numbers"});
+        assert_eq!(route("/compact  the port numbers "), Route::Post(wish));
         assert_eq!(route("/model qwen"), Route::Text);
         assert_eq!(route("/route followup thinking=off"), Route::Text);
         assert_eq!(route("/review the parser"), Route::Review("the parser".into()));

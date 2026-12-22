@@ -1581,7 +1581,7 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
         "compact" => {
             send(out, crate::ide_chat::compaction::compacting(m));
             let mut events = PageEvents::new(out.clone(), None);
-            let done = p.agent.compact(&mut events, true).await;
+            let done = p.agent.compact_with(&mut events, true, m["instructions"].as_str()).await;
             let said = match &done {
                 Ok(Some(_)) => "Compacted: the model reads a summary of the earlier part from now on.".to_string(),
                 Ok(None) => "Nothing older to summarize.".to_string(),

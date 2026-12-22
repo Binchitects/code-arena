@@ -323,7 +323,7 @@ fn help() -> &'static str {
 /cost                 tokens spent in this session\n\
 /stats                this session's time, speed (tokens a second, first token, thinking) and tokens\n\
 /context              what fills the model's window, piece by piece\n\
-/compact              summarize the older part of the conversation now\n\
+/compact [WORDS]      summarize the older part of the conversation now, with WORDS kept in mind\n\
 /btw QUESTION         ask on the side: answered from the conversation, not kept in it\n\
 /recap                a few lines on where this session stands, not kept in the conversation\n\
 /clear                a new session (the last stays saved)\n\
@@ -1406,7 +1406,7 @@ pub(crate) async fn command(
         }
         "/compact" => {
             let mut progress = Progress::new(ui, false);
-            match p.agent.compact(&mut progress, true).await {
+            match p.agent.compact_with(&mut progress, true, Some(rest)).await {
                 Ok(Some(_)) => ui.say(&format!("Compacted: {}.", context_line(&p.agent))),
                 Ok(None) => ui.say("Nothing older to summarize."),
                 Err(e) => ui.say(&ui.red(&format!("The model gave no summary ({e}): the conversation is as it was."))),
