@@ -43,7 +43,8 @@ Sections used:
 - **Rules by path.** A file in `.code-arena/rules/` with `paths:` is told to the model when it reads or changes a file
   that matches, or when you send one with `@`. `/context` and `doctor` list the rules.
 - **Skills in a sub-agent.** `context: fork` runs a skill in a sub-agent and brings back only its report; `agent`,
-  `model` and `allowed-tools` apply to it, and it gets the files, pages and pictures of your message. See docs/skills.md.
+  `model` and `allowed-tools` apply to it, and it gets the files, pages and pictures of your message. See
+  docs/skills.md.
 - **Markdown in the page and VS Code**: headings, lists, tables, code, quotes and links, right-to-left text too. Raw
   HTML stays words, and no picture is fetched.
 

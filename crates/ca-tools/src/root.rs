@@ -241,9 +241,15 @@ esac
 "#
         );
         let path = dir.join("sudo");
-        std::fs::write(&path, script).expect("stub");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        // Written by a process of its own: a file this one writes may still be open in a child that another test's
+        // thread is starting, and running it then fails with "Text file busy", as if sudo had refused.
+        let draft = dir.join("sudo.draft");
+        std::fs::write(&draft, script).expect("stub");
+        let copied = std::process::Command::new("sh")
+            .args(["-c", r#"cat "$0" > "$1" && chmod 755 "$1""#])
+            .args([&draft, &path])
+            .status();
+        assert!(copied.expect("sh").success(), "the stand-in was not written");
         path
     }
 
