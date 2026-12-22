@@ -10,7 +10,8 @@ title and the description, you are asked once, and nothing leaves the computer b
 
 `BASE` is the branch it asks to be merged into (left out: the repository's default branch). It is opened as a draft
 unless you say `ready`. In the window, Open Pull Request... in the "..." menu of Source Control does the same for the
-repository shown there. A command or skill of your own named `pr` keeps that name; the menu entry still works.
+repository shown there. A command or skill of your own named `pr` keeps that name; the menu entry still works, and only
+while its question waits are `/pr yes` and the other answers taken for it.
 
 ## What you are asked
 
@@ -26,8 +27,8 @@ The question shows:
 
 | Where | How to answer |
 | --- | --- |
-| The chat in the terminal | `yes` or `no`. `title NEW WORDS` and `body NEW WORDS` change the text, `title` or `body` alone put it on the line to be changed, `draft` and `ready` change how it is opened. Ctrl+C is no |
-| The Code Arena window, the page and VS Code | A card with the title and the description to change, and Open or Don't Open. Typed: `/pr yes`, `/pr no`, `/pr title WORDS`, `/pr body WORDS`, `/pr stop` |
+| The chat in the terminal | `yes` (the whole word) or `no`. `title NEW WORDS` and `body NEW WORDS` change the text, `title` or `body` alone put it on the line to be changed, `draft` and `ready` change how it is opened. Ctrl+C is no |
+| The Code Arena window, the page and the editor extension | A card with the title and the description to change, and Open or Don't Open. Typed: `/pr yes`, `/pr no`, `/pr title WORDS`, `/pr body WORDS`, `/pr stop` |
 
 It is asked in every mode, also when the agent may do everything unasked. The model has no tool for it, so it cannot
 start or answer it. Where nobody can answer (`-p`, a schedule), `/pr` says what it would do, does nothing, and the run
@@ -72,7 +73,8 @@ With several remotes it is the one the branch follows, else `origin`; when neith
 
 Git runs programs that a repository's own settings name, such as a credential helper or a hook. In the window a folder
 must be trusted before anything of this is done. In the terminal a folder that is not trusted is refused when its own
-settings name such a program, and its `pre-push` hook does not run, which the question says.
+settings name such a program or send the remote to a repository inside the folder, and its `pre-push` hook does not run,
+which the question says.
 
 ## When it does nothing
 
