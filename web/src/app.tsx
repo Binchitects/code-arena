@@ -45,6 +45,7 @@ import {
 import { toHost, inserted, loaderShown, panelOf, type Panel } from "./host";
 import { Prose } from "./markdown-view";
 import { mayTakeFocus } from "./question";
+import { PullRequest } from "./pr-view";
 import { QuestionItem } from "./question-view";
 import { PictureButton, PictureChips, SentFiles, attached, attaching, picturesInto, sendWithPictures } from "./attach-view";
 import { ModelMenu } from "./model-menu-view";
@@ -871,6 +872,7 @@ function Thread() {
             </Switch>
           )}
         </For>
+        <PullRequest />
         <Show when={session.running && !items.some((x, i) => i === items.length - 1 && x.kind === "assistant" && x.text)}>
           <div class="working">
             <span class="spinner" /> Working… <span class="took">{runningFor()}</span> <LiveLine />

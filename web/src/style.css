@@ -666,6 +666,39 @@ button.link {
   white-space: nowrap;
 }
 
+/* A pull request before it is opened (pr-view.tsx): what goes where, then its words. */
+.pull-request dl {
+  margin: 0;
+  display: grid;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.pull-request dl > div {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.pull-request dt {
+  color: var(--muted);
+}
+
+.pull-request dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.pull-request label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.pull-request textarea {
+  resize: vertical;
+}
+
 /* Pictures over the box's words (attach-view.tsx), the paperclip, and those that went with a question. */
 .attach-chips {
   flex: 1 0 100%;
