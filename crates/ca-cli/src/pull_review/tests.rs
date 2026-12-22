@@ -91,6 +91,7 @@ fn the_result_is_one_object_and_the_words_name_each_place() {
         in_diff: vec![true, false],
         put: Some(Put { url: Some("https://x".into()), updated: true, on_lines: 1, gone: 2 }),
         held: None,
+        failed: None,
     };
     let v = result(&d, 5);
     assert_eq!((&v["findings"][0]["in_diff"], &v["findings"][1]["in_diff"]), (&json!(true), &json!(false)));

@@ -245,6 +245,21 @@ async fn a_request_that_changed_while_it_was_read_gets_no_review_of_what_it_was(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_forge_that_does_not_take_it_loses_nobody_the_review() {
+    let w = World::github(found()).await;
+    w.forge.refuses("--method POST", &json!({"message": "Server Error"}), "gh: Server Error (HTTP 502)");
+    w.forge.on("graphql", &json!({"data": {"viewer": {"login": "me"}}}));
+    let (code, out, err) = w.run(&["--post", "--json"]).await;
+    assert_eq!(code, 1, "{out}\n{err}");
+    let v: Value = serde_json::from_str(&out).expect("one object");
+    assert_eq!(
+        (&v["exit_reason"], &v["posted"], &v["findings"][0]["line"]),
+        (&json!("error"), &Value::Null, &json!(2))
+    );
+    assert!(v["error"].as_str().is_some_and(|e| e.contains("not put up")), "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn on_gitlab_it_is_a_note_and_a_thread_for_each_line() {
     let w = World::new("glab", "git@gitlab.com:g/r.git", found()).await;
     let sha = |c: &str| c.repeat(40);

@@ -75,6 +75,8 @@ struct Done {
     put: Option<Put>,
     /// Why it was not put up, though asked for.
     held: Option<String>,
+    /// What the forge said when it did not take it: the review itself is made, and is not lost with that.
+    failed: Option<String>,
 }
 
 /// It took too long; the passes' own words say so.
@@ -128,6 +130,10 @@ pub async fn command(app: &mut App, args: Args) -> anyhow::Result<i32> {
                     (None, Some(why)) => ui.say(&ui.yellow(&format!("It was not put up: {why}."))),
                     _ => {}
                 }
+            }
+            if let Some(why) = &done.failed {
+                ui.say(&ui.red(why));
+                return Ok(1);
             }
             Ok(if done.held.is_some() { HELD_BACK } else { 0 })
         }
@@ -210,6 +216,7 @@ async fn run(app: &mut App, args: Args, stop: &Stop) -> anyhow::Result<Done> {
         review,
         put: None,
         held: None,
+        failed: None,
         pull,
     };
     if !args.post {
@@ -251,13 +258,7 @@ async fn run(app: &mut App, args: Args, stop: &Stop) -> anyhow::Result<Done> {
     match put {
         Ok(Ok(put)) => done.put = Some(put),
         Ok(Err(why)) => done.held = Some(why),
-        // The review itself is made, and is not lost with the forge's refusal.
-        Err(e) => {
-            if !args.json {
-                print!("{}", shown(&done, ui));
-            }
-            return Err(e);
-        }
+        Err(e) => done.failed = Some(format!("{e:#}")),
     }
     Ok(done)
 }
@@ -514,7 +515,7 @@ fn result(d: &Done, ms: u64) -> Value {
         })
         .collect();
     let p = &d.pull;
-    json!({
+    let mut all = json!({
         "request": {"number": p.number, "url": p.url, "title": p.title, "author": p.author, "base": p.base,
                     "commit": p.commit, "files": d.files},
         "verdict": d.review.verdict,
@@ -528,7 +529,11 @@ fn result(d: &Done, ms: u64) -> Value {
         "model": d.model,
         "duration_ms": ms,
         "exit_reason": if d.held.is_some() { "held_back" } else { "completed" },
-    })
+    });
+    if let Some(why) = &d.failed {
+        (all["error"], all["exit_reason"]) = (json!(why), json!("error"));
+    }
+    all
 }
 
 #[cfg(test)]

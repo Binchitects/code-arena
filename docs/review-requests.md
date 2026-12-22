@@ -94,7 +94,7 @@ To fail a build on what was found, look at `verdict` in the JSON: `changes` when
   less in a small window; past that it is told that the diff was cut.
 - `posted` is null without `--post` or when nothing went up; `not_posted` then says why it was held back.
 - After an error the object is `{"error": "…", "exit_reason": "error", "duration_ms": …}`, with `max_seconds` for the
-  20 minutes.
+  20 minutes. When only putting it up failed, `error` stands beside all of the above.
 
 ## Tested how
 
