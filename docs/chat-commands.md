@@ -18,3 +18,20 @@ A sub-agent that only reads looks through the changes not committed yet, or thro
 findings, the worst first, each with its `path:line` and why it is a problem. It is the reviewer of the native window
 and the page. Nothing is changed: the findings go with your next message, so you can write "fix 1 and 3". Ctrl+C stops
 it, and the chat goes on.
+
+## `/export [FILE]` and `code-arena export`
+
+Writes the session to read or to share. In the chat, `/export` makes a Markdown file named after the session in the
+working folder, and `/export talk.html` an HTML page. From the command line:
+
+```
+code-arena export --markdown                          # the folder's last session, to the screen
+code-arena export --html --session ID --out talk.html
+```
+
+Your messages and the answers are whole. Each tool call is one line, with its result folded under it, or cut where it
+is long; a compaction's summary is marked as one. The page is one file with no script and nothing loaded from
+elsewhere. A file that is there already is not written over without `--force` (in the chat, give another name).
+
+**A session may hold secrets**: a key a command printed, a file the model read. Look through the file before you share
+it. `--trajectory` is another format, for tools: see [benchmarks](benchmarks.md).

@@ -247,7 +247,8 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// A session as JSON lines for a benchmark or a viewer: export --trajectory [--session ID] [--out FILE]
+    /// A session to read or share: export --markdown | --html [--session ID] [--out FILE] [--force]. It may hold
+    /// secrets: look before sharing it. As JSON lines for a benchmark or a viewer: export --trajectory [--session ID] [--out FILE]
     /// [--spill DIR] (-C FOLDER goes before `export`; the whole output of every tool result the model saw cut goes in DIR, named in its line).
     Export {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]

@@ -160,3 +160,36 @@ async fn ctrl_c_stops_a_review_and_the_chat_goes_on() {
     chat.until("the chat goes on", |s| s.contains("Noted-by-the-model."));
     chat.pty.stop();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_exported_from_the_chat_and_from_the_command_line_and_no_file_is_written_over() {
+    let (gateway, _seen) = model(Duration::ZERO).await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let mut chat = Chat::start(home.path(), folder.path(), &gateway, "say it");
+    chat.until("the answer", |s| s.contains("Noted-by-the-model.") && s.contains("compacts"));
+    chat.press(b"/export told.html\r");
+    chat.until("exported", |s| s.contains("Exported to told.html"));
+    chat.press(b"/export told.html\r");
+    chat.until("refused", |s| s.contains("is there already"));
+    chat.pty.stop();
+    let html = std::fs::read_to_string(folder.path().join("told.html")).expect("the file");
+    assert!(html.contains("say it") && html.contains("Noted-by-the-model.") && !html.contains("<script"), "{html}");
+
+    let out = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_code-arena"))
+            .env("CODE_ARENA_HOME", home.path())
+            .env("NO_COLOR", "1")
+            .arg("-C")
+            .arg(folder.path())
+            .arg("export")
+            .args(args)
+            .output()
+            .expect("runs")
+    };
+    let md = out(&["--markdown"]);
+    let text = String::from_utf8_lossy(&md.stdout).into_owned();
+    assert!(md.status.success() && text.contains("## You\n\nsay it"), "{text}");
+    let file = folder.path().join("told.html").display().to_string();
+    assert!(!out(&["--html", "--out", &file]).status.success(), "it is there already");
+    assert!(out(&["--html", "--out", &file, "--force"]).status.success());
+}

@@ -338,6 +338,7 @@ fn help() -> &'static str {
 /compact-at [% [%]]   when the session compacts, and what it keeps; off for only when a request would not fit\n\
 /sandbox              what commands in the sandbox may do\n\
 /rewind [N] [code|chat]  your questions; /rewind N goes back to before question N\n\
+/export [FILE]        this session as Markdown to read or share (HTML when FILE ends in .html); it may hold secrets\n\
 /search WORDS         earlier sessions in this folder that said these words\n\
 /commands             your own and the project's commands, sub-agents and skills\n\
 /skills               the skills; /skills import PATH [--to project|mine|arena] [--replace] (a .zip, a folder, a SKILL.md);\n\
@@ -1538,6 +1539,10 @@ pub(crate) async fn command(
             if lib.commands.is_empty() && lib.skills.is_empty() && lib.agents.is_empty() {
                 ui.say("None yet: .code-arena/commands/NAME.md is /NAME, .code-arena/skills/NAME/SKILL.md a skill, .code-arena/agents/NAME.md a sub-agent.");
             }
+        }
+        "/export" => {
+            let store = p.store.lock().map_err(|_| anyhow::anyhow!("the sessions cannot be read just now"))?;
+            ui.say(&crate::export::in_chat(&store, &p.session, p.agent.ctx.workspace.cwd(), rest)?);
         }
         "/rewind" => rewind(rest, p, ui)?,
         "/web" => web(rest, p, app, ui).await?,
