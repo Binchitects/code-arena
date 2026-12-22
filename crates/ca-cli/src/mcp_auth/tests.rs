@@ -16,11 +16,21 @@ struct Memory {
     most: usize,
     /// It takes nothing (locked, or full).
     shut: std::sync::atomic::AtomicBool,
+    /// It shows nothing (locked).
+    mute: std::sync::atomic::AtomicBool,
+    /// The entries it takes before it is shut.
+    left: AtomicUsize,
 }
 
 impl Memory {
     fn new(most: usize) -> Arc<Memory> {
-        Arc::new(Memory { held: Mutex::default(), most, shut: Default::default() })
+        Arc::new(Memory {
+            held: Mutex::default(),
+            most,
+            shut: Default::default(),
+            mute: Default::default(),
+            left: AtomicUsize::new(usize::MAX),
+        })
     }
 
     fn count(&self) -> usize {
@@ -37,11 +47,13 @@ impl Vault for Memory {
         self.most
     }
     async fn read(&self, key: &str) -> Option<String> {
-        self.held.lock().expect("held").get(key).cloned()
+        self.held.lock().expect("held").get(key).filter(|_| !self.mute.load(Ordering::SeqCst)).cloned()
     }
     async fn write(&self, key: &str, _: &str, value: &str) {
         assert!(value.len() <= self.most, "an entry longer than the keyring takes");
-        if !self.shut.load(Ordering::SeqCst) {
+        let left = self.left.load(Ordering::SeqCst);
+        if left > 0 && !self.shut.load(Ordering::SeqCst) {
+            self.left.store(left - 1, Ordering::SeqCst);
             self.held.lock().expect("held").insert(key.into(), value.into());
         }
     }
@@ -157,8 +169,10 @@ impl Respond for McpServer {
         let auth = r.headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or_default();
         if auth != format!("Bearer {}", w.good.lock().expect("good")) {
             w.unsigned.fetch_add(1, Ordering::SeqCst);
-            return ResponseTemplate::new(401)
+            let no = ResponseTemplate::new(401)
                 .insert_header("www-authenticate", "Bearer error=\"invalid_token\", scope=\"docs:read\"");
+            // As some do, it repeats what it was sent.
+            return if auth.is_empty() { no } else { no.set_body_string(format!("not good: {auth}")) };
         }
         let b: Value = serde_json::from_slice(&r.body).unwrap_or_default();
         let ok =
@@ -239,14 +253,7 @@ impl Fakes {
     }
 
     fn asked(&self, open: Option<flow::Open>) -> Asked {
-        Asked {
-            open,
-            pasted: None,
-            paste_only: false,
-            scope: None,
-            wait: Duration::from_secs(60),
-            say: Arc::new(|_| {}),
-        }
+        Asked { open, pasted: None, scope: None, wait: Duration::from_secs(60), say: Arc::new(|_| {}) }
     }
 
     async fn login(&self, a: &Auth) -> Result<Signed, String> {
@@ -301,7 +308,14 @@ async fn a_client_of_the_settings_comes_before_registering() {
         client_secret: Some(Secret::new("fake-client-secret")),
         scopes: Some("own".into()),
         issuer: Some("https://auth.example.com".into()),
+        unset: None,
     };
+    // With no issuer nobody says whose the client is: the server's word is not enough to send its secret there.
+    let nobodys = f.auth_at(&f.w.mcp, Some(f.vault.clone()), Options { issuer: None, ..options.clone() });
+    assert!(f.login(&nobodys).await.is_err_and(|e| e.contains("\"issuer\"") && e.contains(&f.w.auth)));
+    // Nor is a sign-in made without what a variable was to give.
+    let less = f.auth_at(&f.w.mcp, Some(f.vault.clone()), Options { unset: Some("issuer"), ..options.clone() });
+    assert!(f.login(&less).await.is_err_and(|e| e.contains("not set")));
     // The client's secret is for the authorization server it is of, whichever one the server names.
     let moved = f.auth_at(&f.w.mcp, Some(f.vault.clone()), options.clone());
     assert!(f.login(&moved).await.is_err_and(|e| e.contains("issuer")));
@@ -364,7 +378,6 @@ async fn an_address_pasted_ends_the_sign_in_as_the_browser_would() {
     let keep = said.clone();
     let asked = Asked {
         pasted: Some(rx),
-        paste_only: true,
         say: Arc::new(move |s| {
             keep.lock().expect("said").push(s.to_string());
             let Some(page) = s.lines().find(|l| l.starts_with("http")) else { return };
@@ -423,7 +436,8 @@ async fn a_refused_renewing_says_that_a_sign_in_is_needed_and_one_out_of_reach_d
     assert!(f.login(&a).await.is_ok());
     let used = a.token().await;
     // Out of reach: the sign-in is kept for later.
-    *f.w.refuse.lock().expect("refuse") = Some(ResponseTemplate::new(503));
+    *f.w.refuse.lock().expect("refuse") =
+        Some(ResponseTemplate::new(503).set_body_json(json!({"error": "fake-refresh-0"})));
     assert!(matches!(a.refused(used.as_ref(), None).await, Refusal::Later(w) if !w.contains("fake-")));
     assert_eq!(token(&a.token().await), Some("fake-access-0"));
     // Refused: over, here and in the keyring.
@@ -486,9 +500,20 @@ async fn a_session_goes_on_without_a_server_that_needs_a_sign_in_and_takes_it_in
     *f.w.refresh.lock().expect("refresh") = "spent".into();
     let o = call().await;
     assert!(o.is_error && o.text.contains("needs sign-in: run code-arena mcp login docs"), "{}", o.text);
-    assert!(!o.text.contains("fake-"));
+    assert!(o.text.contains("not good: Bearer …") && !o.text.contains("fake-"), "{}", o.text);
+    assert!(matches!(s.state(), Stands::NeedsSignIn(_)));
+    // Tried again before the sign-in, it stands as it did; after it, as connected, with no call made.
+    assert!(s.retry());
     assert!(matches!(s.state(), Stands::NeedsSignIn(_)));
     assert!(f.login(&f.auth()).await.is_ok());
+    assert!(s.retry());
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !matches!(s.state(), Stands::Connected { tools: 1, .. }) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("connected");
     assert_eq!(call().await.text, "found it");
     assert!(matches!(s.state(), Stands::Connected { .. }));
 }
@@ -526,7 +551,7 @@ fn only_a_server_over_https_or_here_with_no_key_of_its_own_takes_a_sign_in() {
         })
         .expect("on");
     assert_eq!((o.client_id.as_deref(), o.scopes.as_deref()), (Some("id"), Some("a b")));
-    assert!(o.client_secret.is_none(), "its variable is not set");
+    assert!(o.client_secret.is_none() && o.unset == Some("clientSecret"), "its variable is not set");
 }
 
 #[tokio::test]
@@ -543,4 +568,88 @@ async fn a_text_is_kept_whole_or_in_parts_and_its_old_parts_go() {
     let v = Memory::new(40);
     v.shut.store(true, Ordering::SeqCst);
     assert!(!vault::set(&*v, "k", "a label", "text").await, "what is not kept is said not to be");
+}
+
+#[tokio::test]
+async fn a_text_kept_in_part_only_leaves_nothing_behind_and_what_was_there_stays() {
+    let v = Memory::new(40);
+    assert!(vault::set(&*v, "k", "a label", "before").await);
+    v.left.store(2, Ordering::SeqCst);
+    assert!(!vault::set(&*v, "k", "a label", &"long ".repeat(40)).await);
+    assert_eq!((v.count(), vault::get(&*v, "k").await.as_deref()), (1, Some("before")));
+}
+
+#[tokio::test]
+async fn signing_out_with_a_keyring_that_shows_nothing_does_not_say_that_nothing_was_there() {
+    let f = fakes().await;
+    assert!(f.login(&f.auth()).await.is_ok());
+    f.vault.mute.store(true, Ordering::SeqCst);
+    let e = f.auth().logout().await.expect_err("not known to be gone");
+    assert!(e.contains("may still be there"), "{e}");
+    assert_eq!(f.auth().logout().await, Ok(false), "and it is used no more");
+}
+
+#[tokio::test]
+async fn a_renewing_that_waited_for_a_sign_out_does_not_bring_the_sign_in_back() {
+    let f = fakes().await;
+    f.w.lasts.store(0, Ordering::SeqCst);
+    let (a, b) = (f.auth(), f.auth());
+    assert!(f.login(&a).await.is_ok());
+    // Another Code Arena signs out and holds the lock; this one has read the sign-in and waits.
+    let lock = b.0.lock().await.expect("lock");
+    let mut st = a.0.state.clone().lock_owned().await;
+    a.0.sync(&mut st).await;
+    let used = st.record.as_ref().expect("signed in").access.clone();
+    let renewing = tokio::spawn({
+        let i = a.0.clone();
+        async move { matches!(i.renew(st, used).await, Renewed::Over) }
+    });
+    assert!(vault::forget(&*f.vault, &b.0.key).await);
+    b.0.set_mark(false);
+    drop(lock);
+    assert!(renewing.await.expect("ended"));
+    assert_eq!((f.vault.count(), f.w.refreshed.load(Ordering::SeqCst)), (0, 0));
+}
+
+#[tokio::test]
+async fn a_renewed_sign_in_that_the_keyring_does_not_take_is_the_one_renewed_next() {
+    let f = fakes().await;
+    let a = f.auth();
+    assert!(f.login(&a).await.is_ok());
+    f.vault.shut.store(true, Ordering::SeqCst);
+    for n in 0..2 {
+        let used = a.token().await;
+        assert_eq!(token(&used), Some(format!("fake-access-{n}").as_str()));
+        assert!(matches!(a.refused(used.as_ref(), None).await, Refusal::Again(_)), "{n}");
+    }
+    assert_eq!(f.w.refreshed.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn in_a_conversation_the_address_is_pasted_among_its_keys_and_esc_stops_the_sign_in() {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    let f = fakes().await;
+    let a = f.auth();
+    let cap = crate::ui::Ui::capture();
+    let (tx, mut keys) = tokio::sync::mpsc::unbounded_channel();
+    let person = async {
+        let page = loop {
+            let said = cap.text();
+            if let Some(l) = said.lines().find(|l| l.starts_with("http")) {
+                break l.to_string();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let q: HashMap<String, String> = Url::parse(&page).expect("page").query_pairs().into_owned().collect();
+        f.w.codes.lock().expect("codes").insert("c".into(), q["code_challenge"].clone());
+        let back = format!("{}?code=c&state={}&iss={}", q["redirect_uri"], q["state"], f.w.auth);
+        tx.send(Event::Paste(back)).expect("listened to");
+    };
+    let (signed, ()) = tokio::join!(command::with_keys(&a, None, cap.ui, &mut keys), person);
+    assert_eq!(signed, Some(Ok(Some("the test's keyring".into()))));
+    assert_eq!(token(&a.token().await), Some("fake-access-0"));
+
+    tx.send(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))).expect("listened to");
+    assert_eq!(command::with_keys(&a, None, cap.ui, &mut keys).await, None);
+    assert_eq!(token(&a.token().await), Some("fake-access-0"), "what was there stays");
 }

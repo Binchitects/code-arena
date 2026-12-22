@@ -538,6 +538,10 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             shell_output = Some(format!("I ran `{cmd}` myself:\n{}", o.text));
             continue;
         }
+        // A sign-in waits for the person: the keys are read beside it.
+        if !carry_on && crate::mcp_auth::command::in_terminal(&p.servers, trimmed, ui, &mut keys).await {
+            continue;
+        }
         if !carry_on && trimmed.starts_with('/') && command(trimmed, &mut p, app, ui, &mut session_usage).await? {
             continue;
         }
@@ -1384,7 +1388,7 @@ pub(crate) async fn command(
             show_last_turns(p, ui);
             offer_plan_left(p, ui);
         }
-        "/mcp" if crate::mcp_auth::command::in_session(&p.servers, rest, &ui).await? => {}
+        "/mcp" if crate::mcp_auth::command::in_session(&p.servers, rest, &ui).await => {}
         "/mcp" => {
             for line in crate::servers::describe(&p.servers) {
                 ui.say(&line);

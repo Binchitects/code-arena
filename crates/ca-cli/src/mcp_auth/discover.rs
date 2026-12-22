@@ -128,7 +128,11 @@ pub async fn discover(
         resource.set_query(None);
         resource.set_fragment(None);
         return match issued(net, &issuer, true).await? {
-            Some(v) => found(net, &v, issuer, resource.to_string(), vec![]).await,
+            Some(v) => {
+                // A server at the root is named without the slash that an address ends with.
+                let resource = if resource.path() == "/" { issuer.clone() } else { resource.to_string() };
+                found(net, &v, issuer, resource, vec![]).await
+            }
             None => {
                 Err("the server does not say where to sign in: it may take a key in its \"headers\" instead".into())
             }
@@ -141,9 +145,12 @@ pub async fn discover(
     let scopes = texts(&metadata, "scopes_supported").unwrap_or_default();
     let mut issuers = texts(&metadata, "authorization_servers").unwrap_or_default();
     if let Some(o) = only {
+        let named = clean(&issuers.join(", "), 300);
         issuers.retain(|i| i == o);
         if issuers.is_empty() {
-            return Err("the server does not name the \"issuer\" of its settings: its client is for no other".into());
+            return Err(format!(
+                "the server names {named} to sign in at, not the \"issuer\" of its settings: its client is for no other"
+            ));
         }
     }
     let mut why = "the server's metadata names no authorization server".to_string();

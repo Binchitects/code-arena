@@ -200,6 +200,23 @@ impl Server {
         if matches!(self.state(), State::Connected { .. } | State::Connecting) {
             return false;
         }
+        // One that had joined and lost its sign-in is connected as before once there is one again.
+        if matches!(*self.first.borrow(), First::Up)
+            && let Some(auth) = self.auth.clone()
+        {
+            let me = self.clone();
+            tokio::spawn(async move {
+                if ca_mcp::SignIn::token(&auth).await.is_none() {
+                    return;
+                }
+                let protocol = me.conn.lock().await.as_ref().and_then(|c| c.protocol.clone());
+                if matches!(me.state(), State::NeedsSignIn(_)) {
+                    let tools = me.listed.lock().map(|l| l.len()).unwrap_or_default();
+                    me.set(State::Connected { tools, protocol });
+                }
+            });
+            return true;
+        }
         self.wake.notify_one();
         true
     }

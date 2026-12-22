@@ -19,7 +19,8 @@ code-arena mcp logout tickets    # forgets it, and tells the authorization serve
 A server that wants a sign-in stands as **needs sign-in** in `/mcp` and in the MCP Servers view, with the command to
 run. The session goes on without it; no browser ever opens by itself. Once you signed in, in any terminal, the sessions
 that are running take the server in within a few seconds. In a conversation in the terminal, `/mcp login NAME` and
-`/mcp logout NAME` do the same.
+`/mcp logout NAME` do the same (Esc stops the sign-in). The window, the page and VS Code name the command instead:
+a sign-in is made in a terminal.
 
 **Without a browser** (over SSH, with no display, or with `--no-browser`) the address is printed. Open it anywhere; its
 last page (`http://127.0.0.1:…/callback?…`) does not load on another computer: copy that page's whole address and paste
@@ -51,10 +52,11 @@ it: a native or public one, whose redirect address is `http://127.0.0.1/callback
 }
 ```
 
-All four are optional. `issuer` is the authorization server your client is registered with: with it, the client and
-its secret are never sent to another one the server may name. Give it when there is a secret. `clientId` may be the
-https address of a client ID metadata document of yours, for an authorization server that takes them. `scopes` stands
-in place of those the server asks for.
+`issuer` is the authorization server your client is registered with, and goes with `clientId`: the client and its
+secret are never sent to another one the server may name. Left out, the sign-in stops and says which one the server
+names. A variable (`${NAME}`) that is not set stops it too. `clientId` may be the https address of a client ID
+metadata document of yours, for an authorization server that takes them (no `issuer` needed). `scopes` stands in place
+of those the server asks for.
 
 The port is a free one each time. A provider that takes a redirect address only with one fixed port cannot be used.
 
@@ -84,5 +86,7 @@ renew it one at a time. When the authorization server refuses to renew it, the s
 
 What it does not cover: behind a proxy, the proxy resolves the names, so a name that points at a private address is the
 proxy's to refuse. The page to sign in at is opened by your browser, which looks the name up again itself.
+
+When the keyring shows nothing at `mcp logout` (it is locked, for one), that is said: the entry may still be there.
 
 The keyrings of macOS and Windows are reached as they document it, but have not been tried on real ones.

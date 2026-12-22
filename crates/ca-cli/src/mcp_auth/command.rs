@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use anyhow::bail;
 use clap::Subcommand;
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use tokio::sync::mpsc;
 
 use super::Auth;
@@ -83,11 +84,11 @@ fn find<'a>(servers: &'a [Server], name: &str) -> anyhow::Result<(&'a Server, &'
     }
 }
 
-/// Lines the person types, read beside what goes on: `most` of them, or until nobody listens.
-fn typed(most: usize) -> mpsc::UnboundedReceiver<String> {
+/// Lines the person types, read beside what goes on until nobody listens.
+fn typed() -> mpsc::UnboundedReceiver<String> {
     let (tx, rx) = mpsc::unbounded_channel();
     std::thread::spawn(move || {
-        for _ in 0..most {
+        loop {
             let mut line = String::new();
             match std::io::stdin().read_line(&mut line) {
                 Ok(n) if n > 0 && tx.send(line).is_ok() => {}
@@ -131,8 +132,7 @@ pub async fn command(app: &App, c: McpCommand) -> anyhow::Result<i32> {
             let browser = !no_browser && crate::browser_open::seen();
             let asked = Asked {
                 open: browser.then(|| Arc::new(crate::browser_open::open) as Open),
-                pasted: Some(typed(usize::MAX)),
-                paste_only: false,
+                pasted: Some(typed()),
                 scope,
                 wait: WAIT,
                 say: Arc::new(|s| println!("{s}")),
@@ -153,35 +153,124 @@ async fn signed_out(auth: &Auth, name: &str) -> anyhow::Result<String> {
     Ok(if had { format!("Signed out of {name}.") } else { format!("There was no sign-in to {name}.") })
 }
 
-/// `/mcp login NAME` and `/mcp logout NAME` in the terminal's conversation; false for anything else.
-pub async fn in_session(servers: &Servers, words: &str, ui: &Ui) -> anyhow::Result<bool> {
-    let (what, name) = words.split_once(' ').map(|(w, n)| (w, n.trim())).unwrap_or((words, ""));
-    if !matches!(what, "login" | "logout") {
-        return Ok(false);
-    }
+/// `/mcp login …` or `/mcp logout …` taken apart: the word, and the server's name.
+fn words_of(rest: &str) -> Option<(&str, &str)> {
+    let (what, name) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(w, n)| (w, n.trim()));
+    matches!(what, "login" | "logout").then_some((what, name))
+}
+
+/// `/mcp logout NAME` in a conversation, and what `/mcp login NAME` says where no terminal reads the person's keys
+/// (`in_terminal` does it where one does); false for anything else. What goes wrong is said: it ends nothing.
+pub async fn in_session(servers: &Servers, rest: &str, ui: &Ui) -> bool {
+    let Some((what, name)) = words_of(rest) else { return false };
     if name.is_empty() {
-        bail!("/mcp {what} NAME: the server's name in mcpServers");
+        ui.say(&format!("/mcp {what} NAME: the server's name in mcpServers."));
+        return true;
     }
-    let (server, auth) = find(servers, name)?;
-    if what == "logout" {
-        ui.say(&signed_out(auth, name).await?);
-        return Ok(true);
-    }
-    // The conversation reads the keys itself: a line is read here only where no browser can come back by itself.
-    let browser = crate::browser_open::seen();
-    let say = *ui;
-    let asked = Asked {
-        open: browser.then(|| Arc::new(crate::browser_open::open) as Open),
-        pasted: (!browser).then(|| typed(1)),
-        paste_only: !browser,
-        scope: None,
-        wait: if browser { Duration::from_secs(300) } else { WAIT },
-        say: Arc::new(move |s| say.say(s)),
+    let auth = match find(servers, name) {
+        Ok((_, auth)) => auth,
+        Err(e) => {
+            ui.say(&format!("{e}."));
+            return true;
+        }
     };
-    let signed = auth.login(asked).await.map_err(|e| anyhow::anyhow!("Not signed in to {name}: {e}"))?;
-    ui.say(&told(name, signed.kept.as_deref()));
-    server.retry();
-    Ok(true)
+    if what == "login" {
+        ui.say(&format!(
+            "A sign-in is made in a terminal: run {} there. The server joins this session by itself then.",
+            to_run(name, None)
+        ));
+    } else {
+        ui.say(&signed_out(auth, name).await.unwrap_or_else(|e| format!("{e}.")));
+    }
+    true
+}
+
+/// What a key does while an address may be pasted.
+#[derive(Debug, PartialEq)]
+enum Typed {
+    More,
+    Line(String),
+    Cancel,
+}
+
+/// A key or a paste of the person's, taken into `line`. It is not drawn: the address holds the sign-in's code.
+fn take(line: &mut String, ev: &Event) -> Typed {
+    match ev {
+        // A terminal that brackets a paste gives it whole: it is the address, with no Enter waited for.
+        Event::Paste(text) => {
+            line.push_str(text);
+            if text.trim().is_empty() { Typed::More } else { Typed::Line(std::mem::take(line)) }
+        }
+        Event::Key(k) if k.kind == KeyEventKind::Press => {
+            let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+            match k.code {
+                KeyCode::Esc => return Typed::Cancel,
+                KeyCode::Char('c' | 'd') if ctrl => return Typed::Cancel,
+                KeyCode::Enter => return Typed::Line(std::mem::take(line)),
+                KeyCode::Backspace => {
+                    line.pop();
+                }
+                KeyCode::Char(c) if !ctrl => line.push(c),
+                _ => {}
+            }
+            Typed::More
+        }
+        _ => Typed::More,
+    }
+}
+
+/// `/mcp login NAME` in the terminal's conversation, whose keys (`keys`) nothing else may read; false for anything
+/// else. The person can stop it (Esc, Ctrl+C), and what goes wrong is said: the conversation goes on.
+pub async fn in_terminal(servers: &Servers, line: &str, ui: Ui, keys: &mut mpsc::UnboundedReceiver<Event>) -> bool {
+    let rest = line.trim().strip_prefix("/mcp").filter(|r| r.starts_with(char::is_whitespace)).map(str::trim);
+    let Some(("login", name)) = rest.and_then(words_of) else { return false };
+    if name.is_empty() {
+        return false;
+    }
+    let (server, auth) = match find(servers, name) {
+        Ok(found) => found,
+        Err(e) => {
+            ui.say(&format!("{e}."));
+            return true;
+        }
+    };
+    let open = crate::browser_open::seen().then(|| Arc::new(crate::browser_open::open) as Open);
+    let signed = with_keys(auth, open, ui, keys).await;
+    match signed {
+        Some(Ok(kept)) => {
+            ui.say(&told(name, kept.as_deref()));
+            server.retry();
+        }
+        Some(Err(e)) => ui.say(&format!("Not signed in to {name}: {e}.")),
+        None => ui.say(&format!("Not signed in to {name}: cancelled.")),
+    }
+    true
+}
+
+/// The sign-in beside the person's keys; none when they stopped it.
+pub(super) async fn with_keys(
+    auth: &Auth,
+    open: Option<Open>,
+    ui: Ui,
+    keys: &mut mpsc::UnboundedReceiver<Event>,
+) -> Option<Result<Option<String>, String>> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let say = Arc::new(move |s: &str| ui.say(s));
+    ui.say("Esc stops the sign-in. What you paste is not shown.");
+    let mut signing = std::pin::pin!(auth.login(Asked { open, pasted: Some(rx), scope: None, wait: WAIT, say }));
+    let mut line = String::new();
+    loop {
+        tokio::select! {
+            r = &mut signing => return Some(r.map(|s| s.kept)),
+            Some(ev) = keys.recv() => match take(&mut line, &ev) {
+                Typed::More => {}
+                Typed::Line(l) => {
+                    let _ = tx.send(l);
+                }
+                Typed::Cancel => return None,
+            },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -196,5 +285,43 @@ mod tests {
         assert_eq!(to_run("a;b", None), "code-arena mcp login with its name");
         assert_eq!(needs("docs", "", None), "needs sign-in: run code-arena mcp login docs");
         assert!(needs("docs", "key\u{1b}[2J", Some("x")).ends_with("--scope \"x\" (it says: key[2J)"));
+    }
+
+    #[test]
+    fn a_pasted_address_is_taken_whole_or_key_by_key_and_esc_stops() {
+        use crossterm::event::KeyEvent;
+        let mut line = String::new();
+        let key = |c, m| Event::Key(KeyEvent::new(c, m));
+        assert_eq!(take(&mut line, &Event::Paste("http://x/?a\r\n".into())), Typed::Line("http://x/?a\r\n".into()));
+        for c in "abc".chars() {
+            assert_eq!(take(&mut line, &key(KeyCode::Char(c), KeyModifiers::NONE)), Typed::More);
+        }
+        assert_eq!(take(&mut line, &key(KeyCode::Backspace, KeyModifiers::NONE)), Typed::More);
+        assert_eq!(take(&mut line, &key(KeyCode::Enter, KeyModifiers::NONE)), Typed::Line("ab".into()));
+        assert_eq!(take(&mut line, &key(KeyCode::Esc, KeyModifiers::NONE)), Typed::Cancel);
+        assert_eq!(take(&mut line, &key(KeyCode::Char('c'), KeyModifiers::CONTROL)), Typed::Cancel);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_goes_on_when_a_sign_in_cannot_be_made_and_a_window_names_the_command() {
+        let dir = tempfile::tempdir().expect("dir");
+        let url = "https://h.test/mcp";
+        let auth = Auth::new("docs", url, &[], Default::default(), None, dir.path(), super::super::Kept::Given(None));
+        let spec = Spec::Http { url: url.into(), key: None, headers: vec![], live: None, ca: None };
+        let servers: Servers = Arc::new(vec![crate::servers::tests::signed("docs", spec, auth.expect("auth"))]);
+        let cap = Ui::capture();
+        assert!(!in_session(&servers, "", &cap.ui).await);
+        for (rest, said) in [("login nobody", "nobody"), ("login", "NAME"), ("logout docs", "no sign-in to docs")] {
+            assert!(in_session(&servers, rest, &cap.ui).await);
+            assert!(cap.text().contains(said), "{rest}");
+        }
+        // A window's lines are said only once the command is over, and its input is the protocol's: nothing waits.
+        assert!(in_session(&servers, "login docs", &cap.ui).await);
+        assert!(cap.text().contains("run code-arena mcp login docs"));
+        let (_tx, mut keys) = mpsc::unbounded_channel();
+        assert!(in_terminal(&servers, "/mcp login nobody", cap.ui, &mut keys).await);
+        assert!(cap.text().contains("nobody"));
+        assert!(!in_terminal(&servers, "/mcp logout docs", cap.ui, &mut keys).await);
+        assert!(!in_terminal(&servers, "/mcp", cap.ui, &mut keys).await);
     }
 }

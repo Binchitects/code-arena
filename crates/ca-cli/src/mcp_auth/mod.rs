@@ -65,6 +65,9 @@ pub struct Options {
     pub scopes: Option<String>,
     /// The one authorization server the client is of: it is made known to no other.
     pub issuer: Option<String>,
+    /// One of these that names a variable that is not set: no sign-in is made without it, as the client would be
+    /// another, or made known to another authorization server.
+    pub unset: Option<&'static str>,
 }
 
 impl Options {
@@ -74,7 +77,15 @@ impl Options {
         if o.as_bool() == Some(false) {
             return None;
         }
-        let mut text = |k: &str| o[k].as_str().and_then(&mut *expand).filter(|s| !s.trim().is_empty());
+        let mut unset = None;
+        let mut text = |k: &'static str| {
+            let given = o[k].as_str().filter(|s| !s.trim().is_empty())?;
+            let text = expand(given).filter(|s| !s.trim().is_empty());
+            if text.is_none() {
+                unset = Some(k);
+            }
+            text
+        };
         let (client_id, client_secret) = (text("clientId"), text("clientSecret").map(Secret::new));
         let issuer = text("issuer");
         let scopes = match &o["scopes"] {
@@ -82,7 +93,7 @@ impl Options {
             Value::String(s) => Some(s.clone()),
             _ => None,
         };
-        Some(Options { client_id, client_secret, scopes, issuer })
+        Some(Options { client_id, client_secret, scopes, issuer, unset })
     }
 }
 
@@ -272,6 +283,9 @@ impl Auth {
     /// Signs in, and keeps it.
     pub async fn login(&self, asked: Asked) -> Result<Signed, String> {
         let i = &self.0;
+        if let Some(k) = i.options.unset {
+            return Err(format!("the variable that \"oauth\".\"{k}\" names in its settings is not set"));
+        }
         let had = {
             let mut st = i.state.lock().await;
             i.sync(&mut st).await;
@@ -292,8 +306,13 @@ impl Auth {
         if let Some(v) = i.kept.vault() {
             let _lock = i.lock().await;
             if i.write(&*v, &record).await {
-                kept = Some(v.name().to_string());
                 i.set_mark(true);
+                // Without its mark no other session would look for it, nor would it be forgotten.
+                if i.mark().is_some() {
+                    kept = Some(v.name().to_string());
+                } else {
+                    vault::forget(&*v, &i.key).await;
+                }
             }
         }
         *st = State { mark: i.mark(), here_only: kept.is_none(), unread: None, record: None };
@@ -312,8 +331,15 @@ impl Auth {
             Some(v) => i.read(&**v).await,
             None => None,
         };
-        let record = stored.or_else(|| st.record.clone());
-        if let Some(r) = &record {
+        // The mark says that there is one: a keyring that is locked shows nothing, which is not the same as empty.
+        let unseen = vault.is_some() && stored.is_none() && i.mark().is_some();
+        // A session's own, kept in no keyring, may be another than the keyring's.
+        let own = st
+            .record
+            .clone()
+            .filter(|r| stored.is_none() || (st.here_only && stored.as_ref().is_some_and(|s| s.access != r.access)));
+        let had = stored.is_some() || own.is_some();
+        for r in stored.iter().chain(&own) {
             i.revoke(r).await;
         }
         let gone = match &vault {
@@ -323,9 +349,14 @@ impl Auth {
         i.set_mark(false);
         i.hold(&mut st, None);
         (st.mark, st.here_only) = (i.mark(), false);
-        match gone {
-            true => Ok(record.is_some()),
-            false => Err(format!("{} did not let go of it", vault.map(|v| v.name().to_string()).unwrap_or_default())),
+        let name = vault.map(|v| v.name().to_string()).unwrap_or_default();
+        match (gone, unseen) {
+            (false, _) => Err(format!("{name} did not let go of it")),
+            (true, true) => Err(format!(
+                "{name} did not show it (is it locked?), so it may still be there, under the service code-arena-mcp; \
+                 Code Arena no longer uses it"
+            )),
+            (true, false) => Ok(had),
         }
     }
 }
@@ -417,6 +448,12 @@ impl Inner {
     async fn renewed(&self, mut st: OwnedMutexGuard<State>, stale: Secret) -> Renewed {
         let vault = if st.here_only { None } else { self.kept.vault() };
         let _lock = if vault.is_some() { self.lock().await } else { None };
+        // The person signed out while the lock was waited for: what they ended is not made anew.
+        if vault.is_some() && st.mark.is_some() && self.mark().is_none() {
+            st.mark = None;
+            self.hold(&mut st, None);
+            return Renewed::Over;
+        }
         if let Some(v) = &vault
             && let Some(r) = self.read(&**v).await
         {
@@ -449,6 +486,8 @@ impl Inner {
                 if let Some(v) = &vault
                     && !self.write(&**v, &r).await
                 {
+                    // The keyring has the old one, whose refresh token is spent: from now on this session's is used.
+                    st.here_only = true;
                     crate::log::line(&format!(
                         "The renewed sign-in to the MCP server {:?} could not be kept in {}.",
                         self.name,

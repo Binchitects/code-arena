@@ -101,13 +101,14 @@ fn decoded(text: &str) -> Option<String> {
 /// them, so that what was there stays whole until then.
 pub async fn set(v: &dyn Vault, key: &str, label: &str, text: &str) -> bool {
     let before = v.read(key).await.map(|h| parts(key, &h)).unwrap_or_default();
+    let mut head = String::new();
     // Letters every keyring's program passes through as they are, whatever its code page and quoting.
     let coded = URL_SAFE_NO_PAD.encode(text);
     if "whole:".len() + coded.len() <= v.most() {
         v.write(key, label, &format!("whole:{coded}")).await;
     } else {
         let all: Vec<&[u8]> = coded.as_bytes().chunks(v.most()).collect();
-        let head = format!("parts:{}:{}", all.len(), super::random(6));
+        head = format!("parts:{}:{}", all.len(), super::random(6));
         for (p, part) in parts(key, &head).iter().zip(&all) {
             v.write(p, label, &String::from_utf8_lossy(part)).await;
         }
@@ -118,13 +119,21 @@ pub async fn set(v: &dyn Vault, key: &str, label: &str, text: &str) -> bool {
         for p in before {
             v.remove(&p).await;
         }
+    } else if !head.is_empty() {
+        // Said not to be kept, so nothing of it stays: neither its parts nor an entry that names them.
+        if v.read(key).await.as_deref() == Some(head.as_str()) {
+            v.remove(key).await;
+        }
+        for p in parts(key, &head) {
+            v.remove(&p).await;
+        }
     }
     kept
 }
 
 /// Takes away what is kept under `key`; true when nothing is left of it.
 pub async fn forget(v: &dyn Vault, key: &str) -> bool {
-    let Some(head) = v.read(key).await else { return true };
+    let head = v.read(key).await.unwrap_or_default();
     v.remove(key).await;
     for p in parts(key, &head) {
         v.remove(&p).await;

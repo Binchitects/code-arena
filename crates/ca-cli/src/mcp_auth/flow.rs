@@ -33,8 +33,6 @@ pub struct Asked {
     pub open: Option<Open>,
     /// The addresses they paste, line after line.
     pub pasted: Option<mpsc::UnboundedReceiver<String>>,
-    /// The sign-in is over with the last address they pasted: no browser of this machine is waited for.
-    pub paste_only: bool,
     /// Scopes to ask for besides those the server names (`--scope`).
     pub scope: Option<String>,
     /// How long the browser is waited for.
@@ -110,6 +108,15 @@ fn method_for_secret(f: &Found) -> &'static str {
 async fn client(net: &Guarded, to: &To<'_>, f: &Found, redirect: &str, scope: &str) -> Result<Client, String> {
     if let Some(id) = &to.options.client_id {
         let secret = to.options.client_secret.clone();
+        // A client is of one authorization server, and the server names whichever it likes. (An id that is the address
+        // of its own metadata document is the same everywhere.)
+        if to.options.issuer.is_none() && (secret.is_some() || !id.starts_with("https://")) {
+            return Err(format!(
+                "its settings give a client and not whose it is: the server names {}. If that is where the client was \
+                 registered, add it to \"oauth\" as \"issuer\"",
+                clean(&f.issuer, 200)
+            ));
+        }
         let method = if secret.is_some() { method_for_secret(f) } else { "none" };
         return Ok(Client { id: id.clone(), secret, method: method.into() });
     }
@@ -150,10 +157,12 @@ async fn client(net: &Guarded, to: &To<'_>, f: &Found, redirect: &str, scope: &s
     Ok(Client { id: id.to_string(), secret, method: method.into() })
 }
 
-/// The `error` of an OAuth answer, fit to be shown: a code only, as its other words are the server's own.
+/// The `error` of an OAuth answer, fit to be shown: a code only, as its other words are the server's own, and one
+/// written as codes are, as a server may repeat there what it was sent.
 fn error_code(v: &Value) -> String {
     let code = v.get("error").and_then(Value::as_str).unwrap_or_default();
-    if code.is_empty() { String::new() } else { format!(", {}", clean(code, 60)) }
+    let written = code.len() <= 60 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+    if code.is_empty() || !written { String::new() } else { format!(", {code}") }
 }
 
 /// What came of asking the token endpoint.
@@ -338,9 +347,6 @@ pub async fn sign_in(to: &To<'_>, mut asked: Asked) -> Result<Record, String> {
                 // Nobody pastes any more: the browser may still come back.
                 None => {
                     asked.pasted = None;
-                    if asked.paste_only {
-                        return Err("no address was pasted".into());
-                    }
                     continue;
                 }
             },
@@ -470,7 +476,6 @@ mod tests {
         let ask = |scope: Option<&str>| Asked {
             open: None,
             pasted: None,
-            paste_only: false,
             scope: scope.map(str::to_string),
             wait: Duration::ZERO,
             say: Arc::new(|_| {}),
