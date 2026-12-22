@@ -96,6 +96,19 @@ fn http(name: &str, url: &str) -> Server {
     )
 }
 
+/// One the person signs in to, for the sign-in's own tests.
+pub(crate) fn signed(name: &str, spec: Spec, auth: crate::mcp_auth::Auth) -> Server {
+    let mut s = Server::new(name, name, spec, true, false);
+    s.auth = Some(auth);
+    s
+}
+
+/// What a call of a tool that only reads gives.
+pub(crate) async fn called(tool: &Arc<dyn Tool>, dir: &std::path::Path) -> Output {
+    let ws = ca_workspace::Workspace::open(dir, &[]).expect("workspace");
+    tool.run(json!({}), &Context::new(Arc::new(ws), None, Duration::from_secs(10))).await
+}
+
 /// Connects the servers as a session does, waiting for each.
 async fn joined(servers: Vec<Server>) -> (Vec<Joined>, mpsc::UnboundedReceiver<Joined>, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("dir");
