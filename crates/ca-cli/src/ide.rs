@@ -91,9 +91,14 @@ impl Asks {
         self.waiting.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The next question's number: one count for every sort of question, so that no two have the same.
+    fn number(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
     /// A question put, the turn's or a job's: its number, and where its answer comes.
     pub(crate) fn put(&self, job: Option<JobQuestion>) -> (u64, oneshot::Receiver<Answer>) {
-        let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let id = self.number();
         let (tx, rx) = oneshot::channel();
         self.held().insert(id, Waits { tx, job });
         (id, rx)
@@ -140,6 +145,8 @@ impl Asks {
 struct PageApprover {
     out: broadcast::Sender<String>,
     asks: Arc<Asks>,
+    /// The agent's own questions, answered by `question_answer` (`ide_question`).
+    questions: Arc<crate::ide_question::Questions>,
     /// The running turn's clock: the time a question waits is the person's.
     times: Arc<TurnTimes>,
 }
@@ -159,6 +166,11 @@ impl Approver for PageApprover {
         let answer = rx.await.unwrap_or(Answer::No);
         taken_back.answered = true;
         Some(answer)
+    }
+
+    async fn question(&self, q: &ca_agent::ask_person::Asking<'_>) -> ca_agent::ask_person::Reply {
+        let id = self.asks.number();
+        self.questions.ask(id, q, &self.out, &self.times).await
     }
 }
 
@@ -1673,8 +1685,12 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
     };
     let kept = Kept::default();
     let pending = kept.of::<Asks>();
-    let approver: Arc<dyn ca_agent::Approver> =
-        Arc::new(PageApprover { out: out.clone(), asks: pending.clone(), times: kept.of::<TurnTimes>() });
+    let approver: Arc<dyn ca_agent::Approver> = Arc::new(PageApprover {
+        out: out.clone(),
+        asks: pending.clone(),
+        questions: kept.of(),
+        times: kept.of::<TurnTimes>(),
+    });
     let opts = Opts { interactive: true, modelless: true, kept_account: true, ..args.opts.clone() };
     let mut p = session::prepare(app, &opts, approver.clone(), args.resume).await?;
     let inbox = Arc::new(Mutex::new(Vec::<String>::new()));

@@ -49,6 +49,7 @@ mod ide_plan;
 #[cfg(test)]
 mod ide_probe;
 mod ide_problems;
+mod ide_question;
 mod ide_review;
 mod ide_root;
 mod ide_sessions;

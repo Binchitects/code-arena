@@ -34,6 +34,8 @@ const THE_TURNS: &[&str] = &[
     "steps_compacted",
     "ask",
     "answered",
+    "question",
+    "question_closed",
     "queued",
     "took_in",
 ];
