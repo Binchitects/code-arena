@@ -4,8 +4,8 @@
 editor that speaks the protocol starts it, talks to it over its standard input and output, and shows the session in
 its own panel. The sessions are the same as the terminal's and the window's.
 
-It was written from the protocol's documentation and tested against a scripted client only, not in a real editor.
-Please report what an editor shows wrongly.
+It was tested against a scripted client only, not in a real editor, and its messages have not been checked against
+the protocol's published schema. Please report what an editor shows wrongly.
 
 ## Before the first use
 
