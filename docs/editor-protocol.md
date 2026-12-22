@@ -131,6 +131,25 @@ person reads them (the first character of a file is line 1, column 1; the editor
   1,000 characters at most. It is answered with `compacting{key}`, then `compacted{key, summary, through_q}` (or
   `nothing`, or `error`), and refused while a turn runs. A `PreCompact` hook reads the words as `custom_instructions`.
 
+## The agent's questions (`ask_person`)
+
+The agent may ask the person one to four questions with options (`docs/questions.md`). This is not `ask`, the yes before
+a call: a client that does not know these lines passes over them and can still stop the turn.
+
+- `question{id, questions:[{header, question, options:[{label, description?}], multi}]}`, driver to every face: 1 to 4
+  questions of 2 to 4 options each, `header` a topic of 16 characters at most, `multi` whether several may be picked. No
+  option says "Other": a free answer is always allowed. `id` is a number of the same count as `ask`'s. A face that
+  joins while it waits is told it with the rest of the turn, marked `replay: true`.
+- `question_answer{id, answers:[{picked:[label], text?}]}`, face to driver: one entry a question, in order. `picked`
+  holds labels as they were given (others are passed over, and all but the first where `multi` is false), `text` the
+  person's own words. An entry with neither leaves that question to the agent; when all are so, it is a skip.
+- `question_answer{id, skipped: true}`: the person skipped all of it.
+- `question_closed{id, answers}`, `question_closed{id, skipped: true}` or `question_closed{id, why}`, driver to every
+  face, once it is over: answered, skipped, or taken back (the turn ended, a goal was set or gone on with). The first
+  face to answer decides; an answer that comes later, or again, changes nothing.
+
+There is no time limit, and the wait is counted in the turn's `wait_ms`, as a permission question's.
+
 ## Arena's tools for the editor's own agent (`can` holds "mcp")
 
 Off unless the client's hello says `"mcp"` in `can` (the VS Code extension does so only when its setting

@@ -4,6 +4,7 @@
 mod editor;
 pub(crate) mod history;
 mod image;
+mod question;
 mod review;
 
 use std::io::Write;
@@ -212,6 +213,8 @@ fn password_key(secret: &Secret, ev: &Event) -> bool {
 struct KeyApprover {
     ui: Ui,
     pending: Pending,
+    /// The agent's own questions, answered on a line (`question`).
+    asked: question::Asked,
     /// Held while a question waits: sub-agents reading together ask one after another.
     asking: tokio::sync::Mutex<()>,
 }
@@ -236,6 +239,11 @@ impl Approver for KeyApprover {
             self.ui.bold(keys)
         ));
         rx.await.ok()
+    }
+
+    async fn question(&self, q: &ca_agent::ask_person::Asking<'_>) -> ca_agent::ask_person::Reply {
+        let _one = self.asking.lock().await;
+        question::ask(self.ui, &self.asked, q).await
     }
 }
 
@@ -393,7 +401,9 @@ pub struct ChatArgs {
 pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     let ui = app.ui;
     let pending: Pending = Arc::new(Mutex::new(None));
-    let approver = Arc::new(KeyApprover { ui, pending: pending.clone(), asking: Default::default() });
+    let asked = question::Asked::default();
+    let approver =
+        Arc::new(KeyApprover { ui, pending: pending.clone(), asked: asked.clone(), asking: Default::default() });
     let secret: Secret = Arc::default();
     let password =
         ca_tools::root::Asker(Arc::new(KeyPassword { ui, secret: secret.clone(), asking: Default::default() }));
@@ -551,6 +561,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             let working = Working {
                 ui,
                 pending: &pending,
+                asked: &asked,
                 skip: &skip,
                 inbox: &inbox,
                 typed: &mut typed,
@@ -652,7 +663,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                         if password_key(&secret, &ev) {
                             continue;
                         }
-                        let mut working = Working { ui, pending: &pending, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn, mode: live.as_deref() };
+                        let mut working = Working { ui, pending: &pending, asked: &asked, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn, mode: live.as_deref() };
                         if working.key(ev) {
                             // The turn stops, and the commands it started with no time limit; those in the background run on.
                             if let Some(j) = &jobs
@@ -751,7 +762,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                             if password_key(&secret, &ev) {
                                 continue;
                             }
-                            let mut working = Working { ui, pending: &pending, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn, mode: live.as_deref() };
+                            let mut working = Working { ui, pending: &pending, asked: &asked, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn, mode: live.as_deref() };
                             if working.key(ev) {
                                 break None;
                             }
@@ -842,6 +853,7 @@ impl Keys<'_> {
 struct Working<'a> {
     ui: Ui,
     pending: &'a Pending,
+    asked: &'a question::Asked,
     skip: &'a ca_agent::Skip,
     inbox: &'a Mutex<Vec<String>>,
     typed: &'a mut Editor,
@@ -875,6 +887,11 @@ impl Working<'_> {
     /// ends).
     fn key(&mut self, ev: Event) -> bool {
         let ui = self.ui;
+        // The agent's own question takes the keys (and a paste) but Ctrl+C and Shift+Tab: what was typed for the model
+        // meanwhile stays as it is, and goes on once it is answered.
+        if question::takes(self.asked, &ev) {
+            return false;
+        }
         let Event::Key(k) = ev else { return false };
         if k.kind != KeyEventKind::Press {
             return false;
@@ -887,6 +904,7 @@ impl Working<'_> {
         if k.code == KeyCode::BackTab
             && let Some(live) = self.mode
         {
+            let _aside = question::aside(self.asked);
             if let Some(why) = live.locked() {
                 ui.say(&ui.yellow(why));
                 return false;
@@ -2196,6 +2214,7 @@ mod tests {
         let mut w = Working {
             ui: capture.ui,
             pending: &pending,
+            asked: &question::Asked::default(),
             skip: &skip,
             inbox: &inbox,
             typed: &mut typed,
@@ -2234,6 +2253,56 @@ mod tests {
         assert!(said.iter().any(|l| l == "mode: plan (from the next call)"), "{said:?}");
     }
 
+    #[tokio::test]
+    async fn the_agents_question_takes_the_line_and_what_was_typed_for_the_model_goes_on_after_it() {
+        let capture = Ui::capture();
+        let live = ca_agent::LiveMode::new(Mode::Ask);
+        let pending: Pending = Arc::new(Mutex::new(None));
+        let asked = question::Asked::default();
+        let approver =
+            KeyApprover { ui: capture.ui, pending: pending.clone(), asked: asked.clone(), asking: Default::default() };
+        let skip = ca_agent::Skip::default();
+        let inbox = Mutex::new(Vec::new());
+        let mut typed = Editor::default();
+        let mut after_turn = std::collections::VecDeque::new();
+        let mut w = Working {
+            ui: capture.ui,
+            pending: &pending,
+            asked: &asked,
+            skip: &skip,
+            inbox: &inbox,
+            typed: &mut typed,
+            after_turn: &mut after_turn,
+            mode: Some(&live),
+        };
+        let press = |code, m| Event::Key(KeyEvent::new(code, m));
+        for c in "also run ".chars() {
+            w.key(press(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        let questions = ca_agent::ask_person::read(&serde_json::json!({"questions": [
+            {"header": "Store", "question": "Which store?", "options": ["SQLite", "Postgres"]}
+        ]}))
+        .expect("questions");
+        let withdrawn = std::sync::OnceLock::new();
+        let q = ca_agent::ask_person::Asking { questions: &questions, withdrawn: &withdrawn };
+        let (reply, ()) = tokio::join!(approver.question(&q), async {
+            w.key(press(KeyCode::Char('2'), KeyModifiers::NONE));
+            assert!(!w.key(press(KeyCode::BackTab, KeyModifiers::SHIFT)), "the mode changes, the question waits on");
+            assert!(w.key(press(KeyCode::Char('c'), KeyModifiers::CONTROL)), "Ctrl+C stops the turn as ever");
+            assert!(!w.key(press(KeyCode::Tab, KeyModifiers::NONE)));
+            assert!(!w.key(press(KeyCode::Enter, KeyModifiers::NONE)));
+        });
+        let ca_agent::ask_person::Reply::Answered(said) = reply else { panic!("answered") };
+        assert_eq!(said[0].picked, ["Postgres"]);
+        assert_eq!(live.get(), Mode::AutoEdit);
+        assert!(!skip.asked(), "Tab is not taken as Skip thinking");
+        for c in "the tests".chars() {
+            w.key(press(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        w.key(press(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(*inbox.lock().expect("lock"), ["also run the tests"]);
+    }
+
     #[test]
     fn a_locked_mode_is_kept_against_shift_tab_and_mode_typed_and_the_person_is_told_why() {
         let capture = Ui::capture();
@@ -2247,6 +2316,7 @@ mod tests {
         let mut w = Working {
             ui: capture.ui,
             pending: &pending,
+            asked: &question::Asked::default(),
             skip: &skip,
             inbox: &inbox,
             typed: &mut typed,

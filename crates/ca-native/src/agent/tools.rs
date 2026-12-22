@@ -226,7 +226,7 @@ pub(super) fn list(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
 /// Tracked; the thread is read only while one of its calls waits, so a step is not followed through every item pushed.
 fn asked(ui: Ui, answer: Answer) -> Vec<(String, String)> {
     let running = ui.running.get();
-    if !answer.tools.with(|ts| ts.iter().any(|t| calls::state(t, running) == State::Waiting)) {
+    if !answer.tools.with(|ts| ts.iter().any(|t| calls::may_be_asked_for(t, running))) {
         return Vec::new();
     }
     ui.items.with(|l| {
@@ -236,6 +236,7 @@ fn asked(ui: Ui, answer: Answer) -> Vec<(String, String)> {
                 Kind::Ask { asked, answer, .. } if answer.with(Option::is_none) => {
                     asks.push((asked.tool.clone(), asked.subject.clone()))
                 }
+                Kind::Questions { .. } => asks.push((super::ask_person::TOOL.into(), String::new())),
                 Kind::Assistant(a) if a.tools == answer.tools => break,
                 _ => {}
             }
@@ -305,7 +306,7 @@ fn says(a: &Answer) -> bool {
 /// Whether an item is one the session does not keep in the thread it gives back (the agent's question, a notice of
 /// its own, a request waiting to be sent): a line goes on past it, as it would read back, where it is not there.
 fn passed_over(i: &Item) -> bool {
-    matches!(i.kind, Kind::Ask { .. } | Kind::Notice(_) | Kind::Queued { .. })
+    i.kind.asks() || matches!(i.kind, Kind::Notice(_) | Kind::Queued { .. })
 }
 
 /// The step whose line the calls of a step that says nothing at `at` would join: the step before it (past what the
@@ -708,6 +709,7 @@ fn card(
     });
     let title = create_memo(move |_| me.with(|m| (calls::title(&m.name), calls::main_argument(m))));
     let command = create_memo(move |_| me.with(|m| matches!(m.name.as_str(), "run_shell" | "run_steps")));
+    let person = create_memo(move |_| me.with(|m| m.name == super::ask_person::TOOL));
     let toggle = move || {
         opened.update(|o| {
             if !o.remove(&n) {
@@ -734,11 +736,24 @@ fn card(
         dyn_container(move || shown.get(), |o| icon(if o { "chevron-down" } else { "chevron-right" }, 14.0)),
         dyn_container(move || me.with(|m| calls::icon_of(&m.name)), |name| icon(name, 14.0)),
         label(move || title.get().0).style(move |s| s.color(t.get().fg).flex_shrink(0.0_f32)),
-        label(move || title.get().1).style(|s| {
-            s.font_family(MONO_FONT.clone()).font_size(12.0).text_ellipsis().min_width(0.0).flex_shrink(1.0_f32)
+        label(move || title.get().1).style(move |s| {
+            s.font_size(12.0)
+                .text_ellipsis()
+                .min_width(0.0)
+                .flex_shrink(1.0_f32)
+                .apply_if(!person.get(), |s| s.font_family(MONO_FONT.clone()))
         }),
         empty().style(|s| s.flex_grow(1.0_f32)),
-        label(move || status.get()).style(|s| s.flex_shrink(0.0_f32).font_size(12.0)),
+        // What the person answered may be long: it is cut like the question, but never a short one ("Skipped"): some
+        // 7 px a letter, up to 140.
+        label(move || status.get()).style(move |s| {
+            let s = s.flex_shrink(0.0_f32).font_size(12.0);
+            if !person.get() {
+                return s;
+            }
+            let least = status.with(|w| (w.chars().count() as f64 * 7.0).min(140.0));
+            s.flex_shrink(1.0_f32).min_width(least).text_ellipsis().color(t.get().fg)
+        }),
         state_icon(ui, st, tick),
         to_commands,
     ))
@@ -893,7 +908,14 @@ fn body(ui: Ui, send: Send, tool: Tool) -> AnyView {
     let heading =
         move |words: &'static str| label(move || words).style(move |s| caps(s).font_size(11.0).color(t.get().desc));
     let mut parts: Vec<AnyView> = Vec::new();
-    if calls::asked(&tool.arguments) != calls::Asked::default() {
+    let questions =
+        if tool.name == super::ask_person::TOOL { super::ask_person::written(&tool.arguments) } else { String::new() };
+    if !questions.is_empty() {
+        let words = move |s: floem::style::Style| {
+            s.line_height(1.4).color(t.get().fg).text_overflow(TextOverflow::Wrap).max_width_full()
+        };
+        parts.push(label(move || questions.clone()).style(words).into_any());
+    } else if calls::asked(&tool.arguments) != calls::Asked::default() {
         parts.push(heading("Asked with").into_any());
         parts.push(arguments(ui, &tool.name, &tool.arguments));
     }

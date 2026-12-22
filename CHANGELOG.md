@@ -27,7 +27,8 @@ Sections used:
 
 - **Questions.** The tool `ask_person` puts one to four questions, each with two to four options, and takes your own
   words too. The first face that answers counts; you can skip, and then the agent chooses and says what it assumed. It
-  is not offered in `-p`, to sub-agents, or with `agent.questions` off, and does not hold up a goal. See docs/questions.md.
+  is not offered in `-p`, to sub-agents, or with `agent.questions` off, and does not hold up a goal. See
+  docs/questions.md.
 - **Pictures without Arena.** PNG, JPEG, GIF and WebP go to a provider of your own or a local model: `/image PATH`,
   `@picture.png`, the paperclip, paste or drop. Up to 5 MB a picture, 10 pictures and 20 MB a message. A model known
   not to see pictures gets the name only, and you are told; if a provider refuses them, the message is sent once more
@@ -43,8 +44,8 @@ Sections used:
   that matches. `/context` and `doctor` list the rules.
 - **Skills in a sub-agent.** `context: fork` runs a skill in a sub-agent and brings back only its report; `agent`,
   `model` and `allowed-tools` apply to it. See docs/skills.md.
-- **Markdown in the page and VS Code**: headings, lists, tables, code, quotes and links, right-to-left text too. Raw HTML
-  stays words, and no picture is fetched.
+- **Markdown in the page and VS Code**: headings, lists, tables, code, quotes and links, right-to-left text too. Raw
+  HTML stays words, and no picture is fetched.
 
 ### :bug: Bugs fixed
 
@@ -63,7 +64,8 @@ Sections used:
 
 - Nothing here was tried on a real macOS or Windows machine, and the page's new parts were seen in the preview, not in
   VS Code itself.
-- `@file` still sends a text file that a deny rule of `read_file` names, as before; pictures and symbols keep to the rule.
+- `@file` still sends a text file that a deny rule of `read_file` names, as before; pictures and symbols keep to the
+  rule.
 
 ## v2.3.0 (2026-12-22)
 

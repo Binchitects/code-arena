@@ -403,6 +403,11 @@ pub enum Kind {
         asked: crate::agent::ask::Asked,
         answer: RwSignal<Option<String>>,
     },
+    /// The agent's questions to the person, while they wait (`ask_person`; gone from the thread once over).
+    Questions {
+        id: u64,
+        asked: crate::agent::ask_person::Asked,
+    },
     /// Where the chat was compacted: after which question, the summary the model goes on with, and whether the
     /// summary is shown.
     Compaction {
@@ -413,6 +418,11 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Whether it is one the person is asked: a call's yes, or the agent's questions.
+    pub fn asks(&self) -> bool {
+        matches!(self, Kind::Ask { .. } | Kind::Questions { .. })
+    }
+
     /// An answer, its signals made in `scope`: the window's own, which lasts, not the one current when a message is
     /// taken in (that one may go while the answer is still drawn).
     pub fn assistant(scope: Scope) -> Kind {

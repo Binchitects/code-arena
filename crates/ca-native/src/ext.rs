@@ -257,6 +257,7 @@ pub const MODULES: &[Module] = &[
     module!(agent::tools),
     module!(agent::thread),
     module!(agent::ask),
+    module!(agent::ask_person),
     module!(agent::plan_bar),
     module!(agent::checklist_bar),
     module!(agent::goal_bar),

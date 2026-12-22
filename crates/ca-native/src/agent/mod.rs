@@ -22,6 +22,7 @@ pub mod actions;
 pub mod activity;
 pub mod answer;
 pub mod ask;
+pub mod ask_person;
 pub mod attach;
 pub mod calls;
 pub mod checklist_bar;
