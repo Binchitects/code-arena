@@ -209,8 +209,13 @@ The page (`web/src`, in the browser and inside the extension's webview) handles 
 - `attach{key, name, data, mime}`, one a picture pasted in the box, dropped on it or chosen, while `state.attach.arena` or
   the optional `state.attach.pictures` is true (pictures may be attached without Arena). A line of the page is at most
   1 MiB, so a larger picture is drawn smaller first (a JPEG, at most 2048 pixels a side). Then `send{text, attachments,
-  key}`: a `refused` with that `key` puts the pictures back over the box. The `attachments` of `user`, `queued` and
+  key}`: a `refused` or a `took` with that `key` puts the pictures back over the box (`took`: the session answered by
+  itself, a command of the chat's or one nobody knows, and no question went). The `attachments` of `user`, `queued` and
   `state.messages` are shown under the question; a `thumb` is drawn only when it is a `data:` picture.
+- Answer again sends `again{q}` with no text, so the question goes as it was sent, its files too. Edit puts words and files
+  back in the box and names each file whole in `attachments` (`{id, name, size, kind}` in place of the `id`), for a session
+  started since. A stored message shows its `typed` words where the model read others. `user{late, queued}` takes the place
+  of the `queued` rows it names.
 - An answer's text is read as Markdown and built as elements: HTML in it is words, a picture in it is a link (nothing is
   fetched), a link opens only `http`, `https` and `mailto`, and one to a file of the folder asks the extension to open it.
 - `account`, `sign_in{url, user, password}`, `sign_in_code{code}`, `sign_out`, `providers`, `provider_add{name, url?,
