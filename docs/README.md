@@ -11,6 +11,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [web-fetch.md](web-fetch.md) | The `web_fetch` tool: what it reads, which addresses it refuses, how it asks |
 | [mentions.md](mentions.md) | What an `@` in a message sends (files, pictures, symbols, pages), and pictures without Arena |
 | [run-code-safe-mode.md](run-code-safe-mode.md) | What a safe `run_code` run may and may not do, per system, with its limits |
+| [acp.md](acp.md) | `code-arena acp`: Code Arena in an editor that speaks the Agent Client Protocol |
 | [app-sources.md](app-sources.md) | Using the sign-in of a provider's own app as a chat's source |
 | [chat-commands.md](chat-commands.md) | `/compact WORDS`, `/review`, exporting a session as Markdown or HTML, and rules by path |
 | [stats.md](stats.md) | The speed, time and token numbers, the live line, the Metrics view and the exports |
