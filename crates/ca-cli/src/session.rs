@@ -2219,7 +2219,12 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let (shell, _) = ca_tools::shell_for(shell_setting.as_deref());
     let agents = app.agents();
     let person = instructions::person_candidates(&app.paths.config, app.home.as_deref(), &agents);
-    let read = instructions::read_all(&person, ws.root(), ws.cwd(), &agents, window.size);
+    let mut read = instructions::read_all(&person, ws.root(), ws.cwd(), &agents, window.size);
+    let rules = ca_agent::rules::load(ws.root(), &app.paths.config, window.size);
+    for (path, what) in &rules.problems {
+        ui.say(&ui.yellow(&format!("The rule {}: {what}.", path.display())));
+    }
+    read.extend(rules.always);
     // What was cut to fit the window, said once at the start.
     let cut: Vec<String> = read
         .iter()
@@ -2347,6 +2352,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         team: None,
         apps: Default::default(),
     };
+    agent.ctx.rules = Arc::new(rules.by_path);
     agent.apps = apps_for(app, &account, store.lock().ok().as_deref(), &session);
     agent.apps.listed = listed.iter().map(|m| m.id.clone()).collect();
     // A session kept in step with Arena's chat could be driven from Arena's web, and the IDE before Arena has said

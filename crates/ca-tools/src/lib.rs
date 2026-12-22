@@ -15,6 +15,7 @@ pub mod jobs;
 pub(crate) mod outline;
 pub mod plan;
 pub mod root;
+pub mod rules;
 pub mod sandbox;
 mod search;
 mod shell;
@@ -163,6 +164,8 @@ pub struct Context {
     pub diagnostics: Option<Arc<dyn diagnostics::Diagnostics>>,
     /// What the session has read of each file: write_file replaces only a file read whole.
     pub reads: Arc<stamps::ReadStamps>,
+    /// The project's rules by path, said with the result of the call that reads or changes a file they are for.
+    pub rules: Arc<rules::Rules>,
 }
 
 /// What shows a call's progress: given the call's id, so much done, of how much when known, and its words.
@@ -210,6 +213,7 @@ impl Context {
             progress: None,
             diagnostics: None,
             reads: Arc::default(),
+            rules: Arc::default(),
         }
     }
 }

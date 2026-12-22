@@ -2816,7 +2816,7 @@ impl Agent {
                         call: calls[idx].id.clone(),
                         ..crate::keep_plan::Ran::read(&m.name, &o, changed)
                     });
-                    let words = self.post_tool(&m.name, &m.args, &o, events).await;
+                    let words = self.post_tool(&m.name, &m.args, &o, events).await + &self.rules_for(&m.args, &o);
                     self.push_result(&calls[idx], o, &words, mend::note(&m));
                 }
                 self.ctx.result_chars = budget;
@@ -2895,7 +2895,8 @@ impl Agent {
                                 crate::keep_plan::Ran::of(&m.name, &o, self.ctx.plan.checks() != checks, changed)
                             };
                             ran.push(crate::keep_plan::Ran { call: call.id.clone(), ..made });
-                            let words = self.post_tool(&m.name, &m.args, &o, events).await;
+                            let words =
+                                self.post_tool(&m.name, &m.args, &o, events).await + &self.rules_for(&m.args, &o);
                             for w in &o.wrote {
                                 if !out.wrote.contains(w) {
                                     out.wrote.push(w.clone());
@@ -3391,6 +3392,20 @@ impl Agent {
     /// kept aside and read by its start and its end. One the tool gave whole apart (a command's long output) is kept
     /// whole, and the view is of the whole, with the lines it leaves out that look like errors. The size is the
     /// tool's own: a hook's `words`, then `note`, follow what it gives.
+    /// The project's rules for the files a call read or changed, to go after its result: each once, as long as the
+    /// conversation holds it ([`ca_tools::rules`]).
+    fn rules_for(&self, args: &Value, o: &Output) -> String {
+        let rules = &self.ctx.rules;
+        if rules.list.is_empty() || o.is_error {
+            return String::new();
+        }
+        let ws = &self.ctx.workspace;
+        let named = ["path", "file_path"].iter().find_map(|k| args.get(k).and_then(Value::as_str));
+        let named = named.and_then(|p| ws.resolve(p).ok()).filter(|p| p.is_file());
+        let files: Vec<std::path::PathBuf> = o.wrote.iter().cloned().chain(named).collect();
+        rules.words_for(ws.root(), &files, |marker| crate::rules::is_said(&self.history, marker))
+    }
+
     fn push_result(&mut self, call: &ToolCall, o: Output, words: &str, note: Option<String>) {
         let most = self.ctx.result_chars;
         let full = o.whole.as_deref().unwrap_or(&o.text);

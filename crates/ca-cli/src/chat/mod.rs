@@ -1514,6 +1514,13 @@ pub(crate) async fn command(
             for (i, role, chars, start) in b.biggest {
                 ui.say(&ui.dim(&format!("    #{:<4} {role:<12}{:>8}  {start}", i + 1, t(chars))));
             }
+            let rules = ca_agent::rules::lines(&p.agent.ctx.rules, &p.agent.history);
+            if !rules.is_empty() {
+                ui.say(&ui.dim("  rules:"));
+            }
+            for l in rules {
+                ui.say(&ui.dim(&format!("    {l}")));
+            }
         }
         "/skills" if rest.starts_with("import") || rest.starts_with("export") => {
             ui.say(&skills_transfer(rest, p, app).await)

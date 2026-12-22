@@ -48,6 +48,8 @@ pub struct Report {
     pub skills: usize,
     pub agents: usize,
     pub commands: usize,
+    /// The rules found (`crate::rules`), each with when it is read.
+    pub rules: Vec<String>,
 }
 
 impl Report {
@@ -73,6 +75,9 @@ impl Report {
             self.always_on_total(),
             self.always_on.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", ")
         );
+        if !self.rules.is_empty() {
+            out.push_str(&format!("rules: {}\n", self.rules.join(", ")));
+        }
         let mut found: Vec<&Finding> = self.findings.iter().collect();
         found.sort_by(|a, b| (a.level, &a.path).cmp(&(b.level, &b.path)));
         for f in found {

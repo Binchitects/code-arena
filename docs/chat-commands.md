@@ -35,3 +35,33 @@ elsewhere. A file that is there already is not written over without `--force` (i
 
 **A session may hold secrets**: a key a command printed, a file the model read. Look through the file before you share
 it. `--trajectory` is another format, for tools: see [benchmarks](benchmarks.md).
+
+## Rules by path
+
+Markdown files in `.code-arena/rules/`, folders in it included, are rules of the project. Your own go in `rules/` in
+the config folder, beside your `ARENA.md`.
+
+```
+---
+paths:
+  - src/api/**/*.ts
+  - "*.sql"
+---
+Every handler checks the token before it reads the body.
+```
+
+- With `paths`, the model reads the rule once it has read or changed a file that matches, right after that call's
+  result, and not again while the conversation still holds it. After a compaction, or in a new session, the next match
+  brings it back.
+- Without `paths`, it is always read, as `ARENA.md` is.
+- A pattern matches the path below the project's root, with `/` on every system: `*` within a name, `**` across folders,
+  `{a,b}` for either. One with no `/` matches a name in any folder, and one that ends in `/` all that is in the folder.
+- All rules together take a share of the model's window, as the instruction files do; a rule that does not fit is cut,
+  and the model is told where to read it.
+- A link that leads out of the project is not followed.
+
+A file is brought in by the tools that name one: `read_file`, `write_file`, `edit_file` and the like. A search or a
+command that touches a file does not bring its rules in, nor does a turn a provider's app runs.
+
+`/context` lists the rules and which of them the model has read; `code-arena doctor` lists them too, with what is wrong
+in one and which match no file.
