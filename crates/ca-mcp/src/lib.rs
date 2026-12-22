@@ -6,6 +6,7 @@
 //! when it is one of [`SUPPORTED`]; a server that speaks only others (a stateless 2026 one among them) is refused,
 //! its versions named. A server's own requests are answered: `ping`, and "method not found" for the rest.
 
+mod challenge;
 mod http;
 mod media;
 mod sse;
@@ -19,12 +20,35 @@ use ca_core::Secret;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
+pub use challenge::Challenge;
 pub use media::{Media, decode_base64};
 pub use stdio::{StdioSpec, kill_all};
 
 /// Headers asked for at each request, whose values may change while the client lives (the scope a session's chat is
 /// locked to on the web).
 pub type LiveHeaders = std::sync::Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>;
+
+/// Who holds the tokens of a server that takes a sign-in: asked at each request, and told of a 401.
+#[async_trait::async_trait]
+pub trait SignIn: Send + Sync {
+    /// The token to send now, renewed first when it is about to end; none when nobody signed in.
+    async fn token(&self) -> Option<Secret>;
+    /// The server answered 401 to a request sent with `used` (none: with no token).
+    async fn refused(&self, used: Option<&Secret>, challenge: Option<&Challenge>) -> Refusal;
+}
+
+/// What comes of a 401.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refusal {
+    /// Another token: the request is sent once more with it.
+    Again(Secret),
+    /// The person has to sign in.
+    NeedsSignIn,
+    /// The sign-in could not be renewed for now (its server is out of reach), in words: tried again later.
+    Later(String),
+    /// Not a matter of signing in: the server's refusal is said as it is.
+    Other,
+}
 
 /// The newest revision Code Arena speaks: what it asks for.
 pub const LATEST: &str = "2025-11-25";
@@ -44,6 +68,9 @@ pub enum McpError {
     Net(#[from] ca_net::NetError),
     #[error("{url} refused the credentials ({status}): {message}")]
     Refused { url: String, status: u16, message: String },
+    /// The person has to sign in, `said` being the server's own words; `scope`: they did, and this needs more access.
+    #[error("{url} needs sign-in{}", if scope.is_some() { " with more access" } else { "" })]
+    NeedsSignIn { url: String, said: String, scope: Option<String> },
     #[error("{url} has no MCP endpoint (404)")]
     NotThere { url: String },
     #[error("{url} answered {status}{}", if message.is_empty() { String::new() } else { format!(": {message}") })]
@@ -262,7 +289,19 @@ impl Client {
         live: Option<LiveHeaders>,
         ca: Option<&Path>,
     ) -> Result<Self, McpError> {
-        Ok(Self::over(Box::new(http::HttpTransport::new(url, key, headers, live, ca)?)))
+        Self::http_signed(url, key, headers, live, ca, None)
+    }
+
+    /// [`http_live`](Self::http_live), the token of each request asked of `sign_in`.
+    pub fn http_signed(
+        url: &str,
+        key: Option<Secret>,
+        headers: Vec<(String, Secret)>,
+        live: Option<LiveHeaders>,
+        ca: Option<&Path>,
+        sign_in: Option<Arc<dyn SignIn>>,
+    ) -> Result<Self, McpError> {
+        Ok(Self::over(Box::new(http::HttpTransport::new(url, key, headers, live, ca)?.signed(sign_in))))
     }
 
     pub async fn stdio(spec: StdioSpec) -> Result<Self, McpError> {
