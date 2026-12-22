@@ -7,6 +7,7 @@
 # The last user message decides: "delegate" starts two sub-agents (each thinks, reads src/main.rs and reports),
 # "edit" edits src/main.rs, "run" runs `ls -la`, "plan" makes a plan, "ask" runs a command that needs an approval
 # in ask mode ("quiet ask" the same with no words before the call, and a command that runs 6 s), "guest" runs `uname -a` in the VM test-vm (vm_run: a fake VBoxManage on PATH has it ask the sign-in),
+# "which" asks the person two questions with options (ask_person),
 # "picture" runs a command that makes a picture in .code-arena/media/,
 # "python" runs a full run_code program that lists the folder through `import arena` and sums, "safe python" a safe
 # one that sums, writes its scratch folder and is refused the network,
@@ -563,6 +564,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif "edit" in text:
             ev({"content": "Changing the greeting."})
             call("edit_file", {"path": "src/main.rs", "old_string": "\"hello\"", "new_string": "\"hello, world\""})
+        elif "which" in text:
+            # The agent's own questions to the person: one to pick from, one where several may be picked.
+            ev({"content": "Two things are yours to decide."})
+            call("ask_person", {"questions": [
+                {"header": "Database", "question": "Which database should the shop keep its orders in?", "options": [
+                    {"label": "SQLite", "description": "One file beside the program: nothing to run, one writer at a time."},
+                    {"label": "Postgres", "description": "A server to run and back up; many writers."}]},
+                {"header": "Parts", "question": "Which parts come first?", "multi": True, "options": [
+                    {"label": "The API"}, {"label": "The page"}, {"label": "The import", "description": "Old orders."}]}]})
         elif "quiet ask" in text:
             # A first step of no words, only a call that waits: for the approval (ask mode), then 6 s of running.
             call("run_shell", {"command": "sleep 6; echo asked"})
