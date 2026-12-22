@@ -163,6 +163,9 @@ pub struct Context {
     pub diagnostics: Option<Arc<dyn diagnostics::Diagnostics>>,
     /// What the session has read of each file: write_file replaces only a file read whole.
     pub reads: Arc<stamps::ReadStamps>,
+    /// What reads a page the person names in a message (`@https://…`); `None` where the web is not read
+    /// (`tools.webFetch` off, a benchmark's run).
+    pub pages: Option<web::Reader>,
 }
 
 /// What shows a call's progress: given the call's id, so much done, of how much when known, and its words.
@@ -210,6 +213,7 @@ impl Context {
             progress: None,
             diagnostics: None,
             reads: Arc::default(),
+            pages: None,
         }
     }
 }
