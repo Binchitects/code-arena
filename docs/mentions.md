@@ -6,7 +6,7 @@ terminal chat, in the window and the page, and in a `-p` prompt. The message kee
 | You type | The model is sent |
 |---|---|
 | `@src/a.rs` | the file's lines, as many as its share of the window holds, then where to read on |
-| `@src/a.rs:12-30`, `@src/a.rs:12` | those lines |
+| `@src/a.rs:12-30`, `@src/a.rs:12` | those lines, with three around them |
 | `@src/` | the list of the folder |
 | `@"my notes.md"` | the same for a name with spaces |
 | `@shot.png` | the picture itself, when the file is a PNG, JPEG, GIF or WebP by its first bytes (not by its name) |
@@ -16,12 +16,14 @@ terminal chat, in the window and the page, and in a `-p` prompt. The message kee
 What cannot be sent stays as typed, and for a picture, a symbol or an address you are told why. A file or a folder of that
 very name comes first.
 
-- **Files and pictures** are held to what `read_file` may read: the folders the tools may use, and no file a deny rule of
-  `read_file` names.
+- **Files** are read in the folders the tools may use. Naming a file is your word to send it: a deny rule for `read_file`
+  does not hold back a text file you name.
+- **Pictures and symbols** are held to what `read_file` may read unasked: those folders, no file a deny rule of
+  `read_file` names, and none that may hold secrets unless a rule or the mode allows it.
 - **An address** is read only where `web_fetch` would run without asking: a rule such as `web_fetch(domain:docs.example)`
   under `permissions.allow`, or `yolo` mode. Otherwise the note names the rule. Addresses on this machine and its network
   are refused, `tools.webFetch: off` turns it off, and hooks for `web_fetch` run. A message reads three pages at most, in
-  20 seconds. An address with a bracket or a comma in it is typed in quotes: `@"https://x.example/a_(b)"`.
+  20 seconds. A goal's next turns do not send a page or a picture again that the model still has. An address with a bracket or a comma in it is typed in quotes: `@"https://x.example/a_(b)"`.
 
 In the window, `@sym:` opens a list of the project's functions and types.
 
@@ -32,10 +34,11 @@ drop or a paste in the window, `/image` in the terminal, or a mention anywhere. 
 
 - `/image PATH` adds a picture to your next message, `/image` says what waits, `/image clear` lets it go.
 - A picture may hold 5 MB. A message carries ten pictures at most, of 20 MB together. A larger one is refused with its
-  size; it is not made smaller for you.
+  size; it is not made smaller for you. You are told which pictures of a message were too many.
 - When the provider's list says that the model does not see pictures, you are told, and the model is given the name only.
   When it says nothing, the picture is sent. If the provider then refuses it, you are told, and the message is sent
   again once without it.
 - A picture counts as about a thousand tokens in the context's estimate. When older messages are summarized, their
   pictures go; the summary keeps their names.
-- The window keeps an attached picture while it runs. "Answer again" after a restart names it and does not show it.
+- "Answer again" sends the question with the pictures it had. A question sent again in new words after a restart names
+  the attached ones and does not show them: attach them again.
