@@ -80,6 +80,9 @@ pub fn reviewer(crew: &Crew, words: &str) -> Result<Crew, String> {
     crew.gateway.agent = Some(AGENT.into());
     crew.policy.force(Mode::Plan);
     crew.approver = Arc::new(NoAsking);
+    // What it may not read is no question for the person: kept with the session's, a run with nobody there would end
+    // as one that waits for their decision.
+    crew.refused = Arc::default();
     crew.say = Arc::new(|_| {});
     Ok(crew)
 }

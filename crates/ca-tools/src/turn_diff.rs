@@ -1,12 +1,26 @@
 //! What a turn changed, as a unified diff: each file its tools wrote as it was before the turn's first write of it
 //! ([`crate::checkpoints`]) against what it holds now. No git is asked, so it is there outside a repository too.
 
+use std::path::Path;
 use std::time::Duration;
 
 /// The longest text compared, in bytes; a longer file is named, not shown.
 const MOST: usize = 1024 * 1024;
+const TOO_LONG: &str = "(too long to compare here: read the file)\n";
 /// How long one file's comparing may take; past it the diff is a rougher one.
 const TIME: Duration = Duration::from_millis(500);
+
+/// [`of`] with what `file` holds now, where it is a file of a length to compare: a command may since have made it a
+/// folder or a pipe, whose reading would not end, or let it grow past what the memory holds.
+pub fn of_file(path: &str, before: Option<&[u8]>, file: &Path) -> Option<String> {
+    let head = format!("diff --git a/{path} b/{path}\n");
+    match std::fs::metadata(file) {
+        Err(_) => of(path, before, None),
+        Ok(m) if !m.is_file() => Some(format!("{head}(not a plain file now: its change is not shown)\n")),
+        Ok(m) if m.len() > MOST as u64 => Some(format!("{head}{TOO_LONG}")),
+        Ok(_) => of(path, before, std::fs::read(file).ok().as_deref()),
+    }
+}
 
 /// A file's change (`None`: it was not there, or is not there now); none when it holds what it held. A file that is
 /// not text, or too long, is a line that says so.
@@ -20,7 +34,7 @@ pub fn of(path: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> Option<Str
         return Some(format!("{head}(not a text file: its change is not shown)\n"));
     }
     if old.len().max(new.len()) > MOST {
-        return Some(format!("{head}(too long to compare here: read the file)\n"));
+        return Some(format!("{head}{TOO_LONG}"));
     }
     let (old, new) = (String::from_utf8_lossy(old), String::from_utf8_lossy(new));
     let was = before.map_or_else(|| "/dev/null".into(), |_| format!("a/{path}"));

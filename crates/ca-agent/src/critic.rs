@@ -57,10 +57,12 @@ struct Changes {
 
 impl Agent {
     /// Reviews what the turn at `seq` changed, where the person asked for that, and shows what was found. Gives what
-    /// the agent is told of it when it is to have another go.
+    /// the agent is told of it when it is to have another go: never where its answer `asks` the person something, who
+    /// has the word then.
     pub(crate) async fn review_changes(
         &mut self,
         seq: i64,
+        asks: bool,
         out: &mut TurnOutcome,
         events: &mut dyn Events,
     ) -> Option<String> {
@@ -105,6 +107,8 @@ impl Agent {
             let mut look = tokio::time::interval(LOOK);
             loop {
                 tokio::select! {
+                    // A review that ends as the limit is reached has ended.
+                    biased;
                     r = &mut work => break r.unwrap_or_else(|_| Err("it took too long".into())),
                     _ = look.tick() => {
                         if over(spent()) {
@@ -130,7 +134,7 @@ impl Agent {
             return None;
         }
         // Calls that wait for the person are theirs to answer first.
-        let hand = critic.hand_back && !done_with && self.refused.is_empty();
+        let hand = critic.hand_back && !asks && !done_with && self.refused.is_empty();
         events.notice(&format!(
             "The review found {}{}:\n{}",
             match review.findings.len() {
@@ -153,10 +157,15 @@ impl Agent {
             .into_iter()
             .filter(|(p, _)| allowed.iter().any(|a| p.starts_with(a)))
             .map(|(p, before)| (ws.display(&p), p, before))
-            .filter(|(shown, ..)| !shown.split('/').any(|part| part == ".code-arena"))
+            .filter(|(shown, ..)| !shown.split(['/', '\\']).any(|part| part.eq_ignore_ascii_case(".code-arena")))
             // What holds secrets is not sent to a second model, though the mode lets the agent itself read it.
             .filter(|(shown, ..)| !self.policy.secret_read("read_file", shown))
             .filter(|(shown, ..)| self.policy.decide("read_file", Kind::Read, shown) == Decision::Run)
+            // A command may since have put a link in its place: it is what the path leads to that would be read.
+            .filter(|(shown, ..)| {
+                ws.resolve(shown)
+                    .is_ok_and(|real| self.policy.decide("read_file", Kind::Read, &ws.display(&real)) == Decision::Run)
+            })
             .map(|(shown, path, before)| Written { path, shown, before })
             .collect()
     }
@@ -168,10 +177,9 @@ async fn compared(files: Vec<Written>) -> Option<Changes> {
         return None;
     }
     let diffs = tokio::task::spawn_blocking(move || {
-        let now = |w: &Written| std::fs::read(&w.path).ok();
         files
             .iter()
-            .filter_map(|w| ca_tools::turn_diff::of(&w.shown, w.before.as_deref(), now(w).as_deref()))
+            .filter_map(|w| ca_tools::turn_diff::of_file(&w.shown, w.before.as_deref(), &w.path))
             .collect::<Vec<String>>()
     })
     .await
@@ -202,6 +210,11 @@ fn listed(r: &Review, most: usize, chars: usize) -> String {
         said.push_str(&format!("\n({} more are not shown here.)", all.len() - n));
     }
     said
+}
+
+/// What the person is told where the agent could not have its go at the findings.
+pub(crate) fn not_answered(e: &dyn std::fmt::Display) -> String {
+    format!("What the review found was not answered ({e}): the turn ends with its work done.")
 }
 
 /// What the agent reads of the findings.

@@ -36,11 +36,13 @@ Two settings, both off until you turn them on in your own `settings.json`:
 - Its tokens and requests are the turn's. They count toward `--max-turns` and a goal's budget, and the review ends when
   one is reached. Two passes over a large change can cost more than the change did. What the agent does for findings
   handed back counts too: a limit reached there ends the run as that limit does.
-- A review that fails, or takes longer than 20 minutes, is said and changes nothing: the turn ends as it would have.
+- A review that fails, or takes longer than 20 minutes, is said and changes nothing: the turn ends as it would have. So
+  it does when the agent cannot answer findings handed back (its model away, a call cut off).
+- An answer that ends with a question to you is yours to answer: the findings are shown, and not handed back.
 - It does not run in plan mode, in a sub-agent, for a turn that ended with work left, or when you have already sent the
   next message.
 - It reads what the file tools wrote in the turn. A file changed only by a shell command is not in it, nor is one
-  outside the working folder, one that holds secrets, or Code Arena's own `.code-arena` folder. With an app as the
+  outside the working folder, one that holds secrets, a link to either, or Code Arena's own `.code-arena` folder. With an app as the
   chat's source it does not run: `/review` does.
 - A `-p` run follows the settings too, as does each turn of a `--goal` run. The findings go to standard error (to
   `notice` lines with `--output stream-json`), so standard output has the agent's answer alone. With `--max-seconds` the
