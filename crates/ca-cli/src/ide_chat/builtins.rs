@@ -261,9 +261,8 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
         return;
     }
     let route = route(&line);
-    // An answer to the question is always the chat's own; asking for one is not where the person has a `/pr`.
-    let theirs = matches!(&route, Route::Post(m) if m["type"] == "pr_start")
-        && !crate::pull_request::is_ours(&line, &ctx.p.sources);
+    let theirs = line.split_whitespace().next() == Some("/pr")
+        && matches!(&route, Route::Post(m) if !crate::ide_pr::takes(ctx.sh, m, &line, &ctx.p.sources));
     if route == Route::Leave || theirs {
         return;
     }

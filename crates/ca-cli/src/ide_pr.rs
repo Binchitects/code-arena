@@ -306,6 +306,13 @@ fn opening(work: Arc<Work>, out: broadcast::Sender<String>, id: u64, p: Proposal
     });
 }
 
+/// Whether a typed `/pr …` (as [`typed`] made it) is the chat's own. Where the person or the project has a `/pr`, only
+/// what answers one that is worked on is: the rest goes to theirs, as it did before there was one here.
+pub fn takes(sh: &Shared, m: &Value, line: &str, sources: &[ca_agent::library::Source]) -> bool {
+    let answers = kind(m) != "pr_start" && !matches!(sh.kept.of::<Work>().held().at, At::Idle);
+    answers || crate::pull_request::is_ours(line, sources)
+}
+
 /// What a line `/pr …` of the chat is, as a face's own message.
 pub fn typed(words: &str) -> Value {
     let words = words.trim();

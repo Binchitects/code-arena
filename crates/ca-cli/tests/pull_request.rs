@@ -330,3 +330,31 @@ async fn from_a_page_every_face_sees_the_question_and_the_first_answer_decides()
     until(&mut one, pr("closed")).await;
     w.kept_no_secret();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pr_command_of_the_persons_own_keeps_every_word_given_to_it() {
+    let w = World::new().await;
+    let commands = w.home().join("config/commands");
+    std::fs::create_dir_all(&commands).expect("folder");
+    std::fs::write(commands.join("pr.md"), "Mine-was-asked: $ARGUMENTS").expect("command");
+    let (_child, url) = ide(&w);
+    let mut one = page(&url).await;
+    until(&mut one, |v| v["type"] == "state").await;
+    for words in ["title of it", "stop", "dev"] {
+        say(&mut one, json!({"type": "send", "text": format!("/pr {words}")})).await;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let asked = format!("Mine-was-asked: {words}");
+        while !w
+            .model
+            .received_requests()
+            .await
+            .expect("kept")
+            .iter()
+            .any(|r| String::from_utf8_lossy(&r.body).contains(&asked))
+        {
+            assert!(Instant::now() < deadline, "{words} did not reach the model");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    assert!(w.gh.calls().is_empty());
+}
