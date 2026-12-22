@@ -2,8 +2,6 @@
 //! The person's messages and the answers are whole; a tool call is a line, its result folded under it and cut; where
 //! the earlier part was summarized for the model is marked. No folder path of the session is written.
 
-use std::collections::HashMap;
-
 use anyhow::Context as _;
 use ca_llm::{Role, ToolCall};
 use ca_session::Store;
@@ -71,18 +69,10 @@ fn cut(text: &str, most: usize, mark: &str) -> String {
 fn pieces(store: &Store, session: &str, turns: i64) -> anyhow::Result<Vec<Piece>> {
     let page = store.page(session, turns + 1, None)?;
     let details = store.details(session, 0)?;
-    let results: HashMap<&str, &str> = page
-        .messages
-        .iter()
-        .filter(|m| m.message.role == Role::Tool)
-        .filter_map(|m| Some((m.message.tool_call_id.as_deref()?, m.message.content.as_str())))
-        .collect();
-    let mut summary = store.last_compaction(session)?;
+    let mut summaries = store.compactions(session)?.into_iter().peekable();
     let mut out = Vec::new();
-    for m in &page.messages {
-        if summary.as_ref().is_some_and(|(through, _)| m.seq > *through)
-            && let Some((_, text)) = summary.take()
-        {
+    for (at, m) in page.messages.iter().enumerate() {
+        while let Some((_, text)) = summaries.next_if(|(through, _)| m.seq > *through) {
             out.push(Piece::Summary(text));
         }
         let text = m.message.content.trim_end();
@@ -98,8 +88,13 @@ fn pieces(store: &Store, session: &str, turns: i64) -> anyhow::Result<Vec<Piece>
                     out.push(Piece::Answer(text.to_string()));
                 }
                 for c in &m.message.tool_calls {
-                    let result = results
-                        .get(c.id.as_str())
+                    // Its result is among those right after the answer: a model may number its calls anew each time,
+                    // so the same id elsewhere is another call's.
+                    let result = page.messages[at + 1..]
+                        .iter()
+                        .take_while(|r| r.message.role == Role::Tool)
+                        .find(|r| r.message.tool_call_id.as_deref() == Some(c.id.as_str()))
+                        .map(|r| r.message.content.as_str())
                         .filter(|r| !r.trim().is_empty())
                         .map(|r| cut(r.trim_end(), RESULT_CHARS, "\n… (cut)"));
                     out.push(Piece::Call(c.name.clone(), subject(c), result));
@@ -108,9 +103,7 @@ fn pieces(store: &Store, session: &str, turns: i64) -> anyhow::Result<Vec<Piece>
             Role::System | Role::Tool => {}
         }
     }
-    if let Some((_, text)) = summary {
-        out.push(Piece::Summary(text));
-    }
+    out.extend(summaries.map(|(_, text)| Piece::Summary(text)));
     Ok(out)
 }
 
@@ -132,20 +125,46 @@ pub fn session(store: &Store, id: &str, format: Format) -> anyhow::Result<String
     })
 }
 
+/// The longest run of backticks in `text`.
+fn backticks(text: &str) -> usize {
+    text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+}
+
 /// `text` in a fence longer than any run of backticks in it.
 fn fenced(text: &str) -> String {
-    let (mut longest, mut run) = (0, 0);
-    for c in text.chars() {
-        run = if c == '`' { run + 1 } else { 0 };
-        longest = longest.max(run);
-    }
-    let fence = "`".repeat(longest.max(2) + 1);
+    let fence = "`".repeat(backticks(text).max(2) + 1);
     format!("{fence}text\n{text}\n{fence}")
 }
 
 /// `text` as code within a line: its own backticks do not end it.
 fn code(text: &str) -> String {
-    if text.contains('`') { format!("`` {text} ``") } else { format!("`{text}`") }
+    match backticks(text) {
+        0 => format!("`{text}`"),
+        n => {
+            let marks = "`".repeat(n + 1);
+            format!("{marks} {text} {marks}")
+        }
+    }
+}
+
+/// The fence `open` after `line`: one it opens, none where it closes it.
+fn fence_after(open: Option<String>, line: &str) -> Option<String> {
+    let marks: String = line.trim_start().chars().take_while(|c| *c == '`').collect();
+    match open {
+        // Backticks after the opening ones make it code within the line.
+        None => (marks.len() >= 3 && !line.trim_start()[marks.len()..].contains('`')).then_some(marks),
+        Some(open) if marks.len() >= open.len() && line.trim() == marks => None,
+        open => open,
+    }
+}
+
+/// The words as they were written, a fence left open closed (an answer that was stopped): what follows in the file
+/// is not its code.
+fn closed(text: &str) -> String {
+    match text.lines().fold(None, fence_after) {
+        Some(fence) => format!("{text}\n{fence}"),
+        None => text.to_string(),
+    }
 }
 
 fn pictures(n: usize) -> Option<String> {
@@ -159,7 +178,7 @@ fn markdown(title: &str, about: &str, pieces: &[Piece]) -> String {
     for p in pieces {
         match p {
             Piece::Asked(text, images) => {
-                out.push_str(&format!("## You\n\n{text}\n\n"));
+                out.push_str(&format!("## You\n\n{}\n\n", closed(text)));
                 if let Some(said) = pictures(*images) {
                     out.push_str(&format!("{said}\n\n"));
                 }
@@ -181,7 +200,7 @@ fn markdown(title: &str, about: &str, pieces: &[Piece]) -> String {
                             out.push_str(&folded("Its result", fenced(r)));
                         }
                     }
-                    Piece::Answer(text) => out.push_str(&format!("{text}\n\n")),
+                    Piece::Answer(text) => out.push_str(&format!("{}\n\n", closed(text))),
                     _ => {}
                 }
             }
@@ -220,17 +239,12 @@ fn answer_html(text: &str) -> String {
         }
     };
     for line in text.lines() {
-        let marks: String = line.trim_start().chars().take_while(|c| *c == '`').collect();
-        match &fence {
-            None if marks.len() >= 3 => {
-                flush(&mut part, false, &mut out);
-                fence = Some(marks);
-            }
-            Some(open) if marks.len() >= open.len() && line.trim() == marks => {
-                flush(&mut part, true, &mut out);
-                fence = None;
-            }
-            _ => part.push(line),
+        let code = fence.is_some();
+        fence = fence_after(fence, line);
+        if fence.is_some() == code {
+            part.push(line);
+        } else {
+            flush(&mut part, code, &mut out);
         }
     }
     flush(&mut part, fence.is_some(), &mut out);
@@ -353,6 +367,34 @@ mod tests {
         assert!(t.contains("<pre class=\"code\">let a = 1 &lt; 2;</pre>"), "{t}");
         assert!(t.contains("<summary><b>run_shell</b> <code>ls -la</code></summary>"), "{t}");
         assert!(t.contains("default-src 'none'") && t.contains("look before sharing"));
+    }
+
+    #[test]
+    fn each_call_has_its_own_result_and_each_summary_is_marked_where_it_was_made() {
+        let s = Store::in_memory().expect("store");
+        let id = s.create("/w", "m", "ask").expect("create");
+        // A model that numbers its calls from one in each turn.
+        for (n, said) in ["first-result", "second-result"].iter().enumerate() {
+            s.append(&id, &Message::user(format!("ask {n}")), true).expect("user");
+            let mut call = Message::assistant("");
+            call.tool_calls = vec![ToolCall { id: "call_1".into(), name: "list_dir".into(), arguments: "{}".into() }];
+            s.append(&id, &call, false).expect("call");
+            s.append(&id, &Message::tool("call_1", *said), false).expect("result");
+            s.append(&id, &Message::assistant(format!("done {n}")), false).expect("answer");
+            s.compact(&id, 4 * n as i64 + 3, &format!("summary {n}")).expect("compact");
+        }
+        let t = session(&s, &id, Format::Markdown).expect("markdown");
+        let order = ["ask 0", "first-result", "done 0", "summary 0", "ask 1", "second-result", "done 1", "summary 1"];
+        let at: Vec<usize> = order.iter().map(|p| t.find(p).unwrap_or_else(|| panic!("{p} in {t}"))).collect();
+        assert!(at.is_sorted(), "{t}");
+    }
+
+    #[test]
+    fn what_follows_an_answer_stopped_within_its_code_is_not_code() {
+        let pieces = [Piece::Answer("So:\n```rust\nlet a".into()), Piece::Asked("go on".into(), 0)];
+        assert!(markdown("t", "", &pieces).contains("```rust\nlet a\n```\n\n## You\n\ngo on"));
+        assert_eq!(closed("```a``` is code\n````\n```\n````"), "```a``` is code\n````\n```\n````");
+        assert_eq!(code("echo ``x`"), "``` echo ``x` ```");
     }
 
     #[test]

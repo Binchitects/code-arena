@@ -794,7 +794,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     Ok(0)
 }
 
-/// The keys of this terminal while something runs beside the prompt (a review, a skill's sub-agent).
+/// The keys of this terminal while something runs beside the prompt (a review).
 struct Keys<'a> {
     keys: &'a mut mpsc::UnboundedReceiver<Event>,
     secret: &'a Secret,
@@ -1548,8 +1548,12 @@ pub(crate) async fn command(
             }
         }
         "/export" => {
-            let store = p.store.lock().map_err(|_| anyhow::anyhow!("the sessions cannot be read just now"))?;
-            ui.say(&crate::export::in_chat(&store, &p.session, p.agent.ctx.workspace.cwd(), rest)?);
+            // A file it cannot write is said: the chat goes on.
+            let done = match p.store.lock() {
+                Ok(store) => crate::export::in_chat(&store, &p.session, p.agent.ctx.workspace.cwd(), rest),
+                Err(_) => Err(anyhow::anyhow!("The sessions cannot be read just now.")),
+            };
+            ui.say(&done.unwrap_or_else(|e| ui.red(&format!("{e:#}"))));
         }
         "/rewind" => rewind(rest, p, ui)?,
         "/web" => web(rest, p, app, ui).await?,

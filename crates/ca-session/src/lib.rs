@@ -793,6 +793,13 @@ impl Store {
             .optional()?)
     }
 
+    /// Every compaction, the earliest first: the last message each covers and its summary.
+    pub fn compactions(&self, id: &str) -> Result<Vec<(i64, String)>> {
+        let mut q = self.db.prepare("SELECT through, summary FROM compactions WHERE session = ?1 ORDER BY through")?;
+        let rows = q.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// What the model reads: the latest summary and what follows it. Reading starts at the last compaction.
     pub fn model_view(&self, id: &str) -> Result<ModelView> {
         let last = self.last_compaction(id)?;

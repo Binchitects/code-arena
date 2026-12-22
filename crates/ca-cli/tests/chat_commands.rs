@@ -163,7 +163,7 @@ async fn ctrl_c_stops_a_review_and_the_chat_goes_on() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_is_exported_from_the_chat_and_from_the_command_line_and_no_file_is_written_over() {
-    let (gateway, _seen) = model(Duration::ZERO).await;
+    let (gateway, seen) = model(Duration::ZERO).await;
     let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
     let mut chat = Chat::start(home.path(), folder.path(), &gateway, "say it");
     chat.until("the answer", |s| s.contains("Noted-by-the-model.") && s.contains("compacts"));
@@ -171,6 +171,10 @@ async fn a_session_is_exported_from_the_chat_and_from_the_command_line_and_no_fi
     chat.until("exported", |s| s.contains("Exported to told.html"));
     chat.press(b"/export told.html\r");
     chat.until("refused", |s| s.contains("is there already"));
+    // A file that could not be written ends nothing: the next message is answered.
+    let before = seen.lock().expect("seen").len();
+    chat.press(b"still here\r");
+    chat.until("the chat goes on", |_| seen.lock().expect("seen").len() > before);
     chat.pty.stop();
     let html = std::fs::read_to_string(folder.path().join("told.html")).expect("the file");
     assert!(html.contains("say it") && html.contains("Noted-by-the-model.") && !html.contains("<script"), "{html}");
