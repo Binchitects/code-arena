@@ -4,9 +4,10 @@ use ca_agent::pictures::{self, Picture};
 use ca_agent::policy::Policy;
 use ca_workspace::Workspace;
 
-/// The pictures waiting for the next message, in the order added.
+/// The pictures waiting for the next message, in the order added, and the model the person was last told does not see
+/// them.
 #[derive(Default)]
-pub struct Waiting(Vec<Picture>);
+pub struct Waiting(Vec<Picture>, Option<String>);
 
 /// A path as it is typed, pasted or dropped on a terminal: with quotes about it, or a backslash before each space.
 fn forms(path: &str) -> Vec<String> {
@@ -44,6 +45,7 @@ impl Waiting {
             path => match self.add(path, ws, policy) {
                 Err(why) => why,
                 Ok(()) if model.1 == Some(false) => {
+                    self.1 = Some(model.0.to_string());
                     format!("Added {}. {}", self.names(), ca_agent::mention_extras::blind(model.0, &self.names()))
                 }
                 Ok(()) => format!("With your next message: {}.", self.names()),
@@ -78,9 +80,13 @@ impl Waiting {
         self.0.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
     }
 
-    /// What goes with the message sent now; none waits after it.
-    pub fn take(&mut self, sees: Option<bool>) -> ca_agent::Attached {
-        pictures::attached(&std::mem::take(&mut self.0), sees, &[])
+    /// What goes with the message sent now; none waits after it. What is said first, when the model chosen since they
+    /// were added does not see them.
+    pub fn take(&mut self, (model, sees): (&str, Option<bool>)) -> (ca_agent::Attached, Option<String>) {
+        let told = self.1.take().is_some_and(|m| m == model);
+        let said = (sees == Some(false) && !self.0.is_empty() && !told)
+            .then(|| ca_agent::mention_extras::blind(model, &self.names()));
+        (pictures::attached(&std::mem::take(&mut self.0), sees, &[]), said)
     }
 }
 
@@ -109,10 +115,16 @@ mod tests {
         assert!(say("/image notes.txt", None).expect("said").contains("is not a png, jpeg, gif or webp picture"));
         assert_eq!(say("/image gone.png", None).as_deref(), Some("There is no file gone.png."));
         assert!(say("/image", None).expect("said").contains("my shot.png. /image clear"));
-        assert_eq!(w.take(None).images.len(), 1);
-        assert_eq!(w.take(None), ca_agent::Attached::default());
+        assert_eq!(w.take(("m", None)).0.images.len(), 1);
+        assert_eq!(w.take(("m", None)), (ca_agent::Attached::default(), None));
         w.command("/image my shot.png", &ws, &policy, ("m", None));
         w.command("/image clear", &ws, &policy, ("m", None));
-        assert!(w.take(None).images.is_empty());
+        assert!(w.take(("m", None)).0.images.is_empty());
+        // Told once of a model that does not see: as it is added, or as it is sent to one chosen since.
+        w.command("/image my shot.png", &ws, &policy, ("blind", Some(false)));
+        assert_eq!(w.take(("blind", Some(false))).1, None);
+        w.command("/image my shot.png", &ws, &policy, ("m", None));
+        let (sent, said) = w.take(("blind", Some(false)));
+        assert!(sent.images.is_empty() && said.expect("said").contains("blind does not see pictures"));
     }
 }

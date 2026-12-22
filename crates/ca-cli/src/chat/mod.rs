@@ -567,6 +567,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         } else {
             line
         };
+        let with_output = shell_output.is_some();
         let message = match shell_output.take() {
             Some(s) => format!("{s}\n\n{line}"),
             None => line.clone(),
@@ -596,7 +597,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         let live = p.agent.policy.live().cloned();
         // A plan's review, a goal's next turn, a job's end: the session's own turn begins with what the plan has open.
         p.agent.by_itself = carry_on;
-        p.agent.persons_part = session::persons_part(&mut p.said_words, &p.goals.get(), &line, carry_on);
+        // What a command of theirs printed before the message is not their words: its mentions are not read.
+        p.agent.persons_part = session::persons_part(&mut p.said_words, &p.goals.get(), &line, carry_on)
+            .or_else(|| with_output.then(|| line.clone()));
         // sudo's password is asked here, of the person at this terminal (the session may be another since the last).
         p.agent.ctx.root_password = Some(password.clone());
         if let Ok(mut c) = p.crew.lock()
@@ -605,7 +608,11 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             crew.ctx.root_password = Some(password.clone());
         }
         if !carry_on {
-            p.agent.attached = pictures.take(p.agent.gateway.sees_pictures(&p.agent.model));
+            let (attached, said) = pictures.take((&p.agent.model, p.agent.gateway.sees_pictures(&p.agent.model)));
+            p.agent.attached = attached;
+            if let Some(said) = said {
+                ui.say(&said);
+            }
         }
         let result = {
             let turn = p.agent.turn(&message, &mut progress);
