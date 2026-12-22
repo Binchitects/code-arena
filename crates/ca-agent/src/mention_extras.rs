@@ -401,11 +401,11 @@ mod tests {
     #[test]
     fn a_page_cut_to_its_share_keeps_the_words_of_a_hook_after_its_end() {
         let page =
-            format!("[web_fetch] x\n--- begin web content ---\n{}\n--- end web content ---", "word ".repeat(2_000));
+            format!("[web_fetch] x\n--- begin outside content ---\n{}\n--- end web content ---", "word ".repeat(2_000));
         let hook = "\n(A hook of the person's adds: mind the date)";
         let sent = fitted("https://x.example", &page, hook, 2_000).expect("a part of it");
         assert!(sent.len() <= 2_000 && sent.ends_with(hook), "{sent}");
-        assert_eq!(sent.matches("--- end web content ---").count(), 1);
+        assert_eq!(sent.matches("--- end outside content ---").count(), 1);
         assert!(sent.contains(" of 10000 characters;"), "the page's own are counted: {sent}");
         assert!(fitted("https://x.example", &page, &hook.repeat(60), 2_000).is_none());
     }

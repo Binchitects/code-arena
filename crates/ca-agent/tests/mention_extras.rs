@@ -50,7 +50,9 @@ impl Tool for Pages {
             std::future::pending::<()>().await;
         }
         let page = "words of the page ".repeat(if url.contains("long") { 10_000 } else { 1 });
-        Output::ok(format!("[web_fetch] data from the web\n--- begin web content ---\n{page}\n--- end web content ---"))
+        Output::ok(format!(
+            "[web_fetch] data from the web\n--- begin outside content ---\n{page}\n--- end web content ---"
+        ))
     }
 }
 
@@ -155,7 +157,7 @@ async fn a_page_named_is_read_where_a_rule_or_the_mode_lets_web_fetch_read_it() 
     let (notes, sent, read) = with_pages("Read @https://docs.example/a?b=1.", Mode::Ask, allow, large()).await;
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(read, ["https://docs.example/a?b=1"]);
-    assert!(sent.contains("--- begin web content ---\nwords of the page"), "marked as the tool marks it: {sent}");
+    assert!(sent.contains("--- begin outside content ---\nwords of the page"), "marked as the tool marks it: {sent}");
     let (_, sent, read) = with_pages("@HTTP://x.example/", Mode::Yolo, json!({}), large()).await;
     assert!(read.len() == 1 && sent.contains("words of the page"));
 }
@@ -185,7 +187,7 @@ async fn a_message_reads_three_pages_at_most_and_a_long_one_is_cut_to_its_share_
     let (_, sent, _) = with_pages("@https://long.example", Mode::Yolo, json!({}), small()).await;
     let share = small().mention_chars().0;
     assert!(sent.len() <= share + "@https://long.example\n\n".len(), "{} of {share}", sent.len());
-    assert!(sent.contains("--- end web content ---\n(Cut to fit: "), "{sent}");
+    assert!(sent.contains("--- end outside content ---\n(Cut to fit: "), "{sent}");
 }
 
 #[tokio::test]
