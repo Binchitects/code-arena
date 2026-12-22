@@ -646,13 +646,25 @@ impl Agent {
         };
         let mentioned = crate::mentions::attach_from(text, from, &self.ctx.workspace, self.window.mention_chars());
         let words = mentioned + &attached.section;
+        // Skills the person typed `/NAME` for that run in a sub-agent: the turn begins with those calls. Where it
+        // cannot make them (an app's turn, a session with no skill tool) their instructions are in the message.
+        let mut forks = self.skill_record.as_ref().map(|r| r.asked_in(&words)).unwrap_or_default();
+        let providers = self.gateway.providers().map(|p| p.name.as_str());
+        let of_app = self.apps.source(&self.model, providers).is_some();
+        let words = if !forks.is_empty() && (of_app || !(self.load("skill") || self.tool("skill").is_some())) {
+            std::mem::take(&mut forks).iter().fold(words, |w, f| {
+                self.skill_record.as_ref().map(|r| r.take_asked(&f.name));
+                w.replacen(&f.said, &f.inline, 1)
+            })
+        } else {
+            words
+        };
         let mut asked = Message::user(words.clone());
         let pictures = !attached.images.is_empty();
         asked.images = attached.images;
         let seq = self.add(asked, true).unwrap_or(self.history.len() as i64);
         // A model that names a provider's app: the turn is the app's (its tools, its loop), its asks the session's.
-        let providers = self.gateway.providers().map(|p| p.name.as_str());
-        if self.apps.source(&self.model, providers).is_some() {
+        if of_app {
             if pictures {
                 events.notice("The pictures of this message are not given to the app: its words are.");
             }
@@ -742,6 +754,31 @@ impl Agent {
         self.skip.reset();
         self.refused.clear();
         let plan_at_start = self.ctx.plan.get();
+        if !forks.is_empty() {
+            let mut calls: Vec<ToolCall> = forks
+                .iter()
+                .map(|f| ToolCall {
+                    id: "skill1".into(),
+                    name: "skill".into(),
+                    arguments: serde_json::json!({"name": f.name, "args": f.args}).to_string(),
+                })
+                .collect();
+            own_ids(&self.history, &mut self.call_ids, &mut calls);
+            let mut first = Message::assistant("");
+            first.tool_calls.clone_from(&calls);
+            self.add(first, false);
+            out.tool_calls += calls.len();
+            let ran = self.run_calls(&calls, events, &mut out).await;
+            // One a hook stopped is not the model's to load later.
+            for f in &forks {
+                self.skill_record.as_ref().map(|r| r.take_asked(&f.name));
+            }
+            writes += ran.iter().filter(|r| r.wrote).count();
+            keep.step(&ran);
+            for r in &ran {
+                tracker.call(&r.name, &r.paths);
+            }
+        }
         loop {
             // A turn on a goal takes no more steps than its budget has left: it ends here, and the goal says so.
             if self.step_budget.is_some_and(|b| out.steps >= b) {
@@ -2921,6 +2958,9 @@ impl Agent {
         permission: Option<&str>,
         events: &mut dyn Events,
     ) -> Result<(), String> {
+        if let Some(why) = self.tool(said.name).and_then(|t| t.refuses(said.subject)) {
+            return Err(why);
+        }
         // Watched from before it is decided, so that no change of the mode is missed while it waits.
         let changes = self.policy.live().map(|l| l.watch());
         // A command run as root asks every time: a hook may refuse it, never spare the question (nor a trusted

@@ -25,8 +25,8 @@ fn unknown_idle_and_wrong_keys_are_said_and_the_known_ones_are_not() {
     let said = say(d.path());
     let has = |part: &str| said.iter().any(|w| w.contains(part));
     assert!(has("`colour:` is not a key"), "{said:?}");
-    assert!(has("`allowed-tools:` is read and kept, but has no effect yet"), "{said:?}");
-    assert!(has("`model:` is read and kept, but has no effect yet"), "{said:?}");
+    assert!(has("`allowed-tools:` has an effect only with `context: fork`"), "{said:?}");
+    assert!(has("`model:` has an effect only with `context: fork`"), "{said:?}");
     assert!(has("`context:` is \"sideways\""), "{said:?}");
     assert!(has("`disable-model-invocation:` is \"maybe\""), "{said:?}");
     assert!(has("parameter \"a\" is declared twice"), "{said:?}");

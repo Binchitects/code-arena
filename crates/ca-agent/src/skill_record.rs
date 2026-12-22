@@ -33,12 +33,55 @@ pub struct Invoked {
 pub struct SkillRecord {
     list: Arc<Mutex<Vec<Invoked>>>,
     usage: Option<PathBuf>,
+    /// Skills with `context: fork` the person typed `/NAME` for, not run yet: the turn that has the message runs them.
+    asked: Arc<Mutex<Vec<Asked>>>,
+}
+
+/// A forked skill the person asked for by `/NAME words`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    pub name: String,
+    pub args: String,
+    /// What the message says of it, and its instructions whole, for a turn that can start no sub-agent.
+    pub said: String,
+    pub inline: String,
 }
 
 impl SkillRecord {
+    /// The person asked for a forked skill (the last few are kept: a message that was never sent leaves its own).
+    pub fn ask(&self, a: Asked) {
+        if let Ok(mut l) = self.asked.lock() {
+            l.push(a);
+            let extra = l.len().saturating_sub(16);
+            l.drain(..extra);
+        }
+    }
+
+    /// The forked skills the message `text` asks for.
+    pub fn asked_in(&self, text: &str) -> Vec<Asked> {
+        let all = self.asked.lock().map(|l| l.clone()).unwrap_or_default();
+        all.into_iter().filter(|a| text.contains(&a.said)).collect()
+    }
+
+    /// Takes away what was asked of the skill `name`: whether the person had asked for it.
+    pub fn take_asked(&self, name: &str) -> bool {
+        self.asked.lock().is_ok_and(|mut l| {
+            let before = l.len();
+            l.retain(|a| a.name != name);
+            l.len() < before
+        })
+    }
+
+    /// Counts a use of `name` at `now` without keeping its instructions: a forked skill's stay in its sub-agent.
+    pub fn count(&self, name: &str, now: i64) {
+        if let Some(p) = &self.usage {
+            bump_usage(p, name, now);
+        }
+    }
+
     /// A record whose uses are also counted in `<data>/skills-usage.json`.
     pub fn counting_in(data_dir: &Path) -> Self {
-        Self { list: Arc::default(), usage: Some(usage_path(data_dir)) }
+        Self { usage: Some(usage_path(data_dir)), ..Self::default() }
     }
 
     /// Notes that `name` was loaded with `body` at `now`; a skill loaded again takes the newest place.
@@ -50,9 +93,7 @@ impl SkillRecord {
             let extra = l.len().saturating_sub(MOST_KEPT);
             l.drain(..extra);
         }
-        if let Some(p) = &self.usage {
-            bump_usage(p, name, now);
-        }
+        self.count(name, now);
     }
 
     /// The invoked skills, oldest first.

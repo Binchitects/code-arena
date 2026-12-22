@@ -103,6 +103,11 @@ impl Owner {
         }
     }
 
+    /// The session's own agent, and not a sub-agent or work apart.
+    pub fn is_session(&self) -> bool {
+        matches!(self, Owner::Session(_))
+    }
+
     /// The owner of a sub-agent this one starts: the turn at work, or the same work apart.
     pub fn within(&self) -> Owner {
         match self {
@@ -236,6 +241,11 @@ pub trait Tool: Send + Sync {
     /// The tool as it is defined, when this one is it with the person's settings applied (Configure Tools); none
     /// for a tool as it is defined.
     fn own(&self) -> Option<Arc<dyn Tool>> {
+        None
+    }
+    /// Why a call for `subject` is refused before anyone is asked, whatever the mode and the rules say (a skill's
+    /// `allowed-tools`); none for a tool that is not narrowed.
+    fn refuses(&self, _subject: &str) -> Option<String> {
         None
     }
     /// The arguments a call runs with, from the model's: the person's fixed ones and defaults put in. Asked before

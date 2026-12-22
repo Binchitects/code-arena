@@ -336,3 +336,33 @@ async fn the_editors_lists_answer_without_the_pages_hello_and_the_state_says_the
     driver.say(json!({"type": "quit"}));
     driver.until(|v| v["type"] == "bye");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_skill_with_context_fork_begins_the_turn_with_its_sub_agent() {
+    let (home, folder) = home_and_folder();
+    let at = home.path().join("config/skills/look");
+    std::fs::create_dir_all(&at).expect("skill");
+    std::fs::write(at.join("SKILL.md"), "---\nname: look\ndescription: Looks\ncontext: fork\n---\nTHE-STEPS.\n")
+        .expect("skill");
+    let gw = gateway().await;
+    let mut driver = start(home.path(), folder.path(), &gw.uri(), &["--mode", "yolo"]);
+    driver.begun();
+    driver.say(json!({"type": "send", "text": "/look"}));
+    let user = driver.until(|v| v["type"] == "user");
+    assert_eq!((user["text"].as_str(), user["skill"].as_str()), (Some("/look"), Some("look")), "{user}");
+    let end = driver.until(|v| v["type"] == "tool_end").to_string();
+    assert!(end.contains("reports (the skill look, 2 steps)") && !end.contains("THE-STEPS"), "{end}");
+    driver.until(|v| v["type"] == "turn_end");
+    let asked: Vec<String> = gw
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| r.url.path() == "/v1/chat/completions")
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert!(asked[0].contains("THE-STEPS."), "the sub-agent is asked first: {}", asked[0]);
+    assert!(!asked.iter().any(|a| a.contains("THE-STEPS") && !a.contains("# You are a sub-agent")));
+    driver.say(json!({"type": "quit"}));
+    driver.until(|v| v["type"] == "bye");
+}

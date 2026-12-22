@@ -2468,7 +2468,10 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // What the session's store gives the model: results kept aside, and the session's own messages.
     agent.tools.extend(crate::session_tools::tools(store.clone(), session.clone(), folder.clone()));
     agent.skill_record = Some(skill_record.clone());
-    agent.tools.push(ca_agent::library::skill_tool_recording(sources.clone(), skill_record.clone()));
+    // Sub-agents: the task tool, starting from the session as it is at each turn; a skill may run in one too.
+    let crew: Arc<Mutex<Option<ca_agent::task::Crew>>> = Arc::new(Mutex::new(None));
+    let tasks = Arc::new(ca_agent::task::TaskTool::new(crew.clone()));
+    agent.tools.push(ca_agent::library::skill_tool_recording(sources.clone(), skill_record.clone(), tasks.clone()));
     let project_memory = app.settings.bool(&schema::PROJECT_MEMORY);
     if !crate::bench::on() {
         agent.tools.extend(
@@ -2552,9 +2555,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         goals.persist(Some(agent.gateway.retry_delay));
     }
     agent.tools.push(Arc::new(ca_agent::goal::GoalCheckTool { book: goals.clone() }));
-    // Sub-agents: the task tool, starting from the session as it is at each turn.
-    let crew: Arc<Mutex<Option<ca_agent::task::Crew>>> = Arc::new(Mutex::new(None));
-    agent.tools.push(Arc::new(ca_agent::task::TaskTool::new(crew.clone())));
+    agent.tools.push(tasks);
     agent.tools.push(Arc::new(ca_agent::steps::RunSteps::new(crew.clone())));
     safe_code(&mut agent, app);
     agent.tools.push(Arc::new(agent.safe_code.tool()));

@@ -193,3 +193,45 @@ async fn a_session_is_exported_from_the_chat_and_from_the_command_line_and_no_fi
     assert!(!out(&["--html", "--out", &file]).status.success(), "it is there already");
     assert!(out(&["--html", "--out", &file, "--force"]).status.success());
 }
+
+/// The sub-agent was asked first, with the skill's words, and the session's agent read its report and not them.
+fn forked(seen: &Mutex<Vec<Value>>) {
+    let asked: Vec<String> = seen.lock().expect("seen").iter().map(Value::to_string).collect();
+    assert_eq!(asked.len(), 2, "the sub-agent, then the session's agent");
+    assert!(asked[0].contains("# You are a sub-agent") && asked[0].contains("THE-STEPS for it"), "{}", asked[0]);
+    assert!(asked[1].contains("reports (the skill look, ") && !asked[1].contains("THE-STEPS"), "{}", asked[1]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_skill_with_context_fork_runs_in_a_sub_agent_in_the_chat_and_in_a_run_with_no_chat() {
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let at = home.path().join("config/skills/look");
+    std::fs::create_dir_all(&at).expect("skill");
+    std::fs::write(at.join("SKILL.md"), "---\nname: look\ndescription: Looks\ncontext: fork\n---\nTHE-STEPS for $1.\n")
+        .expect("skill");
+    let (gateway, seen) = model(Duration::ZERO).await;
+    let mut chat = Chat::start(home.path(), folder.path(), &gateway, "/look it");
+    chat.until("the answer", |s| s.contains("Noted-by-the-model.") && s.contains("compacts"));
+    chat.pty.stop();
+    forked(&seen);
+
+    let (gateway, seen) = model(Duration::ZERO).await;
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_code-arena"))
+        .env("CODE_ARENA_HOME", home.path())
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .env("ARENA_URL", "http://127.0.0.1:9")
+        .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_PROJECT", "p-test")
+        .env("ARENA_GATEWAY_URL", gateway.uri())
+        .env("ARENA_MODEL", "qwen")
+        .env_remove("ARENA_MCP_URL")
+        .env_remove("CODE_ARENA_MODE")
+        .arg("-C")
+        .arg(folder.path())
+        .args(["-p", "/look it"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("runs");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    forked(&seen);
+}

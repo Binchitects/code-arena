@@ -268,7 +268,10 @@ pub const SKILL_KEYS: &[&str] = &[
 ];
 
 /// Of those, the keys that are read and kept but do nothing yet.
-pub const SKILL_KEYS_WITHOUT_EFFECT: &[&str] = &["allowed-tools", "model", "context", "agent", "paths"];
+pub const SKILL_KEYS_WITHOUT_EFFECT: &[&str] = &["paths"];
+
+/// The keys that say how a skill's sub-agent runs: they do nothing without `context: fork`.
+const FORK_KEYS: &[&str] = &["allowed-tools", "model", "agent"];
 
 /// What is wrong or idle in a skill's front matter keys and values.
 pub fn skill_key_findings(text: &str, fm: &BTreeMap<String, String>) -> Vec<String> {
@@ -282,6 +285,8 @@ pub fn skill_key_findings(text: &str, fm: &BTreeMap<String, String>) -> Vec<Stri
             out.push(format!("`{k}:` is not a key a skill has: it is ignored"));
         } else if SKILL_KEYS_WITHOUT_EFFECT.contains(&k.as_str()) {
             out.push(format!("`{k}:` is read and kept, but has no effect yet"));
+        } else if FORK_KEYS.contains(&k.as_str()) && fm.get("context").is_none_or(|c| c.trim() != "fork") {
+            out.push(format!("`{k}:` has an effect only with `context: fork`"));
         }
         seen.push(k);
     }

@@ -117,7 +117,9 @@ pub fn load(root: &Path, config_dir: &Path, window: u64) -> Found {
             };
             let (rule, bad) = Rule::new(shown, text, globs_of(paths));
             if rule.is_none() {
-                found.problems.push((file.clone(), "`paths:` has no pattern that can be read: it is never said".into()));
+                found
+                    .problems
+                    .push((file.clone(), "`paths:` has no pattern that can be read: it is never said".into()));
             }
             found.problems.extend(bad.into_iter().map(|b| (file.clone(), b)));
             found.by_path.list.extend(rule);
@@ -186,7 +188,11 @@ mod tests {
         let d = tempfile::tempdir().expect("temp");
         let (root, config) = (d.path().join("repo"), d.path().join("config"));
         write(&root, ".code-arena/rules/all.md", "Say what you ran.\n<!-- a note to us -->\n");
-        write(&root, ".code-arena/rules/web/api.md", "---\r\npaths:\r\n  - \"src/**/*.{ts,tsx}\"\r\n  - docs/\r\n---\r\nCheck the token.\r\n");
+        write(
+            &root,
+            ".code-arena/rules/web/api.md",
+            "---\r\npaths:\r\n  - \"src/**/*.{ts,tsx}\"\r\n  - docs/\r\n---\r\nCheck the token.\r\n",
+        );
         write(&root, ".code-arena/rules/inline.md", "---\npaths: [\"a/*.rs\", b/*.rs]\n---\nTwo.\n");
         write(&root, ".code-arena/rules/notes.txt", "not a rule");
         write(&config, "rules/mine.md", "Be brief.");

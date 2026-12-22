@@ -207,6 +207,26 @@ impl Drop for Ending {
     }
 }
 
+/// A skill run as a sub-agent's task (`context: fork` in its front matter).
+pub struct Fork<'a> {
+    pub skill: &'a str,
+    /// The sub-agent it runs in (none: a general one), and the model it names, which wins over the agent's.
+    pub agent: Option<&'a str>,
+    pub model: Option<&'a str>,
+    /// Its `allowed-tools`: what it may use of the tools the sub-agent has (empty: all of them).
+    pub allowed: &'a [String],
+}
+
+/// A sub-agent's work, as `task` or a skill asks for it.
+struct Job<'a> {
+    def: Option<crate::library::SubAgent>,
+    name: String,
+    description: String,
+    prompt: String,
+    model: Option<String>,
+    skill: Option<(&'a str, &'a [String])>,
+}
+
 pub struct TaskTool {
     pub crew: Arc<Mutex<Option<Crew>>>,
     pub at_once: Arc<tokio::sync::Semaphore>,
@@ -225,6 +245,128 @@ impl TaskTool {
         self.persons_words = true;
         self
     }
+
+    /// The sub-agent named `n`, read as the call starts (once per call, not per definition): an agent written since
+    /// the crew was made can be started.
+    fn agent_named(crew: &Crew, n: &str) -> Result<crate::library::SubAgent, Output> {
+        let lib = crate::library::load(&crew.sources);
+        match lib.agents.iter().find(|a| a.name == n) {
+            Some(a) => Ok(a.clone()),
+            None if n == EXPLORE => Ok(explore_def()),
+            None if n == VERIFY => Ok(built_in(VERIFY, VERIFY_DESCRIPTION)),
+            None => {
+                let mut names: Vec<&str> = lib.agents.iter().map(|a| a.name.as_str()).collect();
+                names.insert(0, EXPLORE);
+                if crew.team.is_some() {
+                    names.insert(1, VERIFY);
+                }
+                Err(Output::error(format!(
+                    "There is no sub-agent {n} (there are: {}). Leave out agent for a general one.",
+                    names.join(", ")
+                )))
+            }
+        }
+    }
+
+    /// Runs a skill as a sub-agent's task: `prompt` is its instructions, filled, and its report is the result. `None`
+    /// where the session starts no sub-agents (a run without them, `task` turned off): the skill is followed inline.
+    pub async fn fork(&self, f: Fork<'_>, prompt: String, ctx: &Context) -> Option<Output> {
+        let crew = self.crew.lock().ok().and_then(|c| c.clone())?;
+        let listed = crew.tools.iter().chain(&crew.deferred).any(|t| t.def().name == "task");
+        if !listed || crew.policy.tool_limit().is_some_and(|l| !crate::policy::tool_listed(l, "task")) {
+            return None;
+        }
+        let def = match f.agent.map(|n| Self::agent_named(&crew, n)).transpose() {
+            Ok(def) => def,
+            Err(o) => return Some(o),
+        };
+        let job = Job {
+            name: def.as_ref().map_or_else(|| "sub-agent".into(), |d| d.name.clone()),
+            def,
+            description: format!("the skill {}", f.skill),
+            prompt,
+            model: f.model.map(str::to_string),
+            skill: Some((f.skill, f.allowed)),
+        };
+        Some(self.work(crew, job, ctx).await)
+    }
+}
+
+/// A tool of a forked skill whose `allowed-tools` names it with a pattern (`run_shell(git log*)`): what does not
+/// match is refused before anyone is asked. What matches asks as it always did: a skill gives no permission.
+struct Narrowed {
+    tool: Arc<dyn Tool>,
+    /// Passes a call its rules allow, and nothing else.
+    gate: Policy,
+    why: String,
+}
+
+#[async_trait::async_trait]
+impl Tool for Narrowed {
+    fn def(&self) -> ToolDef {
+        self.tool.def()
+    }
+    fn kind(&self) -> Kind {
+        self.tool.kind()
+    }
+    fn subject(&self, args: &Value) -> String {
+        self.tool.subject(args)
+    }
+    async fn run(&self, args: Value, ctx: &Context) -> Output {
+        self.tool.run(args, ctx).await
+    }
+    fn group(&self) -> String {
+        self.tool.group()
+    }
+    fn arena_tool(&self) -> Option<String> {
+        self.tool.arena_tool()
+    }
+    fn own(&self) -> Option<Arc<dyn Tool>> {
+        self.tool.own()
+    }
+    fn given(&self, args: Value) -> Value {
+        self.tool.given(args)
+    }
+    fn refuses(&self, subject: &str) -> Option<String> {
+        // Asked as of a command, since the gate lets every read pass.
+        let passes = self.gate.decide(&self.tool.def().name, Kind::Shell, subject) == crate::policy::Decision::Run;
+        (!passes).then(|| self.why.clone())
+    }
+}
+
+/// `list` with only the tools `allowed` names, each held to its patterns where it has some. Never one more than
+/// `list` has.
+fn narrowed(list: Vec<Arc<dyn Tool>>, skill: &str, allowed: &[String]) -> Vec<Arc<dyn Tool>> {
+    let readable: Vec<&String> = allowed.iter().filter(|a| crate::policy::Rule::parse(a).is_some()).collect();
+    list.into_iter()
+        .filter_map(|tool| {
+            let name = tool.def().name;
+            let own: Vec<&String> = readable
+                .iter()
+                .copied()
+                .filter(|a| {
+                    let named = a.split('(').next().unwrap_or(a).trim().to_string();
+                    crate::policy::tool_listed(&[named], &name)
+                })
+                .collect();
+            if own.is_empty() {
+                return None;
+            }
+            if own.iter().any(|a| !a.contains('(')) {
+                return Some(tool);
+            }
+            let mut rules = crate::policy::Rules::default();
+            for a in &own {
+                rules.allow(a);
+            }
+            let said: Vec<&str> = own.iter().map(|a| a.as_str()).collect();
+            Some(Arc::new(Narrowed {
+                tool,
+                gate: Policy::new(crate::policy::Mode::Ask, rules),
+                why: format!("the skill {skill} allows only {} of it", said.join(", ")),
+            }) as Arc<dyn Tool>)
+        })
+        .collect()
 }
 
 /// A sub-agent's steps, shown to the person as lines of their own and told to the watcher.
@@ -448,7 +590,6 @@ impl Tool for TaskTool {
         }
     }
     async fn run(&self, args: Value, ctx: &Context) -> Output {
-        let answers = ctx_call(ctx);
         let Some(crew) = self.crew.lock().ok().and_then(|c| c.clone()) else {
             return Output::error("Sub-agents are not set up in this run.");
         };
@@ -457,30 +598,31 @@ impl Tool for TaskTool {
         if prompt.is_empty() {
             return Output::error("Give the sub-agent its task in prompt: it does not see this conversation.");
         }
-        // Read as the call starts (once per call, not per definition): an agent written since the crew was made
-        // can be started.
-        let lib = crate::library::load(&crew.sources);
-        let def = match args.get("agent").and_then(Value::as_str).filter(|n| !n.is_empty()) {
-            Some(n) => match lib.agents.iter().find(|a| a.name == n) {
-                Some(a) => Some(a.clone()),
-                None if n == EXPLORE => Some(explore_def()),
-                None if n == VERIFY => Some(built_in(VERIFY, VERIFY_DESCRIPTION)),
-                None => {
-                    let mut names: Vec<&str> = lib.agents.iter().map(|a| a.name.as_str()).collect();
-                    names.insert(0, EXPLORE);
-                    if crew.team.is_some() {
-                        names.insert(1, VERIFY);
-                    }
-                    return Output::error(format!(
-                        "There is no sub-agent {n}{}. Leave out agent for a general one.",
-                        if names.is_empty() { String::new() } else { format!(" (there are: {})", names.join(", ")) }
-                    ));
-                }
-            },
-            None => None,
+        let named = args.get("agent").and_then(Value::as_str).filter(|n| !n.is_empty());
+        let def = match named.map(|n| Self::agent_named(&crew, n)).transpose() {
+            Ok(def) => def,
+            Err(o) => return o,
         };
         let name = def.as_ref().map(|d| d.name.clone()).unwrap_or_else(|| "sub-agent".into());
-        let (tools, deferred) = (sub_tools(&crew.tools, def.as_ref()), sub_tools(&crew.deferred, def.as_ref()));
+        self.work(crew, Job { def, name, description, prompt, model: None, skill: None }, ctx).await
+    }
+}
+
+impl TaskTool {
+    /// Runs one sub-agent to its report.
+    async fn work(&self, crew: Crew, job: Job<'_>, ctx: &Context) -> Output {
+        let answers = ctx_call(ctx);
+        let Job { def, name, description, prompt, model, skill } = job;
+        let (mut tools, mut deferred) = (sub_tools(&crew.tools, def.as_ref()), sub_tools(&crew.deferred, def.as_ref()));
+        if let Some((skill, allowed)) = skill.filter(|(_, a)| !a.is_empty()) {
+            (tools, deferred) = (narrowed(tools, skill, allowed), narrowed(deferred, skill, allowed));
+            if tools.is_empty() && deferred.is_empty() {
+                return Output::error(format!(
+                    "The skill {skill} did not run: none of its allowed-tools ({}) is one {name} has. Tell the person.",
+                    allowed.join(", ")
+                ));
+            }
+        }
         let edits = tools.iter().chain(deferred.iter()).any(|t| t.kind() != Kind::Read);
         // Team mode starts no more than its cap for the message.
         if let Some(team) = &crew.team
@@ -527,7 +669,8 @@ impl Tool for TaskTool {
             (now.unwrap_or(0) as u32 ^ std::process::id()) & 0xff_ffff
         });
         gateway.agent = Some(format!("{kind}-{:06x}-{}", *RUN, NUMBER.fetch_add(1, Ordering::Relaxed)));
-        let named = def.as_ref().and_then(|d| d.model.clone()).filter(|m| !m.is_empty() && m != "inherit");
+        let model_of = |m: Option<String>| m.filter(|m| !m.is_empty() && m != "inherit");
+        let named = model_of(model).or_else(|| model_of(def.as_ref().and_then(|d| d.model.clone())));
         // A model its definition names wins over a route's for its steps.
         if named.is_some() {
             gateway.router.keep_model(&["turn", "followup"]);
