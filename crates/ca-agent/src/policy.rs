@@ -1,11 +1,19 @@
 //! What runs without asking: the mode, the kept rules (`permissions` in settings), and what the person said
 //! "always" to in this session.
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 
 use ca_tools::Kind;
 use serde_json::Value;
+
+mod reach;
+mod words;
+
+use words::{
+    Heredoc, Word, closing_ansi, heredoc, heredoc_end, line_end, shell_words, substitutions, unescaped_ticks, words,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -139,10 +147,12 @@ impl Rule {
         }
     }
 
-    /// Whether a deny rule refuses a call. A command is matched whole and part by part (`run_shell(rm *)` refuses
-    /// `make && rm -rf build` too), by its program's name (`/bin/rm`), and in what runs inside it: `$(…)`,
-    /// backticks, `<(…)` and the script of `sh -c`. This is best-effort; the sandbox is the real boundary.
-    fn matches(&self, tool: &str, subject: &str) -> bool {
+    /// Whether a deny rule refuses a call. A command is matched by everything it is seen to run ([`reach::Reach`]):
+    /// whole and part by part (`run_shell(rm *)` refuses `make && rm -rf build` too), by its program's name
+    /// (`/bin/rm`), past what starts it (`env`, `xargs`, `find -exec`, `if`), and in what runs inside it: `$(…)`,
+    /// backticks, `<(…)` and the script of `sh -c`. One nested past the bound is refused. This is best-effort; the
+    /// sandbox is the real boundary. `reach` is read once for all the rules.
+    fn matches(&self, tool: &str, subject: &str, reach: &OnceCell<reach::Reach>) -> bool {
         if !wildcard(&self.tool, tool) {
             return false;
         }
@@ -158,13 +168,7 @@ impl Rule {
         if tool != "run_shell" {
             return wildcard(p, subject);
         }
-        fn refused(p: &str, command: &str) -> bool {
-            let s = scan(command);
-            wildcard(p, command.trim())
-                || s.parts.iter().any(|part| wildcard(p, part) || by_name(part).is_some_and(|n| wildcard(p, &n)))
-                || s.inner.iter().any(|c| refused(p, c))
-        }
-        refused(p, waits(subject).2)
+        reach.get_or_init(|| reach::reach(waits(subject).2)).refused_by(p)
     }
 
     /// Whether an allow rule passes a call. A command passes only when it is plain (see [`Scan::plain`]) and every
@@ -247,6 +251,20 @@ struct Scan {
     /// `$NAME` or `${NAME}`, shell given a script, or quoting another shell reads differently: what an allow rule or
     /// "always" may pass, since its parts are all that runs.
     plain: bool,
+    /// The here-documents, each with the part that reads it. Only in the reading that knows them ([`Reading::shell`]).
+    bodies: Vec<(usize, String)>,
+}
+
+/// How a command line is read.
+#[derive(Debug, Clone, Copy)]
+struct Reading {
+    /// With what only cmd.exe reads differently.
+    cmd: bool,
+    /// As sh and its kin read it: a here-document's text is no command, and `$'…'` may hold an escaped quote. Allow
+    /// rules and "always" are not judged by this reading, so that it never lets one pass more.
+    shell: bool,
+    /// A `#` that begins a word begins a comment, whose quotes open nothing (not so in cmd.exe).
+    comments: bool,
 }
 
 /// The parts of a command line, split at `&&`, `||`, `;`, `|`, `|&`, a lone `&` and line breaks (outside quotes).
@@ -261,6 +279,19 @@ fn scan(command: &str) -> Scan {
 /// A command line as the shells read it, with what only cmd.exe reads differently when `cmd` (it is a shell only on
 /// Windows).
 fn scan_for(command: &str, cmd: bool) -> Scan {
+    scan_as(command, Reading { cmd, shell: false, comments: false })
+}
+
+fn scan_as(command: &str, how: Reading) -> Scan {
+    let cmd = how.cmd;
+    // The here-documents whose text begins at the next line break; none is looked for after one that never ends.
+    let mut pending: Vec<(usize, Heredoc)> = Vec::new();
+    let mut heredocs = how.shell;
+    // The last character that a backslash escaped: a blank there does not end a word.
+    let mut escaped = usize::MAX;
+    // The part has had a `((`.
+    let mut arithmetic = false;
+    let mut bodies: Vec<(usize, String)> = Vec::new();
     let chars: Vec<char> = command.chars().collect();
     let mut s = Scan { plain: true, ..Default::default() };
     // Each part as it was cut, with the operator that ended it.
@@ -275,6 +306,37 @@ fn scan_for(command: &str, cmd: bool) -> Scan {
     while i < chars.len() {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
+        if how.shell && quote.is_none() {
+            let after = |at: usize| chars[at].is_whitespace() || matches!(chars[at], ';' | '&' | '|' | '(' | ')');
+            // An escaped line break is nothing, so what counts is what stands before its backslash.
+            let begins = match i.checked_sub(1) {
+                None => true,
+                Some(b) if b == escaped => chars[b] == '\n' && b.checked_sub(2).is_none_or(after),
+                Some(b) => after(b),
+            };
+            if c == '#' && how.comments && begins {
+                i = line_end(&chars, i);
+                continue;
+            }
+            if c == '$' && next == Some('\'') {
+                let stop = (closing_ansi(&chars, i + 2) + 1).min(chars.len());
+                cur.extend(&chars[i..stop]);
+                s.plain = false;
+                i = stop;
+                continue;
+            }
+            arithmetic = arithmetic || (c == '(' && next == Some('('));
+            if c == '<' && next == Some('<') {
+                s.plain = false;
+                // `<<` in arithmetic shifts.
+                let found = if heredocs && !arithmetic { heredoc(&chars, i) } else { None };
+                let stop = found.as_ref().map_or(i + 2 + usize::from(chars.get(i + 2) == Some(&'<')), |h| h.stop);
+                cur.extend(&chars[i..stop]);
+                pending.extend(found.map(|h| (cut.len(), h)));
+                i = stop;
+                continue;
+            }
+        }
         // PowerShell takes curly quotes for quotes, and a carriage return for a line break, wherever they are.
         if ('\u{2018}'..='\u{201e}').contains(&c) || c == '\r' {
             s.plain = false;
@@ -314,7 +376,8 @@ fn scan_for(command: &str, cmd: bool) -> Scan {
         if let Some(skip) = opens {
             let start = i + skip;
             let end = if c == '`' { closing_tick(&chars, start) } else { closing(&chars, start, '(', ')') };
-            s.inner.push(chars[start..end.min(chars.len())].iter().collect());
+            let inner = &chars[start..end.min(chars.len())];
+            s.inner.push(if c == '`' { unescaped_ticks(inner) } else { inner.iter().collect() });
             s.plain = false;
             let stop = (end + 1).min(chars.len());
             cur.extend(&chars[i..stop]);
@@ -340,6 +403,7 @@ fn scan_for(command: &str, cmd: bool) -> Scan {
                 if let Some(n) = next {
                     cur.push(n);
                 }
+                escaped = i;
                 i += 1;
                 continue;
             }
@@ -374,7 +438,20 @@ fn scan_for(command: &str, cmd: bool) -> Scan {
                     s.plain = false;
                 }
                 cut.push((std::mem::take(&mut cur), op));
+                arithmetic = false;
                 i += op.len();
+                for (part, h) in if op == "\n" { std::mem::take(&mut pending) } else { Vec::new() } {
+                    // One that never ends is read as commands, as it is where the shell knows no here-documents.
+                    let Some((end, after)) = heredoc_end(&chars, i, &h) else {
+                        heredocs = false;
+                        break;
+                    };
+                    if !h.quoted {
+                        s.inner.extend(substitutions(&chars[i..end]));
+                    }
+                    bodies.push((part, chars[i..end].iter().collect()));
+                    i = after;
+                }
                 continue;
             }
             None => {}
@@ -386,6 +463,16 @@ fn scan_for(command: &str, cmd: bool) -> Scan {
         s.plain = false;
     }
     cut.push((cur, ""));
+    // The part's place among those kept below.
+    let mut kept_before = Vec::with_capacity(if bodies.is_empty() { 0 } else { cut.len() });
+    if !bodies.is_empty() {
+        let mut n = 0;
+        for (p, _) in &cut {
+            kept_before.push(n);
+            n += usize::from(!p.trim().is_empty());
+        }
+    }
+    s.bodies = bodies.into_iter().map(|(part, text)| (kept_before[part], text)).collect();
     // An empty part goes with the operator that ended it, so `a ; ; b` is `a ; b`, and the last part's operator
     // (`a && b;`) is no operator between parts.
     let kept: Vec<(String, &str)> =
@@ -415,6 +502,10 @@ fn is_name(text: &str) -> bool {
 /// or the end of the line when it never does.
 fn closing(chars: &[char], start: usize, open: char, close: char) -> usize {
     let (mut depth, mut quote, mut i) = (0usize, None::<char>, start);
+    // Commands may hold a here-document or a comment, whose quotes and parentheses close nothing; arithmetic
+    // (`$((…))`) and `${…}` hold neither.
+    let mut commands = open == '(' && chars.get(start) != Some(&'(');
+    let mut pending: Vec<Heredoc> = Vec::new();
     while i < chars.len() {
         let c = chars[i];
         match quote {
@@ -423,6 +514,32 @@ fn closing(chars: &[char], start: usize, open: char, close: char) -> usize {
             Some(_) => {}
             None if c == '\\' => i += 1,
             None if c == '\'' || c == '"' => quote = Some(c),
+            None if commands && c == '<' && chars.get(i + 1) == Some(&'<') => {
+                let found = heredoc(chars, i);
+                i = found.as_ref().map_or(i + 2 + usize::from(chars.get(i + 2) == Some(&'<')), |h| h.stop);
+                pending.extend(found);
+                continue;
+            }
+            None if commands && c == '\n' && !pending.is_empty() => {
+                i += 1;
+                for h in std::mem::take(&mut pending) {
+                    let Some((_, after)) = heredoc_end(chars, i, &h) else {
+                        commands = false;
+                        break;
+                    };
+                    i = after;
+                }
+                continue;
+            }
+            // One with no line after it would leave the pair open: what follows is read instead.
+            None if commands && c == '#' && i > start && chars[i - 1].is_whitespace() => {
+                let end = line_end(chars, i);
+                if end < chars.len() {
+                    i = end;
+                    continue;
+                }
+                commands = false;
+            }
             None if c == open => depth += 1,
             None if c == close && depth == 0 => return i,
             None if c == close => depth -= 1,
@@ -447,30 +564,6 @@ fn closing_tick(chars: &[char], start: usize) -> usize {
     chars.len()
 }
 
-/// A part's words as the shell passes them on: split at blanks outside quotes, with the quotes and escapes gone.
-fn words(part: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur: Option<String> = None;
-    let mut quote: Option<char> = None;
-    let mut chars = part.chars();
-    while let Some(c) = chars.next() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some('"') if c == '\\' => cur.get_or_insert_default().extend(chars.next()),
-            Some(_) => cur.get_or_insert_default().push(c),
-            None if c == '\'' || c == '"' => {
-                quote = Some(c);
-                cur.get_or_insert_default();
-            }
-            None if c == '\\' => cur.get_or_insert_default().extend(chars.next()),
-            None if c.is_whitespace() => out.extend(cur.take()),
-            None => cur.get_or_insert_default().push(c),
-        }
-    }
-    out.extend(cur);
-    out
-}
-
 /// The last name of a path, the same on every system: `/usr/bin/rm` is `rm`.
 fn base_name(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
@@ -480,9 +573,16 @@ fn base_name(word: &str) -> &str {
 fn by_name(part: &str) -> Option<String> {
     let (first, rest) = part.split_once(char::is_whitespace).unwrap_or((part, ""));
     let program = words(first).into_iter().next()?;
+    // A variable set to a path is no program.
+    if first.split_once('=').is_some_and(|(n, _)| is_name(n)) {
+        return None;
+    }
     let named = base_name(&program);
     (named != first).then(|| if rest.is_empty() { named.to_string() } else { format!("{named} {rest}") })
 }
+
+/// The shells that read a script as sh does, or nearly.
+const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "ash", "mksh", "fish"];
 
 /// The script a part gives a shell to run: `sh -c 'rm …'`, `bash -lc "…"`, `cmd /c …`, `pwsh -Command …`, also
 /// past a program that starts it (`env sh -c …`, `sudo bash -c …`). PowerShell takes any shortening of
@@ -494,12 +594,11 @@ fn shell_script(part: &str) -> Option<String> {
         let n = base_name(p).to_ascii_lowercase();
         n.strip_suffix(".exe").map(str::to_string).unwrap_or(n)
     };
-    let (shell, name) = w.iter().enumerate().map(|(i, p)| (i, named(p))).find(|(_, n)| {
-        matches!(
-            n.as_str(),
-            "sh" | "bash" | "dash" | "zsh" | "ksh" | "ash" | "mksh" | "fish" | "cmd" | "pwsh" | "powershell"
-        )
-    })?;
+    let (shell, name) = w
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i, named(p)))
+        .find(|(_, n)| SHELLS.contains(&n.as_str()) || matches!(n.as_str(), "cmd" | "pwsh" | "powershell"))?;
     let rest = &w[shell + 1..];
     match name.as_str() {
         "cmd" => {
@@ -528,8 +627,18 @@ fn shell_script(part: &str) -> Option<String> {
             (at < rest.len()).then(|| rest[at..].join(" "))
         }
         _ => {
-            let flag = rest.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c'))?;
-            rest.get(flag + 1).cloned()
+            if let Some(script) = rest.iter().find_map(|a| a.strip_prefix("--command=")) {
+                return Some(script.to_string());
+            }
+            let flag = rest
+                .iter()
+                .position(|a| a == "--command" || (a.starts_with('-') && !a.starts_with("--") && a.contains('c')))?;
+            // More options may stand between the flag and the script (`bash -c -e '…'`, `bash -c -o pipefail '…'`).
+            let mut at = flag + 1;
+            while let Some(a) = rest.get(at).filter(|a| a.starts_with(['-', '+'])) {
+                at += 1 + usize::from(!a.starts_with("--") && a.ends_with(['o', 'O']));
+            }
+            rest.get(at).or_else(|| rest.get(flag + 1)).cloned()
         }
     }
 }
@@ -538,6 +647,9 @@ fn shell_script(part: &str) -> Option<String> {
 /// systemd's, and Windows' (`gsudo`, `runas`).
 const ELEVATORS: &[&str] = &["sudo", "sudoedit", "sudo-rs", "su", "doas", "pkexec", "run0", "gsudo", "runas"];
 
+/// How deep a command may hold another before it is asked about, or refused by a deny rule, rather than read further.
+const MOST_NESTED: u8 = 8;
+
 /// What these refuse to run as root unasked: a run that cannot ask says this to the model.
 pub const ROOT_REFUSAL: &str = "This command runs as root (sudo, su, doas, pkexec or run0), which always asks the person first, and this run cannot ask: it was not run. Do not look for another way to gain root: ask the person to run it themselves in a terminal.";
 
@@ -545,18 +657,104 @@ pub const ROOT_REFUSAL: &str = "This command runs as root (sudo, su, doas, pkexe
 /// that take a value of their own in the next word.
 fn wrapper(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
-        "env" => &["-u", "--unset", "-C", "--chdir"],
-        "xargs" => &["-I", "-n", "-P", "-d", "-E", "-L", "-s", "-a", "-i", "-e", "--delimiter", "--arg-file"],
+        "env" => &["-u", "--unset", "-C", "--chdir", "-P", "-a", "--argv0"],
+        "xargs" => &[
+            "-I",
+            "-J",
+            "-R",
+            "-S",
+            "-n",
+            "-P",
+            "-d",
+            "-E",
+            "-L",
+            "-s",
+            "-a",
+            "--delimiter",
+            "--arg-file",
+            "--max-args",
+            "--max-procs",
+            "--max-chars",
+            "--process-slot-var",
+        ],
+        "parallel" => &["-j", "--jobs", "-n", "-N", "-L", "-I", "-a", "--arg-file", "-S", "--colsep", "-C", "-d"],
         "nice" => &["-n", "--adjustment"],
         "ionice" => &["-c", "-n", "-p", "-P", "-u", "--class", "--classdata"],
-        "timeout" => &["-s", "-k", "--signal", "--kill-after"],
-        "stdbuf" => &["-i", "-o", "-e"],
+        "timeout" | "gtimeout" => &["-s", "-k", "--signal", "--kill-after"],
+        "stdbuf" => &["-i", "-o", "-e", "--input", "--output", "--error"],
         "exec" => &["-a"],
-        "flock" => &["-w", "-E", "--timeout", "--conflict-exit-code"],
-        "taskset" | "chrt" | "nohup" | "time" | "command" | "builtin" | "setsid" | "unbuffer" | "caffeinate" => &[],
-        "watch" => &["-n", "-d", "--interval", "--differences"],
+        "flock" => &["-w", "-E", "--wait", "--timeout", "--conflict-exit-code"],
+        "time" | "gtime" => &["-o", "-f", "--output", "--format"],
+        "caffeinate" => &["-t", "-w"],
+        "strace" | "ltrace" => {
+            &["-o", "-e", "-p", "-E", "-u", "-s", "-S", "-P", "-a", "-b", "-I", "-O", "-X", "-n", "-l"]
+        }
+        "nsenter" => &["-t", "--target", "-S", "--setuid", "-G", "--setgid"],
+        "unshare" => &["-S", "--setuid", "-G", "--setgid", "-R", "--root", "-w", "--wd"],
+        "numactl" => &["-N", "-m", "-C", "-p", "-i"],
+        "cpulimit" => &["-l", "-p", "-e"],
+        "sudo" | "sudo-rs" | "gsudo" => &[
+            "-u", "--user", "-g", "--group", "-C", "-h", "--host", "-p", "--prompt", "-U", "-D", "--chdir", "-R", "-T",
+            "-r", "-t",
+        ],
+        "doas" => &["-u", "-C"],
+        "pkexec" | "run0" => &["-u", "--user", "-g", "--group", "-D", "--chdir"],
+        "runuser" => &["-u", "--user", "-g", "--group", "-G", "--supp-group"],
+        "systemd-run" => &["-p", "--property", "-u", "--unit", "-E", "--setenv", "-M", "--machine", "-H", "--host"],
+        "taskset" | "chrt" | "nohup" | "command" | "builtin" | "setsid" | "unbuffer" | "chroot" | "busybox"
+        | "toybox" | "setpriv" | "fakeroot" | "prlimit" | "noglob" | "nocorrect" | "call" => &[],
+        "watch" => &["-n", "--interval"],
         _ => return None,
     })
+}
+
+/// How many wrappers may start one another before the rest is taken for a trick.
+const MOST_WRAPPERS: usize = 32;
+
+/// Whether a flag's value is the next word: the flag itself, or letters written together that end in it (`-0n 1`),
+/// where none before it takes the rest as its value (`-n1`).
+fn takes_next(takes: &[&str], flag: &str) -> bool {
+    let letter = |c: char| takes.iter().any(|t| t.len() == 2 && t.ends_with(c));
+    takes.contains(&flag)
+        || (flag.len() > 2 && !flag.starts_with("--") && flag.starts_with('-') && {
+            let mut letters = flag[1..].chars();
+            letters.next_back().is_some_and(letter) && !letters.any(letter)
+        })
+}
+
+/// Past options and their values from `at`: the first word that is neither.
+fn past_flags(takes: &[&str], w: &[&str], mut at: usize) -> usize {
+    while let Some(a) = w.get(at).filter(|a| a.starts_with('-')) {
+        at += 1 + usize::from(takes_next(takes, a));
+    }
+    at
+}
+
+/// Where the program that the wrapper `name` at `at` runs stands: past its flags (and their values), the variables
+/// `env` sets, and the words of its own (`timeout`'s length, `flock`'s file). None when it is no wrapper, or only
+/// looks a name up (`command -v`).
+fn past_wrapper(name: &str, w: &[&str], at: usize) -> Option<usize> {
+    let takes = wrapper(name)?;
+    let looks_up = |a: &&str| a.starts_with('-') && !a.starts_with("--") && a.contains(['v', 'V']);
+    if name == "command" && w.get(at + 1).is_some_and(looks_up) {
+        return None;
+    }
+    let mut at = past_flags(takes, w, at + 1);
+    while matches!(name, "env" | "sudo" | "sudo-rs" | "doas") && w.get(at).is_some_and(|a| a.contains('=')) {
+        at = past_flags(takes, w, at + 1);
+    }
+    if matches!(name, "timeout" | "gtimeout" | "taskset" | "flock" | "chroot")
+        || (name == "chrt" && w.get(at).is_some_and(|a| a.parse::<u32>().is_ok()))
+    {
+        at += 1;
+    }
+    Some(at)
+}
+
+/// How much of a command's text may be read before it is taken for a trick, in bytes: what runs inside it is read
+/// again at each level, so a few times its length for an honest one, whatever its size.
+fn reading_limit(command: &str) -> usize {
+    command.len().saturating_mul(32).saturating_add(256 * 1024)
 }
 
 /// Whether a word is a program that runs things as root: by its last name (`/usr/bin/sudo`), any case, past a
@@ -575,16 +773,17 @@ fn elevator(word: &str) -> bool {
 /// sudo` is not one. This is the door to the person's question, not a wall: a program that runs sudo itself
 /// (`make install`) is not seen.
 pub fn elevates(command: &str) -> bool {
-    elevates_in(command, 0)
+    elevates_in(command, 0, &mut reading_limit(command))
 }
 
-fn elevates_in(command: &str, depth: u8) -> bool {
+fn elevates_in(command: &str, depth: u8, left: &mut usize) -> bool {
     // Nested past reason: asked about rather than read further.
-    if depth > 8 {
+    if depth > MOST_NESTED || *left < command.len() {
         return true;
     }
+    *left -= command.len();
     let s = scan(command);
-    if s.inner.iter().any(|c| elevates_in(c, depth + 1)) {
+    if s.inner.iter().any(|c| elevates_in(c, depth + 1, left)) {
         return true;
     }
     let mut runs_text = false;
@@ -613,6 +812,8 @@ fn elevates_in(command: &str, depth: u8) -> bool {
         {
             return true;
         }
+        let texts: Vec<&str> = w.iter().map(String::as_str).collect();
+        let mut wrappers = 0;
         let mut at = 0;
         // Variables set before the program (`DEBIAN_FRONTEND=x sudo …`).
         while at < w.len() && w[at].split_once('=').is_some_and(|(n, _)| is_name(n) && !n.is_empty()) {
@@ -626,13 +827,13 @@ fn elevates_in(command: &str, depth: u8) -> bool {
             if name == "systemd-run" && !w.iter().any(|a| a == "--user") {
                 return true;
             }
-            if name == "eval" && elevates_in(&w[at + 1..].join(" "), depth + 1) {
+            if name == "eval" && elevates_in(&w[at + 1..].join(" "), depth + 1, left) {
                 return true;
             }
             // `env -S 'sudo …'` splits its string into the command.
             if name == "env"
                 && let Some(f) = w[at + 1..].iter().position(|a| a == "-S" || a == "--split-string")
-                && w.get(at + 2 + f).is_some_and(|script| elevates_in(script, depth + 1))
+                && w.get(at + 2 + f).is_some_and(|script| elevates_in(script, depth + 1, left))
             {
                 return true;
             }
@@ -646,28 +847,12 @@ fn elevates_in(command: &str, depth: u8) -> bool {
             }
             // `eval` runs what its words make, which a substitution may hide (`eval "$(echo sudo) id"`).
             runs_text = runs_text || name == "eval";
-            // `command -v sudo` only looks it up.
-            if name == "command" && w.get(at + 1).is_some_and(|a| a == "-v" || a == "-V") {
-                break;
+            wrappers += 1;
+            if wrappers > MOST_WRAPPERS {
+                return true;
             }
-            let Some(takes) = wrapper(&name) else { break };
-            at += 1;
-            // Past the wrapper's flags (and their values), and for `timeout` its length, to the program it runs.
-            while let Some(a) = w.get(at) {
-                if takes.contains(&a.as_str()) {
-                    at += 2;
-                } else if a.starts_with('-') || (name == "env" && a.contains('=')) {
-                    at += 1;
-                } else {
-                    break;
-                }
-            }
-            if name == "timeout"
-                || name == "taskset"
-                || (name == "chrt" && w.get(at).is_some_and(|a| a.parse::<u32>().is_ok()))
-            {
-                at += 1;
-            }
+            let Some(next) = past_wrapper(&name, &texts, at) else { break };
+            at = next;
         }
     }
     // Text a shell reads from the line, or a script the line wrote: asked about when any of its words names one.
@@ -1265,11 +1450,17 @@ impl Policy {
                 "{tool} is not one of the tools this run may use (its tool list: {shown}). Do the work with those, or say what could not be done: nobody is here to widen the list."
             ));
         }
-        if let Some(r) = self.rules.deny.iter().find(|r| r.matches(tool, subject)) {
+        let reach = OnceCell::new();
+        if let Some(r) = self.rules.deny.iter().find(|r| r.matches(tool, subject, &reach)) {
             let shown = match &r.pattern {
                 Some(p) => format!("{}({p})", r.tool),
                 None => r.tool.clone(),
             };
+            if r.pattern.is_some() && reach.get().is_some_and(reach::Reach::too_deep) {
+                return Decision::Refuse(format!(
+                    "a kept rule refuses it ({shown}): the command is nested too deep to see what it runs. Write it plainly"
+                ));
+            }
             return Decision::Refuse(format!(
                 "a kept rule refuses it ({shown}): find another way, or ask the person to change the rule"
             ));
