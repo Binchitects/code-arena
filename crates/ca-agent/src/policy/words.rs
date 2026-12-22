@@ -1,6 +1,6 @@
 //! A command line's words, comments and here-documents as sh reads them, for the scanner of the rules.
 
-use super::{closing, closing_tick};
+use super::{closing, closing_brace, closing_tick, is_name};
 
 /// Where `$'…'` opened at `start` closes, past escaped quotes.
 pub(super) fn closing_ansi(chars: &[char], start: usize) -> usize {
@@ -55,6 +55,12 @@ pub(super) fn heredoc(chars: &[char], at: usize) -> Option<Heredoc> {
         match quote {
             Some(q) if c == q => quote = None,
             Some(_) if c == '\n' => return None,
+            Some('"') if c == '\\' && matches!(chars.get(i + 1), Some('"' | '\\' | '$' | '`')) => {
+                i += 1;
+                ends.push(chars[i]);
+            }
+            // Written in a way not followed here, so its end is not known: its lines are read as commands.
+            None if c == '$' && matches!(chars.get(i + 1), Some('\'' | '"')) => return None,
             Some(_) => ends.push(c),
             None if c == '\'' || c == '"' => (quote, quoted) = (Some(c), true),
             None if c == '\\' => quoted = true,
@@ -177,7 +183,7 @@ fn read_words(part: &str, shell: bool) -> (Vec<Word>, Vec<String>) {
         {
             let end = match kind {
                 0 => closing(&chars, i + skip, '(', ')'),
-                1 => closing(&chars, i + skip, '{', '}'),
+                1 => closing_brace(&chars, i + skip, quote == Some('"')),
                 _ => closing_tick(&chars, i + skip),
             };
             if end < chars.len() {
@@ -222,8 +228,9 @@ fn read_words(part: &str, shell: bool) -> (Vec<Word>, Vec<String>) {
                 end_word(&mut cur, &mut coming, i + 1);
             }
             None if shell && (c == '<' || c == '>' || (c == '&' && next == Some('>'))) => {
-                // The number before it (`2>`) is the redirect's.
-                if cur.as_ref().is_some_and(|w| !w.quoted && w.text.chars().all(|d| d.is_ascii_digit())) {
+                // The number before it (`2>`) is the redirect's, and so is the variable that is given one (`{fd}>`).
+                let fd = |t: &str| t.chars().all(|d| d.is_ascii_digit()) || braced(t).is_some_and(is_name);
+                if cur.as_ref().is_some_and(|w| !w.quoted && fd(&w.text)) {
                     cur = None;
                 }
                 end_word(&mut cur, &mut coming, i);
@@ -239,6 +246,33 @@ fn read_words(part: &str, shell: bool) -> (Vec<Word>, Vec<String>) {
     }
     end_word(&mut cur, &mut coming, chars.len());
     (out, texts)
+}
+
+fn braced(text: &str) -> Option<&str> {
+    text.strip_prefix('{')?.strip_suffix('}')
+}
+
+/// The commands of a line as cmd.exe parts them: at `&` and `|` outside double quotes, where `^` escapes. It has no
+/// single quotes and no other escapes, so `echo it's & rm x` and `dir "C:\a\" & rm x` each hold two.
+pub(super) fn cmd_parts(text: &str) -> Vec<String> {
+    let (mut out, mut cur, mut quoted) = (Vec::new(), String::new(), false);
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '^' if !quoted => {
+                cur.push(c);
+                cur.extend(chars.next());
+            }
+            '&' | '|' if !quoted => out.push(std::mem::take(&mut cur)),
+            _ => {
+                quoted ^= c == '"';
+                cur.push(c);
+            }
+        }
+    }
+    out.push(cur);
+    out.retain(|p| !p.trim().is_empty());
+    out
 }
 
 /// The text of `$'…'`: a character by its number (`\x72`, `\162`, `\u0072`), and any other escaped one as itself.

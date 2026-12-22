@@ -9,7 +9,8 @@ use std::collections::HashSet;
 
 use super::{
     MOST_NESTED, MOST_WRAPPERS, Reading, SHELL_WORDS, SHELLS, Word, base_name, by_name, elevator, is_name, past_flags,
-    past_wrapper, reading_limit, scan, scan_as, shell_script, shell_words, wildcard, wrapper,
+    past_wrapper, reading_limit, scan, scan_as, shell_script, shell_words, takes_next, wildcard, words::cmd_parts,
+    wrapper,
 };
 
 /// The longest command an "always" for exactly that command is offered for: the question shows it whole.
@@ -87,6 +88,10 @@ impl Reach {
     }
 
     fn read(&mut self, text: &str, depth: u8) {
+        // `$IFS` is a blank to every sh, unless the line sets it: `rm${IFS}x`.
+        if text.contains("$IFS") || text.contains("${IFS}") {
+            self.later(text.replace("${IFS}", " ").replace("$IFS", " "), depth);
+        }
         // As every shell's lines are parted, the text of a here-document and a comment too: by the parts as written.
         let s = scan(text);
         self.keep(text.trim().to_string());
@@ -103,23 +108,43 @@ impl Reach {
         let comments: &[bool] = if cfg!(windows) { &[true, false] } else { &[true] };
         for &comments in comments {
             let s = scan_as(text, Reading { cmd: false, shell: true, comments });
+            // To sh and PowerShell a line with a quote left open is a mistake; cmd.exe runs it.
+            if s.open {
+                self.cmd_line(text, depth);
+            }
             for inner in s.inner {
                 self.later(inner, depth + 1);
             }
+            // One part may have many: it is looked at once.
+            let mut last = (usize::MAX, false);
             for (at, body) in s.bodies {
                 // The text of a here-document runs where a shell reads it, itself or at the end of its pipe.
-                let piped = s.ops.get(at).is_some_and(|op| op.starts_with('|') && op != "||");
-                if s.parts[at..].iter().take(1 + usize::from(piped)).any(|p| reads_commands(p)) {
+                if last.0 != at {
+                    let piped = s.ops.get(at).is_some_and(|op| op.starts_with('|') && op != "||");
+                    last = (at, s.parts[at..].iter().take(1 + usize::from(piped)).any(|p| reads_commands(p)));
+                }
+                if last.1 {
                     self.later(body, depth + 1);
                 }
             }
             for (i, part) in s.parts.iter().enumerate() {
-                let from = i.checked_sub(1).filter(|&f| matches!(s.ops[f].as_str(), "|" | "|&")).map(|f| &s.parts[f]);
+                let before = |i: usize| i.checked_sub(1).filter(|&f| matches!(s.ops[f].as_str(), "|" | "|&"));
+                // `tee` passes on what it reads.
+                let from = before(i)
+                    .map(|f| if s.parts[f].starts_with("tee ") { before(f).unwrap_or(f) } else { f })
+                    .map(|f| &s.parts[f]);
                 self.part(part, from.map(String::as_str), depth);
                 if self.too_deep {
                     return;
                 }
             }
+        }
+    }
+
+    /// The commands of a line cmd.exe reads, each read again by itself.
+    fn cmd_line(&mut self, text: &str, depth: u8) {
+        for part in cmd_parts(text) {
+            self.later(part, depth);
         }
     }
 
@@ -129,7 +154,7 @@ impl Reach {
         let (w, texts) = shell_words(part);
         let mut opens = true;
         let mut i = 0;
-        while let Some(word) = w.get(i) {
+        while let Some(word) = w.get(i).filter(|_| !self.too_deep) {
             i += 1;
             if word.mark {
                 // `name=(…)` lists words, and a program may still follow it.
@@ -165,6 +190,14 @@ impl Reach {
             if !word.quoted && SHELL_WORDS.contains(&word.text.as_str()) {
                 // What follows these is a name, or words to go through.
                 opens = !matches!(word.text.as_str(), "for" | "select" | "case" | "function" | "in");
+                match word.text.as_str() {
+                    // `for f do x; done` goes through the script's own words.
+                    "for" | "select" if w.get(i + 1).is_some_and(|w| !w.quoted && w.text == "do") => {
+                        (i, opens) = (i + 1, true)
+                    }
+                    "if" => i = past_condition(&w, i),
+                    _ => {}
+                }
                 continue;
             }
             if assigns(&word.text) {
@@ -207,25 +240,58 @@ impl Reach {
             let name = names.last().map_or("", String::as_str);
             let after = &words[at + 1..];
             match name {
-                "eval" | "iex" | "invoke-expression" => self.later(rest, depth + 1),
+                "eval" | "iex" | "invoke-expression" => {
+                    self.later(rest.strip_prefix("-- ").unwrap_or(&rest).to_string(), depth + 1)
+                }
                 "trap" => {
                     self.later(after.iter().find(|a| **a != "--").map_or(String::new(), |a| a.to_string()), depth + 1)
                 }
-                // `watch` gives its words to a shell.
-                "watch" => self.later(past_wrapper(name, &words, at).map_or(String::new(), join), depth + 1),
+                // They give their words to a shell.
+                "watch" | "parallel" => {
+                    self.later(past_wrapper(name, &words, at).map_or(String::new(), join), depth + 1)
+                }
                 "env" => {
                     if let Some(script) = split_string(after) {
                         return self.later(script, depth + 1);
                     }
                 }
                 "su" | "runuser" | "script" | "flock" => {
-                    if let Some(script) = script_after_c(after) {
+                    for script in scripts_after_c(after) {
                         self.later(script, depth + 1);
                     }
                 }
+                // `sg group 'x'` and `sg group -c 'x'`, and not another program of that name with options first.
+                "sg" => match after {
+                    [group, script] | [group, "-c", script] if !group.starts_with('-') => {
+                        self.later(script.to_string(), depth + 1)
+                    }
+                    _ => {}
+                },
+                // cmd.exe's (its first quoted word is the window's title) and PowerShell's.
+                "start" | "start-process" | "saps" => {
+                    let title = usize::from(name == "start" && w.get(at + 1).is_some_and(|w| w.quoted));
+                    let first = (at + 1 + title..w.len()).find(|&i| !words[i].starts_with(['/', '-']));
+                    self.later(first.map_or(String::new(), join), depth + 1);
+                }
+                "source" | "." => {
+                    let texts = texts.iter().filter(|_| after.contains(&"/dev/stdin")).cloned();
+                    for text in texts.chain(given(after)) {
+                        self.later(text, depth + 1);
+                    }
+                }
                 "find" | "gfind" | "bfs" | "fd" | "fdfind" => {
+                    let fd = matches!(name, "fd" | "fdfind");
+                    for (i, a) in after.iter().enumerate().filter(|_| fd) {
+                        if let Some(program) = a.strip_prefix("--exec=").or_else(|| a.strip_prefix("--exec-batch=")) {
+                            self.later(format!("{program} {} {{}}", join(at + 2 + i)), depth + 1);
+                        }
+                    }
                     let runs = |a: &str| match name {
-                        "fd" | "fdfind" => matches!(a, "-x" | "-X" | "--exec" | "--exec-batch"),
+                        // Also at the end of letters written together (`-Hx`).
+                        "fd" | "fdfind" => {
+                            matches!(a, "--exec" | "--exec-batch")
+                                || (a.starts_with('-') && !a.starts_with("--") && a.ends_with(['x', 'X']))
+                        }
                         _ => matches!(a, "-exec" | "-execdir" | "-ok" | "-okdir"),
                     };
                     for (i, _) in after.iter().enumerate().filter(|(_, a)| runs(a)) {
@@ -257,12 +323,15 @@ impl Reach {
                         let raw = &part[w[at + 1 + i].start..w[w.len() - 1].end];
                         let bare = raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')).unwrap_or(raw);
                         self.later(bare.to_string(), depth + 1);
+                        if name == "cmd" {
+                            self.cmd_line(bare, depth + 1);
+                        }
                     }
                 }
                 _ if SHELLS.contains(&name) => {
                     let raw = &part[word.start..w.last().map_or(word.end, |l| l.end)];
                     self.later(shell_script(raw).unwrap_or_default(), depth + 1);
-                    for text in texts.iter().cloned().chain(from.map(printed).unwrap_or_default()) {
+                    for text in texts.iter().cloned().chain(from.map(printed).unwrap_or_default()).chain(given(after)) {
                         self.later(text, depth + 1);
                     }
                 }
@@ -276,8 +345,17 @@ impl Reach {
 }
 
 /// Git's own options that take the next word, before its subcommand.
-const GIT_VALUES: &[&str] =
-    &["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env"];
+const GIT_VALUES: &[&str] = &[
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--exec-path",
+    "--super-prefix",
+    "--config-env",
+    "--attr-source",
+];
 
 /// Whether a word before the program sets a variable: `A=1`, `A+=1`, `a[0]=1`.
 fn assigns(word: &str) -> bool {
@@ -291,6 +369,12 @@ fn assigns(word: &str) -> bool {
 /// ending, cmd.exe's and PowerShell's escapes and `@`, in lower case.
 fn names(word: &Word, part: &str) -> Vec<String> {
     let mut out = vec![word.text.clone()];
+    // cmd.exe's own commands take a switch joined to the name: `del/q x`.
+    if let Some((name, _)) = word.text.split_once('/')
+        && ["del", "erase", "rd", "rmdir"].iter().any(|n| n.eq_ignore_ascii_case(name))
+    {
+        out.push(name.to_lowercase());
+    }
     let plain = |name: &str| {
         let n = name.replace(['^', '`'], "").trim_start_matches('@').to_lowercase();
         [".exe", ".cmd", ".bat", ".com"].iter().find_map(|e| n.strip_suffix(e)).map(str::to_string).unwrap_or(n)
@@ -305,7 +389,7 @@ fn names(word: &Word, part: &str) -> Vec<String> {
     let raw = part[word.start..word.end].replace(['"', '\''], "");
     let surely =
         raw.starts_with(".\\") || raw.starts_with("..\\") || raw.starts_with('%') || raw.get(1..3) == Some(":\\");
-    if raw.contains('\\') && (surely || raw.to_lowercase().ends_with(".exe")) {
+    if raw.contains('\\') && (surely || cfg!(windows) || raw.to_lowercase().ends_with(".exe")) {
         let last = out.last().cloned().unwrap_or_default();
         let name = raw.rsplit(['/', '\\']).next().unwrap_or(&raw);
         out.extend([name.to_string(), plain(name)]);
@@ -316,43 +400,83 @@ fn names(word: &Word, part: &str) -> Vec<String> {
     out
 }
 
-/// What `env -S` splits into the command, with the words after it.
-fn split_string(after: &[&str]) -> Option<String> {
-    for (i, a) in after.iter().enumerate().take_while(|(_, a)| a.starts_with('-')) {
-        let rest = |from: usize| after.get(from..).unwrap_or_default().join(" ");
+/// Past the condition of cmd.exe's `if`, which its command follows with no word between: `if exist x del x`,
+/// `if /i not a==b del x`. At `at` where it is none of these.
+fn past_condition(w: &[Word], at: usize) -> usize {
+    let word = |i: usize| w.get(i).filter(|w| !w.mark).map_or(String::new(), |w| w.text.to_lowercase());
+    let mut i = at;
+    while matches!(word(i).as_str(), "/i" | "not") {
+        i += 1;
+    }
+    match word(i).as_str() {
+        "exist" | "errorlevel" | "defined" => i + 2,
+        a if a.contains("==") && !a.starts_with("==") && !a.ends_with("==") => i + 1,
+        _ => at,
+    }
+}
+
+/// What `env -S` splits into the command, with the words after it. Its `\_` is a blank.
+pub(super) fn split_string(after: &[&str]) -> Option<String> {
+    let takes = wrapper("env").unwrap_or_default();
+    let with = |script: &str, from: usize| {
+        Some(format!("{script} {}", after.get(from..).unwrap_or_default().join(" ")).replace("\\_", " "))
+    };
+    let mut i = 0;
+    while let Some(a) = after.get(i).filter(|a| a.starts_with('-')) {
+        i += 1;
         if *a == "--split-string" {
-            return Some(rest(i + 1));
+            return with("", i);
         }
         if let Some(script) = a.strip_prefix("--split-string=") {
-            return Some(format!("{script} {}", rest(i + 1)));
+            return with(script, i);
         }
-        if let Some((_, script)) = a.split_once('S').filter(|_| !a.starts_with("--")) {
-            return Some(format!("{script} {}", rest(i + 1)));
+        // Among letters written together, unless one before it takes the rest as its value (`-uSHELL`).
+        if !a.starts_with("--")
+            && let Some((letters, script)) = a[1..].split_once('S')
+            && !letters.chars().any(|c| takes.contains(&format!("-{c}").as_str()))
+        {
+            return with(script, i);
         }
+        i += usize::from(takes_next(takes, a));
     }
     None
 }
 
-/// The script given with `-c`, as `su`, `script` and `flock` take it.
-fn script_after_c(after: &[&str]) -> Option<String> {
-    after.iter().enumerate().find_map(|(i, a)| {
-        if let Some(script) = a.strip_prefix("--command=") {
-            return Some(script.to_string());
-        }
-        let flag = *a == "--command" || (a.starts_with('-') && !a.starts_with("--") && a.ends_with('c'));
-        flag.then(|| after.get(i + 1).map(|s| s.to_string()))?
-    })
+/// The scripts given with `-c`, as `su`, `script` and `flock` take it: in the next word, or joined to it. Of a
+/// word that holds a `c` for another reason what follows is one more text to look at.
+fn scripts_after_c(after: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, a) in after.iter().enumerate() {
+        let script = match a.strip_prefix("--command") {
+            Some("") => None,
+            Some(rest) => rest.strip_prefix('='),
+            None if a.starts_with("--") || !a.starts_with('-') => continue,
+            None => match a.split_once('c') {
+                Some((_, "")) => None,
+                Some((_, script)) => Some(script),
+                None => continue,
+            },
+        };
+        out.extend(script.or_else(|| after.get(i + 1).copied()).map(str::to_string));
+    }
+    out
 }
 
-/// Whether a part is a shell that may read commands from what it is given.
+/// The texts a shell is given as `<(echo …)`.
+fn given(after: &[&str]) -> Vec<String> {
+    let inside = |a: &&str| a.strip_prefix("<(").and_then(|a| a.strip_suffix(')')).map(printed);
+    after.iter().filter_map(inside).flatten().collect()
+}
+
+/// Whether a part is a shell, or `source /dev/stdin`, that may read commands from what it is given.
 fn reads_commands(part: &str) -> bool {
-    shell_words(part).0.iter().any(|w| SHELLS.contains(&base_name(&w.text)))
+    shell_words(part).0.iter().any(|w| SHELLS.contains(&base_name(&w.text)) || w.text == "/dev/stdin")
 }
 
 /// The texts a part writes out, where that can be read off it: the words of `echo` and `printf`.
 fn printed(part: &str) -> Vec<String> {
     let (w, _) = shell_words(part);
-    let mut words = w.iter().map(|w| w.text.as_str()).skip_while(|w| assigns(w));
+    let mut words = w.iter().filter(|w| !w.mark).map(|w| w.text.as_str()).skip_while(|w| assigns(w));
     if !words.next().is_some_and(|p| matches!(base_name(p), "echo" | "printf")) {
         return Vec::new();
     }

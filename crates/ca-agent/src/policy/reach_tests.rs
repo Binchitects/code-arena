@@ -492,3 +492,130 @@ fn hostile_and_long_input_is_read_in_bounded_work() {
     assert!(!refused(&p, &format!("cat > a.rs <<'EOF'\n{lines}EOF\nls")));
     assert!(refused(&p, &format!("cat > a.rs <<'EOF'\n{lines}EOF\nenv rm x")));
 }
+
+/// What a second look found still passing: each is an ordinary way to write it, or one step from it.
+#[test]
+fn a_deny_rule_sees_the_program_past_the_less_common_ways_to_start_it() {
+    check(
+        "run_shell(rm *)",
+        &[
+            // A flag's joined value that holds an `S` is no `-S`.
+            "env -uSHELL rm x",
+            "env -uPS1 rm x",
+            "env -C/Srv rm x",
+            "env -u X -S 'A=1 rm x'",
+            "env -S 'rm\\_x'",
+            "env --chdir a rm x",
+            "time A=1 rm x",
+            "time ! rm x",
+            "time if rm x; then ls; fi",
+            "for f do rm $f; done",
+            "eval -- rm x",
+            "su -c'env rm x' root",
+            "su -s/bin/csh -c 'env rm x'",
+            "sg wheel 'env rm x'",
+            "sg wheel -c 'env rm x'",
+            "setpriv --reuid 1000 rm x",
+            "chroot --userspec a:b / rm x",
+            "numactl --membind 0 rm x",
+            "systemd-run --user --slice a rm x",
+            "parallel 'cd a; rm {}' ::: b",
+            "tcsh -c 'env rm x'",
+            "{fd}>log rm x",
+            "exec {fd}>log rm x",
+            "bash <(echo 'env rm x')",
+            "source <(echo 'env rm x')",
+            ". /dev/stdin <<< 'env rm x'",
+            "source /dev/stdin <<EOF\nenv rm x\nEOF",
+            "(echo 'env rm x') | sh",
+            "echo 'env rm x' | tee a | sh",
+            "rm${IFS}x",
+            "rm$IFS-rf$IFS/",
+            "fd . -Hx rm",
+            "fd . --exec=rm",
+            "script -q /dev/null rm x",
+            "ls | entr rm x",
+            "xvfb-run -s '-screen 0' rm x",
+            "start rm x",
+            "start \"\" /b rm x",
+            "Start-Process rm x",
+            "if exist x rm y",
+            "if /i not a==b rm y",
+            "echo it's & env rm x",
+            "cmd /c \"echo it's & rm x\"",
+            "cmd /c \"dir a\\ & env rm x\"",
+        ],
+        true,
+    );
+    check("run_shell(del *)", &["del/q x", "cmd /c DEL/F/Q x"], true);
+}
+
+#[test]
+fn a_quote_that_opens_nothing_hides_no_later_command() {
+    check(
+        "run_shell(rm *)",
+        &[
+            "echo \"${a:-it's}\" ; env rm x",
+            "echo ${a:-it\\'s} ; env rm x",
+            "((1)) <<A\nit's\nA\nenv rm x",
+            "cat <<$'A'\nA\nenv rm x\n$A",
+            "cat <<\"A\\\"\"\nx\nA\"\nenv rm x",
+            "echo $(case a in a) env rm x;; esac)",
+            "echo $(case a in (a) echo b;; b) echo c;; esac) ; env rm x",
+            "echo $(echo case) ; env rm x",
+            "echo $(case a in a) echo b;; esac; echo ')') ; env rm x",
+        ],
+        true,
+    );
+    check(
+        "run_shell(rm *)",
+        &[
+            "echo \"$(case a in a) echo 'rm x';; esac)\"",
+            "echo \"${a:-it's}\" 'env rm x'",
+            "if [ rm = x ]; then ls; fi",
+            "git commit -m 'a & rm x'",
+            "sg -p 'rm x' src",
+            "npm start rm x",
+            "echo 'a | rm x' \"it's & rm x\"",
+        ],
+        false,
+    );
+}
+
+/// The root check shares the wrappers and `env -S`.
+#[test]
+fn the_check_for_root_sees_past_them_too() {
+    for c in ["env -S'sudo x'", "env -iS 'sudo x'", "time A=1 sudo x", "time ! sudo x", "script -q /dev/null sudo x"] {
+        assert!(elevates(c), "{c}");
+    }
+    assert!(!elevates("env -uSHELL ls") && !elevates("time ls sudo"));
+}
+
+#[test]
+fn cmd_exe_parts_a_line_where_single_quotes_and_backslashes_mean_nothing() {
+    use super::super::words::cmd_parts;
+    assert_eq!(cmd_parts("echo it's & rm x"), ["echo it's ", " rm x"]);
+    assert_eq!(cmd_parts(r#"dir "C:\a\" && rm x | more"#), [r#"dir "C:\a\" "#, " rm x ", " more"]);
+    assert_eq!(cmd_parts(r#"echo "a & b" ^& c"#), [r#"echo "a & b" ^& c"#]);
+}
+
+/// Each of these took from ten seconds to over half a minute, for one command of 40 to 80 KB.
+#[test]
+fn many_here_documents_or_braces_on_a_line_are_read_in_bounded_work() {
+    let p = denying("run_shell(rm *)");
+    let n = 10_000;
+    for c in [
+        format!("{}\n{}", "<<a ".repeat(n), "a\n".repeat(n)),
+        format!("cat {}\n{}", "<<a ".repeat(n), "x\na\n".repeat(n)),
+        "{ a ".repeat(n),
+        format!("$({}", ";case".repeat(n)),
+        format!("$({}", " ".repeat(n) + &"case ".repeat(n)),
+        "if ".repeat(n),
+        "env -u ".repeat(n),
+        "$IFS".repeat(n),
+        "start ".repeat(n),
+        format!("cmd /c {}", "a&".repeat(n)),
+    ] {
+        let _ = p.decide("run_shell", Kind::Shell, &c);
+    }
+}

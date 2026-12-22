@@ -253,6 +253,8 @@ struct Scan {
     plain: bool,
     /// The here-documents, each with the part that reads it. Only in the reading that knows them ([`Reading::shell`]).
     bodies: Vec<(usize, String)>,
+    /// A quote never closes.
+    open: bool,
 }
 
 /// How a command line is read.
@@ -289,8 +291,8 @@ fn scan_as(command: &str, how: Reading) -> Scan {
     let mut heredocs = how.shell;
     // The last character that a backslash escaped: a blank there does not end a word.
     let mut escaped = usize::MAX;
-    // The part has had a `((`.
-    let mut arithmetic = false;
+    // How many parentheses are open since a `((`: 0 outside arithmetic.
+    let mut arithmetic = 0usize;
     let mut bodies: Vec<(usize, String)> = Vec::new();
     let chars: Vec<char> = command.chars().collect();
     let mut s = Scan { plain: true, ..Default::default() };
@@ -325,11 +327,15 @@ fn scan_as(command: &str, how: Reading) -> Scan {
                 i = stop;
                 continue;
             }
-            arithmetic = arithmetic || (c == '(' && next == Some('('));
+            match c {
+                '(' if arithmetic > 0 || next == Some('(') => arithmetic += 1,
+                ')' => arithmetic = arithmetic.saturating_sub(1),
+                _ => {}
+            }
             if c == '<' && next == Some('<') {
                 s.plain = false;
                 // `<<` in arithmetic shifts.
-                let found = if heredocs && !arithmetic { heredoc(&chars, i) } else { None };
+                let found = if heredocs && arithmetic == 0 { heredoc(&chars, i) } else { None };
                 let stop = found.as_ref().map_or(i + 2 + usize::from(chars.get(i + 2) == Some(&'<')), |h| h.stop);
                 cur.extend(&chars[i..stop]);
                 pending.extend(found.map(|h| (cut.len(), h)));
@@ -345,7 +351,7 @@ fn scan_as(command: &str, how: Reading) -> Scan {
         // arithmetic in `$[…]` and in `${x:offset}` (which runs what a variable's subscript holds), expands
         // `${x@P}`, and runs `${ …; }` and `${| …; }` as commands.
         if c == '$' && quote != Some('\'') && next == Some('{') {
-            let end = closing(&chars, i + 2, '{', '}');
+            let end = closing_brace(&chars, i + 2, quote == Some('"'));
             let body: String = chars[i + 2..end.min(chars.len())].iter().collect();
             // What is in it may run (`${ …; }`, `${x:-$(…)}`): a deny rule looks there too.
             if !is_name(&body) {
@@ -438,7 +444,7 @@ fn scan_as(command: &str, how: Reading) -> Scan {
                     s.plain = false;
                 }
                 cut.push((std::mem::take(&mut cur), op));
-                arithmetic = false;
+                arithmetic = 0;
                 i += op.len();
                 for (part, h) in if op == "\n" { std::mem::take(&mut pending) } else { Vec::new() } {
                     // One that never ends is read as commands, as it is where the shell knows no here-documents.
@@ -460,6 +466,7 @@ fn scan_as(command: &str, how: Reading) -> Scan {
         i += 1;
     }
     if quote.is_some() {
+        s.open = true;
         s.plain = false;
     }
     cut.push((cur, ""));
@@ -501,7 +508,18 @@ fn is_name(text: &str) -> bool {
 /// Where `$(`, `<(`, `>(` or `${` opened at `start` closes: the index of its `close`, past nested pairs and quotes,
 /// or the end of the line when it never does.
 fn closing(chars: &[char], start: usize, open: char, close: char) -> usize {
+    closing_as(chars, start, open, close, false)
+}
+
+/// As [`closing`], for `${`: inside double quotes (`"${a:-it's}"`) a single quote in it is only itself.
+fn closing_brace(chars: &[char], start: usize, in_double: bool) -> usize {
+    closing_as(chars, start, '{', '}', in_double)
+}
+
+fn closing_as(chars: &[char], start: usize, open: char, close: char, in_double: bool) -> usize {
     let (mut depth, mut quote, mut i) = (0usize, None::<char>, start);
+    // The `case`s that are open: the parenthesis after a pattern of theirs (`a)`) closes nothing.
+    let mut cases = 0usize;
     // Commands may hold a here-document or a comment, whose quotes and parentheses close nothing; arithmetic
     // (`$((…))`) and `${…}` hold neither.
     let mut commands = open == '(' && chars.get(start) != Some(&'(');
@@ -513,7 +531,10 @@ fn closing(chars: &[char], start: usize, open: char, close: char) -> usize {
             Some('"') if c == '\\' => i += 1,
             Some(_) => {}
             None if c == '\\' => i += 1,
+            None if c == '\'' && in_double => {}
             None if c == '\'' || c == '"' => quote = Some(c),
+            None if commands && c == 'c' && shell_word(chars, start, i, "case") => cases += 1,
+            None if commands && c == 'e' && cases > 0 && shell_word(chars, start, i, "esac") => cases -= 1,
             None if commands && c == '<' && chars.get(i + 1) == Some(&'<') => {
                 let found = heredoc(chars, i);
                 i = found.as_ref().map_or(i + 2 + usize::from(chars.get(i + 2) == Some(&'<')), |h| h.stop);
@@ -541,6 +562,7 @@ fn closing(chars: &[char], start: usize, open: char, close: char) -> usize {
                 commands = false;
             }
             None if c == open => depth += 1,
+            None if c == close && depth == 0 && cases > 0 => {}
             None if c == close && depth == 0 => return i,
             None if c == close => depth -= 1,
             None => {}
@@ -548,6 +570,20 @@ fn closing(chars: &[char], start: usize, open: char, close: char) -> usize {
         i += 1;
     }
     chars.len()
+}
+
+/// Whether `word` stands at `at` where a command begins (after `start`, a line break, `;`, `&`, `|` or a parenthesis),
+/// so that it is the shell's own and not an argument (`echo case`).
+fn shell_word(chars: &[char], start: usize, at: usize, word: &str) -> bool {
+    let end = at + word.len();
+    end <= chars.len()
+        && word.chars().eq(chars[at..end].iter().copied())
+        && chars.get(end).is_none_or(|c| c.is_whitespace() || matches!(c, ';' | '&' | '|' | ')'))
+        && chars[start..at]
+            .iter()
+            .rev()
+            .find(|c| !matches!(c, ' ' | '\t'))
+            .is_none_or(|c| matches!(c, '\n' | ';' | '&' | '|' | '(' | ')'))
 }
 
 /// Where a backtick opened at `start` closes, past escaped ones.
@@ -582,7 +618,7 @@ fn by_name(part: &str) -> Option<String> {
 }
 
 /// The shells that read a script as sh does, or nearly.
-const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "ash", "mksh", "fish"];
+const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "ash", "mksh", "fish", "csh", "tcsh", "rbash"];
 
 /// The script a part gives a shell to run: `sh -c 'rm …'`, `bash -lc "…"`, `cmd /c …`, `pwsh -Command …`, also
 /// past a program that starts it (`env sh -c …`, `sudo bash -c …`). PowerShell takes any shortening of
@@ -691,7 +727,18 @@ fn wrapper(name: &str) -> Option<&'static [&'static str]> {
         }
         "nsenter" => &["-t", "--target", "-S", "--setuid", "-G", "--setgid"],
         "unshare" => &["-S", "--setuid", "-G", "--setgid", "-R", "--root", "-w", "--wd"],
-        "numactl" => &["-N", "-m", "-C", "-p", "-i"],
+        "numactl" => &[
+            "-N",
+            "-m",
+            "-C",
+            "-p",
+            "-i",
+            "--cpunodebind",
+            "--membind",
+            "--physcpubind",
+            "--preferred",
+            "--interleave",
+        ],
         "cpulimit" => &["-l", "-p", "-e"],
         "sudo" | "sudo-rs" | "gsudo" => &[
             "-u", "--user", "-g", "--group", "-C", "-h", "--host", "-p", "--prompt", "-U", "-D", "--chdir", "-R", "-T",
@@ -700,9 +747,47 @@ fn wrapper(name: &str) -> Option<&'static [&'static str]> {
         "doas" => &["-u", "-C"],
         "pkexec" | "run0" => &["-u", "--user", "-g", "--group", "-D", "--chdir"],
         "runuser" => &["-u", "--user", "-g", "--group", "-G", "--supp-group"],
-        "systemd-run" => &["-p", "--property", "-u", "--unit", "-E", "--setenv", "-M", "--machine", "-H", "--host"],
-        "taskset" | "chrt" | "nohup" | "command" | "builtin" | "setsid" | "unbuffer" | "chroot" | "busybox"
-        | "toybox" | "setpriv" | "fakeroot" | "prlimit" | "noglob" | "nocorrect" | "call" => &[],
+        "systemd-run" => &[
+            "-p",
+            "--property",
+            "-u",
+            "--unit",
+            "-E",
+            "--setenv",
+            "-M",
+            "--machine",
+            "-H",
+            "--host",
+            "--slice",
+            "--working-directory",
+            "--uid",
+            "--gid",
+            "--nice",
+            "--description",
+            "--service-type",
+        ],
+        "setpriv" => &[
+            "--reuid",
+            "--regid",
+            "--ruid",
+            "--euid",
+            "--rgid",
+            "--egid",
+            "--groups",
+            "--inh-caps",
+            "--ambient-caps",
+            "--bounding-set",
+            "--securebits",
+            "--pdeathsig",
+            "--selinux-label",
+            "--apparmor-profile",
+        ],
+        "chroot" => &["-u", "-g", "-G", "--userspec", "--groups"],
+        // Its first word is the file it writes (on Linux it takes its command with `-c`).
+        "script" => &["-c", "-I", "-O", "-B", "-T", "-m", "-E", "-o"],
+        "xvfb-run" => &["-n", "-e", "-f", "-s", "-p", "-w", "--server-num", "--server-args"],
+        "taskset" | "chrt" | "nohup" | "command" | "builtin" | "setsid" | "unbuffer" | "entr" | "busybox"
+        | "toybox" | "fakeroot" | "prlimit" | "noglob" | "nocorrect" | "call" => &[],
         "watch" => &["-n", "--interval"],
         _ => return None,
     })
@@ -743,7 +828,11 @@ fn past_wrapper(name: &str, w: &[&str], at: usize) -> Option<usize> {
     while matches!(name, "env" | "sudo" | "sudo-rs" | "doas") && w.get(at).is_some_and(|a| a.contains('=')) {
         at = past_flags(takes, w, at + 1);
     }
-    if matches!(name, "timeout" | "gtimeout" | "taskset" | "flock" | "chroot")
+    // A word of bash's own, so variables and other such words may follow it (`time A=1 x`, `time ! x`).
+    while name == "time" && w.get(at).is_some_and(|a| a.contains('=') || SHELL_WORDS.contains(a)) {
+        at += 1;
+    }
+    if matches!(name, "timeout" | "gtimeout" | "taskset" | "flock" | "chroot" | "script")
         || (name == "chrt" && w.get(at).is_some_and(|a| a.parse::<u32>().is_ok()))
     {
         at += 1;
@@ -832,17 +921,12 @@ fn elevates_in(command: &str, depth: u8, left: &mut usize) -> bool {
             }
             // `env -S 'sudo …'` splits its string into the command.
             if name == "env"
-                && let Some(f) = w[at + 1..].iter().position(|a| a == "-S" || a == "--split-string")
-                && w.get(at + 2 + f).is_some_and(|script| elevates_in(script, depth + 1, left))
+                && reach::split_string(&texts[at + 1..]).is_some_and(|script| elevates_in(&script, depth + 1, left))
             {
                 return true;
             }
             // A shell, `source` or a script by its path: what it reads may come from the line itself.
-            if matches!(
-                name.as_str(),
-                "sh" | "bash" | "dash" | "zsh" | "ksh" | "ash" | "mksh" | "fish" | "source" | "."
-            ) || program.contains('/')
-            {
+            if SHELLS.contains(&name.as_str()) || matches!(name.as_str(), "source" | ".") || program.contains('/') {
                 runs_text = runs_text || i > 0 || w.len() > at + 1;
             }
             // `eval` runs what its words make, which a substitution may hide (`eval "$(echo sudo) id"`).
