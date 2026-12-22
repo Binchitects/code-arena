@@ -1397,6 +1397,7 @@ fn open_window(ui: Ui, v: View) {
             WINDOWS.with(|w| w.borrow_mut().insert(v, wid));
             let t = ui.colors;
             let keys = send.clone();
+            let (typed, came, went) = (send.clone(), send.clone(), send.clone());
             let title = h_stack((
                 label(move || v.title().to_uppercase())
                     .style(move |s| caps(s).padding_left(20.0).color(t.get().side_title)),
@@ -1422,7 +1423,10 @@ fn open_window(ui: Ui, v: View) {
                 // Gone back to once the palette opened from here closed: its view has the keys again.
                 .on_event_cont(EventListener::WindowGotFocus, move |_| {
                     crate::workbench::give_held_back(ui, Some(wid));
+                    crate::notify::used(ui, &came);
                 })
+                .on_event_cont(EventListener::WindowLostFocus, move |_| crate::notify::behind(ui, &went))
+                .on_event_cont(EventListener::KeyUp, move |_| crate::notify::used(ui, &typed))
                 .on_event_cont(EventListener::WindowMoved, move |e| {
                     if let Event::WindowMoved(at) = e
                         && as_it_is(wid)

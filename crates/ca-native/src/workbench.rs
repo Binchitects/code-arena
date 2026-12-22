@@ -28,6 +28,7 @@ const MENUS: [&str; 8] = ["File", "Edit", "Selection", "View", "Go", "Run", "Ter
 pub fn view(ui: Ui, send: Send) -> impl IntoView {
     let t = ui.colors;
     let keys = send.clone();
+    let (moves, types) = (send.clone(), send.clone());
     // The activity bar, the title bar and the status bar are hidden in Zen mode and full screen (`layout_commands`).
     let bars = move |s: floem::style::Style| s.apply_if(!crate::layout_commands::bars_shown(ui), |s| s.hide());
     let activity = container(crate::activity_bar::view(ui, send.clone())).style(move |s| bars(s.height_full()));
@@ -60,8 +61,11 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         .on_event_cont(EventListener::PointerMove, move |e| {
             if let Event::PointerMove(p) = e {
                 ui.pointer.set((p.pos.x, p.pos.y));
+                crate::notify::used(ui, &moves);
             }
         })
+        // A key let go, not one pressed: what is typed in an editor or a box never comes here as it is pressed.
+        .on_event_cont(EventListener::KeyUp, move |_| crate::notify::used(ui, &types))
         .on_event_cont(EventListener::PointerDown, move |e| {
             if let Event::PointerDown(p) = e {
                 ui.pressed_at(p.pos);
