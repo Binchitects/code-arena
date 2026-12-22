@@ -538,7 +538,7 @@ pub fn take_key(connection: &mut ca_settings::Connection, theirs: &Value) {
 /// The protocol's input and output, taken from the process (see the module's words): what is read and written
 /// from now on, while fd 0 is the null device and fd 1 the standard error.
 #[cfg(unix)]
-fn take_stdio() -> std::io::Result<(std::fs::File, std::fs::File)> {
+pub(crate) fn take_stdio() -> std::io::Result<(std::fs::File, std::fs::File)> {
     use std::os::fd::AsFd;
     // `try_clone_to_owned` duplicates with close-on-exec: no program started from here has them.
     let input = std::io::stdin().as_fd().try_clone_to_owned()?;
@@ -552,7 +552,7 @@ fn take_stdio() -> std::io::Result<(std::fs::File, std::fs::File)> {
 /// Elsewhere (a Windows host): private, not inheritable duplicates of the process's input and output, which are
 /// the null device and the standard error from now on (see `ca_pty::take_stdio`).
 #[cfg(not(unix))]
-fn take_stdio() -> std::io::Result<(std::fs::File, std::fs::File)> {
+pub(crate) fn take_stdio() -> std::io::Result<(std::fs::File, std::fs::File)> {
     ca_pty::take_stdio()
 }
 

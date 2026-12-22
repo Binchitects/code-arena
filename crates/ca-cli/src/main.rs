@@ -1,6 +1,7 @@
 //! `code-arena`: Farzan Arena's coding agent.
 
 mod account;
+mod acp_serve;
 mod app;
 mod automation;
 mod bench;
@@ -288,6 +289,13 @@ enum Command {
         /// extension; see docs/editor-protocol.md). Any other value is refused with words.
         #[arg(long, hide = true, requires = "stdio", value_name = "NAME")]
         client: Option<String>,
+    },
+    /// The agent for an editor that speaks the Agent Client Protocol, which starts this itself and talks to it over
+    /// stdin and stdout (see docs/acp.md); --mode, --model and --thinking hold for its sessions.
+    Acp {
+        /// Print the configuration to paste into the editor's settings, and end.
+        #[arg(long)]
+        print_config: bool,
     },
     /// Your agents in Arena (Agent Studio, 8.1 on): list, run NAME [TEXT…] [--field K=V]… (waits for its answer).
     Agents {
@@ -649,6 +657,11 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             };
             ide::run(&mut app, args).await
         }
+        Some(Command::Acp { print_config: true }) => {
+            println!("{}", acp_serve::config()?);
+            Ok(0)
+        }
+        Some(Command::Acp { print_config: false }) => acp_serve::run(&app, cli_opts(&cli_common)).await,
         Some(Command::Agents { args }) => automation::agents_cli(&app, &args).await,
         Some(Command::Tasks { args }) => automation::tasks_cli(&app, &args).await,
         Some(Command::Plugin { args }) => {
