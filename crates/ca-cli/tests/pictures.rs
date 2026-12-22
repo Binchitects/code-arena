@@ -40,7 +40,8 @@ fn code_arena(home: &Path) -> Command {
     c
 }
 
-/// A provider that answers "Seen." and keeps every request, and a home that names it.
+/// A provider that answers "Seen." and keeps every request, and a home that names it. Its list says nothing of what
+/// `m` sees, and that `blind` takes words alone.
 async fn provider() -> (MockServer, Arc<Mutex<Vec<Value>>>, tempfile::TempDir) {
     let server = MockServer::start().await;
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -55,12 +56,18 @@ async fn provider() -> (MockServer, Arc<Mutex<Vec<Value>>>, tempfile::TempDir) {
         })
         .mount(&server)
         .await;
+    let list = json!({"data": [{"id": "m"}, {"id": "blind", "architecture": {"input_modalities": ["text"]}}]});
+    Mock::given(wiremock::matchers::path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(list))
+        .mount(&server)
+        .await;
     let home = tempfile::tempdir().expect("home");
     let config = home.path().join("config");
     std::fs::create_dir_all(&config).expect("config");
-    let providers = json!({"providers": {"gpu": {"url": server.uri(), "models": ["m"]}}});
+    let providers = json!({"providers": {"gpu": {"url": server.uri()}}});
     std::fs::write(config.join("credentials.json"), providers.to_string()).expect("credentials");
-    std::fs::write(config.join("settings.json"), json!({"tools.sandbox": "off"}).to_string()).expect("settings");
+    std::fs::write(config.join("settings.json"), json!({"tools.sandbox": "off", "model": "gpu:m"}).to_string())
+        .expect("settings");
     (server, seen, home)
 }
 
@@ -164,4 +171,35 @@ async fn the_window_attaches_pictures_without_arena_and_says_that_other_files_ne
     assert_eq!(user["attachments"][0]["name"], "shot.dat", "{user}");
     until(&mut page, |v| v["type"] == "turn_end").await;
     assert_eq!(pictures(&seen.lock().expect("seen")[0]), [url(), url()]);
+
+    // Asked again as it was, it has its pictures again, each once.
+    let asked = |of: &str| seen.lock().expect("seen").iter().rfind(|b| b["model"] == of).cloned().expect("asked of it");
+    say(&mut page, json!({"type": "again", "q": 1})).await;
+    until(&mut page, |v| v["type"] == "turn_end").await;
+    assert_eq!(pictures(&asked("m")), [url(), url()]);
+    assert_eq!(asked("m").to_string().matches("<uploaded>").count(), 1);
+    // In new words too.
+    say(&mut page, json!({"type": "again", "q": 1, "text": "And what colour?"})).await;
+    until(&mut page, |v| v["type"] == "turn_end").await;
+    assert_eq!(pictures(&asked("m")), [url(), url()]);
+
+    // Asked again of a model that takes words alone: it is that model's list that counts, and the person is told.
+    say(&mut page, json!({"type": "again", "q": 1, "model": "gpu:blind"})).await;
+    let told = until(&mut page, |v| v.to_string().contains("does not see pictures")).await;
+    assert!(told.to_string().contains("gpu:blind"), "{told}");
+    until(&mut page, |v| v["type"] == "turn_end").await;
+    let again = asked("blind");
+    assert!(pictures(&again).is_empty() && again.to_string().contains("shot.dat"), "{again}");
+    assert!(again.to_string().contains(ca_agent::pictures::UNSEEN), "{again}");
+
+    // What goes with the words is not the person's words: a mention in it sends nothing.
+    std::fs::write(project.path().join("kept.txt"), "the secret line").expect("write");
+    std::fs::write(project.path().join("page.md"), "see @kept.txt and @shot.dat").expect("write");
+    say(&mut page, json!({"type": "send", "text": "Read @page.md"})).await;
+    until(&mut page, |v| v["type"] == "turn_end").await;
+    say(&mut page, json!({"type": "again", "q": 2})).await;
+    until(&mut page, |v| v["type"] == "turn_end").await;
+    let again = asked("m")["messages"].as_array().and_then(|m| m.last().cloned()).expect("a question").to_string();
+    assert!(again.contains("see @kept.txt") && !again.contains("the secret line"), "{again}");
+    assert!(!again.contains("image_url"), "{again}");
 }

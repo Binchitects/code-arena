@@ -2067,7 +2067,8 @@ async fn turn(
         return;
     }
     // `/NAME words`: a command or a skill of the project's or yours (`/one /two words`: each of them).
-    let message = if how == How::Typed && sent.model.starts_with('/') {
+    let command = how == How::Typed && sent.model.starts_with('/');
+    let message = if command {
         match crate::ide_chat::library::expand_recorded(
             &ca_agent::library::load(&p.sources),
             &sent.model,
@@ -2084,6 +2085,9 @@ async fn turn(
     } else {
         sent.model.clone()
     };
+    // Mentions are read of what the person typed: not of the lines, the page or the files that go with it, whose
+    // words are not theirs. A command's own text is its author's, and names files as a message does.
+    let typed = (!how.by_itself() && !command).then(|| sent.shown.clone());
     // The question's number (a goal's start is one); any other note's turn (as the session keeps its words) is no
     // question, but part of the answer of the last one (`within`, 0: before the first).
     let asked = session::questions(p).map(|qs| qs.len()).unwrap_or(0);
@@ -2129,8 +2133,8 @@ async fn turn(
     times.begin(clock, began_at);
     send(&out, json!({"type": "turn_start", "at": began_at}));
     let before = state(p, app, sh, true);
-    ide_ext::before_turn(&mut Ctx { app: &mut *app, p: &mut *p, side: &mut *side, drv: &mut *drv, sh: &*sh }, &message)
-        .await;
+    let mut ctx = Ctx { app: &mut *app, p: &mut *p, side: &mut *side, drv: &mut *drv, sh: &*sh };
+    ide_ext::before_turn(&mut ctx, typed.as_deref().unwrap_or(&message)).await;
     session::begin_message_turn(p, ui, &message).await;
     // A turn while a goal is worked on takes no more steps than its budget left; any other runs until it ends.
     crate::goals::budget_turn(p);
@@ -2144,7 +2148,8 @@ async fn turn(
         p.agent.attached = std::mem::take(&mut sent.attached);
         // A plan's review, a goal's next turn: the session's own turn begins with what the plan has open.
         p.agent.by_itself = how.by_itself();
-        p.agent.persons_part = session::persons_part(&mut p.said_words, &p.goals.get(), &message, how.by_itself());
+        p.agent.persons_part =
+            session::persons_part(&mut p.said_words, &p.goals.get(), &message, how.by_itself()).or(typed);
         let running = crate::ide_chat::times::own(p.agent.turn(&message, &mut events));
         tokio::pin!(running);
         loop {

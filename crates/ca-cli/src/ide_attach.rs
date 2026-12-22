@@ -116,13 +116,44 @@ impl Area for Here {
     }
 
     fn shape(sh: &Shared, sent: &mut Sent) {
-        let ids: Vec<String> = sent.msg["attachments"]
+        // An answer asked again of another model is that one's to see.
+        let once = crate::ide_chat::rewind::for_once(&sent.msg).0;
+        let model = once.as_ref().unwrap_or(&sh.was.model);
+        let said = sh.gateway.sees_pictures(model);
+        // A provider's model of which nothing is said is shown them: a refusal is seen to by the turn.
+        let sees = if sh.arena.is_none() {
+            said != Some(false)
+        } else {
+            sh.kept.of::<crate::ide_chat::pickers::Infos>().sees(model)
+                || (sh.gateway.is_providers(model) && said != Some(false))
+        };
+        // A question asked again as it was: its words name its files already, and its pictures are with it.
+        let named = sent.model.contains(MARKER);
+        if !sees && !sent.attached.images.is_empty() {
+            sent.attached.images.clear();
+            sent.model = sent.model.replace(SHOWN, UNSEEN);
+            crate::ide_ext::say(&sh.out, &ca_agent::mention_extras::blind(model, "the question's pictures"));
+        }
+        // Asked again in new words, it keeps the files it was sent with.
+        let files_of = match &sent.msg["attachments"] {
+            Value::Null if !named => sent.fields.get("attachments").unwrap_or(&Value::Null),
+            given => given,
+        };
+        let ids: Vec<Uploaded> = files_of
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|a| a.as_str().or_else(|| a["id"].as_str()))
+            .filter_map(|a| {
+                let word = |k: &str| a[k].as_str().unwrap_or("").to_string();
+                Some(Uploaded {
+                    id: a.as_str().or_else(|| a["id"].as_str())?.to_string(),
+                    file_name: word("name"),
+                    kind: word("kind"),
+                    size: a["size"].as_u64().unwrap_or(0),
+                    ..Default::default()
+                })
+            })
             .take(MOST_FILES)
-            .map(str::to_string)
             .collect();
         if ids.is_empty() {
             return;
@@ -130,26 +161,23 @@ impl Area for Here {
         let files = sh.kept.of::<Files>();
         let kept: Vec<Kept> = ids
             .iter()
-            .map(|id| {
-                files.get(id).unwrap_or_else(|| Kept {
-                    up: Uploaded { id: id.clone(), ..Default::default() },
-                    ..Default::default()
-                })
-            })
+            // One of a run before is named as its question named it.
+            .map(|up| files.get(&up.id).unwrap_or_else(|| Kept { up: up.clone(), ..Default::default() }))
             .collect();
-        let model = &sh.was.model;
-        let said = sh.gateway.sees_pictures(model);
         sent.attached = if sh.arena.is_none() {
             let pictures: Vec<Picture> = kept.iter().map(as_picture).collect();
             if said == Some(false) && !sent.meanwhile {
                 let names: Vec<&str> = pictures.iter().map(|p| p.name.as_str()).collect();
                 crate::ide_ext::say(&sh.out, &ca_agent::mention_extras::blind(model, &names.join(", ")));
             }
-            pictures::attached(&pictures, said, &[])
+            let attached = pictures::attached(&pictures, said, &[]);
+            if !sent.meanwhile
+                && let Some(why) = pictures::left_out(&pictures, said, &attached)
+            {
+                crate::ide_ext::say(&sh.out, &why);
+            }
+            attached
         } else {
-            // A provider's model of which nothing is said is shown them: a refusal is seen to by the turn.
-            let sees = sh.kept.of::<crate::ide_chat::pickers::Infos>().sees(model)
-                || (sh.gateway.is_providers(model) && said != Some(false));
             read(&kept, sees)
         };
         sent.fields.insert("attachments".into(), kept.iter().map(shown).collect());
