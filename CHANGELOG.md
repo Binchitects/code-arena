@@ -41,9 +41,9 @@ Sections used:
 - **Export.** `code-arena export --markdown` or `--html`, and `/export [FILE]` in the chat: a session as one file, the
   HTML with no script and nothing from outside. A session may hold secrets, so read it before you share it.
 - **Rules by path.** A file in `.code-arena/rules/` with `paths:` is told to the model when it reads or changes a file
-  that matches. `/context` and `doctor` list the rules.
+  that matches, or when you send one with `@`. `/context` and `doctor` list the rules.
 - **Skills in a sub-agent.** `context: fork` runs a skill in a sub-agent and brings back only its report; `agent`,
-  `model` and `allowed-tools` apply to it. See docs/skills.md.
+  `model` and `allowed-tools` apply to it, and it gets the files, pages and pictures of your message. See docs/skills.md.
 - **Markdown in the page and VS Code**: headings, lists, tables, code, quotes and links, right-to-left text too. Raw
   HTML stays words, and no picture is fetched.
 
@@ -52,18 +52,20 @@ Sections used:
 - In the window, an `@path` inside a page or a file sent with a message was taken for a mention of yours and could send
   that file. Only what you type is read for mentions now.
 - "Answer again" keeps the attached files of the question.
+- In the page: after a reload a question shows what you typed, not what the model was sent; a message that waited for a
+  turn is no longer shown twice; and the thread stays at its end until you scroll away.
 
 ### :boom: Breaking changes & Deprecations
 
-- `/review` and `/export` are now commands of the terminal chat, so a command or a skill of your own with one of these
-  names is not reached there.
+- `/review` and `/export` are now commands of the terminal chat, and `/export` of the window and the page too, so a
+  command or a skill of your own with one of these names is not reached there.
 - A skill with `context: fork` ran in the conversation before and now runs in a sub-agent. Its `allowed-tools` takes
   Code Arena's tool names; with none of them it does not run and says why.
 
 ### Not in this release
 
-- Nothing here was tried on a real macOS or Windows machine, and the page's new parts were seen in the preview, not in
-  VS Code itself.
+- Nothing here was tried on a real macOS or Windows machine, and the page's new parts were driven in a browser
+  against the real program, not in VS Code itself.
 - `@file` still sends a text file that a deny rule of `read_file` names, as before; pictures and symbols keep to the
   rule.
 
