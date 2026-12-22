@@ -3295,6 +3295,10 @@ impl Agent {
         for n in &said.notes {
             events.notice(n);
         }
+        // A hook may format the file just written: that is no change of someone else's for a rewind to keep.
+        for w in &o.wrote {
+            self.ctx.checkpoints.wrote(w);
+        }
         let mut words: String =
             said.block.iter().map(|why| format!("\n(A hook of the person's says: {why})")).collect();
         words.extend(said.context.iter().map(|c| format!("\n(A hook of the person's adds: {c})")));

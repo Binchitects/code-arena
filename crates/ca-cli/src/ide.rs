@@ -1628,20 +1628,12 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
             let (code, chat) = if again { (m["files"] != false, true) } else { (what != "chat", what != "code") };
             // The question as it was asked, read before the conversation is cut there.
             let asked = if again { crate::ide_chat::rewind::asked_as(p, q) } else { None };
-            match session::rewind_to(p, q, code, chat) {
+            match session::rewind_to(p, q, code, chat, crate::ide_chat::rewind::changed(m)) {
                 Ok(r) => {
                     send(out, state(p, app, sh, false));
                     send(out, crate::ide_chat::rewind::rewound(m, code, chat));
                     let mut said = vec![format!("Back to before: {}", r.text)];
-                    if !r.put_back.is_empty() {
-                        said.push(format!("Put back {}.", r.put_back.join(", ")));
-                    }
-                    if !r.removed.is_empty() {
-                        said.push(format!("Removed {} (a turn made it).", r.removed.join(", ")));
-                    }
-                    if !r.failed.is_empty() {
-                        said.push(format!("Could not put back: {}.", r.failed.join("; ")));
-                    }
+                    said.extend(crate::ide_chat::rewind::files_said(&r));
                     ide_ext::say(out, &said.join(" "));
                     if again && let Some(sent) = crate::ide_chat::rewind::again(m, asked) {
                         return Own::Turn(Box::new(sent));

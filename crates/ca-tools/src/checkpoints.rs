@@ -1,20 +1,47 @@
 //! A checkpoint per turn: what each file the turn's tools wrote held before the turn first wrote it (or that it
-//! was not there). `/rewind` puts the files back from them. The last 50 turns are kept, in memory, for this run.
+//! was not there). `/rewind` puts the files back from them. The last 50 turns are kept, in memory, and with the
+//! session on the disk where a store is given ([`Checkpoints::keep_in`]), so that they are there after a restart; not on
+//! the disk: what may hold a secret, and what is too big ([`Why`]). What shell commands change is not covered: only
+//! the files the agent's own tools write are.
+//!
 //! What work no turn owns wrote (a background task, a loop's run) is kept apart: a rewind of a turn leaves it,
 //! but it is among the agent's changes. Each copy is kept in the order it was taken, so that what a file held first
 //! is the earliest copy of it, whoever took that; a rewind that puts back a file a turn wrote before work apart did
 //! takes that work's later edit of it back too (a file goes back whole), and forgets its copy.
+//!
+//! What the agent left in each file is known too (its length and hash), so that a rewind can tell a file changed since
+//! by the person (or a command) and leave it, unless it is told to put that back as well ([`Changed`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
+
+mod keep;
+mod restore;
+
+pub use keep::{
+    Change, Given, Keep, Loaded, MOST_KEPT, Slot, Stamp, Stored, StoredCopy, Theirs, Why, may_hold_secrets,
+};
 
 /// How many turns keep their checkpoint.
 const KEPT: usize = 50;
 
+/// The copies. Two locks: `order` is held through a whole change, its writing to the store with it, so that the
+/// store is told of the changes in the order they were made; `inner` only while the maps are read or changed, never
+/// while the store is waited for (a face may hold the store while it asks for a preview).
 #[derive(Debug, Default)]
 pub struct Checkpoints {
+    order: Mutex<()>,
     inner: Mutex<Inner>,
+    keep: OnceLock<Keeper>,
+}
+
+struct Keeper(Arc<dyn Keep>);
+
+impl std::fmt::Debug for Keeper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Keeper")
+    }
 }
 
 #[derive(Debug, Default)]
@@ -22,7 +49,7 @@ struct Inner {
     /// By the question's place: each file as it was before that turn wrote it.
     turns: BTreeMap<i64, Taken>,
     /// The plan's steps in the order they began in this run: each file as it was before that step wrote it.
-    steps: Vec<(u32, Before)>,
+    steps: Vec<(u32, Taken)>,
     /// Each file as it was before work no turn owns first wrote it.
     apart: Taken,
     /// The place of the next copy a turn or work apart takes: the earliest is what a file held first.
@@ -30,52 +57,183 @@ struct Inner {
     /// What a file the person accepted the agent's changes to is compared with from then on: as it was when
     /// accepted (or the text accepted of it). The turns and the steps keep their own copies, for `/rewind` and
     /// `/plan undo`.
-    accepted: Before,
+    accepted: BTreeMap<PathBuf, Was>,
+    /// What each file held once the agent had written it (`None`: it was not there).
+    left: BTreeMap<PathBuf, Option<Stamp>>,
 }
 
-/// Each file as it was before something wrote it (`None`: it was not there).
-type Before = BTreeMap<PathBuf, Option<Vec<u8>>>;
+/// What a file held.
+#[derive(Debug, Clone)]
+enum Was {
+    NotThere,
+    Here(Arc<Vec<u8>>),
+    /// In the session's store, by this name; read only when it is wanted.
+    Disk(String, Stamp),
+    Not(Why),
+}
 
-/// Each file as it was before something wrote it, with the place of that copy among all those taken.
-type Taken = BTreeMap<PathBuf, (u64, Option<Vec<u8>>)>;
+/// A file as it was before something wrote it.
+#[derive(Debug, Clone)]
+struct Copy {
+    /// Its place among all those taken.
+    at: u64,
+    theirs: Theirs,
+    was: Was,
+}
+
+type Taken = BTreeMap<PathBuf, Copy>;
+
+/// What a rewind does with a file changed since the agent wrote it, by the person or a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Changed {
+    /// It is left as it is.
+    Keep,
+    /// It goes back too: the change is lost.
+    PutBack,
+}
 
 /// What a rewind of the code did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Restored {
     pub put_back: Vec<PathBuf>,
     pub removed: Vec<PathBuf>,
+    /// Left as they are: they were changed since the agent wrote them.
+    pub kept: Vec<PathBuf>,
     pub failed: Vec<(PathBuf, String)>,
 }
 
+/// What a rewind would do with a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Would {
+    pub path: PathBuf,
+    /// Taken away: a turn made it.
+    pub removed: bool,
+    /// Changed since the agent wrote it (not said of one that cannot be put back).
+    pub changed: bool,
+    /// It cannot be put back, and why.
+    pub lost: Option<Why>,
+}
+
+/// A file a rewind reaches: what it goes back to, and what is known of others' changes to it.
+struct Reached {
+    path: PathBuf,
+    was: Was,
+    /// The agent wrote over a change that is not its own.
+    over: bool,
+    /// What the agent left, when that is known.
+    left: Option<Option<Stamp>>,
+}
+
 impl Checkpoints {
+    /// The copies are kept in this store from now on, and those it has are the session's again. Only what each file is
+    /// called is read; its content when it is put back.
+    pub fn keep_in(&self, keep: Arc<dyn Keep>) {
+        let Ok(_order) = self.order.lock() else { return };
+        let loaded = keep.load().unwrap_or_default();
+        if self.keep.set(Keeper(keep)).is_err() {
+            return;
+        }
+        let Ok(mut g) = self.inner.lock() else { return };
+        for t in loaded.turns {
+            g.turns.entry(t).or_default();
+        }
+        for c in loaded.copies {
+            g.next = g.next.max(c.place + 1);
+            let was = match c.before {
+                Stored::NotThere => Was::NotThere,
+                Stored::Kept(name, stamp) => Was::Disk(name, stamp),
+                Stored::Not(why) => Was::Not(why),
+            };
+            let copy = Copy { at: c.place, theirs: c.theirs, was };
+            match c.slot {
+                Slot::Turn(t) => {
+                    g.turns.entry(t).or_default().entry(c.path).or_insert(copy);
+                }
+                Slot::Apart => {
+                    g.apart.entry(c.path).or_insert(copy);
+                }
+                Slot::Accepted => {
+                    g.accepted.entry(c.path).or_insert(copy.was);
+                }
+            }
+        }
+        for (p, stamp) in loaded.left {
+            g.left.entry(p).or_insert(stamp);
+        }
+    }
+
+    fn save(&self, changes: &[Change<'_>]) {
+        if let Some(k) = self.keep.get().filter(|_| !changes.is_empty()) {
+            k.0.save(changes);
+        }
+    }
+
     /// A turn begins: its question is at `seq` in the session.
     pub fn begin(&self, seq: i64) {
+        let Ok(_order) = self.order.lock() else { return };
+        let mut changes = vec![Change::Turn(seq)];
         if let Ok(mut g) = self.inner.lock() {
             g.turns.entry(seq).or_default();
             while g.turns.len() > KEPT {
                 let first = *g.turns.keys().next().unwrap_or(&seq);
                 g.turns.remove(&first);
+                changes.push(Change::NoTurn(first));
             }
         }
+        self.save(&changes);
     }
 
     /// Before a tool writes `path` for `owner`: what it holds now is kept, once per turn and once per plan step, or
-    /// once for work no turn owns.
+    /// once for work no turn owns. [`wrote`](Self::wrote) follows it once the tool has written.
     pub fn before_write(&self, path: &Path, owner: &crate::Owner) {
+        let Ok(_order) = self.order.lock() else { return };
+        let before = match std::fs::read(path) {
+            Ok(b) => Was::Here(Arc::new(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Was::NotThere,
+            // There and not read: never taken for a file that was not there, which a rewind takes away.
+            Err(_) => Was::Not(Why::Gone),
+        };
+        let slot = owner.turn().map_or(Slot::Apart, Slot::Turn);
         let Ok(mut g) = self.inner.lock() else { return };
-        let before = std::fs::read(path).ok();
+        let foreign = g.left.get(path).is_some_and(|l| stamp_of(&before).is_some_and(|now| now != *l));
         let at = g.next;
         g.next += 1;
-        let Some(turn) = owner.turn() else {
-            g.apart.entry(path.to_path_buf()).or_insert((at, before));
-            return;
-        };
-        if let Some((_, step)) = g.steps.last_mut()
-            && !step.contains_key(path)
+        if slot != Slot::Apart
+            && let Some((_, step)) = g.steps.last_mut()
         {
-            step.insert(path.to_path_buf(), before.clone());
+            take(step, path, at, foreign, &before);
         }
-        g.turns.entry(turn).or_default().entry(path.to_path_buf()).or_insert((at, before));
+        let files = match slot {
+            Slot::Turn(t) => g.turns.entry(t).or_default(),
+            _ => &mut g.apart,
+        };
+        let (new, theirs) = take(files, path, at, foreign, &before);
+        drop(g);
+        if new {
+            self.save(&[Change::Copy { slot, path, place: at, theirs, before: given(path, &before) }]);
+        } else if foreign {
+            self.save(&[Change::Theirs { slot, path, theirs }]);
+        }
+    }
+
+    /// The agent has written `path` (or a hook of the person's did, right after it): what it holds now is what the
+    /// agent left, and a file that holds something else later was changed by someone else.
+    pub fn wrote(&self, path: &Path) {
+        let Ok(_order) = self.order.lock() else { return };
+        let now = match std::fs::read(path) {
+            Ok(b) => Was::Here(Arc::new(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Was::NotThere,
+            Err(_) => return,
+        };
+        let stamp = stamp_of(&now).unwrap_or_default();
+        {
+            let Ok(mut g) = self.inner.lock() else { return };
+            if !g.wrote(path) {
+                return;
+            }
+            g.left.insert(path.to_path_buf(), stamp);
+        }
+        self.save(&[left(path, &now)]);
     }
 
     /// A step of the plan began: what its writes change is kept from now, for [`undo_step`](Self::undo_step).
@@ -92,65 +250,106 @@ impl Checkpoints {
     }
 
     /// Puts the files back as they were before step `number` began, and before every step begun after it. Gives the
-    /// steps undone and what was done; `None` when that step has not begun in this run.
-    pub fn undo_step(&self, number: u32) -> Option<(Vec<u32>, Restored)> {
-        let Ok(mut g) = self.inner.lock() else { return None };
-        let at = g.steps.iter().position(|(n, _)| *n == number)?;
-        let undone: Vec<(u32, Before)> = g.steps.drain(at..).collect();
-        drop(g);
-        let mut first_state: BTreeMap<PathBuf, Option<Vec<u8>>> = BTreeMap::new();
-        for (_, files) in undone.iter().rev() {
-            for (p, before) in files {
-                first_state.insert(p.clone(), before.clone());
-            }
-        }
-        // What was accepted of a file put back is undone with it.
+    /// steps undone and what was done; `None` when that step has not begun in this run. A step with a file that was
+    /// kept, or not put back, can be undone once more.
+    pub fn undo_step(&self, number: u32, changed: Changed) -> Option<(Vec<u32>, Restored)> {
+        let _order = self.order.lock().ok()?;
+        let (undone, reached) = {
+            let g = self.inner.lock().ok()?;
+            let at = g.steps.iter().position(|(n, _)| *n == number)?;
+            let undone: Vec<u32> = g.steps[at..].iter().map(|(n, _)| *n).collect();
+            (undone, reached(g.steps[at..].iter().map(|(_, files)| files), None, &g.left))
+        };
+        let (r, now) = self.go_back(&reached, changed);
+        let stays = r.stays();
         if let Ok(mut g) = self.inner.lock() {
-            for p in first_state.keys() {
-                g.accepted.remove(p);
+            for (n, files) in &mut g.steps {
+                if undone.contains(n) {
+                    files.retain(|p, _| stays.contains(p));
+                }
             }
+            g.steps.retain(|(n, files)| !undone.contains(n) || !files.is_empty());
         }
-        Some((undone.iter().map(|(n, _)| *n).collect(), put_back(first_state)))
+        self.settled(&reached, &stays, &now, vec![]);
+        Some((undone, r))
     }
 
-    /// Whether the turn at `seq` (or a later one) has a checkpoint in this run.
+    /// Whether the turn at `seq` has a checkpoint.
     pub fn has(&self, seq: i64) -> bool {
         self.inner.lock().map(|g| g.turns.contains_key(&seq)).unwrap_or(false)
     }
 
     /// Each file the turn at `seq` wrote, its sub-agents' writes among them, as it was before the first of those writes.
     pub fn before_turn(&self, seq: i64) -> Vec<(PathBuf, Option<Vec<u8>>)> {
-        let Ok(g) = self.inner.lock() else { return vec![] };
-        g.turns.get(&seq).cloned().map(bare).unwrap_or_default().into_iter().collect()
+        let files = self.inner.lock().ok().and_then(|g| g.turns.get(&seq).cloned()).unwrap_or_default();
+        files.into_iter().filter_map(|(p, c)| Some((p, self.bytes(&c.was).ok()?))).collect()
     }
 
-    /// Each file the agent wrote in this run, as it was before the first of those writes (`None`: it was not there):
-    /// what the agent's changes are compared with.
+    /// The files the agent wrote in this session, those of [`originals`](Self::originals), nothing read.
+    pub fn written(&self) -> Vec<PathBuf> {
+        let Ok(g) = self.inner.lock() else { return vec![] };
+        g.turns
+            .values()
+            .chain(std::iter::once(&g.apart))
+            .flat_map(BTreeMap::keys)
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// Each file the agent wrote in this session, as it was before the first of those writes (`None`: it was not
+    /// there): what the agent's changes are compared with. One whose copy is not there is left out.
     pub fn originals(&self) -> Vec<(PathBuf, Option<Vec<u8>>)> {
-        let Ok(g) = self.inner.lock() else { return vec![] };
-        // The earliest copy of a file wins, a turn's or work apart's: later ones hold what was already changed.
-        let mut out = bare(earliest(g.turns.values().chain(std::iter::once(&g.apart))));
-        for (p, before) in out.iter_mut() {
-            if let Some(kept) = g.accepted.get(p) {
-                *before = kept.clone();
-            }
-        }
-        out.into_iter().collect()
+        let all: Vec<(PathBuf, Was)> = {
+            let Ok(g) = self.inner.lock() else { return vec![] };
+            // The earliest copy of a file wins, a turn's or work apart's: later ones hold what was already changed.
+            let first = earliest(g.turns.values().chain(std::iter::once(&g.apart)));
+            first
+                .into_iter()
+                .map(|(p, c)| {
+                    let was = g.accepted.get(&p).cloned().unwrap_or(c.was);
+                    (p, was)
+                })
+                .collect()
+        };
+        all.into_iter().filter_map(|(p, was)| Some((p, self.bytes(&was).ok()?))).collect()
     }
 
-    /// What the agent's changes to `path` are compared with; `None` when the agent wrote no such file in this run.
+    /// What the agent's changes to `path` are compared with, its content not read; `None` when the agent wrote no such
+    /// file in this session.
+    fn first(&self, path: &Path) -> Option<Was> {
+        let g = self.inner.lock().ok()?;
+        let of = g.turns.values().chain(std::iter::once(&g.apart)).filter_map(|t| t.get(path));
+        let first = of.min_by_key(|c| c.at)?;
+        Some(g.accepted.get(path).unwrap_or(&first.was).clone())
+    }
+
+    /// What the agent's changes to `path` are compared with; `None` when the agent wrote no such file in this session,
+    /// or its copy is not there.
     pub fn original(&self, path: &Path) -> Option<Option<Vec<u8>>> {
-        self.originals().into_iter().find(|(p, _)| p == path).map(|(_, before)| before)
+        self.bytes(&self.first(path)?).ok()
     }
 
     /// The agent's changes to `path` compared from now on with `bytes` (`None`: as a file that was not there), as
-    /// when only a part of them was accepted. False when the agent wrote no such file in this run.
+    /// when only a part of them was accepted. False when the agent wrote no such file in this session.
     pub fn set_original(&self, path: &Path, bytes: Option<Vec<u8>>) -> bool {
-        let Ok(mut g) = self.inner.lock() else { return false };
-        if !g.turns.values().any(|t| t.contains_key(path)) && !g.apart.contains_key(path) {
-            return false;
+        let Ok(_order) = self.order.lock() else { return false };
+        let was = bytes.map_or(Was::NotThere, |b| Was::Here(Arc::new(b)));
+        {
+            let Ok(mut g) = self.inner.lock() else { return false };
+            if !g.wrote(path) {
+                return false;
+            }
+            g.accepted.insert(path.to_path_buf(), was.clone());
         }
-        g.accepted.insert(path.to_path_buf(), bytes);
+        self.save(&[Change::Copy {
+            slot: Slot::Accepted,
+            path,
+            place: 0,
+            theirs: Theirs::default(),
+            before: given(path, &was),
+        }]);
         true
     }
 
@@ -162,262 +361,343 @@ impl Checkpoints {
 
     /// Every change the agent made kept (see [`accept`](Self::accept)).
     pub fn accept_all(&self) {
-        for (p, _) in self.originals() {
+        for p in self.written() {
             self.accept(&p);
         }
     }
 
     /// The agent's changes to `path` undone: the file as it was (or as it was accepted), removed when the agent
-    /// made it. `None` when the agent wrote no such file in this run.
+    /// made it. `None` when the agent wrote no such file in this session.
     pub fn revert(&self, path: &Path) -> Option<Restored> {
-        let before = self.original(path)?;
-        Some(put_back(BTreeMap::from([(path.to_path_buf(), before)])))
+        let was = self.first(path)?;
+        let _order = self.order.lock().ok()?;
+        let reached = Reached { path: path.to_path_buf(), was, over: false, left: None };
+        // The person looks at the change they take back, whoever made it.
+        let (r, now) = self.go_back(std::slice::from_ref(&reached), Changed::PutBack);
+        for (p, now) in &now {
+            if let Ok(mut g) = self.inner.lock() {
+                g.left.insert(p.to_path_buf(), stamp_of(now).unwrap_or_default());
+            }
+            self.save(&[left(p, now)]);
+        }
+        Some(r)
     }
 
     /// The files that would change going back to before the turn at `seq`: each with whether it would be
-    /// removed (a turn made it).
+    /// removed (a turn made it). See [`would`](Self::would), which looks at each file too.
     pub fn preview(&self, seq: i64) -> Vec<(PathBuf, bool)> {
         let Ok(g) = self.inner.lock() else { return vec![] };
-        let mut out: BTreeMap<PathBuf, bool> = BTreeMap::new();
-        for (_, files) in g.turns.range(seq..).rev() {
-            for (p, (_, before)) in files {
-                out.insert(p.clone(), before.is_none());
-            }
-        }
-        out.into_iter().collect()
+        let first = earliest(g.turns.range(seq..).map(|(_, files)| files));
+        first.into_iter().map(|(p, c)| (p, matches!(c.was, Was::NotThere))).collect()
     }
 
-    /// Puts every file back as it was before the turn at `seq`; the checkpoints of that turn and those after it go.
-    pub fn rewind(&self, seq: i64) -> Restored {
-        let Ok(mut g) = self.inner.lock() else { return Restored::default() };
-        // The earliest turn's "before" is what the file held before all of them.
-        let taken = earliest(g.turns.range(seq..).map(|(_, files)| files));
-        let later: Vec<i64> = g.turns.range(seq..).map(|(k, _)| *k).collect();
-        for k in later {
-            g.turns.remove(&k);
-        }
-        // Work apart that first wrote a file after those turns did: the file goes back to before its edit too, so its
-        // copy, of a text the file no longer holds, goes.
-        g.apart.retain(|p, (at, _)| taken.get(p).is_none_or(|t| *at < t.0));
-        let first_state = bare(taken);
-        // What was accepted of a file put back is undone with it.
-        for p in first_state.keys() {
-            g.accepted.remove(p);
-        }
-        drop(g);
-        put_back(first_state)
+    /// What going back to before the turn at `seq` would do with each file, as the files are now: one that is already
+    /// as it was is left out.
+    pub fn would(&self, seq: i64) -> Vec<Would> {
+        let reached = {
+            let Ok(g) = self.inner.lock() else { return vec![] };
+            g.reached_by(seq)
+        };
+        reached
+            .into_iter()
+            .filter(|r| !already(r))
+            .map(|r| {
+                let lost = self.lost(&r.was);
+                Would {
+                    removed: matches!(r.was, Was::NotThere),
+                    changed: lost.is_none() && r.changed(),
+                    lost,
+                    path: r.path,
+                }
+            })
+            .collect()
     }
+
+    /// Why a copy cannot be put back, as far as is known without reading it.
+    fn lost(&self, was: &Was) -> Option<Why> {
+        match was {
+            Was::Not(why) => Some(*why),
+            Was::Disk(name, s) if !self.keep.get().is_some_and(|k| k.0.there(name, s.len)) => Some(Why::Gone),
+            _ => None,
+        }
+    }
+
+    /// Puts every file back as it was before the turn at `seq`, whoever changed it since; the checkpoints of that turn
+    /// and those after it go.
+    pub fn rewind(&self, seq: i64) -> Restored {
+        self.rewind_with(seq, Changed::PutBack)
+    }
+
+    /// [`rewind`](Self::rewind), with a choice about the files changed since the agent wrote them. The copies of a file
+    /// that was kept, or that could not be put back, stay, so that it can be asked again; they go only once the
+    /// files are back, so a crash in the middle is a rewind to ask once more.
+    pub fn rewind_with(&self, seq: i64, changed: Changed) -> Restored {
+        let Ok(_order) = self.order.lock() else { return Restored::default() };
+        let reached = {
+            let Ok(g) = self.inner.lock() else { return Restored::default() };
+            g.reached_by(seq)
+        };
+        let (r, now) = self.go_back(&reached, changed);
+        let stays = r.stays();
+        let mut dropped: Vec<(Slot, PathBuf)> = Vec::new();
+        let mut ended: Vec<i64> = Vec::new();
+        if let Ok(mut g) = self.inner.lock() {
+            let first = earliest(g.turns.range(seq..).map(|(_, files)| files));
+            for (t, files) in g.turns.range_mut(seq..) {
+                files.retain(|p, _| {
+                    let stay = stays.contains(p);
+                    if !stay {
+                        dropped.push((Slot::Turn(*t), p.clone()));
+                    }
+                    stay
+                });
+            }
+            if stays.is_empty() {
+                ended = g.turns.range(seq..).map(|(t, _)| *t).collect();
+                for t in &ended {
+                    g.turns.remove(t);
+                }
+            }
+            // Work apart that first wrote a file after those turns did: the file goes back to before its edit too, so
+            // its copy, of a text the file no longer holds, goes.
+            g.apart.retain(|p, c| {
+                let stay = stays.contains(p) || first.get(p).is_none_or(|t| c.at < t.at);
+                if !stay {
+                    dropped.push((Slot::Apart, p.clone()));
+                }
+                stay
+            });
+        }
+        let mut changes: Vec<Change<'_>> =
+            dropped.iter().map(|(slot, path)| Change::NoCopy { slot: *slot, path }).collect();
+        changes.extend(ended.into_iter().map(Change::NoTurn));
+        self.settled(&reached, &stays, &now, changes);
+        r
+    }
+
+    /// The conversation was cut: these are the turns it still has. What the others wrote is there all the same, so
+    /// their copies are the turn's before them (going back to before that one undoes them too), or work's apart when
+    /// there is none. The store does the same with its own as it cuts the conversation.
+    pub fn keep_turns(&self, still: impl Fn(i64) -> bool) {
+        let Ok(mut g) = self.inner.lock() else { return };
+        let gone: Vec<i64> = g.turns.keys().copied().filter(|t| !still(*t)).collect();
+        for t in gone {
+            let Some(files) = g.turns.remove(&t) else { continue };
+            let before = g.turns.range(..t).next_back().map(|(k, _)| *k);
+            let into = match before {
+                Some(k) => g.turns.entry(k).or_default(),
+                None => &mut g.apart,
+            };
+            for (p, c) in files {
+                match into.remove(&p) {
+                    Some(other) => into.insert(p, joined(other, c)),
+                    None => into.insert(p, c),
+                };
+            }
+        }
+    }
+
+    /// Each file reached put back, unless it is as it was, or was changed and is to be kept: what was done, and what
+    /// each file put back holds now.
+    fn go_back<'a>(&self, reached: &'a [Reached], changed: Changed) -> (Restored, Vec<(&'a Path, Was)>) {
+        let mut r = Restored::default();
+        let mut now = Vec::new();
+        for f in reached {
+            if already(f) {
+                now.push((f.path.as_path(), f.was.clone()));
+                continue;
+            }
+            // One that cannot go back is said to be so, whoever changed it.
+            if changed == Changed::Keep && self.lost(&f.was).is_none() && f.changed() {
+                r.kept.push(f.path.clone());
+                continue;
+            }
+            let bytes = match self.bytes(&f.was) {
+                Ok(b) => b,
+                Err(why) => {
+                    r.failed.push((f.path.clone(), why.words().to_string()));
+                    continue;
+                }
+            };
+            match bytes {
+                Some(bytes) => match restore::write_whole(&f.path, &bytes) {
+                    Ok(()) => {
+                        r.put_back.push(f.path.clone());
+                        now.push((f.path.as_path(), Was::Here(Arc::new(bytes))));
+                    }
+                    Err(e) => r.failed.push((f.path.clone(), e.to_string())),
+                },
+                None => match std::fs::remove_file(&f.path) {
+                    Ok(()) => {
+                        r.removed.push(f.path.clone());
+                        now.push((f.path.as_path(), Was::NotThere));
+                    }
+                    Err(e) => r.failed.push((f.path.clone(), e.to_string())),
+                },
+            }
+        }
+        (r, now)
+    }
+
+    /// After files were put back: what was accepted of them is undone with them, and what they hold is known; said to
+    /// the store with `changes`.
+    fn settled(&self, reached: &[Reached], stays: &BTreeSet<PathBuf>, now: &[(&Path, Was)], changes: Vec<Change<'_>>) {
+        let mut changes = changes;
+        if let Ok(mut g) = self.inner.lock() {
+            for f in reached.iter().filter(|f| !stays.contains(&f.path)) {
+                if g.accepted.remove(&f.path).is_some() {
+                    changes.push(Change::NoCopy { slot: Slot::Accepted, path: &f.path });
+                }
+            }
+            for (p, was) in now {
+                g.left.insert(p.to_path_buf(), stamp_of(was).unwrap_or_default());
+                changes.push(left(p, was));
+            }
+        }
+        self.save(&changes);
+    }
+
+    /// What a file held, read (`None`: it was not there), or why it is not known.
+    fn bytes(&self, was: &Was) -> Result<Option<Vec<u8>>, Why> {
+        match was {
+            Was::NotThere => Ok(None),
+            Was::Here(b) => Ok(Some(b.as_ref().clone())),
+            Was::Not(why) => Err(*why),
+            // Only what was put there is put back: a copy that is cut or changed is none.
+            Was::Disk(name, stamp) => {
+                let read = self.keep.get().and_then(|k| k.0.read(name)).filter(|b| Stamp::of(b) == *stamp);
+                read.map(Some).ok_or(Why::Gone)
+            }
+        }
+    }
+}
+
+impl Inner {
+    /// Whether the agent wrote the file in this session.
+    fn wrote(&self, path: &Path) -> bool {
+        self.turns.values().any(|t| t.contains_key(path)) || self.apart.contains_key(path)
+    }
+
+    fn reached_by(&self, seq: i64) -> Vec<Reached> {
+        reached(self.turns.range(seq..).map(|(_, files)| files), Some(&self.apart), &self.left)
+    }
+}
+
+impl Reached {
+    /// Whether the file was changed since the agent wrote it; what cannot be told is taken for a change.
+    fn changed(&self) -> bool {
+        self.over || !self.left.as_ref().is_some_and(|l| holds(&self.path, *l).unwrap_or(true))
+    }
+}
+
+impl Restored {
+    /// The files that are not back: kept, or failed.
+    fn stays(&self) -> BTreeSet<PathBuf> {
+        self.kept.iter().chain(self.failed.iter().map(|(p, _)| p)).cloned().collect()
+    }
+}
+
+/// The files these copies are of, each to go back to its earliest. `apart`: work apart's copies, for the changes of
+/// others that work wrote over since.
+fn reached<'a>(
+    all: impl Iterator<Item = &'a Taken> + Clone,
+    apart: Option<&'a Taken>,
+    left: &BTreeMap<PathBuf, Option<Stamp>>,
+) -> Vec<Reached> {
+    earliest(all.clone())
+        .into_iter()
+        .map(|(path, first)| {
+            // A later copy that found the file changed holds a change that going back past it loses.
+            let mut copies = all.clone().chain(apart).filter_map(|t| t.get(&path));
+            let over = copies.any(|c| c.at >= first.at && (c.theirs.over || (c.theirs.came && c.at > first.at)))
+                || apart.and_then(|a| a.get(&path)).is_some_and(|c| c.theirs.over);
+            let left = left.get(&path).copied();
+            Reached { was: first.was, over, left, path }
+        })
+        .collect()
+}
+
+/// The copy of a file taken among `files`, unless one is there: whether it was, and what it knows of others' changes.
+fn take(files: &mut Taken, path: &Path, at: u64, foreign: bool, before: &Was) -> (bool, Theirs) {
+    if let Some(c) = files.get_mut(path) {
+        c.theirs.over |= foreign;
+        return (false, c.theirs);
+    }
+    let theirs = Theirs { came: foreign, over: false };
+    files.insert(path.to_path_buf(), Copy { at, theirs, was: before.clone() });
+    (true, theirs)
+}
+
+/// Two copies of one file as one: the earlier, which knows what the later one does.
+fn joined(a: Copy, b: Copy) -> Copy {
+    let (mut first, later) = if a.at <= b.at { (a, b) } else { (b, a) };
+    first.theirs.over |= later.theirs.came || later.theirs.over;
+    first
 }
 
 /// Each file's earliest copy among `all`.
 fn earliest<'a>(all: impl Iterator<Item = &'a Taken>) -> Taken {
-    let mut first: Taken = BTreeMap::new();
+    let mut first: BTreeMap<&PathBuf, &Copy> = BTreeMap::new();
     for files in all {
         for (p, copy) in files {
-            if first.get(p).is_none_or(|t| copy.0 < t.0) {
-                first.insert(p.clone(), copy.clone());
+            if first.get(p).is_none_or(|t| copy.at < t.at) {
+                first.insert(p, copy);
             }
         }
     }
-    first
+    first.into_iter().map(|(p, c)| (p.clone(), c.clone())).collect()
 }
 
-/// The copies without their places.
-fn bare(taken: Taken) -> Before {
-    taken.into_iter().map(|(p, (_, before))| (p, before)).collect()
-}
-
-/// Each file as it was: written back, or removed when it was not there.
-fn put_back(first_state: BTreeMap<PathBuf, Option<Vec<u8>>>) -> Restored {
-    let mut r = Restored::default();
-    for (p, before) in first_state {
-        match before {
-            Some(bytes) => match std::fs::write(&p, bytes) {
-                Ok(()) => r.put_back.push(p),
-                Err(e) => r.failed.push((p, e.to_string())),
-            },
-            None => match std::fs::remove_file(&p) {
-                Ok(()) => r.removed.push(p),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => r.failed.push((p, e.to_string())),
-            },
-        }
+/// The stamp of what a file held (`Some(None)`: it was not there); `None` when that is not known.
+fn stamp_of(was: &Was) -> Option<Option<Stamp>> {
+    match was {
+        Was::NotThere => Some(None),
+        Was::Here(b) => Some(Some(Stamp::of(b))),
+        Was::Disk(_, s) => Some(Some(*s)),
+        Was::Not(_) => None,
     }
-    r
+}
+
+/// Whether the file holds what the stamp says now; `None` when it cannot be read.
+fn holds(path: &Path, stamp: Option<Stamp>) -> Option<bool> {
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(stamp.is_none()),
+        Err(_) => return None,
+    };
+    let Some(stamp) = stamp else { return Some(false) };
+    // A file of another length is another text, however long it has become: it is not read.
+    if !meta.is_file() || meta.len() != stamp.len {
+        return Some(false);
+    }
+    Some(Stamp::of(&std::fs::read(path).ok()?) == stamp)
+}
+
+/// Whether the file is as it was already.
+fn already(r: &Reached) -> bool {
+    stamp_of(&r.was).is_some_and(|s| holds(&r.path, s) == Some(true))
+}
+
+/// A copy as the store is given it: never one that may hold a secret, nor one too big.
+fn given<'a>(path: &Path, was: &'a Was) -> Given<'a> {
+    match was {
+        Was::NotThere => Given::NotThere,
+        Was::Here(b) if b.len() > MOST_KEPT => Given::Not(Why::Big),
+        Was::Here(b) if may_hold_secrets(path, b) => Given::Not(Why::Secret),
+        Was::Here(b) => Given::Bytes(b, Stamp::of(b)),
+        Was::Disk(..) => Given::Not(Why::Gone),
+        Was::Not(why) => Given::Not(*why),
+    }
+}
+
+/// What the agent left, for the store: the hash of a file that may hold a secret is not written down either.
+fn left<'a>(path: &'a Path, now: &Was) -> Change<'a> {
+    match (now, stamp_of(now)) {
+        (Was::Here(b), _) if may_hold_secrets(path, b) => Change::NoLeft { path },
+        (_, Some(stamp)) => Change::Left { path, stamp },
+        (_, None) => Change::NoLeft { path },
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Owner;
-
-    /// The session's turn at `seq`.
-    fn at(seq: i64) -> Owner {
-        Owner::Session(Some(seq))
-    }
-
-    #[test]
-    fn files_go_back_as_they_were_before_the_turn() {
-        let d = tempfile::tempdir().expect("temp");
-        let a = d.path().join("a.txt");
-        let made = d.path().join("made.txt");
-        std::fs::write(&a, "one").expect("w");
-        let c = Checkpoints::default();
-        c.begin(0);
-        c.before_write(&a, &at(0));
-        std::fs::write(&a, "two").expect("w");
-        c.before_write(&a, &at(0));
-        std::fs::write(&a, "three").expect("w");
-        c.begin(4);
-        c.before_write(&a, &at(4));
-        std::fs::write(&a, "four").expect("w");
-        c.before_write(&made, &at(4));
-        std::fs::write(&made, "new").expect("w");
-        assert_eq!(c.preview(4), vec![(a.clone(), false), (made.clone(), true)]);
-        // What the changes are compared with: a.txt as before the first turn, made.txt as not there.
-        assert_eq!(c.originals(), vec![(a.clone(), Some(b"one".to_vec())), (made.clone(), None)]);
-        assert_eq!(c.before_turn(4), vec![(a.clone(), Some(b"three".to_vec())), (made.clone(), None)]);
-        let r = c.rewind(4);
-        assert_eq!(std::fs::read_to_string(&a).expect("r"), "three");
-        assert!(!made.exists());
-        assert_eq!((r.put_back.len(), r.removed.len()), (1, 1));
-        assert!(!c.has(4) && c.has(0));
-        c.rewind(0);
-        assert_eq!(std::fs::read_to_string(&a).expect("r"), "one");
-    }
-
-    #[test]
-    fn a_step_and_those_begun_after_it_are_undone() {
-        let d = tempfile::tempdir().expect("temp");
-        let a = d.path().join("a.txt");
-        std::fs::write(&a, "start").expect("w");
-        let c = Checkpoints::default();
-        c.begin(0);
-        c.begin_step(1);
-        c.before_write(&a, &at(0));
-        std::fs::write(&a, "step 1").expect("w");
-        c.begin_step(2);
-        let b = d.path().join("b.txt");
-        c.before_write(&b, &at(0));
-        std::fs::write(&b, "made in step 2").expect("w");
-        c.before_write(&a, &at(0));
-        std::fs::write(&a, "step 2").expect("w");
-        assert_eq!(c.steps(), vec![1, 2]);
-        let (steps, r) = c.undo_step(2).expect("begun");
-        assert_eq!(steps, vec![2]);
-        assert_eq!(std::fs::read_to_string(&a).expect("r"), "step 1");
-        assert!(!b.exists() && r.removed.len() == 1);
-        let (steps, _) = c.undo_step(1).expect("begun");
-        assert_eq!(steps, vec![1]);
-        assert_eq!(std::fs::read_to_string(&a).expect("r"), "start");
-        assert!(c.undo_step(1).is_none());
-    }
-
-    #[test]
-    fn an_accepted_file_is_compared_with_what_it_held_then_and_a_revert_puts_it_back_so() {
-        let d = tempfile::tempdir().expect("temp");
-        let a = d.path().join("a.txt");
-        let made = d.path().join("made.txt");
-        std::fs::write(&a, "one").expect("w");
-        let c = Checkpoints::default();
-        c.begin(0);
-        c.before_write(&a, &at(0));
-        std::fs::write(&a, "two").expect("w");
-        c.before_write(&made, &at(0));
-        std::fs::write(&made, "new").expect("w");
-        assert!(c.accept(&a));
-        assert_eq!(c.original(&a), Some(Some(b"two".to_vec())));
-        assert!(!c.accept(&d.path().join("never.txt")), "a file the agent did not write is not accepted");
-        // Written again: a change from the accepted text, which a revert goes back to.
-        c.begin(2);
-        c.before_write(&a, &at(2));
-        std::fs::write(&a, "three").expect("w");
-        let r = c.revert(&a).expect("written");
-        assert_eq!((std::fs::read_to_string(&a).expect("r"), r.put_back.len()), ("two".into(), 1));
-        // A file the agent made goes when reverted.
-        assert_eq!(c.revert(&made).map(|r| r.removed.len()), Some(1));
-        assert!(!made.exists());
-        // Part accepted: compared with the text given.
-        assert!(c.set_original(&a, Some(b"half".to_vec())));
-        assert_eq!(c.original(&a), Some(Some(b"half".to_vec())));
-        // The rewind still puts the file back as it was before the turn, and forgets what was accepted of it.
-        c.rewind(0);
-        assert_eq!(std::fs::read_to_string(&a).expect("r"), "one");
-        assert_eq!(c.original(&a), None);
-    }
-
-    #[test]
-    fn accept_all_leaves_no_change() {
-        let d = tempfile::tempdir().expect("temp");
-        let (a, b) = (d.path().join("a.txt"), d.path().join("b.txt"));
-        std::fs::write(&a, "one").expect("w");
-        let c = Checkpoints::default();
-        c.begin(0);
-        for p in [&a, &b] {
-            c.before_write(p, &at(0));
-            std::fs::write(p, "changed").expect("w");
-        }
-        c.accept_all();
-        assert!(c.originals().iter().all(|(p, before)| std::fs::read(p).ok() == *before));
-    }
-
-    #[test]
-    fn what_a_background_task_wrote_is_no_turns_to_rewind_but_is_among_the_changes() {
-        let d = tempfile::tempdir().expect("temp");
-        let (mine, its) = (d.path().join("mine.txt"), d.path().join("its.txt"));
-        std::fs::write(&mine, "one").expect("w");
-        let c = Checkpoints::default();
-        c.begin(3);
-        let task = Owner::Apart("task 1".into());
-        c.before_write(&its, &task);
-        std::fs::write(&its, "the task's").expect("w");
-        // The turn's sub-agent writes for the turn.
-        c.before_write(&mine, &Owner::Turn(3));
-        std::fs::write(&mine, "two").expect("w");
-        assert_eq!(c.preview(0), vec![(mine.clone(), false)]);
-        assert_eq!(c.originals(), vec![(its.clone(), None), (mine.clone(), Some(b"one".to_vec()))]);
-        c.rewind(0);
-        assert_eq!(std::fs::read_to_string(&mine).expect("r"), "one");
-        assert_eq!(std::fs::read_to_string(&its).expect("r"), "the task's", "a rewind leaves the task's edit");
-        // Still a change of the agent's, to accept or revert.
-        assert!(c.accept(&its));
-        std::fs::write(&its, "again").expect("w");
-        assert_eq!(c.revert(&its).map(|r| r.put_back.len()), Some(1));
-        assert_eq!(std::fs::read_to_string(&its).expect("r"), "the task's");
-
-        // One file both write, the task first: what it held first is the task's copy, and a rewind of the turn
-        // keeps the task's edit, still a change.
-        let f = d.path().join("both.txt");
-        std::fs::write(&f, "A").expect("w");
-        let c = Checkpoints::default();
-        c.begin(5);
-        c.before_write(&f, &task);
-        std::fs::write(&f, "B").expect("w");
-        c.before_write(&f, &at(5));
-        std::fs::write(&f, "C").expect("w");
-        assert_eq!(c.original(&f), Some(Some(b"A".to_vec())));
-        c.rewind(5);
-        assert_eq!(std::fs::read_to_string(&f).expect("r"), "B");
-        assert_eq!(c.original(&f), Some(Some(b"A".to_vec())), "the task's change is the agent's still");
-        c.revert(&f);
-        assert_eq!(std::fs::read_to_string(&f).expect("r"), "A");
-
-        // The turn first: the rewind puts the file back as it was before the turn, the task's later edit with it,
-        // and no copy of the task's is left to show a change nobody has.
-        std::fs::write(&f, "A").expect("w");
-        let c = Checkpoints::default();
-        c.begin(5);
-        c.before_write(&f, &at(5));
-        std::fs::write(&f, "B").expect("w");
-        c.before_write(&f, &task);
-        std::fs::write(&f, "C").expect("w");
-        assert_eq!(c.original(&f), Some(Some(b"A".to_vec())));
-        c.rewind(5);
-        assert_eq!(std::fs::read_to_string(&f).expect("r"), "A");
-        assert_eq!(c.original(&f), None, "no change is left");
-        // The task writes it again: a change from what it holds now.
-        c.before_write(&f, &task);
-        std::fs::write(&f, "D").expect("w");
-        assert_eq!(c.original(&f), Some(Some(b"A".to_vec())));
-    }
-}
+mod tests;

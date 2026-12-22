@@ -527,6 +527,7 @@ impl Tool for WriteFile {
         if let Err(e) = write_held(|| std::fs::write(&real, &bytes), held_open).await {
             return Output::error(format!("{shown}: {}", io_words(&e)));
         }
+        ctx.checkpoints.wrote(&real);
         // What the model wrote is what it knows of the file now: all of it, unless it only added to a file it had
         // not read whole.
         ctx.reads.wrote(&real, !existed || !append || whole_before);
@@ -764,6 +765,7 @@ impl Tool for EditFile {
         if let Err(e) = write_held(|| std::fs::write(&real, &bytes), held_open).await {
             return Output::error(format!("{shown}: {}", io_words(&e)));
         }
+        ctx.checkpoints.wrote(&real);
         ctx.reads.wrote(&real, before == Read::Whole);
         let mut o = Output::ok(format!("Edited {shown} ({said})."));
         if before == Read::Changed {
