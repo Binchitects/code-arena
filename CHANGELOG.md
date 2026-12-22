@@ -15,6 +15,56 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :rocket: Epics and highlights
+
+- **The agent can ask you, and you can show it things.** It puts a question with options where it needs a choice of
+  yours, in every face. You can send it a picture, a function by its name or a web page with your message, also without
+  an Arena server. Answers in the web page and in VS Code are laid out as Markdown.
+
+### :sparkles: New features & Enhancements
+
+- **Questions.** The tool `ask_person` puts one to four questions, each with two to four options, and takes your own
+  words too. The first face that answers counts; you can skip, and then the agent chooses and says what it assumed. It
+  is not offered in `-p`, to sub-agents, or with `agent.questions` off, and does not hold up a goal. See docs/questions.md.
+- **Pictures without Arena.** PNG, JPEG, GIF and WebP go to a provider of your own or a local model: `/image PATH`,
+  `@picture.png`, the paperclip, paste or drop. Up to 5 MB a picture, 10 pictures and 20 MB a message. A model known
+  not to see pictures gets the name only, and you are told; if a provider refuses them, the message is sent once more
+  without them. See docs/mentions.md.
+- **More to mention.** `@sym:NAME` sends the lines of a function or a type, `@https://…` a page, read by the rules of
+  `web_fetch`.
+- **`/review [BASE]`** in the terminal chat runs the reviewer over your changes and lists the findings by severity.
+- **`/compact WORDS`** says what the summary must keep in mind; a `PreCompact` hook gets the words as
+  `custom_instructions`.
+- **Export.** `code-arena export --markdown` or `--html`, and `/export [FILE]` in the chat: a session as one file, the
+  HTML with no script and nothing from outside. A session may hold secrets, so read it before you share it.
+- **Rules by path.** A file in `.code-arena/rules/` with `paths:` is told to the model when it reads or changes a file
+  that matches. `/context` and `doctor` list the rules.
+- **Skills in a sub-agent.** `context: fork` runs a skill in a sub-agent and brings back only its report; `agent`,
+  `model` and `allowed-tools` apply to it. See docs/skills.md.
+- **Markdown in the page and VS Code**: headings, lists, tables, code, quotes and links, right-to-left text too. Raw HTML
+  stays words, and no picture is fetched.
+
+### :bug: Bugs fixed
+
+- In the window, an `@path` inside a page or a file sent with a message was taken for a mention of yours and could send
+  that file. Only what you type is read for mentions now.
+- "Answer again" keeps the attached files of the question.
+
+### :boom: Breaking changes & Deprecations
+
+- `/review` and `/export` are now commands of the terminal chat, so a command or a skill of your own with one of these
+  names is not reached there.
+- A skill with `context: fork` ran in the conversation before and now runs in a sub-agent. Its `allowed-tools` takes
+  Code Arena's tool names; with none of them it does not run and says why.
+
+### Not in this release
+
+- Nothing here was tried on a real macOS or Windows machine, and the page's new parts were seen in the preview, not in
+  VS Code itself.
+- `@file` still sends a text file that a deny rule of `read_file` names, as before; pictures and symbols keep to the rule.
+
 ## v2.3.0 (2026-12-22)
 
 ### :rocket: Epics and highlights
