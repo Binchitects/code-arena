@@ -344,3 +344,27 @@ async fn a_message_sent_while_a_typed_skill_runs_is_read_by_the_first_request_af
     let asked = common::all_requests(&seen);
     assert_eq!(last(&asked[1]), "only the summary, please");
 }
+
+#[tokio::test]
+async fn a_typed_skill_is_done_by_the_helpers_model_and_a_picture_is_shown_only_where_that_one_sees() {
+    for sees in [true, false] {
+        let (server, seen) = common::model(vec![say("R."), say("Done.")], "").await;
+        let d = tempfile::tempdir().expect("temp");
+        std::fs::write(d.path().join("shot.png"), b"\x89PNG\r\n\x1a\nx").expect("write");
+        skill(d.path(), "look", "context: fork\n", "THE-STEPS.");
+        let (mut a, record) = session(&server, d.path(), true);
+        a.gateway.router =
+            ca_llm::route::Router::parse(&serde_json::json!({"subagent": {"model": "helper"}})).expect("routes");
+        a.gateway.with_levels(vec![ca_llm::ModelInfo { id: "helper".into(), vision: sees, ..Default::default() }]);
+        // The crew is made again, with those routes.
+        a.tools = common::shell_tools();
+        crewed(&mut a, &record, d.path(), true);
+        let text = typed(d.path(), &record, "/look @shot.png");
+        a.turn(&text, &mut Quiet).await.expect("turn");
+        let asked = common::all_requests(&seen);
+        assert_eq!(asked[0]["model"], "helper");
+        assert_ne!(asked[1]["model"], "helper", "the turn goes on with the session's");
+        let (words, pictures) = last_with_pictures(&asked[0]);
+        assert_eq!((pictures == 1, words.contains("cannot see pictures")), (sees, !sees), "{words}");
+    }
+}

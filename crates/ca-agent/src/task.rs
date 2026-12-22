@@ -716,7 +716,6 @@ impl TaskTool {
         if named.is_some() {
             gateway.router.keep_model(&["turn", "followup"]);
         }
-        let model = named.unwrap_or(crew.model.clone());
         // The skill's model may be another than the one the message was made for.
         if !with.images.is_empty() && gateway.sees_pictures(&model) == Some(false) {
             with.images.clear();
