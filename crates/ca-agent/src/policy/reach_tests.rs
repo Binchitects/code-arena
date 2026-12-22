@@ -599,6 +599,34 @@ fn cmd_exe_parts_a_line_where_single_quotes_and_backslashes_mean_nothing() {
     assert_eq!(cmd_parts(r#"echo "a & b" ^& c"#), [r#"echo "a & b" ^& c"#]);
 }
 
+#[test]
+fn always_for_two_words_leaves_out_what_later_words_turn_into_something_else() {
+    for (said, other) in [
+        ("git diff a", "git diff --output=b"),
+        ("git log", "git log --outp b"),
+        ("git fetch origin", "git fetch --upload-pack=evil origin"),
+        ("git branch", "git branch -D main"),
+        ("git checkout main", "git checkout -- ."),
+        ("git stash list", "git stash clear"),
+        ("git push origin a", "git push --force origin a"),
+        ("cargo build", "cargo build --config build.rustc=evil"),
+        ("make test", "make test SHELL=evil"),
+        ("go test ./...", "go test ./... -exec evil"),
+        ("npm test", "npm test --script-shell=evil"),
+        ("docker volume ls", "docker volume rm a"),
+        ("gh pr view", "gh pr merge"),
+        ("man a", "man a -P evil"),
+        ("uniq a", "uniq a b"),
+        ("/bin/r? a", "/bin/r? a b"),
+        ("git $A", "git $A b"),
+    ] {
+        let p = Policy::new(Mode::Ask, Rules::default());
+        p.remember("run_shell", Kind::Shell, said);
+        assert_eq!(p.decide("run_shell", Kind::Shell, other), Decision::Ask, "always for {said:?} covers {other:?}");
+        assert_eq!(p.decide("run_shell", Kind::Shell, said), Decision::Run, "{said}");
+    }
+}
+
 /// Each of these took from ten seconds to over half a minute, for one command of 40 to 80 KB.
 #[test]
 fn many_here_documents_or_braces_on_a_line_are_read_in_bounded_work() {

@@ -491,7 +491,11 @@ pub(super) fn later_words_decide(command: &str) -> bool {
     let (w, _) = shell_words(command);
     let Some(first) = w.first() else { return true };
     // A word of the shell's own, a variable set, or a program only known as the line runs, before what is asked about.
-    if first.mark || assigns(&first.text) || first.text.contains('$') || SHELL_WORDS.contains(&first.text.as_str()) {
+    if first.mark
+        || assigns(&first.text)
+        || first.text.contains(MADE_AS_IT_RUNS)
+        || SHELL_WORDS.contains(&first.text.as_str())
+    {
         return true;
     }
     let names = names(first, command);
@@ -503,9 +507,33 @@ pub(super) fn later_words_decide(command: &str) -> bool {
     let Some(second) = w.get(1) else { return false };
     // The two words are cut at blanks, so a quoted one may not be whole.
     second.quoted
+        || second.text.contains(MADE_AS_IT_RUNS)
         || (second.text.starts_with('-') && !ONLY_READ.contains(&name))
         || RUN_BY_SUBCOMMAND.iter().any(|(p, subs)| *p == name && subs.contains(&second.text.as_str()))
+        || LATER_WORDS
+            .iter()
+            .any(|(p, flags)| *p == name && w[2..].iter().any(|w| flags.iter().any(|f| begins(&w.text, f))))
 }
+
+/// What the shell replaces as the line runs: a word that holds one may be another by then (`/bin/r? x`, `{rm,x}`).
+const MADE_AS_IT_RUNS: [char; 5] = ['$', '?', '*', '[', '{'];
+
+/// Whether a word is `flag`, with or without its value: `--output`, `--output=a`. A long one may be shortened
+/// (`--outp`), as git and make take it, to no less than five characters.
+fn begins(word: &str, flag: &str) -> bool {
+    let name = word.split_once('=').map_or(word, |(n, _)| n);
+    name == flag || (flag.starts_with("--") && name.len() >= 5 && flag.starts_with(name))
+}
+
+/// Words that make an ordinary command run, delete or write something else, wherever they stand after its first
+/// two: a command with one is not among those an "always" for the first two words covers.
+const LATER_WORDS: &[(&str, &[&str])] = &[
+    ("git", &["--output", "--upload-pack", "--receive-pack", "--exec", "--ext-diff", "--textconv"]),
+    ("cargo", &["--config"]),
+    ("make", &["--eval", "SHELL", "-f", "--file", "--makefile", "-C", "--directory"]),
+    ("go", &["-exec", "--exec", "-toolexec", "--toolexec", "-vettool", "--vettool"]),
+    ("npm", &["--script-shell", "--prefix", "-C"]),
+];
 
 /// Programs whose later words, whatever the first is, name what they run, delete or write.
 const RUN_OR_WRITE: &[&str] = &[
@@ -601,23 +629,92 @@ const RUN_OR_WRITE: &[&str] = &[
     "iwr",
     "tree",
     "export",
+    "uniq",
+    "split",
+    "csplit",
+    "xxd",
+    "sponge",
+    "gzip",
+    "gunzip",
+    "bzip2",
+    "xz",
+    "zstd",
+    "openssl",
+    "yq",
+    "icacls",
+    "attrib",
+    // Their options or commands run a program, or change what is far away.
+    "less",
+    "more",
+    "man",
+    "sqlite3",
+    "psql",
+    "mysql",
+    "mariadb",
+    "redis-cli",
+    "tmux",
+    "screen",
+    "at",
+    "crontab",
+    "nc",
+    "ncat",
+    "netcat",
+    "socat",
+    "sg",
+    "saps",
+    "wmic",
+    "rundll32",
+    // Their second word is only the kind of thing: `gh pr view`, then `gh pr merge`.
+    "gh",
+    "glab",
+    "aws",
+    "gcloud",
+    "az",
 ];
 
-/// Subcommands that run what the words after them say.
+/// Subcommands that run, delete or throw away what the words after them say.
 const RUN_BY_SUBCOMMAND: &[(&str, &[&str])] = &[
-    ("git", &["submodule", "bisect", "rebase", "filter-branch", "difftool", "mergetool", "config", "grep"]),
-    ("npm", &["exec", "x"]),
-    ("pnpm", &["exec", "dlx"]),
-    ("yarn", &["exec", "dlx"]),
+    (
+        "git",
+        &[
+            "submodule",
+            "bisect",
+            "rebase",
+            "filter-branch",
+            "difftool",
+            "mergetool",
+            "config",
+            "grep",
+            "branch",
+            "tag",
+            "remote",
+            "stash",
+            "worktree",
+            "checkout",
+            "switch",
+            "restore",
+            "reset",
+            "clean",
+            "rm",
+            "push",
+            "reflog",
+            "update-ref",
+            "archive",
+        ],
+    ),
+    ("npm", &["exec", "x", "create", "init"]),
+    ("pnpm", &["exec", "dlx", "create"]),
+    ("yarn", &["exec", "dlx", "create"]),
     ("bun", &["x", "run"]),
     ("deno", &["eval", "run"]),
     ("go", &["run"]),
     ("uv", &["run"]),
     ("poetry", &["run"]),
     ("pipx", &["run"]),
-    ("docker", &["run", "exec", "compose"]),
-    ("podman", &["run", "exec", "compose"]),
-    ("kubectl", &["exec", "run", "delete"]),
+    ("docker", &["run", "exec", "compose", "container", "image", "volume", "network", "system", "builder", "context"]),
+    ("podman", &["run", "exec", "compose", "container", "image", "volume", "network", "system"]),
+    ("kubectl", &["exec", "run", "delete", "config"]),
+    ("terraform", &["state", "workspace"]),
 ];
 
 /// Programs that only read, whatever options they are given: with an option first, "always" is for it still. Any
