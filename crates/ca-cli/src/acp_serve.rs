@@ -203,7 +203,12 @@ impl Server {
                         if let Ok(mut c) = s.closing.lock() {
                             *c = Some(reply);
                         }
-                        let _ = s.stop.send(Stop::Closed);
+                        // It had ended by itself just now (a session that could not be loaded).
+                        if s.stop.send(Stop::Closed).is_err()
+                            && let Some(reply) = s.closing.lock().ok().and_then(|mut c| c.take())
+                        {
+                            reply.ok(json!({}));
+                        }
                     }
                 }
             }
@@ -348,6 +353,8 @@ async fn serve(start: Start, mut told: mpsc::UnboundedReceiver<Told>, mut stop: 
         s.end().await;
     }
     held(&open).retain(|_, r| !Arc::ptr_eq(&r.stop, &reach.stop));
+    // Before the close is looked for: one asked for from here on finds nobody listening, and is answered at once.
+    drop((told, stop));
     if let Some(reply) = reach.closing.lock().ok().and_then(|mut c| c.take()) {
         reply.ok(json!({}));
     }
