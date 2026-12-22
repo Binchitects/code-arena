@@ -16,6 +16,7 @@ import {
   sizes,
   uploadsAfter,
   uploadsLost,
+  uploadsOf,
   withPictures,
   isBlind,
 } from "./attach.ts";
@@ -96,4 +97,11 @@ test("only a model said not to see pictures is blind, not one of which nothing i
     [{ vision: false }, { vision: false, vision_unsaid: true }, { vision: true }, {}, undefined].map(isBlind),
     [true, false, false, false, false],
   );
+});
+
+test("a question's files go back in the box as the session has them, to be sent with its words changed", () => {
+  const file = { id: "f1", name: "shot.png", size: 2048, kind: "image", thumb: "" };
+  const back = uploadsOf([file, { ...file, id: "" }], () => "a-p9");
+  assert.deepEqual(back.map((u) => [u.key, lineOf(u), busy(u)]), [["a-p9", "2 KB", false]]);
+  assert.deepEqual(withPictures("again", back, "k").attachments, [{ id: "f1", name: "shot.png", size: 2048, kind: "image" }], "named whole, for a session started since");
 });

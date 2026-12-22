@@ -2099,6 +2099,8 @@ async fn turn(
             None => {
                 let name = sent.model.split_whitespace().next().unwrap_or(&sent.model);
                 ide_ext::say(&out, &format!("No command or skill {name}."));
+                // What was sent with it went nowhere: a face that holds it may give it back.
+                ide_ext::took(&out, &sent.msg);
                 return;
             }
         }

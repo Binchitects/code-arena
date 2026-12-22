@@ -46,7 +46,7 @@ import { toHost, inserted, loaderShown, panelOf, type Panel } from "./host";
 import { Prose } from "./markdown-view";
 import { mayTakeFocus } from "./question";
 import { QuestionItem } from "./question-view";
-import { PictureButton, PictureChips, SentFiles, attached, attaching, picturesInto, sendWithPictures } from "./attach-view";
+import { PictureButton, PictureChips, SentFiles, attached, attaching, picturesInto, putBack, sendWithPictures } from "./attach-view";
 import { ModelMenu } from "./model-menu-view";
 import { LiveLine, MetricsButton, MetricsPanel } from "./metrics-view";
 import { metrics } from "./metrics";
@@ -506,6 +506,7 @@ function User(props: { item: Extract<Item, { kind: "user" }> }) {
               send({ type: "rewind", q: q(), what: "both" });
               setDraft(props.item.text);
             }}
+              putBack(props.item.attachments);
           >
             Edit
           </button>
@@ -515,7 +516,8 @@ function User(props: { item: Extract<Item, { kind: "user" }> }) {
             disabled={projectGate().held}
             onClick={() => {
               if (projectGate().held) return;
-              send({ type: "again", q: q(), text: props.item.text });
+              // As it was asked: with new words it would lose the lines, and after a restart the pictures, it was sent with.
+              send({ type: "again", q: q() });
             }}
           >
             Answer again

@@ -172,6 +172,11 @@ async fn the_window_attaches_pictures_without_arena_and_says_that_other_files_ne
     until(&mut page, |v| v["type"] == "turn_end").await;
     assert_eq!(pictures(&seen.lock().expect("seen")[0]), [url(), url()]);
 
+    // A command nobody knows is said to be taken with no question, so that a face gives back what it sent with it.
+    say(&mut page, json!({"type": "send", "text": "/nosuch it", "attachments": [kept["id"]], "key": "k-1"})).await;
+    let took = until(&mut page, |v| v["type"] == "took").await;
+    assert_eq!(took["key"], "k-1");
+
     // Asked again as it was, it has its pictures again, each once.
     let asked = |of: &str| seen.lock().expect("seen").iter().rfind(|b| b["model"] == of).cloned().expect("asked of it");
     say(&mut page, json!({"type": "again", "q": 1})).await;
