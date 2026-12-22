@@ -38,7 +38,7 @@ pub struct SkillRecord {
 }
 
 /// A forked skill the person asked for by `/NAME words`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Asked {
     pub name: String,
     pub args: String,
@@ -47,15 +47,28 @@ pub struct Asked {
     pub inline: String,
     /// Its filled instructions alone, as the record keeps a skill that is followed inline.
     pub body: String,
+    /// What went with the message (the files and the pages it names, its pictures), for the sub-agent: it does not
+    /// see the message. Put in by the turn that runs it.
+    pub with: crate::turn::Attached,
 }
+
+/// How each part that goes with a message after its words begins.
+const PARTS: [&str; 7] = [
+    "\n\n<file path=\"",
+    "\n\n<folder path=\"",
+    "\n\n<symbol name=\"",
+    "\n\n(The page @",
+    "\n\n<rule from=\"",
+    "\n\n<editor_state>",
+    crate::pictures::MARKER,
+];
 
 impl SkillRecord {
     /// The person asked for a forked skill. The same words asked again are one ask: a message a hook blocked leaves
     /// its own, and sent again it runs the skill once.
     pub fn ask(&self, a: Asked) {
-        if let Ok(mut l) = self.asked.lock()
-            && !l.contains(&a)
-        {
+        if let Ok(mut l) = self.asked.lock() {
+            l.retain(|had| had.said != a.said);
             l.push(a);
         }
     }
@@ -72,13 +85,32 @@ impl SkillRecord {
             .unwrap_or_default()
     }
 
-    /// Takes away what was asked of the skill `name`: whether the person had asked for it.
-    pub fn take_asked(&self, name: &str) -> bool {
-        self.asked.lock().is_ok_and(|mut l| {
-            let before = l.len();
-            l.retain(|a| a.name != name);
-            l.len() < before
-        })
+    /// `text` with what the person typed after each `/NAME` in the place of what the message says of the skill: there
+    /// the words stand quoted as a call's arguments, and a mention at their start, or with quotes of its own, would
+    /// not be read as one.
+    pub fn typed_in(&self, text: &str) -> String {
+        let asked = self.asked.lock().map(|l| l.clone()).unwrap_or_default();
+        asked.iter().fold(text.to_string(), |t, a| t.replace(&a.said, &a.args))
+    }
+
+    /// Keeps what goes with the message `words` for the sub-agents of the skills it asks for. Its own words end at
+    /// `typed`; a message asked again holds there what went with it the first time.
+    pub fn goes_with(&self, words: &str, typed: usize, images: &[String]) {
+        let Ok(mut l) = self.asked.lock() else { return };
+        for a in l.iter_mut() {
+            let from = words.rfind(&a.said).map_or(typed, |at| at + a.said.len());
+            let had = words.get(from..typed).unwrap_or_default();
+            let at = PARTS.iter().filter_map(|p| had.find(p)).min().map_or(typed, |at| from + at);
+            a.with = crate::turn::Attached { section: words[at..].to_string(), images: images.to_vec() };
+        }
+    }
+
+    /// Takes away what was asked of the skill `name`, when the person had asked for it: what went with their message.
+    pub fn take_asked(&self, name: &str) -> Option<crate::turn::Attached> {
+        let mut l = self.asked.lock().ok()?;
+        let with = l.iter().find(|a| a.name == name)?.with.clone();
+        l.retain(|a| a.name != name);
+        Some(with)
     }
 
     /// Counts a use of `name` at `now` without keeping its instructions: a forked skill's stay in its sub-agent.

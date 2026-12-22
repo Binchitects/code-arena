@@ -55,3 +55,25 @@ async fn a_rule_is_said_with_the_first_file_it_is_for_and_again_after_a_compacti
     a.turn("write another", &mut Quiet).await.expect("turn");
     assert_eq!(said(common::main_requests(&seen).last().expect("a request")), 1, "said again");
 }
+
+#[tokio::test]
+async fn a_file_sent_by_a_mention_brings_its_rule_with_the_message_and_it_is_not_said_again() {
+    let answers = vec![call(1, "read_file", json!({"path": "src/api/a.rs"})), say("Read."), say("Again.")];
+    let (server, seen) = common::model(answers, "").await;
+    let dir = tempfile::tempdir().expect("temp");
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(root.join("src/api")).expect("mkdir");
+    std::fs::create_dir_all(root.join(".code-arena/rules")).expect("mkdir");
+    std::fs::write(root.join("src/api/a.rs"), "one\n").expect("write");
+    std::fs::write(root.join(".code-arena/rules/api.md"), format!("---\npaths: src/api/**\n---\n{RULE}\n"))
+        .expect("write");
+    let window = Window::new(Some(32_768), Some(1_000), Some(80), 25);
+    let mut a = common::agent(&server, &root, common::file_tools(), window, Mode::Yolo, "system");
+    a.ctx.rules = Arc::new(ca_agent::rules::load(&root, &dir.path().join("config"), 32_768).by_path);
+    a.turn("change @src/api/a.rs", &mut Quiet).await.expect("turn");
+    a.turn("and @src/api/a.rs once more", &mut Quiet).await.expect("turn");
+    let asked = common::main_requests(&seen);
+    assert!(asked[0]["messages"][1]["content"].as_str().is_some_and(|c| c.contains(RULE)), "{}", asked[0]);
+    assert_eq!(asked[2].to_string().matches(RULE).count(), 1, "{}", asked[2]);
+    assert!(ca_agent::rules::lines(&a.ctx.rules, &a.history)[0].ends_with("read now"));
+}

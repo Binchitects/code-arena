@@ -202,4 +202,15 @@ async fn the_window_attaches_pictures_without_arena_and_says_that_other_files_ne
     let again = asked("m")["messages"].as_array().and_then(|m| m.last().cloned()).expect("a question").to_string();
     assert!(again.contains("see @kept.txt") && !again.contains("the secret line"), "{again}");
     assert!(!again.contains("image_url"), "{again}");
+
+    // Nor when it goes with a command, whose own words are read for mentions.
+    let commands = home.path().join("config/commands");
+    std::fs::create_dir_all(&commands).expect("commands");
+    std::fs::write(commands.join("sum.md"), "Sum up $ARGUMENTS beside @page.md").expect("write");
+    let piece = json!({"path": "page.md", "start": 1, "end": 1, "text": "PIECE @kept.txt"});
+    say(&mut page, json!({"type": "send", "text": "/sum this", "context": [piece]})).await;
+    until(&mut page, |v| v["type"] == "turn_end").await;
+    let sent = asked("m")["messages"].as_array().and_then(|m| m.last().cloned()).expect("a question").to_string();
+    assert!(sent.contains("PIECE @kept.txt") && sent.contains("see @kept.txt"), "{sent}");
+    assert!(!sent.contains("the secret line"), "{sent}");
 }

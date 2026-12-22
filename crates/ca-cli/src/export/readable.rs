@@ -50,6 +50,10 @@ enum Piece {
 /// What a call is about, on one line: the argument that says it, else its arguments as they were sent.
 fn subject(call: &ToolCall) -> String {
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+    let asks = if call.name == ca_agent::ask_person::NAME { ca_agent::ask_person::about(&args) } else { String::new() };
+    if !asks.is_empty() {
+        return cut(&asks, SUBJECT_CHARS, "…");
+    }
     let said = ["command", "path", "file_path", "pattern", "query", "url", "description", "name"]
         .iter()
         .find_map(|k| args.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty()));
@@ -387,6 +391,17 @@ mod tests {
         let order = ["ask 0", "first-result", "done 0", "summary 0", "ask 1", "second-result", "done 1", "summary 1"];
         let at: Vec<usize> = order.iter().map(|p| t.find(p).unwrap_or_else(|| panic!("{p} in {t}"))).collect();
         assert!(at.is_sorted(), "{t}");
+    }
+
+    #[test]
+    fn a_call_that_asked_the_person_is_named_by_its_question() {
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "ask_person".into(),
+            arguments:
+                r#"{"questions":[{"header":"Store","question":"Which store?","options":["SQLite","Postgres"]}]}"#.into(),
+        };
+        assert_eq!(subject(&call), "Which store?");
     }
 
     #[test]

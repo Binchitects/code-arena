@@ -215,6 +215,8 @@ pub struct Fork<'a> {
     pub model: Option<&'a str>,
     /// Its `allowed-tools`: what it may use of the tools the sub-agent has (empty: all of them).
     pub allowed: &'a [String],
+    /// What went with the person's message that asked for it: files, pages, pictures.
+    pub with: crate::turn::Attached,
 }
 
 /// A sub-agent's work, as `task` or a skill asks for it.
@@ -225,6 +227,7 @@ struct Job<'a> {
     prompt: String,
     model: Option<String>,
     skill: Option<(&'a str, &'a [String])>,
+    with: crate::turn::Attached,
 }
 
 pub struct TaskTool {
@@ -291,6 +294,7 @@ impl TaskTool {
             prompt,
             model: f.model.map(str::to_string),
             skill: Some((f.skill, f.allowed)),
+            with: f.with,
         };
         Some(self.work(crew, job, ctx).await)
     }
@@ -617,7 +621,8 @@ impl Tool for TaskTool {
             Err(o) => return o,
         };
         let name = def.as_ref().map(|d| d.name.clone()).unwrap_or_else(|| "sub-agent".into());
-        self.work(crew, Job { def, name, description, prompt, model: None, skill: None }, ctx).await
+        self.work(crew, Job { def, name, description, prompt, model: None, skill: None, with: Default::default() }, ctx)
+            .await
     }
 }
 
@@ -625,7 +630,7 @@ impl TaskTool {
     /// Runs one sub-agent to its report.
     async fn work(&self, crew: Crew, job: Job<'_>, ctx: &Context) -> Output {
         let answers = ctx_call(ctx);
-        let Job { def, name, description, prompt, model, skill } = job;
+        let Job { def, name, description, prompt, model, skill, mut with } = job;
         let (mut tools, mut deferred) = (sub_tools(&crew.tools, def.as_ref()), sub_tools(&crew.deferred, def.as_ref()));
         if let Some((skill, allowed)) = skill.filter(|(_, a)| !a.is_empty()) {
             (tools, deferred) = (narrowed(tools, skill, allowed), narrowed(deferred, skill, allowed));
@@ -688,9 +693,15 @@ impl TaskTool {
         if named.is_some() {
             gateway.router.keep_model(&["turn", "followup"]);
         }
+        let model = named.unwrap_or(crew.model.clone());
+        // The skill's model may be another than the one the message was made for.
+        if !with.images.is_empty() && gateway.sees_pictures(&model) == Some(false) {
+            with.images.clear();
+            with.section = with.section.replace(crate::pictures::SHOWN, crate::pictures::UNSEEN);
+        }
         let mut sub = Agent {
             gateway,
-            model: named.unwrap_or(crew.model.clone()),
+            model,
             thinking: crew.thinking.clone(),
             max_tokens: None,
             tools,
@@ -722,7 +733,7 @@ impl TaskTool {
             nothing_older_said: false,
             repo_key: None,
             hooks: crew.hooks.clone(),
-            attached: Default::default(),
+            attached: with,
             by_itself: false,
             persons_part: None,
             prompt_checked: None,

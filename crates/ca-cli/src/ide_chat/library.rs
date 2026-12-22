@@ -65,6 +65,11 @@ pub fn expand_recorded(
     expand_each(library, line, |one| library.slash_recorded(one, record, now))
 }
 
+/// The words of the line whose mentions are read (see `Library::slash_words`).
+pub fn words_of(library: &Library, line: &str) -> Option<String> {
+    expand_each(library, line, |one| library.slash_words(one))
+}
+
 fn expand_each(library: &Library, line: &str, slash: impl Fn(&str) -> Option<String>) -> Option<String> {
     let known =
         |name: &str| library.commands.iter().any(|c| c.name == name) || library.skills.iter().any(|k| k.name == name);

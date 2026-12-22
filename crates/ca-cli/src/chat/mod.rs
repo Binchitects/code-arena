@@ -696,19 +696,22 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             Some(Err(_)) => session::Ended::Failed(&error),
             None => session::Ended::Stopped,
         };
+        // Stopped: the calls it left running or waiting get their result now, kept beside them, and what the answer it
+        // was writing got to is kept as its answer. Before its end is kept: a message whose page was still being read
+        // is only kept here.
+        if result.is_none() {
+            if let Ok(mut g) = pending.lock() {
+                g.take();
+            }
+            p.agent.close_open_calls();
+            p.agent.keep_cut_answer();
+        }
         // Its request (none: never kept, as a hook blocked it): what it used is kept by it.
         let request = p.store.lock().ok().and_then(|store| session::end_turn(&store, &p.session, ended));
         let took = started.elapsed();
         let tokens = outcome.as_ref().map(|o| o.usage).unwrap_or_default();
         match result {
             None => {
-                if let Ok(mut g) = pending.lock() {
-                    g.take();
-                }
-                // The calls it left running or waiting get their result now, kept beside them, and what the answer
-                // it was writing got to is kept as its answer.
-                p.agent.close_open_calls();
-                p.agent.keep_cut_answer();
                 let after = crate::run::took_words(took.as_millis() as u64);
                 ui.say(&ui.yellow(&format!("Stopped after {after}. What was said is kept.")));
             }
