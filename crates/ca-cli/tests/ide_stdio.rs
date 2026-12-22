@@ -69,6 +69,8 @@ struct Host {
     stdin: ChildStdin,
     lines: mpsc::Receiver<String>,
     said: std::sync::Arc<std::sync::Mutex<String>>,
+    /// Reads its standard error to the end: joined, all it said is in `said`.
+    reads: std::thread::JoinHandle<()>,
 }
 
 fn start(home: &Path, folder: &Path, gateway: &str, more: &[&str]) -> Host {
@@ -117,7 +119,7 @@ fn start_with(home: &Path, folder: &Path, gateway: &str, more: &[&str], vars: &[
     });
     let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let keep = said.clone();
-    std::thread::spawn(move || {
+    let reads = std::thread::spawn(move || {
         for l in BufReader::new(stderr).lines().map_while(Result::ok) {
             if let Ok(mut s) = keep.lock() {
                 s.push_str(&l);
@@ -125,7 +127,7 @@ fn start_with(home: &Path, folder: &Path, gateway: &str, more: &[&str], vars: &[
             }
         }
     });
-    Host { _child: Kill(child), stdin, lines, said }
+    Host { _child: Kill(child), stdin, lines, said, reads }
 }
 
 impl Host {
@@ -269,6 +271,8 @@ async fn a_window_of_another_version_is_refused_with_words_that_name_both() {
     let mut child = host._child;
     let status = child.0.wait().expect("ended");
     assert_eq!(status.code(), Some(2));
+    // Its last words are there to be read once it has ended, but the thread that reads them may not have had its turn.
+    host.reads.join().expect("read to the end");
     assert!(host.said.lock().expect("said").contains("they do not work together"));
 }
 
@@ -596,7 +600,7 @@ async fn an_unknown_client_is_refused_also_when_the_peer_ends_without_a_hello_an
     let name = r#""$(printf 'evil\033[31m\nname')""#;
     let host = start(home.path(), folder.path(), &gw.uri(), &["--client", name]);
     host.next().expect("the driver's hello");
-    let Host { stdin, lines, said, _child } = host;
+    let Host { stdin, lines, said, _child, reads: _ } = host;
     drop(stdin);
     let refused: Value =
         serde_json::from_str(&lines.recv_timeout(std::time::Duration::from_secs(20)).expect("line")).expect("json");
