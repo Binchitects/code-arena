@@ -645,17 +645,21 @@ impl Agent {
             None => text,
         };
         // Skills the person typed `/NAME` for that run in a sub-agent: the turn begins with those calls. Where it
-        // cannot make them (an app's turn, a session with no skill tool) their instructions are in the message, put
-        // there before its `@files` are looked for, as any skill's are.
+        // cannot make them (an app's turn, a run whose tools or rules leave the skill tool out) their instructions
+        // are in the message, put there before its `@files` are looked for, and kept as any skill's are.
         let mut forks = self.skill_record.as_ref().map(|r| r.asked_in(text)).unwrap_or_default();
         let providers = self.gateway.providers().map(|p| p.name.as_str());
         let of_app = self.apps.source(&self.model, providers).is_some();
-        let inline = !forks.is_empty() && (of_app || !(self.load("skill") || self.tool("skill").is_some()));
+        let refused =
+            |f: &crate::skill_record::Asked| self.policy.decide("skill", Kind::Read, &f.name) != Decision::Run;
+        let inline = !forks.is_empty()
+            && (of_app || forks.iter().any(refused) || !(self.load("skill") || self.tool("skill").is_some()));
         let (mut text, mut from) = (text.to_string(), from.to_string());
         if inline {
             for f in std::mem::take(&mut forks) {
                 if let Some(r) = &self.skill_record {
                     r.take_asked(&f.name);
+                    r.record(&f.name, &f.body, crate::library::system_clock());
                 }
                 (text, from) = (text.replace(&f.said, &f.inline), from.replace(&f.said, &f.inline));
             }

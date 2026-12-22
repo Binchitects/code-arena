@@ -623,6 +623,7 @@ impl Library {
                 args: args.to_string(),
                 said: said.clone(),
                 inline: out,
+                body: filled,
             };
             return Some((said, Some(Used::Forked(asked))));
         }

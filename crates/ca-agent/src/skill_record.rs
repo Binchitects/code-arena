@@ -45,6 +45,8 @@ pub struct Asked {
     /// What the message says of it, and its instructions whole, for a turn that can start no sub-agent.
     pub said: String,
     pub inline: String,
+    /// Its filled instructions alone, as the record keeps a skill that is followed inline.
+    pub body: String,
 }
 
 impl SkillRecord {

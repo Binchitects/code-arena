@@ -74,7 +74,8 @@ the instructions and all it read stay out of the session, so nothing of them is 
 - It is the same whether the model loads the skill or you type `/NAME words`. For yours, the turn begins with the
   sub-agent, before the model is asked anything.
 - Inside a sub-agent a forked skill is followed inline: a sub-agent starts none of its own. So it is where the `task`
-  tool is turned off, refused by a rule or set to ask, and in a turn a provider's app runs; `agent`, `model` and `allowed-tools` do not hold there.
+  or the `skill` tool is turned off, refused by a rule or set to ask, and in a turn a provider's app runs; `agent`,
+  `model` and `allowed-tools` do not hold there.
 
 ## Filling the body
 

@@ -172,6 +172,21 @@ async fn a_rule_that_refuses_sub_agents_is_not_got_round_by_a_skill() {
 }
 
 #[tokio::test]
+async fn a_run_whose_tool_list_leaves_the_skill_tool_out_has_the_instructions_in_the_message() {
+    let (server, seen) = common::model(vec![say("Done.")], "").await;
+    let d = tempfile::tempdir().expect("temp");
+    skill(d.path(), "audit", "context: fork\n", "THE-STEPS.");
+    let (mut a, record) = session(&server, d.path(), true);
+    a.policy.limit_tools(vec!["read_file".into()]);
+    let out = a.turn(&typed(d.path(), &record, "/audit"), &mut Quiet).await.expect("turn");
+    let asked = common::all_requests(&seen);
+    assert_eq!((asked.len(), out.tool_calls), (1, 0), "no call that is refused");
+    assert!(last(&asked[0]).contains("THE-STEPS."), "{}", last(&asked[0]));
+    let kept = record.list();
+    assert_eq!((kept.len(), kept[0].body.as_str()), (1, "THE-STEPS."), "carried past a compaction as any skill");
+}
+
+#[tokio::test]
 async fn a_message_that_got_no_turn_leaves_no_ask_and_sent_again_runs_its_skill_once() {
     let answers = vec![say("REPORT."), say("Done."), call(1, "skill", json!({"name": "look"})), say("I cannot.")];
     let (server, seen) = common::model(answers, "").await;
