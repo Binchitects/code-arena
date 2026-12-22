@@ -140,6 +140,16 @@ there. These files are cleaned up (at most once a day, when a session starts):
 Only files named as the store names them (`SESSION-rN.txt`, regular files, not links) in that folder are ever
 removed. Anything else you keep there, or anywhere, is never touched.
 
+## Copies of files for `/rewind`
+
+What a file held before the agent wrote it is kept in `undo/` beside the session store, in files only you can read (as
+your account's other files, on Windows), so that `/rewind` works after a restart. It is never sent anywhere. A file that
+may hold secrets, by its name or by what looks like a key in it, is not copied there: its copy is in memory only. The
+copies of a session not used for 30 days are removed. What is left out, and the sizes, are in [undo.md](undo.md).
+
+What it does not cover: a secret whose file has an ordinary name and whose text does not look like a key is copied as
+any other file is.
+
 ## Where API keys are kept
 
 Read from the code, not from your files:
