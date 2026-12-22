@@ -58,7 +58,7 @@ Each recalled section whose file has front matter carries `(type, age)`; a file 
 - `recall` searches all of memory.
 - `remember_project` adds to or replaces a section of `.remember/` (MEMORY.md or a topic file). A secret or an instruction is refused; the model's write stamps `updated` and keeps the index current.
 - `memory_edit` with `action`: `list` (up to 30 entries as `id | scope | kind | age | text`, narrowed by `query` or `scope`), `update` (`id`, `text`), `forget` (`id`). Ids: an Arena id; `L:<8 hex>` for a line of a file here; `R:<file>:<8 hex>` for a bullet of `.remember/<file>` (the hex is a hash of the entry's words).
-  - The model may change only what it kept itself in this session in Arena, the bullets of `.remember/` (when `memory.project` is on) and the lines of the files here. Anything else, a pinned entry and the company's answer "pinned or older: ask the person".
+  - The model may change what it kept itself in this session, the memories of this project in Arena that are the person's own and not pinned (a correction in a later session), the bullets of `.remember/` (when `memory.project` is on) and the lines of the files here. What is about the person, a pinned entry and the company's answer "pinned or older: ask the person".
   - An id whose entry changed since the list answers "changed, list again".
   - An Arena update keeps the new text first and forgets the old after; if the keep fails nothing is forgotten.
   - Updates refuse a secret or an instruction, and are limited to 500 characters.

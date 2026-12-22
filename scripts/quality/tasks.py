@@ -2203,7 +2203,11 @@ def feat_backlog_share() -> Task:
         tasks = load(repo)
         if tasks is None:
             return False, "no backlog file in .code-arena/backlog/"
-        by = {c: [t for t in tasks if tag(n, c) in str(t.get("subject", ""))] for c in letters}
+        # A model may leave the tag off a subject; the file a task names is as good a key.
+        def named(text: str, c: str) -> bool:
+            return tag(n, c) in text or f"docs/{c.lower()}.txt" in text
+
+        by = {c: [t for t in tasks if named(str(t.get("subject", "")), c)] for c in letters}
         if any(len(v) != 1 for v in by.values()):
             return False, "not one task for each tag: " + ", ".join(f"{c}={len(v)}" for c, v in by.items())
         ids = {c: str(by[c][0].get("id")) for c in letters}
@@ -2214,7 +2218,7 @@ def feat_backlog_share() -> Task:
         report = read_text(repo / "BACKLOG_REPORT.md") or ""
         off = []
         for c in letters:
-            line = next((ln.lower().replace(" ", "_").replace("-", "_") for ln in report.splitlines() if tag(n, c) in ln), "")
+            line = next((ln.lower().replace(" ", "_").replace("-", "_") for ln in report.splitlines() if named(ln, c)), "")
             seen = {s for s in ("completed", "in_progress", "pending") if s in line}
             if seen != {states[c]}:
                 off.append(c)

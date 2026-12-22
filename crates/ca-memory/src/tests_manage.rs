@@ -130,6 +130,20 @@ async fn an_arena_update_keeps_the_new_text_first_and_forgets_the_old_after() {
 }
 
 #[tokio::test]
+async fn an_older_unpinned_memory_of_the_project_is_corrected_in_a_later_session() {
+    let (_d, config, data, repo) = dirs();
+    let server = arena(&["m9"]).await;
+    let m = started(&server, &repo, &config, &data).await;
+    let c = ctx(&repo);
+    let tool = edit(&m);
+    // o1 was kept in an earlier session: a project memory, the person's own, not pinned.
+    let (err, text) =
+        call(&tool, &c, json!({"action": "update", "id": "o1", "text": "The tests run with cargo nextest"})).await;
+    assert!(!err, "{text}");
+    assert_eq!(sent(&server).await.last().map(String::as_str), Some("DELETE /o1"));
+}
+
+#[tokio::test]
 async fn a_keep_that_fails_forgets_nothing() {
     let (_d, config, data, repo) = dirs();
     let server = arena(&["m2"]).await;
@@ -156,7 +170,7 @@ async fn what_is_pinned_company_or_older_is_the_persons_and_nothing_is_sent() {
     let m = started(&server, &repo, &config, &data).await;
     let c = ctx(&repo);
     let tool = edit(&m);
-    for id in ["c1", "p1", "pin", "o1"] {
+    for id in ["c1", "p1", "pin"] {
         for args in [json!({"action": "update", "id": id, "text": "Changed."}), json!({"action": "forget", "id": id})] {
             let (err, text) = call(&tool, &c, args).await;
             assert!(err && text.starts_with(manage::PINNED_OR_OLDER.split(':').next().unwrap_or("")), "{id}: {text}");

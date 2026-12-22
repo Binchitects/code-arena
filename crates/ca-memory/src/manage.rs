@@ -3,7 +3,8 @@
 //!
 //! What the model may change, and no more: the memories it kept itself in this session (its Arena ids are noted when it
 //! keeps them), the bullets of the project's `.remember/` files, and the lines of the memory files on this machine.
-//! What the person kept, earlier or in Arena's web chat, what is pinned and the company's are the person's: the answer
+//! A memory of the project that is the person's own and not pinned may be changed too (a correction in a later
+//! session). What is about the person, what is pinned and the company's are the person's: the answer
 //! is "pinned or older: ask the person". An update in Arena keeps the new text first and forgets the old after (a
 //! failed keep forgets nothing). An id is the thing it names: when the line changed since the list, the answer is
 //! "changed, list again".
@@ -164,7 +165,10 @@ impl Memory {
                 Ok(m)
             };
         }
-        if m.pinned || m.scope == "company" || !st.made.iter().any(|i| i == id) {
+        // The model's own of this session, or a memory of this project that is the person's own and not pinned (a
+        // correction in a later session is the commonest one); what is about the person, pinned or the company's is not.
+        let ours = st.made.iter().any(|i| i == id) || (m.scope == "project" && m.mine);
+        if m.pinned || m.scope == "company" || !ours {
             return Err(PINNED_OR_OLDER.into());
         }
         Ok(m)
@@ -342,7 +346,7 @@ impl Tool for MemoryEdit {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: "memory_edit".into(),
-            description: "Fix or remove a memory: list (what is remembered, an id each; query narrows it), update (id, text: its new words) or forget (id). Only what you kept in this session, the project's .remember/ bullets and this machine's memory lines can be changed; the rest is the person's (they use /memory). If a memory is wrong or outdated, update it, do not add a second. Never secrets.".into(),
+            description: "Fix or remove a memory: list (what is remembered, an id each; query narrows it), update (id, text: its new words) or forget (id). What you kept in this session, the project's memories (not pinned), its .remember/ bullets and this machine's memory lines can be changed; what is about the person, pinned or the company's is theirs (they use /memory). If a memory is wrong or outdated, update it, do not add a second. Never secrets.".into(),
             parameters: json!({"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["list", "update", "forget"]},
                 "id": {"type": "string", "description": "An id from list (update, forget)."},
