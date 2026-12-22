@@ -10,6 +10,7 @@ mod commit;
 mod desktop;
 mod edition;
 mod export;
+mod forge;
 mod goals;
 mod hook_trust;
 mod ide;
