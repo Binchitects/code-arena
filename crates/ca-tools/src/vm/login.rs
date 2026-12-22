@@ -153,6 +153,48 @@ impl Keyring {
             }
         }
     }
+
+    /// The call that keeps a secret under `service`, as [`lookup_in`](Self::lookup_in) finds it, `label` being what
+    /// the keyring shows of it. The secret goes in on standard input on every system, never as an argument.
+    pub fn store_in(self, service: &str, attribute: &str, key: &str, label: &str, secret: &str) -> Call {
+        match self {
+            Keyring::Secret => {
+                Call::new("secret-tool", &["store", "--label", label, "service", service, attribute, key]).input(secret)
+            }
+            // `security -i` reads its commands, so that the password is no argument of a process. It reads lines of
+            // 4096 characters at most.
+            Keyring::Keychain => Call::new("security", &["-i"]).input(format!(
+                "add-generic-password -U -s {} -a {} -l {} -w {}\n",
+                security_quote(service),
+                security_quote(key),
+                security_quote(label),
+                security_quote(secret)
+            )),
+            Keyring::Vault => {
+                Call::new("powershell", &["-NoProfile", "-NonInteractive", "-Command", "-"]).input(format!(
+                    "{VAULT}$v.Add((New-Object Windows.Security.Credentials.PasswordCredential({}, {}, {})))\n",
+                    ps_quote(service),
+                    ps_quote(key),
+                    ps_quote(secret)
+                ))
+            }
+        }
+    }
+
+    /// The call that takes away what [`store_in`](Self::store_in) kept.
+    pub fn remove_in(self, service: &str, attribute: &str, key: &str) -> Call {
+        match self {
+            Keyring::Secret => Call::new("secret-tool", &["clear", "service", service, attribute, key]),
+            Keyring::Keychain => Call::new("security", &["delete-generic-password", "-s", service, "-a", key]),
+            Keyring::Vault => Call::new("powershell", &["-NoProfile", "-NonInteractive", "-Command", "-"])
+                .input(format!("{VAULT}$v.Remove($v.Retrieve({}, {}))\n", ps_quote(service), ps_quote(key))),
+        }
+    }
+}
+
+/// A word of a command that `security -i` reads.
+fn security_quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 const VAULT: &str = "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,\
@@ -322,6 +364,21 @@ mod tests {
         assert!(v.args.iter().all(|a| !a.contains("o'n")));
         assert!(v.stdin.as_deref().is_some_and(|i| i.contains("o''n")));
         assert_eq!(ps_quote("it's"), "'it''s'");
+    }
+
+    #[test]
+    fn a_secret_kept_under_a_service_is_never_an_argument() {
+        for k in [Keyring::Secret, Keyring::Keychain, Keyring::Vault] {
+            let c = k.store_in("svc", "server", "key", "A label", "fake\"secret");
+            assert!(c.args.iter().all(|a| !a.contains("fake")), "{c:?}");
+            assert!(c.stdin.as_deref().is_some_and(|i| i.contains("fake")));
+        }
+        let c = Keyring::Keychain.store_in("svc", "server", "key", "A label", "a\"b\\c");
+        assert_eq!(
+            c.stdin.as_deref(),
+            Some("add-generic-password -U -s \"svc\" -a \"key\" -l \"A label\" -w \"a\\\"b\\\\c\"\n")
+        );
+        assert_eq!(Keyring::Secret.remove_in("svc", "server", "k").args, ["clear", "service", "svc", "server", "k"]);
     }
 
     #[tokio::test]

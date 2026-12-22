@@ -14,7 +14,8 @@
 //! - `servers{key?}` [T] → `servers{key, items:[{name, title, url, state, tools, error, next_try, protocol}]}`: each
 //!   MCP server, `state` one of connecting, connected, unavailable, failed; `next_try` in ms since 1970 while it is
 //!   tried again by itself; `protocol` the MCP revision agreed with a connected one (null: it did not say). Said
-//!   again by itself whenever a server's state changes.
+//!   again by itself whenever a server's state changes. A server that needs the person to sign in is `failed` with
+//!   `needs_sign_in: true` besides (left out of every other), its `error` naming the command that signs in.
 //! - `tool_progress{id, progress, total, message}`: an MCP server's progress report on the call `id` (ten a second
 //!   at most).
 //! - `servers_retry{name?}` [T] → `servers{...}`: tries one server again now (none: every one not connected).
@@ -409,16 +410,22 @@ fn tools_message(sh: &Shared, key: &Value) -> Value {
 
 /// One server's row of `servers`.
 fn server_item(name: &str, title: &str, url: &str, state: &State, next_try: Option<u64>) -> Value {
+    let needs_sign_in = matches!(state, State::NeedsSignIn(_));
     let (state, tools, error, protocol) = match state {
         State::Connecting => ("connecting", 0, None, None),
         State::Connected { tools, protocol } => ("connected", *tools, None, protocol.clone()),
         State::Unavailable(e) => ("unavailable", 0, Some(e.clone()), None),
-        State::Failed(e) => ("failed", 0, Some(e.clone()), None),
+        // `failed` to every face, the error saying what to run; one that knows `needs_sign_in` may show it as its own.
+        State::NeedsSignIn(e) | State::Failed(e) => ("failed", 0, Some(e.clone()), None),
     };
-    json!({
+    let mut item = json!({
         "name": name, "title": title, "url": url, "state": state, "tools": tools, "error": error, "next_try": next_try,
         "protocol": protocol,
-    })
+    });
+    if needs_sign_in {
+        item["needs_sign_in"] = json!(true);
+    }
+    item
 }
 
 fn servers_items(servers: &Servers) -> Vec<Value> {
@@ -528,6 +535,10 @@ mod tests {
         assert_eq!(v["state"], "failed");
         assert_eq!(v["error"], "refused");
         assert_eq!(v["next_try"], 5);
+        assert!(v.get("needs_sign_in").is_none());
+        let v = server_item("x", "X", "", &State::NeedsSignIn("needs sign-in: run it".into()), None);
+        assert_eq!((v["state"].as_str(), v["error"].as_str()), (Some("failed"), Some("needs sign-in: run it")));
+        assert_eq!(v["needs_sign_in"], true);
         let v = server_item("x", "X", "", &State::Connected { tools: 4, protocol: Some("2025-11-25".into()) }, None);
         assert_eq!(v["state"], "connected");
         assert_eq!(v["tools"], 4);

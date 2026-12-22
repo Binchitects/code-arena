@@ -4,6 +4,7 @@ mod account;
 mod app;
 mod automation;
 mod bench;
+mod browser_open;
 mod chat;
 mod checklist;
 mod commit;
@@ -76,6 +77,7 @@ mod plan_file;
 mod instance;
 mod log;
 mod loops;
+mod mcp_auth;
 mod plugins;
 mod projects;
 mod remote;
@@ -308,6 +310,9 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Your MCP servers' sign-ins: login NAME (in your browser; kept in the system's keyring), logout NAME.
+    #[command(subcommand)]
+    Mcp(mcp_auth::command::McpCommand),
     /// The folder's code index brought up to date (--rebuild: read again whole), and what it holds.
     Index {
         #[arg(long)]
@@ -663,6 +668,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 serde_json::from_value(app.settings.persons(&ca_settings::schema::PLUGINS)).unwrap_or_default();
             plugins::command(&app.paths.data, &file, &yours, &in_force, &args, &app.persons_agents())
         }
+        Some(Command::Mcp(c)) => mcp_auth::command::command(&app, c).await,
         Some(Command::Index { rebuild }) => index_cli::index(&app, cli_common.cwd.as_deref(), rebuild),
         Some(Command::Search { words, limit }) => {
             index_cli::search(&app, cli_common.cwd.as_deref(), &words.join(" "), limit)

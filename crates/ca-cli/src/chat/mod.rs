@@ -354,7 +354,8 @@ fn help() -> &'static str {
 /skills               the skills; /skills import PATH [--to project|mine|arena] [--replace] (a .zip, a folder, a SKILL.md);\n\
                       /skills export NAME [PATH.zip]\n\
 /NAME [words]         a command or a skill, with your words\n\
-/mcp                  Arena's, Core Intel's and your MCP servers: connected or not, and why\n\
+/mcp                  Arena's, Core Intel's and your MCP servers: connected or not, and why;\n\
+                      /mcp login NAME | logout NAME signs in to one of yours in your browser\n\
 /plan                 the working plan; /plan approve [ask] | change N what | another why | reject why reviews a proposed one;\n\
                       /plan undo N puts the files back as before step N; /plan resume carries on the last session's plan;\n\
                       /plan edit says where the plan's file (.code-arena/plans) is, /plan reload reads your changes\n\
@@ -585,6 +586,10 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 pictures.command(trimmed, &p.agent.ctx.workspace, &p.agent.policy, (&p.agent.model, sees))
         {
             ui.say(&said);
+            continue;
+        }
+        // A sign-in waits for the person: the keys are read beside it.
+        if !carry_on && crate::mcp_auth::command::in_terminal(&p.servers, trimmed, ui, &mut keys).await {
             continue;
         }
         if !carry_on && trimmed.starts_with('/') && command(trimmed, &mut p, app, ui, &mut session_usage).await? {
@@ -1476,6 +1481,7 @@ pub(crate) async fn command(
             show_last_turns(p, ui);
             offer_plan_left(p, ui);
         }
+        "/mcp" if crate::mcp_auth::command::in_session(&p.servers, rest, &ui).await => {}
         "/mcp" => {
             for line in crate::servers::describe(&p.servers) {
                 ui.say(&line);

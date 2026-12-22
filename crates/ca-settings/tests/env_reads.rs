@@ -59,6 +59,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-tools/src/browser/launch.rs", "std::env::var_os(\"CA_BROWSER_PARENT\")"),
     // Whether the tests that drive a real Chrome must run (CI where one is installed), in a test.
     ("ca-tools/src/browser/live.rs", "std::env::var(\"BROWSER_TESTS_REQUIRED\")"),
+    // Whether a browser opened here would be seen: over SSH, or with no display, a sign-in's address is printed instead.
+    ("ca-cli/src/browser_open.rs", "std::env::var_os(k)"),
     // Where mermaid-cli or a Chrome is found, to draw a diagram.
     ("ca-cli/src/ide_media.rs", "std::env::var_os(\"PATH\")"),
     // `${env:NAME}` in a tasks.json or launch.json: a variable the person names there (never a key).

@@ -15,7 +15,10 @@ use futures_util::StreamExt;
 use serde_json::Value;
 
 use crate::sse::Events;
-use crate::{Canceller, Hub, Incoming, McpError, Progress, RpcError, Transport, classify, each, reply};
+use crate::{
+    Canceller, Challenge, Hub, Incoming, McpError, Progress, Refusal, RpcError, SignIn, Transport, classify, each,
+    reply,
+};
 
 /// The least wait before a call's stream is opened again, whatever `retry` says: doubled each time a stream brings
 /// nothing, up to [`MOST_LEAST_WAIT`], so a server that says `retry: 0` is not asked a hundred times a second.
@@ -44,12 +47,30 @@ fn words(e: &reqwest::Error) -> String {
     parts.join(": ")
 }
 
+/// What sending a request gave, before it is read.
+type Answer = Result<reqwest::Response, reqwest::Error>;
+
+/// The first few KiB of an answer: enough for what a refusal says.
+async fn start_of(mut res: reqwest::Response) -> String {
+    let mut body = Vec::new();
+    while body.len() < 4096
+        && let Ok(Some(chunk)) = res.chunk().await
+    {
+        body.extend_from_slice(&chunk[..chunk.len().min(4096)]);
+    }
+    String::from_utf8_lossy(&body).into_owned()
+}
+
 /// What every request to the server is sent with.
 struct Conn {
     url: String,
     key: Option<Secret>,
     headers: Vec<(String, Secret)>,
     live: Option<crate::LiveHeaders>,
+    /// Who holds the tokens of the person's sign-in, for a server that takes one.
+    sign_in: Option<Arc<dyn SignIn>>,
+    /// The last of them sent: a server may repeat it in what it says of a refusal.
+    sent: Mutex<Option<Secret>>,
     http: reqwest::Client,
     session: Mutex<Option<String>>,
     /// The revision agreed at `initialize`: `MCP-Protocol-Version` on every request after it.
@@ -100,12 +121,60 @@ impl Conn {
         r
     }
 
+    /// Sends what `make` makes, with the token of the sign-in when there is one. A 401 is said to who holds the
+    /// tokens, and the request sent once more when they have another: the server did nothing for the first. What
+    /// signing in alone can mend is an error of its own.
+    async fn send(&self, make: &(dyn Fn() -> reqwest::RequestBuilder + Send + Sync)) -> Result<Answer, McpError> {
+        let Some(sign_in) = &self.sign_in else { return Ok(make().send().await) };
+        let mut token = sign_in.token().await;
+        let mut again = true;
+        loop {
+            if let Ok(mut s) = self.sent.lock() {
+                s.clone_from(&token);
+            }
+            let r = match &token {
+                Some(t) => make().bearer_auth(t.expose()),
+                None => make(),
+            };
+            let res = match r.send().await {
+                Ok(res) if matches!(res.status().as_u16(), 401 | 403) => res,
+                other => return Ok(other),
+            };
+            let said = res.headers().get_all("www-authenticate").iter().filter_map(|v| v.to_str().ok());
+            let challenge = Challenge::of(said);
+            if res.status().as_u16() == 403 {
+                let Some(c) = challenge.filter(|c| token.is_some() && c.wants_more()) else { return Ok(Ok(res)) };
+                let scope = Some(c.scope.unwrap_or_default());
+                return Err(McpError::NeedsSignIn { url: self.url.clone(), said: String::new(), scope });
+            }
+            let refusal = sign_in.refused(token.as_ref(), challenge.as_ref()).await;
+            match refusal {
+                Refusal::Again(t) if again => {
+                    token = Some(t);
+                    again = false;
+                }
+                Refusal::Again(_) | Refusal::NeedsSignIn => {
+                    let text = tokio::time::timeout(Duration::from_secs(5), start_of(res)).await.unwrap_or_default();
+                    return Err(match self.refusal(401, &text, false, None) {
+                        McpError::Refused { url, message, .. } => {
+                            McpError::NeedsSignIn { url, said: message, scope: None }
+                        }
+                        e => e,
+                    });
+                }
+                // As a connection that failed: the server never took the request, and it is tried again.
+                Refusal::Later(why) => return Err(McpError::Net(ca_net::NetError::Other(why))),
+                Refusal::Other => return Ok(Ok(res)),
+            }
+        }
+    }
+
     /// A message sent without waiting for what comes of it (a reply, a cancellation).
     fn send_later(self: &Arc<Self>, body: Value) {
         let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
         let me = self.clone();
         rt.spawn(async move {
-            let _ = me.post(&body).timeout(Duration::from_secs(30)).send().await;
+            let _ = me.send(&|| me.post(&body).timeout(Duration::from_secs(30))).await;
         });
     }
 
@@ -165,6 +234,9 @@ impl Conn {
     }
 
     fn refusal(&self, status: u16, text: &str, had_session: bool, retry_after: Option<&str>) -> McpError {
+        // An error is shown and kept: the token it may repeat is not.
+        let sent = self.sent.lock().ok().and_then(|s| s.clone()).filter(|s| !s.expose().is_empty());
+        let text = &sent.map_or_else(|| text.to_string(), |s| text.replace(s.expose(), "…"));
         let body = serde_json::from_str::<Value>(text).ok();
         let rpc = body.as_ref().filter(|b| b.get("error").is_some_and(Value::is_object)).and_then(RpcError::of);
         match status {
@@ -208,7 +280,8 @@ impl Conn {
         if self.session().is_none() {
             return;
         }
-        let _ = self.with_headers(self.http.delete(&self.url)).timeout(Duration::from_secs(5)).send().await;
+        let end = || self.with_headers(self.http.delete(&self.url)).timeout(Duration::from_secs(5));
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.send(&end)).await;
         self.set_session(None);
     }
 }
@@ -233,12 +306,23 @@ impl HttpTransport {
             key,
             headers,
             live,
+            sign_in: None,
+            sent: Mutex::default(),
             http: ca_net::client(ca)?,
             session: Mutex::new(None),
             version: Mutex::new(None),
             hub: Arc::default(),
         };
         Ok(Self { conn: Arc::new(conn), listener: None, listen_idle: LISTEN_IDLE })
+    }
+
+    /// The same, the token of each request asked of `sign_in`.
+    pub(crate) fn signed(mut self, sign_in: Option<Arc<dyn SignIn>>) -> Self {
+        // Nobody else holds the connection yet.
+        if let Some(c) = Arc::get_mut(&mut self.conn) {
+            c.sign_in = sign_in;
+        }
+        self
     }
 
     /// The same, its GET stream opened again after `idle` with nothing on it.
@@ -285,13 +369,13 @@ impl Transport for HttpTransport {
     ) -> Result<Value, McpError> {
         let conn = self.conn.clone();
         let had_session = conn.session().is_some();
-        let res = match tokio::time::timeout(idle, conn.post(message).send()).await {
-            Err(_) => return Err(McpError::Timeout(idle.as_secs())),
+        let sent = tokio::time::timeout(idle, conn.send(&|| conn.post(message))).await;
+        let res = match sent.map_err(|_| McpError::Timeout(idle.as_secs()))?? {
             // Not connected: the server never had it.
-            Ok(Err(e)) if e.is_connect() => return Err(McpError::Net(ca_net::explain(&e))),
+            Err(e) if e.is_connect() => return Err(McpError::Net(ca_net::explain(&e))),
             // Sent, at least in part, before it failed: the server may have taken it.
-            Ok(Err(e)) => return Err(conn.lost(words(&e))),
-            Ok(Ok(r)) => r,
+            Err(e) => return Err(conn.lost(words(&e))),
+            Ok(r) => r,
         };
         let (status, retry_after) = status_of(&conn, &res);
         if !(200..300).contains(&status) {
@@ -343,8 +427,10 @@ impl Transport for HttpTransport {
                     }
                     tokio::time::sleep(wait).await;
                     let left = idle.saturating_sub(news.elapsed());
-                    let res = match tokio::time::timeout(left, conn.get(Some(&last)).send()).await {
-                        Err(_) => return Err(timeout()),
+                    let sent = tokio::time::timeout(left, conn.send(&|| conn.get(Some(&last)))).await;
+                    let res = match sent.map_err(|_| timeout())? {
+                        // The call was taken: whatever keeps its stream from being opened again loses its answer.
+                        Err(e) => return Err(conn.lost(e.to_string())),
                         Ok(Err(e)) => return Err(conn.lost(words(&e))),
                         Ok(Ok(r)) => r,
                     };
@@ -406,10 +492,8 @@ impl Transport for HttpTransport {
         let had_session = self.conn.session().is_some();
         let res = self
             .conn
-            .post(message)
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await
+            .send(&|| self.conn.post(message).timeout(Duration::from_secs(30)))
+            .await?
             .map_err(|e| McpError::Net(ca_net::explain(&e)))?;
         let (status, retry_after) = status_of(&self.conn, &res);
         if (200..300).contains(&status) {
@@ -478,9 +562,11 @@ async fn listen(conn: Arc<Conn>, idle: Duration) {
     let mut p: Progress<'_> = &mut nobody;
     loop {
         conn.answer_in_cut(&mut events, None, &mut p);
-        let res = match conn.get(events.last_id.as_deref()).send().await {
-            Ok(r) => r,
-            Err(_) => {
+        let last = events.last_id.clone();
+        let res = match conn.send(&|| conn.get(last.as_deref())).await {
+            Ok(Ok(r)) => r,
+            // A sign-in the person has yet to make is waited for as a server out of reach is.
+            _ => {
                 tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(LISTEN_BACKOFF);
                 continue;

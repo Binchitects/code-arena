@@ -65,6 +65,8 @@ pub enum State {
     },
     /// The Arena has no such endpoint: said once, quietly.
     Unavailable(String),
+    /// The person has to sign in to it (`mcp_auth`): the command that does, in words.
+    NeedsSignIn(String),
     Failed(String),
 }
 
@@ -93,6 +95,8 @@ pub struct Server {
     /// Where its key is found when its spec has none (the keyring): looked for once.
     find_key: Option<FindKey>,
     found_key: Arc<tokio::sync::OnceCell<Option<Secret>>>,
+    /// The person's sign-in to it, for a server of theirs over HTTP with no key of its own.
+    pub auth: Option<crate::mcp_auth::Auth>,
     /// Woken when the server says its tools changed.
     changed: Arc<Notify>,
     /// Its tools as it lists them now, by their names on it: whether each asks, and how long it may stay quiet.
@@ -133,6 +137,7 @@ impl Server {
             hint: None,
             find_key: None,
             found_key: Arc::new(tokio::sync::OnceCell::new()),
+            auth: None,
             changed: Arc::new(Notify::new()),
             listed: Arc::default(),
             conn: Arc::new(tokio::sync::Mutex::new(None)),
@@ -195,6 +200,23 @@ impl Server {
         if matches!(self.state(), State::Connected { .. } | State::Connecting) {
             return false;
         }
+        // One that had joined and lost its sign-in is connected as before once there is one again.
+        if matches!(*self.first.borrow(), First::Up)
+            && let Some(auth) = self.auth.clone()
+        {
+            let me = self.clone();
+            tokio::spawn(async move {
+                if ca_mcp::SignIn::token(&auth).await.is_none() {
+                    return;
+                }
+                let protocol = me.conn.lock().await.as_ref().and_then(|c| c.protocol.clone());
+                if matches!(me.state(), State::NeedsSignIn(_)) {
+                    let tools = me.listed.lock().map(|l| l.len()).unwrap_or_default();
+                    me.set(State::Connected { tools, protocol });
+                }
+            });
+            return true;
+        }
         self.wake.notify_one();
         true
     }
@@ -225,13 +247,40 @@ impl Server {
                     (None, Some(find)) => self.found_key.get_or_init(|| find()).await.clone(),
                     (None, None) => None,
                 };
-                Client::http_live(url, key, headers.clone(), live.clone(), ca.as_deref())?
+                let sign_in = self.auth.clone().map(|a| Arc::new(a) as Arc<dyn ca_mcp::SignIn>);
+                Client::http_signed(url, key, headers.clone(), live.clone(), ca.as_deref(), sign_in)?
             }
             Spec::Stdio(s) => Client::stdio(s.clone()).await?,
         };
         c.on_tools_changed(self.changed.clone());
         c.initialize().await?;
         Ok(c)
+    }
+
+    /// Why it is not connected, in words: a sign-in it needs with the command that makes it.
+    fn why(&self, e: &McpError) -> String {
+        match e {
+            McpError::NeedsSignIn { said, scope, .. } => {
+                crate::mcp_auth::command::needs(&self.name, said, scope.as_deref())
+            }
+            e => e.to_string(),
+        }
+    }
+
+    /// A sign-in that ended while the session runs is seen where the server stands. (One that only allows less than
+    /// a call needed leaves the rest of the server as it is.)
+    fn wants_sign_in(&self, e: &McpError) {
+        if matches!(e, McpError::NeedsSignIn { scope: None, .. }) {
+            self.set(State::NeedsSignIn(self.why(e)));
+        }
+    }
+
+    /// Returns when the person signed in to it (or out), here or in another process; never for one without a sign-in.
+    async fn signed_elsewhere(&self) {
+        match &self.auth {
+            Some(a) => a.changed().await,
+            None => std::future::pending().await,
+        }
     }
 
     /// Connects (again) and lists the tools.
@@ -310,12 +359,14 @@ impl Server {
 
     /// The values of its configuration that may be secret, long enough to tell from a tool's ordinary words.
     fn secrets(&self) -> Vec<String> {
+        let token = self.auth.as_ref().and_then(crate::mcp_auth::Auth::in_use);
         let all: Vec<&str> = match &self.spec {
             Spec::Http { url, key, headers, .. } => key
                 .iter()
                 .map(Secret::expose)
                 .chain(headers.iter().flat_map(|(_, v)| v.expose().split_whitespace()))
                 .chain(self.found_key.get().and_then(Option::as_ref).map(Secret::expose))
+                .chain(token.iter().map(Secret::expose))
                 .chain(url_secrets(url))
                 .collect(),
             Spec::Stdio(s) => s
@@ -372,7 +423,7 @@ impl Server {
         for attempt in 0..2 {
             let mut guard = self.conn.lock().await;
             if guard.is_none() {
-                let c = self.connect().await?;
+                let c = self.connect().await.inspect_err(|e| self.wants_sign_in(e))?;
                 // The revision agreed this time is the one shown.
                 if let State::Connected { tools, .. } = self.state() {
                     self.set(State::Connected { tools, protocol: c.protocol.clone() });
@@ -388,6 +439,14 @@ impl Server {
                     }
                 }
                 r => {
+                    match &r {
+                        Err(e) => self.wants_sign_in(e),
+                        Ok(_) if matches!(self.state(), State::NeedsSignIn(_)) => {
+                            let tools = self.listed.lock().map(|l| l.len()).unwrap_or_default();
+                            self.set(State::Connected { tools, protocol: c.protocol.clone() });
+                        }
+                        _ => {}
+                    }
                     // A server that failed the call and is gone (stuck, and deaf to a ping) is let go now: the next
                     // call starts a new one.
                     if r.is_err() && c.gone() {
@@ -540,6 +599,32 @@ fn own_spec(
     Ok((spec, missing))
 }
 
+/// The sign-in a person's own server may take: one over HTTP whose settings give no `Authorization` header (one whose
+/// variable is not set too: that server is used with a key) and do not turn it off with `"oauth": false`. Nothing is
+/// asked of the server or the keyring here. `missing`: the variables `oauth` names that are not set.
+fn own_sign_in(
+    name: &str,
+    v: &Value,
+    spec: &Spec,
+    var: &dyn Fn(&str) -> Option<String>,
+    data: &Path,
+    missing: &mut Vec<String>,
+) -> Option<crate::mcp_auth::Auth> {
+    let Spec::Http { url, headers, ca, .. } = spec else { return None };
+    let mut given = v.get("headers").and_then(Value::as_object).into_iter().flatten();
+    if given.any(|(k, _)| k.eq_ignore_ascii_case("authorization")) {
+        return None;
+    }
+    let options = crate::mcp_auth::Options::of(v, &mut |s| {
+        let (text, m) = expand_with(s, var);
+        let whole = m.is_empty();
+        missing.extend(m);
+        whole.then_some(text)
+    })?;
+    let dir = data.join("mcp-sign-in");
+    crate::mcp_auth::Auth::new(name, url, headers, options, ca.clone(), &dir, crate::mcp_auth::Kept::System)
+}
+
 /// The scope of the session's chat in Arena, given once that chat is there.
 pub type LateScope = Arc<std::sync::OnceLock<ca_sync::ChatScope>>;
 
@@ -622,20 +707,23 @@ pub fn configured(app: &App, reserved: &[String], chat_scope: LateScope) -> (Vec
             continue;
         }
         let trusted = v.get("trust").and_then(Value::as_bool) == Some(true);
-        let (spec, missing) = match own_spec(name, v, &var, c.ca.clone()) {
+        let (spec, mut missing) = match own_spec(name, v, &var, c.ca.clone()) {
             Ok(s) => s,
             Err(note) => {
                 notes.push(note);
                 continue;
             }
         };
+        let auth = own_sign_in(name, v, &spec, &var, &app.paths.data, &mut missing);
         if !missing.is_empty() {
             notes.push(format!(
                 "The MCP server {name:?} names variables that are not set: {} (a header that names one is not sent).",
                 missing.join(", ")
             ));
         }
-        out.push(Server::new(name, name, spec, true, trusted));
+        let mut server = Server::new(name, name, spec, true, trusted);
+        server.auth = auth;
+        out.push(server);
     }
     let (preset, note) = context7_preset(
         app.settings.bool(&schema::CONTEXT7),
@@ -744,6 +832,11 @@ impl Tool for McpTool {
             Err(McpError::Timeout(s)) => Output::error(format!(
                 "{} did not answer for {s} s: the call was given up, and the server told.",
                 self.server.title
+            )),
+            Err(e @ McpError::NeedsSignIn { .. }) => Output::error(format!(
+                "{} {}. Only the person can do that: tell them, and go on without it.",
+                self.server.title,
+                self.server.why(&e)
             )),
             Err(e) => Output::error(format!("{}: {e}", self.server.title)),
             Ok(r) => {
@@ -1019,15 +1112,19 @@ pub fn connect(servers: &Servers) -> Connecting {
                         // only when asked; the rest by themselves, each wait longer, and sooner when asked.
                         let by_itself = !matches!(
                             e,
-                            McpError::NotThere { .. } | McpError::Refused { .. } | McpError::Version { .. }
+                            McpError::NotThere { .. }
+                                | McpError::Refused { .. }
+                                | McpError::NeedsSignIn { .. }
+                                | McpError::Version { .. }
                         );
                         // What it listed before is no longer to be had there.
                         if let Some(file) = s.kept_as.as_ref().filter(|_| !by_itself) {
                             let _ = std::fs::remove_file(file);
                         }
-                        let why = e.to_string();
+                        let why = s.why(&e);
                         s.set(match e {
                             McpError::NotThere { .. } => State::Unavailable(why.clone()),
+                            McpError::NeedsSignIn { .. } => State::NeedsSignIn(why.clone()),
                             _ => State::Failed(why.clone()),
                         });
                         s.first.send_replace(First::Down(why));
@@ -1042,7 +1139,10 @@ pub fn connect(servers: &Servers) -> Connecting {
                                 _ = s.wake.notified() => {}
                             }
                         } else {
-                            s.wake.notified().await;
+                            tokio::select! {
+                                _ = s.wake.notified() => {}
+                                () = s.signed_elsewhere() => {}
+                            }
                         }
                         s.set_next(None);
                         s.set(State::Connecting);
@@ -1163,7 +1263,7 @@ fn arg_secrets(args: &[String]) -> impl Iterator<Item = &str> {
 }
 
 /// Writes a file only its owner reads, whole or not at all.
-fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
+pub fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
@@ -1362,6 +1462,7 @@ pub fn describe(servers: &Servers) -> Vec<String> {
                 State::Connected { tools, protocol: Some(p) } => format!("connected, {tools} tools, MCP {p}"),
                 State::Connected { tools, protocol: None } => format!("connected, {tools} tools"),
                 State::Unavailable(w) => format!("not available here ({w})"),
+                State::NeedsSignIn(w) => w,
                 State::Failed(w) => {
                     match s.next_try().and_then(|t| t.duration_since(std::time::SystemTime::now()).ok()) {
                         Some(d) => format!("not connected: {w} (trying again in {} s)", d.as_secs() + 1),
@@ -1440,4 +1541,4 @@ mod plain_tests {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
