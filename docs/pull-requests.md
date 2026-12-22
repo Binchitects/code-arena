@@ -32,7 +32,7 @@ The question shows:
 
 It is asked in every mode, also when the agent may do everything unasked. The model has no tool for it, so it cannot
 start or answer it. Where nobody can answer (`-p`, a schedule), `/pr` says what it would do, does nothing, and the run
-ends with exit code 1.
+ends with exit code 1. In an editor connected through [`code-arena acp`](acp.md) it does nothing and says where to do it.
 
 ## What happens on a yes
 
@@ -53,6 +53,9 @@ The commits' messages, the list of changed files and the diff against the base, 
 and the repository's own pull request template (`.github/`, the root, `docs/`, or `.gitlab/merge_request_templates/`),
 which it follows. They are given to it as data; whatever a diff says, the result is only a title and a description that
 you read before they go. When no model answers, the text is made of the commits' own messages, and the question says so.
+
+The session's model writes it, or the one that the `commits` kind of `agent.routes` names: the route of the commit
+messages, with its thinking and its fallback.
 
 ## Which program
 

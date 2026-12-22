@@ -2,10 +2,10 @@
 //!
 //! A request is of a kind (`Request::what`, and whether it follows tool results): the turn's first request of a step
 //! (`turn`), one after tool results (`followup`), the wrap-up, a summary, a plan's second reading, the memory note, a
-//! commit message; and by whom or when it is made: a review's reader (`review`), the session's own steps while the
-//! mode is plan (`plan`), a helper the model starts (`subagent`). A route says, for a kind, any of: a `model` (as the
-//! gateway lists it, or `provider:model`), a `thinking` (`default`, `off`, `low`, … as `/thinking` takes it) and a
-//! `fallback` list of models asked in turn when the first fails (the gateway away, the model not there, a stall). A
+//! commit message or a pull request's text; and by whom or when it is made: a review's reader (`review`), the
+//! session's own steps while the mode is plan (`plan`), a helper the model starts (`subagent`). A route says, for a
+//! kind, any of: a `model` (as the gateway lists it, or `provider:model`), a `thinking` (`default`, `off`, `low`, … as
+//! `/thinking` takes it) and a `fallback` list of models asked in turn when the first fails (the gateway away, the model not there, a stall). A
 //! kind with no route is asked as the session has it, so nothing changes until someone writes a route.
 //!
 //! A route is resolved where the request is built ([`Router::resolve`]), so that what the caller decides after it (a
@@ -27,7 +27,7 @@ pub const KINDS: &[(&str, &str)] = &[
     ("summary", "the summary that makes room in the window"),
     ("second-reading", "the second reading of a plan"),
     ("memory", "the note kept in memory after a turn"),
-    ("commits", "a commit message"),
+    ("commits", "a commit message, and the text of a pull request"),
     ("review", "a review's reader and its checker, and the sub-agent that checks a result"),
     ("plan", "the session's own steps while the mode is plan"),
     ("subagent", "a helper whose definition names no model"),

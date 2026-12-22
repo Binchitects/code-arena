@@ -300,4 +300,21 @@ mod tests {
         assert_eq!(answered(said("```json\n{\"title\": \"a\"}\n```")).await.map(|t| t.title), Some("a".into()));
         assert_eq!(answered(said("I would rather not.")).await, None);
     }
+
+    #[tokio::test]
+    async fn the_text_is_written_by_the_model_that_the_commits_route_names() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("data: [DONE]\n\n"))
+            .mount(&server)
+            .await;
+        let mut gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
+        gateway.router =
+            ca_llm::route::Router::parse(&json!({"commits": {"model": "writer"}, "review": {"model": "r"}}))
+                .expect("routes");
+        write(&gateway, "m", &small(), &material()).await;
+        let asked = server.received_requests().await.expect("kept");
+        let body: Value = serde_json::from_slice(&asked[0].body).expect("JSON");
+        assert_eq!(body["model"], "writer");
+    }
 }
