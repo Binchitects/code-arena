@@ -41,6 +41,10 @@ pub enum What {
     Waiting {
         call: u64,
     },
+    /// The agent asks the person something: its number, of the same count as the calls'.
+    Asks {
+        id: u64,
+    },
     Ready,
     Failed,
 }
@@ -67,6 +71,16 @@ pub fn said(m: &Value) -> Option<(What, String, String)> {
             format!("Waiting for you: {}", s("tool")),
             s("subject"),
         )),
+        "question" => {
+            let all = m["questions"].as_array().map_or(&[][..], Vec::as_slice);
+            let first = all.first().and_then(|q| q["question"].as_str()).unwrap_or("").to_string();
+            let more = if all.len() > 1 { format!(" (and {} more)", all.len() - 1) } else { String::new() };
+            Some((
+                What::Asks { id: m["id"].as_u64().unwrap_or(0) },
+                "Waiting for you: the agent asks".into(),
+                first + &more,
+            ))
+        }
         // A virtual machine's sign-in (`vm_login.rs`), told apart from the calls by its own range of ids.
         "vm_login" => Some((
             What::Waiting { call: VM_LOGIN + m["id"].as_u64().unwrap_or(0) },
@@ -91,9 +105,19 @@ pub fn said(m: &Value) -> Option<(What, String, String)> {
     }
 }
 
+impl What {
+    /// The number of what waits for the person's word (none: it only tells).
+    fn waits(&self) -> Option<u64> {
+        match self {
+            What::Waiting { call: n } | What::Asks { id: n } => Some(*n),
+            What::Ready | What::Failed => None,
+        }
+    }
+}
+
 /// A bubble put in the corner: in the place of one about the same call, the oldest gone past four.
 pub fn put(list: &mut Vec<Notice>, n: Notice) {
-    list.retain(|x| !matches!((&x.what, &n.what), (What::Waiting { call: a }, What::Waiting { call: b }) if a == b));
+    list.retain(|x| x.what.waits().is_none() || x.what.waits() != n.what.waits());
     list.push(n);
     let over = list.len().saturating_sub(MOST);
     list.drain(..over);
@@ -217,7 +241,7 @@ fn answered(ui: Ui, call: u64) {
             d.insert(call);
         });
     }
-    let of = |n: &Notice| n.what == What::Waiting { call };
+    let of = |n: &Notice| n.what.waits() == Some(call);
     if s.list.with_untracked(|l| l.iter().any(of)) {
         s.list.update(|l| l.retain(|n| !of(n)));
     }
@@ -229,14 +253,14 @@ fn tell(ui: Ui, what: What, title: String, detail: String) {
     if looking(s.focused.get_untracked(), ui.view_shown(View::Agent)) {
         return;
     }
-    if let What::Waiting { call } = what
+    if let Some(call) = what.waits()
         && s.done.with_untracked(|d| d.contains(&call))
     {
         return;
     }
     let id = s.next.get_untracked();
     s.next.set(id + 1);
-    let quiet = !matches!(what, What::Waiting { .. });
+    let quiet = what.waits().is_none();
     s.list.update(|l| put(l, Notice { id, what, title: title.clone(), detail: detail.clone() }));
     if quiet {
         floem::action::exec_after(QUIET, move |_| fade(ui, id));
@@ -285,6 +309,7 @@ fn bubble(ui: Ui, send: Send, n: Notice) -> impl IntoView {
     let id = n.id;
     let mark = match n.what {
         What::Waiting { .. } => "shield",
+        What::Asks { .. } => "question",
         What::Ready => "pass",
         What::Failed => "error",
     };
@@ -295,7 +320,7 @@ fn bubble(ui: Ui, send: Send, n: Notice) -> impl IntoView {
         icon(mark, 16.0).style(move |s| {
             let c = t.get();
             let colour = match what {
-                What::Waiting { .. } => c.notify_warning,
+                What::Waiting { .. } | What::Asks { .. } => c.notify_warning,
                 What::Ready => c.ok,
                 What::Failed => c.notify_error,
             };
@@ -397,6 +422,10 @@ fn bubble(ui: Ui, send: Send, n: Notice) -> impl IntoView {
                 .style(|s| s.gap(6.0).items_center().margin_top(8.0))
                 .into_any()
         }
+        // Its options are in the thread's card, with what each means.
+        What::Asks { .. } => {
+            h_stack((button(t, "Answer", true, move || open_chat(ui, id)),)).style(|s| s.margin_top(8.0)).into_any()
+        }
         What::Failed => empty().style(|s| s.hide()).into_any(),
     };
     v_stack((head, foot)).style(move |s| {
@@ -482,13 +511,12 @@ pub fn register(_ui: Ui, _send: &Send) {
 /// a call, taken in. Never taken away from the rest of the window (false).
 pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
     match m["type"].as_str().unwrap_or("") {
-        "answered" => answered(ui, m["id"].as_u64().unwrap_or(0)),
+        "answered" | "question_closed" => answered(ui, m["id"].as_u64().unwrap_or(0)),
         "vm_login_done" => answered(ui, VM_LOGIN + m["id"].as_u64().unwrap_or(0)),
         "turn_end" => {
             // The calls not answered are no longer asked (the thread says so): their bubbles go.
-            let waiting: Vec<u64> = ui.state::<Notices>().list.with_untracked(|l| {
-                l.iter().filter_map(|n| if let What::Waiting { call } = n.what { Some(call) } else { None }).collect()
-            });
+            let waiting: Vec<u64> =
+                ui.state::<Notices>().list.with_untracked(|l| l.iter().filter_map(|n| n.what.waits()).collect());
             for call in waiting {
                 answered(ui, call);
             }
@@ -579,6 +607,14 @@ mod tests {
         assert!(bubbles(ui).is_empty());
         // A call not answered goes with its turn, which tells its end.
         take(ui, &json!({"type": "ask", "id": 4, "tool": "edit_file", "subject": "a.rs"}), &send);
+        // The agent's own question, said again to a face that came back: one bubble, gone once it is over.
+        let question =
+            json!({"type": "question", "id": 5, "questions": [{"question": "Which?"}, {"question": "Why?"}]});
+        take(ui, &question, &send);
+        take(ui, &question, &send);
+        assert_eq!(bubbles(ui).iter().map(|n| n.detail.clone()).collect::<Vec<_>>(), ["a.rs", "Which? (and 1 more)"]);
+        take(ui, &json!({"type": "question_closed", "id": 5, "skipped": true}), &send);
+        assert_eq!(bubbles(ui).len(), 1);
         take(ui, &json!({"type": "turn_end", "ok": true}), &send);
         assert_eq!(bubbles(ui).iter().map(|n| n.what.clone()).collect::<Vec<_>>(), [What::Ready]);
     }

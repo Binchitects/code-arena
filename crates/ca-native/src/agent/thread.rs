@@ -330,7 +330,7 @@ pub fn drawn_end(items: &[Item], now: usize, until: Option<u64>) -> usize {
 /// waits for the person, who must see it once they scroll down to it).
 fn drawn_items(items: &[Item], now: usize, end: usize) -> Vec<Item> {
     let mut drawn = items[now..end].to_vec();
-    drawn.extend(items[end..].iter().filter(|i| matches!(i.kind, Kind::Ask { .. })).cloned());
+    drawn.extend(items[end..].iter().filter(|i| i.kind.asks()).cloned());
     drawn
 }
 
@@ -377,7 +377,7 @@ pub fn full_under(items: &[Item], now: usize, end: usize, most: usize, under: im
 /// requests waiting): how many, the step the last drawn item is part of counted when its rest is kept.
 pub fn kept_after(items: &[Item], end: usize) -> usize {
     let kept =
-        || items[end.min(items.len())..].iter().filter(|i| !matches!(i.kind, Kind::Ask { .. } | Kind::Queued { .. }));
+        || items[end.min(items.len())..].iter().filter(|i| !i.kind.asks() && !matches!(i.kind, Kind::Queued { .. }));
     let Some(first) = kept().next() else { return 0 };
     kept().filter(|i| begins_step(i)).count() + usize::from(!begins_step(first))
 }
@@ -385,7 +385,7 @@ pub fn kept_after(items: &[Item], end: usize) -> usize {
 /// The thread's last item that is kept when it comes after those drawn (none: none is): not an agent's question nor a
 /// request waiting, drawn or gone all the same.
 fn last_kept(items: &[Item]) -> Option<u64> {
-    items.iter().rev().find(|i| !matches!(i.kind, Kind::Ask { .. } | Kind::Queued { .. })).map(|i| i.id)
+    items.iter().rev().find(|i| !i.kind.asks() && !matches!(i.kind, Kind::Queued { .. })).map(|i| i.id)
 }
 
 /// Where the items drawn end once 'N newer steps · Show' is pressed over the steps kept from `end` on: the whole steps
@@ -411,6 +411,7 @@ fn waited(items: &[Item]) -> usize {
         .enumerate()
         .position(|(n, i)| match &i.kind {
             Kind::Ask { answer, .. } => answer.with_untracked(Option::is_none),
+            Kind::Questions { .. } => true,
             Kind::Assistant(a) => n >= turn && a.tools.with_untracked(|t| t.iter().any(|t| !t.done)),
             _ => false,
         })
@@ -645,7 +646,7 @@ pub(super) fn draw_item(ui: Ui, id: u64) {
             return Some(Go::Above(from_at(l, step_at(l, n))));
         }
         let end = drawn_end(l, now, f.until.get_untracked());
-        if n < end || matches!(l[n].kind, Kind::Ask { .. }) {
+        if n < end || l[n].kind.asks() {
             return None;
         }
         let s = step_at(l, n);
@@ -692,7 +693,7 @@ pub fn phase_of(m: &Value, now: Phase) -> Option<Phase> {
         "turn_end" => Phase::Idle,
         "text" if now != Phase::Idle => Phase::Writing,
         // A call or a question card shows itself how it stands.
-        "tool_start" | "tool_waiting" | "ask" if now != Phase::Idle => Phase::Calling,
+        "tool_start" | "tool_waiting" | "ask" | "question" if now != Phase::Idle => Phase::Calling,
         "step_end" if now != Phase::Idle => Phase::Waiting,
         _ => return None,
     })
@@ -1413,6 +1414,7 @@ fn item(ui: Ui, i: Item, send: Send) -> impl IntoView {
         })
         .into_any(),
         Kind::Ask { id, asked, answer } => super::ask::card(ui, send, id, asked, answer).into_any(),
+        Kind::Questions { id, asked } => super::ask_person::card(ui, send, id, asked),
     }
 }
 

@@ -286,7 +286,7 @@ fn spares(s: Style, c: &Colors) -> Style {
 }
 
 /// A calm card: filled and lifted a little, no border.
-fn framed(s: Style, c: &Colors) -> Style {
+pub(super) fn framed(s: Style, c: &Colors) -> Style {
     let s =
         s.width_full().min_width(0.0).gap(10.0).padding(look::GAP_LG).border_radius(look::R_LG).background(c.widget);
     look::lift(s, c, look::Lift::Low)

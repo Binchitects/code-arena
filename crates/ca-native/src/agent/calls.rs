@@ -97,6 +97,8 @@ pub fn status(t: &Tool, state: State, secs: u64) -> String {
             None => "Failed".into(),
         },
         State::Interrupted => "Interrupted".into(),
+        // What the person said, not how long they took.
+        State::Done if t.name == super::ask_person::TOOL => super::ask_person::said_of(&t.text),
         State::Done => {
             let parts: Vec<String> = count(t).into_iter().chain((t.ms > 0).then(|| took(t.ms))).collect();
             parts.join(" · ")
@@ -121,6 +123,7 @@ pub fn icon_of(name: &str) -> &'static str {
         "git" | "propose_commits" => "git-commit",
         "plan" | "goal_check" => "checklist",
         "task" => "hubot",
+        super::ask_person::TOOL => "question",
         "skill" => "book",
         n if n.starts_with("web") || n.starts_with("browser_") => "globe",
         _ => "tools",
@@ -166,10 +169,16 @@ impl Mode {
     }
 }
 
+/// Whether a tool's calls are never in a step's line, wherever they stand.
+fn by_itself(name: &str) -> bool {
+    matches!(name, "task" | super::ask_person::TOOL)
+}
+
 /// Whether a call is one of its step's line: all but one that waits for the person (drawn by itself, under the
-/// question it asks) and a sub-agent's (a line of its own that opens it in the Tasks view).
+/// question it asks), a sub-agent's (a line of its own that opens it in the Tasks view) and the agent's question to
+/// the person (a row of its own that says what they answered).
 pub fn in_line(t: &Tool, running: bool) -> bool {
-    t.name != "task" && state(t, running) != State::Waiting
+    !by_itself(&t.name) && state(t, running) != State::Waiting
 }
 
 /// A part of a step's calls as drawn: its line (its calls, and those of the steps that join it), a call that waits
@@ -239,10 +248,17 @@ pub fn group_shown(tools: &[Tool], g: Group, running: bool, mode: Mode, open: Op
 /// whose question (its tool and subject, in `asks`: those not answered yet in the thread after the call's step) is
 /// there. Its card is not drawn; the question says it, with what it was asked with, once. A call that waits with no
 /// question of its own keeps its card: one whose like (same tool and subject) was asked and answered before it too.
+/// The agent's question to the person is said by its card alone while that waits.
 pub fn asked_for(t: &Tool, running: bool, asks: &[(String, String)]) -> bool {
-    t.name != "task"
-        && state(t, running) == State::Waiting
-        && asks.iter().any(|(tool, subject)| *tool == t.name && subject == super::ask::plain(&t.subject))
+    let person = t.name == super::ask_person::TOOL;
+    may_be_asked_for(t, running)
+        && asks.iter().any(|(tool, subject)| *tool == t.name && (person || subject == super::ask::plain(&t.subject)))
+}
+
+/// Whether a card of the thread may stand for a call: one that waits for a yes, or an `ask_person` that runs.
+pub fn may_be_asked_for(t: &Tool, running: bool) -> bool {
+    let now = state(t, running);
+    (t.name != "task" && now == State::Waiting) || (t.name == super::ask_person::TOOL && now == State::Running)
 }
 
 /// Whether a group of a step's calls draws anything in a mode, as its view draws it: a line its head (`shows`) or
@@ -326,6 +342,7 @@ pub fn title(name: &str) -> String {
         "code_outline" => "Outline",
         "search_sessions" | "session_search" => "Search sessions",
         "task" => "Sub-agent",
+        super::ask_person::TOOL => "Asked",
         "vm_run" => "Run in VM",
         _ => "",
     };
@@ -521,10 +538,10 @@ pub struct Shape {
     pub passed: bool,
 }
 
-/// Whether a step's calls make a line of its own: one of them is not a sub-agent's (those are lines of their own,
-/// never in the step's). By the calls' names, not where they stand, so a step reads the same live and read back.
+/// Whether a step's calls make a line of its own: one of them is not a sub-agent's or a question to the person (those
+/// are lines of their own, never in the step's). By the calls' names, not where they stand, so a step reads the same live and read back.
 pub fn lines(tools: &[Tool]) -> bool {
-    tools.iter().any(|t| t.name != "task")
+    tools.iter().any(|t| !by_itself(&t.name))
 }
 
 /// For each item, the item whose line its calls join (none: it leads a line of its own, or makes none): a step that
