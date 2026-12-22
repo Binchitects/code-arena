@@ -1,5 +1,6 @@
 //! The Review view: a code review of the changes by a reviewer agent that reads only. The person picks what is
-//! reviewed (the changes not yet committed, or this branch over another, main by default) and presses Review;
+//! reviewed (the changes not yet committed, or this branch over another, main by default), and the model that reads
+//! them when it is to be another than the settings' (`agent.routes`, its `review`), and presses Review;
 //! while it runs the view says "Reviewing…" with its last steps, and Stop ends it (it stops by itself after 20
 //! minutes). Then it shows the verdict (Looks good, Comments, Changes needed) with how many findings are open, the
 //! summary, and the findings by file, worst first: each with its severity, title and lines. A click opens the
@@ -58,6 +59,8 @@ pub struct Shown {
     /// idle, running, done, stopped or failed.
     pub status: String,
     pub base: Option<String>,
+    /// The model that reads (none: a driver that does not say it, or no review yet).
+    pub model: Option<String>,
     pub default_base: Option<String>,
     pub branch: Option<String>,
     pub verdict: String,
@@ -104,6 +107,7 @@ impl Shown {
             run: m["run"].as_u64().unwrap_or(0),
             status: some_text(&m["status"]).unwrap_or_else(|| "idle".into()),
             base: some_text(&m["base"]),
+            model: some_text(&m["model"]),
             default_base: some_text(&m["default_base"]),
             branch: some_text(&m["branch"]),
             verdict: text(&m["verdict"]),
@@ -216,6 +220,8 @@ pub struct ReviewState {
     pub over: RwSignal<bool>,
     /// The base the person picked (none: the default one).
     pub picked: RwSignal<Option<String>>,
+    /// The model the person picked to review (none: the settings').
+    pub reader: RwSignal<Option<String>>,
     /// The findings unfolded, by index.
     pub unfolded: RwSignal<HashSet<usize>>,
     /// The folder and branch the review was last asked for.
@@ -233,6 +239,7 @@ impl crate::ext::State for ReviewState {
             steps: ui.scope.create_rw_signal(Vec::new()),
             over: ui.scope.create_rw_signal(false),
             picked: ui.scope.create_rw_signal(None),
+            reader: ui.scope.create_rw_signal(None),
             unfolded: ui.scope.create_rw_signal(HashSet::new()),
             asked: ui.scope.create_rw_signal((String::new(), String::new())),
             picking: ui.scope.create_rw_signal(false),
@@ -267,7 +274,11 @@ pub fn start(ui: Ui, send: &Send) {
     } else {
         None
     };
-    send(json!({"type": "review_start", "base": base}));
+    let mut m = json!({"type": "review_start", "base": base});
+    if let Some(model) = st.reader.get_untracked() {
+        m["model"] = json!(model);
+    }
+    send(m);
 }
 
 fn stop(_ui: Ui, send: &Send) {
@@ -334,6 +345,34 @@ fn pick_base(ui: Ui, m: &Value) {
             st.over.set(true);
         }
     });
+}
+
+/// What the reader is called while the person has picked none.
+const DEFAULT_READER: &str = "the default model";
+
+/// The models offered to read the changes, the settings' own choice first.
+fn readers(models: &[String], picked: Option<&str>) -> Vec<quick::Item> {
+    let mark = |it: quick::Item, on: bool| if on { it.icon("check") } else { it.icon("blank") };
+    let default = quick::item("", "Default").description("the review route of agent.routes, else the chat's model");
+    std::iter::once(mark(default, picked.is_none()))
+        .chain(models.iter().map(|m| mark(quick::item(m, m), picked == Some(m.as_str()))))
+        .collect()
+}
+
+/// The model that reviews, picked from those the session has.
+fn pick_reader(ui: Ui) {
+    let st = state(ui);
+    let picked = st.reader.get_untracked();
+    let items = ui.models.with_untracked(|all| readers(all, picked.as_deref()));
+    quick::pick("Review With")
+        .placeholder("Select the model that reads the changes")
+        .items(items)
+        .active(picked.as_deref().unwrap_or(""))
+        .open(ui, move |it| {
+            if let Some(it) = it {
+                st.reader.set(Some(it.id).filter(|m| !m.is_empty()));
+            }
+        });
 }
 
 /// The review asked for again when the folder or its branch is another (or at first).
@@ -526,6 +565,18 @@ fn scope(ui: Ui, send: Send) -> impl IntoView {
         h_stack((label(|| "This branch over").style(|s| s.font_size(13.0)), base)).style(|s| s.gap(4.0)),
         move || st.over.set(true),
     );
+    let reader = label(move || st.reader.get().unwrap_or_else(|| DEFAULT_READER.into()))
+        .on_click_stop(move |_| pick_reader(ui))
+        .style(move |s| {
+            s.font_size(13.0)
+                .color(t.get().link)
+                .cursor(CursorStyle::Pointer)
+                .text_ellipsis()
+                .min_width(0.0)
+                .flex_shrink(1.0_f32)
+        });
+    let with = h_stack((label(|| "Read by").style(|s| s.font_size(13.0).flex_shrink(0.0_f32)), reader))
+        .style(|s| s.gap(4.0).items_center().padding_vert(2.0).min_width(0.0).max_width_full());
     let phase = create_memo(move |_| st.shown.with(|s| s.status.clone()));
     let button_row = dyn_container(
         move || phase.get(),
@@ -539,18 +590,24 @@ fn scope(ui: Ui, send: Send) -> impl IntoView {
         },
     )
     .style(|s| s.margin_top(6.0));
-    v_stack((changes, branch, button_row)).style(|s| s.gap(2.0).padding_horiz(20.0).padding_vert(8.0).width_full())
+    v_stack((changes, branch, with, button_row))
+        .style(|s| s.gap(2.0).padding_horiz(20.0).padding_vert(8.0).width_full())
+}
+
+/// What runs, and by which model where the driver says it.
+fn running_words(s: &Shown) -> String {
+    let what = match &s.base {
+        Some(b) => format!("this branch over {b}"),
+        None => "the changes not yet committed".to_string(),
+    };
+    let by = s.model.as_ref().map(|m| format!(" with {m}")).unwrap_or_default();
+    format!("Reviewing {what}{by}\u{2026}")
 }
 
 /// While it runs: "Reviewing…" and its last steps.
 fn running(ui: Ui) -> impl IntoView {
     let (t, st) = (ui.colors, state(ui));
-    let what = create_memo(move |_| {
-        st.shown.with(|s| match &s.base {
-            Some(b) => format!("Reviewing this branch over {b}\u{2026}"),
-            None => "Reviewing the changes not yet committed\u{2026}".to_string(),
-        })
-    });
+    let what = create_memo(move |_| st.shown.with(running_words));
     let head = h_stack((
         icon("loading", 16.0).style(move |s| s.color(t.get().progress).flex_shrink(0.0_f32)),
         label(move || what.get()).style(|s| s.font_size(13.0).text_overflow(TextOverflow::Wrap).min_width(0.0)),
@@ -834,5 +891,23 @@ mod tests {
         assert!(ask_words(f).starts_with("Fix this finding of the code review:\n- @src/a.rs:4-6 error: Panics"));
         assert_eq!(open_words(1, 3), "1 of 3 open");
         assert_eq!(Shown::of(&json!({})).status, "idle");
+        assert_eq!(running_words(&s), "Reviewing the changes not yet committed\u{2026}");
+        let by = Shown::of(&json!({"base": "main", "model": "wise"}));
+        assert_eq!(running_words(&by), "Reviewing this branch over main with wise\u{2026}");
+    }
+
+    #[test]
+    fn the_model_picked_goes_with_the_review_and_none_is_the_settings() {
+        let ui = Ui::new();
+        let sent: std::rc::Rc<std::cell::RefCell<Vec<Value>>> = Default::default();
+        let kept = sent.clone();
+        let send: Send = std::rc::Rc::new(move |m| kept.borrow_mut().push(m));
+        start(ui, &send);
+        state(ui).reader.set(Some("wise".into()));
+        start(ui, &send);
+        assert_eq!(sent.borrow()[0], json!({"type": "review_start", "base": null}));
+        assert_eq!(sent.borrow()[1], json!({"type": "review_start", "base": null, "model": "wise"}));
+        let ids: Vec<String> = readers(&["a".into(), "b".into()], Some("b")).into_iter().map(|i| i.id).collect();
+        assert_eq!(ids, ["", "a", "b"]);
     }
 }
