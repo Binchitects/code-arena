@@ -156,6 +156,9 @@ there to ask, so any other host is not called and the run says which rule to add
 network is not called, and neither is a name that resolves to such an address. No redirect is followed: an answer
 that is a 3xx is a failed delivery, said with its status.
 
+With `notify.push` set in your settings, a run that took a while is also pushed to you when it ended, failed or waits for a
+decision ([notices.md](notices.md)).
+
 ## Run results
 
 Each run's record keeps what it came to: the outcome, how long it took, tokens in and out (and cached), tokens per

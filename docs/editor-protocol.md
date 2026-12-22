@@ -66,6 +66,12 @@ over), so a client may say more than a driver knows.
   before it refuses, so the client reads that first.
 - A driver asked to stop (TERM) quits at once; updates are the editor's business (the driver asks no one).
 
+## Whether the person is there
+
+- `in_front{front: bool}` says whether the person is at the client: its window in front and used lately. Said when the session
+  starts and whenever it changes. It is optional, and is used only for the person's notices ([notices.md](notices.md)): they
+  are told elsewhere when no client says they are there. Nothing answers it.
+
 ## The editor's state in, and changes out (`--client vscode` only)
 
 Any other client that sends one of these messages is answered with a `notice` ("Only an editor client can ...") and
