@@ -44,12 +44,38 @@ All keys but `description` are optional; a skill with none of the new keys reads
 | `user-invocable` | `false`: left out of the slash menu. |
 | `parameters` | Named values the body fills (below). |
 | `title`, `learned`, `updated`, `sessions`, `metadata` | Kept as they are; written by Code Arena or other tools. |
+| `context` | `inline` (as when there is none): the instructions are read in the session. `fork`: they run in a sub-agent (below). |
+| `agent`, `model`, `allowed-tools` | How a forked skill's sub-agent runs. They do nothing without `context: fork`. |
 
-### Keys read and kept, with no effect yet
+`paths` is read and kept, with no effect yet. `code-arena doctor` says so for a skill that has it, says when a key
+needs `context: fork`, and names any key that is not one a skill has.
 
-`allowed-tools`, `model`, `context` (`inline` or `fork`), `agent` and `paths` are read and kept with the skill, so a
-skill that has them loads, but nothing applies them yet: the skill runs as if they were not there. `code-arena
-doctor` says so for each skill that has one, and says of any other key that it is not a key a skill has.
+## A skill that runs in a sub-agent: `context: fork`
+
+```
+---
+name: audit
+description: Looks for unchecked input in the handlers.
+context: fork
+agent: explore
+allowed-tools: [read_file, grep, run_shell(git log*)]
+---
+```
+
+The filled instructions are the task of a sub-agent, which works in a context of its own. Only its report comes back:
+the instructions and all it read stay out of the session, so nothing of them is carried past a compaction either.
+
+- `agent`: the sub-agent to use, of `agents/NAME.md` or the built-in `explore`; without it, a general one.
+- `model`: its model. It wins over the sub-agent's own; `inherit`, or no key, leaves that one or the session's.
+- `allowed-tools`: what it may use of the tools the sub-agent has, by Code Arena's names. It takes tools away and
+  never gives one. With a pattern, `run_shell(git log*)`, any other command is refused before you are asked. It gives
+  no permission: the mode and your rules ask as they do for any sub-agent. When none of the names is a tool the
+  sub-agent has, the skill does not run, and says so. A path with `..` in it matches no pattern.
+- It is the same whether the model loads the skill or you type `/NAME words`. For yours, the turn begins with the
+  sub-agent, before the model is asked anything.
+- Inside a sub-agent a forked skill is followed inline: a sub-agent starts none of its own. So it is where the `task`
+  or the `skill` tool is turned off, refused by a rule or set to ask, and in a turn a provider's app runs; `agent`,
+  `model` and `allowed-tools` do not hold there.
 
 ## Filling the body
 

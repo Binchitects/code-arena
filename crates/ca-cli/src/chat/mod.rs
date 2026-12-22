@@ -3,6 +3,7 @@
 
 mod editor;
 pub(crate) mod history;
+mod review;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -323,7 +324,7 @@ fn help() -> &'static str {
 /cost                 tokens spent in this session\n\
 /stats                this session's time, speed (tokens a second, first token, thinking) and tokens\n\
 /context              what fills the model's window, piece by piece\n\
-/compact              summarize the older part of the conversation now\n\
+/compact [WORDS]      summarize the older part of the conversation now, with WORDS kept in mind\n\
 /btw QUESTION         ask on the side: answered from the conversation, not kept in it\n\
 /recap                a few lines on where this session stands, not kept in the conversation\n\
 /clear                a new session (the last stays saved)\n\
@@ -337,6 +338,7 @@ fn help() -> &'static str {
 /compact-at [% [%]]   when the session compacts, and what it keeps; off for only when a request would not fit\n\
 /sandbox              what commands in the sandbox may do\n\
 /rewind [N] [code|chat]  your questions; /rewind N goes back to before question N\n\
+/export [FILE]        this session as Markdown to read or share (HTML when FILE ends in .html); it may hold secrets\n\
 /search WORDS         earlier sessions in this folder that said these words\n\
 /commands             your own and the project's commands, sub-agents and skills\n\
 /skills               the skills; /skills import PATH [--to project|mine|arena] [--replace] (a .zip, a folder, a SKILL.md);\n\
@@ -361,6 +363,8 @@ fn help() -> &'static str {
                       CONDITION says how it is checked; until met unless --steps N --minutes N --tokens N give limits
                       (only those given count; --until-met drops them)\n\
 /commit [yes|no]      commits of the working tree's changes, grouped and written by the model; yes makes them\n\
+/review [BASE]        a reviewer reads the changes not committed yet (or this branch over BASE) and says what is wrong,\n\
+                      the worst first with path:line; it only reads, Ctrl+C stops it\n\
 /loop [EVERY [--edits] PROMPT | stop N]  run PROMPT every 30m (2h, 1d) as a background sub-agent while the session is open\n\
 /hooks [trust]        the hooks that run; trust runs the project's own\n\
 /rate up|down [REASON] [words]  rate the last answer (a down one's REASON: wrong, incomplete, too_long, unsafe,
@@ -535,6 +539,30 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             };
             ui::out(&format!("{}\n", o.text));
             shell_output = Some(format!("I ran `{cmd}` myself:\n{}", o.text));
+            continue;
+        }
+        if !carry_on && let Some(base) = trimmed.strip_prefix("/review").filter(|r| r.is_empty() || r.starts_with(' '))
+        {
+            let mut typed = Editor::default();
+            let (skip, live) = (p.agent.skip.clone(), p.agent.policy.live().cloned());
+            let working = Working {
+                ui,
+                pending: &pending,
+                skip: &skip,
+                inbox: &inbox,
+                typed: &mut typed,
+                after_turn: &mut after_turn,
+                mode: live.as_deref(),
+            };
+            let found = review::run(base, &mut p, ui, &mut Keys { keys: &mut keys, secret: &secret }, working).await;
+            shell_output = [shell_output.take(), found].into_iter().flatten().reduce(|a, b| format!("{a}\n\n{b}"));
+            // What was typed meanwhile goes on: a line sent is the next message, one half written waits in the prompt.
+            let left: Vec<String> = inbox.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+            if !left.is_empty() {
+                first = Some(left.join("\n"));
+            } else if !typed.text().is_empty() {
+                ed.set(&typed.text());
+            }
             continue;
         }
         if !carry_on && trimmed.starts_with('/') && command(trimmed, &mut p, app, ui, &mut session_usage).await? {
@@ -764,6 +792,29 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     // The sessions the MCP servers keep are ended (HTTP's DELETE), two seconds at most.
     crate::servers::close(&p.servers, Duration::from_secs(2)).await;
     Ok(0)
+}
+
+/// The keys of this terminal while something runs beside the prompt (a review).
+struct Keys<'a> {
+    keys: &'a mut mpsc::UnboundedReceiver<Event>,
+    secret: &'a Secret,
+}
+
+impl Keys<'_> {
+    /// Waits for `work` with the keys reaching what a turn's do; `None`: Ctrl+C stopped it.
+    async fn while_working<T>(&mut self, work: impl Future<Output = T>, mut working: Working<'_>) -> Option<T> {
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                done = &mut work => return Some(done),
+                Some(ev) = self.keys.recv() => {
+                    if !password_key(self.secret, &ev) && working.key(ev) {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// What a key pressed while the agent works (a turn, or the goal's check after it) reaches.
@@ -1406,7 +1457,7 @@ pub(crate) async fn command(
         }
         "/compact" => {
             let mut progress = Progress::new(ui, false);
-            match p.agent.compact(&mut progress, true).await {
+            match p.agent.compact_with(&mut progress, true, Some(rest)).await {
                 Ok(Some(_)) => ui.say(&format!("Compacted: {}.", context_line(&p.agent))),
                 Ok(None) => ui.say("Nothing older to summarize."),
                 Err(e) => ui.say(&ui.red(&format!("The model gave no summary ({e}): the conversation is as it was."))),
@@ -1463,6 +1514,13 @@ pub(crate) async fn command(
             for (i, role, chars, start) in b.biggest {
                 ui.say(&ui.dim(&format!("    #{:<4} {role:<12}{:>8}  {start}", i + 1, t(chars))));
             }
+            let rules = ca_agent::rules::lines(&p.agent.ctx.rules, &p.agent.history);
+            if !rules.is_empty() {
+                ui.say(&ui.dim("  rules:"));
+            }
+            for l in rules {
+                ui.say(&ui.dim(&format!("    {l}")));
+            }
         }
         "/skills" if rest.starts_with("import") || rest.starts_with("export") => {
             ui.say(&skills_transfer(rest, p, app).await)
@@ -1488,6 +1546,14 @@ pub(crate) async fn command(
             if lib.commands.is_empty() && lib.skills.is_empty() && lib.agents.is_empty() {
                 ui.say("None yet: .code-arena/commands/NAME.md is /NAME, .code-arena/skills/NAME/SKILL.md a skill, .code-arena/agents/NAME.md a sub-agent.");
             }
+        }
+        "/export" => {
+            // A file it cannot write is said: the chat goes on.
+            let done = match p.store.lock() {
+                Ok(store) => crate::export::in_chat(&store, &p.session, p.agent.ctx.workspace.cwd(), rest),
+                Err(_) => Err(anyhow::anyhow!("The sessions cannot be read just now.")),
+            };
+            ui.say(&done.unwrap_or_else(|e| ui.red(&format!("{e:#}"))));
         }
         "/rewind" => rewind(rest, p, ui)?,
         "/web" => web(rest, p, app, ui).await?,

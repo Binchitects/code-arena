@@ -1,6 +1,7 @@
 //! Compacting the chat, and the mark where it was compacted.
 //!
-//! `/compact` typed whole runs at the first Enter, as Compact Now does (`compact_now`): refused while an answer is
+//! `/compact` typed whole runs at the first Enter, as Compact Now does (`compact_now`), and words after it go with it
+//! as what the summary is to keep in mind (`compact{instructions}`): refused while an answer is
 //! written ('Compact when the answer is done.') or while the thread has fewer than two messages ('Nothing to
 //! compact yet.'). While the model summarizes, a line over the box says so ('Compacting: the model summarizes…');
 //! a toast says how it ended. After the last turn it covers, the thread has a 'Chat compacted' divider whose 'Show
@@ -75,6 +76,11 @@ fn messages(items: &[Item]) -> usize {
 
 /// Compacts now, or says why not.
 pub fn compact_now(ui: Ui, send: &Send) {
+    compact_with(ui, send, "");
+}
+
+/// Compacts now with what the summary is to keep in mind (empty: nothing said), or says why not.
+fn compact_with(ui: Ui, send: &Send, wish: &str) {
     let st = ui.state::<Compaction>();
     if st.busy.get_untracked() {
         return;
@@ -84,12 +90,18 @@ pub fn compact_now(ui: Ui, send: &Send) {
         return;
     }
     st.busy.set(true);
-    send(json!({"type": "compact"}));
+    send(asking(wish));
 }
 
-/// Whether the box's words are the command, typed whole.
-pub fn is_command(typed: &str) -> bool {
-    typed.trim() == "/compact"
+/// The message that asks for it.
+fn asking(wish: &str) -> Value {
+    if wish.is_empty() { json!({"type": "compact"}) } else { json!({"type": "compact", "instructions": wish}) }
+}
+
+/// What follows the command when the box's words are it (empty: the command alone); `None` for any other words.
+pub fn wish_of(typed: &str) -> Option<&str> {
+    let rest = typed.trim().strip_prefix("/compact")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
 /// A notice of the session's that says what the toast and the mark say already.
@@ -213,10 +225,11 @@ pub fn register(_ui: Ui, _send: &Send) {
     // Before the slash menu's own Enter, so the command typed whole runs at once.
     crate::chat_bridge::on_key("compaction.command", 5, |ui, send, key, mods| {
         let enter = matches!(key, floem::keyboard::Key::Named(floem::keyboard::NamedKey::Enter));
-        if !enter || !mods.is_empty() || !ui.draft.with_untracked(|d| is_command(d)) {
+        if !enter || !mods.is_empty() {
             return false;
         }
-        compact_now(ui, send);
+        let Some(wish) = ui.draft.with_untracked(|d| wish_of(d).map(str::to_string)) else { return false };
+        compact_with(ui, send, &wish);
         // Refused while an answer is written, the words stay in the box.
         if !ui.running.get_untracked() {
             crate::chat_bridge::put_in_box(ui, "");
@@ -305,10 +318,17 @@ mod tests {
 
     #[test]
     fn the_command_is_typed_whole() {
-        assert!(is_command("/compact"));
-        assert!(is_command("  /compact \n"));
-        assert!(!is_command("/compact-at 80"));
-        assert!(!is_command("/compact now"));
+        assert_eq!(wish_of("/compact"), Some(""));
+        assert_eq!(wish_of("  /compact \n"), Some(""));
+        assert_eq!(wish_of("/compact-at 80"), None);
+        assert_eq!(wish_of("so /compact"), None);
+    }
+
+    #[test]
+    fn words_after_the_command_go_with_it() {
+        assert_eq!(wish_of("/compact the port numbers\n"), Some("the port numbers"));
+        assert_eq!(asking("the port numbers"), json!({"type": "compact", "instructions": "the port numbers"}));
+        assert_eq!(asking(""), json!({"type": "compact"}));
     }
 
     #[test]

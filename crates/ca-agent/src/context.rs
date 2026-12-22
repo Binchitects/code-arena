@@ -646,6 +646,16 @@ pub fn steps_ask(tokens: u64, merge: bool) -> String {
     )
 }
 
+/// The most characters of the person's wish a summary is asked with: a small window's request has to hold it too.
+const WISH_CHARS: usize = 1_000;
+
+/// The ask with what the person wants the summary to keep in mind (`/compact WORDS`), after what every summary holds.
+pub fn with_wish(ask: String, wish: Option<&str>) -> String {
+    let Some(wish) = wish else { return ask };
+    let wish: String = wish.chars().take(WISH_CHARS).collect();
+    format!("{ask}\n\nThe person asks you to keep this in mind above all, beside every part asked for before: {wish}")
+}
+
 /// What the ask for a summary of `tokens` tokens gets after it, when the first try was cut at its limit.
 pub fn shorter_ask(tokens: u64) -> String {
     format!(
@@ -1198,6 +1208,14 @@ mod tests {
             shorter_ask(1_007),
             " (A first try was cut off at its limit. Be much shorter: at most 175 words, what is left to do first.)"
         );
+    }
+
+    #[test]
+    fn the_persons_wish_goes_after_what_every_summary_is_asked_for() {
+        assert_eq!(with_wish("Ask.".into(), None), "Ask.");
+        let asked = with_wish(summary_ask(1_007), Some("the port numbers"));
+        assert!(asked.starts_with(&summary_ask(1_007)) && asked.ends_with(": the port numbers"), "{asked}");
+        assert!(with_wish(String::new(), Some(&"é".repeat(5_000))).chars().count() < 1_200);
     }
 
     #[test]

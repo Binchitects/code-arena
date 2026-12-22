@@ -15,6 +15,7 @@ pub mod jobs;
 pub(crate) mod outline;
 pub mod plan;
 pub mod root;
+pub mod rules;
 pub mod sandbox;
 mod search;
 mod shell;
@@ -102,6 +103,11 @@ impl Owner {
         }
     }
 
+    /// The session's own agent, and not a sub-agent or work apart.
+    pub fn is_session(&self) -> bool {
+        matches!(self, Owner::Session(_))
+    }
+
     /// The owner of a sub-agent this one starts: the turn at work, or the same work apart.
     pub fn within(&self) -> Owner {
         match self {
@@ -163,6 +169,8 @@ pub struct Context {
     pub diagnostics: Option<Arc<dyn diagnostics::Diagnostics>>,
     /// What the session has read of each file: write_file replaces only a file read whole.
     pub reads: Arc<stamps::ReadStamps>,
+    /// The project's rules by path, said with the result of the call that reads or changes a file they are for.
+    pub rules: Arc<rules::Rules>,
 }
 
 /// What shows a call's progress: given the call's id, so much done, of how much when known, and its words.
@@ -210,6 +218,7 @@ impl Context {
             progress: None,
             diagnostics: None,
             reads: Arc::default(),
+            rules: Arc::default(),
         }
     }
 }
@@ -232,6 +241,11 @@ pub trait Tool: Send + Sync {
     /// The tool as it is defined, when this one is it with the person's settings applied (Configure Tools); none
     /// for a tool as it is defined.
     fn own(&self) -> Option<Arc<dyn Tool>> {
+        None
+    }
+    /// Why a call for `subject` is refused before anyone is asked, whatever the mode and the rules say (a skill's
+    /// `allowed-tools`); none for a tool that is not narrowed.
+    fn refuses(&self, _subject: &str) -> Option<String> {
         None
     }
     /// The arguments a call runs with, from the model's: the person's fixed ones and defaults put in. Asked before

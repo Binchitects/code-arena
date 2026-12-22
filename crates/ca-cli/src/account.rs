@@ -351,11 +351,16 @@ fn set_up(app: &App, folder: &std::path::Path, live: &[String]) -> anyhow::Resul
     let agents = app.agents();
     let person = ca_agent::instructions::person_candidates(&app.paths.config, app.home.as_deref(), &agents);
     // Measured whole: a window's cut depends on the model.
-    let read = ca_agent::instructions::read_all(&person, ws.root(), ws.cwd(), &agents, u64::MAX);
+    let mut read = ca_agent::instructions::read_all(&person, ws.root(), ws.cwd(), &agents, u64::MAX);
+    let mut rules = ca_agent::validate::Report::default();
+    read.extend(ca_agent::rules::check(ws.root(), &app.paths.config, &mut rules));
     let sources = crate::session::library_sources(app, ws.root());
     let mut tools = sub_agent_tools(app, ws.root());
     tools.extend_from_slice(live);
-    Ok(ca_agent::validate::check(&sources, &tools, &read))
+    let mut report = ca_agent::validate::check(&sources, &tools, &read);
+    report.rules = rules.rules;
+    report.findings.extend(rules.findings);
+    Ok(report)
 }
 
 /// Skills whose last recorded use is more than 60 days before `now`, which the usage file (`skills-usage.json`) knows

@@ -1,8 +1,11 @@
-//! `code-arena export --trajectory`: one session as JSON lines, for a benchmark's records or `eval/viewer.html`.
+//! `code-arena export`: one session as Markdown or HTML to read (`readable`), or, with `--trajectory`, as JSON lines
+//! for a benchmark's records or `eval/viewer.html`.
 //! The first line is the session; every line after is one message (a step): the person's words, the model's
 //! answer and its calls, or a tool's result. A result the model was shown cut (its start and end, with a handle that
 //! reads it whole) carries the whole output beside it, untruncated: in a file of `--spill DIR` named in its line, or,
 //! with no DIR, in the line itself while it is small. Nothing is sent anywhere; no folder path is written.
+
+pub mod readable;
 
 use std::path::{Path, PathBuf};
 
@@ -16,9 +19,15 @@ pub const SCHEMA: u32 = 1;
 /// The most a whole output may be and still go into its own line, when there is no spill folder.
 const INLINE_BYTES: usize = 256 * 1024;
 
+const USAGE: &str = "--markdown | --html [--session ID] [--out FILE] [--force], or --trajectory [--session ID] [--out FILE] [--spill DIR]";
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Args {
     pub trajectory: bool,
+    /// `--markdown` or `--html`.
+    pub readable: Option<readable::Format>,
+    /// A file that is there already may be written over.
+    pub force: bool,
     pub session: Option<String>,
     pub out: Option<PathBuf>,
     pub spill: Option<PathBuf>,
@@ -30,14 +39,21 @@ pub fn parse_args(args: &[String]) -> anyhow::Result<Args> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--trajectory" => a.trajectory = true,
+            "--markdown" | "--html" if a.readable.is_some() => bail!("choose one of --markdown and --html"),
+            "--markdown" => a.readable = Some(readable::Format::Markdown),
+            "--html" => a.readable = Some(readable::Format::Html),
+            "--force" => a.force = true,
             "--session" => a.session = Some(it.next().context("--session takes a session's id")?.clone()),
             "--out" => a.out = Some(it.next().context("--out takes a file")?.into()),
             "--spill" => a.spill = Some(it.next().context("--spill takes a folder")?.into()),
-            other => bail!("export takes --trajectory [--session ID] [--out FILE] [--spill DIR], not \"{other}\""),
+            other => bail!("export takes {USAGE}, not \"{other}\""),
         }
     }
-    if !a.trajectory {
-        bail!("export needs --trajectory: the session as JSON lines (the one kind there is)");
+    if a.trajectory == a.readable.is_some() {
+        bail!("export needs one of --markdown, --html (to read) and --trajectory (JSON lines): {USAGE}");
+    }
+    if a.spill.is_some() && !a.trajectory {
+        bail!("--spill goes with --trajectory");
     }
     Ok(a)
 }
@@ -118,7 +134,39 @@ pub fn trajectory(store: &Store, session: &str, spill: Option<&Path>) -> anyhow:
     Ok(lines)
 }
 
-/// `code-arena export --trajectory [--session ID] [--out FILE] [--spill DIR]`.
+/// Writes a new file; one that is there already only when `force` says so.
+fn write_new(file: &Path, text: &str, force: bool) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true);
+    if force {
+        open.create(true).truncate(true)
+    } else {
+        open.create_new(true)
+    };
+    match open.open(file) {
+        Ok(mut f) => f.write_all(text.as_bytes()).with_context(|| format!("the file {}", file.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            bail!("{} is there already: it is left as it is", file.display())
+        }
+        Err(e) => Err(e).with_context(|| format!("the file {}", file.display())),
+    }
+}
+
+/// `/export [FILE]` in the chat: the session in Markdown, or in HTML by the name's ending, in the working folder
+/// unless the name says another. What is said of it.
+pub fn in_chat(store: &Store, session: &str, cwd: &Path, name: &str) -> anyhow::Result<String> {
+    let name = name.trim().trim_matches('"');
+    let short: String = session.chars().filter(char::is_ascii_alphanumeric).take(8).collect();
+    let name = if name.is_empty() { format!("session-{short}.md") } else { name.to_string() };
+    let file = cwd.join(&name);
+    let text = readable::session(store, session, readable::Format::of(&file))?;
+    write_new(&file, &text, false)
+        .map_err(|e| anyhow::anyhow!("{e:#}. /export NAME.md or NAME.html names another."))?;
+    Ok(format!("Exported to {}. It may hold secrets: look before sharing it.", name.replace('\\', "/")))
+}
+
+/// `code-arena export` with [`USAGE`]'s arguments.
 pub fn command(app: &crate::app::App, cwd: Option<&Path>, args: &[String]) -> anyhow::Result<i32> {
     let a = parse_args(args)?;
     let store = crate::session::open_store(app)?;
@@ -133,6 +181,17 @@ pub fn command(app: &crate::app::App, cwd: Option<&Path>, args: &[String]) -> an
             store.latest(&folder)?.map(|s| s.id).context("this folder has no session to export: give --session ID")?
         }
     };
+    if let Some(format) = a.readable {
+        let text = readable::session(&store, &id, format)?;
+        match &a.out {
+            Some(f) => {
+                write_new(f, &text, a.force).map_err(|e| anyhow::anyhow!("{e:#} (--force writes over a file)"))?;
+                app.ui.say("Exported. It may hold secrets: look before sharing it.");
+            }
+            None => print!("{text}"),
+        }
+        return Ok(0);
+    }
     let lines = trajectory(&store, &id, a.spill.as_deref())?;
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
     match &a.out {
@@ -233,5 +292,31 @@ mod tests {
         assert!(parse_args(&own(&[])).is_err());
         assert!(parse_args(&own(&["--trajectory", "--all"])).is_err());
         assert!(parse_args(&own(&["--trajectory", "--out"])).is_err());
+        let a = parse_args(&own(&["--html", "--force", "--out", "s.html"])).expect("args");
+        assert_eq!((a.readable, a.force), (Some(readable::Format::Html), true));
+        assert!(parse_args(&own(&["--html", "--markdown"])).is_err());
+        assert!(parse_args(&own(&["--html", "--trajectory"])).is_err());
+        assert!(parse_args(&own(&["--markdown", "--spill", "d"])).is_err());
+    }
+
+    #[test]
+    fn a_file_that_is_there_is_not_written_over_unless_asked() {
+        let (s, id, _) = session();
+        let d = tempfile::tempdir().expect("temp");
+        let said = in_chat(&s, &id, d.path(), "out.html").expect("written");
+        assert!(said.starts_with("Exported to out.html."), "{said}");
+        let first = std::fs::read_to_string(d.path().join("out.html")).expect("read");
+        assert!(first.starts_with("<!DOCTYPE html>"));
+        let refused = in_chat(&s, &id, d.path(), "out.html").expect_err("there already").to_string();
+        assert!(refused.contains("is there already"), "{refused}");
+        write_new(&d.path().join("out.html"), "new", true).expect("forced");
+        assert_eq!(std::fs::read_to_string(d.path().join("out.html")).expect("read"), "new");
+        // With no name: Markdown, named by the session.
+        in_chat(&s, &id, d.path(), "").expect("written");
+        let named = std::fs::read_dir(d.path()).expect("dir").flatten().any(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.starts_with("session-") && n.ends_with(".md")
+        });
+        assert!(named);
     }
 }

@@ -1,0 +1,67 @@
+# Chat commands and rules worth knowing
+
+`/help` in the terminal chat lists every command. This page says more about a few of them.
+
+## `/compact [WORDS]`
+
+Summarizes the older part of the conversation now, so the model's window has room again. Words after it say what the
+summary should keep in mind: `/compact the port numbers and why we dropped the cache`. They are added to what every
+summary is asked for (the goal, the decisions, what is done and what is left), and the plan, the files read and
+changed and the skills in use are kept as always. It works in the terminal, the native window and the page.
+
+A `PreCompact` hook is given `trigger` (`manual` or `auto`) and `custom_instructions` (those words, or empty).
+
+## `/review [BASE]`
+
+A sub-agent that only reads looks through the changes not committed yet, or through this branch over `BASE`
+(`/review main`), and a second one tries to refute what it found. Their steps are shown while they work; then the
+findings, the worst first, each with its `path:line` and why it is a problem. It is the reviewer of the native window
+and the page. Nothing is changed: the findings go with your next message, so you can write "fix 1 and 3". Ctrl+C stops
+it, and the chat goes on.
+
+## `/export [FILE]` and `code-arena export`
+
+Writes the session to read or to share. In the chat, `/export` makes a Markdown file named after the session in the
+working folder, and `/export talk.html` an HTML page. From the command line:
+
+```
+code-arena export --markdown                          # the folder's last session, to the screen
+code-arena export --html --session ID --out talk.html
+```
+
+Your messages and the answers are whole. Each tool call is one line, with its result folded under it, or cut where it
+is long; a compaction's summary is marked as one. The page is one file with no script and nothing loaded from
+elsewhere. A file that is there already is not written over without `--force` (in the chat, give another name).
+
+**A session may hold secrets**: a key a command printed, a file the model read. Look through the file before you share
+it. `--trajectory` is another format, for tools: see [benchmarks](benchmarks.md).
+
+## Rules by path
+
+Markdown files in `.code-arena/rules/`, folders in it included, are rules of the project. Your own go in `rules/` in
+the config folder, beside your `ARENA.md`.
+
+```
+---
+paths:
+  - src/api/**/*.ts
+  - "*.sql"
+---
+Every handler checks the token before it reads the body.
+```
+
+- With `paths`, the model reads the rule once it has read or changed a file that matches, right after that call's
+  result, and not again while the conversation still holds it. After a compaction, or in a new session, the next match
+  brings it back.
+- Without `paths`, it is always read, as `ARENA.md` is.
+- A pattern matches the path below the project's root, with `/` on every system: `*` within a name, `**` across folders,
+  `{a,b}` for either. One with no `/` matches a name in any folder, and one that ends in `/` all that is in the folder.
+- All rules together take a share of the model's window, as the instruction files do; a rule that does not fit is cut,
+  and the model is told where to read it.
+- A link that leads out of the project is not followed.
+
+A file is brought in by the tools that name one: `read_file`, `write_file`, `edit_file` and the like. A search or a
+command that touches a file does not bring its rules in, nor does a turn a provider's app runs.
+
+`/context` lists the rules and which of them the model has read; `code-arena doctor` lists them too, with what is wrong
+in one and which match no file.

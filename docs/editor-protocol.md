@@ -110,6 +110,13 @@ person reads them (the first character of a file is line 1, column 1; the editor
   so far (counted from the words, so `approx: true`) and the speed now (`tok_s` null while it does not write). Faces
   clear it at `turn_start`, `turn_end` and a `state` with `running: false`.
 
+## Compacting
+
+- `compact{key?, instructions?}` summarizes the older part of the conversation now. `instructions` are the person's own
+  words on what the summary should keep in mind (`/compact WORDS`); they are added to what every summary is asked for,
+  1,000 characters at most. It is answered with `compacting{key}`, then `compacted{key, summary, through_q}` (or
+  `nothing`, or `error`), and refused while a turn runs. A `PreCompact` hook reads the words as `custom_instructions`.
+
 ## Arena's tools for the editor's own agent (`can` holds "mcp")
 
 Off unless the client's hello says `"mcp"` in `can` (the VS Code extension does so only when its setting

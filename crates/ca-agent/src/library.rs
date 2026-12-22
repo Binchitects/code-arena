@@ -265,13 +265,21 @@ pub struct Skill {
     pub disable_model_invocation: bool,
     /// False: left out of the slash menu.
     pub user_invocable: bool,
-    /// Kept, not applied yet: `allowed-tools`, `model`, `context`, `agent`, `paths`.
+    /// How it runs with `context: fork` ([`Skill::forks`]): what it may use, its model, the sub-agent it runs in.
     pub allowed_tools: Vec<String>,
     pub model: Option<String>,
     pub context: Option<String>,
     pub agent: Option<String>,
+    /// Kept, not applied yet.
     pub paths: Vec<String>,
     pub parameters: Vec<crate::skill_expand::Param>,
+}
+
+impl Skill {
+    /// It runs as a sub-agent's task, and only its report comes back (`context: fork`).
+    pub fn forks(&self) -> bool {
+        self.context.as_deref().is_some_and(|c| c.trim() == "fork")
+    }
 }
 
 /// A front-matter flag: `true` (any case); anything else, or none, is `default`.
@@ -561,14 +569,34 @@ impl Library {
     /// As [`Library::slash`], and a skill used is put in `record` (and counted) at `now`.
     pub fn slash_recorded(&self, line: &str, record: &crate::skill_record::SkillRecord, now: i64) -> Option<String> {
         let (text, used) = self.slash_parts(line)?;
-        if let Some((name, body)) = used {
-            record.record(&name, &body, now);
+        match used {
+            Some(Used::Inline(name, body)) => record.record(&name, &body, now),
+            Some(Used::Forked(asked)) => record.ask(asked),
+            None => {}
         }
         Some(text)
     }
 
-    /// The text, and for a skill its name and filled instructions.
-    fn slash_parts(&self, line: &str) -> Option<(String, Option<(String, String)>)> {
+    /// A message made of `/NAME` earlier (`text`) begins a turn once more: the forked skills it asks for are asked
+    /// for again, so that the turn runs them as it did.
+    pub fn ask_again(&self, text: &str, record: &crate::skill_record::SkillRecord) {
+        for k in self.skills.iter().filter(|k| k.forks()) {
+            let says = forked_says(&k.name);
+            for rest in text.split(&says).skip(1) {
+                let call = serde_json::Deserializer::from_str(rest).into_iter::<Value>().next();
+                let Some(Ok(call)) = call else { continue };
+                let line = format!("/{} {}", k.name, call["args"].as_str().unwrap_or_default());
+                if let Some((said, Some(Used::Forked(asked)))) = self.slash_parts(&line)
+                    && text.contains(&said)
+                {
+                    record.ask(asked);
+                }
+            }
+        }
+    }
+
+    /// The text, and for a skill what is kept of its use.
+    fn slash_parts(&self, line: &str) -> Option<(String, Option<Used>)> {
         let rest = line.strip_prefix('/')?;
         let (name, args) = rest.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())).unwrap_or((rest, ""));
         if let Some(c) = self.commands.iter().find(|c| c.name == name) {
@@ -585,8 +613,33 @@ impl Library {
         if !args.is_empty() && !crate::skill_expand::asks_for_arguments(&body, &k.parameters) {
             out.push_str(&format!("\n\nThe request: {args}"));
         }
-        Some((out, Some((name.to_string(), filled))))
+        if k.forks() {
+            // The turn makes this call itself, first ([`crate::Agent::turn`]); where the message joins a turn that
+            // runs, the model makes it.
+            let call = json!({"name": name, "args": args});
+            let said = format!("{}{call}, once, and go by its report.", forked_says(name));
+            let asked = crate::skill_record::Asked {
+                name: name.to_string(),
+                args: args.to_string(),
+                said: said.clone(),
+                inline: out,
+                body: filled,
+            };
+            return Some((said, Some(Used::Forked(asked))));
+        }
+        Some((out, Some(Used::Inline(name.to_string(), filled))))
     }
+}
+
+/// How the message of a forked skill begins, before the call.
+fn forked_says(name: &str) -> String {
+    format!("Use the skill {name}: it runs as a sub-agent's task. Call skill with ")
+}
+
+/// A skill the person used by `/NAME`: its name and filled instructions, or one that runs in a sub-agent.
+enum Used {
+    Inline(String, String),
+    Forked(crate::skill_record::Asked),
 }
 
 /// The `skill` tool: a skill's instructions, and the files beside it, one at a time.
@@ -596,6 +649,8 @@ pub struct SkillTool {
     pub record: crate::skill_record::SkillRecord,
     /// Unix seconds now; a test gives its own.
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// Who runs a skill with `context: fork`; none: every skill is followed inline.
+    pub tasks: Option<Arc<crate::task::TaskTool>>,
 }
 
 /// Unix seconds by the system's clock.
@@ -605,7 +660,7 @@ pub fn system_clock() -> i64 {
 
 impl SkillTool {
     pub fn new(sources: Vec<Source>) -> Self {
-        Self { sources, record: Default::default(), clock: Arc::new(system_clock) }
+        Self { sources, record: Default::default(), clock: Arc::new(system_clock), tasks: None }
     }
 }
 
@@ -625,7 +680,7 @@ impl Tool for SkillTool {
         let s = |k: &str| args.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
         s("name").or(s("query")).unwrap_or_default().to_string()
     }
-    async fn run(&self, args: Value, _ctx: &Context) -> Output {
+    async fn run(&self, args: Value, ctx: &Context) -> Output {
         let text = |k: &str| args.get(k).and_then(Value::as_str).filter(|v| !v.trim().is_empty());
         let lib = load(&self.sources);
         let loadable: Vec<&Skill> = lib.skills.iter().filter(|k| !k.disable_model_invocation).collect();
@@ -641,7 +696,9 @@ impl Tool for SkillTool {
             return Output::ok(lines.join("\n"));
         };
         let args_text = text("args").unwrap_or_default();
-        let Some(k) = loadable.iter().find(|k| k.name == name) else {
+        // One the person typed `/NAME` for may be loaded, this once, though the model may not choose it.
+        let asked = ctx.owner.is_session() && self.record.take_asked(name);
+        let Some(k) = lib.skills.iter().find(|k| k.name == name && (asked || !k.disable_model_invocation)) else {
             if lib.skills.iter().any(|k| k.name == name) {
                 return Output::error(format!(
                     "The skill {name} is for the person to start (/{name}): the model does not load it."
@@ -665,7 +722,34 @@ impl Tool for SkillTool {
         };
         let (_, body) = front_matter(&text);
         let filled = crate::skill_expand::expand_skill(body.trim(), &k.parameters, args_text, dir);
-        self.record.record(&k.name, &filled, (self.clock)());
+        // Forked from the session's own agent; a sub-agent has none of its own, and follows it inline.
+        if k.forks()
+            && ctx.owner.is_session()
+            && let Some(tasks) = &self.tasks
+        {
+            let mut prompt = filled.clone();
+            if !args_text.is_empty() && !crate::skill_expand::asks_for_arguments(&body, &k.parameters) {
+                prompt.push_str(&format!("\n\nThe request: {args_text}"));
+            }
+            prompt.push_str(&beside(dir));
+            let fork = crate::task::Fork {
+                skill: &k.name,
+                agent: k.agent.as_deref(),
+                model: k.model.as_deref(),
+                allowed: &k.allowed_tools,
+            };
+            if let Some(o) = tasks.fork(fork, prompt, ctx).await {
+                self.record.count(&k.name, (self.clock)());
+                return o;
+            }
+        }
+        // What the session's record keeps goes back to its own context after a compaction: not what a sub-agent read
+        // of a skill meant to stay out of it.
+        if k.forks() && !ctx.owner.is_session() {
+            self.record.count(&k.name, (self.clock)());
+        } else {
+            self.record.record(&k.name, &filled, (self.clock)());
+        }
         // A built-in skill is listed by its name alone: its description comes with its instructions.
         let mut out = String::new();
         if k.source == BUILT_IN
@@ -675,26 +759,34 @@ impl Tool for SkillTool {
             out.push_str("\n\n");
         }
         out.push_str(&filled);
-        let (files, more) = crate::skill_record::files_beside(dir, 10);
-        if !files.is_empty() {
-            let base = dir.to_string_lossy().replace('\\', "/");
-            let extra = if more > 0 { format!(" and {more} more") } else { String::new() };
-            out.push_str(&format!(
-                "\n\nBase directory: {base}\n(Files beside it, to read with skill and file: {}{extra}.)",
-                files.join(", ")
-            ));
-        }
+        out.push_str(&beside(dir));
         Output::ok(out)
     }
+}
+
+/// What a skill's instructions end with where it has files beside it: its folder and their names.
+fn beside(dir: &Path) -> String {
+    let (files, more) = crate::skill_record::files_beside(dir, 10);
+    if files.is_empty() {
+        return String::new();
+    }
+    let base = dir.to_string_lossy().replace('\\', "/");
+    let extra = if more > 0 { format!(" and {more} more") } else { String::new() };
+    format!("\n\nBase directory: {base}\n(Files beside it, to read with skill and file: {}{extra}.)", files.join(", "))
 }
 
 pub fn skill_tool(sources: Vec<Source>) -> Arc<dyn Tool> {
     Arc::new(SkillTool::new(sources))
 }
 
-/// The tool with the session's record of skills loaded (shared with its commands and its turns).
-pub fn skill_tool_recording(sources: Vec<Source>, record: crate::skill_record::SkillRecord) -> Arc<dyn Tool> {
-    Arc::new(SkillTool { record, ..SkillTool::new(sources) })
+/// The tool with the session's record of skills loaded (shared with its commands and its turns), and the crew that
+/// runs a skill with `context: fork`.
+pub fn skill_tool_recording(
+    sources: Vec<Source>,
+    record: crate::skill_record::SkillRecord,
+    tasks: Arc<crate::task::TaskTool>,
+) -> Arc<dyn Tool> {
+    Arc::new(SkillTool { record, tasks: Some(tasks), ..SkillTool::new(sources) })
 }
 
 #[cfg(test)]

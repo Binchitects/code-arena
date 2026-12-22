@@ -2219,7 +2219,12 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let (shell, _) = ca_tools::shell_for(shell_setting.as_deref());
     let agents = app.agents();
     let person = instructions::person_candidates(&app.paths.config, app.home.as_deref(), &agents);
-    let read = instructions::read_all(&person, ws.root(), ws.cwd(), &agents, window.size);
+    let mut read = instructions::read_all(&person, ws.root(), ws.cwd(), &agents, window.size);
+    let rules = ca_agent::rules::load(ws.root(), &app.paths.config, window.size);
+    for (path, what) in &rules.problems {
+        ui.say(&ui.yellow(&format!("The rule {}: {what}.", path.display())));
+    }
+    read.extend(rules.always);
     // What was cut to fit the window, said once at the start.
     let cut: Vec<String> = read
         .iter()
@@ -2347,6 +2352,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         team: None,
         apps: Default::default(),
     };
+    agent.ctx.rules = Arc::new(rules.by_path);
     agent.apps = apps_for(app, &account, store.lock().ok().as_deref(), &session);
     agent.apps.listed = listed.iter().map(|m| m.id.clone()).collect();
     // A session kept in step with Arena's chat could be driven from Arena's web, and the IDE before Arena has said
@@ -2462,7 +2468,10 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // What the session's store gives the model: results kept aside, and the session's own messages.
     agent.tools.extend(crate::session_tools::tools(store.clone(), session.clone(), folder.clone()));
     agent.skill_record = Some(skill_record.clone());
-    agent.tools.push(ca_agent::library::skill_tool_recording(sources.clone(), skill_record.clone()));
+    // Sub-agents: the task tool, starting from the session as it is at each turn; a skill may run in one too.
+    let crew: Arc<Mutex<Option<ca_agent::task::Crew>>> = Arc::new(Mutex::new(None));
+    let tasks = Arc::new(ca_agent::task::TaskTool::new(crew.clone()));
+    agent.tools.push(ca_agent::library::skill_tool_recording(sources.clone(), skill_record.clone(), tasks.clone()));
     let project_memory = app.settings.bool(&schema::PROJECT_MEMORY);
     if !crate::bench::on() {
         agent.tools.extend(
@@ -2546,9 +2555,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         goals.persist(Some(agent.gateway.retry_delay));
     }
     agent.tools.push(Arc::new(ca_agent::goal::GoalCheckTool { book: goals.clone() }));
-    // Sub-agents: the task tool, starting from the session as it is at each turn.
-    let crew: Arc<Mutex<Option<ca_agent::task::Crew>>> = Arc::new(Mutex::new(None));
-    agent.tools.push(Arc::new(ca_agent::task::TaskTool::new(crew.clone())));
+    agent.tools.push(tasks);
     agent.tools.push(Arc::new(ca_agent::steps::RunSteps::new(crew.clone())));
     safe_code(&mut agent, app);
     agent.tools.push(Arc::new(agent.safe_code.tool()));

@@ -2,7 +2,7 @@
 //!
 //! One of the IDE's areas: `ide_ext` says how an area joins the driver (its messages and their turn rules, its
 //! fields in `state` and `tasks`, its part around a turn). The reviewer itself (its words, its answer and how that
-//! is read) is `ca_agent::review`; here it is run beside the session, reading only, never asking.
+//! is read) is `ca_agent::review`, and `review_run` runs it beside the session, reading only, never asking.
 //!
 //! - `review_start{base}` [T]: a review of the changes not yet committed (`base` null) or of the branch over
 //!   `base`. Answered by `review` (running), then `review_step{run, text}` as the reviewer works, then `review`
@@ -21,17 +21,19 @@
 //! as the driver runs.
 
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use ca_agent::review::{self as engine, Review};
-use ca_agent::task::{Crew, End, Stop, SubEvent, TaskTool, Work};
-use ca_tools::{Kind, Tool};
+use ca_agent::review::Review;
+use ca_agent::task::{Crew, Stop};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 use crate::ide_ext::{Area, Rule, Shared, kind, send};
 use crate::ide_git::git;
+use crate::review_run::{Hear, Heard, current_branch, default_base};
 
 /// This area in the driver.
 pub struct Here;
@@ -285,7 +287,7 @@ fn mark(sh: &Shared, m: &Value) {
     }
 }
 
-/// A review run: the diff read, the reviewer's pass, the checker's, the findings told. At most `LIMIT` long.
+/// A review run (`review_run`), its steps and then its findings told.
 async fn review(
     out: broadcast::Sender<String>,
     k: Arc<Kept>,
@@ -294,46 +296,20 @@ async fn review(
     base: Option<String>,
     crew: Crew,
 ) {
-    let b = base.clone();
-    let diff = tokio::task::spawn_blocking(move || diff_of(&dir, b.as_deref()))
-        .await
-        .unwrap_or_else(|e| Err(format!("The changes could not be read: {e}")));
-    let ended = match diff {
-        Err(e) => Err(e),
-        Ok(diff) => {
-            let work = async {
-                let base = base.as_deref();
-                let said =
-                    pass(&out, &k, run, &crew, engine::REVIEWER, engine::prompt(base, &diff), "Review the changes")
-                        .await?;
-                let first = engine::parse(&said)?;
-                if first.findings.is_empty() || lock(&k).stop_asked {
-                    return Ok(first);
+    let (o, kk) = (out.clone(), k.clone());
+    let hear: Hear = Arc::new(move |heard| match heard {
+        Heard::Began(stop) => {
+            let mut st = lock(&kk);
+            if st.run == run {
+                if st.stop_asked {
+                    stop.ask();
                 }
-                told(&out, &k, run, "Checking each finding again".into());
-                let checked = pass(
-                    &out,
-                    &k,
-                    run,
-                    &crew,
-                    engine::CHECKER,
-                    engine::check_prompt(base, &diff, &first),
-                    "Check the findings",
-                )
-                .await
-                .and_then(|s| engine::parse(&s));
-                // A checker that could not answer leaves the reviewer's findings as they were.
-                Ok(checked.unwrap_or(first))
-            };
-            match tokio::time::timeout(engine::LIMIT, work).await {
-                Ok(r) => r,
-                Err(_) => Err(format!(
-                    "The review took longer than {} minutes and was stopped.",
-                    engine::LIMIT.as_secs() / 60
-                )),
+                st.stop = Some(stop);
             }
         }
-    };
+        Heard::Step(text) => told(&o, &kk, run, text),
+    });
+    let ended = crate::review_run::review(dir, base, &crew, run, &hear, || lock(&k).stop_asked).await;
     let mut st = lock(&k);
     if st.run != run || st.gone {
         return;
@@ -368,176 +344,6 @@ fn told(out: &broadcast::Sender<String>, k: &Kept, run: u64, text: String) {
     send(out, json!({"type": "review_step", "run": run, "text": text}));
 }
 
-/// The crew a review's sub-agent is made from: the session's, with only its tools that read (those sent whole and
-/// those listed for it to load) but the backlog, which changes a shared list, in plan mode, asking nobody.
-fn reviewer(crew: &Crew, words: &str) -> Result<Crew, String> {
-    let mut crew = crew.clone();
-    let reads = |t: &Arc<dyn Tool>| t.kind() == Kind::Read && t.def().name != ca_tools::backlog::NAME;
-    crew.tools.retain(reads);
-    crew.deferred.retain(reads);
-    if crew.tools.is_empty() {
-        return Err("The reviewer has no tool to read the files with.".into());
-    }
-    crew.system = format!("{}\n\n{words}", crew.system);
-    crew.gateway.agent = Some("review".into());
-    crew.policy.force(ca_agent::Mode::Plan);
-    crew.approver = Arc::new(ca_agent::NoAsking);
-    crew.say = Arc::new(|_| {});
-    Ok(crew)
-}
-
-/// One pass of the review: a sub-agent of the session's that reads only and never asks. Its last words.
-async fn pass(
-    out: &broadcast::Sender<String>,
-    k: &Arc<Kept>,
-    run: u64,
-    crew: &Crew,
-    words: &str,
-    prompt: String,
-    title: &str,
-) -> Result<String, String> {
-    let mut crew = reviewer(crew, words)?;
-    let end: Arc<Mutex<Option<End>>> = Arc::default();
-    let (o, kk, e) = (out.clone(), k.clone(), end.clone());
-    crew.watch = Some(Arc::new(move |ev| match ev {
-        SubEvent::Started(b) => {
-            let mut st = lock(&kk);
-            if st.run == run {
-                if st.stop_asked {
-                    b.stop.ask();
-                }
-                st.stop = Some(b.stop);
-            }
-        }
-        SubEvent::Step { work: Work::ToolStart { name, subject, .. }, .. } => {
-            told(&o, &kk, run, format!("{name} {subject}").trim().to_string())
-        }
-        SubEvent::Step { work: Work::Notice(t), .. } => told(&o, &kk, run, t),
-        SubEvent::Step { .. } => {}
-        SubEvent::Ended { end, .. } => {
-            if let Ok(mut g) = e.lock() {
-                *g = Some(end);
-            }
-        }
-    }));
-    let mut ctx = crew.ctx.clone();
-    ctx.call = Some(format!("review-{run}"));
-    ctx.owner = ca_tools::Owner::Apart(format!("review {run}"));
-    let tool = TaskTool::new(Arc::new(Mutex::new(Some(crew))));
-    let o = tool.run(json!({"description": title, "prompt": prompt}), &ctx).await;
-    let ended = end.lock().ok().and_then(|mut g| g.take());
-    match ended {
-        Some(End { status: "done", report, .. }) => Ok(report),
-        Some(End { error, .. }) => Err(error.unwrap_or(o.text)),
-        None => Err(o.text),
-    }
-}
-
-/// Git's output as text, or none when it failed.
-fn said(dir: &Path, args: &[&str]) -> Option<String> {
-    git(dir, args, None).ok().map(|o| String::from_utf8_lossy(&o).trim().to_string())
-}
-
-fn has_ref(dir: &Path, name: &str) -> bool {
-    git(dir, &["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")], None).is_ok()
-}
-
-/// The branch checked out (none: not on a branch, or not a repository).
-fn current_branch(dir: &Path) -> Option<String> {
-    said(dir, &["branch", "--show-current"]).filter(|b| !b.is_empty())
-}
-
-/// The branch a branch review is over by default: the remote's default branch (as a local branch when there is
-/// one), else main, master, trunk or develop, whichever is there.
-fn default_base(dir: &Path) -> Option<String> {
-    if let Some(r) =
-        said(dir, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]).filter(|r| !r.is_empty())
-    {
-        let local = r.strip_prefix("origin/").unwrap_or(&r);
-        return Some(if has_ref(dir, &format!("refs/heads/{local}")) { local.to_string() } else { r.clone() });
-    }
-    ["main", "master", "trunk", "develop"]
-        .into_iter()
-        .find(|b| has_ref(dir, &format!("refs/heads/{b}")))
-        .map(str::to_string)
-}
-
-/// The most of a file git does not track yet that the diff shows.
-const MOST_NEW: usize = 20_000;
-/// The most files git does not track yet that the diff shows.
-const MOST_NEW_FILES: usize = 100;
-
-/// The start of a file, no more of it read than a diff shows.
-fn head_of(path: &Path) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let mut text = Vec::new();
-    std::fs::File::open(path).ok()?.take(MOST_NEW as u64).read_to_end(&mut text).ok()?;
-    Some(text)
-}
-
-/// A file git does not track yet, as a diff that adds it (none: it is not text).
-fn added(path: &str, text: &[u8]) -> Option<String> {
-    if text.contains(&0) {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&text[..text.len().min(MOST_NEW)]);
-    let lines: Vec<&str> = text.lines().collect();
-    let mut d =
-        format!("diff --git a/{path} b/{path}\nnew file\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n", lines.len());
-    for l in &lines {
-        d.push('+');
-        d.push_str(l);
-        d.push('\n');
-    }
-    if text.len() == MOST_NEW {
-        d.push_str("\\ (the rest of the file is not shown)\n");
-    }
-    Some(d)
-}
-
-/// The diff to review, its paths relative to the folder: the working tree against HEAD with the files git does not
-/// track yet, or what the branch adds since it left `base`.
-fn diff_of(dir: &Path, base: Option<&str>) -> Result<String, String> {
-    if git(dir, &["rev-parse", "--show-toplevel"], None).is_err() {
-        return Err("This folder is not in a git repository, so there are no changes to review.".into());
-    }
-    // No text conversion: a diff driver's `textconv` is a command the repository's settings name.
-    let opts = ["--relative", "--no-ext-diff", "--no-textconv", "--no-color", "-M"];
-    match base {
-        Some(b) => {
-            if !has_ref(dir, b) {
-                return Err(format!("There is no branch {b} to review this branch over."));
-            }
-            let range = format!("{b}...HEAD");
-            let mut args = vec!["diff"];
-            args.extend(opts);
-            args.push(&range);
-            let d = git(dir, &args, None).map(|o| String::from_utf8_lossy(&o).into_owned())?;
-            if d.trim().is_empty() {
-                return Err(format!("This branch adds nothing over {b}."));
-            }
-            Ok(d)
-        }
-        None => {
-            let mut args = vec!["diff"];
-            args.extend(opts);
-            // Before the first commit, what is staged is all there is to compare with.
-            args.push(if has_ref(dir, "HEAD") { "HEAD" } else { "--cached" });
-            let mut d = git(dir, &args, None).map(|o| String::from_utf8_lossy(&o).into_owned())?;
-            let new = said(dir, &["ls-files", "--others", "--exclude-standard"]).unwrap_or_default();
-            for path in new.lines().map(str::trim).filter(|p| !p.is_empty()).take(MOST_NEW_FILES) {
-                if let Some(a) = head_of(&dir.join(path)).and_then(|t| added(path, &t)) {
-                    d.push_str(&a);
-                }
-            }
-            if d.trim().is_empty() {
-                return Err("There are no changes to review: nothing differs from the last commit.".into());
-            }
-            Ok(d)
-        }
-    }
-}
-
 #[cfg(test)]
 use ca_agent::review::Finding;
 
@@ -549,7 +355,10 @@ fn finding(path: &str, line: u64, severity: &str, title: &str) -> Finding {
 
 #[cfg(test)]
 mod tests {
+    use ca_tools::Kind;
+
     use super::*;
+    use crate::review_run::{added, diff_of, reviewer};
 
     #[test]
     fn a_reviewer_has_no_tool_that_acts_sent_whole_or_listed() {

@@ -119,7 +119,7 @@ fn first_of(paths: &[PathBuf]) -> Option<Instruction> {
 
 /// `text` without its `<!-- block comments -->` (as a person's notes to themselves), except in fenced code; a line
 /// that was only a comment goes with it. A comment never closed leaves the text as it is.
-fn strip_comments(text: &str) -> String {
+pub(crate) fn strip_comments(text: &str) -> String {
     if !text.contains("<!--") {
         return text.to_string();
     }
@@ -174,9 +174,15 @@ pub fn budget(window: u64) -> Option<usize> {
     (window < WIDE_WINDOW).then_some((window as f64 * WINDOW_SHARE * CHARS_PER_TOKEN) as usize)
 }
 
-/// The files cut to fit `window`: each of the shorter ones kept whole, the rest given an equal share.
+/// The files cut to fit `window`.
 fn fit(files: &mut [Instruction], window: u64) {
-    let Some(mut left) = budget(window) else { return };
+    if let Some(most) = budget(window) {
+        fit_in(files, most);
+    }
+}
+
+/// The files cut to `left` characters together: each of the shorter ones kept whole, the rest given an equal share.
+pub(crate) fn fit_in(files: &mut [Instruction], mut left: usize) {
     let lens: Vec<usize> = files.iter().map(|f| f.text.chars().count()).collect();
     if lens.iter().sum::<usize>() <= left {
         return;
