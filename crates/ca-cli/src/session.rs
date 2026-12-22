@@ -843,7 +843,7 @@ pub fn backlog_text(p: &Prepared) -> String {
 fn tell_plan_kept(agent: &mut Agent) {
     let plan = agent.tools.iter().chain(&agent.deferred).any(|t| t.def().name == "plan");
     instructions::keep_task_management(&mut agent.system, plan);
-    let backlog = agent.tools.iter().chain(&agent.deferred).any(|t| t.def().name == "backlog");
+    let backlog = agent.tools.iter().any(|t| t.def().name == "backlog");
     instructions::keep_backlog_line(&mut agent.system, backlog);
 }
 
