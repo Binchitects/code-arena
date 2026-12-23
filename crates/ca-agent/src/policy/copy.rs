@@ -19,12 +19,12 @@ impl CopyOf {
 }
 
 /// What holds of a call judged as it is written and as it would be in the folder. A refusal of either holds. What lets
-/// a file's call pass there lets it pass here; a command is let pass only as it is written, which is what the person
-/// was shown.
-pub(super) fn both(tool: &str, written: Decision, there: Decision) -> Decision {
+/// a file's call pass there lets it pass here (`let_pass`); a command is let pass only as it is written, which is what
+/// the person was shown.
+pub(super) fn both(let_pass: bool, written: Decision, there: Decision) -> Decision {
     match (written, there) {
         (Decision::Refuse(why), _) | (_, Decision::Refuse(why)) => Decision::Refuse(why),
-        (_, Decision::Run) if tool != "run_shell" => Decision::Run,
+        (_, Decision::Run) if let_pass => Decision::Run,
         (written, _) => written,
     }
 }
@@ -66,5 +66,26 @@ mod tests {
         let run = |s: &str| p.decide("run_shell", Kind::Shell, s);
         assert!(matches!(run("cat /w/p/gen/a.rs"), Decision::Refuse(_)));
         assert_eq!(run("cat /w/p/docs/a.md"), Decision::Ask, "a command passes only as it is written");
+        // A file that holds secrets passes by the person's word about the folder's, and by nothing else.
+        let mut p = Policy::new(Mode::AutoEdit, Rules::from_setting(&json!({"allow": ["read_file(/p/one/.env)"]})));
+        p.stands_for(Path::new("/w/p"), Path::new("/p"));
+        let read = |s: &str| p.decide("read_file", Kind::Read, s);
+        assert_eq!((read("/w/p/one/.env"), read("/w/p/.env")), (Decision::Run, Decision::Ask));
+        assert_eq!(read("/w/p/src/a.rs"), Decision::Run);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_secret_in_the_copy_asks_though_its_path_in_the_folder_leads_nowhere() {
+        let d = tempfile::tempdir().expect("dir");
+        let copy = std::fs::canonicalize(d.path()).expect("canon");
+        std::fs::write(copy.join(".env"), "x").expect("write");
+        std::os::unix::fs::symlink(".env", copy.join("notes.txt")).expect("link");
+        let mut p = Policy::new(Mode::AutoEdit, Rules::default());
+        p.look_in(std::sync::Arc::new(ca_workspace::Workspace::open(&copy, &[]).expect("workspace")));
+        p.stands_for(&copy, Path::new("/home/me/proj"));
+        for path in ["notes.txt".to_string(), copy.join("notes.txt").display().to_string()] {
+            assert_eq!(p.decide("read_file", Kind::Read, &path), Decision::Ask, "{path}");
+        }
     }
 }

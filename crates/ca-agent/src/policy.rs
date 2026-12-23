@@ -1590,7 +1590,16 @@ impl Policy {
     pub(crate) fn ruled(&self, tool: &str, kind: Kind, subject: &str) -> Decision {
         let written = self.decide_with(tool, kind, subject, true);
         match self.copy_of.as_ref().and_then(|c| c.in_the_folder(subject)) {
-            Some(there) => copy::both(tool, written, self.decide_with(tool, kind, &there, true)),
+            Some(there) => {
+                let judged = self.decide_with(tool, kind, &there, true);
+                // A read runs unless something holds it, and the path in the folder may lead elsewhere than the
+                // copy's, or nowhere: only the person's word about that very file lets one pass that asks here.
+                let let_pass = tool != "run_shell"
+                    && (kind != Kind::Read
+                        || ca_tools::text::holds_secrets(&there)
+                        || self.rules.allow.iter().any(|r| r.matches_all(tool, &there)));
+                copy::both(let_pass, written, judged)
+            }
             None => written,
         }
     }
