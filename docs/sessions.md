@@ -12,7 +12,7 @@ code-arena sessions --open ID              # in a window of its own
 ```
 
 In the native window it is **All Folders** in the Sessions view (**Show the Sessions of All Folders** in the command
-palette). It is read again every three seconds while it is shown. A click opens a session in a window of its own, and the
+palette). It is read again every three seconds while it is on screen. A click opens a session in a window of its own, and the
 one worked in stays as it is.
 
 | State | What it means |

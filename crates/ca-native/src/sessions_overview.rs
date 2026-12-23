@@ -180,11 +180,19 @@ fn answers(m: &Value, words: &str, state: &str) -> bool {
     m["words"].as_str().unwrap_or("") == words.trim() && m["state"].as_str().unwrap_or("") == state
 }
 
-fn again(st: Overview, send: Send, shown: u64) {
+/// Whether the person has the Sessions view before them: a part hidden (Ctrl+B, Zen mode) keeps its content made, and
+/// one in a window of its own is in no part.
+fn on_screen(ui: Ui) -> bool {
+    ui.view_shown(View::Sessions) || ui.drawn().with_untracked(|d| d.floating.contains(&View::Sessions))
+}
+
+fn again(ui: Ui, st: Overview, send: Send, shown: u64) {
     exec_after(EVERY, move |_| {
         if st.shown.get_untracked() == shown {
-            ask(st, &send);
-            again(st, send, shown);
+            if on_screen(ui) {
+                ask(st, &send);
+            }
+            again(ui, st, send, shown);
         }
     });
 }
@@ -234,7 +242,7 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
     let (t, st) = (ui.colors, ui.state::<Overview>());
     st.shown.update(|n| *n += 1);
     ask(st, &send);
-    again(st, send.clone(), st.shown.get_untracked());
+    again(ui, st, send.clone(), st.shown.get_untracked());
     {
         let send = send.clone();
         create_effect(move |first: Option<()>| {
@@ -434,6 +442,22 @@ mod tests {
         let done = Session { state: "idle".into(), ..a.clone() };
         assert_ne!(rows[0].key(), Row::Session(done).key());
         assert_eq!((name_of("/w/shop/"), name_of("C:\\w\\shop"), name_of("shop")), ("shop", "shop", "shop"));
+    }
+
+    #[test]
+    fn the_list_is_asked_for_again_only_while_the_view_is_on_screen() {
+        crate::layout::ready_as_written();
+        let ui = Ui::new();
+        ui.reveal(View::Sessions);
+        assert!(on_screen(ui));
+        ui.toggle_group_of(View::Sessions);
+        assert!(!on_screen(ui), "its part is hidden");
+        ui.reveal(View::Sessions);
+        ui.reveal(View::Files);
+        assert!(!on_screen(ui), "another view is in its place");
+        // In a window of its own.
+        ui.dock.update(|d| *d = d.floated(View::Sessions));
+        assert!(!ui.view_shown(View::Sessions) && on_screen(ui));
     }
 
     #[test]
