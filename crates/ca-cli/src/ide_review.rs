@@ -4,8 +4,9 @@
 //! fields in `state` and `tasks`, its part around a turn). The reviewer itself (its words, its answer and how that
 //! is read) is `ca_agent::review`, and `review_run` runs it beside the session, reading only, never asking.
 //!
-//! - `review_start{base, model}` [T]: a review of the changes not yet committed (`base` null) or of the branch over
-//!   `base`, read by `model` (none: the `review` route's model of `agent.routes`, else the session's). Answered by `review` (running), then `review_step{run, text}` as the reviewer works, then `review`
+//! - `review_start{base, model, focus}` [T]: a review of the changes not yet committed (`base` null) or of the branch over
+//!   `base`, read by `model` (none: the `review` route's model of `agent.routes`, else the session's), for security faults alone when `focus` is
+//!   `security`. Answered by `review` (running), then `review_step{run, text}` as the reviewer works, then `review`
 //!   again with its findings, and `problems{source: "review"}` with the open ones. One review runs at a time; one
 //!   asked while another runs is answered with the running one.
 //! - `review_stop{}` [T]: the running review stopped (`review` with `status: "stopped"`).
@@ -15,8 +16,8 @@
 //!   (`default_base`) and the branch checked out (`branch`).
 //! - `review_bases{}` [T] → `review_bases{items, branch}`: the branches a branch review may be over.
 //!
-//! `review{run, status, base, model, default_base, branch, verdict, summary, findings, open, total, error, steps}`:
-//! `status` is idle, running, done, stopped or failed; `model` the one it began with (null before a review); each finding is `ca_agent::review::Finding` with its
+//! `review{run, status, base, focus, model, default_base, branch, verdict, summary, findings, open, total, error, steps}`:
+//! `status` is idle, running, done, stopped or failed; `focus` is `security` or null; `model` the one it began with (null before a review); each finding is `ca_agent::review::Finding` with its
 //! `index` and `state`; `steps` are the last [`STEPS`] of the run. The review is kept for the folder, for as long
 //! as the driver runs.
 
@@ -26,7 +27,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use ca_agent::review::Review;
+use ca_agent::review::{Focus, Review};
 use ca_agent::task::{Crew, Stop};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -110,6 +111,8 @@ struct St {
     status: &'static str,
     /// The branch it is over (none: the changes not yet committed).
     base: Option<String>,
+    /// What it looks for.
+    focus: Focus,
     /// The model that reads, as it began.
     model: Option<String>,
     review: Option<Review>,
@@ -159,6 +162,7 @@ fn reply(st: &St) -> Value {
         "run": st.run,
         "status": if st.status.is_empty() { "idle" } else { st.status },
         "base": st.base,
+        "focus": st.focus.name(),
         "model": st.model,
         "default_base": st.default_base,
         "branch": st.branch,
@@ -241,6 +245,7 @@ fn read_by(mut crew: Crew, model: Option<&str>) -> Crew {
 /// `review_start{base, model}`.
 fn begin(sh: &Shared, m: &Value) {
     let base = m["base"].as_str().map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
+    let focus = Focus::named(m["focus"].as_str());
     let k = kept(sh);
     let crew = sh.crew.lock().ok().and_then(|c| c.clone()).map(ca_agent::task::Crew::without_team);
     let crew = crew.map(|c| read_by(c, m["model"].as_str()));
@@ -254,6 +259,7 @@ fn begin(sh: &Shared, m: &Value) {
             run: st.run + 1,
             status: "running",
             base: base.clone(),
+            focus,
             model: crew.as_ref().map(ca_agent::reviewer::model_of),
             default_base: st.default_base.take(),
             branch: st.branch.take(),
@@ -268,7 +274,7 @@ fn begin(sh: &Shared, m: &Value) {
         st.run
     };
     let (Some(crew), Ok(rt)) = (crew, tokio::runtime::Handle::try_current()) else { return };
-    rt.spawn(review(sh.out.clone(), k, PathBuf::from(&sh.folder), run, base, crew));
+    rt.spawn(review(sh.out.clone(), k, PathBuf::from(&sh.folder), run, (base, focus), crew));
 }
 
 /// `review_stop`.
@@ -307,7 +313,7 @@ async fn review(
     k: Arc<Kept>,
     dir: PathBuf,
     run: u64,
-    base: Option<String>,
+    (base, focus): (Option<String>, Focus),
     crew: Crew,
 ) {
     let (o, kk) = (out.clone(), k.clone());
@@ -325,7 +331,7 @@ async fn review(
         Heard::Unchecked(why) => told(&o, &kk, run, ca_agent::reviewer::unchecked(&why)),
         Heard::Given { .. } => {}
     });
-    let ended = crate::review_run::review(dir, base, &crew, run, &hear, || lock(&k).stop_asked).await;
+    let ended = crate::review_run::review(dir, base, focus, &crew, run, &hear, || lock(&k).stop_asked).await;
     let mut st = lock(&k);
     if st.run != run || st.gone {
         return;
@@ -447,6 +453,20 @@ mod tests {
         assert_eq!(p["items"].as_array().map(Vec::len), Some(1));
         assert_eq!((p["items"][0]["path"].as_str(), p["items"][0]["message"].as_str()), (Some("a.rs"), Some("Panics")));
         assert_eq!(reply(&St::default())["status"], "idle");
+    }
+
+    #[test]
+    fn a_review_for_security_says_so_with_what_each_finding_adds() {
+        let f = Finding {
+            attack: Some("Anybody.".into()),
+            confidence: Some("high".into()),
+            ..finding("a.rs", 4, "error", "Runs what it is sent")
+        };
+        let r = reply(&St { focus: Focus::Security, ..done(vec![f], &["open"]) });
+        assert_eq!((&r["focus"], &r["findings"][0]["confidence"]), (&json!("security"), &json!("high")));
+        assert_eq!(r["findings"][0]["attack"], "Anybody.");
+        let plain = reply(&done(vec![finding("a.rs", 4, "error", "Panics")], &["open"]));
+        assert!(plain["focus"].is_null() && plain["findings"][0].get("attack").is_none(), "{plain}");
     }
 
     #[test]

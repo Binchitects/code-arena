@@ -425,8 +425,9 @@ fn help() -> &'static str {
                       limits (--cost: money, by models.prices)
                       (only those given count; --until-met drops them)\n\
 /commit [yes|no]      commits of the working tree's changes, grouped and written by the model; yes makes them\n\
-/review [BASE]        a reviewer reads the changes not committed yet (or this branch over BASE) and says what is wrong,\n\
-                      the worst first with path:line; it only reads, Ctrl+C stops it\n\
+/review [security] [BASE]  a reviewer reads the changes not committed yet (or this branch over BASE) and says what is
+                      wrong, the worst first with path:line; security: security faults alone; it only reads, Ctrl+C
+                      stops it\n\
 /pr [BASE] [draft|ready] [--remote NAME]  open a pull request (GitLab: a merge request) for this branch through your
                       gh or glab: the model writes it, you are shown what goes where, and nothing is sent before your yes\n\
 /pr watch [N] | stop  follow the checks of this branch's pull request: what fails is given to the agent (3 times, or N),

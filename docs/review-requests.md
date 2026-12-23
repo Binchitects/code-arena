@@ -46,6 +46,25 @@ The model is the session's, or the one the `review` kind of `agent.routes` names
 A language model's review misses things and is wrong at times, and a request can be written so as to mislead it. It is
 no approval, and it never approves or refuses a request on the forge: what goes up is a comment.
 
+## Security faults alone
+
+```
+code-arena review --security [--base BRANCH] [--json] [--max-cost N] [-m MODEL] [--thinking LEVEL] [-C FOLDER]
+code-arena review --pr N --security [--json] …
+```
+
+`--security` has the two passes look for security faults alone, as [`/review
+security`](chat-commands.md#review-security) does: each finding says how it could be used and how sure the reviewer is.
+It is a language model's review of the changes and **not a scan**: it can miss a fault, and be wrong about one.
+
+Without `--pr` it reads what is not committed yet in this folder (files git does not track among it), or with `--base`
+what this branch adds since it left that one. No forge is asked. What is said above of the reviewer holds here too: the
+changes are taken as a stranger's, as they may be in a pipeline, it has the same four tools, and what it says is looked
+through for secrets before it is printed.
+
+It cannot be put up: `--security` and `--post` do not go together. How a fault could be used is for you to read first,
+and it would stand in the place of the review that is there already. The exit codes are those below, without 6.
+
 ## What `--post` puts up
 
 On GitHub one review with its comments on the lines. On GitLab, which has no such thing in one piece, one note that sums
@@ -106,6 +125,10 @@ To fail a build on what was found, look at `verdict` in the JSON: `changes` when
 - `posted` is null without `--post` or when nothing went up; `not_posted` then says why it was held back.
 - After an error the object is `{"error": "…", "exit_reason": "error", "duration_ms": …}`, with `max_seconds` for the
   20 minutes and `max_cost` for the limit in money. When only putting it up failed, `error` stands beside all of the above.
+
+With `--security` the object has `"focus": "security"`, and a finding also has `attack` (how it could be used) and
+`confidence` (`high`, `medium` or `low`); one that the reviewer left out, or that was held back for a secret, is not
+there. Without `--pr` there is no `request`, `posted` and `not_posted`, and `base` is the branch, or null.
 
 ## Tested how
 

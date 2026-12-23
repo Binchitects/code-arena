@@ -11,7 +11,7 @@ changed and the skills in use are kept as always. It works in the terminal, the 
 
 A `PreCompact` hook is given `trigger` (`manual` or `auto`) and `custom_instructions` (those words, or empty).
 
-## `/review [BASE]`
+## `/review [security] [BASE]`
 
 A sub-agent that only reads looks through the changes not committed yet, or through this branch over `BASE`
 (`/review main`), and a second one tries to refute what it found. Their steps are shown while they work; then the
@@ -21,6 +21,23 @@ stops it, and the chat goes on.
 
 In the window's chat and in the page `/review WORDS` is a message to the agent itself: it looks through the changes not
 committed yet, with an eye to WORDS, and answers in the chat.
+
+### `/review security`
+
+The same two passes, looking for security faults alone: those that the changes bring in or lay open. `/review security
+main` does it for this branch over `main`. Each finding says how it could be used and by whom, and how sure the reviewer
+is of it (high, medium or low).
+
+It is a review and **not a scan**: a language model reads the changes and the code around them. It asks no list of known
+faults, looks at no dependency's version, runs nothing, and does not go through the code the changes leave alone. It can
+miss a fault, and be wrong about one. That it found nothing does not say that the changes are safe.
+
+- A branch that is called `security` is reviewed over with `/review refs/heads/security`.
+- In the window's chat and in the page `/review security WORDS` asks the agent itself for the same, as `/review WORDS`
+  does. The window's Review view has it under **Look for**.
+- From a script or a pipeline: [`code-arena review --security`](review-requests.md#security-faults-alone).
+
+### Which model reads
 
 The model that reads is the session's, or the one the `review` kind of `agent.routes` names
 (`/route review model=NAME`). The Review view of the native window can pick another for its reviews ("Read by").
