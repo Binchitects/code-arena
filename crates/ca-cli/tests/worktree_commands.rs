@@ -334,7 +334,11 @@ async fn of_two_packages_the_one_that_passes_becomes_a_commit_on_the_branch() {
     chat.until("The commits are on main");
     assert_eq!((p.read("requirements.txt").as_str(), p.trees()), ("alpha==2.0\nbeta==1.0\n", vec![]));
     assert_eq!(git(p.folder.path(), &["log", "-1", "--format=%s"]), "build(deps): upgrade alpha from 1.0 to 2.0");
-    assert_eq!(git(p.folder.path(), &["status", "--porcelain", "--untracked-files=no"]), "", "the index is as the commit has it");
+    assert_eq!(
+        git(p.folder.path(), &["status", "--porcelain", "--untracked-files=no"]),
+        "",
+        "the index is as the commit has it"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
