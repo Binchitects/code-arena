@@ -70,6 +70,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/schedules/conditions.rs", "std::env::var_os(\"XDG_SESSION_ID\")"),
     // A test's own: it runs itself as the program that starts a browser, told the folder to start it in.
     ("ca-tools/src/browser/launch.rs", "std::env::var_os(\"CA_BROWSER_PARENT\")"),
+    // A test's own: it runs itself as a process with a limit on file sizes, told the folder to write in.
+    ("ca-core/src/durable.rs", "std::env::var_os(CHILD)"),
     // Whether the tests that drive a real Chrome must run (CI where one is installed), in a test.
     ("ca-tools/src/browser/live.rs", "std::env::var(\"BROWSER_TESTS_REQUIRED\")"),
     // Whether a browser opened here would be seen: over SSH, or with no display, a sign-in's address is printed instead.
