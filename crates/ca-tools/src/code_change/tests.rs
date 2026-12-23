@@ -292,6 +292,9 @@ fn pieces_are_put_in_by_utf_16_units_and_overlapping_ones_are_refused() {
     assert!(replaced(t, &[piece(0, 2, 3, "")], None).is_err(), "between the halves of a character");
     assert!(replaced(t, &[piece(0, 0, 3, ""), piece(0, 1, 4, "")], None).expect_err("overlap").contains("overlap"));
     assert!(replaced(t, &[piece(9, 0, 0, "")], None).is_err());
+    // Two alike put in at one place are two; one replacement said twice is one.
+    assert_eq!(replaced("x", &[piece(0, 0, 0, "("), piece(0, 0, 0, "(")], None).as_deref(), Ok("((x"));
+    assert_eq!(replaced("go", &[piece(0, 0, 2, "run"), piece(0, 0, 2, "run")], Some("go")).as_deref(), Ok("run"));
     // Off by one, as of a server that counts a mark at the file's start: the name is near, and is not cut.
     assert!(replaced("go fast", &[piece(0, 1, 3, "run")], Some("go")).expect_err("cut").contains("another version"));
     assert!(replaced("go fast", &[piece(0, 0, 1, "run")], Some("go")).is_err());

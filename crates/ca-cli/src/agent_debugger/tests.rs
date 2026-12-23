@@ -160,9 +160,8 @@ async fn a_debugger_that_dies_or_refuses_says_so_and_nothing_is_left() {
     let end = p.go(Move::Continue).await.expect("ended");
     assert!(end.starts_with("The program ended") && end.contains("the debugger was cut short"), "{end}");
     // The end of the process right after a call waits for the end of its program.
-    let ending = ENDING.lock().expect("lock").len();
     drop(p);
-    assert!(ENDING.lock().expect("lock").len() >= ending.min(1), "kept, to be waited for");
+    assert!(!ENDING.lock().expect("lock").is_empty(), "kept, to be waited for");
     w.all_gone().await;
     let ask = Ask { command: "python gone.py".into(), stop_at: vec![(w.root.join("a.py"), 1)], show: vec![] };
     let why = w.here.start(&ask, &w.ctx).await.map(|(_, s)| s).expect_err("refused");
@@ -179,6 +178,10 @@ fn a_command_is_one_program_python_or_one_that_is_built() {
     assert!(!c.contains_key("python"));
     let (_, c) = of(".venv/bin/python a.py 1").expect("python");
     assert_eq!(c["python"], json!([d.path().join(".venv/bin/python").display().to_string()]));
+    // Not in Windows' long form, where no stop would be reached.
+    let (_, c) = launch_of("python a.py", Path::new(r"\\?\C:\work")).expect("python");
+    assert_eq!(c["cwd"], r"C:\work");
+    assert!(c["program"].as_str().is_some_and(|p| p.starts_with(r"C:\work")), "{c:?}");
     assert_eq!(of("pytest -k one").expect("pytest").1["module"], "pytest");
     let (id, c) = of("./prog --a").expect("built");
     assert_eq!((id, &c["args"]), ("gdb", &json!(["--a"])));

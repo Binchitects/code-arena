@@ -414,7 +414,7 @@ pub(crate) fn person_path(p: &Path) -> String {
 /// without it; as it is otherwise: a share's (`\\?\UNC\…`), a long one (260 characters or more), or one with a name
 /// the plain form reads otherwise (`.`, `..`, a slash, a name ending in a dot or a space, a device's: `NUL`,
 /// `COM1.txt`).
-fn plain(whole: &str) -> &str {
+pub(crate) fn plain(whole: &str) -> &str {
     let Some(rest) = whole.strip_prefix(r"\\?\") else { return whole };
     let b = rest.as_bytes();
     if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' || rest.len() >= 260 {

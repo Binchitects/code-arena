@@ -62,9 +62,11 @@ The agent can have the language server work out a change and Code Arena write it
 It is asked about as an edit is, once, and the question names every file. A deny rule for `code_change`, `edit_file` or
 `write_file` that fits one of the files refuses the whole. So do a file outside the folders the tools may use, one in
 git's own folder, one that may hold secrets, one with changes in the window that are not saved, one that changed while
-you were asked, and a server that is still indexing. A hook written for `edit_file` or `write_file` does not see it: one
-that guards files is to name `code_change` too, and is given its arguments, not the files. Every edit is checked before the first is written, and what was
+you were asked, and a server that is still indexing. Every edit is checked before the first is written, and what was
 written is put back if a later file cannot be. `/rewind` undoes it with the turn.
+
+A hook written for `edit_file` or `write_file` does not see it: one that guards files is to name `code_change` too, and is
+given its arguments, not the files.
 
 A server renames code, not words. The lines that still have the old name (comments, strings, docs, settings, or another
 symbol of that name) are listed afterwards, 20 at most with the total.

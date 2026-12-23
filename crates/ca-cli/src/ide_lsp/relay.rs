@@ -220,13 +220,14 @@ impl Servers {
         }
     }
 
-    /// What `stop_all` asks: each server's thread told to stop it, and what hears each one's end.
+    /// What `stop_all` asks: each server's thread told to stop it, and what hears each one's end. With none kept, one
+    /// that does not run yet is told too: its start may wait before this, and nobody would stop it later.
     fn stopping(&self, why: &str, keep: Option<&Path>) -> Vec<mpsc::Receiver<()>> {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut all = Vec::new();
         for (id, tx) in &inner.threads {
             let running = inner.info.get(id).and_then(|i| i.running.as_ref());
-            if running.is_some_and(|(_, root)| keep != Some(root.as_path())) {
+            if keep.is_none() || running.is_some_and(|(_, root)| keep != Some(root.as_path())) {
                 let (ended, heard) = mpsc::channel();
                 let _ = tx.send(Cmd::Stop { why: why.to_string(), reply: false, client: None, ended: Some(ended) });
                 all.push(heard);

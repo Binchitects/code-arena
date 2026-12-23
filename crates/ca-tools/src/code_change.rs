@@ -250,7 +250,8 @@ fn replaced(text: &str, pieces: &[Piece], word: Option<&str>) -> Result<String, 
     }
     // Pieces put in at one place stay in their order.
     all.sort_by_key(|(from, to, _)| (*from, *to));
-    all.dedup();
+    // A replacement said twice is one; two pieces put in at one place are two, alike or not (a second bracket).
+    all.dedup_by(|b, a| a == b && a.0 < a.1);
     if all.windows(2).any(|w| w[0].1 > w[1].0) {
         return Err("the server's edits overlap".into());
     }
@@ -503,7 +504,7 @@ impl CodeChange {
         let Some(from) = file_of(args, ctx)? else { return Err(Output::error("path is missing: the file to move")) };
         let given = arg_str(args, "to")?.trim().to_string();
         let mut to = ctx.workspace.resolve(&given).map_err(|e| Output::error(e.to_string()))?;
-        if (to.is_dir() || given.ends_with('/'))
+        if (to.is_dir() || given.ends_with(std::path::is_separator))
             && let Some(name) = from.file_name()
         {
             to = to.join(name);
@@ -709,7 +710,11 @@ async fn write(ctx: &Context, plan: &Plan) -> Result<(), String> {
         for (from, to) in &plan.moves {
             ctx.checkpoints.before_write(from, &ctx.owner);
             ctx.checkpoints.before_write(to, &ctx.owner);
-            let went = to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::rename(from, to));
+            let made = to.parent().map_or(Ok(()), std::fs::create_dir_all);
+            let went = match made {
+                Ok(()) => write_held(|| std::fs::rename(from, to), held_open).await,
+                e => e,
+            };
             ctx.checkpoints.wrote(from);
             ctx.checkpoints.wrote(to);
             if let Err(e) = went {
@@ -722,7 +727,7 @@ async fn write(ctx: &Context, plan: &Plan) -> Result<(), String> {
     let Some(why) = failed else { return Ok(()) };
     let mut stuck = Vec::new();
     for (from, to) in &plan.moves[..moved] {
-        if std::fs::rename(to, from).is_err() {
+        if write_held(|| std::fs::rename(to, from), held_open).await.is_err() {
             stuck.push(ctx.workspace.display(to));
         }
         ctx.checkpoints.wrote(from);

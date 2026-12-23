@@ -48,8 +48,8 @@ pub(crate) async fn feedback(
     let (answer, parsed) = match tokio::time::timeout(ALONE, &mut asked).await {
         Ok(answer) => (answer, None),
         Err(_) => {
-            let (answer, parsed) = tokio::join!(asked, parse(until.saturating_duration_since(Instant::now())));
-            (answer, Some(parsed))
+            let silent = |a: &Result<Answer, _>| matches!(a, Ok(Answer::Silent));
+            beside(asked, parse(until.saturating_duration_since(Instant::now())), silent).await
         }
     };
     match answer {
@@ -62,6 +62,27 @@ pub(crate) async fn feedback(
         // A source that keeps to no limit of its own: the time is up.
         Err(_) => None,
     }
+}
+
+/// What `first` comes to, with `second` made beside it: waited for only where `needed` says so of the first.
+async fn beside<A, B>(
+    first: impl Future<Output = A>,
+    second: impl Future<Output = B>,
+    needed: impl Fn(&A) -> bool,
+) -> (A, Option<B>) {
+    tokio::pin!(first, second);
+    let mut got = None;
+    let a = loop {
+        tokio::select! {
+            biased;
+            a = &mut first => break a,
+            b = &mut second, if got.is_none() => got = Some(b),
+        }
+    };
+    if got.is_none() && needed(&a) {
+        got = Some(second.await);
+    }
+    (a, got)
 }
 
 /// For each line of `before` (from 1), the line it is on in `after`; none for one that was changed or taken out.
@@ -334,6 +355,20 @@ mod tests {
         let t = std::time::Instant::now();
         assert_eq!(feedback(&ctx, &real, "a.json", "{", None).await, None);
         assert!(t.elapsed() >= Duration::from_millis(1900) && t.elapsed() < Duration::from_secs(6));
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_came_does_not_wait_for_the_parser_beside_it() {
+        let after = async |ms: u64, what: &'static str| {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            what
+        };
+        let t = std::time::Instant::now();
+        let silent = |a: &&str| *a == "silent";
+        assert_eq!(beside(after(10, "said"), after(30_000, "parsed"), silent).await, ("said", None));
+        assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+        assert_eq!(beside(after(10, "silent"), after(60, "parsed"), silent).await, ("silent", Some("parsed")));
+        assert_eq!(beside(after(60, "silent"), after(10, "parsed"), silent).await, ("silent", Some("parsed")));
     }
 
     #[test]

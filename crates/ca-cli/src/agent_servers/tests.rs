@@ -334,6 +334,24 @@ async fn two_run_at_most_one_for_data_gives_way_and_all_end_with_the_session() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_server_asked_for_as_the_session_ends_is_not_left_running() {
+    if !have_python() {
+        return;
+    }
+    let w = world("", true, &[], plenty);
+    let servers = w.own.servers.clone();
+    w.own.states().insert("x".into(), State::Starting);
+    w.own.start("x").expect("asked for");
+    let World { _dir, ctx, own, root } = w;
+    drop((ctx, own));
+    // Whatever was asked of its thread before is done by then.
+    servers.stop_all_ended("done");
+    assert!(servers.running().is_empty(), "{:?}", servers.running());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(servers.running().is_empty() && started(&root).iter().all(|p| !alive(*p)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_slow_start_is_waited_for_no_longer_than_a_question_has() {
     if !have_python() {
         return;

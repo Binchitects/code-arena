@@ -109,8 +109,15 @@ struct Here {
     run: Duration,
 }
 
+/// A path as a debugger is told it and says it: Windows' own long form, which a resolved one has, is another file to it,
+/// and no stop set there would be reached.
+fn told(path: &Path) -> PathBuf {
+    PathBuf::from(crate::ide_files::plain(&path.to_string_lossy()))
+}
+
 /// The adapter a command is debugged with and its launch: one program, no shell.
 fn launch_of(command: &str, cwd: &Path) -> Result<(&'static str, Map<String, Value>), String> {
+    let cwd = &told(cwd);
     if command.contains(['|', '&', ';', '<', '>', '`', '\n']) || command.contains("$(") {
         return Err("test_command is one program with its arguments: no pipes, no redirections, no shell".into());
     }
@@ -455,7 +462,7 @@ impl Program {
         }
         for (file, lines) in files {
             let points: Vec<Value> = lines.iter().map(|l| json!({"line": l})).collect();
-            let source = json!({"path": file.display().to_string()});
+            let source = json!({"path": told(file).display().to_string()});
             let set = self.ask(st, "setBreakpoints", json!({"source": source, "breakpoints": points})).await?;
             for (l, b) in lines.iter().zip(set["breakpoints"].as_array().into_iter().flatten()) {
                 if b["verified"] != true {
@@ -483,7 +490,7 @@ impl Program {
     }
 
     fn shown(&self, file: &Path) -> String {
-        file.strip_prefix(&self.root).unwrap_or(file).display().to_string()
+        ca_workspace::name_below(&self.root, file).unwrap_or_else(|| file.display().to_string())
     }
 
     /// The program ran too long: held where it is, or ended.
