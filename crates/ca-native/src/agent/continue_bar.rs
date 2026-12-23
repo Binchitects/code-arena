@@ -21,7 +21,8 @@ impl crate::ext::State for Offered {
     }
 }
 
-const SAID: &str = "The last turn was cut off: Code Arena closed before it ended.";
+/// Short, as the bar is narrow; the thread above it says that Code Arena closed.
+const SAID: &str = "The last turn was cut off.";
 
 fn view(ui: Ui, send: Send) -> impl IntoView {
     let (t, offered) = (ui.colors, ui.state::<Offered>().0);

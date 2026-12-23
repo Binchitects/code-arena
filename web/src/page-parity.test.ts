@@ -32,6 +32,12 @@ test("the page's panels stay in the editor's look: small corners, a focus ring, 
   assert.deepEqual(editor.replace(/var\([^;]*\)/g, "").match(/#[0-9a-fA-F]{3,8}\b/g) ?? [], []);
 });
 
+test("a bar's answers stay in sight in a narrow column: its words are what gives way", () => {
+  const css = readFileSync(new URL("./style.css", import.meta.url), "utf8");
+  assert.match(css, /\.bar-line\.static > button \{\s*flex: none;/);
+  assert.match(css, /\.bar-line\.static > \.muted \{\s*min-width: 0;\s*overflow: hidden;/);
+});
+
 test("the secrets the page sends are named as the driver names them", () => {
   const account = driver("crates/ca-cli/src/ide_account.rs");
   const providers = driver("crates/ca-cli/src/ide_account/providers.rs");

@@ -961,7 +961,7 @@ function Bars() {
         <div class="bar">
           <div class="bar-line static">
             <strong>Turn</strong>
-            <span class="muted"> The last turn was cut off: Code Arena closed before it ended.</span>
+            <span class="muted"> The last turn was cut off.</span>
             <span class="grow" />
             <button class="small" onClick={() => send({ type: "turn_continue" })}>
               Continue

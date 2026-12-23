@@ -1660,6 +1660,17 @@ button.small {
   cursor: default;
 }
 
+/* Its answers are there however narrow the column is: the words give way. */
+.bar-line.static > button {
+  flex: none;
+}
+
+.bar-line.static > .muted {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .progress {
   margin-left: auto;
   width: 80px;
