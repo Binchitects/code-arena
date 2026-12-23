@@ -63,6 +63,8 @@ pub fn shape(text: &str) -> Option<&'static str> {
         .or_else(|| first(&MARKED, text))
         .or_else(|| first(&MARKED, &close))
         .or_else(|| first(&AROUND, text))
+        // And what is hidden in a tool's output, whose marker itself is no secret.
+        .or_else(|| ca_tools::secrets::found(text).map(|_| "a key or a token of a known kind"))
         .or_else(|| {
             NAMED.captures_iter(text).any(|c| made_by_a_machine(&c[1])).then_some("a password or a key with its name")
         })

@@ -10,42 +10,11 @@
 
 use serde_json::Value;
 
+pub use crate::secrets::named::secret_name;
+use crate::secrets::named::{bare, plainly_secret};
+
 /// What a hidden value is shown as.
 pub const HIDDEN: &str = "(hidden)";
-
-/// Whether a header's or a field's name says its value is a secret.
-pub fn secret_name(name: &str) -> bool {
-    plainly_secret(name) || {
-        let n = bare(name);
-        const IS: &[&str] =
-            &["pass", "pwd", "pw", "otp", "pin", "cvc", "cvv", "cardnumber", "ssn", "auth", "session", "sid", "key"];
-        IS.contains(&n.as_str())
-    }
-}
-
-/// A name's letters and digits, in lower case.
-fn bare(name: &str) -> String {
-    name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase()
-}
-
-/// Whether a name says plainly that its value is a secret (a password, a token, a secret, an API key...).
-fn plainly_secret(name: &str) -> bool {
-    let n = bare(name);
-    const HAS: &[&str] = &[
-        "password",
-        "passwd",
-        "passphrase",
-        "secret",
-        "token",
-        "apikey",
-        "credential",
-        "cookie",
-        "authorization",
-        "sessionid",
-        "privatekey",
-    ];
-    HAS.iter().any(|h| n.contains(h))
-}
 
 /// A header's value as shown: a cookie's names without their values, an authorization's scheme without its
 /// credentials, any other secret hidden whole.

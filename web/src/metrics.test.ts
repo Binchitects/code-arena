@@ -121,3 +121,10 @@ test("the sparkline breaks at a turn with no speed and draws a lone speed as a d
   assert.deepEqual(m.sparkline([], 60, 10), { lines: [], dots: [], max: 0 });
   assert.deepEqual(m.sparkline([7], 60, 10).dots, [[0, 0]]);
 });
+
+test("a session's cost is said in its own currency, and an estimate is marked", () => {
+  const [a, b] = m.dataOf({ sessions: [{ cost: 0.5, currency: "EUR", cost_approx: true }, { cost: 2 }] }).sessions;
+  assert.equal(m.moneyWords(a.cost, a.currency, a.cost_approx), "~0.500 EUR");
+  assert.equal(m.moneyWords(b.cost, b.currency, b.cost_approx), "$2.00");
+  assert.equal(m.moneyWords(null, "EUR"), "not known");
+});

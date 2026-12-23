@@ -317,6 +317,9 @@ listen((m) => {
         }
       }
       break;
+    // Another session (its changes are its own), files put back, or files the agent wrote.
+    case "state":
+    case "rewound":
     case "turn_end":
       if (isShown("changes")) send({ type: "changes" });
       break;

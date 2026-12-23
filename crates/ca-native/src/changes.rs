@@ -387,7 +387,7 @@ fn ask_revert_folder(ui: Ui, send: &Send, folder: &str) {
         "Are you sure you want to revert the agent's changes to the {} files in '{name}'?",
         under.len()
     ))
-    .detail("Each file goes back to how it was before the agent changed it; a file the agent made is deleted.")
+    .detail("Each file goes back to how it was before the agent changed it; a file the agent made is deleted. What commands changed is not put back.")
     .button("Revert")
     .destructive();
     if let Some(v) = ui.state::<Review>().tree.view() {
@@ -496,8 +496,8 @@ pub fn register(_ui: Ui, _send: &Send) {
 
 /// The session's messages this part follows, taken in (never taken away): the files the agent changed (the view,
 /// its badge and the status bar drawn again only when they changed, and the tab of a file's changes closed once it
-/// is no longer changed: accepted or reverted here or elsewhere), and a write by the agent, after which they are
-/// asked for again.
+/// is no longer changed: accepted or reverted here or elsewhere), and what they are asked for again after: a write by
+/// the agent, a rewind, and another session.
 pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     match m["type"].as_str() {
         Some("changes") => {
@@ -536,6 +536,15 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             }
         }
         Some("tool_end") if matches!(m["name"].as_str(), Some("write_file" | "edit_file")) => refresh(ui, send),
+        // A start, or another session: the changes are its own, and an answer a session before owed never comes.
+        Some("state") => {
+            let r = ui.state::<Review>();
+            r.asked.set(false);
+            r.again.set(false);
+            refresh(ui, send);
+        }
+        // Files went back to what they were.
+        Some("rewound") => refresh(ui, send),
         _ => {}
     }
     false
@@ -622,6 +631,23 @@ mod tests {
         take(ui, &json!({"type": "changes", "files": []}), &send);
         assert_eq!(said.borrow().len(), 2);
         assert_eq!(badges::count(ui, View::Changes).get_untracked(), 0);
+    }
+
+    #[test]
+    fn another_session_a_restart_and_a_rewind_ask_for_the_changes_anew() {
+        let ui = Ui::new();
+        let said = Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
+        let kept = said.clone();
+        let send: Send = Rc::new(move |v: Value| kept.borrow_mut().push(v));
+        let asked = || said.borrow().iter().filter(|v| v["type"] == "changes").count();
+        take(ui, &json!({"type": "state", "session": "a"}), &send);
+        assert_eq!(asked(), 1);
+        // A session that ended before it answered is not waited for.
+        take(ui, &json!({"type": "state", "session": "b"}), &send);
+        assert_eq!(asked(), 2);
+        take(ui, &json!({"type": "changes", "files": []}), &send);
+        take(ui, &json!({"type": "rewound", "chat": false}), &send);
+        assert_eq!(asked(), 3);
     }
 
     #[test]

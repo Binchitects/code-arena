@@ -340,8 +340,8 @@ impl PageEvents {
 
 /// What a turn used as the faces show it under its answer, and as the session keeps it: the tokens read (and how
 /// many of them from the cache) and written, how long it took (`ms`, of which the calls ran `tools_ms` and the
-/// person was waited for `wait_ms`; the rest is the model's) and on which model. Its cost is added when a model's
-/// prices are known (none are yet). A turn stopped or failed says its time and no tokens.
+/// person was waited for `wait_ms`; the rest is the model's) and on which model. Its cost is added when the
+/// person wrote the model's price (`session::keep_cost`). A turn stopped or failed says its time and no tokens.
 fn usage(u: &ca_llm::Usage, ms: u64, times: &Times, model: &str) -> Value {
     json!({"prompt": u.prompt, "cached": u.cached, "completion": u.completion, "ms": ms,
            "tools_ms": times.tools.as_millis() as u64, "wait_ms": times.wait.as_millis() as u64, "model": model})
@@ -1636,20 +1636,12 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
             let (code, chat) = if again { (m["files"] != false, true) } else { (what != "chat", what != "code") };
             // The question as it was asked, read before the conversation is cut there.
             let asked = if again { crate::ide_chat::rewind::asked_as(p, q) } else { None };
-            match session::rewind_to(p, q, code, chat) {
+            match session::rewind_to(p, q, code, chat, crate::ide_chat::rewind::changed(m)) {
                 Ok(r) => {
                     send(out, state(p, app, sh, false));
                     send(out, crate::ide_chat::rewind::rewound(m, code, chat));
                     let mut said = vec![format!("Back to before: {}", r.text)];
-                    if !r.put_back.is_empty() {
-                        said.push(format!("Put back {}.", r.put_back.join(", ")));
-                    }
-                    if !r.removed.is_empty() {
-                        said.push(format!("Removed {} (a turn made it).", r.removed.join(", ")));
-                    }
-                    if !r.failed.is_empty() {
-                        said.push(format!("Could not put back: {}.", r.failed.join("; ")));
-                    }
+                    said.extend(crate::ide_chat::rewind::files_said(&r));
                     ide_ext::say(out, &said.join(" "));
                     if again && let Some(sent) = crate::ide_chat::rewind::again(m, asked) {
                         return Own::Turn(Box::new(sent));
@@ -2304,6 +2296,7 @@ async fn turn(
     };
     let mut used = usage(&tokens, ms, &spent, &model);
     ca_llm::metrics::take(&p.session).put(&mut used);
+    session::keep_cost(p, &mut used);
     events.tool_times.put(&mut used);
     if let Ok(store) = p.store.lock() {
         session::keep_usage(&store, &p.session, request, &used);

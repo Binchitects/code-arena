@@ -137,27 +137,45 @@ pub fn preview_detail(m: &Value) -> String {
     });
     let files = m["files"].as_array().cloned().unwrap_or_default();
     if m["checkpoint"] != true {
-        lines.push("The code cannot be put back: its files were not kept in this run.".into());
+        lines.push("The code cannot be put back: its files are not kept.".into());
     } else if files.is_empty() {
         lines.push("No file would change.".into());
     } else {
-        let one = |f: &Value| {
+        let one = |f: &&Value| {
             let what = if f["removed"] == true { "removed" } else { "put back" };
             format!("{} ({what})", f["path"].as_str().unwrap_or(""))
         };
-        let n = files.len();
-        let names: Vec<String> = files.iter().take(8).map(one).collect();
-        let more = if n > 8 { format!(" and {} more", n - 8) } else { String::new() };
-        let s = if n == 1 { "" } else { "s" };
-        lines.push(format!("{n} file{s} would change: {}{more}.", names.join(", ")));
+        // One changed since stays as it is, and is said below only: named here too, it would seem to be put back.
+        let reached: Vec<&Value> = files.iter().filter(|f| f["changed"] != true).collect();
+        let n = reached.len();
+        if n > 0 {
+            let names: Vec<String> = reached.iter().take(8).map(one).collect();
+            let more = if n > 8 { format!(" and {} more", n - 8) } else { String::new() };
+            let s = if n == 1 { "" } else { "s" };
+            lines.push(format!("{n} file{s} would change: {}{more}.", names.join(", ")));
+        }
+        let theirs: Vec<&str> =
+            files.iter().filter(|f| f["changed"] == true).filter_map(|f| f["path"].as_str()).collect();
+        if !theirs.is_empty() {
+            let more = if theirs.len() > 8 { format!(" and {} more", theirs.len() - 8) } else { String::new() };
+            lines.push(format!(
+                "Changed since the agent wrote them, by you or a command: {}{more}. They stay as they are unless you say otherwise below.",
+                theirs[..theirs.len().min(8)].join(", ")
+            ));
+        }
     }
     let lost: Vec<&str> =
         m["lost"].as_array().map(|l| l.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     if !lost.is_empty() {
-        lines.push(format!("Too big to have been kept, so not put back: {}.", lost.join(", ")));
+        lines.push(format!("Not kept (it may hold secrets, or is too big), so not put back: {}.", lost.join(", ")));
     }
-    lines.push("What commands changed is not put back: git has it.".into());
+    lines.push("What commands changed is not put back.".into());
     lines.join("\n")
+}
+
+/// Whether a file the rewind reaches was changed since the agent wrote it.
+fn changed_since(m: &Value) -> bool {
+    m["files"].as_array().is_some_and(|l| l.iter().any(|f| f["changed"] == true))
 }
 
 /// Whether the turn of the request at `id` changed files: an edit of one of its answers did.
@@ -465,13 +483,20 @@ fn rewind_dialog(ui: Ui, send: Send, m: &Value, asked: Asked) {
     for (label, _) in &choices {
         d = d.button(label);
     }
+    if changed_since(m) {
+        d = d.checkbox("Put back the files changed since, too: those changes are lost", false);
+    }
     let a = ui.state::<Actions>();
     d.open(ui, move |answer| {
         let Some((_, what)) = answer.button.and_then(|b| choices.get(b)) else {
             a.asked.set(None);
             return;
         };
-        send(json!({"type": "rewind", "q": asked.q, "what": what, "key": asked.key}));
+        let mut m = json!({"type": "rewind", "q": asked.q, "what": what, "key": asked.key});
+        if answer.checked {
+            m["changed"] = json!("overwrite");
+        }
+        send(m);
     });
 }
 
@@ -585,7 +610,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                     chat_bridge::focus(ui);
                     toast::info(ui, "Rewound: the question is back in the box, to send again or change.");
                 } else {
-                    toast::info(ui, "The files are as they were before the question.");
+                    toast::info(ui, "Rewound: the chat says which files were put back.");
                 }
             }
         }
@@ -675,7 +700,12 @@ mod tests {
         let d = preview_detail(&m);
         assert!(d.starts_with("4 messages go: this question and all after it.\n"), "{d}");
         assert!(d.contains("2 files would change: src/a.rs (put back), new.rs (removed)."), "{d}");
-        assert!(d.ends_with("What commands changed is not put back: git has it."));
+        assert!(d.ends_with("What commands changed is not put back."));
+        assert!(!changed_since(&m) && !d.contains("Changed since"), "{d}");
+        let m =
+            json!({"messages": 4, "checkpoint": true, "files": [{"path": "a.rs", "removed": false, "changed": true}]});
+        assert!(changed_since(&m) && preview_detail(&m).contains("by you or a command: a.rs."));
+        assert!(!preview_detail(&m).contains("would change"), "one that stays is not said to be put back too");
         let d = preview_detail(&json!({"messages": 1, "checkpoint": false, "files": [], "lost": ["big.bin"]}));
         assert!(d.contains("1 message goes") && d.contains("cannot be put back") && d.contains("big.bin"), "{d}");
         assert!(

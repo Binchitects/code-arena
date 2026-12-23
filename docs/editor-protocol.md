@@ -126,6 +126,11 @@ person reads them (the first character of a file is line 1, column 1; the editor
   since, total, tool_calls, cost_known, turns, sessions, tools}` (or `{key, scope, error}`), ready to draw and bounded:
   the last 40 turns, the 8 dearest sessions and the 6 slowest tools. It holds numbers, model names, days and tool names:
   no prompt, answer, path or call subject. A face takes the replies whose `key` it asked with.
+- A cost, where the person wrote prices ([costs.md](costs.md)), is three optional fields: `cost` (a number), `currency`
+  (its label) and `cost_approx: true` (an estimate is in it). They are in the `usage` of an answer and of `turn_end`, in
+  `total` and in each of `sessions`. With no `currency`, `$` is meant. A goal in `tasks` has `cost` and `cost_approx`,
+  and its `budget` has `cost` and `currency`; `goal_set` takes `budget.cost` (a number, or its digits as text), and is
+  refused in words where a model it would use has no price.
 - `live{tokens, tok_s, approx}` is said by the driver, to every face, about once a second while a turn writes: the tokens
   so far (counted from the words, so `approx: true`) and the speed now (`tok_s` null while it does not write). Faces
   clear it at `turn_start`, `turn_end` and a `state` with `running: false`.
@@ -268,6 +273,12 @@ The page (`web/src`, in the browser and inside the extension's webview) handles 
   back in the box and names each file whole in `attachments` (`{id, name, size, kind}` in place of the `id`), for a session
   started since. A stored message shows its `typed` words where the model read others. `user{late, queued}` takes the place
   of the `queued` rows it names.
+- **Rewind to here** asks `rewind_preview{q, key}` first, answered by `rewind_preview{q, key, messages, files: [{path,
+  removed, changed?}], lost: [path], checkpoint}`: how many messages go and what becomes of each file, `changed` for one
+  changed since the agent wrote it, `lost` for those whose content is not kept, `checkpoint: false` when nothing is
+  kept for that question. Then `rewind{q, what: "both"|"chat"|"code", changed?}`: a file changed since is left as it is
+  unless `changed` is `"overwrite"`, and a `notice` names what was put back and what was left. `plan_undo{step,
+  changed?}` is the same for a step of the plan. What commands changed is in none of it ([undo.md](undo.md)).
 - An answer's text is read as Markdown and built as elements: HTML in it is words, a picture in it is a link (nothing is
   fetched), a link opens only `http`, `https` and `mailto`, and one to a file of the folder asks the extension to open it.
 - `account`, `sign_in{url, user, password}`, `sign_in_code{code}`, `sign_out`, `providers`, `provider_add{name, url?,

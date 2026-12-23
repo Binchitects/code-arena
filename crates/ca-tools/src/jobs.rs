@@ -60,6 +60,7 @@ pub struct Jobs {
     ended: Mutex<Option<mpsc::UnboundedSender<Ended>>>,
     ends: Mutex<Option<mpsc::UnboundedSender<u32>>>,
     current_turn: Mutex<Option<i64>>,
+    secrets: Mutex<Arc<crate::secrets::Secrets>>,
 }
 
 impl std::fmt::Debug for Jobs {
@@ -85,6 +86,13 @@ impl Jobs {
             *e = Some(tx);
         }
         rx
+    }
+
+    /// Whether the secrets of what jobs say are hidden, as the session's calls have it: from the next job on.
+    pub fn hide_with(&self, secrets: &Arc<crate::secrets::Secrets>) {
+        if let Ok(mut s) = self.secrets.lock() {
+            *s = secrets.clone();
+        }
     }
 
     /// The session's turn at work now (Stop reaches its jobs), as its own agent began it.
@@ -140,6 +148,7 @@ impl Jobs {
         let output = Arc::new(Mutex::new(VecDeque::new()));
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let pid = child.id();
+        let secrets = self.secrets.lock().map(|s| s.clone()).unwrap_or_default();
         let mut readers = Vec::new();
         for pipe in [
             child.stdout.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
@@ -148,21 +157,26 @@ impl Jobs {
         .into_iter()
         .flatten()
         {
-            let out = output.clone();
+            // Hidden before it is kept, so no face and no tool that reads a job's output sees one.
+            let (out, mut hide, cut) = (output.clone(), secrets.stream(), stopped.clone());
             readers.push(tokio::spawn(async move {
                 let mut pipe = pipe;
                 let mut buf = vec![0u8; 8192];
-                while let Ok(n) = pipe.read(&mut buf).await {
-                    if n == 0 {
-                        break;
-                    }
+                let keep = |said: Vec<u8>| {
                     if let Ok(mut o) = out.lock() {
-                        o.extend(&buf[..n]);
+                        o.extend(said);
                         while o.len() > KEPT {
                             o.pop_front();
                         }
                     }
+                };
+                while let Ok(n) = pipe.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    keep(hide.push(&buf[..n]));
                 }
+                keep(hide.finish(cut.load(std::sync::atomic::Ordering::SeqCst)));
             }));
         }
         let (i2, o2, s2) = (info.clone(), output.clone(), stopped.clone());
@@ -327,6 +341,30 @@ mod tests {
         let info = jobs.info(id).expect("info");
         assert_eq!(info.owner.turn(), Some(7));
         assert!(!info.stopped && info.ended_ms.is_some_and(|e| e >= info.started_ms));
+    }
+
+    #[tokio::test]
+    async fn a_secret_a_job_says_in_two_pieces_is_hidden_from_its_output_and_its_end() {
+        let jobs = Jobs::default();
+        let mut ended = jobs.listen();
+        let d = tempfile::tempdir().expect("temp");
+        let (a, b) = ("ghp_R7tQ2mZx", "9KpL4vNc8WsB1dYf6HgJ3uTa5EoI");
+        // The second piece comes once the first was read, with the other pipe's words between them.
+        let script = format!(
+            "printf 'up {a}'; while [ ! -e go ]; do sleep 0.05; done; echo between >&2; printf '{b}\\n'; echo done"
+        );
+        let id = jobs
+            .start("x", "sh", &["-c".into(), script], d.path(), &[], false, &crate::Owner::default())
+            .expect("start");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while jobs.output(id, 100).as_deref() == Some("") && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(jobs.output(id, 100).as_deref(), Some("up "), "what may be a secret is not shown yet");
+        std::fs::write(d.path().join("go"), "").expect("write");
+        let e = tokio::time::timeout(Duration::from_secs(10), ended.recv()).await.expect("in time").expect("told");
+        assert!(e.tail.contains("[secret hidden: GitHub token]\ndone\n") && e.tail.contains("between\n"), "{}", e.tail);
+        assert!(!e.tail.contains("R7tQ2") && !e.tail.contains("5EoI"), "{}", e.tail);
     }
 
     #[tokio::test]

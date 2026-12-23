@@ -321,6 +321,7 @@ fn worker_ctx(session: &Context, tree: &Path) -> std::io::Result<Context> {
     ctx.root_password = session.root_password.clone();
     // Its worktree is another folder: the backlog stays the session's.
     ctx.backlog = session.backlog.clone();
+    ctx.secrets = session.secrets.clone();
     Ok(ctx)
 }
 
@@ -508,10 +509,11 @@ async fn merge(tree: &Path, base: &str, root: &Path, ctx: &Context) -> Result<bo
     for n in names.lines().filter(|l| !l.trim().is_empty()) {
         ctx.checkpoints.before_write(&root.join(n.trim()), &ctx.owner);
     }
-    git(root, &["apply", "--3way", "--binary", "--whitespace=nowarn", "-"], Some(&diff))
-        .await
-        .map(|_| true)
-        .map_err(|e| format!("Its change does not merge into the project as it is now ({e})"))
+    let applied = git(root, &["apply", "--3way", "--binary", "--whitespace=nowarn", "-"], Some(&diff)).await;
+    for n in names.lines().filter(|l| !l.trim().is_empty()) {
+        ctx.checkpoints.wrote(&root.join(n.trim()));
+    }
+    applied.map(|_| true).map_err(|e| format!("Its change does not merge into the project as it is now ({e})"))
 }
 
 #[async_trait::async_trait]

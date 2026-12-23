@@ -38,7 +38,12 @@ pub(super) async fn run(
     let scope = ca_agent::review::scope_words(base.as_deref());
     ui.say(&ui.dim(&format!("Reviewing {scope}. It only reads; Ctrl+C stops it.")));
     let hear: Hear = Arc::new(move |heard| {
-        if let Heard::Step(text) = heard {
+        let said = match heard {
+            Heard::Step(text) => Some(text),
+            Heard::Unchecked(why) => Some(ca_agent::reviewer::unchecked(&why)),
+            Heard::Began(_) | Heard::Given { .. } => None,
+        };
+        if let Some(text) = said {
             let line: String = text.lines().next().unwrap_or_default().chars().take(120).collect();
             ui.say(&ui.dim(&format!("  ↳ {line}")));
         }

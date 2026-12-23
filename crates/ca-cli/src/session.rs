@@ -14,6 +14,7 @@ use ca_llm::{Message, Thinking};
 use ca_session::Store;
 use ca_settings::schema;
 use ca_tools::Context;
+use ca_tools::checkpoints::Changed;
 use ca_workspace::Workspace;
 use serde_json::json;
 
@@ -683,6 +684,12 @@ pub fn settings_changed(
         }
         p.agent.gateway.router = router;
     }
+    if changed(&schema::PRICES) {
+        // What was asked before stays as it was counted.
+        let (prices, wrong) = crate::cost::prices(now);
+        said.extend(wrong);
+        p.agent.gateway.meter.set_prices(prices);
+    }
     p.agent.critic = critic(app, &p.crew);
     let browser =
         [&schema::BROWSER_ENABLED, &schema::BROWSER_EXECUTABLE, &schema::BROWSER_HEADLESS, &schema::BROWSER_ARGS];
@@ -716,6 +723,7 @@ pub fn safe_code(agent: &mut Agent, app: &App) {
         (u64::try_from(s.integer(set)).unwrap_or(1).max(1).saturating_mul(unit)).min(most)
     };
     let mib = 1024 * 1024;
+    agent.ctx.secrets.set(s.bool(&schema::HIDE_SECRETS));
     agent.safe_code.default.store(s.bool(&schema::CODE_SAFE), std::sync::atomic::Ordering::Relaxed);
     let limits = ca_pty::contain::Limits {
         memory: at_most(&schema::CODE_MEMORY_MB, mib, d.memory),
@@ -1339,6 +1347,8 @@ pub fn reload_history(p: &mut Prepared) {
 fn read_again(agent: &mut Agent, store: &Store, id: &str) -> anyhow::Result<()> {
     let (history, _) = model_history(store, id)?;
     agent.call_ids.extend(store.call_ids(id).unwrap_or_default());
+    // The copies of what cut turns wrote are the turn's before them, as the store has them now.
+    crate::undo_store::cut(&agent.ctx.checkpoints, store, id);
     agent.notes =
         history.iter().enumerate().map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART)).collect();
     agent.history = history;
@@ -1468,9 +1478,10 @@ pub fn review_plan(p: &mut Prepared, action: &str, rest: &str) -> Result<String,
 }
 
 /// `/plan undo N`: the files as they were before step N began (and before every step begun after it), those steps to do
-/// again; the agent is told. What commands changed is not undone.
-pub fn undo_step(p: &mut Prepared, n: u32) -> Result<String, String> {
-    let Some((steps, r)) = p.agent.ctx.checkpoints.undo_step(n) else {
+/// again; the agent is told. What commands changed is not undone, and a file changed since the agent wrote it is left
+/// unless `changed` says otherwise.
+pub fn undo_step(p: &mut Prepared, n: u32, changed: Changed) -> Result<String, String> {
+    let Some((steps, r)) = p.agent.ctx.checkpoints.undo_step(n, changed) else {
         let begun = p.agent.ctx.checkpoints.steps();
         return Err(if begun.is_empty() {
             "No step has begun in this run: there is nothing to undo.".into()
@@ -1494,20 +1505,31 @@ pub fn undo_step(p: &mut Prepared, n: u32) -> Result<String, String> {
         "I undid step{} {} of the plan: {}{} What commands changed is not undone. The steps are to do again.",
         if steps.len() == 1 { "" } else { "s" },
         nums.join(", "),
-        if files.is_empty() {
-            "no file had been written since it began.".to_string()
-        } else {
-            format!("{} {} as before it began.", files.join(", "), if files.len() == 1 { "is" } else { "are" })
+        match files.len() {
+            0 if r.kept.is_empty() && r.failed.is_empty() => "no file had been written since it began.".to_string(),
+            0 => "no file was put back.".to_string(),
+            1 => format!("{} is as before it began.", files[0]),
+            _ => format!("{} are as before it began.", files.join(", ")),
         },
-        if r.failed.is_empty() {
-            String::new()
-        } else {
-            let f: Vec<String> = r.failed.iter().map(|(p, e)| format!("{} ({e})", ws.display(p))).collect();
-            format!(" Not put back: {}.", f.join(", "))
+        {
+            let mut more = String::new();
+            if !r.kept.is_empty() {
+                let kept: Vec<String> = r.kept.iter().map(|f| ws.display(f)).collect();
+                more.push_str(&format!(" Left as now, changed since the agent wrote them: {}.", kept.join(", ")));
+            }
+            if !r.failed.is_empty() {
+                let f: Vec<String> = r.failed.iter().map(|(p, e)| format!("{} ({e})", ws.display(p))).collect();
+                more.push_str(&format!(" Not put back: {}.", f.join(", ")));
+            }
+            more
         }
     );
     p.agent.note(format!("(Code Arena: {said})"));
-    Ok(said)
+    if r.kept.is_empty() {
+        return Ok(said);
+    }
+    let how = format!("/plan undo {n} overwrite puts back {} too.", if r.kept.len() == 1 { "it" } else { "them" });
+    Ok(format!("{said} {how}"))
 }
 
 /// A plan an earlier session of this folder left unfinished.
@@ -1771,6 +1793,22 @@ pub fn usage_kept(tokens: &ca_llm::Usage, took: std::time::Duration, model: &str
            "ms": took.as_millis() as u64, "model": model})
 }
 
+/// What the turn just ended cost, put in what is kept of it where the person's prices say it. It holds all the session
+/// asked since the turn before was kept: the turn's own requests, its sub-agents' and those beside it.
+pub fn keep_cost(p: &Prepared, usage: &mut serde_json::Value) -> ca_llm::money::Spent {
+    let meter = &p.agent.gateway.meter;
+    let spent = meter.take_turn();
+    spent.put(usage, &meter.currency());
+    // The models a request that shows nothing passed over for want of a price.
+    let unsaid = meter.take_unsaid();
+    if !unsaid.is_empty()
+        && let Ok(mut n) = p.notices.lock()
+    {
+        n.extend(unsaid.into_iter().map(|s| (true, s)));
+    }
+    spent
+}
+
 /// Keeps each message in the session's store as it is added.
 pub struct StoreRecorder {
     pub store: Arc<Mutex<Store>>,
@@ -1961,6 +1999,7 @@ impl ca_agent::Aside for StoreRecorder {
 pub fn open_store(app: &App) -> anyhow::Result<Store> {
     let store = Store::open(&app.paths.data.join("sessions.db")).context("the session store")?;
     sweep_spills(app, &store);
+    crate::undo_store::sweep(&app.paths.data);
     Ok(store)
 }
 
@@ -2435,6 +2474,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
                 sy.poke();
             }
         }));
+        // What each file held before a turn wrote it: with the session, so that /rewind is there after a restart.
+        agent.ctx.checkpoints.stay_in(&agent.ctx.workspace);
+        crate::undo_store::keep(&agent.ctx.checkpoints, &store, &session);
         let cp = agent.ctx.checkpoints.clone();
         agent.ctx.plan.on_begin(Arc::new(move |n| cp.begin_step(n)));
     }
@@ -2476,6 +2518,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let browser_note = ca_tools::browser::listed_note(&browser);
     agent.deferred.extend(browser);
     defer_vm_tools(&mut agent);
+    // Listed too: the language servers' answers about code (the window's; in a terminal the code index's).
+    agent.deferred.push(Arc::new(ca_tools::code_nav::CodeNav));
     // A resumed session's summary is Code Arena's note, not the person's words.
     agent.notes = agent
         .history
@@ -2711,6 +2755,7 @@ fn own_tool_names(app: &App, root: &std::path::Path, memory: &Arc<ca_memory::Mem
         "checklist_check",
         "arena_agents",
         "run_arena_agent",
+        ca_tools::code_nav::NAME,
     ];
     // Kept for its own only where it is offered: a server of that name is skipped otherwise.
     let web = ca_tools::web::offered(app.settings.string(&schema::WEB_FETCH).as_deref().unwrap_or("auto"), &[])
@@ -2826,21 +2871,25 @@ pub struct Rewound {
     pub text: String,
     pub put_back: Vec<String>,
     pub removed: Vec<String>,
+    /// Left as they are: they were changed since the agent wrote them.
+    pub kept: Vec<String>,
     pub failed: Vec<String>,
 }
 
 /// Back to before question `n` (as [`questions`] numbers them): the files its turns and those after changed put back
-/// (`code`), and the conversation cut there (`chat`).
-pub fn rewind_to(p: &mut Prepared, n: usize, code: bool, chat: bool) -> anyhow::Result<Rewound> {
+/// (`code`), and the conversation cut there (`chat`). `changed`: what becomes of a file changed since the agent wrote
+/// it.
+pub fn rewind_to(p: &mut Prepared, n: usize, code: bool, chat: bool, changed: Changed) -> anyhow::Result<Rewound> {
     let Some((_, seq, text)) = questions(p)?.into_iter().find(|(k, _, _)| *k == n) else {
         anyhow::bail!("there is no question {n}: /rewind lists them");
     };
-    let mut out = Rewound { code, chat, text, put_back: vec![], removed: vec![], failed: vec![] };
+    let mut out = Rewound { code, chat, text, put_back: vec![], removed: vec![], kept: vec![], failed: vec![] };
     if code {
-        let r = p.agent.ctx.checkpoints.rewind(seq);
+        let r = p.agent.ctx.checkpoints.rewind_with(seq, changed);
         let ws = p.agent.ctx.workspace.clone();
         out.put_back = r.put_back.iter().map(|f| ws.display(f)).collect();
         out.removed = r.removed.iter().map(|f| ws.display(f)).collect();
+        out.kept = r.kept.iter().map(|f| ws.display(f)).collect();
         out.failed = r.failed.iter().map(|(f, e)| format!("{}: {e}", ws.display(f))).collect();
     }
     if chat {

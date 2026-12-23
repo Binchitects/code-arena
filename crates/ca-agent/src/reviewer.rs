@@ -28,6 +28,13 @@ pub enum Heard {
     /// The reviewer is given the changes: whole, or cut to what its window has room for. Said again where another
     /// model takes the pass over.
     Given { whole: bool },
+    /// The checker could not answer, and why: the findings stand as the reviewer said them.
+    Unchecked(String),
+}
+
+/// [`Heard::Unchecked`] in words.
+pub fn unchecked(why: &str) -> String {
+    format!("The findings were not checked a second time: {}", why.lines().next().unwrap_or_default())
 }
 
 /// Who hears it.
@@ -59,6 +66,9 @@ pub async fn passes_over(
     of: engine::Changes<'_>,
     stopped: impl Fn() -> bool,
 ) -> Result<Review, String> {
+    // As a command's output is, before they are cut and marked: a change may bring a key, or take one away.
+    let diff = crew.ctx.secrets.hide_in_diff(of.diff);
+    let of = engine::Changes { diff: &diff, ..of };
     let ask = |most| {
         hear(Heard::Given { whole: !engine::cut_diff(of.diff, most).1 });
         engine::prompt(of, most)
@@ -77,7 +87,13 @@ pub async fn passes_over(
     };
     let checked = pass(crew, run, hear, engine::CHECKER, ask, "Check the findings").await;
     // A checker that could not answer leaves the reviewer's findings as they were.
-    let Some(mut checked) = checked.ok().and_then(|s| engine::parse(&s).ok()) else { return Ok(first) };
+    let mut checked = match checked.and_then(|s| engine::parse(&s)) {
+        Ok(r) => r,
+        Err(why) => {
+            hear(Heard::Unchecked(why));
+            return Ok(first);
+        }
+    };
     checked.findings.extend(first.findings.drain(given.load(Ordering::Relaxed)..));
     engine::settle(&mut checked);
     Ok(checked)
@@ -122,7 +138,8 @@ async fn pass(
             Ok(report) => return Ok(report),
             Err(e) => e,
         };
-        if stopped || !helper.second {
+        // Past a limit in money the session's model may not be asked either, and the other one did answer.
+        if stopped || !helper.second || crew.gateway.meter.is_spent().is_some() {
             return Err(e);
         }
         hear(Heard::Step(format!("{} could not review ({e}): {} does.", helper.model, crew.model)));

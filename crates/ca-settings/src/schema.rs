@@ -650,6 +650,17 @@ pub static ROUTES: Setting = Setting {
     section: "Agent",
 };
 
+pub static PRICES: Setting = Setting {
+    key: "models.prices",
+    kind: Kind::Object,
+    default: "{}",
+    description: "What the models cost, by you: {\"currency\": \"$\", \"models\": {\"hosted:big\": {\"input\": 1.25, \"cached\": 0.125, \"output\": 10}, \"local:*\": {\"input\": 0, \"output\": 0}}}. Prices are per million tokens, by the model's name as the model list has it, with a * at its end for every name that starts so (the longest that fits counts); cached is input read from the provider's cache, as input where it is left out; 0 is a price. The currency is a label only, one for all: nothing is converted. Code Arena knows no price by itself: with none here no cost is shown, and a cost limit (-p --max-cost, /goal --cost) refuses to start.",
+    // A project's file must not say what the person's own account pays, nor lift a limit with a price of zero.
+    scope: Scope::User,
+    env: None,
+    section: "Agent",
+};
+
 pub static REVIEW_AFTER_TURN: Setting = Setting {
     key: "review.afterTurn",
     kind: Kind::Bool,
@@ -748,6 +759,16 @@ pub static SANDBOX_WRITABLE: Setting = Setting {
     scope: Scope::User,
     env: None,
     section: "Sandbox",
+};
+
+pub static HIDE_SECRETS: Setting = Setting {
+    key: "tools.hideSecrets",
+    kind: Kind::Bool,
+    default: "true",
+    description: "Private keys and tokens of a known shape in what commands, searches, servers, web pages and run_code give are replaced by a short marker before the model reads it or the session keeps it. A file read with read_file is never altered: you are told when it holds one.",
+    scope: Scope::User,
+    env: None,
+    section: "Tools",
 };
 
 pub static CODE_SAFE: Setting = Setting {
@@ -924,6 +945,7 @@ pub static ALL: &[&Setting] = &[
     &COMPACT_AT,
     &COMPACT_TARGET,
     &ROUTES,
+    &PRICES,
     &OUTAGE_WAIT,
     &PERSISTENCE,
     &SHELL,
@@ -974,6 +996,7 @@ pub static ALL: &[&Setting] = &[
     &SANDBOX,
     &SANDBOX_NETWORK,
     &SANDBOX_WRITABLE,
+    &HIDE_SECRETS,
     &CODE_SAFE,
     &CODE_MEMORY_MB,
     &CODE_CPU_SECONDS,

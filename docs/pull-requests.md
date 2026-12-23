@@ -73,7 +73,8 @@ an open chat: the terminal, the window, the page and the editor extension.
    a day.
 2. When a check has failed, the agent gets the end of its log and the lines round its errors as the session's next
    message, up to three logs in about an eighth of the model's window. A log is written by others: it is marked as
-   [text from outside](trust.md#text-from-outside), so an older "always" may ask once more after it, and the memory keeps
+   [text from outside](trust.md#text-from-outside), with [what looks like a secret](trust.md#secrets-in-what-tools-give)
+   in it hidden, so an older "always" may ask once more after it, and the memory keeps
    nothing of that turn by itself. What you write goes first, and so does a goal that is worked on.
 3. The agent fixes it and runs what shows it is fixed, in the session's mode, so it asks for what it always asks for. Its
    changes are committed on this computer, without those in files that held uncommitted changes of yours. As with
@@ -87,7 +88,9 @@ an open chat: the terminal, the window, the page and the editor extension.
 It ends, and says why, when all checks have passed (seen twice, as one more may join), after `N` fixes, when the pull
 request is merged or closed, when no check begins within ten minutes, when a check waits for somebody on the forge,
 when the agent changes nothing (commits of yours that were here already are not offered as its fix), when the same
-failure gets the same fix again, when the fix cannot begin as no project is picked for the session, on `/pr no`, and on `/pr stop`. Ctrl+C or Stop during the fix ends it too. What was
+failure gets the same fix again, when the fix cannot begin as no project is picked for the session, on `/pr no`, and on
+`/pr stop`. Ctrl+C or Stop during the fix ends it too, and so does a goal's limit in money ([costs.md](costs.md)) that
+cuts the fix short: it is not committed or offered then. What was
 changed or committed stays on this computer. It is not kept: closing the chat or opening another session ends it.
 
 It never answers a comment. While the fix is made, the agent's own `git push`, and commenting on, changing or merging

@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ca_agent::{Answer, Approver, Mode, Question, TurnError};
+use ca_tools::checkpoints::Changed;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::{cursor, execute, queue, terminal};
 use tokio::sync::{mpsc, oneshot};
@@ -377,7 +378,7 @@ fn help() -> &'static str {
 /thinking [level]     show the model's levels, or set one: default, off, low, medium, high, xhigh, max\n\
 /team [on|off]        team mode: plan, helpers at once, a checker; much more tokens\n\
 /route [KIND ...]     which model and thinking a kind of request takes: /route summary model=small thinking=off\n\
-/cost                 tokens spent in this session\n\
+/cost                 tokens spent in this session, and what they cost by your prices (models.prices)\n\
 /stats                this session's time, speed (tokens a second, first token, thinking) and tokens\n\
 /context              what fills the model's window, piece by piece\n\
 /compact [WORDS]      summarize the older part of the conversation now, with WORDS kept in mind\n\
@@ -394,8 +395,10 @@ fn help() -> &'static str {
 /permissions [allow|deny RULE]  the kept rules, and more for this session\n\
 /compact-at [% [%]]   when the session compacts, and what it keeps; off for only when a request would not fit\n\
 /sandbox              what commands in the sandbox may do\n\
-/rewind [N] [code|chat]  your questions; /rewind N goes back to before question N\n\
+/rewind [N] [code|chat] [keep|overwrite]  your questions; /rewind N goes back to before question N, after a restart too;\n\
+                      keep or overwrite: files changed since the agent wrote them. What commands changed is not put back\n\
 /export [FILE]        this session as Markdown to read or share (HTML when FILE ends in .html); it may hold secrets\n\
+/share [yes]          this session's chat in Arena, opened at its page to share it from there (/share yes after the warning)\n\
 /search WORDS         earlier sessions in this folder that said these words\n\
 /commands             your own and the project's commands, sub-agents and skills\n\
 /skills               the skills; /skills import PATH [--to project|mine|arena] [--replace] (a .zip, a folder, a SKILL.md);\n\
@@ -404,7 +407,7 @@ fn help() -> &'static str {
 /mcp                  Arena's, Core Intel's and your MCP servers: connected or not, and why;\n\
                       /mcp login NAME | logout NAME signs in to one of yours in your browser\n\
 /plan                 the working plan; /plan approve [ask] | change N what | another why | reject why reviews a proposed one;\n\
-                      /plan undo N puts the files back as before step N; /plan resume carries on the last session's plan;\n\
+                      /plan undo N [overwrite] puts the files back as before step N (not what commands changed); /plan resume carries on the last session's plan;\n\
                       /plan edit says where the plan's file (.code-arena/plans) is, /plan reload reads your changes\n\
 /backlog              the backlog: the longer task list the agent keeps with the project (shared with its sub-agents)\n\
 /checklist [N|NAME|off]  your checklists; turn one on (the model ticks each item), tick N, new NAME: a; b, edit N: a; b, delete N\n\
@@ -418,7 +421,8 @@ fn help() -> &'static str {
 /arena-agents [run N] your agents in Arena (Agent Studio); run one, told when it ends\n\
 /arena-tasks [run N|runs N] your scheduled tasks in Arena; run one now, or its last runs\n\
 /goal [TEXT | pause | resume | cancel | drop N]  goal mode: the agent works until TEXT is met; --check CMD or --when
-                      CONDITION says how it is checked; until met unless --steps N --minutes N --tokens N give limits
+                      CONDITION says how it is checked; until met unless --steps N --minutes N --tokens N --cost N give
+                      limits (--cost: money, by models.prices)
                       (only those given count; --until-met drops them)\n\
 /commit [yes|no]      commits of the working tree's changes, grouped and written by the model; yes makes them\n\
 /review [BASE]        a reviewer reads the changes not committed yet (or this branch over BASE) and says what is wrong,\n\
@@ -826,6 +830,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         let request = p.store.lock().ok().and_then(|store| session::end_turn(&store, &p.session, ended));
         let took = started.elapsed();
         let tokens = outcome.as_ref().map(|o| o.usage).unwrap_or_default();
+        let mut used = session::usage_kept(&tokens, took, &p.agent.model);
+        let cost = session::keep_cost(&p, &mut used);
         match result {
             None => {
                 let after = crate::run::took_words(took.as_millis() as u64);
@@ -834,7 +840,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             Some(Ok(out)) => {
                 session_usage.add(out.usage);
                 p.nudge = out.steps >= 8;
-                ui.say(&ui.dim(&format!("{} · {}", usage_line(&out, took), context_line(&p.agent))));
+                let cost = crate::cost::words(&cost, &p.agent.gateway.meter.currency());
+                let cost = cost.map(|c| format!(" · {c}")).unwrap_or_default();
+                ui.say(&ui.dim(&format!("{}{cost} · {}", usage_line(&out, took), context_line(&p.agent))));
                 if took.as_secs() > 10 {
                     ui::out("\x07");
                 }
@@ -851,7 +859,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         // Its time and tokens kept with it, for the IDE's footer when the session is taken up there (the time's parts
         // are not measured here: the footer says the whole only).
         if let Ok(store) = p.store.lock() {
-            session::keep_usage(&store, &p.session, request, &session::usage_kept(&tokens, took, &p.agent.model));
+            session::keep_usage(&store, &p.session, request, &used);
         }
         if let Some(s) = &p.sync {
             s.end_turn_soon();
@@ -870,7 +878,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         }
         session::keep_window(app, &p);
         let fixed = match &outcome {
-            Some(o) => crate::pr_watch::Ended::Done(&o.wrote),
+            Some(o) => crate::pr_watch::Ended::of(o),
             None if error.is_empty() => crate::pr_watch::Ended::Stopped,
             None => crate::pr_watch::Ended::Failed(&error),
         };
@@ -1261,32 +1269,61 @@ fn tools_command(rest: &str, p: &mut Prepared, ui: Ui) {
 }
 
 /// `/rewind`: the questions, with which have a checkpoint; `/rewind N [code|chat]` goes back to before question N:
-/// the files put back (a file a turn made is removed) and the conversation cut there, or only one of them.
+/// the files put back (a file a turn made is removed) and the conversation cut there, or only one of them. Where a file
+/// was changed since the agent wrote it, nothing is done until `keep` or `overwrite` says what becomes of it.
 fn rewind(rest: &str, p: &mut Prepared, ui: Ui) -> anyhow::Result<()> {
     let qs = session::questions(p)?;
     let mut words = rest.split_whitespace();
     let Some(n) = words.next().and_then(|w| w.parse::<usize>().ok()) else {
         for (n, seq, text) in &qs {
             let mark =
-                if p.agent.ctx.checkpoints.has(*seq) { "" } else { "  (conversation only: no checkpoint in this run)" };
+                if p.agent.ctx.checkpoints.has(*seq) { "" } else { "  (conversation only: its files are not kept)" };
             ui.say(&format!("{n:>3}. {text}{}", ui.dim(mark)));
         }
-        ui.say(&ui.dim("/rewind N goes back to before question N: the code and the conversation; /rewind N code or /rewind N chat for one."));
+        ui.say(&ui.dim("/rewind N goes back to before question N: the code and the conversation; /rewind N code or /rewind N chat for one. What commands changed is not put back."));
         return Ok(());
     };
-    let what = words.next().unwrap_or("both");
-    let r = session::rewind_to(p, n, what == "code" || what == "both", what == "chat" || what == "both")?;
+    let Some((what, said)) = crate::ide_chat::rewind::words(words) else {
+        anyhow::bail!("{}", crate::ide_chat::rewind::USAGE)
+    };
+    let (code, chat) = (what != "chat", what != "code");
+    let changed = if said == Some("overwrite") { Changed::PutBack } else { Changed::Keep };
+    if code
+        && said.is_none()
+        && let Some((_, seq, _)) = qs.iter().find(|(k, _, _)| *k == n)
+    {
+        let would = p.agent.ctx.checkpoints.would(*seq);
+        let theirs: Vec<String> =
+            would.iter().filter(|w| w.changed).map(|w| p.agent.ctx.workspace.display(&w.path)).collect();
+        if !theirs.is_empty() {
+            ui.say(&ui.yellow(&format!(
+                "Changed since the agent wrote them, by you or a command: {}. Nothing is done yet.",
+                theirs.join(", ")
+            )));
+            let same = if what == "both" { String::new() } else { format!(" {what}") };
+            ui.say(&ui.dim(&format!(
+                "/rewind {n}{same} keep leaves them as they are; /rewind {n}{same} overwrite puts them back too, and those changes are lost."
+            )));
+            return Ok(());
+        }
+    }
+    let r = session::rewind_to(p, n, code, chat, changed)?;
     for f in &r.put_back {
         ui.say(&format!("  put back {f}"));
     }
     for f in &r.removed {
         ui.say(&format!("  removed {f} (a turn made it)"));
     }
-    for f in &r.failed {
-        ui.say(&ui.red(&format!("  {f}")));
+    for f in &r.kept {
+        ui.say(&format!("  left {f} as it is (changed since the agent wrote it)"));
     }
-    if r.code && r.put_back.is_empty() && r.removed.is_empty() {
-        ui.say(&ui.dim("  No file to put back (what commands changed is not put back: git has it)."));
+    for f in &r.failed {
+        ui.say(&ui.red(&format!("  not put back: {f}")));
+    }
+    if r.code {
+        let none = r.put_back.is_empty() && r.removed.is_empty() && r.kept.is_empty() && r.failed.is_empty();
+        let what = if none { "No file to put back (what" } else { "(What" };
+        ui.say(&ui.dim(&format!("  {what} commands changed is not put back.)")));
     }
     if r.chat {
         ui.say(&format!("Back to before question {n}: {}", r.text));
@@ -1475,10 +1512,11 @@ pub(crate) async fn command(
             Err(e) => ui.say(&ui.red(&e)),
         },
         "/cost" => ui.say(&format!(
-            "This run: {} in ({} read from the cache) · {} out.",
+            "This run: {} in ({} read from the cache) · {} out.{}",
             ui::thousands(usage.prompt),
             ui::thousands(usage.cached),
-            ui::thousands(usage.completion)
+            ui::thousands(usage.completion),
+            crate::cost::line(p)
         )),
         "/stats" => {
             let said = match p.store.lock() {
@@ -1750,6 +1788,7 @@ pub(crate) async fn command(
             };
             ui.say(&done.unwrap_or_else(|e| ui.red(&format!("{e:#}"))));
         }
+        "/share" => ui.say(&crate::share::command(rest, p.sync.as_deref(), crate::browser_open::shown).await),
         "/rewind" => rewind(rest, p, ui)?,
         "/web" => web(rest, p, app, ui).await?,
         "/backlog" => ui.say(&session::backlog_text(p)),
@@ -1823,10 +1862,16 @@ pub(crate) async fn command(
                 }
                 "edit" => crate::plan_file::edit(&p.agent.ctx.plan).map(|s| (s, false)),
                 "reload" => crate::plan_file::reload(&p.agent.ctx.plan).map(|s| (s, false)),
-                "undo" => match more.trim_start_matches('#').parse::<u32>() {
-                    Ok(n) => session::undo_step(p, n).map(|s| (s, false)),
-                    Err(_) => Err("Say which step to undo: /plan undo 2.".to_string()),
-                },
+                "undo" => {
+                    let (n, changed) = match more.strip_suffix("overwrite") {
+                        Some(n) => (n.trim_end(), Changed::PutBack),
+                        None => (more, Changed::Keep),
+                    };
+                    match n.trim_start_matches('#').parse::<u32>() {
+                        Ok(n) => session::undo_step(p, n, changed).map(|s| (s, false)),
+                        Err(_) => Err("Say which step to undo: /plan undo 2.".to_string()),
+                    }
+                }
                 w => session::review_plan(p, w, more).map(|s| (s, true)),
             };
             match said {

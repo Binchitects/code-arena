@@ -348,3 +348,18 @@ fn a_fetch_is_known_by_its_name_whoever_brings_it() {
     assert!(is_fetch("web_fetch") && is_fetch("mcp__arena__web_fetch") && is_fetch("mcp__x__WebFetch"));
     assert!(!is_fetch("web_search") && !is_fetch("fetch_page"));
 }
+
+#[tokio::test]
+async fn a_secret_of_a_page_is_hidden_before_the_page_is_cut_into_parts() {
+    let token = ["ghp", "_", "R7tQ2mZx9KpL4vNc8WsB1dYf6HgJ3uTa5EoI"].concat();
+    let body = format!("{} {token} the rest", "a".repeat(TEXT_CHARS - 11));
+    let (first, _) = fetch(Ok(page(Some("text/plain"), body.as_bytes())), json!({"url": "https://example.com/"})).await;
+    assert!(first.text.contains("[secret hi") && !first.text.contains("ghp_"), "its part of the marker");
+    let args = json!({"url": "https://example.com/", "start": TEXT_CHARS});
+    let (next, _) = fetch(Ok(page(Some("text/plain"), body.as_bytes())), args).await;
+    assert!(next.text.contains("the rest") && !next.text.contains("5EoI"), "{}", next.text);
+    // Read only in part: the token it was cut within.
+    let cut = Page { cut: true, ..page(Some("text/plain"), format!("t {}", &token[..20]).as_bytes()) };
+    let (o, _) = fetch(Ok(cut), json!({"url": "https://example.com/"})).await;
+    assert!(o.text.contains("t [secret hidden: GitHub token]"), "{}", o.text);
+}

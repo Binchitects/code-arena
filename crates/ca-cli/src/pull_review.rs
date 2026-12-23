@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use ca_agent::review::{self as engine, Finding, Review, rank};
-use ca_agent::reviewer::{Hear, Heard, passes_over};
+use ca_agent::reviewer::{Hear, Heard, passes_over, unchecked};
+use ca_llm::money::{Meter, Money};
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -60,6 +61,8 @@ pub struct Args {
     pub json: bool,
     /// `--remote NAME`.
     pub remote: Option<String>,
+    /// `--max-cost N`: both passes together (see `crate::cost`).
+    pub max_cost: Option<Money>,
     /// The folder, the model and its thinking.
     pub opts: Opts,
 }
@@ -79,6 +82,9 @@ struct Done {
     /// What the forge said when it did not take it: the review itself is made, and is not lost with that.
     failed: Option<String>,
 }
+
+/// What its requests cost, once it has a gateway: said however it ends.
+type Metered = std::sync::Mutex<Option<Meter>>;
 
 /// It took too long; the passes' own words say so.
 #[derive(Debug)]
@@ -103,7 +109,8 @@ pub async fn command(app: &mut App, args: Args) -> anyhow::Result<i32> {
         }
     };
     let late = tokio::time::sleep(engine::LIMIT);
-    let working = run(app, args, &stop);
+    let metered = Metered::default();
+    let working = run(app, args, &stop, &metered);
     tokio::pin!(working);
     // Whatever ends it early stops the forge's program too, which has a group of its own.
     let ended = tokio::select! {
@@ -123,10 +130,19 @@ pub async fn command(app: &mut App, args: Args) -> anyhow::Result<i32> {
         }
     };
     let ms = began.elapsed().as_millis() as u64;
+    let meter = metered.lock().ok().and_then(|m| m.clone()).unwrap_or_default();
+    // `cost`, `currency` and `cost_approx`, as the result of `-p` has them.
+    let paid = |mut v: Value| {
+        meter.total().put(&mut v, &meter.currency());
+        v
+    };
+    if !json && let Some(cost) = crate::cost::words(&meter.total(), &meter.currency()) {
+        ui.say(&ui.dim(&format!("The review cost {cost}.")));
+    }
     match ended {
         Ok(done) => {
             if json {
-                println!("{}", result(&done, ms));
+                println!("{}", paid(result(&done, ms)));
             } else {
                 print!("{}", shown(&done, ui));
                 match (&done.put, &done.held) {
@@ -142,13 +158,17 @@ pub async fn command(app: &mut App, args: Args) -> anyhow::Result<i32> {
             Ok(if done.held.is_some() { HELD_BACK } else { 0 })
         }
         Err(e) => {
-            let late = e.is::<Late>();
+            let (late, dear) = (e.is::<Late>(), meter.run_is_spent());
             if json {
-                let reason = if late { "max_seconds" } else { "error" };
-                println!("{}", json!({"error": format!("{e:#}"), "exit_reason": reason, "duration_ms": ms}));
+                let reason = match () {
+                    () if late => "max_seconds",
+                    () if dear => "max_cost",
+                    () => "error",
+                };
+                println!("{}", paid(json!({"error": format!("{e:#}"), "exit_reason": reason, "duration_ms": ms})));
             }
             ui.say(&ui.red(&format!("{e:#}")));
-            Ok(if late { LIMIT } else { 1 })
+            Ok(if late || dear { LIMIT } else { 1 })
         }
     }
 }
@@ -162,7 +182,7 @@ fn no(what: &str, e: Refused) -> anyhow::Error {
     anyhow::anyhow!("{what}: {e}")
 }
 
-async fn run(app: &mut App, args: Args, stop: &Stop) -> anyhow::Result<Done> {
+async fn run(app: &mut App, args: Args, stop: &Stop, metered: &Metered) -> anyhow::Result<Done> {
     let ui = app.ui;
     let dir = match &args.opts.cwd {
         Some(c) => c.clone(),
@@ -189,6 +209,16 @@ async fn run(app: &mut App, args: Args, stop: &Stop) -> anyhow::Result<Done> {
         bail!("{} changes nothing that can be read as text: there is nothing to review", pull.url);
     }
     let mut crew = crate::session::reads::crew(app, &args.opts).await?;
+    let meter = crew.gateway.meter.clone();
+    if let Some(limit) = args.max_cost {
+        if let Some(why) = crate::cost::unpriced(&crew.gateway, &crew.model, true) {
+            bail!("{why}");
+        }
+        meter.limit_run(limit);
+    }
+    if let Ok(mut m) = metered.lock() {
+        *m = Some(meter);
+    }
     // As in a session that such text came into: what the markers mean is told, and no older "always" lets a call out.
     ca_agent::instructions::keep_outside_line(&mut crew.system, true);
     crew.policy.outside_text();
@@ -202,14 +232,19 @@ async fn run(app: &mut App, args: Args, stop: &Stop) -> anyhow::Result<Done> {
         pull.title,
         files(diff.files.len())
     )));
-    let cut = Arc::new(AtomicBool::new(false));
-    let told = cut.clone();
+    let (cut, once) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (told, only) = (cut.clone(), once.clone());
+    let step = move |text: &str| {
+        let line: String = visible(text.lines().next().unwrap_or_default()).chars().take(120).collect();
+        ui.say(&ui.dim(&format!("  ↳ {line}")));
+    };
     let hear: Hear = Arc::new(move |heard| match heard {
-        Heard::Step(text) => {
-            let line: String = visible(text.lines().next().unwrap_or_default()).chars().take(120).collect();
-            ui.say(&ui.dim(&format!("  ↳ {line}")));
-        }
+        Heard::Step(text) => step(&text),
         Heard::Given { whole } => told.store(!whole, Ordering::Relaxed),
+        Heard::Unchecked(why) => {
+            only.store(true, Ordering::Relaxed);
+            step(&unchecked(&why));
+        }
         Heard::Began(_) => {}
     });
     let scope = format!("a {} into {}", forge.forge.request(), pull.base);
@@ -219,7 +254,7 @@ async fn run(app: &mut App, args: Args, stop: &Stop) -> anyhow::Result<Done> {
     let known = secrets::Known::here(app);
     let (review, held) = tidied(read, &diff.files, &known);
     let (comments, on) = comments(&review, &diff.files);
-    let unread = unread(&diff, cut.load(Ordering::Relaxed));
+    let unread = unread(&diff, cut.load(Ordering::Relaxed), once.load(Ordering::Relaxed));
     let mut done = Done {
         in_diff: on.iter().map(|o| o.in_diff).collect(),
         files: diff.files.len(),
@@ -369,8 +404,9 @@ fn given(pull: &Pull, diff: &Diff) -> String {
     out
 }
 
-/// What was not read of the request, in words. `cut`: the reviewer was not given all that was read of the forge.
-fn unread(diff: &Diff, cut: bool) -> String {
+/// What was not read of the request, in words. `cut`: the reviewer was not given all that was read of the forge. `once`:
+/// the checker did not go over the findings.
+fn unread(diff: &Diff, cut: bool, once: bool) -> String {
     let without = diff.files.iter().filter(|f| f.hunks.is_empty() && f.was.is_none()).count() + diff.unread;
     let mut said = Vec::new();
     if without > 0 {
@@ -386,6 +422,9 @@ fn unread(diff: &Diff, cut: bool) -> String {
         said.push(
             "The reviewer had no room for all of the changes: the last of them were not given to it.".to_string(),
         );
+    }
+    if once {
+        said.push("The findings were not checked a second time, so one of them may not hold.".to_string());
     }
     said.join(" ")
 }

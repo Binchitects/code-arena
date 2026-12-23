@@ -15,6 +15,7 @@ pub const BEGIN: &str = "--- begin outside content ---";
 pub const END: &str = "--- end outside content ---";
 /// The line before a web page's text in sessions kept by earlier versions.
 const EARLIER_BEGIN: &str = "--- begin web content ---";
+const EARLIER_END: &str = "--- end web content ---";
 
 /// A marker, or what a reader could take for one: other dashes, spacing or case, characters that show nothing put
 /// between its letters, and the words earlier versions used.
@@ -89,6 +90,32 @@ pub fn closed(mut start: String) -> String {
     start
 }
 
+/// A result changed by `f`, each part for itself: what stands before the marked text, that text, and what follows it.
+/// The marker lines stay as they are, so what begins within the text and seems to go on (a key's block with no end)
+/// takes none of them with it.
+pub fn by_part(result: &str, f: impl Fn(&str) -> String) -> String {
+    let found = [BEGIN, EARLIER_BEGIN].iter().find_map(|b| span(result, b));
+    let Some((_, text)) = found else { return f(result) };
+    let (head, rest) = result.split_at(text);
+    // The marker's own line stays out of what `f` reads.
+    let line = head[..head.len() - 1].rfind('\n').map_or(0, |i| i + 1);
+    let end = [END, EARLIER_END].iter().filter_map(|e| rest.rfind(&format!("\n{e}"))).max();
+    let (body, after) = rest.split_at(end.unwrap_or(rest.len()));
+    let (last, tail) = match after.get(1..).and_then(|a| a.find('\n')) {
+        Some(i) => after.split_at(1 + i),
+        None => (after, ""),
+    };
+    let before = &head[..line];
+    let mut out = if before.is_empty() { String::new() } else { f(before) };
+    out.push_str(&head[line..]);
+    out.push_str(&f(body));
+    out.push_str(last);
+    if !tail.is_empty() {
+        out.push_str(&f(tail));
+    }
+    out
+}
+
 /// Where the line `begin` starts in a result, and where the text after it does.
 fn span(result: &str, begin: &str) -> Option<(usize, usize)> {
     result.match_indices(begin).map(|(at, _)| (at, at + begin.len())).find_map(|(at, end)| {
@@ -114,6 +141,25 @@ mod tests {
         assert_eq!(bare(&around), format!("Head.\n{json}\n(Saved image/png as a.png)"));
         assert_eq!(bare("plain"), "plain");
         assert_eq!(bare(&wrap("")), "");
+    }
+
+    #[test]
+    fn each_part_of_a_result_is_changed_for_itself_and_the_marker_lines_stay() {
+        let up = |t: &str| t.to_uppercase();
+        for (result, changed) in [
+            (format!("Head.\n{BEGIN}\na\nb\n{END}\n(tail)"), format!("HEAD.\n{BEGIN}\nA\nB\n{END}\n(TAIL)")),
+            (wrap("a"), format!("{BEGIN}\nA\n{END}")),
+            (wrap(""), wrap("")),
+            // Its end was cut off, or an earlier version marked it.
+            (format!("{BEGIN}\na"), format!("{BEGIN}\nA")),
+            (
+                "--- begin web content ---\na\n--- end web content ---\nb".into(),
+                "--- begin web content ---\nA\n--- end web content ---\nB".into(),
+            ),
+            ("plain".into(), "PLAIN".into()),
+        ] {
+            assert_eq!(by_part(&result, up), changed);
+        }
     }
 
     #[test]

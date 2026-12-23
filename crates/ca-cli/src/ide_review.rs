@@ -322,6 +322,7 @@ async fn review(
             }
         }
         Heard::Step(text) => told(&o, &kk, run, text),
+        Heard::Unchecked(why) => told(&o, &kk, run, ca_agent::reviewer::unchecked(&why)),
         Heard::Given { .. } => {}
     });
     let ended = crate::review_run::review(dir, base, &crew, run, &hear, || lock(&k).stop_asked).await;

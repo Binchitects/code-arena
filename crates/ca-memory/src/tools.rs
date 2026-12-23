@@ -147,7 +147,9 @@ impl Tool for RememberProject {
         {
             return Output::error(e.to_string());
         }
-        if let Err(e) = std::fs::write(&file, after) {
+        let written = std::fs::write(&file, after);
+        ctx.checkpoints.wrote(&file);
+        if let Err(e) = written {
             return Output::error(e.to_string());
         }
         let shown = ctx.workspace.display(&file);
@@ -159,7 +161,9 @@ impl Tool for RememberProject {
             if let Some(index) = crate::typed::refreshed(&self.memory.root.join(project::FOLDER), now.as_deref(), true)
             {
                 ctx.checkpoints.before_write(&main, &ctx.owner);
-                if std::fs::write(&main, index).is_ok() {
+                let written = std::fs::write(&main, index);
+                ctx.checkpoints.wrote(&main);
+                if written.is_ok() {
                     o.wrote.push(main);
                 }
             }
@@ -308,7 +312,9 @@ impl Tool for SkillSave {
             description.replace('\n', " "),
             chrono::Utc::now().format("%Y-%m-%d")
         );
-        if let Err(e) = std::fs::write(&file, body) {
+        let written = std::fs::write(&file, body);
+        ctx.checkpoints.wrote(&file);
+        if let Err(e) = written {
             return Output::error(e.to_string());
         }
         let shown = ctx.workspace.display(&file);

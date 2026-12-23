@@ -287,7 +287,7 @@ fn screen_shown(s: &str) -> &str {
 #[derive(Clone)]
 pub struct Side {
     ws: Arc<ca_workspace::Workspace>,
-    checkpoints: Arc<ca_tools::checkpoints::Checkpoints>,
+    checkpoints: Arc<Mutex<Arc<ca_tools::checkpoints::Checkpoints>>>,
     out: broadcast::Sender<String>,
     terms: Arc<Mutex<HashMap<u64, Term>>>,
     /// `$SHELL`, when it is a path.
@@ -484,7 +484,7 @@ impl Side {
         let backups = data.join("ide-backups").join(name_of(&ws.root().to_string_lossy()));
         Side {
             ws,
-            checkpoints,
+            checkpoints: Arc::new(Mutex::new(checkpoints)),
             out,
             terms: Arc::default(),
             shell,
@@ -509,8 +509,15 @@ impl Side {
 
     /// What the agent's files were before it changed them.
     #[allow(dead_code)] // For the areas that answer from the project's side.
-    pub fn checkpoints(&self) -> &Arc<ca_tools::checkpoints::Checkpoints> {
-        &self.checkpoints
+    pub fn checkpoints(&self) -> Arc<ca_tools::checkpoints::Checkpoints> {
+        self.checkpoints.lock().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    /// Another session of the same folder is worked in: the agent's changes shown are that session's.
+    pub fn follow(&self, checkpoints: Arc<ca_tools::checkpoints::Checkpoints>) {
+        if let Ok(mut c) = self.checkpoints.lock() {
+            *c = checkpoints;
+        }
     }
 
     /// The real path a page's path names: relative to the project, inside it. A whole path names a file in a folder
@@ -1163,7 +1170,7 @@ impl Side {
         });
     }
 
-    /// The files the agent changed in this run: each as it was before and as it is now (text only).
+    /// The files the agent changed in this session: each as it was before and as it is now (text only).
     fn changes(&self) -> Value {
         let text = |b: Option<Vec<u8>>| -> Option<String> {
             let b = b?;
@@ -1173,7 +1180,7 @@ impl Side {
             String::from_utf8(b).ok()
         };
         let files: Vec<Value> = self
-            .checkpoints
+            .checkpoints()
             .originals()
             .into_iter()
             .filter(|(p, _)| p.starts_with(self.ws.root()))
@@ -1191,24 +1198,24 @@ impl Side {
     /// The agent's changes to a file accepted (none named: every file's), a part of them accepted (its `text` the
     /// file is compared with from now on), or reverted; answered with the changes as they are then, carrying the path
     /// asked about, and for a revert the file's stat and its folder listed again. Only a file the agent wrote in this
-    /// run is touched.
+    /// session is touched.
     fn review_change(&self, m: &Value) {
         let path = m["path"].as_str().unwrap_or("");
         let kind = m["type"].as_str().unwrap_or("");
         let written = (!path.is_empty())
-            .then(|| self.checkpoints.originals().into_iter().map(|(p, _)| p).find(|p| self.shown(p) == path))
+            .then(|| self.checkpoints().written().into_iter().find(|p| self.shown(p) == path))
             .flatten();
         let mut error: Option<String> = None;
         let mut reverted = false;
         match (kind, &written) {
-            ("changes_accept", _) if path.is_empty() => self.checkpoints.accept_all(),
+            ("changes_accept", _) if path.is_empty() => self.checkpoints().accept_all(),
             ("changes_accept", Some(p)) => {
-                self.checkpoints.accept(p);
+                self.checkpoints().accept(p);
             }
             ("changes_accept_text", Some(p)) => {
-                self.checkpoints.set_original(p, Some(m["text"].as_str().unwrap_or("").as_bytes().to_vec()));
+                self.checkpoints().set_original(p, Some(m["text"].as_str().unwrap_or("").as_bytes().to_vec()));
             }
-            ("changes_revert", Some(p)) => match self.checkpoints.revert(p) {
+            ("changes_revert", Some(p)) => match self.checkpoints().revert(p) {
                 Some(r) if r.failed.is_empty() => reverted = true,
                 Some(r) => error = r.failed.into_iter().next().map(|(_, e)| e),
                 None => error = Some("the agent did not change it".into()),

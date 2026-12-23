@@ -236,6 +236,23 @@ pub struct Thought {
     pub cut_short: bool,
 }
 
+/// A currency's label as the session says it, of eight characters at most; empty: a cost from before one was said, which
+/// is a dollar's. Held in place, so that what a turn used stays a value that is copied.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Currency([Option<char>; 8]);
+
+impl Currency {
+    pub fn of(v: &Value) -> Currency {
+        let mut label = v.as_str().unwrap_or("").chars();
+        Currency(std::array::from_fn(|_| label.next()))
+    }
+
+    pub fn label(&self) -> String {
+        let label: String = self.0.iter().flatten().collect();
+        if label.is_empty() { "$".into() } else { label }
+    }
+}
+
 /// What a turn used: the tokens read (and how many of them from the cache) and written, how long it took (of which
 /// the calls ran `tools_ms` and the person was waited for `wait_ms`; the rest was the model's: none of either when
 /// the parts were not measured, as in the terminal), and its cost when it is known.
@@ -248,6 +265,9 @@ pub struct Usage {
     pub tools_ms: Option<u64>,
     pub wait_ms: Option<u64>,
     pub cost: Option<f64>,
+    /// The cost's currency, and whether some of it is an estimate.
+    pub currency: Currency,
+    pub cost_approx: bool,
     /// The speed of the model's calls, where they measured it (sessions from before have none): the wait for the
     /// first token (by call), tokens a second, the thinking's time and tokens, and what the speed was measured over.
     pub first_ms: Option<u64>,
@@ -271,6 +291,8 @@ impl Usage {
             tools_ms: v["tools_ms"].as_u64(),
             wait_ms: v["wait_ms"].as_u64(),
             cost: v["cost"].as_f64(),
+            currency: Currency::of(&v["currency"]),
+            cost_approx: v["cost_approx"] == true,
             first_ms: v["first_ms"].as_u64(),
             tok_s: v["tok_s"].as_f64(),
             think_ms: v["think_ms"].as_u64(),
@@ -474,6 +496,7 @@ pub fn summary(tools: &[Tool]) -> String {
         "code_search",
         "code_symbol",
         "code_outline",
+        "code_nav",
     ]);
     if searched > 0 {
         parts.push(format!("searched {}", plural(searched, "once", "times")));
@@ -505,6 +528,7 @@ pub fn summary(tools: &[Tool]) -> String {
         "code_search",
         "code_symbol",
         "code_outline",
+        "code_nav",
         "run_shell",
         "edit_file",
         "write_file",

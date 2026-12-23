@@ -225,6 +225,27 @@ async fn a_review_whose_model_is_gone_is_read_whole_by_the_sessions() {
 }
 
 #[tokio::test]
+async fn a_review_that_reaches_a_cost_limit_ends_there_and_its_model_is_not_taken_for_one_that_is_away() {
+    let d = tempfile::tempdir().expect("temp");
+    let (server, seen) = models(&[("small", vec![Ok(call(1, "list_dir", json!({"path": "."})))])]).await;
+    let session = Window::new(Some(32_768), None, Some(80), 25);
+    let mut a = agent(&server, d.path(), file_tools(), session, Mode::Ask, "sys");
+    routed(&mut a, json!({"review": {"model": "small"}}));
+    let prices = json!({"models": {"small": {"input": 1000, "output": 1000}, "m": {"input": 1000, "output": 1000}}});
+    a.gateway.meter.set_prices(ca_llm::money::Prices::parse(&prices).0);
+    a.gateway.meter.limit_run(ca_llm::money::Money::parse("0.000001").expect("an amount"));
+    let hear: Hear = Arc::new(|h| {
+        if let reviewer::Heard::Step(s) = h {
+            assert!(!s.contains("could not review"), "{s}");
+        }
+    });
+    let e = reviewer::passes(&crew_of(&a).without_team(), 1, &hear, "it", "+ a", || false).await.expect_err("no money");
+    assert!(e.contains("cost limit"), "{e}");
+    assert_eq!(asked(&seen), ["small"]);
+    assert!(!a.gateway.resting("small"));
+}
+
+#[tokio::test]
 async fn a_helpers_fallback_answers_for_whatever_failed_and_the_model_away_is_not_asked_at_each_step() {
     for refusal in [401, 503] {
         let d = tempfile::tempdir().expect("temp");

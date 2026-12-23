@@ -112,6 +112,16 @@ pub enum Ended<'a> {
     Failed(&'a str),
 }
 
+impl<'a> Ended<'a> {
+    /// A turn that ended by itself. One that a limit in money cut short is no fix to commit and offer.
+    pub fn of(o: &'a ca_agent::TurnOutcome) -> Ended<'a> {
+        match &o.cost_limit {
+            Some(why) => Ended::Failed(why),
+            None => Ended::Done(&o.wrote),
+        }
+    }
+}
+
 /// What failed, as the agent is told it.
 #[derive(Debug, Clone)]
 struct Failure {

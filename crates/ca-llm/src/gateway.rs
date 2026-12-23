@@ -40,6 +40,14 @@ pub enum LlmError {
     /// that time may cure, said as it is.
     #[error("{0}")]
     Away(String),
+    /// A limit in money is reached: nothing more is asked under it.
+    #[error("{0}")]
+    Cost(String),
+    /// The model has no price, and there is a limit in money it could not be held to.
+    #[error(
+        "{0} has no price in models.prices, so it is not asked while there is a cost limit: give its input and output price there"
+    )]
+    Unpriced(String),
 }
 
 impl LlmError {
@@ -152,6 +160,8 @@ pub struct Gateway {
     /// What this gateway's requests used, added up as each is answered: set for work whose tokens someone counts (a
     /// review), shared by every clone made after.
     pub tally: Option<std::sync::Arc<std::sync::Mutex<crate::types::Tally>>>,
+    /// What its requests cost and may cost, shared by every clone: a session's sub-agents and side requests count too.
+    pub meter: crate::money::Meter,
     /// Arena's models held, and why (a Farzan project still to be chosen): shared by every clone, a sub-agent's too.
     held: std::sync::Arc<std::sync::RwLock<Option<String>>>,
     /// A temperature and a seed asked of every model (benchmark mode); none by default, and then no request changes.
@@ -195,6 +205,7 @@ impl Gateway {
             arena_thinking: None,
             known: Default::default(),
             tally: None,
+            meter: Default::default(),
             held: Default::default(),
             sampling: None,
             reached: Default::default(),
@@ -578,6 +589,7 @@ impl Gateway {
         let brief = self.asks_briefly(request);
         let mut chain = vec![request.model.clone()];
         chain.extend(request.fallback.iter().cloned());
+        self.keep_priced(&mut chain, own, sink)?;
         let mut asked = request.clone();
         let mut at = 0;
         // A preference that lately did not answer is not asked again yet.
@@ -597,6 +609,8 @@ impl Gateway {
             let mut watched = Shown { sink: &mut *sink, any: false };
             let mut failed = match self.complete_one(&asked, &mut watched).await {
                 Ok(c) => return Ok(c),
+                // No other model may be asked past a limit in money.
+                Err(f) if matches!(f.error, LlmError::Cost(_)) => return Err(f.error),
                 Err(f) => f,
             };
             self.learn_window(&model, &failed.error);
@@ -639,6 +653,30 @@ impl Gateway {
                 own_failed = Some(failed.error);
             }
         }
+    }
+
+    /// Under a limit in money, the models with no price are taken out of those a request may be asked of (said once
+    /// each): the request's own is asked where none is left, and with no price for it either, none is.
+    fn keep_priced(&self, chain: &mut Vec<String>, own: &str, sink: &mut dyn Sink) -> Result<(), LlmError> {
+        if !self.meter.limited() {
+            return Ok(());
+        }
+        let first = chain[0].clone();
+        chain.retain(|m| {
+            let priced = self.meter.has_price(m);
+            if !priced && let Some(said) = self.meter.passed_over(m) {
+                // A request on the side shows nothing: it is said once its turn is kept.
+                if sink.keeps() { sink.notice(&said) } else { self.meter.say_later(said) }
+            }
+            priced
+        });
+        if chain.is_empty() {
+            if !self.meter.has_price(own) {
+                return Err(LlmError::Unpriced(first));
+            }
+            chain.push(own.to_string());
+        }
+        Ok(())
     }
 
     /// Whether a request's model is only a preference: one that does not answer is not waited for. What is asked on the
@@ -726,8 +764,25 @@ impl Gateway {
         let mut last_said: Option<tokio::time::Instant> = None;
         let began = std::time::Instant::now();
         loop {
+            // Looked at before each try: what others of the session spent meanwhile counts too.
+            if let Some(why) = self.meter.is_spent() {
+                return Err(Failed { error: LlmError::Cost(why), another: Another::No });
+            }
+            if !self.meter.may_use(&request.model) {
+                return Err(Failed { error: LlmError::Unpriced(request.model.clone()), another: Another::Yes });
+            }
             let tried = std::time::Instant::now();
-            match self.stream_once(&url, &auth, &body, &names, sink).await {
+            let mut open = self.meter.open(request);
+            let answered = self.stream_once(&url, &auth, &body, &names, sink, &mut open).await;
+            match &answered {
+                Ok((c, ..)) => open.answered(&c.usage, &c.message, c.finish),
+                // Refused, or failed before any of the answer came: nothing to pay for.
+                Err(Attempt::Retry { .. } | Attempt::Busy { .. } | Attempt::Http { .. }) => open.not_taken(),
+                Err(Attempt::Fail(LlmError::Refused(_))) if open.written == 0 => open.not_taken(),
+                Err(Attempt::Fail(_)) => {}
+            }
+            drop(open);
+            match answered {
                 Err(Attempt::Busy { message, .. }) if brief => {
                     return Err(Failed { error: LlmError::Away(message), another: Another::No });
                 }
@@ -953,6 +1008,7 @@ impl Gateway {
         body: &Value,
         names: &[String],
         sink: &mut dyn Sink,
+        open: &mut crate::money::Open<'_>,
     ) -> Result<(Completion, Said, Option<Duration>, Option<Duration>), Attempt> {
         let url = url.to_string();
         let r = self.http.post(&url).json(body);
@@ -1027,6 +1083,7 @@ impl Gateway {
                     break;
                 }
                 Some(Err(e)) => {
+                    open.broke_off();
                     return Err(Attempt::retry(format!("the stream broke before it began ({})", ca_net::explain(&e))));
                 }
             };
@@ -1036,6 +1093,10 @@ impl Gateway {
                     Some(a) => answer.take_anthropic(a, &data, sink),
                     None => answer.take(&data, sink),
                 };
+                // A stream of the other kind keeps its calls apart until it ends.
+                let calls = anth.as_ref().map_or(0, AnthropicStream::written)
+                    + answer.calls.iter().map(|c| c.arguments.len()).sum::<usize>();
+                open.wrote(&answer.text, &answer.reasoning, calls);
                 if answer.reasoning.len() > thought_before {
                     let now = std::time::Instant::now();
                     think = Some((think.map_or(now, |(s, _)| s), now));
@@ -1049,7 +1110,12 @@ impl Gateway {
                     // An overload or a server's failure said in the stream, or an event garbled, before any of the
                     // answer: tried again as a failed request is. After some of it, it ends the request as a failure
                     // that time may cure ([`LlmError::Away`]): a run that goes on asks again.
-                    Err(LlmError::Away(m)) if !shown => return Err(Attempt::retry(m)),
+                    Err(LlmError::Away(m)) if !shown => {
+                        if open.written > 0 {
+                            open.broke_off();
+                        }
+                        return Err(Attempt::retry(m));
+                    }
                     Err(e) => return Err(Attempt::Fail(e)),
                 }
                 // Anthropic's tool call counts for the time alone: a stream broken inside one is still tried again.
@@ -3300,6 +3366,120 @@ mod tests {
         g.router = crate::route::Router::parse(&serde_json::json!({"turn": {"model": "other"}})).expect("routes");
         let req = Request { model: "m".into(), what: Some("turn"), ..Default::default() };
         assert_eq!(g.complete(&req, &mut Quiet).await.expect("plain").message.content, "plain");
+    }
+
+    fn limited(server: &MockServer, priced: &[&str]) -> Gateway {
+        let models: serde_json::Map<String, Value> =
+            priced.iter().map(|m| (m.to_string(), serde_json::json!({"input": 1, "output": 1}))).collect();
+        let g = impatient(server);
+        g.meter.set_prices(crate::money::Prices::parse(&serde_json::json!({"models": models})).0);
+        g.meter.limit_run(crate::money::Money::parse("1").expect("an amount"));
+        g
+    }
+
+    #[tokio::test]
+    async fn under_a_cost_limit_a_fallback_with_no_price_is_not_asked_and_is_named_once() {
+        let server = MockServer::start().await;
+        answers(&server, "down", ResponseTemplate::new(503).set_body_string("model server away"), 2).await;
+        answers(&server, "free", said("never"), 0).await;
+        let g = limited(&server, &["down"]);
+        let mut sink = Collect::default();
+        for _ in 0..2 {
+            let e = g.complete(&falling("down", "free"), &mut sink).await.expect_err("nobody left to ask");
+            assert!(matches!(e, LlmError::Away(_)), "{e}");
+        }
+        let named = sink.notices.iter().filter(|n| n.contains("free has no price in models.prices")).count();
+        assert_eq!(named, 1, "{:?}", sink.notices);
+    }
+
+    #[tokio::test]
+    async fn under_a_cost_limit_a_routes_model_with_no_price_gives_way_to_the_requests_own() {
+        let server = MockServer::start().await;
+        answers(&server, "own", said("mine"), 1).await;
+        answers(&server, "routed", said("never"), 0).await;
+        let g = limited(&server, &["own"]);
+        let mut routed = Request { model: "routed".into(), routed_from: Some("own".into()), ..Default::default() };
+        assert_eq!(g.complete(&routed, &mut Quiet).await.expect("its own").message.content, "mine");
+        // With no price for that either, nobody is asked, and the model is named.
+        routed.routed_from = Some("other".into());
+        let e = g.complete(&routed, &mut Quiet).await.expect_err("no price");
+        assert!(matches!(&e, LlmError::Unpriced(m) if m == "routed"), "{e}");
+        let alone = Request { model: "alone".into(), ..Default::default() };
+        assert!(matches!(g.complete(&alone, &mut Quiet).await, Err(LlmError::Unpriced(m)) if m == "alone"));
+    }
+
+    #[tokio::test]
+    async fn a_model_a_request_on_the_side_passes_over_for_its_price_is_kept_to_be_said() {
+        let server = MockServer::start().await;
+        answers(&server, "own", said("mine"), 2).await;
+        let g = limited(&server, &["own"]);
+        let ask = Request { model: "routed".into(), routed_from: Some("own".into()), ..Default::default() };
+        for _ in 0..2 {
+            g.complete(&ask, &mut Quiet).await.expect("its own");
+        }
+        let unsaid = g.meter.take_unsaid();
+        assert!(unsaid.len() == 1 && unsaid[0].starts_with("routed has no price"), "{unsaid:?}");
+        assert!(g.meter.take_unsaid().is_empty());
+    }
+
+    /// A server that takes each request, begins an event stream, sends `piece` and hangs up in the middle of it.
+    async fn breaks_after(piece: &'static str, times: usize) -> String {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bound");
+        let at = format!("http://{}", listener.local_addr().expect("address"));
+        tokio::spawn(async move {
+            for _ in 0..times {
+                let (mut s, _) = listener.accept().await.expect("asked");
+                let mut got = Vec::new();
+                let mut buf = [0u8; 4096];
+                // The whole request is read first: a socket closed with bytes unread would reset the answer too.
+                loop {
+                    let n = s.read(&mut buf).await.expect("read");
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got).to_ascii_lowercase();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                    let len = head.split("content-length: ").nth(1).and_then(|l| l.split("\r\n").next()?.parse().ok());
+                    if n == 0 || body.len() >= len.unwrap_or(0) {
+                        break;
+                    }
+                }
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 100000\r\n\r\n";
+                s.write_all(format!("{head}{piece}").as_bytes()).await.expect("sent");
+                s.shutdown().await.ok();
+            }
+        });
+        at
+    }
+
+    #[tokio::test]
+    async fn a_request_whose_stream_broke_before_it_was_shown_is_paid_for_at_each_try() {
+        let server = MockServer::start().await;
+        let mut g = limited(&server, &["m"]);
+        g.base = breaks_after(": ping\n\n", 20).await;
+        g.retries = 2;
+        let ask = Request { model: "m".into(), messages: vec![Message::user("x".repeat(3500))], ..Default::default() };
+        g.complete(&ask, &mut Quiet).await.expect_err("it never answers");
+        let total = g.meter.total();
+        assert_eq!((total.priced, total.approx, total.money.to_string().as_str()), (3, true, "0.003"));
+    }
+
+    #[tokio::test]
+    async fn past_a_cost_limit_nobody_is_asked_by_any_copy_of_the_gateway() {
+        let server = MockServer::start().await;
+        answers(&server, "m", said("once"), 1).await;
+        let g = limited(&server, &["m"]);
+        g.meter.limit_run(crate::money::Money::parse("0.000001").expect("an amount"));
+        let copy = g.clone();
+        let ask = Request { model: "m".into(), messages: vec![Message::user("hello there")], ..Default::default() };
+        copy.complete(&ask, &mut Quiet).await.expect("the first, which passes the limit");
+        let mut falling = falling("m", "m");
+        falling.brief = true;
+        for r in [&ask, &falling] {
+            let e = g.complete(r, &mut Quiet).await.expect_err("past the limit");
+            assert!(matches!(e, LlmError::Cost(_)) && !e.passes_with_time(), "{e}");
+        }
+        assert!(!g.resting("m"), "the limit says nothing of the model");
+        assert!(g.meter.total().approx, "nobody counted its tokens");
     }
 
     #[tokio::test]

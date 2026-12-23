@@ -81,6 +81,13 @@ elsewhere. A file that is there already is not written over without `--force` (i
 **A session may hold secrets**: a key a command printed, a file the model read. Look through the file before you share
 it. `--trajectory` is another format, for tools: see [benchmarks](benchmarks.md).
 
+## `/share`
+
+For a session kept with a chat in Arena (signed in, `arena.syncChats` on). `/share` says what the chat holds and warns
+that any of it may be a secret; `/share yes` after that sends Arena the messages it lacks, prints the chat's address and
+opens it in your browser. The chat is shared there, with the page's Share button: nothing is shared from here. A session
+kept on this machine only is pointed to `/export`.
+
 ## Rules by path
 
 Markdown files in `.code-arena/rules/`, folders in it included, are rules of the project. Your own go in `rules/` in
@@ -111,3 +118,8 @@ command that touches a file does not bring its rules in, nor does a turn a provi
 
 `/context` lists the rules and which of them the model has read; `code-arena doctor` lists them too, with what is wrong
 in one and which match no file.
+
+## What it costs: `/cost` and a goal's `--cost`
+
+`/cost` says what the session's requests cost by the prices you wrote in `models.prices`, and `/goal TEXT --cost N` ends
+a goal once that much was spent on it. Both, and `--max-cost` for `-p`, are told in [costs.md](costs.md).

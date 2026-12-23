@@ -99,6 +99,13 @@ fn problems(s: &Settings) -> Vec<Value> {
         Err(e) => vec![e],
     };
     all.extend(errors.into_iter().map(|error| json!({"key": schema::ROUTES.key, "file": file, "error": error})));
+    // A price that does not hold leaves its model with none.
+    let file = match s.resolve(&schema::PRICES).1 {
+        Source::User(f) | Source::Project(f) => person_path(&f),
+        _ => String::new(),
+    };
+    let wrong = crate::cost::prices(s).1;
+    all.extend(wrong.into_iter().map(|error| json!({"key": schema::PRICES.key, "file": file, "error": error})));
     all
 }
 

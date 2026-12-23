@@ -1,22 +1,26 @@
 //! Going back to an earlier question, and asking it again: what a face is shown before it goes back, and how the
 //! question is asked once more.
 //!
-//! - `rewind_preview{q}` → `rewind_preview{q, messages, files: [{path, removed}], lost, checkpoint}`: how many
-//!   messages would go, and the files that would be put back (or removed: a turn made them). `checkpoint` is false
-//!   when this run kept nothing of that question's turns (they ran before the IDE was started): the code cannot be
-//!   put back then. `lost` names the files that changed but whose content was not kept (none yet: every file a
-//!   turn writes is kept). A `key` the request carries is said again.
-//! - `rewind{q, what}` and `again{q}` are answered by the driver (it holds the session): after going back it says
+//! - `rewind_preview{q}` → `rewind_preview{q, messages, files: [{path, removed, changed?}], lost, checkpoint}`: how
+//!   many messages would go, and the files that would be put back (or removed: a turn made them). `changed: true` marks
+//!   one changed since the agent wrote it, by the person or a command. `checkpoint` is false when nothing is kept of
+//!   that question's turn (one of more than 50 turns ago, or of a session unused for a month): the code cannot be put
+//!   back then. `lost` names the files whose content is not kept (it may hold secrets, or is too big: such a copy is in
+//!   memory only, for the run that took it). What shell commands changed is not in any of it. A `key` the request
+//!   carries is said again.
+//! - `rewind{q, what, changed?}`: a file changed since the agent wrote it is left as it is unless `changed` is
+//!   `"overwrite"`; `rewind` and `again{q}` are answered by the driver (it holds the session): after going back it says
 //!   `rewound{q, again, code, chat}` (with the request's `key`), so a face knows its words can go back in its box.
 //! - `again{q, text?, files?, length?, model?, thinking?, quote?}`: the question asked again as it was asked (its
 //!   words as typed, its quote and the lines sent with it), or in new words (`text`). `files: false` leaves the files
 //!   as they are; `length` ("shorter", "longer") asks the model for that; `model` and `thinking` are for this answer
 //!   only.
 
+use ca_tools::checkpoints::Changed;
 use serde_json::{Map, Value, json};
 
 use crate::ide_ext::{Sent, Shared, kind, send};
-use crate::session::{Prepared, questions_in};
+use crate::session::{Prepared, Rewound, questions_in};
 
 /// Answers `rewind_preview`. `true`: it was one.
 pub fn asked(sh: &Shared, m: &Value) -> bool {
@@ -35,14 +39,22 @@ pub fn asked(sh: &Shared, m: &Value) -> bool {
             .page(&sh.session, turns.max(1), None)
             .map(|page| shown_count(page.messages.iter().filter(|m| m.seq >= *seq)))
             .unwrap_or(0);
-        let files: Vec<Value> = sh
-            .checkpoints
-            .preview(*seq)
-            .into_iter()
-            .map(|(path, removed)| json!({"path": sh.workspace.display(&path), "removed": removed}))
-            .collect();
+        let (mut files, mut lost) = (Vec::new(), Vec::new());
+        for w in sh.checkpoints.would(*seq) {
+            let path = sh.workspace.display(&w.path);
+            if w.lost.is_some() {
+                lost.push(path);
+                continue;
+            }
+            let mut file = json!({"path": path, "removed": w.removed});
+            if w.changed {
+                file["changed"] = json!(true);
+            }
+            files.push(file);
+        }
         reply["messages"] = json!(shown);
         reply["files"] = json!(files);
+        reply["lost"] = json!(lost);
         reply["checkpoint"] = json!(sh.checkpoints.has(*seq));
     }
     if let Some(key) = m.get("key").filter(|k| k.is_string() || k.is_number()) {
@@ -79,6 +91,56 @@ pub fn asked_as(p: &Prepared, q: usize) -> Option<(String, Value, Vec<String>)> 
     let message = page.messages.into_iter().find(|m| m.seq == seq)?.message;
     let details = store.details(&p.session, seq).ok()?.remove(&seq).unwrap_or(Value::Null);
     Some((message.content, details, message.images))
+}
+
+/// How `/rewind` is said, when it was said otherwise.
+pub const USAGE: &str = "Say /rewind N, or /rewind N code or /rewind N chat for one of them; keep or overwrite after it says what becomes of files changed since the agent wrote them.";
+
+/// The words after `/rewind N`: what goes back (`both` when it is not said), and `keep` or `overwrite` when said.
+/// `None` for any other word.
+pub fn words<'a>(given: impl Iterator<Item = &'a str>) -> Option<(&'static str, Option<&'static str>)> {
+    let (mut what, mut changed) = (None, None);
+    for w in given {
+        let (place, word) = match w {
+            "code" => (&mut what, "code"),
+            "chat" => (&mut what, "chat"),
+            "both" => (&mut what, "both"),
+            "keep" => (&mut changed, "keep"),
+            "overwrite" => (&mut changed, "overwrite"),
+            _ => return None,
+        };
+        if place.replace(word).is_some() {
+            return None;
+        }
+    }
+    Some((what.unwrap_or("both"), changed))
+}
+
+/// What becomes of a file changed since the agent wrote it: left as it is unless the message says otherwise, so that a
+/// face that knows nothing of it never loses the person's work.
+pub fn changed(m: &Value) -> Changed {
+    if m["changed"] == "overwrite" { Changed::PutBack } else { Changed::Keep }
+}
+
+/// What was done with the files, in the words the thread shows.
+pub fn files_said(r: &Rewound) -> Vec<String> {
+    let mut said = Vec::new();
+    if !r.put_back.is_empty() {
+        said.push(format!("Put back {}.", r.put_back.join(", ")));
+    }
+    if !r.removed.is_empty() {
+        said.push(format!("Removed {} (a turn made it).", r.removed.join(", ")));
+    }
+    if !r.kept.is_empty() {
+        said.push(format!("Left as now, changed since the agent wrote them: {}.", r.kept.join(", ")));
+    }
+    if !r.failed.is_empty() {
+        said.push(format!("Could not put back: {}.", r.failed.join("; ")));
+    }
+    if r.code {
+        said.push("What commands changed is not put back.".into());
+    }
+    said
 }
 
 /// What a face is told after going back to before question `q`.
@@ -226,6 +288,29 @@ mod tests {
         assert_eq!(for_once(&m), (Some("big".into()), Some(ca_llm::Thinking::Level("high".into()))));
         assert_eq!(for_once(&json!({"type": "again", "q": 1})), (None, None));
         assert_eq!(for_once(&json!({"type": "send", "model": "big"})), (None, None));
+    }
+
+    #[test]
+    fn a_file_changed_since_is_left_unless_the_message_says_otherwise_and_the_thread_says_which() {
+        assert_eq!(changed(&json!({"type": "rewind", "q": 1, "what": "both"})), Changed::Keep);
+        assert_eq!(changed(&json!({"type": "rewind", "q": 1, "changed": "keep"})), Changed::Keep);
+        assert_eq!(changed(&json!({"type": "rewind", "q": 1, "changed": "overwrite"})), Changed::PutBack);
+        let mut r = Rewound {
+            code: true,
+            chat: true,
+            text: "q".into(),
+            put_back: vec!["a.rs".into()],
+            removed: vec![],
+            kept: vec!["b.rs".into()],
+            failed: vec![],
+        };
+        let said = files_said(&r).join(" ");
+        assert_eq!(
+            said,
+            "Put back a.rs. Left as now, changed since the agent wrote them: b.rs. What commands changed is not put back."
+        );
+        (r.code, r.put_back, r.kept) = (false, vec![], vec![]);
+        assert!(files_said(&r).is_empty());
     }
 
     #[test]

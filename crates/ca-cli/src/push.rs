@@ -59,7 +59,11 @@ impl What {
     /// How a turn that ended well is told: a goal met is done, whatever its last turn's words were.
     pub fn of_turn(o: &ca_agent::TurnOutcome, goals: &ca_agent::goal::Goals) -> What {
         let met = goals.current.as_ref().is_some_and(|g| g.status == ca_agent::goal::MET);
-        if !met && (o.blocked || o.unfinished.is_some()) { What::Unfinished } else { What::Done }
+        if !met && (o.blocked || o.unfinished.is_some() || o.cost_limit.is_some()) {
+            What::Unfinished
+        } else {
+            What::Done
+        }
     }
 
     /// How a `-p` run that ended with this code is told; none for one that was asked to stop.

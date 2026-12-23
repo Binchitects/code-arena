@@ -132,6 +132,7 @@ pub async fn crew(app: &mut App, o: &Opts) -> anyhow::Result<Crew> {
         ui.say(&ui.yellow(s));
     }
     let ctx = Context::new(Arc::new(ws), None, Duration::from_secs(60));
+    ctx.secrets.set(app.settings.bool(&schema::HIDE_SECRETS));
     Ok(Crew {
         gateway,
         model,

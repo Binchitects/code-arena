@@ -562,20 +562,7 @@ pub fn secret_name(path: &str) -> bool {
         || file.contains("credential")
 }
 
-/// Whether a file's text holds what looks like a key: a private key's block, or a token of a kind known by how it
-/// starts.
-pub fn secret_text(text: &str) -> bool {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(concat!(
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-            r"|\b(?:sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}",
-            r"|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})"
-        ))
-        .unwrap_or_else(|e| panic!("secret pattern: {e}"))
-    });
-    re.is_match(text)
-}
+pub use crate::secrets::named::secret_text;
 
 /// A Markdown heading: its level as its depth, its words, as `heading`.
 fn heading(line: &str) -> Option<(usize, String, &'static str)> {

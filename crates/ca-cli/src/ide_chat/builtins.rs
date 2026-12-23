@@ -11,7 +11,7 @@
 //! | `/fork [N]` | `session_fork{before_q?}`, as the Sessions view sends it |
 //! | `/compact [WORDS]` | the driver's `compact{instructions?}` |
 //! | `/rate up\|down [REASON] [words]`, `/rate clear` | the driver's `rate` of the last answer |
-//! | `/rewind N [code\|chat]` | the driver's `rewind{q, what}`; `/rewind` alone lists the questions |
+//! | `/rewind N [code\|chat] [keep\|overwrite]` | the driver's `rewind{q, what, changed?}`; `/rewind` alone lists the questions |
 //! | `/pr [BASE] …`, `/pr yes\|no` | `ide_pr`'s `pr_start`, `pr_answer` (a command or skill of one's own named `pr` goes before it) |
 //! | `/pr watch [N]`, `/pr stop` | `ide_pr_watch`'s `pr_watch_start`, and both areas' stop |
 //! | `/clear`, `/new` | `ide_sessions`'s |
@@ -75,6 +75,7 @@ pub const BUILTINS: &[Builtin] = &[
     b("/sandbox", "Show what commands in the sandbox may do"),
     b("/rewind", "Show your questions; /rewind N goes back to before question N"),
     b("/export", "Write this session as Markdown, or as HTML by the name's ending; it may hold secrets"),
+    b("/share", "Open this session's chat in Arena, to share it from there; it may hold secrets"),
     b("/search", "Find earlier sessions in this folder that said these words"),
     b("/commands", "Show your own and the project's commands, sub-agents and skills"),
     b("/skills", "Show the skills; import or export one"),
@@ -180,15 +181,12 @@ pub fn route(line: &str) -> Route {
         "/rewind" => {
             let mut words = rest.split_whitespace();
             let q = words.next().map(|w| w.trim_start_matches('#')).and_then(|w| w.parse::<u64>().ok());
-            let what = match words.next() {
-                None => Some("both"),
-                Some("code") => Some("code"),
-                Some("chat") => Some("chat"),
-                Some(_) => None,
-            };
-            match (q, what, words.next()) {
-                (Some(q), Some(what), None) => Route::Post(json!({"type": "rewind", "q": q, "what": what})),
-                (Some(_), _, _) => Route::Say("Say /rewind N, or /rewind N code or /rewind N chat for one of them."),
+            match (q, super::rewind::words(words)) {
+                (Some(q), Some((what, None))) => Route::Post(json!({"type": "rewind", "q": q, "what": what})),
+                (Some(q), Some((what, Some(changed)))) => {
+                    Route::Post(json!({"type": "rewind", "q": q, "what": what, "changed": changed}))
+                }
+                (Some(_), None) => Route::Say(super::rewind::USAGE),
                 _ => Route::Text,
             }
         }
@@ -598,6 +596,14 @@ mod tests {
         assert_eq!(route("/fork x"), Route::Text, "the terminal's words say what is wrong");
         assert_eq!(route("/rewind 2 code"), Route::Post(json!({"type": "rewind", "q": 2, "what": "code"})));
         assert_eq!(route("/rewind 2"), Route::Post(json!({"type": "rewind", "q": 2, "what": "both"})));
+        assert_eq!(
+            route("/rewind 2 overwrite"),
+            Route::Post(json!({"type": "rewind", "q": 2, "what": "both", "changed": "overwrite"}))
+        );
+        assert_eq!(
+            route("/rewind 2 code keep"),
+            Route::Post(json!({"type": "rewind", "q": 2, "what": "code", "changed": "keep"}))
+        );
         assert_eq!(route("/rewind"), Route::Text);
         assert!(matches!(route("/rewind 2 files"), Route::Say(_)), "neither the code nor the chat");
         assert_eq!(route("/rate down wrong"), Route::Post(json!({"type": "rate", "up": false, "reason": "wrong"})));

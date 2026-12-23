@@ -19,6 +19,9 @@ impl crate::Agent {
         let Some((kind, own_model)) = app_model(&model) else {
             return Err(TurnError::App(format!("{model} names no app")));
         };
+        if self.gateway.meter.limited() {
+            return Err(TurnError::App(crate::cost::app_refused(kind.product())));
+        }
         // Watched from before the mode is read for the turn, so that no change is missed while the app starts.
         let mut modes = self.policy.live().map(|l| l.watch());
         let settings = TurnSettings {
@@ -137,7 +140,7 @@ impl crate::Agent {
                         continue;
                     }
                     let Some(tool) = tools.get(&id) else { continue };
-                    let o = Output { text, is_error, wrote: wrote.clone(), whole: None };
+                    let o = Output { text: self.ctx.secrets.hide(text), is_error, wrote: wrote.clone(), whole: None };
                     events.tool_end(&call_of(tool), &o, std::time::Duration::ZERO);
                     for w in wrote {
                         if !out.wrote.contains(&w) {

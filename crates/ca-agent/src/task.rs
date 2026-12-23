@@ -847,9 +847,14 @@ impl TaskTool {
         if let Err(TurnError::Llm(e)) = &result
             && second
             && !review
+            // Past a limit in money the session's own model may not be asked either.
+            && !matches!(e, ca_llm::LlmError::Cost(_))
         {
             events.notice(&format!("{} could not go on ({e}): {} takes over.", sub.model, crew.model));
-            sub.gateway.rest(&sub.model);
+            // One with no price under a limit in money did answer: it is asked again once the limit is gone.
+            if !matches!(e, ca_llm::LlmError::Unpriced(_)) {
+                sub.gateway.rest(&sub.model);
+            }
             let mut gateway = crew.gateway.clone();
             gateway.router.for_helper(None);
             gateway.agent = sub.gateway.agent.take();
@@ -913,6 +918,10 @@ impl TaskTool {
                     crew.keep_turns_refused(&result, &sub);
                 }
             }
+        }
+        // Cut short by the cost limit: what it had said so far is no report.
+        if let Ok(TurnOutcome { cost_limit: Some(why), .. }) = &result {
+            result = Err(TurnError::Llm(ca_llm::LlmError::Cost(why.clone())));
         }
         events.flush();
         match &result {
