@@ -44,8 +44,8 @@ fn shown(all: &[Left]) -> String {
     for l in all {
         out.push_str(&format!(
             "{}\n  of {}: {}\n",
-            plain(&l.tree.display().to_string()),
-            plain(&l.root.display().to_string()),
+            plain(&crate::overview::shown(&l.tree.to_string_lossy())),
+            plain(&crate::overview::shown(&l.root.to_string_lossy())),
             plain(&l.what)
         ));
         if l.at_work {

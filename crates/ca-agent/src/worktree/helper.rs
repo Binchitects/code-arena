@@ -97,6 +97,12 @@ fn moved(text: &str, from: &Path, to: &Path) -> String {
     out + rest
 }
 
+/// [`moved`], on Windows also for the paths written with slashes, as git and its bash have them.
+fn moved_all(text: &str, from: &Path, to: &Path) -> String {
+    let text = moved(text, from, to);
+    if cfg!(windows) { moved(&text, Path::new(&git::shown(from)), Path::new(&git::shown(to))) } else { text }
+}
+
 /// A tool whose place is the session's, not the worktree: its virtual machines' and browser's files, the memory and the
 /// backlog. It runs as it would in the folder.
 struct AtHome {
@@ -189,7 +195,7 @@ impl Own {
         hooks.cwd = hooks_in;
         sub.hooks = Arc::new(hooks);
         for text in [&mut sub.system, &mut *prompt] {
-            *text = moved(text, &crate::code_mode::plain(root.clone()), top);
+            *text = moved_all(text, &crate::code_mode::plain(root.clone()), top);
         }
         sub.system.push_str(&format!(
             "\n\n# Your worktree\n\nYou work in a git worktree of your own, {}: a copy of the folder as it is now. Name files by paths relative to it. What git ignores (built files, installed packages) is not in it{}. When you end, the files you changed are put back into the folder: do not copy them yourself, and commit nothing.",
@@ -249,7 +255,7 @@ impl Own {
 
 /// `text`'s paths in a worktree at `top` that was put back, as those of the folder.
 pub fn as_the_folders(text: &str, top: &Path, root: &Path) -> String {
-    moved(text, top, &crate::code_mode::plain(root.to_path_buf()))
+    moved_all(text, top, &crate::code_mode::plain(root.to_path_buf()))
 }
 
 fn moved_path(p: &Path, root: &Path, top: &Path) -> PathBuf {
@@ -332,6 +338,12 @@ mod tests {
         );
         assert_eq!(m("/mnt/home/me/proj"), "/mnt/home/me/proj");
         assert_eq!(m("`/home/me/proj`/home/me/proj"), "`/c/wt-1/proj`/c/wt-1/proj");
+        assert_eq!(moved_all("In /home/me/proj/a", from, to), "In /c/wt-1/proj/a");
+        #[cfg(windows)]
+        assert_eq!(
+            moved_all(r"C:\me\proj\a.rs and C:/me/proj/b.rs", Path::new(r"C:\me\proj"), Path::new(r"C:\c\wt-1\proj")),
+            r"C:\c\wt-1\proj\a.rs and C:/c/wt-1/proj/b.rs"
+        );
         assert_eq!(moved("/ is /a", Path::new("/"), to), "/ is /a", "a folder that short is in every path");
     }
 }

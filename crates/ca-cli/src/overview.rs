@@ -319,7 +319,7 @@ pub fn command(app: &crate::app::App, a: &Args) -> anyhow::Result<i32> {
 }
 
 /// A folder as it is shown, and as a command is given it.
-fn shown(folder: &str) -> String {
+pub fn shown(folder: &str) -> String {
     let path = crate::ide_files::person_path(Path::new(folder));
     if cfg!(windows) { path.replace('\\', "/") } else { path }
 }
