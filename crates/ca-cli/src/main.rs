@@ -119,6 +119,7 @@ mod share;
 mod stats;
 mod statusline;
 mod stream_json;
+mod telemetry;
 mod trackers;
 mod ui;
 mod undo_store;
@@ -539,6 +540,7 @@ fn main() {
             }
         }
     });
+    telemetry::finish();
     // A browser the agent opened, and a stdio MCP server, is in a process group of its own: ended here, as exit drops
     // nothing.
     ca_tools::browser::kill_all();
@@ -661,6 +663,12 @@ fn end_on_hang_up() {
 async fn go(cli: Cli) -> anyhow::Result<i32> {
     let mut app = app::App::load(None)?;
     bench::set(cli.benchmark);
+    // Before a kept run's own process goes its way below: that one takes the turns. Its parent has said why not.
+    if let Err(why) = telemetry::start(&app.settings, app.ca())
+        && cli.kept_run.is_none()
+    {
+        app.ui.say(&app.ui.yellow(&format!("No numbers are exported: {why}.")));
+    }
     if let Some(dir) = cli.kept_run.as_deref().filter(|_| cli.command.is_none()) {
         return keep_going::child(&mut app, dir).await;
     }

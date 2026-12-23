@@ -10,6 +10,7 @@
 //! - `tools.sandbox`, `tools.sandboxNetwork`, `tools.sandboxHosts`, `tools.sandboxWritable`, `tools.codeSafe`: the
 //!   sandbox's settings.
 //! - `tools.hideSecrets`: whether secrets in a tool's output are hidden.
+//! - `telemetry.otlp`: there at all (`{}`), nobody's numbers are exported; an address in it is not used.
 //! - `mcp.allowedServers`: the names of the MCP servers that may start (the person's own and a plugin's). The key
 //!   being there at all is the list: `[]` allows none. Arena's and Core Intel's own tools are not in it.
 //!
@@ -47,6 +48,7 @@ pub const LOCKABLE: &[&str] = &[
     "tools.sandboxWritable",
     "tools.codeSafe",
     "tools.hideSecrets",
+    "telemetry.otlp",
     MCP_ALLOWED,
 ];
 

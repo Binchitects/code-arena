@@ -37,6 +37,7 @@ pub mod sweep;
 pub mod task;
 pub mod team;
 pub mod tool_settings;
+pub mod tool_watch;
 mod turn;
 pub mod validate;
 pub mod verify;
