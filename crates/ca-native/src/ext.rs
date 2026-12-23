@@ -227,6 +227,7 @@ pub const MODULES: &[Module] = &[
     module!(security_review),
     module!(sessions),
     module!(sessions_arena),
+    module!(sessions_overview),
     module!(settings),
     module!(settings::editor),
     module!(skills_view),

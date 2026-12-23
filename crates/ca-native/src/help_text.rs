@@ -254,7 +254,9 @@ branch, its own commit box and changes, folding on its row; a git command asks w
         "Sessions",
         "sessions-and-the-models-window",
         "This folder's conversations with the agent, newest first. Click one to carry it on; **New session** starts \
-another. They are the same as in the terminal: code-arena chat --resume opens them too.",
+another. They are the same as in the terminal: code-arena chat --resume opens them too. **All Folders** lists the sessions of \
+every folder with what each does (working, waiting for you, interrupted, idle) and what it cost; a click opens one in a \
+window of its own. In a terminal, code-arena sessions prints that list.",
     ),
     part(
         "editor",

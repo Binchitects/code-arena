@@ -5,7 +5,7 @@
 //! rated up and down, and Fork while the pointer is over it. A click takes the session up; while an answer is
 //! written the rows are dimmed and say why instead. A box at the top searches the words of the folder's sessions (a
 //! click on a message found takes its session up). The foot says the folder, its branch and the version. Bars stand
-//! in for the rows until the list comes.
+//! in for the rows until the list comes. All Folders, beside This Folder over the box, is `sessions_overview.rs`.
 //!
 //! New Session (the view's title, the chat's More menu, `/clear` and `/new` in the input), Fork Session and Fork
 //! from a Question… are commands. The session's side is the driver's `ide_sessions.rs`.
@@ -19,8 +19,8 @@ use floem::peniko::Color;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_rw_signal};
 use floem::style::CursorStyle;
 use floem::views::{
-    Decorators, VirtualDirection, VirtualItemSize, container, empty, h_stack, label, scroll, text_input, v_stack,
-    virtual_stack,
+    Decorators, VirtualDirection, VirtualItemSize, container, dyn_container, empty, h_stack, label, scroll, text_input,
+    v_stack, virtual_stack,
 };
 use serde_json::{Value, json};
 
@@ -311,8 +311,21 @@ fn beat(ui: Ui) {
     crate::anim::after(ui, 6, move || beat(ui));
 }
 
-/// The view's own content.
+/// The view's own content: this folder's sessions, or those of every folder.
 pub fn view(ui: Ui, send: Send) -> floem::AnyView {
+    let all = ui.state::<crate::sessions_overview::Overview>().on;
+    let body = dyn_container(
+        move || all.get(),
+        move |all| {
+            if all { crate::sessions_overview::view(ui, send.clone()) } else { folder_view(ui, send.clone()) }
+        },
+    )
+    .style(|s| s.width_full().flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0));
+    v_stack((crate::sessions_overview::tabs(ui), body)).style(|s| s.size_full().min_height(0.0)).into_any()
+}
+
+/// This folder's sessions.
+fn folder_view(ui: Ui, send: Send) -> floem::AnyView {
     let (t, st) = (ui.colors, state(ui));
     if st.list.with_untracked(Option::is_none) {
         send(json!({"type": "sessions"}));
