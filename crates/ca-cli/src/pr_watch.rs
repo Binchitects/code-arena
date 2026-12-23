@@ -199,6 +199,14 @@ pub fn is_failure(message: &str) -> bool {
     message.starts_with(BEGINS)
 }
 
+/// Whether the turn of this message is one that fixes such a failure, or goes on with one that was cut off.
+pub fn is_of_a_failure(p: &Prepared, message: &str) -> bool {
+    is_failure(message)
+        || p.store.lock().is_ok_and(|s| {
+            crate::session::cut_off::request_of(&s, &p.session, message).is_some_and(|of| is_failure(&of))
+        })
+}
+
 /// A session's message as a person is shown it: a failure without the lines that mark its log, which are the model's.
 pub fn shown(message: &str) -> std::borrow::Cow<'_, str> {
     if is_failure(message) { untrusted::bare(message) } else { message.into() }
@@ -366,6 +374,10 @@ const NOT_BY_ITSELF: &[&str] = &[
 /// What the agent is told of one that would have run unasked.
 const HELD: &str = "nothing is sent from here while a failed check is being fixed: end your answer once the fix is \
 made, and the person is asked before it is pushed";
+
+/// The same in a turn that goes on with a fix that was cut off, which no watch follows any more.
+const HELD_STILL: &str = "nothing is sent from here while a failed check is being fixed: end your answer once the \
+fix is made, and say that it is not pushed";
 
 impl Desk {
     fn held(&self) -> MutexGuard<'_, St> {
@@ -563,6 +575,11 @@ impl Desk {
     pub async fn before(&self, p: &mut Prepared, message: &str) {
         let given = matches!(&self.held().at, At::Given(_, m) if m == message);
         if !given {
+            // The watch ended with the program, and what the turn may do by itself has not changed.
+            if is_of_a_failure(p, message) {
+                p.agent.policy.only_asked(NOT_BY_ITSELF, HELD_STILL);
+                p.agent.policy.outside_text();
+            }
             return;
         }
         let head = commits::git(p.agent.ctx.workspace.root(), &["rev-parse", "HEAD"], None).await.unwrap_or_default();

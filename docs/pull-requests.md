@@ -97,6 +97,8 @@ It never answers a comment. While the fix is made, the agent's own `git push`, a
 a pull request through `gh` or `glab` (their `api` command too) or `code-arena review --post`, are refused where they
 would run unasked, whatever would let them: the mode (also one chosen in the middle of the fix), a rule, an "always" or
 a hook. That reads the commands as the other rules do; it is no wall against a script or a server's tool that pushes.
+A fix that was cut off because Code Arena closed is held to the same when you go on with it (`/continue`), though the watch
+has ended then and pushes nothing: `/pr watch` begins it again.
 
 Where nobody can answer (`-p`, a schedule) nothing is waited for: it says that it needs an open chat and ends with exit
 code 1. In an editor connected through `code-arena acp` it does nothing, as `/pr` itself.

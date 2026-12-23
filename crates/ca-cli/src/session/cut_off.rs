@@ -93,8 +93,30 @@ pub async fn words(p: &Prepared) -> String {
     said(&unanswered(&agent.history, agent.tools.iter().chain(&agent.deferred)), &left)
 }
 
+/// How the note begins that a turn is gone on with.
+const BEGINS: &str = "(Code Arena: the turn before this was cut off";
+
+/// How many turns that were each cut off and gone on with are looked through for the request they are of.
+const CHAIN: i64 = 20;
+
+/// The request that a turn which begins with `message` goes on with: the one of the turn that was cut off, or, where
+/// that went on with another, that one's. None: it goes on with none. It reads the store only for such a message.
+pub fn request_of(store: &Store, session: &str, message: &str) -> Option<String> {
+    if !message.contains(BEGINS) {
+        return None;
+    }
+    let all = store.page(session, CHAIN, None).ok()?.messages;
+    let details = store.details(session, all.first()?.seq).ok()?;
+    // A turn's request is the one that keeps how the turn ended.
+    all.into_iter()
+        .rev()
+        .filter(|m| m.message.role == Role::User && details.get(&m.seq).is_some_and(|d| !d["ended"].is_null()))
+        .map(|m| m.message.content)
+        .find(|c| !c.contains(BEGINS))
+}
+
 fn said(calls: &[String], left: &[String]) -> String {
-    let mut s = String::from("(Code Arena: the turn before this was cut off: the program ended while it ran. ");
+    let mut s = format!("{BEGINS}: the program ended while it ran. ");
     if calls.is_empty() {
         s.push_str("Every call it made has its result above.");
     } else {
@@ -201,6 +223,24 @@ mod tests {
         super::super::mark_turn(&store, &id, next, &json!(super::super::OPEN));
         super::super::end_turn(&store, &id, super::super::Ended::Stopped);
         assert!(!last_turn_was(&store, &id), "the person stopped the one after it");
+    }
+
+    #[test]
+    fn a_turn_gone_on_with_is_told_by_the_request_it_began_with_through_every_cut() {
+        let store = Store::in_memory().expect("store");
+        let id = store.create("/w", "m", "ask").expect("session");
+        let turn = |text: &str| {
+            let seq = store.append(&id, &Message::user(text), true).expect("kept");
+            super::super::mark_turn(&store, &id, seq, &json!("interrupted"));
+            store.append(&id, &Message::user("(sent while it worked)"), false).expect("kept");
+        };
+        let note = said(&[], &[]);
+        turn("the first");
+        turn("mend it");
+        turn(&note);
+        assert_eq!(request_of(&store, &id, &note).as_deref(), Some("mend it"));
+        assert_eq!(request_of(&store, &id, &format!("A goal.\n\n{note}")).as_deref(), Some("mend it"));
+        assert_eq!(request_of(&store, &id, "go on"), None, "the person's own words are a turn of their own");
     }
 
     #[test]

@@ -20,15 +20,25 @@ impl Drop for Kill {
     }
 }
 
-/// A model whose first answer never comes, and which then says the same each time.
+/// What the session is asked while a pull request is watched and a check of it failed.
+const FIX: &str = "(Code Arena) A check of pull request 7 failed: \"test\". Fix it.";
+
+/// A model whose first answer never comes, and which then says the same each time. Told to fix a check, it pushes first.
 struct Model(AtomicUsize);
 
 impl Respond for Model {
-    fn respond(&self, _r: &Request) -> ResponseTemplate {
-        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+    fn respond(&self, r: &Request) -> ResponseTemplate {
+        let n = self.0.fetch_add(1, Ordering::SeqCst);
+        if n == 0 {
             return ResponseTemplate::new(200).set_delay(Duration::from_secs(600));
         }
-        let event = json!({"choices": [{"delta": {"content": "Went-on."}, "finish_reason": "stop"}]});
+        let event = if n == 1 && String::from_utf8_lossy(&r.body).contains("(Code Arena) A check of") {
+            let push = json!({"command": "git push"}).to_string();
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "p1", "function":
+                {"name": "run_shell", "arguments": push}}]}, "finish_reason": "tool_calls"}]})
+        } else {
+            json!({"choices": [{"delta": {"content": "Went-on."}, "finish_reason": "stop"}]})
+        };
         ResponseTemplate::new(200)
             .insert_header("content-type", "text/event-stream")
             .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
@@ -68,7 +78,7 @@ impl Place {
     }
 
     /// A session whose only turn was killed as the model was to answer, and its id.
-    async fn cut_off() -> (Place, String) {
+    async fn cut_off(task: &str) -> (Place, String) {
         let home = tempfile::tempdir().expect("home");
         let config = home.path().join("config");
         std::fs::create_dir_all(&config).expect("config");
@@ -83,7 +93,7 @@ impl Place {
             .await;
         let p = Place { home, folder: tempfile::tempdir().expect("folder"), gateway };
         let mut first = p.command();
-        first.args(["-p", "tidy up the shed", "--output", "stream-json", "-C"]).arg(p.folder.path());
+        first.args(["-p", task, "--output", "stream-json", "-C"]).arg(p.folder.path());
         let mut run = Kill(first.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("starts"));
         let mut lines = BufReader::new(run.0.stdout.take().expect("stdout")).lines();
         let session = loop {
@@ -150,7 +160,7 @@ impl Chat {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_terminal_chat_offers_to_go_on_and_does_when_asked() {
-    let (p, session) = Place::cut_off().await;
+    let (p, session) = Place::cut_off("tidy up the shed").await;
     let mut chat = Chat::start(&p, &session);
     chat.until("the offer", |s| s.contains("/continue goes on with it"));
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -164,14 +174,13 @@ async fn the_terminal_chat_offers_to_go_on_and_does_when_asked() {
     chat.pty.stop();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_editors_driver_offers_to_go_on_and_does_when_asked() {
-    let (p, session) = Place::cut_off().await;
+/// The editors' driver on the session, and what it says.
+fn driver(p: &Place, session: &str, mode: &str) -> (Kill, std::process::ChildStdin, std::sync::mpsc::Receiver<Value>) {
     let mut ide = p.command();
-    ide.args(["ide", "--stdio", "--client", "vscode", "--resume", &session, "-C"]).arg(p.folder.path());
+    ide.env("CODE_ARENA_MODE", mode);
+    ide.args(["ide", "--stdio", "--client", "vscode", "--resume", session, "-C"]).arg(p.folder.path());
     let mut ide = ide.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("starts");
     let (mut say, out) = (ide.stdin.take().expect("stdin"), ide.stdout.take().expect("stdout"));
-    let _ide = Kill(ide);
     let (tx, rx) = std::sync::mpsc::channel::<Value>();
     std::thread::spawn(move || {
         for l in BufReader::new(out).lines().map_while(Result::ok) {
@@ -180,28 +189,56 @@ async fn the_editors_driver_offers_to_go_on_and_does_when_asked() {
             }
         }
     });
-    let until = |what: &str, is: &dyn Fn(&Value) -> bool| loop {
-        let v = rx.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|_| panic!("no {what}"));
-        if is(&v) {
-            return v;
-        }
-    };
     let ours = json!({"type": "remote_hello", "protocol": 2, "version": env!("CARGO_PKG_VERSION"),
         "client": "vscode", "can": []});
     writeln!(say, "{ours}").expect("said");
     writeln!(say, "{}", json!({"type": "hello"})).expect("said");
-    until("offer", &|v| v["type"] == "tasks" && v["interrupted"] == true);
+    (Kill(ide), say, rx)
+}
+
+/// The next of what it says that is so.
+fn until(rx: &std::sync::mpsc::Receiver<Value>, what: &str, is: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let v = rx.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|_| panic!("no {what}"));
+        if is(&v) {
+            return v;
+        }
+    }
+}
+
+/// While a failed check is fixed nothing is sent unasked, whatever lets it. The fix that a crash cut off is still one,
+/// though the watch that began it is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fix_of_a_failed_check_that_is_gone_on_with_still_pushes_nothing_by_itself() {
+    let (p, session) = Place::cut_off(FIX).await;
+    let (_ide, mut say, rx) = driver(&p, &session, "yolo");
+    until(&rx, "offer", |v| v["type"] == "tasks" && v["interrupted"] == true);
+    writeln!(say, "{}", json!({"type": "turn_continue"})).expect("said");
+    let by = Instant::now() + Duration::from_secs(60);
+    while p.asked().await.len() < 3 {
+        assert!(Instant::now() < by, "the turn did not go on");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let told = p.asked().await[2].clone();
+    assert!(told.contains("nothing is sent from here while a failed check is being fixed"), "{told}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_editors_driver_offers_to_go_on_and_does_when_asked() {
+    let (p, session) = Place::cut_off("tidy up the shed").await;
+    let (_ide, mut say, rx) = driver(&p, &session, "ask");
+    until(&rx, "offer", |v| v["type"] == "tasks" && v["interrupted"] == true);
     assert_eq!(p.asked().await.len(), 1, "nothing goes on unasked");
     writeln!(say, "{}", json!({"type": "turn_continue"})).expect("said");
-    until("end of the offer", &|v| v["type"] == "tasks" && v["interrupted"].is_null());
+    until(&rx, "end of the offer", |v| v["type"] == "tasks" && v["interrupted"].is_null());
     let by = Instant::now() + Duration::from_secs(60);
     while p.asked().await.len() < 2 {
         assert!(Instant::now() < by, "the turn did not go on");
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
     assert!(p.asked().await[1].contains("was cut off"));
-    until("end of the turn", &|v| v["type"] == "state" && v["running"] == false || v["type"] == "turn_end");
+    until(&rx, "end of the turn", |v| v["type"] == "state" && v["running"] == false || v["type"] == "turn_end");
     writeln!(say, "{}", json!({"type": "turn_continue"})).expect("said");
-    let v = until("refusal", &|v| v["type"] == "turn_continue");
+    let v = until(&rx, "refusal", |v| v["type"] == "turn_continue");
     assert!(v["error"].as_str().is_some_and(|e| e.contains("Nothing to go on with")), "{v}");
 }
