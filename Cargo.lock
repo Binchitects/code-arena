@@ -684,6 +684,7 @@ dependencies = [
  "bincode",
  "ca-core",
  "ca-llm",
+ "ca-net",
  "ca-pty",
  "ca-workspace",
  "chrono",

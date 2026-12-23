@@ -11,6 +11,7 @@ pub mod cost;
 pub mod critic;
 pub mod goal;
 pub mod hooks;
+mod hosts;
 pub mod instructions;
 pub mod keep_plan;
 pub mod library;

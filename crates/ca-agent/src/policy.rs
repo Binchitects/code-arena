@@ -2587,6 +2587,7 @@ mod tests {
         let sandbox = |network| ca_tools::sandbox::Sandbox {
             kind: ca_tools::sandbox::Kind::SandboxExec,
             network,
+            hosts: None,
             writable: vec![],
             hidden: vec![],
         };

@@ -866,6 +866,7 @@ mod tests {
         session.sandbox = Some(Arc::new(ca_tools::sandbox::Sandbox {
             kind: ca_tools::sandbox::Kind::SandboxExec,
             network: false,
+            hosts: None,
             writable: vec![PathBuf::from("/project")],
             hidden: vec![],
         }));

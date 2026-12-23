@@ -761,6 +761,16 @@ pub static SANDBOX_NETWORK: Setting = Setting {
     section: "Sandbox",
 };
 
+pub static SANDBOX_HOSTS: Setting = Setting {
+    key: "tools.sandboxHosts",
+    kind: Kind::StringList,
+    default: "[]",
+    description: "The only hosts commands in the sandbox may reach, over HTTP and HTTPS through a small proxy of Code Arena's: example.com, *.example.com (every name under it), example.com:8443, or an address or network such as 10.1.0.0/16 (private addresses are refused unless listed as such). Empty: no such limit. none: no host at all. It needs the sandbox (Linux, macOS); on Windows it has no effect. A project's settings may only narrow it.",
+    scope: Scope::Project,
+    env: None,
+    section: "Sandbox",
+};
+
 pub static SANDBOX_WRITABLE: Setting = Setting {
     key: "tools.sandboxWritable",
     kind: Kind::StringList,
@@ -1006,6 +1016,7 @@ pub static ALL: &[&Setting] = &[
     &STATUS_LINE,
     &SANDBOX,
     &SANDBOX_NETWORK,
+    &SANDBOX_HOSTS,
     &SANDBOX_WRITABLE,
     &HIDE_SECRETS,
     &CODE_SAFE,

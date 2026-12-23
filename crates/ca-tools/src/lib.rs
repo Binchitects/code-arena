@@ -12,6 +12,7 @@ mod edit;
 mod files;
 pub mod formatters;
 pub mod git;
+pub mod hosts;
 pub mod jobs;
 pub(crate) mod outline;
 pub mod plan;

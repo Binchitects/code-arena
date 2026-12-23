@@ -113,6 +113,7 @@ mod run;
 mod schedules;
 mod servers;
 mod session;
+mod session_hosts;
 mod session_tools;
 mod share;
 mod stats;
@@ -504,6 +505,10 @@ fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == ide_media::native::CHILD) {
         std::process::exit(ide_media::native::child(&args[1..]));
+    }
+    // This program run again inside a command's sandbox, as its way to the hosts the person listed.
+    if args.first().is_some_and(|a| a == ca_tools::hosts::RELAY) {
+        std::process::exit(ca_tools::hosts::relay(&args[1..]));
     }
     // `--version` also says how this Code Arena was installed (a package manager, the script, cargo ...).
     if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {

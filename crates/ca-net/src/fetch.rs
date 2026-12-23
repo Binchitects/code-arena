@@ -172,6 +172,11 @@ pub(crate) fn proxy_hosts() -> Vec<String> {
     )
 }
 
+/// Whether this program goes to the web through a proxy of the system's.
+pub fn proxied() -> bool {
+    !proxy_hosts().is_empty()
+}
+
 /// The hosts of proxy values (`host:port`, or an address with its scheme).
 fn hosts_of(values: impl Iterator<Item = String>) -> Vec<String> {
     values

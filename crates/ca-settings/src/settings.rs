@@ -240,6 +240,12 @@ impl Settings {
             return None;
         }
         if let Some(why) = s.refuses(&value) {
+            if s.key == schema::SANDBOX_HOSTS.key {
+                // Its default is no limit at all, which is the last thing meant by who wrote one ("github.com" with no
+                // list round it): like an entry that does not read, it lets nothing through.
+                self.say(file, layer, key, format!("{why} Until it is, commands reach no host."));
+                return Some(Value::from(vec![ca_core::hosts::NONE]));
+            }
             self.say(file, layer, key, format!("{why} Its default holds."));
             return None;
         }
@@ -427,6 +433,14 @@ fn merge_project(setting: &Setting, user: Option<Value>, project: Value) -> Valu
             _ => project,
         };
     }
+    if setting.key == schema::SANDBOX_HOSTS.key {
+        // The hosts commands may reach: a project may take some away, never add one.
+        let list = |v: Option<&Value>| -> Vec<String> {
+            let all = v.and_then(Value::as_array).into_iter().flatten();
+            all.filter_map(|h| h.as_str().map(str::to_string)).collect()
+        };
+        return Value::from(ca_core::hosts::narrow(&list(user.as_ref()), &list(Some(&project))));
+    }
     if setting.key == schema::TOOL_SETTINGS.key {
         // Read level by level, the project's only for what it may say (ca_agent::tool_settings).
         return user.unwrap_or_else(|| setting.default_value());
@@ -582,6 +596,30 @@ mod tests {
         assert!(s.bool(&CODE_SAFE), "a project cannot turn safe mode off");
         assert!(s.problems.iter().any(|p| p.key == "tools.codeSafe"), "{:?}", s.problems);
         assert!(s.problems.iter().any(|p| p.key == "tools.codeCpuSeconds"), "{:?}", s.problems);
+    }
+
+    #[test]
+    fn a_projects_hosts_only_narrow_the_persons() {
+        let read = |user: &str, project: &str| {
+            let (_d, u, p) = files(user, project);
+            Settings::load(&u, Some(&p), Env::default()).strings(&crate::schema::SANDBOX_HOSTS)
+        };
+        let person = r#"{"tools.sandboxHosts": ["*.example.com", "a.test"]}"#;
+        assert_eq!(read(person, r#"{"tools.sandboxHosts": ["api.example.com", "evil.test"]}"#), ["api.example.com"]);
+        assert_eq!(read(person, r#"{"tools.sandboxHosts": ["evil.test"]}"#), ["none"]);
+        assert_eq!(read(person, r#"{"tools.sandboxHosts": []}"#), ["*.example.com", "a.test"]);
+        assert_eq!(read("{}", r#"{"tools.sandboxHosts": ["a.test"]}"#), ["a.test"]);
+        assert!(read("{}", "{}").is_empty());
+    }
+
+    #[test]
+    fn hosts_that_are_no_list_shut_the_network_and_do_not_open_it() {
+        for wrong in [r#""github.com""#, r#"["github.com", 5]"#, "true"] {
+            let (_d, u, p) = files(&format!(r#"{{"tools.sandboxHosts": {wrong}}}"#), "{}");
+            let s = Settings::load(&u, Some(&p), Env::default());
+            assert_eq!(s.strings(&crate::schema::SANDBOX_HOSTS), ["none"], "{wrong}");
+            assert!(s.problems.iter().any(|p| p.key == "tools.sandboxHosts" && p.message.contains("no host")));
+        }
     }
 
     #[test]
