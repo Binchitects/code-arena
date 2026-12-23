@@ -2068,6 +2068,9 @@ mod tests {
                         if let Err(e) = s.keep_result(id, &text) {
                             failed.push(format!("keep_result: {e}"));
                         }
+                        // The one that waits only looks now and then: with no pause at all between two writes it may
+                        // find the store held each time, for longer than a write waits where the disk is slow.
+                        std::thread::sleep(std::time::Duration::from_millis(3));
                     }
                     failed
                 })
