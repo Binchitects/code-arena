@@ -84,6 +84,7 @@ mod instance;
 mod log;
 mod loops;
 mod mcp_auth;
+mod mcp_serve;
 mod plugins;
 mod pr_watch;
 mod projects;
@@ -338,7 +339,8 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Your MCP servers' sign-ins: login NAME (in your browser; kept in the system's keyring), logout NAME.
+    /// Your MCP servers: login NAME (in your browser; kept in the system's
+    /// keyring), logout NAME; and serve, this program as an MCP server for another agent.
     #[command(subcommand)]
     Mcp(mcp_auth::command::McpCommand),
     /// A pull request (GitLab: a merge request) of this folder's repository, reviewed: read through your own gh or glab,
@@ -731,6 +733,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 serde_json::from_value(app.settings.persons(&ca_settings::schema::PLUGINS)).unwrap_or_default();
             plugins::command(&app.paths.data, &file, &yours, &in_force, &args, &app.persons_agents())
         }
+        Some(Command::Mcp(mcp_auth::command::McpCommand::Serve)) => mcp_serve::run(&app, cli_opts(&cli_common)).await,
         Some(Command::Mcp(c)) => mcp_auth::command::command(&app, c).await,
         Some(Command::Review { pr, post, json, remote, most }) => {
             let opts = session::Opts { interactive: false, ..cli_opts(&cli_common) };

@@ -1,4 +1,4 @@
-//! The lines of `code-arena acp`: JSON-RPC 2.0, one message a line, each way. What comes in is read with a bound on a
+//! The lines of `code-arena acp`, and of `code-arena mcp serve`: JSON-RPC 2.0, one message a line, each way. What comes in is read with a bound on a
 //! line's length and sorted into requests, notices and answers; what goes out is written by a thread of its own, so a
 //! client that reads slowly never holds a turn.
 
@@ -228,6 +228,11 @@ impl Reply {
         if let Some(id) = self.id.take() {
             self.out.say(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
         }
+    }
+
+    /// Nothing is answered: the client took its request back, and waits for no answer.
+    pub fn none(mut self) {
+        self.id = None;
     }
 
     pub fn error(mut self, code: i64, why: &str) {

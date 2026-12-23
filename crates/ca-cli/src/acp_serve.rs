@@ -19,7 +19,7 @@
 
 mod prompt;
 mod says;
-mod wire;
+pub mod wire;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

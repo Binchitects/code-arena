@@ -20,6 +20,10 @@ const WAIT: Duration = Duration::from_secs(600);
 
 #[derive(Subcommand)]
 pub enum McpCommand {
+    /// This program as an MCP server over stdin and stdout, for another agent to give tasks to: they work in the folder
+    /// of -C and nowhere else, in plan mode unless you give --mode (see docs/mcp-serve.md). Give both before or after
+    /// `mcp serve`: a caller can change neither.
+    Serve,
     /// Sign in to one of your MCP servers (mcpServers, over HTTP) in your browser; kept in the system's keyring.
     Login {
         /// The server's name in mcpServers.
@@ -112,10 +116,12 @@ fn told(name: &str, kept: Option<&str>) -> String {
 
 /// `code-arena mcp …`.
 pub async fn command(app: &App, c: McpCommand) -> anyhow::Result<i32> {
-    let (servers, notes) = crate::servers::configured(app, &[], Default::default());
     let name = match &c {
         McpCommand::Login { name, .. } | McpCommand::Logout { name } => name.clone(),
+        // `main` starts it: it needs the options of every session.
+        McpCommand::Serve => bail!("code-arena mcp serve -C FOLDER"),
     };
+    let (servers, notes) = crate::servers::configured(app, &[], Default::default());
     for n in notes.iter().filter(|n| n.contains(&format!("{name:?}"))) {
         eprintln!("{n}");
     }
@@ -143,7 +149,7 @@ pub async fn command(app: &App, c: McpCommand) -> anyhow::Result<i32> {
                 None => bail!("the keyring did not keep the sign-in to {name}: nothing was written anywhere else"),
             }
         }
-        McpCommand::Logout { .. } => println!("{}", signed_out(auth, &name).await?),
+        _ => println!("{}", signed_out(auth, &name).await?),
     }
     Ok(0)
 }
