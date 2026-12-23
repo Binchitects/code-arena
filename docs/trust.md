@@ -134,8 +134,8 @@ A command, a search, a server or a web page can print a key. Private keys and to
 gives are replaced by a marker that names the kind, such as `[secret hidden: GitHub token]`, before the text is shown,
 given to your hooks, kept aside, recorded in the session or sent to the model. This covers `run_shell`, `grep`, commands in the
 background and with no time limit (also while they run, and where a token comes in two pieces), MCP servers and their
-progress messages, `web_fetch`, the browser, `run_code` and the tools its programs call, and every other tool but the
-three below.
+progress messages, `web_fetch`, the browser, `run_code` and the tools its programs call, and every other tool but
+`read_file`.
 
 What is found: the blocks of private keys (PEM, OpenSSH, PGP), tokens of GitHub, GitLab, Slack, AWS (the key's id), Google,
 npm, PyPI, Docker, DigitalOcean, Shopify and Stripe (live keys), keys that begin with `sk-` and a few others known by
@@ -145,9 +145,9 @@ their start, signed tokens (JWT), the value after `Bearer` and `Basic` in a head
 
 - **`read_file` is not altered.** The model writes back what it reads, so a marker there would end in your file. You are
   told once for each file that holds one. A deny rule (`read_file(.env*)`) keeps a file from being read at all.
-- **A marker is never written.** `edit_file`, `write_file`, a command, a program and a server's tool that changes
-  something are refused when their new text holds a marker, before you are asked. A file that holds the marker's words
-  already keeps them.
+- **A marker is never written.** `edit_file`, `write_file`, a command (a virtual machine's too), a program, a server's
+  tool that changes something, a memory and a skill are refused when their new text holds a marker, before you are asked. A file that holds the marker's words
+  already keeps them. A program or a command that puts the marker together from parts is not found out.
 - `tools.hideSecrets` (default `true`) turns the hiding off, from the next output on. It is your own setting: a project's
   settings cannot change it, and an administrator can lock it.
 
