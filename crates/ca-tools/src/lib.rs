@@ -180,6 +180,8 @@ pub struct Context {
     /// What reads a page the person names in a message (`@https://…`); `None` where the web is not read
     /// (`tools.webFetch` off, a benchmark's run).
     pub pages: Option<web::Reader>,
+    /// Where a sub-agent's own git worktree is made; `None`: in the system's folder for temporary files.
+    pub worktrees: Option<std::path::PathBuf>,
     /// Whether secrets in what its calls give are hidden, and which files the person was told hold one.
     pub secrets: Arc<secrets::Secrets>,
 }
@@ -232,6 +234,7 @@ impl Context {
             reads: Arc::default(),
             rules: Arc::default(),
             pages: None,
+            worktrees: None,
             secrets: Arc::default(),
         }
     }
