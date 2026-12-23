@@ -38,7 +38,8 @@ impl Asks {
         }
         // The kind of form is left out: it is the only one an older client knows, and the default of the others.
         let schema = json!({"type": "object", "properties": properties, "required": required});
-        let asked = self.out.ask("elicitation/create", json!({"message": message, "requestedSchema": schema}));
+        let asked = json!({"message": message, "requestedSchema": schema});
+        let asked = self.out.ask_or_take_back("elicitation/create", asked, "notifications/cancelled");
         match tokio::time::timeout(self.wait, asked).await {
             Ok(v) if v["action"].is_string() => Some(v),
             // An error, or no answer in time: the next question would fare no better.
@@ -48,6 +49,17 @@ impl Asks {
             }
         }
     }
+}
+
+/// What would hide or redraw text around it (a control character, one that turns the direction, a space of no width) is
+/// spelled out: the client may show the form in a terminal, and what is said yes to must be what is seen.
+fn spelled(text: &str) -> String {
+    let hides = |c: char| {
+        (c.is_control() && c != '\n' && c != '\t')
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'
+                | '\u{061c}' | '\u{e0000}'..='\u{e007f}')
+    };
+    text.chars().map(|c| if hides(c) { c.escape_unicode().to_string() } else { c.to_string() }).collect()
 }
 
 /// The whole of what is asked about: nothing the person says yes to is cut.
@@ -62,7 +74,7 @@ fn words(q: &Question<'_>) -> String {
     {
         s.push_str(&format!("\n\n{all}"));
     }
-    s
+    spelled(&s)
 }
 
 /// Anything but a plain yes is a no, and there is no "always": a yes is for the one call.
@@ -181,6 +193,9 @@ mod tests {
         let args = json!({"path": "a.txt", "content": "the whole text"});
         let w = words(&question(&args));
         assert!(w.contains("write_file a.txt") && w.contains("the whole text"), "{w}");
+        let args = json!({"command": "x"});
+        let q = Question { tool: "run_shell", subject: "rm -r x\r\u{1b}[2Kls\u{202e}\nls", ..question(&args) };
+        assert!(words(&q).ends_with("run_shell rm -r x\\u{d}\\u{1b}[2Kls\\u{202e}\nls"), "{}", words(&q));
     }
 
     #[tokio::test]
