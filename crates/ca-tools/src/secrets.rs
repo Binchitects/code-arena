@@ -184,7 +184,7 @@ pub fn edit_refused(tool: &str, args: &Value, ctx: &crate::Context) -> Option<St
             marker_refused(&new, "")?;
             let old = match args.get("append").and_then(Value::as_bool) {
                 Some(true) => None,
-                _ => ctx.workspace.resolve(&said(args, "path")).ok().and_then(|p| std::fs::read_to_string(p).ok()),
+                _ => ctx.workspace.resolve(&said(args, "path")).ok().and_then(|p| crate::files::text_now(&p)),
             };
             marker_refused(&new, &old.unwrap_or_default())
         }
@@ -243,6 +243,8 @@ impl Class {
 enum Rule {
     /// It holds a stretch of letters and digits this long that reads as made at random.
     Stretch(usize),
+    /// So, or it is long and mixed all through: one with `-` and `_` of its own may have no such stretch.
+    Long(usize),
     /// Small and capital letters and digits, mixed all through it (a token with `-` and `_` of its own).
     Mixed,
     /// Capitals and digits alone, of many kinds.
@@ -288,15 +290,15 @@ const SHAPES: &[Shape] = &[
     Shape { start: "AIza", kind: GOOGLE, class: Class::Dash, least: 35, most: 35, rule: Rule::Mixed },
     shape("GOCSPX-", GOOGLE, Class::Dash, 24, Rule::Mixed),
     shape("ya29.", GOOGLE, Class::Dots, 40, Rule::Mixed),
-    shape("sk-", API_KEY, Class::Dash, 20, Rule::Stretch(20)),
+    shape("sk-", API_KEY, Class::Dash, 20, Rule::Long(20)),
     shape("sk_live_", API_KEY, Class::Alnum, 20, Rule::Stretch(20)),
     shape("rk_live_", API_KEY, Class::Alnum, 20, Rule::Stretch(20)),
-    shape("whsec_", API_KEY, Class::Alnum, 24, Rule::Stretch(24)),
+    shape("whsec_", API_KEY, Class::Value, 24, Rule::Mixed),
     shape("hf_", ACCESS, Class::Alnum, 30, Rule::Stretch(30)),
     shape("gsk_", API_KEY, Class::Alnum, 40, Rule::Stretch(40)),
     shape("SG.", API_KEY, Class::Dots, 60, Rule::Mixed),
     shape("npm_", ACCESS, Class::Alnum, 36, Rule::Stretch(36)),
-    shape("pypi-", ACCESS, Class::Dash, 60, Rule::Stretch(20)),
+    shape("pypi-", ACCESS, Class::Dash, 60, Rule::Long(20)),
     shape("dop_v1_", ACCESS, Class::Alnum, 64, Rule::Stretch(64)),
     shape("dckr_pat_", ACCESS, Class::Dash, 27, Rule::Mixed),
     shape("shpat_", ACCESS, Class::Alnum, 32, Rule::Stretch(32)),
@@ -471,8 +473,8 @@ fn token(buf: &[u8], i: usize, end: End, runs: &mut Runs) -> Look {
     if open && end == End::More && to - i < HOLD {
         return Look::Wait(Wait::Run(s.class));
     }
-    // A sentence's own dot is not the token's.
-    while to > from && matches!(buf[to - 1], b'.' | b'-') {
+    // A sentence's own dot is not the token's. (A dash is: one made at random may end in it.)
+    while to > from && buf[to - 1] == b'.' {
         to -= 1;
     }
     let run = &buf[from..to];
@@ -498,19 +500,34 @@ impl Rule {
             Rule::Stretch(n) => run.split(|b| !b.is_ascii_alphanumeric()).any(|s| s.len() >= n && random(s, 2, 5)),
             Rule::Mixed => {
                 let plain: Vec<u8> = run.iter().copied().filter(u8::is_ascii_alphanumeric).collect();
-                // Words joined by dashes are a name, however their letters are.
-                let words = run.len() < 40 && run.iter().filter(|b| **b == b'-').count() >= 3;
-                !words && random(&plain, 3, 4) && !made_up(run)
+                // One with no digit by chance: its letters change more often than a name's do.
+                (random(&plain, 3, 4) || random(&plain, 2, 2)) && !made_up(run) && !words(run)
             }
+            Rule::Long(n) => Rule::Stretch(n).holds(run) || (run.len() >= 40 && Rule::Mixed.holds(run)),
             Rule::Capitals => {
                 run.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-                    && run.iter().any(u8::is_ascii_digit)
                     && distinct(run) >= 8
                     && !in_order(run)
                     && !made_up(run)
             }
         }
     }
+}
+
+/// Words joined by signs (`My-Token-For-CI-2024`) are a name, however their letters are: each part is in one kind of
+/// letter, or begins with a capital, or ends in digits.
+fn words(run: &[u8]) -> bool {
+    let mut parts = 0;
+    run.split(|b| !b.is_ascii_alphanumeric()).filter(|p| !p.is_empty()).all(|p| {
+        parts += 1;
+        changes(p) <= 1 + usize::from(p[0].is_ascii_uppercase())
+    }) && parts > 3
+}
+
+/// How often it changes between small letters, capitals and digits.
+fn changes(s: &[u8]) -> usize {
+    let kind = |b: &u8| if b.is_ascii_digit() { 0 } else { 1 + usize::from(b.is_ascii_uppercase()) };
+    s.windows(2).filter(|w| kind(&w[0]) != kind(&w[1])).count()
 }
 
 /// Whether letters and digits read as made at random: `kinds` of small letters, capitals and digits, which change from
@@ -522,9 +539,7 @@ fn random(s: &[u8], kinds: usize, per: usize) -> bool {
 
 /// As [`random`], but for how many different ones there are: for a part of a token.
 fn mixed(s: &[u8], kinds: usize, per: usize) -> bool {
-    let kind = |b: &u8| if b.is_ascii_digit() { 0 } else { 1 + usize::from(b.is_ascii_uppercase()) };
-    let changes = s.windows(2).filter(|w| kind(&w[0]) != kind(&w[1])).count();
-    kinds_of(s) >= kinds && changes * per >= s.len() && !in_order(s) && !made_up(s)
+    kinds_of(s) >= kinds && changes(s) * per >= s.len() && !in_order(s) && !made_up(s)
 }
 
 fn distinct(s: &[u8]) -> usize {
@@ -559,7 +574,7 @@ fn signed(buf: &[u8], i: usize, end: End, runs: &mut Runs) -> Look {
     if more && to - i < HOLD {
         return Look::Wait(Wait::Run(Class::Dots));
     }
-    while to > i && matches!(buf[to - 1], b'.' | b'-') {
+    while to > i && buf[to - 1] == b'.' {
         to -= 1;
     }
     // Its header is short, and only so much of its claim is read: a run with no dot in its place is no such token.
@@ -608,7 +623,7 @@ fn header(buf: &[u8], i: usize, end: End, runs: &mut Runs) -> Look {
         }
         let judged = &run[..run.len().min(JUDGED)];
         let part = open && end == End::Cut && run.len() >= 8 && random(judged, 2, 5);
-        if part || (run.len() >= 20 && Rule::Stretch(16).holds(judged)) {
+        if part || (run.len() >= 20 && Rule::Long(16).holds(judged)) {
             return hit(ACCESS);
         }
     } else if (8..=1024).contains(&run.len())
@@ -700,14 +715,18 @@ fn value(buf: &[u8], i: usize, end: End, runs: &mut Runs) -> Look {
     }
     let run = &buf[from..to];
     // Words in base64 that say themselves it is made up, as a fixture's may be.
-    let words = base64::engine::general_purpose::STANDARD_NO_PAD
+    let made_up_words = base64::engine::general_purpose::STANDARD_NO_PAD
         .decode(judged_text(run))
         .is_ok_and(|w| w.iter().all(|b| (0x20..0x7f).contains(b)) && (made_up(&w) || in_order(&w)));
     let ended =
         open || buf[to].is_ascii_whitespace() || b"\"'`,;)}]&\\|".contains(&buf[to]) || buf[to..].starts_with(b"</");
     let judged = &run[..run.len().min(JUDGED)];
     let mut stretches = judged.split(|b| !b.is_ascii_alphanumeric());
-    if ended && !words && run.len() >= 20 && stretches.any(|s| s.len() >= 16 && random(s, 3, 3)) {
+    let random = stretches.any(|s| s.len() >= 16 && random(s, 3, 3)) || {
+        // A cloud's secret key is 40 characters of base64, whose own signs may leave no such stretch.
+        run.len() == 40 && ends(&"secretaccesskey") && Rule::Mixed.holds(run)
+    };
+    if ended && !made_up_words && run.len() >= 20 && random {
         return Look::Hit(Hit { start: from, end: to, kind: NAMED, open: open.then_some(Class::Value) });
     }
     Look::No
@@ -725,8 +744,10 @@ fn judged_text(run: &[u8]) -> &[u8] {
 fn block(buf: &[u8], i: usize, end: End) -> Look {
     const HEAD: &[u8] = b"-----BEGIN ";
     const FOOT: &[u8] = b"-----END ";
-    /// What may stand between two lines of a body: their leads, or a block's own headers.
+    /// What may stand between two lines of a body: their leads.
     const BETWEEN: usize = 240;
+    /// And before its first, where the block has headers of its own (`Proc-Type: 4,ENCRYPTED`), each with its lead.
+    const HEADERS: usize = 1024;
     let rest = &buf[i..];
     let wait = |w| if end == End::More { Look::Wait(w) } else { Look::No };
     if !rest.starts_with(HEAD) {
@@ -744,7 +765,10 @@ fn block(buf: &[u8], i: usize, end: End) -> Look {
     let most = buf.len().min(body + BLOCK);
     let (mut k, mut last, mut begun, mut between) = (body, body, false, 0);
     let mut foot = None;
-    while k < most && between <= BETWEEN {
+    let near = &buf[body..buf.len().min(body + 2 * BETWEEN)];
+    let before = if near.windows(10).any(|w| w == b"Proc-Type:") { HEADERS } else { BETWEEN };
+    let room = |begun| if begun { BETWEEN } else { before };
+    while k < most && between <= room(begun) {
         let b = buf[k];
         if b == b'-' && buf[k..].starts_with(FOOT) {
             let line = &buf[k + FOOT.len()..buf.len().min(k + FOOT.len() + 64)];
@@ -782,7 +806,7 @@ fn block(buf: &[u8], i: usize, end: End) -> Look {
             between += run.len();
         }
     }
-    let ran_out = k >= buf.len() && between <= BETWEEN && foot.is_none();
+    let ran_out = k >= buf.len() && between <= room(begun) && foot.is_none();
     if ran_out && end == End::More {
         return Look::Wait(Wait::Block);
     }
@@ -844,22 +868,30 @@ impl Stream {
     }
 
     fn settle(&mut self, end: End) -> Vec<u8> {
-        let s = scan(&self.buf, self.at, end);
-        let mut out = Vec::with_capacity(s.settled.saturating_sub(self.at));
+        let mut s = scan(&self.buf, self.at, end);
+        // A token past what is held back: the rest of it is dropped as it comes. A dot or a dash that ends what is
+        // there of it is the token's too, not a sentence's, nor the beginning of a key's block to wait for.
+        let within = s.hits.last().and_then(|h| h.open).filter(|_| end == End::More);
+        let settled = if within.is_some() { self.buf.len() } else { s.settled };
+        if within.is_some() {
+            s.wait = Wait::Nothing;
+            if let Some(h) = s.hits.last_mut() {
+                h.end = settled;
+            }
+        }
+        let mut out = Vec::with_capacity(settled.saturating_sub(self.at));
         let mut at = self.at;
         for h in &s.hits {
             out.extend_from_slice(&self.buf[at..h.start]);
             out.extend_from_slice(marker(h.kind).as_bytes());
             at = h.end;
         }
-        out.extend_from_slice(&self.buf[at..s.settled]);
+        out.extend_from_slice(&self.buf[at..settled]);
         self.wait = s.wait;
-        // A token past what is held back: the rest of it is dropped as it comes. (One that ends in a dot or a dash
-        // was given that; what follows still belongs to it.)
-        self.within = s.hits.last().and_then(|h| h.open).filter(|_| end == End::More && s.settled == self.buf.len());
-        let keep = s.settled.saturating_sub(BACK);
+        self.within = within;
+        let keep = settled.saturating_sub(BACK);
         self.buf.drain(..keep);
-        self.at = s.settled - keep;
+        self.at = settled - keep;
         self.seen = self.buf.len();
         out
     }

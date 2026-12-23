@@ -40,18 +40,22 @@ fn every_shape(seed: u64) -> Vec<(&'static str, String)> {
         (GITHUB, format!("ghp_{}", a(36))),
         (GITHUB, format!("ghs_{}", a(36))),
         (GITHUB, format!("github_pat_{}_{}", a(22), made(59, ANY, seed + 1))),
-        (GITLAB, format!("glpat-{}", a(20))),
+        (GITLAB, format!("glpat-{}", d(20))),
         (SLACK, format!("xoxb-{}-{}-{}", "123456789012", "2109876543210", a(24))),
         (SLACK, format!("xoxp-1234567890-1234567890-1234567890-{}", h(32))),
         (AWS, format!("AKIA{}", made(16, CAPITALS, seed))),
-        (GOOGLE, format!("AIza{}", a(35))),
+        (GOOGLE, format!("AIza{}", d(35))),
         (API_KEY, format!("sk-{}", a(48))),
         (API_KEY, format!("sk-proj-{}", d(120))),
+        (API_KEY, format!("sk-proj-{}", d(48))),
         (API_KEY, format!("sk-or-v1-{}", h(64))),
+        (API_KEY, format!("whsec_{}", made(32, BASE64, seed))),
         (API_KEY, format!("sk_live_{}", a(24))),
         (ACCESS, format!("npm_{}", a(36))),
         (ACCESS, format!("hf_{}", a(34))),
         (ACCESS, format!("dop_v1_{}", h(64))),
+        (ACCESS, format!("dckr_pat_{}", d(27))),
+        (ACCESS, format!("hvs.{}", d(90))),
         (SIGNED, signed_token(seed)),
     ]
 }
@@ -60,7 +64,7 @@ fn every_shape(seed: u64) -> Vec<(&'static str, String)> {
 fn a_token_of_each_known_shape_is_replaced_by_its_kind_and_the_text_around_it_stays() {
     let mut missed = vec![];
     for seed in 1..200 {
-        for (kind, token) in every_shape(seed) {
+        for (shape, (kind, token)) in every_shape(seed).into_iter().enumerate() {
             for (before, after) in [
                 ("", ""),
                 ("key: ", "\n"),
@@ -73,15 +77,18 @@ fn a_token_of_each_known_shape_is_replaced_by_its_kind_and_the_text_around_it_st
             ] {
                 let text = format!("{before}{token}{after}");
                 if hide(&text) != format!("{before}{}{after}", marker(kind)) {
-                    missed.push((kind, seed));
+                    missed.push((shape, kind, seed));
                 }
             }
         }
     }
-    // A token made at random may read as a name, by chance: hardly ever.
+    // A token made at random may read as a name, by chance: hardly ever, whatever its shape is.
     missed.sort_unstable();
     missed.dedup();
-    assert!(missed.len() <= 16, "{} of 3184: {missed:?}", missed.len());
+    for shape in 0..every_shape(1).len() {
+        let of: Vec<_> = missed.iter().filter(|m| m.0 == shape).collect();
+        assert!(of.len() <= 6, "{} of 199: {of:?}", of.len());
+    }
 }
 
 #[test]
@@ -110,6 +117,33 @@ fn a_headers_an_addresses_and_a_named_value_are_hidden_and_their_names_stay() {
         assert_eq!(hide(&text), want);
         assert_eq!(hide(&want), want, "hidden again, it is the same");
     }
+}
+
+#[test]
+fn a_clouds_secret_key_and_a_bearers_token_are_hidden_wherever_their_own_signs_fall() {
+    let mut shown = [0, 0];
+    for seed in 1..400 {
+        let texts = [
+            format!("aws_secret_access_key = {}\n", made(40, BASE64, seed)),
+            format!("Authorization: Bearer {}\n", made(43, ADDRESS, seed)),
+        ];
+        for (n, t) in texts.iter().enumerate() {
+            shown[n] += usize::from(!hide(t).ends_with("]\n"));
+        }
+    }
+    assert!(shown.iter().all(|n| *n <= 4), "{shown:?} of 399");
+}
+
+#[test]
+fn a_key_with_headers_of_its_own_is_hidden_where_a_search_leads_each_line_with_a_long_path() {
+    let mut lines = key(8, 9);
+    let headers =
+        ["Proc-Type: 4,ENCRYPTED".to_string(), format!("DEK-Info: AES-128-CBC,{}", made(32, HEX, 4)), "".into()];
+    lines.splice(1..1, headers);
+    let lead = "/home/ada/projects/the-service/config/environments/production/certificates/server.pem";
+    let text: String = lines.iter().enumerate().map(|(i, l)| format!("{lead}-{i}-{l}\n")).collect();
+    let hid = hide(&text);
+    assert!(!lines[4..].iter().any(|l| hid.contains(l.as_str())), "{hid}");
 }
 
 #[test]
@@ -167,6 +201,8 @@ fn what_only_looks_like_a_secret_is_left_as_it_is() {
         "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(),
         "xoxb-your-token-here-1234567890".into(),
         "glpat-this-is-my-token-2024x".into(),
+        "glpat-My-Token-For-CI-2024-B".into(),
+        "sk-My-Button-With-Icon-2-And-Label-3-In-The-Toolbar-4".into(),
         "glpat-xxxxxxxxxxxxxxxxxxxx".into(),
         "Authorization: Bearer <token>, Authorization: Bearer $TOKEN, Bearer ${process.env.TOKEN1}".into(),
         "-----BEGIN RSA PRIVATE KEY-----\nnot-a-real-one\n-----END RSA PRIVATE KEY-----".into(),
@@ -245,7 +281,7 @@ fn a_secret_cut_in_two_or_in_many_pieces_is_hidden_as_when_it_comes_whole() {
     text.push_str(&format!("API_KEY={}\nmysql://ada:{}@db.internal/x\n", made(40, ANY, 8), made(14, ANY, 5)));
     text.push_str("-----BEGIN PRIVATE KEY----- in words only, then sk- and the end: gh");
     let want = hide(&text).into_owned();
-    assert_eq!(want.matches(OPEN).count(), 32 + 4);
+    assert_eq!(want.matches(OPEN).count(), 2 * every_shape(11).len() + 4);
     for at in 0..=text.len() {
         assert_eq!(in_pieces(&text, [at]), want, "cut at {at}");
     }
@@ -278,6 +314,19 @@ fn a_token_longer_than_what_is_held_back_is_hidden_to_its_end() {
     assert_eq!(hide(&text), "t [secret hidden: signed token] after");
     for n in [100, 4096, 8192] {
         assert_eq!(in_pieces(&text, std::iter::repeat_n(n, text.len() / n)), "t [secret hidden: signed token] after");
+    }
+}
+
+#[test]
+fn a_dash_where_a_long_tokens_part_ends_does_not_let_the_rest_of_it_out() {
+    let start = format!("eyJ{}.eyJ{}", made(30, ANY, 1), made(HOLD, ANY, 2));
+    for sign in ["-", "--", ".", "-."] {
+        let (first, rest) = (format!("t {start}{sign}"), format!("{} after", made(900, ANY, 3)));
+        let mut s = Secrets::default().stream();
+        let mut out = s.push(first.as_bytes());
+        out.extend(s.push(rest.as_bytes()));
+        out.extend(s.finish(false));
+        assert_eq!(String::from_utf8_lossy(&out), "t [secret hidden: signed token] after", "{sign}");
     }
 }
 
@@ -369,4 +418,28 @@ async fn an_edit_that_would_write_a_marker_is_refused_and_the_file_stays() {
     assert!(!EditFile.run(edit, &ctx).await.is_error);
     let plain = serde_json::json!({"path": "b.txt", "content": "[secret hidden: something] else\n"});
     assert!(!WriteFile.run(plain, &ctx).await.is_error);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_marker_written_to_a_pipe_nobody_feeds_is_refused_and_does_not_wait_for_ever() {
+    let (d, ctx) = crate::testing::context();
+    let made = std::process::Command::new("mkfifo").arg(d.path().join("pipe")).status().expect("mkfifo");
+    assert!(made.success());
+    let args = serde_json::json!({"path": "pipe", "content": "K=[secret hidden: API key]\n"});
+    // On a thread of its own: were it to wait, the test would say so rather than wait too.
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tell.send(edit_refused("write_file", &args, &ctx)));
+    let why = told.recv_timeout(std::time::Duration::from_secs(20)).expect("it does not wait");
+    assert!(why.is_some());
+}
+
+#[test]
+fn a_file_in_another_encoding_that_holds_the_markers_words_keeps_them() {
+    let (d, ctx) = crate::testing::context();
+    let words = "It says [secret hidden: API key] there.\n";
+    let bytes: Vec<u8> = [0xff, 0xfe].into_iter().chain(words.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    std::fs::write(d.path().join("w.txt"), bytes).expect("write");
+    let args = serde_json::json!({"path": "w.txt", "content": words});
+    assert_eq!(edit_refused("write_file", &args, &ctx), None);
 }
