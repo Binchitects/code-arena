@@ -209,6 +209,87 @@ async fn problems_are_what_is_published_for_the_files_newest_text() {
     assert_eq!(all.got[0].file, f.root.join("a.rs"));
 }
 
+/// What a server that names no version publishes for a file.
+fn publish(f: &Fake, items: Value) {
+    let uri = file_uri(&f.root.join("a.rs"));
+    let params = json!({"uri": uri, "diagnostics": items});
+    f.watch.server_said(&json!({"method": "textDocument/publishDiagnostics", "params": params}));
+}
+
+fn bad() -> Value {
+    json!([{"severity": 1, "message": "bad", "range": {"start": {"line": 0, "character": 0}}}])
+}
+
+fn ask_problems(f: &Fake, file: Option<PathBuf>) -> tokio::task::JoinHandle<Result<Said<Vec<Problem>>, String>> {
+    let nav = f.nav.clone();
+    tokio::spawn(async move { nav.problems(file.as_deref()).await })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_published_for_an_older_text_is_not_taken_for_the_newest_ones() {
+    let f = fake(LONG);
+    let file = f.root.join("a.rs");
+    let asked = ask_problems(&f, Some(file.clone()));
+    f.next("textDocument/didOpen");
+    publish(&f, bad());
+    assert_eq!(asked.await.expect("joined").expect("answer").got.len(), 1);
+    // Put right on disk (by a command): the old error is of the text before, for the file and for the project.
+    for (of, text) in [(Some(file.clone()), "fn go() {} // right\n"), (None, "fn go() {} // right again\n")] {
+        publish(&f, bad());
+        std::fs::write(&file, text).expect("write");
+        let asked = ask_problems(&f, of);
+        f.next("textDocument/didChange");
+        publish(&f, json!([]));
+        assert_eq!(asked.await.expect("joined").expect("answer").got, [], "{text}");
+    }
+    // One that never looks at the new text is said to be behind, also when it is asked a second time.
+    let quick = Nav::new(f.nav.servers.clone()).waiting(Duration::from_millis(200));
+    publish(&f, bad());
+    std::fs::write(&file, "fn go() {} // and once more\n").expect("write");
+    for _ in 0..2 {
+        let said = quick.problems(Some(&file)).await.expect("answer");
+        assert!(said.got.len() == 1 && said.note.is_some_and(|n| n.contains("newest text yet")));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_published_before_the_window_changed_a_file_is_not_of_what_it_shows() {
+    let f = fake(LONG);
+    let doc = json!({"uri": "file:///a.rs", "version": 1, "text": "fn go() {}\n"});
+    f.window("textDocument/didOpen", json!({"textDocument": doc}));
+    publish(&f, bad());
+    f.window("textDocument/didChange", json!({"textDocument": doc, "contentChanges": [{"text": "fn go() { }\n"}]}));
+    let quick = Nav::new(f.nav.servers.clone()).waiting(Duration::from_millis(200));
+    let said = quick.problems(Some(&f.root.join("a.rs"))).await.expect("answer");
+    assert!(said.note.is_some_and(|n| n.contains("not saved") && n.contains("newest text yet")));
+    publish(&f, json!([]));
+    assert_eq!(quick.problems(Some(&f.root.join("a.rs"))).await.expect("answer").got, []);
+}
+
+#[test]
+fn a_file_the_window_opened_meanwhile_is_never_told_from_the_disk() {
+    let f = fake(LONG);
+    let key = f.watch.key(&f.root.join("a.rs")).expect("inside");
+    assert!(f.watch.tell(&key, "rust", "disk", None).is_some());
+    // The window opens it while the driver reads it from the disk: its own document is closed, and stays so.
+    f.window("textDocument/didOpen", json!({"textDocument": {"uri": key, "version": 1, "text": "shown"}}));
+    f.next("textDocument/didClose");
+    assert!(f.watch.tell(&key, "rust", "disk", None).is_none());
+    assert!(f.sent.try_recv().is_err(), "nothing was sent over the window's text");
+    f.window("textDocument/didClose", json!({"textDocument": {"uri": key}}));
+    assert!(f.watch.tell(&key, "rust", "disk", None).is_some());
+}
+
+#[test]
+fn a_place_of_any_number_is_read() {
+    let f = fake(LONG);
+    let at = json!({"line": u64::MAX, "character": u64::MAX});
+    let far = places(&json!({"uri": "file:///x", "range": {"start": at}}), &f.watch);
+    assert_eq!((far[0].line, far[0].col), (usize::MAX, usize::MAX));
+    assert_eq!(problems(Path::new("/x"), &[json!({"range": {"start": at}})])[0].line, usize::MAX);
+    assert_eq!(places(&json!({"uri": "file:///x", "range": {"start": {"line": -1}}}), &f.watch)[0].line, 1);
+}
+
 #[test]
 fn a_hovers_contents_are_read_in_each_form_the_protocol_has() {
     assert_eq!(words(&json!("plain ")), "plain");

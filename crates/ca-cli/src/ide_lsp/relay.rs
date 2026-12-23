@@ -873,11 +873,20 @@ pub struct Watch {
 struct WatchState {
     /// Counts every publication: what was published before a call began is not its answer.
     seq: u64,
-    /// The documents the window has open: the version last sent, and its text.
-    window: HashMap<String, (i64, Shown)>,
+    window: HashMap<String, InWindow>,
     /// The documents the driver opened, oldest first.
     owned: VecDeque<Owned>,
     published: HashMap<String, Published>,
+}
+
+/// A document the window has open.
+#[derive(Default)]
+struct InWindow {
+    /// The version last sent.
+    version: i64,
+    text: Shown,
+    /// The count of publications when the window last changed it: an earlier one is of another text.
+    since: u64,
 }
 
 /// A document the driver opened in the server.
@@ -885,6 +894,8 @@ struct Owned {
     uri: String,
     /// The version last sent.
     version: i64,
+    /// The count of publications when that was sent.
+    since: u64,
     /// The file as it was when that was read, where it is known.
     stamp: Option<Stamp>,
 }
@@ -964,17 +975,20 @@ impl Watch {
         let mut st = self.state();
         match method {
             "textDocument/didOpen" => {
-                let shown = Shown::new(doc["text"].as_str().unwrap_or(""));
-                st.window.insert(uri.to_string(), (doc["version"].as_i64().unwrap_or(0), shown));
+                let text = Shown::new(doc["text"].as_str().unwrap_or(""));
+                let version = doc["version"].as_i64().unwrap_or(0);
+                st.window.insert(uri.to_string(), InWindow { version, text, since: 0 });
                 if let Some(at) = st.owned.iter().position(|o| o.uri == uri) {
                     st.owned.remove(at);
                     self.close(uri);
                 }
             }
             "textDocument/didChange" => {
+                let since = st.seq;
                 let open = st.window.entry(uri.to_string()).or_default();
-                open.0 = doc["version"].as_i64().unwrap_or(0);
-                open.1.changed(&msg["params"]["contentChanges"]);
+                open.version = doc["version"].as_i64().unwrap_or(0);
+                open.since = since;
+                open.text.changed(&msg["params"]["contentChanges"]);
             }
             "textDocument/didClose" => {
                 st.window.remove(uri);
@@ -1022,11 +1036,12 @@ impl Watch {
         if !self.ready() {
             return None;
         }
-        let told = match self.window_wrote(&key) {
-            Some(told) => told,
-            None => self.tell(&key, language, &text, None),
-        };
-        self.published(&key, told.seq, told.version, tokio::time::Instant::now() + limit).await
+        // The window may open the file between the two looks: it is the window's then.
+        let told = self
+            .window_wrote(&key)
+            .or_else(|| self.tell(&key, language, &text, None))
+            .or_else(|| self.window_wrote(&key))?;
+        self.published(&key, &told, tokio::time::Instant::now() + limit).await.map(|(_, items)| items)
     }
 
     /// The file is open in the window and was written on disk: the server is told that it changed there. None for a
@@ -1043,35 +1058,41 @@ impl Watch {
     }
 
     /// The whole text of a file the window has not open, for the server: opened, or changed where the driver opened it
-    /// before. A file whose `stamp` is the one it was told with is as it was: nothing is sent.
-    pub fn tell(&self, key: &str, language: &str, text: &str, stamp: Option<Stamp>) -> Told {
+    /// before. A file whose `stamp` is the one it was told with is as it was: nothing is sent. None, and nothing sent,
+    /// for a file the window has open (by now: the text was read from the disk meanwhile): a second `didOpen` of it, or
+    /// the disk's text over the window's, would leave the server with another text than the window shows.
+    pub fn tell(&self, key: &str, language: &str, text: &str, stamp: Option<Stamp>) -> Option<Told> {
         let mut st = self.state();
+        if st.window.contains_key(key) {
+            return None;
+        }
         let seq = st.seq;
         let server_uri = self.uris.server_uri(key);
         if let Some(o) = st.owned.iter_mut().find(|o| o.uri == key) {
             if stamp.is_some() && o.stamp == stamp {
-                return Told { seq, version: Some(o.version), fresh: false };
+                return Some(Told { seq: o.since, version: Some(o.version), fresh: false });
             }
             o.version += 1;
+            o.since = seq;
             o.stamp = stamp;
             let version = o.version;
             let params =
                 json!({"textDocument": {"uri": server_uri, "version": version}, "contentChanges": [{"text": text}]});
             let _ = self.to.send(Some(json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": params})));
-            return Told { seq, version: Some(version), fresh: true };
+            return Some(Told { seq, version: Some(version), fresh: true });
         }
         let doc = json!({"uri": server_uri, "languageId": language, "version": 1, "text": text});
         let _ = self
             .to
             .send(Some(json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": doc}})));
-        st.owned.push_back(Owned { uri: key.to_string(), version: 1, stamp });
+        st.owned.push_back(Owned { uri: key.to_string(), version: 1, since: seq, stamp });
         while st.owned.len() > OWNED_MOST {
             if let Some(old) = st.owned.pop_front() {
                 st.published.remove(&old.uri);
                 self.close(&old.uri);
             }
         }
-        Told { seq, version: Some(1), fresh: true }
+        Some(Told { seq, version: Some(1), fresh: true })
     }
 
     /// The driver's documents in the server, each with its file and how that was when it was last read.
@@ -1095,21 +1116,17 @@ impl Watch {
         self.uris.window_path(&self.uris.window_uri(uri))
     }
 
-    /// The version and the text of a document the window has open (the text none where it is not known any more);
+    /// What the server knows of a document the window has open, and its text (none where it is not known any more);
     /// none for one it has not.
-    pub fn open_in_window(&self, key: &str) -> Option<(i64, Option<String>)> {
+    pub fn open_in_window(&self, key: &str) -> Option<(Told, Option<String>)> {
         let mut st = self.state();
-        st.window.get_mut(key).map(|(version, shown)| (*version, shown.text()))
+        let open = st.window.get_mut(key)?;
+        Some((Told { seq: open.since, version: Some(open.version), fresh: false }, open.text.text()))
     }
 
-    /// What is published for a document after `seq` for `version` or a later one, waited for until `until`.
-    pub async fn published(
-        &self,
-        key: &str,
-        seq: u64,
-        version: Option<i64>,
-        until: tokio::time::Instant,
-    ) -> Option<Vec<Value>> {
+    /// What is published for a document after it was told as `told`, waited for until `until`, with its number: a later
+    /// publication's is higher.
+    pub async fn published(&self, key: &str, told: &Told, until: tokio::time::Instant) -> Option<(u64, Vec<Value>)> {
         loop {
             let news = self.news.notified();
             tokio::pin!(news);
@@ -1117,21 +1134,16 @@ impl Watch {
             {
                 let st = self.state();
                 if let Some(p) = st.published.get(key)
-                    && p.seq > seq
-                    && version.is_none_or(|v| p.version.is_none_or(|pv| pv >= v))
+                    && p.seq > told.seq
+                    && told.version.is_none_or(|v| p.version.is_none_or(|pv| pv >= v))
                 {
-                    return Some(p.items.clone());
+                    return Some((p.seq, p.items.clone()));
                 }
             }
             if !self.ready() || tokio::time::timeout_at(until, news).await.is_err() {
                 return None;
             }
         }
-    }
-
-    /// The number of what is published for a document now: a later publication's is higher.
-    pub fn seq_of(&self, key: &str) -> u64 {
-        self.state().published.get(key).map_or(0, |p| p.seq)
     }
 
     /// The server's URI of a document's.

@@ -22,7 +22,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::diagnose::language;
-use super::relay::{MOST_TEXT, Servers, Stamp, Watch};
+use super::relay::{MOST_TEXT, Servers, Stamp, Told, Watch};
 
 /// How long a question may take, all it waits for together.
 pub const WAIT: Duration = Duration::from_secs(5);
@@ -232,19 +232,38 @@ impl Nav {
 }
 
 /// The files the driver opened that changed on disk since (a command of the agent's, another program) are told again:
-/// a server takes an open document's text for the truth, not the disk's.
-async fn refresh(watch: &Watch) {
+/// a server takes an open document's text for the truth, not the disk's. Those told, but for `asked`: the file a
+/// question is about is told by the question itself, which has to know that the server looks at it anew.
+async fn refresh(watch: &Watch, asked: Option<&str>) -> Vec<(String, Told)> {
+    let mut anew = Vec::new();
     for (key, path, was) in watch.owned() {
+        if asked == Some(key.as_str()) {
+            continue;
+        }
         match stamp(&path).await {
             Some(now) if was == Some(now) => {}
             Some(now) => {
-                if let Some(text) = read(&path).await {
-                    watch.tell(&key, &language(&path), &text, Some(now));
+                if let Some(text) = read(&path).await
+                    && let Some(told) = watch.tell(&key, &language(&path), &text, Some(now))
+                {
+                    anew.push((key, told));
                 }
             }
             None => watch.forget(&key),
         }
     }
+    anew
+}
+
+/// What the server published for the text it was told, waited for until `until`. Where it only now looks at the file
+/// and finds nothing, a little longer: some publish an empty list first.
+async fn newest(watch: &Watch, key: &str, told: &Told, until: Instant) -> Option<Vec<Value>> {
+    let (seq, items) = watch.published(key, told, until).await?;
+    if !told.fresh || !items.is_empty() {
+        return Some(items);
+    }
+    let more = watch.published(key, &Told { seq, ..*told }, until.min(Instant::now() + SETTLE)).await;
+    Some(more.map_or(items, |(_, more)| more))
 }
 
 /// A file as it is now, where it is one a server is told of.
@@ -261,34 +280,37 @@ async fn read(path: &Path) -> Option<String> {
 struct Ready {
     /// The text the server has.
     text: String,
-    seq: u64,
-    version: Option<i64>,
-    /// The server was told of it just now.
-    fresh: bool,
+    told: Told,
     /// The window shows another text than the disk has.
     note: Option<String>,
 }
 
 impl At {
     async fn ready(&self, file: &Path) -> Result<Ready, String> {
-        refresh(&self.watch).await;
+        refresh(&self.watch, Some(&self.key)).await;
         // The time of its change is read before its text: a change between the two is seen the next time.
         let now = stamp(file).await.ok_or("the file is too big for a language server, or is gone")?;
         let disk = read(file).await.ok_or("the file is not UTF-8 text")?;
-        if let Some((version, shown)) = self.watch.open_in_window(&self.key) {
-            let same = |t: &str| t.replace("\r\n", "\n") == disk.replace("\r\n", "\n");
-            let note = match &shown {
-                Some(t) if same(t) => None,
-                Some(_) => Some("The window has changes in this file that are not saved: lines are as it shows them."),
-                None => Some("The window may have changes in this file that are not saved, which would move lines."),
-            };
-            let text = shown.unwrap_or(disk);
-            return Ok(Ready { text, seq: 0, version: Some(version), fresh: false, note: note.map(String::from) });
-        }
-        let told = self.watch.tell(&self.key, &self.language, &disk, Some(now));
-        // What was published for this very text before is its answer too.
-        let seq = if told.fresh { told.seq } else { 0 };
-        Ok(Ready { text: disk, seq, version: told.version, fresh: told.fresh, note: None })
+        let told = match self.watch.open_in_window(&self.key) {
+            Some(open) => Err(open),
+            // The window may open it between the two looks: it is the window's then.
+            None => match self.watch.tell(&self.key, &self.language, &disk, Some(now)) {
+                Some(told) => Ok(told),
+                None => Err(self.watch.open_in_window(&self.key).ok_or("the window is opening or closing the file")?),
+            },
+        };
+        let (told, shown) = match told {
+            // What was published for this very text before is its answer too.
+            Ok(told) => return Ok(Ready { text: disk, told, note: None }),
+            Err(open) => open,
+        };
+        let same = |t: &str| t.replace("\r\n", "\n") == disk.replace("\r\n", "\n");
+        let note = match &shown {
+            Some(t) if same(t) => None,
+            Some(_) => Some("The window has changes in this file that are not saved: lines are as it shows them."),
+            None => Some("The window may have changes in this file that are not saved, which would move lines."),
+        };
+        Ok(Ready { text: shown.unwrap_or(disk), told, note: note.map(String::from) })
     }
 
     fn said<T>(&self, got: T, line: Option<usize>, note: Option<String>) -> Said<T> {
@@ -354,21 +376,17 @@ impl Navigator for Nav {
     }
 
     async fn problems(&self, file: Option<&Path>) -> Result<Said<Vec<Problem>>, String> {
-        let Some(file) = file else { return self.all_problems() };
+        let Some(file) = file else { return self.all_problems().await };
         let at = self.at(file)?;
         let until = Instant::now() + self.wait;
         let mut ready = tokio::time::timeout_at(until, at.ready(file))
             .await
             .map_err(|_| "the file could not be read in time".to_string())??;
-        let mut items = at.watch.published(&at.key, ready.seq, ready.version, until).await;
-        if ready.fresh && items.as_ref().is_some_and(Vec::is_empty) {
-            let seq = at.watch.seq_of(&at.key);
-            let more = at.watch.published(&at.key, seq, ready.version, until.min(Instant::now() + SETTLE)).await;
-            items = more.or(items);
-        }
+        let mut items = newest(&at.watch, &at.key, &ready.told, until).await;
         if items.is_none() && at.watch.ready() {
             items = at.watch.last_published(&at.key);
-            ready.note = Some("It has not looked at the file's newest text yet.".into());
+            let old = "It has not looked at the file's newest text yet.";
+            ready.note = Some(ready.note.map_or_else(|| old.to_string(), |n| format!("{n} {old}")));
         }
         match items {
             Some(items) => Ok(at.said(problems(file, &items), None, ready.note)),
@@ -379,12 +397,20 @@ impl Navigator for Nav {
 }
 
 impl Nav {
-    /// What every server has published for the folder's files: only those it has looked at.
-    fn all_problems(&self) -> Result<Said<Vec<Problem>>, String> {
+    /// What every server has published for the folder's files: only those it has looked at. The driver's own that
+    /// changed on disk since are told first, and waited for: what was wrong in them may be put right.
+    async fn all_problems(&self) -> Result<Said<Vec<Problem>>, String> {
         let (mut names, mut busy, mut got) = (Vec::new(), Vec::new(), Vec::new());
+        let until = Instant::now() + self.wait;
+        let mut old = false;
         for (name, watch) in self.servers.watches_named() {
             if !watch.ready() {
                 continue;
+            }
+            let anew = tokio::time::timeout_at(until, refresh(&watch, None)).await;
+            old |= anew.is_err();
+            for (key, told) in anew.unwrap_or_default() {
+                old |= newest(&watch, &key, &told, until).await.is_none();
             }
             busy.extend(watch.busy.now());
             for (path, items) in watch.all_published() {
@@ -395,14 +421,24 @@ impl Nav {
         if names.is_empty() {
             return Err("no language server runs".into());
         }
+        let mut note =
+            "These are of the files the servers have looked at: a check or a build finds the rest.".to_string();
+        if old {
+            note.push_str(" Files changed just now may not be looked at yet.");
+        }
         Ok(Said {
             server: names.join(", "),
             busy: (!busy.is_empty()).then(|| busy.join(", ")),
             line: None,
-            note: Some("These are of the files the servers have looked at: a check or a build finds the rest.".into()),
+            note: Some(note),
             got,
         })
     }
+}
+
+/// A line or a column of the protocol's, counted from 1. A server may say any number.
+fn from_one(n: &Value) -> usize {
+    (n.as_u64().unwrap_or(0) as usize).saturating_add(1)
 }
 
 /// The places of a definition's or references' answer: a Location, a list of them, or a list of LocationLinks.
@@ -417,7 +453,7 @@ fn places(result: &Value, watch: &Watch) -> Vec<Place> {
         };
         // A page the server made up (a decompiled class) is named by its address: nothing of it can be read.
         let file = watch.path(uri).unwrap_or_else(|| PathBuf::from(uri));
-        let at = |k: &str| range["start"][k].as_u64().unwrap_or(0) as usize + 1;
+        let at = |k: &str| from_one(&range["start"][k]);
         Some(Place { file, line: at("line"), col: at("character") })
     };
     match result {
@@ -453,7 +489,7 @@ fn problems(file: &Path, items: &[Value]) -> Vec<Problem> {
             Some(2) => Severity::Warning,
             _ => return None,
         };
-        let at = |k: &str| d["range"]["start"][k].as_u64().unwrap_or(0) as usize + 1;
+        let at = |k: &str| from_one(&d["range"]["start"][k]);
         Some(Problem {
             file: file.to_path_buf(),
             line: at("line"),
