@@ -5,7 +5,6 @@
 
 use std::sync::Arc;
 
-use ca_agent::Agent;
 use ca_llm::{Message, Role};
 use ca_session::Store;
 use ca_tools::Tool;
@@ -71,12 +70,18 @@ fn unanswered<'a>(history: &[Message], tools: impl Iterator<Item = &'a Arc<dyn T
 }
 
 /// What the model is told as the turn is gone on with: that it was cut off, and which calls gave no result, which it
-/// is to look at before it makes one of them again.
-pub fn words(agent: &Agent) -> String {
-    said(&unanswered(&agent.history, agent.tools.iter().chain(&agent.deferred)))
+/// is to look at before it makes one of them again; and where the worktree of a sub-agent is that ended with it, whose
+/// changes are not in the folder. The person is told of that too.
+pub async fn words(p: &Prepared) -> String {
+    let agent = &p.agent;
+    let left = ca_agent::worktree::left_behind(&agent.ctx).await;
+    if let Ok(mut n) = p.notices.lock() {
+        n.extend(left.iter().map(|l| (true, l.clone())));
+    }
+    said(&unanswered(&agent.history, agent.tools.iter().chain(&agent.deferred)), &left)
 }
 
-fn said(calls: &[String]) -> String {
+fn said(calls: &[String], left: &[String]) -> String {
     let mut s = String::from("(Code Arena: the turn before this was cut off: the program ended while it ran. ");
     if calls.is_empty() {
         s.push_str("Every call it made has its result above.");
@@ -93,6 +98,13 @@ fn said(calls: &[String]) -> String {
             "\nLook what each of them did (the files, git status, whatever it changes) before you make it again.",
         );
     }
+    if !left.is_empty() {
+        for l in left.iter().take(NAMED) {
+            s.push('\n');
+            s.push_str(l);
+        }
+        s.push_str(" Its changes are not in the folder: compare, and take over what the task needs.");
+    }
     s.push_str(
         " Commands that ran in the background are not followed any more. Go on with the task from where it stands.)",
     );
@@ -101,11 +113,11 @@ fn said(calls: &[String]) -> String {
 
 /// `/continue` and the faces' Continue: the turn cut off is gone on with as the session's next. Refused when the last
 /// turn was not cut off.
-pub fn go_on(p: &mut Prepared) -> Result<(), &'static str> {
+pub async fn go_on(p: &mut Prepared) -> Result<(), &'static str> {
     if !p.store.lock().is_ok_and(|s| last_turn_was(&s, &p.session)) {
         return Err(NONE);
     }
-    let note = words(&p.agent);
+    let note = words(p).await;
     // A goal worked on goes on by its own words, which its turns are told from.
     p.said_next = Some(match p.goals.get().prompt() {
         Some(goal) => format!("{goal}\n\n{note}"),
@@ -153,11 +165,13 @@ mod tests {
     #[test]
     fn the_note_says_that_a_call_may_have_taken_effect_and_stays_short() {
         let many: Vec<String> = (0..40).map(|n| format!("run_shell {n} {}", "x".repeat(150))).collect();
-        let s = said(&many);
+        let s = said(&many, &[]);
         assert!(s.contains("may have taken effect") && s.contains("and 34 more") && s.contains("before you"), "{s}");
         assert!(s.len() < 1800, "{}", s.len());
         assert!(super::super::is_note(&s), "it is no question of the person's");
-        assert!(said(&[]).contains("has its result above"));
+        assert!(said(&[], &[]).contains("has its result above"));
+        let s = said(&[], &["A worktree was left: /c/wt-1/p.".into()]);
+        assert!(s.contains("left: /c/wt-1/p. Its changes are not in the folder"), "{s}");
     }
 
     #[test]

@@ -28,6 +28,7 @@ mod tests;
 
 use files::{Entry, Files, Found, look};
 pub use git::shown;
+pub use helper::left_behind;
 pub use put_back::{Back, Put};
 
 /// How the folder of a worktree is named, in the folder that holds them all.

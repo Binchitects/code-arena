@@ -65,6 +65,13 @@ pub async fn begin(crew: &Crew, what: &str, stop: &Arc<Stop>) -> Result<Own, Str
     Ok(Own { tree, root, _place: place_held })
 }
 
+/// What a crash left of the folder's worktrees, looked at as a turn that was cut off is gone on with: those with nothing
+/// to lose are removed, and what is said of the others, once.
+pub async fn left_behind(ctx: &Context) -> Vec<String> {
+    let (under, root) = (place(ctx), ctx.workspace.root().to_path_buf());
+    tokio::task::spawn_blocking(move || left::sweep(&under, &root)).await.unwrap_or_default()
+}
+
 /// The paths of the folder in `text`, as those of the worktree; also the other way round. A longer name that only
 /// begins with the path is left as it is.
 fn moved(text: &str, from: &Path, to: &Path) -> String {

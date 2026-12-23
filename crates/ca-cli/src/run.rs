@@ -475,7 +475,7 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         Some(said) => format!("{said}\n\n{prompt}"),
         None => prompt,
     };
-    let prompt = if goes_on { session::cut_off::words(&p.agent) } else { prompt };
+    let prompt = if goes_on { session::cut_off::words(&p).await } else { prompt };
     // A session taken up again with its plan not done: the run begins with what is left of it, restated.
     let prompt = match resumed.then(|| resume_note(&p.agent.ctx.plan.get())).flatten() {
         Some(left) => format!("{prompt}\n\n{left}"),

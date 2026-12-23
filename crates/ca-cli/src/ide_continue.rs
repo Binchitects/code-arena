@@ -56,7 +56,7 @@ impl Area for Here {
         if crate::ide_ext::kind(m) != "turn_continue" {
             return false;
         }
-        if let Err(why) = cut_off::go_on(ctx.p) {
+        if let Err(why) = cut_off::go_on(ctx.p).await {
             send(&ctx.sh.out, json!({"type": "turn_continue", "error": why}));
         }
         offer(ctx.sh).over(&ctx.sh.session);

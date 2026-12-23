@@ -1533,7 +1533,7 @@ pub(crate) async fn command(
         }
         // A command or a skill of that name, the person's or the project's, was there first.
         "/continue" if ca_agent::library::load(&p.sources).slash("/continue").is_none() => {
-            if let Err(why) = session::cut_off::go_on(p) {
+            if let Err(why) = session::cut_off::go_on(p).await {
                 ui.say(&ui.dim(why));
             }
         }

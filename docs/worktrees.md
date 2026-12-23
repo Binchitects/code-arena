@@ -62,9 +62,11 @@ They are in the system's cache folder (`~/.cache/code-arena/worktrees` on Linux,
 on macOS, `%LOCALAPPDATA%\code-arena\worktrees` on Windows; `CODE_ARENA_HOME/worktrees` when that is set). A kept one is a whole copy, with the files
 you have not committed, in a folder only you can open. To take a change over, compare a file with `git diff --no-index FILE WORKTREE/FILE` and copy what you want, or ask the agent to.
 
-If Code Arena is killed while a sub-agent works, the worktree is left behind. The next time a worktree is made in the same
-folder it is looked at: one with nothing in it, or whose changes the folder holds already, is removed; any other is kept,
-and you are told once where it is.
+If Code Arena is killed while a sub-agent works, the worktree is left behind. It is looked at when the turn that was cut
+off is gone on with (`/continue`, Continue, a run with `--keep-going`), or the next time a worktree is made in the same
+folder: one with nothing in it, or whose changes the folder holds already, is removed; any other is kept,
+and you are told once where it is. The model of the turn that goes on is told too, and that its changes are not in the
+folder.
 
 ## When there is none
 
