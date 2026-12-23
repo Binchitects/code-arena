@@ -69,6 +69,20 @@ fn a_page_too_large_is_read_in_smaller_ones_and_a_file_too_large_alone_is_counte
 }
 
 #[test]
+fn a_forge_that_answers_with_a_page_and_no_json_is_not_asked_a_thousand_times() {
+    let (gh, c, repo) = github();
+    let pull = c.pull(&repo, 7).expect("read");
+    gh.raw("files?", "<html>Sign in</html>", None);
+    gh.raw("/pulls/7/reviews", "<html>Sign in</html>", None);
+    let before = gh.calls().len();
+    assert!(c.pull_diff(&repo, &pull).expect_err("no diff").to_string().contains("not JSON"));
+    let summary = |_: &[usize]| REVIEW_MARK.to_string();
+    assert!(c.put_review(&repo, &pull, &[], &summary).expect_err("unread").to_string().contains("not JSON"));
+    assert!(gh.calls().len() - before < 60, "{}", gh.calls().len());
+    assert!(gh.sent().is_empty());
+}
+
+#[test]
 fn the_first_review_goes_up_in_one_go_and_without_its_lines_when_the_forge_refuses_one() {
     let (gh, c, repo) = github();
     let pull = c.pull(&repo, 7).expect("read");
@@ -103,6 +117,17 @@ fn the_first_review_goes_up_in_one_go_and_without_its_lines_when_the_forge_refus
     let sent = gh.sent();
     assert_eq!((sent.len(), &sent[1].1["comments"]), (2, &json!([])));
     assert!(sent[1].1["body"].as_str().is_some_and(|b| b.ends_with("off: [0]")), "{sent:?}");
+    // GitHub's other words for the same.
+    let (gh, c, repo) = github();
+    gh.on("/pulls/7/reviews", &json!([]));
+    gh.refuses(
+        "--method POST",
+        &json!({"message": "Validation Failed", "errors": [{"message": "line must be part of the diff"}]}),
+        "gh: Validation Failed (HTTP 422)",
+    );
+    gh.on("graphql", &json!({"data": {"viewer": {"login": "me"}}}));
+    assert!(c.put_review(&repo, &pull, &[comment(3, "one")], &summary).is_err());
+    assert_eq!(gh.sent().len(), 2);
     // Another failure is not asked again: it may have gone up.
     let (gh, c, repo) = github();
     gh.on("/pulls/7/reviews", &json!([]));

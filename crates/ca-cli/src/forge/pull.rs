@@ -24,6 +24,9 @@ const MOST_FILES: usize = 3000;
 const MOST_DIFF: usize = 4 << 20;
 /// The most pages of notes looked through for an earlier review, twenty on each.
 const MOST_PAGES: usize = 250;
+/// This many entries on end that cannot be read, each asked for alone, are no large ones: the forge (or what stands
+/// before it) answers with something else.
+const MOST_ODD: usize = 20;
 
 /// A request as it is now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,7 +186,7 @@ impl Client {
             Forge::GitLab => format!("{at}/diffs"),
         };
         let (mut all, mut from, mut read) = (Diff::default(), 0usize, 0usize);
-        let mut size = 0;
+        let (mut size, mut odd) = (0, 0);
         loop {
             if from >= MOST_FILES || read >= MOST_DIFF {
                 all.more = true;
@@ -192,6 +195,7 @@ impl Client {
             let n = SIZES[size];
             match self.get(&format!("{at}?per_page={n}&page={}", from / n + 1)) {
                 Ok(v) => {
+                    odd = 0;
                     let got = v.as_array().ok_or_else(|| Refused::Said("the forge gave no list of files".into()))?;
                     for f in got {
                         read += f["patch"].as_str().or(f["diff"].as_str()).unwrap_or_default().len();
@@ -204,7 +208,8 @@ impl Client {
                     size = if from.is_multiple_of(SIZES[0]) { 0 } else { size };
                 }
                 Err(Refused::Said(why)) if why.ends_with(NOT_JSON) && size + 1 < SIZES.len() => size += 1,
-                Err(Refused::Said(why)) if why.ends_with(NOT_JSON) => {
+                Err(Refused::Said(why)) if why.ends_with(NOT_JSON) && odd + 1 < MOST_ODD => {
+                    odd += 1;
                     all.unread += 1;
                     from += 1;
                     size = if from.is_multiple_of(SIZES[0]) { 0 } else { size };
@@ -288,10 +293,11 @@ impl Client {
                     list.len() < PAGE
                 }
                 Err(e) if too_large(&e) => {
+                    let mut odd = 0;
                     for one in (page - 1) * PAGE + 1..=page * PAGE {
                         match read(1, one) {
                             Ok(list) => list.iter().for_each(&mut take),
-                            Err(e) if too_large(&e) => {}
+                            Err(e) if too_large(&e) && odd + 1 < MOST_ODD => odd += 1,
                             Err(e) => return Err(e),
                         }
                     }
@@ -420,7 +426,7 @@ impl Client {
             Ok(v) => (v, lines.len()),
             // It takes all of the lines or none, and says of none which it was. Only its own refusal of what was sent
             // is asked again without them: after another failure the review may be there already.
-            Err(Refused::Said(why)) if !lines.is_empty() && why.to_lowercase().contains("unprocessable") => {
+            Err(Refused::Said(why)) if !lines.is_empty() && not_taken(&why) => {
                 let every: Vec<usize> = (0..comments.len()).collect();
                 (send(summary(&every), &[])?, 0)
             }
@@ -475,6 +481,12 @@ impl Client {
             Forge::GitLab => said["id"].as_u64().map(|id| format!("{}#note_{id}", pull.url)),
         }
     }
+}
+
+/// Whether GitHub refused what a review says (its answer 422), in either of the ways it words that.
+fn not_taken(why: &str) -> bool {
+    let why = why.to_lowercase();
+    ["unprocessable", "validation failed", "http 422"].iter().any(|w| why.contains(w))
 }
 
 fn on_github(c: &Comment) -> Value {

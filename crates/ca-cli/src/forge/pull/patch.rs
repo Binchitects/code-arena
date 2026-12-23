@@ -59,9 +59,10 @@ pub fn hunks(patch: &str) -> Vec<Hunk> {
         if was || is {
             hunk.lines.push(Line { old: was.then_some(old), new: is.then_some(new), text: text.to_string() });
         }
-        old += u64::from(was);
+        // As far as the forge may lie of where a hunk begins.
+        old = old.saturating_add(u64::from(was));
         old_left -= u64::from(was);
-        new += u64::from(is);
+        new = new.saturating_add(u64::from(is));
         new_left -= u64::from(is);
     }
     all
@@ -177,5 +178,7 @@ mod tests {
             assert!(hunks(odd).is_empty(), "{odd}");
         }
         assert_eq!(hunks("@@ -1 +1 @@\nodd").len(), 1);
+        let far = hunks("@@ -18446744073709551615,2 +18446744073709551615,2 @@\n one\n two");
+        assert_eq!(far[0].lines.len(), 2);
     }
 }
