@@ -155,15 +155,18 @@ struct Run {
     requests: Vec<(bool, String)>,
 }
 
-/// The length of the project folder's path, which is in every request: longer than the temporary folder's own on any
-/// system CI runs (Windows' and macOS' are some 50 and 70), so that a small window is measured alike on each.
-const PROJECT_PATH: usize = 80;
+/// The characters of what every request says of the system it runs on: its name, the shell and the project folder's
+/// path. More than any system CI runs has of its own (Windows some 90, 33 of them the shell's path; macOS some 80), so
+/// that a small window is measured alike on each. Measured on Linux at 16,384: 13 summaries up to 94, 14 at 99, 15 at
+/// 109 to 139, 17 at 149.
+const SAID_OF_THE_SYSTEM: usize = 100;
 
-/// The name of a folder in `temp` that makes the path that long, as the requests say it.
+/// The name of a folder in `temp` whose path makes them that many.
 fn filler(temp: &std::path::Path) -> String {
     let real = temp.canonicalize().expect("real");
-    let said = real.to_string_lossy().trim_start_matches(r"\\?\").chars().count();
-    "p".repeat(PROJECT_PATH.saturating_sub(said + 1).max(1))
+    let path = real.to_string_lossy().trim_start_matches(r"\\?\").chars().count();
+    let said = std::env::consts::OS.len() + ca_tools::shell_for(None).0.chars().count() + path + 1;
+    "p".repeat(SAID_OF_THE_SYSTEM.saturating_sub(said).max(1))
 }
 
 async fn run(window: u64) -> Run {
