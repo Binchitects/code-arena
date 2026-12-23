@@ -25,6 +25,8 @@ impl App {
         let var = |name: &str| env.get(name).map(PathBuf::from);
         let paths = Paths::resolve(var("CODE_ARENA_HOME"), var("XDG_CONFIG_HOME"), var("XDG_DATA_HOME"));
         let settings = Settings::load(&paths.settings_file(), project_settings.as_deref(), env.clone());
+        // Edited by hand too: a copy of what reads well stands in for it on the day it does not.
+        ca_settings::settings::keep_good(&paths.settings_file());
         let mut connection = Connection::load(&paths.credentials_file(), &env).context("the Arena connection")?;
         // A window on another computer may have sent its Arena key for this run (`ide --stdio`).
         crate::remote_face::forwarded_key(&mut connection);

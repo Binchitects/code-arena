@@ -161,17 +161,22 @@ impl Settings {
     }
 
     fn read(&mut self, file: &Path, layer: Layer) -> Option<File> {
-        let text = std::fs::read_to_string(file).ok()?;
-        let value = match jsonc::parse(&text) {
-            Ok(v) => v,
-            Err(e) => {
-                self.say(file, layer, "", format!("not read: {e}"));
-                return None;
+        let map = match object_in(file) {
+            Ok(map) => map?,
+            // A file that cannot be read says nothing about what the person wants: the last good copy of it does,
+            // deny rules and hooks too.
+            Err(why) => {
+                let copy = last_good(file);
+                let kept = object_in(&copy).ok().flatten();
+                let so = match &kept {
+                    Some(_) => {
+                        format!("the copy of its last good content, {}, is used until it is put right", copy.display())
+                    }
+                    None => "what it set, deny rules and hooks too, is not in force until it is put right".into(),
+                };
+                self.say(file, layer, "", format!("not read: {why}; {so}"));
+                kept?
             }
-        };
-        let Value::Object(map) = value else {
-            self.say(file, layer, "", "not read: it is not a JSON object".into());
-            return None;
         };
         let mut read = File { path: file.to_path_buf(), ..Default::default() };
         let mut flat = Vec::new();
@@ -1003,18 +1008,58 @@ pub fn edited(text: &str, language: Option<&str>, key: &str, value: Option<&Valu
     }
 }
 
+/// What a settings file holds: `None` when there is no file, why when it cannot be read as an object.
+fn object_in(file: &Path) -> Result<Option<Map<String, Value>>, String> {
+    let Some(text) = text_of(file).map_err(|e| e.to_string())? else { return Ok(None) };
+    match jsonc::parse(&text) {
+        Ok(Value::Object(map)) => Ok(Some(map)),
+        Ok(_) => Err("it is not a JSON object".into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// A file's text; `None` only when there is no such file (or a file stands where one of its folders would).
+fn text_of(file: &Path) -> std::io::Result<Option<String>> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::read_to_string(file) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Where the last good content of a settings file is kept: beside it, `.bak` added to its name.
+fn last_good(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(".bak");
+    PathBuf::from(name)
+}
+
+/// Keeps a copy of a settings file that reads well, for the day it does not. Nothing when it is not there, does not
+/// read, or cannot be written beside.
+pub fn keep_good(file: &Path) {
+    let Ok(Some(text)) = text_of(file) else { return };
+    let copy = last_good(file);
+    if matches!(jsonc::parse(&text), Ok(Value::Object(_))) && !std::fs::read_to_string(&copy).is_ok_and(|c| c == text) {
+        let _ = ca_core::durable::write_private(&copy, text.as_bytes());
+    }
+}
+
 /// A settings file changed by [`edited`] and written back; a file not there yet is made, with its folder.
 fn edit(file: &Path, language: Option<&str>, key: &str, value: Option<&Value>) -> std::io::Result<()> {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
-    let out =
-        edited(&text, language, key, value).map_err(|e| std::io::Error::other(format!("{}: {e}", file.display())))?;
+    let failed = |e: String| std::io::Error::other(format!("{}: {e}", file.display()));
+    let text = text_of(file).map_err(|e| failed(e.to_string()))?.unwrap_or_default();
+    // A file that does not parse is the person's to put right: a change made to it could drop what it holds.
+    if !text.trim().is_empty() {
+        jsonc::parse(&text).map_err(|e| failed(e.to_string()))?;
+    }
+    let out = edited(&text, language, key, value).map_err(failed)?;
     if out == text {
         return Ok(());
     }
-    if let Some(d) = file.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    std::fs::write(file, out)
+    ca_core::durable::write(file, out.as_bytes())?;
+    keep_good(file);
+    Ok(())
 }
 
 /// Takes one setting out of a settings file, the rest as it is (its comments, its order). A setting not there, or
@@ -1243,5 +1288,24 @@ mod managed_tests {
         assert!(s.managed().is_none());
         assert_eq!(s.resolve(&schema::MODE).0, json!("yolo"));
         assert!(s.problems.iter().any(|p| p.message.contains("nothing in it is applied")), "{:?}", s.problems);
+    }
+
+    #[test]
+    fn a_broken_file_is_never_written_over_and_its_last_good_copy_still_denies() {
+        let d = tempfile::tempdir().expect("temp");
+        let f = d.path().join("settings.json");
+        std::fs::write(&f, r#"{"permissions": {"deny": ["read_file(.env*)"]}}"#).expect("w");
+        keep(&f, "agent.compactAt", &serde_json::json!(70)).expect("kept");
+        // Cut short, as a write stopped in the middle leaves it.
+        std::fs::write(&f, r#"{"permissions": {"de"#).expect("cut");
+        assert!(keep(&f, "model", &serde_json::json!("m")).is_err());
+        assert_eq!(std::fs::read_to_string(&f).expect("r"), r#"{"permissions": {"de"#);
+        let s = Settings::load(&f, None, Env::from_pairs([]));
+        assert!(s.value(&schema::PERMISSIONS)["deny"].to_string().contains(".env"), "{:?}", s.problems);
+        assert!(s.problems.iter().any(|p| p.message.starts_with("not read:")), "{:?}", s.problems);
+        // Not text at all: not an empty file either.
+        std::fs::write(&f, [0xff, 0xfe, 0x00]).expect("bytes");
+        assert!(keep(&f, "model", &serde_json::json!("m")).is_err());
+        assert_eq!(std::fs::read(&f).expect("r"), [0xff, 0xfe, 0x00]);
     }
 }
