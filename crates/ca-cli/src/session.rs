@@ -342,6 +342,64 @@ pub struct Held {
     names: BTreeSet<String>,
     /// The order the tools had, to give back where the window is large again.
     order: Vec<String>,
+    /// How each model edits files, and the model it was last chosen for.
+    pub edits: EditFormats,
+    edits_for: Option<String>,
+}
+
+/// How edit_file is told where to change a file, as the settings say it (`tools.editFormat` and its by-model map).
+#[derive(Debug, Default)]
+pub struct EditFormats {
+    by: String,
+    by_model: Vec<(String, String)>,
+}
+
+/// The models known to do better by line number, by a part of their id: none until a run of
+/// scripts/quality/edit_bench.py shows it (the rule is in scripts/quality/README.md).
+const BY_LINE: &[&str] = &[];
+
+impl EditFormats {
+    pub fn of(s: &ca_settings::Settings) -> EditFormats {
+        let map = s.value(&schema::EDIT_FORMAT_BY_MODEL);
+        let by_model = map.as_object().into_iter().flatten();
+        EditFormats {
+            by: s.string(&schema::EDIT_FORMAT).unwrap_or_default(),
+            by_model: by_model
+                .filter_map(|(m, f)| Some((m.to_lowercase(), f.as_str()?.to_string())))
+                .filter(|(m, f)| !m.is_empty() && ["text", "lines", "auto"].contains(&f.as_str()))
+                .collect(),
+        }
+    }
+
+    /// Whether `model` edits by line number.
+    fn lines(&self, model: &str) -> bool {
+        let id = model.to_lowercase();
+        let own = self.by_model.iter().filter(|(m, _)| id.contains(m.as_str())).max_by_key(|(m, _)| m.len());
+        match own.map_or(self.by.as_str(), |(_, f)| f) {
+            "lines" => true,
+            "text" => false,
+            _ => BY_LINE.iter().any(|m| id.contains(m)),
+        }
+    }
+}
+
+/// edit_file, the reads and the prompt's worked edit in the format of the session's model: chosen as the session
+/// starts and when its model changes, and at no other time, so that the requests' start stays the same.
+fn fit_edits(agent: &mut Agent, held: &mut Held) {
+    if held.edits_for.as_deref() != Some(agent.model.as_str()) {
+        held.edits_for = Some(agent.model.clone());
+        agent.ctx.line_edits = held.edits.lines(&agent.model);
+    }
+    let lines = agent.ctx.line_edits;
+    instructions::keep_edit_format(&mut agent.system, lines);
+    let form: Arc<dyn ca_tools::Tool> = if lines { Arc::new(ca_tools::LineEdit) } else { Arc::new(ca_tools::EditFile) };
+    let want = form.def();
+    for t in agent.tools.iter_mut().chain(agent.deferred.iter_mut()).filter(|t| t.def().name == want.name) {
+        // One given back since (it was off) may still be of the other format.
+        if t.own().unwrap_or_else(|| t.clone()).def() != want {
+            *t = t.made_of(form.clone()).unwrap_or_else(|| form.clone());
+        }
+    }
 }
 
 /// Whether nothing says `model`'s window: not the list, not the person's setting, not what an engine was found to hold.
@@ -362,6 +420,7 @@ fn told_window(agent: &Agent, unsaid: bool) -> u64 {
 /// are only its functions), the others listed first, so that `load_tools` names Code Arena's own; in a large one
 /// again all that this held back, in their order. One the model loaded is left as it is.
 pub(crate) fn fit_tool_set(agent: &mut Agent, held: &mut Held) {
+    fit_edits(agent, held);
     let name = |t: &Arc<dyn ca_tools::Tool>| t.def().name;
     // One taken away (turned off, another project's) and given back later is held again, not taken as loaded.
     if !held.names.is_empty() {
@@ -726,6 +785,7 @@ pub fn settings_changed(
     }
     // Which tools a small window is sent holds from the next turn.
     p.held.keep_all = app.settings.integer(&schema::TOOL_CHARS) == 0;
+    p.held.edits = EditFormats::of(&app.settings);
     // Whether runs are safe holds from the next call, their limits from the next safe interpreter.
     safe_code(&mut p.agent, app);
     (!said.is_empty()).then(|| said.join(" "))
@@ -2865,7 +2925,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         _hold: Hold::take(&store, &session),
         assistant_off: vec![],
         tools_off: vec![],
-        held: Held { keep_all, unsaid, ..Held::default() },
+        held: Held { keep_all, unsaid, edits: EditFormats::of(&app.settings), ..Held::default() },
         window_said,
         listed,
         team: app
@@ -3844,6 +3904,52 @@ mod tests {
         mark_gateway(&mut run, false, false);
         assert_eq!(run.outage_wait, Duration::from_secs(3600));
         assert!(run.is_unattended());
+    }
+
+    #[test]
+    fn the_edit_format_is_the_settings_and_changes_only_with_the_model() {
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let dir = tempfile::tempdir().expect("temp");
+        let mut agent = kept_agent("http://127.0.0.1:9", &store, "s", dir.path(), ca_agent::Window::default());
+        let formats = |v: serde_json::Value| {
+            let file = dir.path().join("settings.json");
+            std::fs::write(&file, v.to_string()).expect("write");
+            EditFormats::of(&ca_settings::Settings::load(&file, None, ca_settings::Env::default()))
+        };
+        assert!(!formats(json!({})).lines("qwen3-coder"), "auto is text for every model");
+        let some = formats(
+            json!({"tools.editFormat": "lines", "tools.editFormatByModel": {"qwen": "text", "Qwen3-Coder": "auto", "coder-30": "lines", "": "text"}}),
+        );
+        assert!(some.lines("gpt-5") && !some.lines("qwen2") && !some.lines("qwen3-coder"));
+        assert!(
+            formats(json!({"tools.editFormatByModel": {"qwen": "text", "qwen3-coder": "lines"}}))
+                .lines("Qwen3-Coder-30B")
+        );
+        let by_line = |a: &Agent| {
+            let t = a.tools.iter().find(|t| t.def().name == "edit_file").expect("edit_file");
+            assert_eq!(t.def().parameters["properties"].get("tag").is_some(), a.ctx.line_edits);
+            a.ctx.line_edits
+        };
+        let order: Vec<String> = agent.tools.iter().map(|t| t.def().name).collect();
+        let mut held = Held { edits: formats(json!({"tools.editFormatByModel": {"m2": "lines"}})), ..Held::default() };
+        fit_tool_set(&mut agent, &mut held);
+        assert!(!by_line(&agent));
+        // What the person set of the tool stays with it.
+        let at = agent.tools.iter().position(|t| t.def().name == "edit_file").expect("edit_file");
+        let choice = ca_agent::tool_settings::Choice::from_value(&json!({"description": "Mine."}));
+        agent.tools[at] = ca_agent::tool_settings::configure(&agent.tools[at], &choice);
+        agent.model = "m2".into();
+        fit_tool_set(&mut agent, &mut held);
+        assert!(by_line(&agent));
+        assert_eq!(agent.tools[at].def().description, "Mine.");
+        assert_eq!(agent.tools.iter().map(|t| t.def().name).collect::<Vec<_>>(), order);
+        // Another setting while the model stays: from the next change of model.
+        held.edits = formats(json!({}));
+        fit_tool_set(&mut agent, &mut held);
+        assert!(by_line(&agent));
+        agent.model = "m".into();
+        fit_tool_set(&mut agent, &mut held);
+        assert!(!by_line(&agent));
     }
 
     #[test]

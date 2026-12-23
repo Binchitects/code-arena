@@ -14,6 +14,7 @@ pub mod formatters;
 pub mod git;
 pub mod hosts;
 pub mod jobs;
+mod line_edit;
 pub(crate) mod outline;
 pub mod plan;
 pub mod root;
@@ -40,6 +41,7 @@ use serde_json::Value;
 
 pub use files::{EditFile, ListDir, ReadFile, WriteFile, drop_to_fit, lines_within, numbered_line, window_within};
 pub use git::Git;
+pub use line_edit::LineEdit;
 pub use search::{Glob, Grep};
 pub use shell::{
     CommandOutput, EXIT_CODE, HIDDEN_VARS, JOB, NOT_ROOT_HERE, RunShell, StopCommand, ordinary, shell_for,
@@ -176,6 +178,8 @@ pub struct Context {
     pub navigator: Option<Arc<dyn code_nav::Navigator>>,
     /// What the session has read of each file: write_file replaces only a file read whole.
     pub reads: Arc<stamps::ReadStamps>,
+    /// Whether the session edits by line number ([`LineEdit`]): a read then ends with its text's tag.
+    pub line_edits: bool,
     /// The project's rules by path, said with the result of the call that reads or changes a file they are for.
     pub rules: Arc<rules::Rules>,
     /// What reads a page the person names in a message (`@https://…`); `None` where the web is not read
@@ -233,6 +237,7 @@ impl Context {
             diagnostics: None,
             navigator: None,
             reads: Arc::default(),
+            line_edits: false,
             rules: Arc::default(),
             pages: None,
             worktrees: None,
@@ -275,6 +280,17 @@ pub trait Tool: Send + Sync {
     /// the question, so the person is asked about what runs.
     fn given(&self, args: Value) -> Value {
         args
+    }
+    /// The arguments with the places they name found in the files as they are (an edit's lines as their text), so
+    /// that the hooks, the question and its diff say what will change; or why the call cannot run. Asked after
+    /// [`Self::given`], again after a hook changed the call; the run finds the places again.
+    fn placed(&self, args: Value, _ctx: &Context) -> Result<Value, String> {
+        Ok(args)
+    }
+    /// This tool made of another one in place of its own, the person's settings of it kept; none for a tool that is
+    /// not made of one.
+    fn made_of(&self, _own: Arc<dyn Tool>) -> Option<Arc<dyn Tool>> {
+        None
     }
 }
 

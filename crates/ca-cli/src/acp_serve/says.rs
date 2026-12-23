@@ -477,6 +477,16 @@ mod tests {
         let edits = json!([{"old_string": "a", "new_string": "b"}, {"old_string": "c", "new_string": "d"}]);
         assert_eq!(old_of("edit_file", json!({"path": "a.txt", "edits": edits})), [json!("a"), json!("c")]);
         assert!(old_of("run_shell", json!({"command": "ls"})).is_empty());
+        // One by line number, as the turn asks about it: the text of its lines beside them.
+        let mut ctx = ca_tools::Context::new(Arc::new(ws.clone()), None, std::time::Duration::from_secs(5));
+        ctx.line_edits = true;
+        std::fs::write(d.path().join("b.txt"), "line one\nline two\n").expect("write");
+        let real = ws.resolve("b.txt").expect("path");
+        let tag = ctx.reads.showed(&real, "line one\nline two\n", (1, 2), &[]).expect("a tag");
+        let edits = json!([{"at": "2", "first": "line two", "new_string": "2"}, {"at": "2+", "new_string": "3"}]);
+        let args = json!({"path": "b.txt", "tag": tag, "edits": edits});
+        let args = ca_tools::Tool::placed(&ca_tools::LineEdit, args, &ctx).expect("placed");
+        assert_eq!(old_of("edit_file", args), [json!("line two\n"), json!("")]);
     }
 
     /// What is written, kept to be read back once the writing is over.

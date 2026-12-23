@@ -194,6 +194,41 @@ one of the first measurements made every post-compaction number a floor): `SUMMA
 `measure/size.py OUT/req/NNN-main.json` the parts of a body. Tokens are bytes/4. Binary: `BIN` (default this checkout's
 `target/debug/code-arena`).
 
+## The edit bench
+
+`edit_bench.py` asks for the same small edits in each way `edit_file` can be told where to change a file
+([docs/edits.md](../../docs/edits.md)): `text`, `elision` (text, and the task says to write a line of `…` for the middle
+of a long old_string) and `lines`.
+
+```sh
+python3 scripts/quality/edit_bench.py selfcheck                                # offline, with a stand-in agent
+BIN=/path/to/code-arena python3 scripts/quality/edit_bench.py run --out OUT    # 180 tasks x 3 ways x 3 runs
+BIN=... python3 scripts/quality/edit_bench.py run --out OUT --limit 12 --runs 1   # a short look
+python3 scripts/quality/edit_bench.py summary --out OUT
+```
+
+The tasks are generated from `--seed`: 60 for each of Python, Rust and TypeScript, in files of about 100, 400 and 1,500
+lines, half of them made of blocks that read the same but for their names. Four in ten change two to four places, and in
+two of ten someone else puts three lines at the start of the file right after the model read it. The changed file is
+known to the byte, so a run is right or it is not. Homes, the login, infrastructure failures and going on where a run
+stopped are as in the gate. `OUT/edits.jsonl` has a line a run, `OUT/edits.md` the table: right on the first call, right
+at the end, applied but wrong, refused edits, completion tokens per solved task (those of the unsolved ones counted in),
+prompt tokens and time, in all and by kind of task.
+
+**Applied but wrong** is an edit that succeeded and left the file in a state that is not on the way to the right one. A
+hook keeps the file after every call, so it counts also when the model put it right later. A change made by another tool
+than `edit_file` is not counted there (`other_tools` in the row names it).
+
+**When a model may be given lines by default** (its name in `BY_LINE`, crates/ca-cli/src/session.rs). On a whole run of
+the bench with that model, against `text` on the same tasks and runs, all of these:
+
+1. right at the end: no fewer;
+2. applied but wrong: no more;
+3. completion tokens per solved task: down by 15% or more;
+4. prompt and completion tokens together: not up.
+
+`summary` says whether they hold. No run with a real model has been made yet, so the list is empty.
+
 ## The memory eval
 
 `cargo test -p ca-cli --test memory_eval -- --nocapture` (a scripted gateway and a fake Arena, no network): (a) a

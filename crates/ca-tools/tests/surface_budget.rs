@@ -48,6 +48,17 @@ fn resident() -> Vec<Arc<dyn Tool>> {
     all
 }
 
+/// What edit_file by line number (`tools.editFormat`) may cost over its text form, in bytes.
+const LINES_OVER_TEXT: usize = 250;
+
+#[test]
+fn edit_file_by_line_stays_within_its_own_ceiling() {
+    let size = |t: &dyn Tool| serde_json::to_vec(&t.def().to_wire()).expect("json").len();
+    let (text, lines) = (size(&ca_tools::EditFile), size(&ca_tools::LineEdit));
+    println!("edit_file: by text {text} B, by line {lines} B");
+    assert!(lines <= text + LINES_OVER_TEXT, "{lines} B, over {text} + {LINES_OVER_TEXT}");
+}
+
 #[test]
 fn each_resident_tool_stays_within_its_budget() {
     let sizes: Vec<(String, usize)> = resident()

@@ -149,6 +149,9 @@ impl Tool for AtHome {
     fn given(&self, args: Value) -> Value {
         self.tool.given(args)
     }
+    fn placed(&self, args: Value, _ctx: &Context) -> Result<Value, String> {
+        self.tool.placed(args, &self.home)
+    }
     fn refuses(&self, subject: &str) -> Option<String> {
         self.tool.refuses(subject)
     }

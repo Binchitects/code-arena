@@ -216,6 +216,33 @@ async fn the_first_request_stays_within_its_byte_ceilings() {
     assert!(over.is_empty(), "{}", over.join("\n"));
 }
 
+/// What edit_file by line number (`tools.editFormat`: lines) may cost over its text form.
+const LINES_OVER_TEXT: usize = 250;
+
+#[tokio::test]
+async fn the_edit_format_changes_edit_file_alone_and_by_no_more_than_its_ceiling() {
+    let tool = |body: &Value, name: &str| {
+        let all = body["tools"].as_array().expect("tools");
+        all.iter().find(|t| t["function"]["name"] == name).unwrap_or_else(|| panic!("{name}")).clone()
+    };
+    let text = first_request().await;
+    let lines = first_request_with(Some(json!({"tools.editFormat": "lines"}))).await;
+    let by_model = first_request_with(Some(json!({"tools.editFormatByModel": {"qwen": "lines"}}))).await;
+    let size = |v: &Value| serde_json::to_vec(v).expect("json").len();
+    let (was, is) = (tool(&text, "edit_file"), tool(&lines, "edit_file"));
+    println!("edit_file: by text {} B, by line {} B", size(&was), size(&is));
+    assert!(was["function"]["parameters"]["properties"]["tag"].is_null(), "by text, unless it is set");
+    assert!(size(&is) <= size(&was) + LINES_OVER_TEXT, "{} B, over {} + {LINES_OVER_TEXT}", size(&is), size(&was));
+    assert_eq!(tool(&by_model, "edit_file"), is);
+    assert_eq!(tool_names(&lines), tool_names(&text));
+    for name in tool_names(&text).iter().filter(|n| *n != "edit_file") {
+        assert_eq!(tool(&lines, name), tool(&text, name));
+    }
+    let system = |b: &Value| b["messages"][0]["content"].to_string();
+    assert!(system(&text).contains("old_string") && !system(&text).contains("k7fd"));
+    assert!(system(&lines).contains("k7fd") && system(&lines).len() <= system(&text).len());
+}
+
 #[test]
 fn a_tool_or_the_skills_note_that_grows_more_than_five_percent_fails() {
     let head = Parts {

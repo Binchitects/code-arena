@@ -202,6 +202,12 @@ pub fn found(text: &str) -> Option<&'static str> {
     scan(text.as_bytes(), 0, End::Whole).hits.first().map(|h| h.kind)
 }
 
+/// The lines of `text` that hold a secret or a part of one, first and last of each.
+pub(crate) fn lines_with(text: &str) -> Vec<(usize, usize)> {
+    let line = |at: usize| text.as_bytes()[..at.min(text.len())].iter().filter(|b| **b == b'\n').count() + 1;
+    scan(text.as_bytes(), 0, End::Whole).hits.iter().map(|h| (line(h.start), line(h.end.max(1) - 1))).collect()
+}
+
 /// A hit begins and ends beside an ASCII byte of its own, so the text is never cut within a character.
 fn replaced(text: &str, hits: &[Hit]) -> String {
     let mut out = String::with_capacity(text.len());

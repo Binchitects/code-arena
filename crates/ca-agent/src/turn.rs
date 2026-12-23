@@ -3054,6 +3054,23 @@ impl Agent {
                     // and again after a hook changed it.
                     if let Some(t) = self.tool(&m.name) {
                         m.args = t.given(m.args);
+                        // The places it names, found in the files: what the hooks and the question are told of. One
+                        // not found is a call that ran and failed, as one whose old text is not there.
+                        match t.placed(m.args.clone(), &self.ctx) {
+                            Ok(args) => m.args = args,
+                            Err(why) => {
+                                let subject = t.subject(&m.args);
+                                let said = Call { id: &call.id, name: &m.name, subject: &subject, arguments: &m.args };
+                                let o = self.hide_secrets(&said, Output::error(why), events);
+                                events.tool_start(&said);
+                                events.tool_end(&said, &o, std::time::Duration::ZERO);
+                                let made = crate::keep_plan::Ran::of(&m.name, &o, false, false);
+                                ran.push(crate::keep_plan::Ran { call: call.id.clone(), ..made });
+                                self.push_result(call, o, "", mend::note(&m));
+                                i += 1;
+                                continue;
+                            }
+                        }
                     }
                     let pre = Self::pre_tool(&self.hooks.clone(), &m.name, &m.args, events).await;
                     if let Some(why) = pre.block {
@@ -3076,12 +3093,15 @@ impl Agent {
                         continue;
                     };
                     m.args = tool.given(m.args);
+                    let placed = tool.placed(m.args.clone(), &self.ctx);
+                    let not_there = placed.map(|args| m.args = args).err();
                     let kind = tool.kind();
                     let subject = tool.subject(&m.args);
                     let said = Call { id: &call.id, name: &m.name, subject: &subject, arguments: &m.args };
                     // A safe run with no sandbox to contain it is refused before anyone is asked.
                     // So is a change that would write a hidden secret's marker.
-                    let cannot = crate::code_mode::cannot_run(&m.name, &m.args)
+                    let cannot = not_there
+                        .or_else(|| crate::code_mode::cannot_run(&m.name, &m.args))
                         .or_else(|| crate::redact::refused(tool.as_ref(), &m.name, &m.args, &self.ctx));
                     let allowed = match cannot {
                         Some(why) => Err(why),

@@ -2284,6 +2284,10 @@ impl Agent {
         };
         // The person's fixed arguments and defaults, as a direct call has them: before the hooks, and again after.
         let mut args = tool.given(if args.is_object() { args } else { json!({}) });
+        args = match tool.placed(args, &self.ctx) {
+            Ok(args) => args,
+            Err(why) => return refused(why),
+        };
         let pre = Self::pre_tool(&self.hooks.clone(), name, &args, events).await;
         if let Some(why) = pre.block {
             return refused(format!("A hook blocked this call: {why}"));
@@ -2291,7 +2295,10 @@ impl Agent {
         if let Some(u) = pre.updated_input {
             args = u;
         }
-        args = tool.given(args);
+        args = match tool.placed(tool.given(args), &self.ctx) {
+            Ok(args) => args,
+            Err(why) => return refused(why),
+        };
         let subject = tool.subject(&args);
         let said = Call { id: call_id, name, subject: &subject, arguments: &args };
         let kind = tool.kind();
@@ -2341,6 +2348,8 @@ fn for_code(ctx: &Context, call_id: &str) -> Context {
     let mut ctx = ctx.clone();
     ctx.call = Some(call_id.to_string());
     ctx.result_chars = usize::MAX;
+    // Nor does a program want the line a read ends with for the model.
+    ctx.line_edits = false;
     ctx
 }
 

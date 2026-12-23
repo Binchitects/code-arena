@@ -47,7 +47,7 @@ kinds! {
     Thinking "thinking" ["text"];
     Notice "notice" ["text"];
     ToolStart "tool_start" ["id", "name", "subject"];
-    ToolEnd "tool_end" ["id", "name", "subject", "is_error", "output", "ms"];
+    ToolEnd "tool_end" ["id", "name", "subject", "is_error", "output", "ms", "old_chars", "new_chars"];
     StepEnd "step_end" [];
     Result "result" ["result", "is_error", "exit_reason", "session", "model", "needs_decision", "unfinished", "usage",
         "duration_ms", "steps", "tool_calls", "cost", "currency", "cost_approx", "benchmark"];
@@ -76,6 +76,13 @@ pub fn write(line: &Value) {
     let _ = o.flush();
 }
 
+/// How many characters an edit takes away and puts in, all its edits together: how many, never which.
+fn edit_chars(args: &Value) -> (usize, usize) {
+    let of = |v: &Value, k: &str| v[k].as_str().map_or(0, |s| s.chars().count());
+    let all = std::iter::once(args).chain(args["edits"].as_array().into_iter().flatten());
+    all.fold((0, 0), |(old, new), e| (old + of(e, "old_string"), new + of(e, "new_string")))
+}
+
 /// A turn's events as lines.
 pub struct Lines;
 
@@ -94,13 +101,16 @@ impl Events for Lines {
     }
     fn tool_end(&mut self, call: &Call<'_>, o: &Output, took: Duration) {
         let shown: String = ca_tools::untrusted::bare(&o.text).chars().take(MOST_OUTPUT).collect();
-        say(
-            Kind::ToolEnd,
-            json!({
-                "id": call.id, "name": call.name, "subject": call.subject, "is_error": o.is_error,
-                "output": shown, "ms": took.as_millis() as u64,
-            }),
-        );
+        let mut body = json!({
+            "id": call.id, "name": call.name, "subject": call.subject, "is_error": o.is_error,
+            "output": shown, "ms": took.as_millis() as u64,
+        });
+        if call.name == "edit_file" {
+            let (old, new) = edit_chars(call.arguments);
+            body["old_chars"] = json!(old);
+            body["new_chars"] = json!(new);
+        }
+        say(Kind::ToolEnd, body);
     }
     fn step_end(&mut self) {
         say(Kind::StepEnd, json!({}));
@@ -159,6 +169,14 @@ mod tests {
     #[should_panic(expected = "docs/stream-json.md")]
     fn a_field_that_is_not_named_is_told_where_the_program_is_tested() {
         line(Kind::Text, json!({"text": "a", "colour": "red"}));
+    }
+
+    #[test]
+    fn an_edits_characters_are_counted_over_all_its_edits() {
+        assert_eq!(edit_chars(&json!({"path": "a", "old_string": "añb", "new_string": ""})), (3, 0));
+        let two = json!([{"old_string": "a", "new_string": "bc"}, {"at": "3+", "old_string": "", "new_string": "d\n"}]);
+        assert_eq!(edit_chars(&json!({"path": "a", "edits": two})), (1, 4));
+        assert_eq!(edit_chars(&json!({"path": "a"})), (0, 0));
     }
 
     #[test]

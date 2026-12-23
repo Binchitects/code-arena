@@ -48,6 +48,10 @@ const ARG_ALIASES: &[(&str, &str)] = &[
     ("start_line", "offset"),
 ];
 
+/// Another harness's name for what an edit by line number is given: for edit_file alone, where it takes lines (a read's
+/// `line` and `range` are not its).
+const LINE_ALIASES: &[(&str, &str)] = &[("lines", "at"), ("range", "at"), ("line", "at"), ("hash", "tag")];
+
 /// A call as it will run, and what was mended to get there.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mended {
@@ -70,6 +74,9 @@ pub fn mend(name: &str, arguments: &str, tools: &[(String, Value)]) -> Result<Me
     let mut args = parse_args(arguments, &mut notes)
         .map_err(|why| Unmendable(format!("{tool}'s arguments are not JSON ({why}). {}", describe(&tool, schema))))?;
     if let Value::Object(map) = &mut args {
+        if tool == "edit_file" {
+            edit_names(map, schema, &mut notes);
+        }
         rename_and_type(map, schema, &mut notes);
         // A string that ended at a quote inside the code leaves the rest of the code as arguments of its own: the call
         // would run with a cut value, so it is refused with where it went wrong.
@@ -351,6 +358,51 @@ fn around_at(text: &str, at: usize, limit: usize) -> String {
     format!("{before}⟨here⟩{after}")
 }
 
+/// The names of an edit's own arguments, in the call and in each of its `edits`, where edit_file takes lines.
+fn edit_names(map: &mut Map<String, Value>, schema: &Value, notes: &mut Vec<String>) {
+    let item = &schema["properties"]["edits"]["items"];
+    if item["properties"].get("at").is_none() {
+        return;
+    }
+    let rename = |map: &mut Map<String, Value>, notes: &mut Vec<String>| {
+        for (from, to) in LINE_ALIASES {
+            if !map.contains_key(*to)
+                && let Some(v) = map.remove(*from)
+            {
+                map.insert(to.to_string(), v);
+                let note = format!("{from} → {to}");
+                if !notes.contains(&note) {
+                    notes.push(note);
+                }
+            }
+        }
+    };
+    rename(map, notes);
+    for e in map.get_mut("edits").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Value::Object(e) = e {
+            rename(e, notes);
+            // A tag given with an edit is the call's; its other names (old_str) are mended as the call's own are.
+            let mut own = Vec::new();
+            rename_and_type(e, item, &mut own);
+            own.retain(|n| !notes.contains(n));
+            notes.append(&mut own);
+        }
+    }
+    if !map.contains_key("tag") {
+        let tags: Vec<Value> = map
+            .get_mut("edits")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.as_object_mut().and_then(|e| e.remove("tag")))
+            .collect();
+        if let Some(tag) = tags.first().filter(|t| tags.iter().all(|o| o == *t)) {
+            notes.push("tag given with an edit → tag of the call".into());
+            map.insert("tag".into(), tag.clone());
+        }
+    }
+}
+
 fn rename_and_type(map: &mut Map<String, Value>, schema: &Value, notes: &mut Vec<String>) {
     let props = schema.get("properties").and_then(Value::as_object).cloned().unwrap_or_default();
     let keys: Vec<String> = map.keys().cloned().collect();
@@ -584,6 +636,34 @@ mod tests {
         assert!(err.0.starts_with("edit_file needs old_string and new_string. edit_file takes:"), "{}", err.0);
         assert!(err.0.contains("For example: {"));
         assert!(mend("teleport", "{}", &tools()).expect_err("none").0.contains("There is no tool named teleport"));
+    }
+
+    #[test]
+    fn an_edits_other_names_are_mended_only_where_it_takes_lines() {
+        let lines = vec![("edit_file".to_string(), ca_tools::Tool::def(&ca_tools::LineEdit).parameters)];
+        let m = mend(
+            "edit",
+            r#"{"file_path": "a.rs", "hash": "k7fd", "edits": [{"range": "2-3", "first": "x", "new_str": "y"}, {"line": 7, "first": "z", "new_string": ""}, {"old_str": "p", "new_str": "q"}]}"#,
+            &lines,
+        )
+        .expect("mended");
+        assert_eq!(
+            m.args,
+            json!({"path": "a.rs", "tag": "k7fd", "edits": [{"at": "2-3", "first": "x", "new_string": "y"}, {"at": "7", "first": "z", "new_string": ""}, {"old_string": "p", "new_string": "q"}]})
+        );
+        assert!(note(&m).expect("note").contains("hash → tag; range → at; new_str → new_string; line → at"), "{m:?}");
+        let m = mend(
+            "edit_file",
+            r#"{"path": "a", "edits": [{"tag": "k7fd", "at": "1", "first": "x", "new_string": "y"}]}"#,
+            &lines,
+        );
+        assert_eq!(m.expect("mended").args["tag"], "k7fd");
+        // The text form has no such names, and a read's lines stay a read's.
+        let m = mend("edit_file", r#"{"path": "a", "old_string": "x", "new_string": "y", "line": 3}"#, &tools())
+            .expect("ok");
+        assert_eq!((m.args["line"].as_i64(), note(&m)), (Some(3), None));
+        let m = mend("read_file", r#"{"path": "a", "start_line": 3}"#, &tools()).expect("mended");
+        assert_eq!(m.args, json!({"path": "a", "offset": 3}));
     }
 
     #[test]
