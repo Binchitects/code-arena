@@ -58,6 +58,24 @@ ctar() {
   fi
 }
 
+# The menu's entry, the file managers' items (packaging/linux, the program's own texts) and the icons, under $1.
+desktop_files() {
+  (cd "$here/../packaging/linux/share" && find . -type f) | while IFS= read -r f; do
+    f=${f#./}
+    mkdir -p "$1/$(dirname "$f")"
+    cp "$here/../packaging/linux/share/$f" "$1/$f"
+    chmod 0644 "$1/$f"
+  done
+  for size in 48 256; do
+    mkdir -p "$1/icons/hicolor/${size}x$size/apps"
+    cp "$here/../assets/icon/code-arena-$size.png" "$1/icons/hicolor/${size}x$size/apps/code-arena.png"
+    chmod 0644 "$1/icons/hicolor/${size}x$size/apps/code-arena.png"
+  done
+  mkdir -p "$1/icons/hicolor/scalable/apps"
+  cp "$here/../assets/icon/code-arena.svg" "$1/icons/hicolor/scalable/apps/code-arena.svg"
+  chmod 0644 "$1/icons/hicolor/scalable/apps/code-arena.svg"
+}
+
 build_one() {
   rid=$1 arch=$2
   archive=$dist/code-arena-$version-$rid.tar.gz
@@ -72,7 +90,10 @@ build_one() {
   rm -rf "$root"
   mkdir -p "$root/usr/bin" "$root/usr/share/doc/code-arena" "$root/usr/share/man/man1" "$root/usr/share/code-arena"
   install -m 0755 "$src/code-arena" "$root/usr/bin/code-arena"
-  [ -f "$src/code-arena-ide" ] && install -m 0755 "$src/code-arena-ide" "$root/usr/bin/code-arena-ide"
+  if [ -f "$src/code-arena-ide" ]; then
+    install -m 0755 "$src/code-arena-ide" "$root/usr/bin/code-arena-ide"
+    desktop_files "$root/usr/share"
+  fi
   [ -f "$src/README.txt" ] && install -m 0644 "$src/README.txt" "$root/usr/share/doc/code-arena/README.txt"
   printf 'apt\n' >"$root/usr/share/code-arena/installed-by"
   chmod 0644 "$root/usr/share/code-arena/installed-by"

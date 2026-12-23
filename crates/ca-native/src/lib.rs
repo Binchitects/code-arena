@@ -151,6 +151,18 @@ pub struct Hub {
 /// The native window's own number among the driver's faces (a page's are counted from 1).
 const NATIVE: u64 = 0;
 
+/// The file the window opens once it has the session's state (`code-arena ide --open`).
+static START_FILE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Asks the window that is about to open to show `path`, a file of its folder.
+pub fn open_at_start(path: String) {
+    *START_FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+}
+
+pub(crate) fn start_file() -> Option<String> {
+    START_FILE.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 /// Opens the native window and runs until it is closed. The messages come in from a thread of their own.
 pub fn launch(hub: Hub) {
     let Hub { send: out, mut recv, pet } = hub;

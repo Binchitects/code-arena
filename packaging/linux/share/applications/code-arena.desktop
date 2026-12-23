@@ -1,0 +1,12 @@
+[Desktop Entry]
+# Code Arena's package made this; removing it takes it away.
+Type=Application
+Name=Code Arena
+Comment=Farzan Arena's coding agent, in an IDE
+Exec=/usr/bin/code-arena-ide %F
+Icon=code-arena
+Terminal=false
+Categories=Development;IDE;
+MimeType=inode/directory;text/plain;text/markdown;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-java;text/x-python;text/x-go;text/rust;text/css;text/x-log;application/json;application/toml;application/xml;application/yaml;application/x-yaml;application/javascript;application/x-shellscript;
+StartupWMClass=code-arena
+Keywords=code;agent;ide;arena;

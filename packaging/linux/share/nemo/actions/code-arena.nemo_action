@@ -1,0 +1,9 @@
+[Nemo Action]
+# Code Arena's package made this; removing it takes it away.
+Name=Open in Code Arena
+Comment=Open in Code Arena
+Exec=/usr/bin/code-arena-ide %F
+Icon-Name=code-arena
+Selection=s
+Extensions=any;
+Quote=double

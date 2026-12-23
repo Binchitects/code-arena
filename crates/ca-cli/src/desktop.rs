@@ -1,7 +1,11 @@
 //! Code Arena in the desktop: its shortcuts (the desktop, the Start menu or the applications menu) and "Open in
 //! Code Arena" on a folder in the system's file manager, made by `code-arena install` and taken away again by
 //! `code-arena uninstall`. Each runs `code-arena-ide` (the program beside this one, which has no console) with
-//! `-C FOLDER`.
+//! `-C FOLDER`, or with a file, which it opens in the file's folder. The same entries are offered on files.
+//!
+//! The Linux packages ship the system's own copies of these ([`system_files`], kept under `packaging/linux`), and a
+//! file of this user's that still starts an older copy hides them, so it is replaced ([`repair`]) and `doctor` says
+//! so ([`stale_said`]).
 //!
 //! A program file carries an icon only on Windows (build.rs puts it there), so elsewhere `install` is also what gives
 //! Code Arena its icon.
@@ -50,6 +54,8 @@ pub struct Places {
     pub desktop: Option<PathBuf>,
     /// `~/Applications`, where macOS keeps this user's own apps.
     pub apps: PathBuf,
+    /// `/usr/share`, where the Linux packages put the system's entries.
+    pub system: PathBuf,
 }
 
 impl Places {
@@ -60,6 +66,7 @@ impl Places {
             config: dirs::config_dir()?,
             desktop: dirs::desktop_dir().filter(|d| d.is_dir()),
             apps: dirs::home_dir()?.join("Applications"),
+            system: PathBuf::from("/usr/share"),
         })
     }
 }
@@ -97,11 +104,36 @@ pub fn command(install: bool) -> anyhow::Result<i32> {
 /// `code-arena-ide`, beside this program.
 fn ide_program() -> anyhow::Result<PathBuf> {
     let me = std::env::current_exe().context("this program's own path")?;
-    // A link to code-arena is followed on Unix; Windows' canonical form (`\\?\C:\…`) is not one Explorer and
-    // shortcuts take, so the path is kept as it is there.
-    let me = if cfg!(windows) { me } else { me.canonicalize().unwrap_or(me) };
-    let ide = me.with_file_name(if cfg!(windows) { "code-arena-ide.exe" } else { "code-arena-ide" });
-    Ok(ide)
+    let name = if cfg!(windows) { "code-arena-ide.exe" } else { "code-arena-ide" };
+    // A link to code-arena is followed on Unix. Windows' canonical form (`\\?\C:\…`) is not one Explorer and
+    // shortcuts take, so there the path is kept as it is, unless the program is a link with nothing beside it
+    // (winget's), and then the form's prefix is cut.
+    let me = if cfg!(windows) {
+        match me.canonicalize() {
+            Ok(real) if !me.with_file_name(name).is_file() => {
+                PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"))
+            }
+            _ => me,
+        }
+    } else {
+        me.canonicalize().unwrap_or(me)
+    };
+    Ok(lasting(&me.with_file_name(name)))
+}
+
+/// Homebrew's `Cellar/code-arena/VERSION/bin` goes at the next upgrade: the same program by `opt/code-arena/bin`,
+/// which stays.
+fn lasting(program: &Path) -> PathBuf {
+    let text = program.to_string_lossy();
+    if let Some((prefix, rest)) = text.split_once("/Cellar/code-arena/")
+        && let Some((_, inside)) = rest.split_once('/')
+    {
+        let opt = PathBuf::from(format!("{prefix}/opt/code-arena/{inside}"));
+        if opt.is_file() {
+            return opt;
+        }
+    }
+    program.to_path_buf()
 }
 
 /// A program and its arguments as a desktop entry's `Exec` reads them: quoted where the specification says, with
@@ -140,52 +172,57 @@ fn xml_escape(s: &str) -> String {
 /// The first line of every file made here, so that `uninstall` takes away only its own.
 const MADE_BY: &str = "Made by code-arena install; code-arena uninstall takes it away.";
 
-/// The applications menu's entry (the desktop's is the same file): Code Arena, which opens a folder given to it
-/// ("Open With" on a folder) or its last one.
+/// What "Open With" offers Code Arena on: folders, and the text files of code and settings.
+const MIME_TYPES: &str = "inode/directory;text/plain;text/markdown;text/x-csrc;text/x-chdr;text/x-c++src;\
+text/x-c++hdr;text/x-java;text/x-python;text/x-go;text/rust;text/css;text/x-log;application/json;application/toml;\
+application/xml;application/yaml;application/x-yaml;application/javascript;application/x-shellscript;";
+
+/// The applications menu's entry (the desktop's is the same file): Code Arena, which opens a folder or a file given
+/// to it ("Open With") or its last folder.
 pub fn app_entry(ide: &Path) -> String {
     format!(
         "[Desktop Entry]\n# {MADE_BY}\nType=Application\nName=Code Arena\nComment={COMMENT}\nExec={}\n\
-         Icon={ICON_NAME}\nTerminal=false\nCategories=Development;IDE;\nMimeType=inode/directory;\n\
+         Icon={ICON_NAME}\nTerminal=false\nCategories=Development;IDE;\nMimeType={MIME_TYPES}\n\
          StartupWMClass={APP_ID}\nKeywords=code;agent;ide;arena;\n",
         exec_line(ide, &["%F"]),
     )
 }
 
-/// The script GNOME Files and Caja run from their Scripts menu: the folder chosen, else the one shown.
+/// The script GNOME Files and Caja run from their Scripts menu: what is chosen, else the folder shown.
 pub fn folder_script(ide: &Path) -> String {
     format!(
-        "#!/bin/sh\n# {MADE_BY}\n# The folder chosen (else the file's), or the one shown when nothing is.\n\
-         dir=${{1:-.}}\n[ -d \"$dir\" ] || dir=$(dirname -- \"$dir\")\nexec {} -C \"$dir\"\n",
+        "#!/bin/sh\n# {MADE_BY}\n# The folder or file chosen, or the folder shown when nothing is.\n\
+         exec {} \"${{1:-.}}\"\n",
         sh_quote(&ide.to_string_lossy())
     )
 }
 
-/// Dolphin's service menu item on folders.
+/// Dolphin's service menu item on folders and files.
 pub fn dolphin_menu(ide: &Path) -> String {
     format!(
-        "[Desktop Entry]\n# {MADE_BY}\nType=Service\nMimeType=inode/directory;\nActions=openInCodeArena;\n\
+        "[Desktop Entry]\n# {MADE_BY}\nType=Service\nMimeType=inode/directory;all/allfiles;\nActions=openInCodeArena;\n\
          X-KDE-Priority=TopLevel\n\n[Desktop Action openInCodeArena]\nName={OPEN}\nIcon={ICON_NAME}\n\
          Exec={}\n",
-        exec_line(ide, &["-C", "%f"])
+        exec_line(ide, &["%f"])
     )
 }
 
-/// Nemo's action on a folder.
+/// Nemo's action on a folder or a file.
 pub fn nemo_action(ide: &Path) -> String {
     format!(
-        "[Nemo Action]\n# {MADE_BY}\nName={OPEN}\nComment=Open this folder in Code Arena\nExec={}\n\
-         Icon-Name={ICON_NAME}\nSelection=s\nExtensions=dir;\nQuote=double\n",
-        exec_line(ide, &["-C", "%F"])
+        "[Nemo Action]\n# {MADE_BY}\nName={OPEN}\nComment={OPEN}\nExec={}\n\
+         Icon-Name={ICON_NAME}\nSelection=s\nExtensions=any;\nQuote=double\n",
+        exec_line(ide, &["%F"])
     )
 }
 
 /// Thunar's custom action, as one `<action>` of `uca.xml`.
 pub fn thunar_action(ide: &Path) -> String {
-    let command = format!("{} -C %f", sh_quote(&ide.to_string_lossy()));
+    let command = format!("{} %f", sh_quote(&ide.to_string_lossy()));
     format!(
         "<action>\n\t<icon>{ICON_NAME}</icon>\n\t<name>{OPEN}</name>\n\t<unique-id>{THUNAR_ID}</unique-id>\n\
-         \t<command>{}</command>\n\t<description>Open this folder in Code Arena</description>\n\
-         \t<patterns>*</patterns>\n\t<directories/>\n</action>\n",
+         \t<command>{}</command>\n\t<description>{OPEN}</description>\n\
+         \t<patterns>*</patterns>\n\t<directories/>\n\t<text-files/>\n\t<other-files/>\n</action>\n",
         xml_escape(&command)
     )
 }
@@ -252,6 +289,210 @@ pub fn linux_files(ide: &Path, p: &Places) -> Vec<DesktopFile> {
         files.push(text(d.join("code-arena.desktop"), app_entry(ide), true));
     }
     files
+}
+
+/// What a Linux package puts under `/usr/share` for `ide` (its `/usr/bin/code-arena-ide`): the menu's entry and the
+/// file managers' items that have a system-wide place (Dolphin, Nemo), each by its path there. GNOME Files, Caja and
+/// Thunar have none that needs no other package: they offer Code Arena under "Open With", by the entry's types. The
+/// copies kept in `packaging/linux/share` are checked against these.
+#[cfg(test)]
+pub fn system_files(ide: &Path) -> [(&'static str, String); 3] {
+    let owned = |text: String| text.replace(MADE_BY, "Code Arena's package made this; removing it takes it away.");
+    [
+        ("applications/code-arena.desktop", owned(app_entry(ide))),
+        ("kio/servicemenus/code-arena.desktop", owned(dolphin_menu(ide))),
+        ("nemo/actions/code-arena.nemo_action", owned(nemo_action(ide))),
+    ]
+}
+
+/// The word the shell reads at the start of `text`, when [`sh_quote`] wrote it.
+fn sh_unquote(text: &str) -> Option<String> {
+    let mut rest = text.strip_prefix('\'')?;
+    let mut out = String::new();
+    loop {
+        let (word, after) = rest.split_once('\'')?;
+        out.push_str(word);
+        match after.strip_prefix(r"\''") {
+            Some(more) => {
+                out.push('\'');
+                rest = more;
+            }
+            None => return Some(out),
+        }
+    }
+}
+
+/// The program at the start of an `Exec` line, as [`exec_line`] writes it.
+fn exec_program(line: &str) -> Option<String> {
+    let Some(quoted) = line.strip_prefix('"') else {
+        return line.split_whitespace().next().map(|w| w.replace("%%", "%"));
+    };
+    let mut out = String::new();
+    let mut chars = quoted.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out.replace("%%", "%")),
+            '\\' => out.push(chars.next()?),
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+/// The program a file of ours starts: an entry's or a menu's `Exec`, a script's `exec`, or our action's command in
+/// Thunar's file. None for a file that starts none (an icon).
+fn program_of(text: &str) -> Option<PathBuf> {
+    if let Some(at) = text.find(&format!("<unique-id>{THUNAR_ID}</unique-id>")) {
+        let command = text[at..].split_once("<command>")?.1.split_once("</command>")?.0;
+        let plain = command.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&");
+        return sh_unquote(&plain).map(PathBuf::from);
+    }
+    text.lines()
+        .find_map(|l| {
+            l.strip_prefix("Exec=").and_then(exec_program).or_else(|| l.strip_prefix("exec ").and_then(sh_unquote))
+        })
+        .map(PathBuf::from)
+}
+
+/// Why a file of ours is to be replaced: its program is not there, or is an older copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stale {
+    Gone,
+    Older(String),
+}
+
+/// Whether `program`, which a file of ours starts, is stale beside `ide` of `version`. `probe` says a program's
+/// version; one that does not say is left alone.
+fn stale(program: &Path, ide: &Path, version: &str, probe: &dyn Fn(&Path) -> Option<String>) -> Option<Stale> {
+    if program == ide {
+        return None;
+    }
+    if !program.exists() {
+        return Some(Stale::Gone);
+    }
+    let theirs = probe(program)?;
+    crate::ide_update::newer(version, &theirs).then_some(Stale::Older(theirs))
+}
+
+/// This user's files made here that start a stale copy: the file, the program it starts and why.
+pub fn stale_files(
+    ide: &Path,
+    version: &str,
+    p: &Places,
+    probe: &dyn Fn(&Path) -> Option<String>,
+) -> Vec<(PathBuf, PathBuf, Stale)> {
+    let mut paths: Vec<PathBuf> = linux_files(ide, p).into_iter().map(|f| f.path).collect();
+    paths.push(mac_files(ide, p)[2].path.clone());
+    paths.retain(|path| ours(path));
+    // Thunar's file is the person's: only our action in it is looked at.
+    paths.push(thunar_file(p));
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            if path == thunar_file(p) && !text.contains(THUNAR_ID) {
+                return None;
+            }
+            let program = program_of(&text)?;
+            stale(&program, ide, version, probe).map(|why| (path, program, why))
+        })
+        .collect()
+}
+
+/// Whether the package's entry in the system's folder starts `ide`.
+fn system_has(ide: &Path, p: &Places) -> bool {
+    std::fs::read_to_string(p.system.join("applications").join(format!("{APP_ID}.desktop")))
+        .is_ok_and(|t| program_of(&t).as_deref() == Some(ide))
+}
+
+/// This user's stale files replaced on Linux, so that an older copy no longer answers for this one: written again for
+/// `ide`, or, where the package's own file in the system's folder starts `ide`, taken away so that it shows. Only
+/// files that say they are ours are touched. The files changed.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+pub fn repair(ide: &Path, version: &str, p: &Places, probe: &dyn Fn(&Path) -> Option<String>) -> Vec<PathBuf> {
+    if !ide.is_file() || in_build_folder(ide) {
+        return Vec::new();
+    }
+    let found = stale_files(ide, version, p, probe);
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let packaged = system_has(ide, p);
+    let twins = [
+        p.data.join("applications").join(format!("{APP_ID}.desktop")),
+        p.data.join("kio/servicemenus/code-arena.desktop"),
+        p.data.join("nemo/actions/code-arena.nemo_action"),
+    ];
+    let mut changed = Vec::new();
+    let files = linux_files(ide, p);
+    for (path, ..) in found {
+        if path == thunar_file(p) {
+            let before = std::fs::read_to_string(&path).ok();
+            if std::fs::write(&path, thunar_with(before.as_deref(), &thunar_action(ide))).is_ok() {
+                changed.push(path);
+            }
+        } else if packaged && twins.contains(&path) {
+            if std::fs::remove_file(&path).is_ok() {
+                // The package's icons show too, once this user's older ones are gone.
+                if path == twins[0] {
+                    for icon in files.iter().filter(|f| f.path.starts_with(hicolor(p)) && ours(&f.path)) {
+                        if std::fs::remove_file(&icon.path).is_ok() {
+                            changed.push(icon.path.clone());
+                        }
+                    }
+                }
+                changed.push(path);
+            }
+        } else if let Some(f) = files.iter().find(|f| f.path == path)
+            && std::fs::write(&path, &f.bytes).is_ok()
+        {
+            changed.push(path);
+        }
+    }
+    if !changed.is_empty() {
+        touch(&hicolor(p));
+        touch(&p.data.join("applications"));
+    }
+    changed
+}
+
+/// The version the `code-arena` beside `ide` says, waited for a few seconds at most.
+fn version_of(ide: &Path) -> Option<String> {
+    let cli = ide.with_file_name(if cfg!(windows) { "code-arena.exe" } else { "code-arena" });
+    let mut child = Command::new(cli)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while child.try_wait().ok()?.is_none() {
+        if std::time::Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut said = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut said).ok()?;
+    said.lines().next()?.split_whitespace().last().map(str::to_string)
+}
+
+/// `doctor`'s lines on this user's shortcuts and menu items that start an older copy, or one that is gone.
+pub fn stale_said() -> Vec<String> {
+    let (Some(p), Ok(ide)) = (Places::here(), ide_program()) else { return Vec::new() };
+    stale_files(&ide, ca_core::VERSION, &p, &version_of)
+        .into_iter()
+        .map(|(path, program, why)| {
+            let why = match why {
+                Stale::Gone => "which is not there".to_string(),
+                Stale::Older(v) => format!("an older copy ({v})"),
+            };
+            format!("warning: {} starts {}, {why}: run code-arena install", path.display(), program.display())
+        })
+        .collect()
 }
 
 /// Writes each file, its folders made; a line each.
@@ -326,9 +567,19 @@ pub fn first_start(ide: &Path, p: &Places, once: &Path) -> Vec<PathBuf> {
             mark();
             return Vec::new();
         }
+        // Another copy's that is as new: its own. A stale one was [`repair`]'s before this.
+        Ok(text) if program_of(&text).is_some_and(|x| x != ide && x.exists()) => {
+            mark();
+            return Vec::new();
+        }
         // An older install's: written again below.
         Ok(_) => {}
         Err(_) if once.exists() => return Vec::new(),
+        // The package's entry is there: one of this user's would only hide it later.
+        Err(_) if system_has(ide, p) => {
+            mark();
+            return Vec::new();
+        }
         Err(_) => {}
     }
     let files: Vec<DesktopFile> = linux_files(ide, p)
@@ -355,6 +606,9 @@ pub fn register_at_first_start(data: &Path) {
         return;
     }
     let (Some(p), Ok(ide)) = (Places::here(), ide_program()) else { return };
+    for path in repair(&ide, ca_core::VERSION, &p, &version_of) {
+        crate::log::line(&format!("replaced an older copy's {}", path.display()));
+    }
     for path in first_start(&ide, &p, &data.join("desktop-entry-looked-at")) {
         crate::log::line(&format!(
             "added {} for the desktop's icon (code-arena uninstall takes it away)",
@@ -497,11 +751,12 @@ pub fn shortcut_script(lnk: &Path, ide: &Path) -> String {
     )
 }
 
-/// The `reg.exe` runs that add "Open in Code Arena" to a folder's menu and to a folder's background in Explorer.
+/// The `reg.exe` runs that add "Open in Code Arena" to a folder's menu, a folder's background and a file's menu in
+/// Explorer.
 pub fn windows_reg_adds(ide: &Path) -> Vec<Vec<String>> {
     let ide = ide.to_string_lossy();
     let mut runs = Vec::new();
-    for key in windows_keys() {
+    for (key, what) in windows_keys().into_iter().zip([r#"-C "%V""#, r#"-C "%V""#, r#""%1""#]) {
         let add = |sub: &str, value: Option<&str>, data: String| {
             let mut a = vec!["add".to_string(), format!("{key}{sub}")];
             match value {
@@ -513,14 +768,15 @@ pub fn windows_reg_adds(ide: &Path) -> Vec<Vec<String>> {
         };
         runs.push(add("", None, OPEN.into()));
         runs.push(add("", Some("Icon"), format!("\"{}\",0", windows_icon_program(&ide))));
-        runs.push(add(r"\command", None, format!("\"{ide}\" -C \"%V\"")));
+        runs.push(add(r"\command", None, format!("\"{ide}\" {what}")));
     }
     runs
 }
 
 /// The keys of [`windows_reg_adds`], which `uninstall` deletes.
-pub fn windows_keys() -> [String; 2] {
-    [r"Directory\shell", r"Directory\Background\shell"].map(|k| format!(r"HKCU\Software\Classes\{k}\{WINDOWS_KEY}"))
+pub fn windows_keys() -> [String; 3] {
+    [r"Directory\shell", r"Directory\Background\shell", r"*\shell"]
+        .map(|k| format!(r"HKCU\Software\Classes\{k}\{WINDOWS_KEY}"))
 }
 
 fn run(program: &str, args: &[String]) -> anyhow::Result<()> {
@@ -547,7 +803,7 @@ fn windows_install(ide: &Path, p: &Places) -> anyhow::Result<Vec<String>> {
     for args in windows_reg_adds(ide) {
         run("reg.exe", &args)?;
     }
-    done.push(format!("Added {OPEN} to folders in Explorer"));
+    done.push(format!("Added {OPEN} to folders and files in Explorer"));
     Ok(done)
 }
 
@@ -563,7 +819,7 @@ fn windows_uninstall(p: &Places) -> Vec<String> {
         removed |= run("reg.exe", &["delete".into(), key, "/f".into()]).is_ok();
     }
     if removed {
-        done.push(format!("Removed {OPEN} from folders in Explorer"));
+        done.push(format!("Removed {OPEN} from folders and files in Explorer"));
     }
     done
 }
@@ -587,7 +843,7 @@ mod tests {
     fn thunar_keeps_the_persons_own_actions_and_holds_ours_once() {
         let ide = Path::new("/opt/a&b/code-arena-ide");
         let action = thunar_action(ide);
-        assert!(action.contains("<command>'/opt/a&amp;b/code-arena-ide' -C %f</command>"), "{action}");
+        assert!(action.contains("<command>'/opt/a&amp;b/code-arena-ide' %f</command>"), "{action}");
         let fresh = thunar_with(None, &action);
         assert!(fresh.starts_with("<?xml") && fresh.ends_with("</actions>\n"));
         let mine = "<?xml version=\"1.0\"?>\n<actions>\n<action>\n\t<name>Mine</name>\n</action>\n</actions>\n";
@@ -609,6 +865,7 @@ mod tests {
             config: d.path().join("config"),
             desktop: Some(d.path().join("Desktop")),
             apps: d.path().join("Applications"),
+            system: d.path().join("usr/share"),
         };
         assert!(linux_install(&ide, &p).is_err(), "no launcher beside it");
         std::fs::create_dir_all(ide.parent().expect("dir")).expect("mkdir");
@@ -632,14 +889,16 @@ mod tests {
         let svg = std::fs::read_to_string(icons.join("scalable/apps/code-arena.svg")).expect("r");
         assert!(svg.starts_with("<svg ") && svg.contains(MADE_BY), "{svg}");
         let script = p.data.join("nautilus/scripts/Open in Code Arena");
-        assert!(std::fs::read_to_string(&script).expect("r").contains(&format!("exec '{}' -C", ide.display())));
+        assert!(
+            std::fs::read_to_string(&script).expect("r").contains(&format!("exec '{}' \"${{1:-.}}\"", ide.display()))
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&script).expect("m").permissions().mode() & 0o111, 0o111);
         }
         let entry = std::fs::read_to_string(p.data.join("applications/code-arena.desktop")).expect("r");
-        assert!(entry.contains("MimeType=inode/directory;") && entry.contains(" %F\n"), "{entry}");
+        assert!(entry.contains("MimeType=inode/directory;text/plain;") && entry.contains(" %F\n"), "{entry}");
         assert!(entry.contains("\nIcon=code-arena\n"), "{entry}");
         for menu in [dolphin_menu(&ide), nemo_action(&ide), thunar_action(&ide)] {
             assert!(menu.contains("code-arena</icon>") || menu.contains("=code-arena\n"), "{menu}");
@@ -667,6 +926,7 @@ mod tests {
             config: d.path().join("config"),
             desktop: Some(d.path().join("Desktop")),
             apps: d.path().join("Applications"),
+            system: d.path().join("usr/share"),
         };
         let once = d.path().join("data/desktop-entry-looked-at");
         assert!(first_start(&ide, &p, &once).is_empty(), "no launcher beside it");
@@ -713,7 +973,8 @@ mod tests {
     fn the_entry_is_named_by_the_windows_application_id() {
         let entry = app_entry(Path::new("/opt/code-arena/code-arena-ide"));
         assert!(entry.contains(&format!("\nStartupWMClass={APP_ID}\n")), "{entry}");
-        let p = Places { data: "/d".into(), config: "/c".into(), desktop: None, apps: "/a".into() };
+        let p =
+            Places { data: "/d".into(), config: "/c".into(), desktop: None, apps: "/a".into(), system: "/s".into() };
         let ide = Path::new("/opt/code-arena/code-arena-ide");
         assert!(
             linux_files(ide, &p)
@@ -733,6 +994,7 @@ mod tests {
             config: d.path().join("support"),
             desktop: Some(d.path().join("Desktop")),
             apps: d.path().join("Applications"),
+            system: d.path().join("usr/share"),
         };
         std::fs::create_dir_all(ide.parent().expect("dir")).expect("mkdir");
         std::fs::write(&ide, "").expect("w");
@@ -786,6 +1048,7 @@ mod tests {
             config: PathBuf::from("/c"),
             desktop: None,
             apps: PathBuf::from("/a"),
+            system: PathBuf::from("/s"),
         };
         assert_eq!(windows_shortcuts(&p).len(), 1);
         let s = shortcut_script(Path::new(r"C:\Users\a\Desktop\Code Arena.lnk"), Path::new(r"C:\it's\ide.exe"));
@@ -794,7 +1057,9 @@ mod tests {
         assert!(s.contains(r"$s.IconLocation = 'C:\it''s\code-arena.exe,0'"), "{s}");
         let runs = windows_reg_adds(ide);
         assert_eq!(runs[1][5], r#""C:\Users\a\Code Arena\code-arena.exe",0"#);
-        assert_eq!(runs.len(), 6);
+        assert_eq!(runs.len(), 9);
+        assert_eq!(runs[6][1], r"HKCU\Software\Classes\*\shell\CodeArena");
+        assert!(runs[8][4].ends_with(r#"code-arena-ide.exe" "%1""#), "{:?}", runs[8]);
         assert_eq!(
             runs[2],
             [
@@ -808,5 +1073,72 @@ mod tests {
         );
         assert_eq!(runs[3][1], r"HKCU\Software\Classes\Directory\Background\shell\CodeArena");
         assert_eq!(runs[0][4], OPEN);
+    }
+
+    #[test]
+    fn the_packages_files_are_these() {
+        let kept = [
+            include_str!("../../../packaging/linux/share/applications/code-arena.desktop"),
+            include_str!("../../../packaging/linux/share/kio/servicemenus/code-arena.desktop"),
+            include_str!("../../../packaging/linux/share/nemo/actions/code-arena.nemo_action"),
+        ];
+        for ((name, text), kept) in system_files(Path::new("/usr/bin/code-arena-ide")).iter().zip(kept) {
+            assert_eq!(text, kept, "packaging/linux/share/{name} is out of date");
+        }
+    }
+
+    #[test]
+    fn every_files_program_is_read_back() {
+        let ide = Path::new("/a b/it's 100% \"$x\"/code-arena-ide");
+        for text in [app_entry(ide), dolphin_menu(ide), nemo_action(ide), folder_script(ide), thunar_action(ide)] {
+            assert_eq!(program_of(&text).as_deref(), Some(ide), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_older_copys_files_are_replaced_and_no_others() {
+        let d = tempfile::tempdir().expect("temp");
+        let p = Places {
+            data: d.path().join("share"),
+            config: d.path().join("config"),
+            desktop: None,
+            apps: d.path().join("Applications"),
+            system: d.path().join("usr/share"),
+        };
+        let program = |dir: &str| {
+            let ide = d.path().join(dir).join("code-arena-ide");
+            std::fs::create_dir_all(ide.parent().expect("dir")).expect("mkdir");
+            std::fs::write(&ide, "").expect("w");
+            ide
+        };
+        let (old, new) = (program("old"), program("new"));
+        let probe = |ide: &Path| Some(if ide.parent()?.ends_with("old") { "2.3.0" } else { "2.8.0" }.to_string());
+        linux_install(&old, &p).expect("the older copy's install");
+        // The person's own file where one of ours was.
+        let script = p.data.join("nautilus/scripts").join(OPEN);
+        std::fs::write(&script, "#!/bin/sh\nexec '/mine' \"$1\"\n").expect("w");
+        assert!(repair(&old, "2.3.0", &p, &probe).is_empty(), "its own");
+        assert!(repair(&program("older"), "2.0.0", &p, &probe).is_empty(), "a newer copy's are left");
+        assert_eq!(stale_files(&new, "2.8.0", &p, &probe).len(), 5);
+        assert_eq!(repair(&new, "2.8.0", &p, &probe).len(), 5);
+        let entry = p.data.join("applications/code-arena.desktop");
+        assert_eq!(std::fs::read_to_string(&entry).expect("r"), app_entry(&new));
+        assert!(std::fs::read_to_string(thunar_file(&p)).expect("r").contains(&*new.to_string_lossy()));
+        assert!(std::fs::read_to_string(&script).expect("r").contains("/mine"));
+        assert!(stale_files(&new, "2.8.0", &p, &probe).is_empty());
+        // With the package's entry in place, the older ones are taken away for it to show.
+        linux_install(&old, &p).expect("again");
+        let system = p.system.join("applications/code-arena.desktop");
+        std::fs::create_dir_all(system.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&system, app_entry(&new)).expect("w");
+        repair(&new, "2.8.0", &p, &probe);
+        assert!(!entry.exists() && !p.data.join("icons/hicolor/48x48/apps/code-arena.png").exists());
+        assert!(!p.data.join("nemo/actions/code-arena.nemo_action").exists());
+        assert!(first_start(&new, &p, &d.path().join("once")).is_empty() && !entry.exists());
+        // A program that is gone needs no version.
+        std::fs::remove_file(&old).expect("rm");
+        linux_install(&new, &p).expect("new");
+        std::fs::write(&entry, app_entry(&old)).expect("w");
+        assert_eq!(stale_files(&new, "2.8.0", &p, &probe)[0].2, Stale::Gone);
     }
 }

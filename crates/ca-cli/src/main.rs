@@ -345,6 +345,9 @@ enum Command {
         /// to upload it to a Linux host.
         #[arg(long, value_name = "HOST", conflicts_with_all = ["browser", "connect", "port"])]
         ssh: Option<String>,
+        /// A file of the folder that the native window opens in an editor.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["browser", "connect", "port", "ssh"])]
+        open: Option<PathBuf>,
         /// The driver of a window on another computer, spoken to over stdin and stdout (what --ssh starts on the host).
         #[arg(long, hide = true, conflicts_with_all = ["browser", "connect", "port", "ssh"])]
         stdio: bool,
@@ -672,7 +675,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             // A timer of the system's goes in the system's own home, whatever CODE_ARENA_HOME says.
             schedules::command((&app.paths.config, &app.paths.data), dirs::home_dir().as_deref(), &cwd, &args)
         }
-        Some(Command::Ide { browser, port, no_open, connect, ssh, stdio, folders, client }) => {
+        Some(Command::Ide { browser, port, no_open, connect, ssh, open, stdio, folders, client }) => {
             let (opts, resume) = (cli_opts(&cli_common), resume_of(&cli_common));
             // Shared with Arena's Code Studio, or driven by a window on another computer: no provider app runs.
             if connect {
@@ -698,6 +701,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 return remote_window::window(&app, &host, &opts, resume).await;
             }
             #[cfg(not(feature = "native"))]
+            let _ = &open;
+            #[cfg(not(feature = "native"))]
             if ssh.is_some() {
                 anyhow::bail!("This Code Arena was built without its native window, which --ssh opens.");
             }
@@ -717,7 +722,14 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 };
                 let folder = opts.cwd.clone().or_else(|| std::env::current_dir().ok());
                 let folder = folder.and_then(|f| std::fs::canonicalize(f).ok()).unwrap_or_default();
-                let claim = instance::claim(&app.paths.data, &folder, resume == session::Resume::New, heard);
+                // A file to open wants a window of its own: the holder's can only be brought to the front.
+                if let Some(file) = &open {
+                    let file = std::fs::canonicalize(file).unwrap_or_else(|_| file.clone());
+                    let inside = file.strip_prefix(&folder).unwrap_or(&file);
+                    ca_native::open_at_start(inside.to_string_lossy().into_owned());
+                }
+                let show = resume == session::Resume::New && open.is_none();
+                let claim = instance::claim(&app.paths.data, &folder, show, heard);
                 let (guard, pet) = match claim {
                     instance::Claim::Shown => {
                         eprintln!("Code Arena is open on {} already: it was brought to the front.", folder.display());

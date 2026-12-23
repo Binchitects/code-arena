@@ -16,6 +16,7 @@ License:        MIT
 URL:            https://github.com/Binchitects/code-arena
 Source0:        code-arena-%{version}-linux-x64.tar.gz
 Source1:        code-arena-%{version}-linux-arm64.tar.gz
+Source2:        code-arena-%{version}-desktop.tar.gz
 ExclusiveArch:  x86_64 aarch64
 
 %description
@@ -37,6 +38,8 @@ install -D -m 0755 code-arena %{buildroot}%{_bindir}/code-arena
 if [ -f code-arena-ide ]; then install -D -m 0755 code-arena-ide %{buildroot}%{_bindir}/code-arena-ide; fi
 install -D -m 0644 LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 install -D -m 0644 README.txt %{buildroot}%{_docdir}/%{name}/README.txt
+install -d %{buildroot}%{_datadir}
+tar -xzf %{SOURCE2} --no-same-owner -C %{buildroot}%{_datadir}
 # Says to the program that dnf owns it: its updater then names `dnf upgrade` instead of replacing the file.
 install -d %{buildroot}%{_datadir}/%{name}
 echo dnf > %{buildroot}%{_datadir}/%{name}/installed-by
@@ -47,6 +50,12 @@ echo dnf > %{buildroot}%{_datadir}/%{name}/installed-by
 %{_bindir}/code-arena*
 %dir %{_datadir}/%{name}
 %{_datadir}/%{name}/installed-by
+%{_datadir}/applications/code-arena.desktop
+%{_datadir}/kio/servicemenus/code-arena.desktop
+%{_datadir}/nemo/actions/code-arena.nemo_action
+%{_datadir}/icons/hicolor/48x48/apps/code-arena.png
+%{_datadir}/icons/hicolor/256x256/apps/code-arena.png
+%{_datadir}/icons/hicolor/scalable/apps/code-arena.svg
 
 %changelog
 * @DATE_RPM@ @PACKAGER_RPM@ - @VERSION@-1

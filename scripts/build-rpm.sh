@@ -58,6 +58,16 @@ for rid in linux-x64 linux-arm64; do
   cp "$f" "$top/SOURCES/"
 done
 cp "$spec" "$top/SPECS/"
+# The menu's entry, the file managers' items and the icons, as they sit under /usr/share.
+share=$work/share
+mkdir -p "$share/icons/hicolor/48x48/apps" "$share/icons/hicolor/256x256/apps" "$share/icons/hicolor/scalable/apps"
+cp -R "$here/../packaging/linux/share/." "$share/"
+cp "$here/../assets/icon/code-arena-48.png" "$share/icons/hicolor/48x48/apps/code-arena.png"
+cp "$here/../assets/icon/code-arena-256.png" "$share/icons/hicolor/256x256/apps/code-arena.png"
+cp "$here/../assets/icon/code-arena.svg" "$share/icons/hicolor/scalable/apps/code-arena.svg"
+find "$share" -type d -exec chmod 0755 {} +
+find "$share" -type f -exec chmod 0644 {} +
+tar -czf "$top/SOURCES/code-arena-$version-desktop.tar.gz" -C "$share" .
 for arch in x86_64 aarch64; do
   rpmbuild -bb --target "$arch" --define "_topdir $top" --define "_binary_payload w9.xzdio" "$top/SPECS/code-arena.spec" >"$work/log" 2>&1 \
     || { cat "$work/log" >&2; fail "rpmbuild failed for $arch."; }
