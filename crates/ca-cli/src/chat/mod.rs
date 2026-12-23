@@ -7,6 +7,7 @@ mod image;
 mod pr;
 mod question;
 mod review;
+mod watch;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -383,6 +384,8 @@ fn help() -> &'static str {
                       the worst first with path:line; it only reads, Ctrl+C stops it\n\
 /pr [BASE] [draft|ready] [--remote NAME]  open a pull request (GitLab: a merge request) for this branch through your
                       gh or glab: the model writes it, you are shown what goes where, and nothing is sent before your yes\n\
+/pr watch [N] | stop  follow the checks of this branch's pull request: what fails is given to the agent (3 times, or N),
+                      and you are asked before a fix is pushed (/pr yes, /pr no); stop ends it\n\
 /loop [EVERY [--edits] PROMPT | stop N]  run PROMPT every 30m (2h, 1d) as a background sub-agent while the session is open\n\
 /hooks [trust]        the hooks that run; trust runs the project's own\n\
 /rate up|down [REASON] [words]  rate the last answer (a down one's REASON: wrong, incomplete, too_long, unsafe,
@@ -473,8 +476,11 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     let mut first = args.first.clone();
     // Commands typed while a turn ran: they run when it ends, in order.
     let mut after_turn: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    // The watch of a pull request's checks, and what it says meanwhile.
+    let mut watch = watch::Watch::new();
 
     loop {
+        watch.desk.left(&p.session);
         let mut carry_on = false;
         let line = if let Some((l, carried)) = queued(&mut first, &mut after_turn, &mut p.said_next) {
             carry_on = carried;
@@ -483,6 +489,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         } else if let Ok(j) = ended.try_recv() {
             carry_on = true;
             job_note(&j, ui)
+        } else if let Some(failure) = watch.next(&p.agent.window) {
+            carry_on = true;
+            failure
         } else {
             // A new session (/clear, /resume, /web) is listened for too.
             if let Some(s) = &p.sync
@@ -503,7 +512,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 }
             }
             draw(&ed, &mut drawn);
-            match read_line(&mut ed, &mut keys, &mut ended, &mut news, &mut drawn, &mut interrupted_once, ui).await {
+            let (told, once) = (&mut watch.told, &mut interrupted_once);
+            match read_line(&mut ed, &mut keys, &mut ended, &mut news, told, &mut drawn, once, ui).await {
                 Input::Line(l) => l,
                 Input::News => {
                     if let Some(s) = p.sync.clone() {
@@ -520,6 +530,10 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 Input::JobEnded(j) => {
                     carry_on = true;
                     job_note(&j, ui)
+                }
+                Input::Watch(told) => {
+                    watch.take(told, ui);
+                    continue;
                 }
                 Input::Leave => break,
             }
@@ -565,7 +579,13 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         // Two of the chat's commands work beside the prompt for a while, the keys read meanwhile.
         let beside =
             |name: &str| trimmed.strip_prefix(name).filter(|r| !carry_on && (r.is_empty() || r.starts_with(' ')));
-        let pr = beside("/pr").filter(|_| crate::pull_request::is_ours(trimmed, &p.sources));
+        let pr = beside("/pr")
+            .filter(|r| crate::pull_request::is_ours(trimmed, &p.sources) || (watch.desk.busy() && watch::answers(r)));
+        if let Some(words) = pr
+            && watch.command(words, &p, app, ui)
+        {
+            continue;
+        }
         if let Some(words) = pr.or_else(|| beside("/review")) {
             let mut typed = Editor::default();
             let (skip, live) = (p.agent.skip.clone(), p.agent.policy.live().cloned());
@@ -644,6 +664,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         let dirty_before = if auto_commit { crate::commit::dirty(&p).await } else { vec![] };
         p.memory.end_capture();
         crate::ide_memory::apply(&p.memory, &app.settings, p.agent.window.size);
+        watch.desk.before(&mut p, &message).await;
         session::begin_message_turn(&mut p, ui, &message).await;
         // A turn while a goal is worked on takes no more steps than its budget left; any other runs until it ends.
         crate::goals::budget_turn(&mut p);
@@ -772,6 +793,12 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             }
         }
         session::keep_window(app, &p);
+        let fixed = match &outcome {
+            Some(o) => crate::pr_watch::Ended::Done(&o.wrote),
+            None if error.is_empty() => crate::pr_watch::Ended::Stopped,
+            None => crate::pr_watch::Ended::Failed(&error),
+        };
+        watch.desk.after(&mut p, &message, fixed).await;
         // Goal mode: the check runs, and the next goal turn starts by itself while the goal is worked on. Ctrl+C stops
         // the check as it stops a turn: the goal is paused.
         if let Some(check) = crate::goals::GoalCheck::of(&mut p, outcome.as_ref(), started.elapsed()) {
@@ -834,6 +861,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             ed.set(&typed.text());
         }
     }
+    watch.desk.stop();
     if let Some(j) = &p.agent.ctx.jobs {
         j.stop_all();
     }
@@ -1008,14 +1036,18 @@ enum Input {
     JobEnded(ca_tools::jobs::Ended),
     /// The web chat has messages this session lacks.
     News,
+    /// The watch of a pull request has something to say.
+    Watch(watch::Told),
     Leave,
 }
 
+#[allow(clippy::too_many_arguments)] // Each is another thing the prompt waits for.
 async fn read_line(
     ed: &mut Editor,
     keys: &mut mpsc::UnboundedReceiver<Event>,
     ended: &mut mpsc::UnboundedReceiver<ca_tools::jobs::Ended>,
     news: &mut mpsc::UnboundedReceiver<()>,
+    told: &mut mpsc::UnboundedReceiver<watch::Told>,
     drawn: &mut Drawn,
     once: &mut bool,
     ui: Ui,
@@ -1026,6 +1058,10 @@ async fn read_line(
             Some(j) = ended.recv() => {
                 finish_prompt(&ed.text(), drawn);
                 return Input::JobEnded(j);
+            }
+            Some(told) = told.recv() => {
+                clear_prompt(drawn);
+                return Input::Watch(told);
             }
             Some(()) = news.recv() => {
                 // Several at once are one take-in.

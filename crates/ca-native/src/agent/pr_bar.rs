@@ -45,8 +45,13 @@ pub struct Shown {
     pub at: At,
 }
 
-fn text(v: &Value) -> String {
+pub(super) fn text(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
+}
+
+/// A question's facts as the driver says them.
+pub(super) fn facts_of(v: &Value) -> Vec<(String, String)> {
+    v.as_array().map(|all| all.iter().map(|f| (text(&f["name"]), text(&f["text"]))).collect()).unwrap_or_default()
 }
 
 impl Shown {
@@ -59,10 +64,7 @@ impl Shown {
             "question" => At::Question(Question {
                 kind: p["kind"].as_str().unwrap_or("pull request").to_string(),
                 draft: p["draft"] == true,
-                facts: p["facts"]
-                    .as_array()
-                    .map(|all| all.iter().map(|f| (text(&f["name"]), text(&f["text"]))).collect())
-                    .unwrap_or_default(),
+                facts: facts_of(&p["facts"]),
                 title: text(&p["title"]),
                 body: text(&p["body"]),
             }),
@@ -121,10 +123,10 @@ fn waits(ui: Ui, send: Send, words: &'static str) -> AnyView {
     .into_any()
 }
 
-fn asks(ui: Ui, send: Send, id: u64, q: Question) -> AnyView {
-    let (t, st) = (ui.colors, ui.state::<Bar>());
-    let heading = q.asks();
-    let facts = q.facts.into_iter().map(move |(name, text)| {
+/// The facts of a question, each with its name before it.
+pub(super) fn facts(ui: Ui, facts: Vec<(String, String)>) -> AnyView {
+    let t = ui.colors;
+    let facts = facts.into_iter().map(move |(name, text)| {
         h_stack((
             label(move || name.clone()).style(move |s| s.width(64.0).flex_shrink(0.0_f32).color(t.get().desc)),
             label(move || text.clone()).style(|s| {
@@ -134,6 +136,13 @@ fn asks(ui: Ui, send: Send, id: u64, q: Question) -> AnyView {
         .style(|s| s.gap(8.0).width_full().min_width(0.0).items_start())
         .into_any()
     });
+    v_stack_from_iter(facts).style(|s| s.gap(2.0).width_full().min_width(0.0).font_size(12.0)).into_any()
+}
+
+fn asks(ui: Ui, send: Send, id: u64, q: Question) -> AnyView {
+    let (t, st) = (ui.colors, ui.state::<Bar>());
+    let heading = q.asks();
+    let facts = facts(ui, q.facts);
     // The inputs' look and keys are the forms'; made anew with each question, whose inputs alone Tab goes through.
     let form = Form::new(ui);
     // Enter in the title does nothing: what is sent to a remote is sent by the button alone.
@@ -197,7 +206,6 @@ fn asks(ui: Ui, send: Send, id: u64, q: Question) -> AnyView {
     ))
     .style(|s| s.gap(look::GAP_SM).items_center());
     let head = label(move || heading.clone()).style(move |s| bold(s).font_size(13.0));
-    let facts = v_stack_from_iter(facts).style(|s| s.gap(2.0).width_full().min_width(0.0).font_size(12.0));
     let inner = v_stack((head, facts, title, body, buttons))
         .style(|s| s.gap(8.0).width_full().min_width(0.0).padding_vert(4.0));
     // In a low window it scrolls, so that its buttons can be reached.

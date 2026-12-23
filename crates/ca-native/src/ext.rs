@@ -252,6 +252,7 @@ pub const MODULES: &[Module] = &[
     module!(activity_bar),
     // Before the thread: the words of its question, which its card shows, are taken away.
     module!(agent::pr_bar),
+    module!(agent::pr_watch_bar),
     module!(agent::header),
     module!(agent::question),
     module!(agent::queue),

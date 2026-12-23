@@ -142,6 +142,10 @@ pub fn capture_after(
     out: &ca_agent::TurnOutcome,
     said: impl FnOnce(String) + Send + 'static,
 ) {
+    // Most of its words are a log that strangers wrote: nothing is kept from them.
+    if crate::pr_watch::is_failure(message) {
+        return;
+    }
     p.memory.capture_later(p.agent.gateway.clone(), p.agent.model.clone(), turn_of(p, message, out), said);
 }
 

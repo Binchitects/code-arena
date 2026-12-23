@@ -50,6 +50,7 @@ mod ide_notebook;
 mod ide_places;
 mod ide_plan;
 mod ide_pr;
+mod ide_pr_watch;
 #[cfg(test)]
 mod ide_probe;
 mod ide_problems;
@@ -82,6 +83,7 @@ mod log;
 mod loops;
 mod mcp_auth;
 mod plugins;
+mod pr_watch;
 mod projects;
 mod pull_request;
 mod remote;
