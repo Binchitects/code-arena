@@ -2099,6 +2099,7 @@ async fn turn(
         send(&out, json!({"type": "refused", "of": "send", "key": sent.msg["key"], "reason": why}));
         send(&out, json!({"type": "project_needed", "text": why}));
         ide_ext::say(&out, &why);
+        crate::ide_pr_watch::not_begun(sh, &sent.model, "Pick the project first.");
         return;
     }
     // `/NAME words`: a command or a skill of the project's or yours (`/one /two words`: each of them).

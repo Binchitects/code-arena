@@ -303,7 +303,9 @@ async fn in_the_terminal_a_failed_check_is_fixed_and_the_push_waits_for_a_yes_wh
     let told = asked.iter().flat_map(|b| b["messages"].as_array().cloned().unwrap_or_default());
     let told: Vec<Value> = told.filter(|m| m["tool_call_id"] == "w1").collect();
     assert!(
-        told.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("a kept rule refuses it"))),
+        told.iter().any(|m| m["content"]
+            .as_str()
+            .is_some_and(|c| c.contains("nothing is sent from here while a failed check is being fixed"))),
         "{told:?}"
     );
     // The question does not hold the chat.

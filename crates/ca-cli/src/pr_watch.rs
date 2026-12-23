@@ -23,9 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use ca_agent::Decision;
 use ca_agent::context::Window;
-use ca_tools::{Kind, commits, untrusted};
+use ca_tools::{commits, untrusted};
 use serde_json::{Value, json};
 
 use crate::forge::checks::{Seen, State, Trouble};
@@ -270,8 +269,6 @@ fn logs(target: &Target, seen: &Seen, anyway: bool) -> Result<Vec<(String, Vec<S
 #[derive(Default)]
 pub struct Desk {
     st: Mutex<St>,
-    /// The rules that keep the agent's turn from pushing by itself, taken away when it ends.
-    denied: Mutex<Vec<&'static str>>,
     /// The turn that has just ended goes on in its question: its end is not told of, the question is.
     offers: AtomicBool,
 }
@@ -333,28 +330,32 @@ enum At {
     Pushing,
 }
 
-/// Commands by which a turn could push or answer on the forge, and one of each kind to ask the rules about.
-const NOT_BY_ITSELF: &[(&str, &str)] = &[
-    ("run_shell(git push*)", "git push"),
-    ("run_shell(git -* push*)", "git -C . push"),
-    ("run_shell(git send-pack*)", "git send-pack"),
+/// Commands by which a turn could push or answer on the forge, as rules: they run only on the person's yes.
+const NOT_BY_ITSELF: &[&str] = &[
+    "run_shell(git push*)",
+    "run_shell(git -* push*)",
+    "run_shell(git send-pack*)",
     // It can do all of the others.
-    ("run_shell(gh api*)", "gh api"),
-    ("run_shell(gh pr close*)", "gh pr close"),
-    ("run_shell(gh pr comment*)", "gh pr comment"),
-    ("run_shell(gh pr create*)", "gh pr create"),
-    ("run_shell(gh pr edit*)", "gh pr edit"),
-    ("run_shell(gh issue comment*)", "gh issue comment"),
-    ("run_shell(gh pr review*)", "gh pr review"),
-    ("run_shell(gh pr merge*)", "gh pr merge"),
-    ("run_shell(glab api*)", "glab api"),
-    ("run_shell(glab mr close*)", "glab mr close"),
-    ("run_shell(glab mr create*)", "glab mr create"),
-    ("run_shell(glab mr note*)", "glab mr note"),
-    ("run_shell(glab mr update*)", "glab mr update"),
-    ("run_shell(glab mr merge*)", "glab mr merge"),
-    ("run_shell(code-arena*review*--post*)", "code-arena review --pr 1 --post"),
+    "run_shell(gh api*)",
+    "run_shell(gh pr close*)",
+    "run_shell(gh pr comment*)",
+    "run_shell(gh pr create*)",
+    "run_shell(gh pr edit*)",
+    "run_shell(gh issue comment*)",
+    "run_shell(gh pr review*)",
+    "run_shell(gh pr merge*)",
+    "run_shell(glab api*)",
+    "run_shell(glab mr close*)",
+    "run_shell(glab mr create*)",
+    "run_shell(glab mr note*)",
+    "run_shell(glab mr update*)",
+    "run_shell(glab mr merge*)",
+    "run_shell(code-arena*review*--post*)",
 ];
+
+/// What the agent is told of one that would have run unasked.
+const HELD: &str = "nothing is sent from here while a failed check is being fixed: end your answer once the fix is \
+made, and the person is asked before it is pushed";
 
 impl Desk {
     fn held(&self) -> MutexGuard<'_, St> {
@@ -535,8 +536,20 @@ impl Desk {
         Some(message)
     }
 
-    /// A turn begins with this message: when it is the fix, what is the person's is noted, and the turn is kept from
-    /// pushing by itself where nobody would be asked.
+    /// The turn that this message was to begin cannot (no project is picked for it): nothing would begin it later, so the
+    /// watch ends and says why.
+    pub fn not_begun(&self, message: &str, why: &str) {
+        let id = {
+            let st = self.held();
+            matches!(&st.at, At::Given(_, m) if m == message).then_some(st.id)
+        };
+        if let Some(id) = id {
+            self.end(id, &format!("The fix could not begin, so the watch has ended: /pr watch begins again. {why}"));
+        }
+    }
+
+    /// A turn begins with this message: when it is the fix, what is the person's is noted, and nothing is pushed in it
+    /// unasked.
     pub async fn before(&self, p: &mut Prepared, message: &str) {
         let given = matches!(&self.held().at, At::Given(_, m) if m == message);
         if !given {
@@ -548,18 +561,9 @@ impl Desk {
         if !self.begins(was) {
             return;
         }
-        let (_, had) = p.agent.policy.rules.written();
-        let mut denied = self.denied.lock().unwrap_or_else(|e| e.into_inner());
-        for &(rule, command) in NOT_BY_ITSELF {
-            if !had.iter().any(|r| r == rule)
-                && p.agent.policy.decide("run_shell", Kind::Shell, command) == Decision::Run
-            {
-                p.agent.policy.rules.deny(rule);
-                denied.push(rule);
-            }
-        }
-        // The log comes with the message and not as a tool's result, which would say it by itself. After the rules: an
-        // "always" from before is refused in this turn, and asks once more in those after it.
+        // The turn's crew, and with it each sub-agent, is made with it.
+        p.agent.policy.only_asked(NOT_BY_ITSELF, HELD);
+        // The log comes with the message and not as a tool's result, which would say it by itself.
         p.agent.policy.outside_text();
     }
 
@@ -596,8 +600,12 @@ impl Desk {
 
     /// A turn that began with this message has ended.
     pub async fn after(self: &Arc<Self>, p: &mut Prepared, message: &str, ended: Ended<'_>) {
-        for rule in self.denied.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
-            p.agent.policy.rules.forget(rule);
+        p.agent.policy.asked_as_ever();
+        // A loop's run may begin before the next turn makes the crew anew.
+        if let Ok(mut c) = p.crew.lock()
+            && let Some(crew) = c.as_mut()
+        {
+            crew.policy.asked_as_ever();
         }
         self.offers.store(false, Ordering::SeqCst);
         let Some((id, failure, was)) = self.turn_over(message) else { return };

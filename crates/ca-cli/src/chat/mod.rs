@@ -725,6 +725,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         crate::projects::settled(&p).await;
         if let Some(why) = crate::projects::refusal(&p) {
             ui.say(&ui.yellow(&why));
+            watch.desk.not_begun(&message, "Pick the project first.");
             ui.say(&crate::projects::command("/projects", "", &mut p).await);
             continue;
         }

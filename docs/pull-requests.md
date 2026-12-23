@@ -87,12 +87,13 @@ an open chat: the terminal, the window, the page and the editor extension.
 It ends, and says why, when all checks have passed (seen twice, as one more may join), after `N` fixes, when the pull
 request is merged or closed, when no check begins within ten minutes, when a check waits for somebody on the forge,
 when the agent changes nothing (commits of yours that were here already are not offered as its fix), when the same
-failure gets the same fix again, on `/pr no`, and on `/pr stop`. Ctrl+C or Stop during the fix ends it too. What was
+failure gets the same fix again, when the fix cannot begin as no project is picked for the session, on `/pr no`, and on `/pr stop`. Ctrl+C or Stop during the fix ends it too. What was
 changed or committed stays on this computer. It is not kept: closing the chat or opening another session ends it.
 
 It never answers a comment. While the fix is made, the agent's own `git push`, and commenting on, changing or merging
-a pull request through `gh` or `glab` (their `api` command too) or `code-arena review --post`, are refused where they would run unasked. That reads
-the commands as the other rules do; it is no wall against a script that pushes.
+a pull request through `gh` or `glab` (their `api` command too) or `code-arena review --post`, are refused where they
+would run unasked, whatever would let them: the mode (also one chosen in the middle of the fix), a rule, an "always" or
+a hook. That reads the commands as the other rules do; it is no wall against a script or a server's tool that pushes.
 
 Where nobody can answer (`-p`, a schedule) nothing is waited for: it says that it needs an open chat and ends with exit
 code 1. In an editor connected through `code-arena acp` it does nothing, as `/pr` itself.

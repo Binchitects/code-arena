@@ -115,6 +115,11 @@ pub fn offers(sh: &Shared) -> bool {
     desk(sh).offers()
 }
 
+/// The turn that this message was to begin was refused, and why.
+pub fn not_begun(sh: &Shared, message: &str, why: &str) {
+    desk(sh).not_begun(message, why);
+}
+
 pub fn busy(sh: &Shared) -> bool {
     desk(sh).busy()
 }

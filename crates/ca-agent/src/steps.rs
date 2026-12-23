@@ -183,7 +183,9 @@ async fn consent(
         // A check run as root asks every time: a hook's "allow" does not spare it.
         let root = crate::policy::elevates(cmd);
         let decision = match (policy.decide("run_shell", Kind::Shell, cmd), hook.permission.as_deref()) {
-            (Decision::Ask, Some("allow")) if !root => Decision::Run,
+            (Decision::Ask, Some("allow")) if !root => {
+                policy.unasked("run_shell", cmd).map_or(Decision::Run, Decision::Refuse)
+            }
             (Decision::Run, Some("ask")) => Decision::Ask,
             (d, _) => d,
         };
@@ -248,7 +250,7 @@ async fn consent(
     };
     // A mode that refuses the checks now (plan) takes the question back, and none is run.
     let first = asks[0].1;
-    let refuses = |p: &Policy| match p.decide("run_shell", Kind::Shell, first) {
+    let refuses = |p: &Policy| match p.ruled("run_shell", Kind::Shell, first) {
         Decision::Refuse(why) => Some(why),
         _ => None,
     };

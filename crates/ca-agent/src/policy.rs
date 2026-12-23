@@ -1396,6 +1396,8 @@ pub struct Policy {
     /// every mode, whatever a rule, a hook or an "always" says. A `*` in a name stands for any characters
     /// (`mcp__docs__*`) (`mcp__docs__*`). None: no limit, as before.
     only_tools: Option<Arc<Vec<String>>>,
+    /// Calls that run only on the person's yes for now ([`Policy::only_asked`]), and why.
+    only_asked: Option<Arc<(Vec<Rule>, &'static str)>>,
 }
 
 impl Policy {
@@ -1414,7 +1416,26 @@ impl Policy {
             contained: false,
             safe_contained: cfg!(target_os = "linux"),
             only_tools: None,
+            only_asked: None,
         }
+    }
+
+    /// From now on the calls these rules name (as deny rules do) are refused where they would run unasked, whatever
+    /// lets them: the mode, also one chosen later, a kept rule, an "always" or a hook. One that asks still asks.
+    pub fn only_asked(&mut self, rules: &[&str], why: &'static str) {
+        self.only_asked = Some(Arc::new((rules.iter().filter_map(|r| Rule::parse(r)).collect(), why)));
+    }
+
+    /// No call is held so any more.
+    pub fn asked_as_ever(&mut self) {
+        self.only_asked = None;
+    }
+
+    /// Why a call that would run unasked may not ([`Policy::only_asked`]).
+    pub(crate) fn unasked(&self, tool: &str, subject: &str) -> Option<String> {
+        let (rules, why) = self.only_asked.as_deref()?;
+        let reach = OnceCell::new();
+        rules.iter().any(|r| r.matches(tool, subject, &reach)).then(|| why.to_string())
     }
 
     /// From now on only these tools may run (see `only_tools`); an empty list refuses every tool.
@@ -1545,6 +1566,14 @@ impl Policy {
     }
 
     pub fn decide(&self, tool: &str, kind: Kind, subject: &str) -> Decision {
+        match self.ruled(tool, kind, subject) {
+            Decision::Run => self.unasked(tool, subject).map_or(Decision::Run, Decision::Refuse),
+            d => d,
+        }
+    }
+
+    /// [`Policy::decide`] for a call the person is being asked about, which does not run unasked.
+    pub(crate) fn ruled(&self, tool: &str, kind: Kind, subject: &str) -> Decision {
         self.decide_with(tool, kind, subject, true)
     }
 

@@ -182,18 +182,39 @@ fn the_words_after_pr_are_the_watchs_only_when_they_begin_with_it() {
 }
 
 #[test]
-fn the_agents_turn_can_send_nothing_by_itself_and_can_still_look() {
+fn the_agents_turn_can_send_nothing_unasked_whatever_lets_it_and_can_still_look() {
     use ca_agent::policy::{Policy, Rules};
-    let rules: Vec<&str> = NOT_BY_ITSELF.iter().map(|(rule, _)| *rule).collect();
-    let p = Policy::new(ca_agent::Mode::Yolo, Rules::from_setting(&json!({"deny": rules})));
-    let decides = |command: &str| p.decide("run_shell", Kind::Shell, command);
-    let own = NOT_BY_ITSELF.iter().map(|(_, command)| *command);
-    for sends in own.chain(["cargo test && git push -f", "gh api repos/o/r/issues/7/comments -f body=hi"]) {
-        assert!(matches!(decides(sends), Decision::Refuse(_)), "{sends}");
+    use ca_agent::{Decision, Mode};
+    use ca_tools::Kind;
+    let decides = |p: &Policy, command: &str| p.decide("run_shell", Kind::Shell, command);
+    let mut p = Policy::new(Mode::Yolo, Rules::default());
+    p.only_asked(NOT_BY_ITSELF, HELD);
+    for sends in [
+        "git push",
+        "git -C . push",
+        "git send-pack origin",
+        "cargo test && git push -f",
+        "gh api repos/o/r/issues/7/comments -f body=hi",
+        "gh pr comment 7 -b hi",
+        "gh pr merge 7",
+        "glab api projects/1",
+        "glab mr note 7 -m hi",
+        "code-arena review --pr 1 --post",
+    ] {
+        assert!(matches!(decides(&p, sends), Decision::Refuse(_)), "{sends}");
     }
     for looks in ["gh pr view 7", "gh run view 5 --log-failed", "glab ci trace", "git status", "git commit -m push"] {
-        assert_eq!(decides(looks), Decision::Run, "{looks}");
+        assert_eq!(decides(&p, looks), Decision::Run, "{looks}");
     }
+    // One that asks still asks, and a rule for some pushes alone, or a mode chosen in the middle, lets none through.
+    let mut p = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["run_shell(git push origin*)"]})));
+    p.only_asked(NOT_BY_ITSELF, HELD);
+    assert_eq!(decides(&p, "git push backup"), Decision::Ask);
+    assert!(matches!(decides(&p, "git push origin feature"), Decision::Refuse(_)));
+    p.set_mode(Mode::Yolo);
+    assert!(matches!(decides(&p, "git push backup"), Decision::Refuse(_)));
+    p.asked_as_ever();
+    assert_eq!(decides(&p, "git push backup"), Decision::Run);
 }
 
 #[tokio::test]
@@ -446,6 +467,20 @@ async fn a_turn_of_the_persons_goes_first_and_the_failure_is_offered_again() {
     assert_eq!(on.desk.hand_over(&Window::default()), None);
     assert!(on.desk.turn_over(&message).is_some());
     on.desk.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fix_whose_turn_is_refused_before_it_begins_ends_the_watch_and_says_so() {
+    let w = World::new();
+    w.stands(&w.head(), "failure");
+    let on = Watched::begin(w, 3);
+    on.until("The agent looks into it").await;
+    let message = on.desk.hand_over(&Window::default()).expect("given");
+    on.desk.not_begun("the person's own", "x");
+    assert!(on.desk.busy(), "another message was refused");
+    on.desk.not_begun(&message, "Pick the project first.");
+    on.until("could not begin, so the watch has ended: /pr watch begins again. Pick the project first.").await;
+    assert!(!on.desk.busy());
 }
 
 #[test]

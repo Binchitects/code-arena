@@ -648,7 +648,8 @@ impl Agent {
             None if self.by_itself => "",
             None => text,
         };
-        if !from.is_empty() {
+        // A goal's next turn says the person's own words again, whether or not they are there.
+        if !from.is_empty() && !(self.by_itself && crate::goal::goes_on_goal(text)) {
             self.policy.person_is_here();
         }
         // Skills the person typed `/NAME` for that run in a sub-agent: the turn begins with those calls. Where it
@@ -1566,7 +1567,7 @@ impl Agent {
                         asked
                             .map(|a| format!(
                                 "What the person asked:\n{}\n\n",
-                                a.chars().take(2000).collect::<String>()
+                                ca_tools::untrusted::closed(a.chars().take(2000).collect())
                             ))
                             .unwrap_or_default(),
                         plan.text()
@@ -2699,7 +2700,7 @@ impl Agent {
                 whole_room -= n;
                 return text.to_string();
             }
-            let start: String = text.chars().take(whole_room).collect();
+            let start = ca_tools::untrusted::closed(text.chars().take(whole_room).collect());
             whole_room = 0;
             let dir = root.join(".code-arena");
             let file = dir.join(format!("{label}.md"));
@@ -2755,7 +2756,7 @@ impl Agent {
             if n == 0 {
                 continue;
             }
-            let kept: String = content.chars().take(n).collect();
+            let kept = ca_tools::untrusted::closed(content.chars().take(n).collect());
             let kept = if n < content.chars().count() { format!("{kept}\n(Cut here.)") } else { kept };
             room -= n;
             earlier.push((summary, reply, kept));
@@ -3091,7 +3092,9 @@ impl Agent {
         // A hook's "allow" spares the question (not a mode's refusal); its "ask" asks whatever the mode.
         let decide = |policy: &Policy| match (policy.decide(said.name, kind, said.subject), permission) {
             (Decision::Run, _) if root => Decision::Ask,
-            (Decision::Ask, Some("allow")) if !root => Decision::Run,
+            (Decision::Ask, Some("allow")) if !root => {
+                policy.unasked(said.name, said.subject).map_or(Decision::Run, Decision::Refuse)
+            }
             (Decision::Run, Some("ask")) => Decision::Ask,
             (d, _) => d,
         };
@@ -3150,7 +3153,7 @@ impl Agent {
                     background,
                     withdrawn: Some(&withdrawn),
                 };
-                let refuses = |p: &Policy| match p.decide(said.name, kind, said.subject) {
+                let refuses = |p: &Policy| match p.ruled(said.name, kind, said.subject) {
                     Decision::Refuse(why) => Some(why),
                     _ => None,
                 };
@@ -3652,7 +3655,7 @@ fn asked_words(text: &str) -> String {
     if n <= ASKED_CHARS {
         return text.to_string();
     }
-    let start: String = text.chars().take(ASKED_CHARS).collect();
+    let start = ca_tools::untrusted::closed(text.chars().take(ASKED_CHARS).collect());
     format!("{start}\n(Cut here: the message has {n} characters.)")
 }
 
@@ -5398,6 +5401,8 @@ mod tests {
     fn a_long_message_is_cut_in_a_kept_summary() {
         assert_eq!(asked_words("short"), "short");
         let long = "é".repeat(ASKED_CHARS + 5);
+        let marked = asked_words(&ca_tools::untrusted::wrap(&long));
+        assert!(marked.contains(&format!("\n{}\n(Cut here:", ca_tools::untrusted::END)), "{marked}");
         let cut = asked_words(&long);
         assert!(cut.starts_with(&"é".repeat(ASKED_CHARS)) && !cut.starts_with(&"é".repeat(ASKED_CHARS + 1)));
         assert!(cut.ends_with(&format!("(Cut here: the message has {} characters.)", ASKED_CHARS + 5)), "{cut}");
@@ -5747,6 +5752,37 @@ mod tests {
         a.turn("(a job ended)", &mut Quiet).await.expect("turn");
         let r = last_result(&seen, 2);
         assert!(!r.contains("Nobody answered"), "{r}");
+    }
+
+    #[tokio::test]
+    async fn a_goals_next_turn_does_not_say_the_person_is_back_and_their_message_does() {
+        let fetch = || call("run_shell", r#"{"command":"git fetch origin"}"#);
+        let steps = vec![fetch(), say("ok", "stop"), fetch(), say("ok", "stop")];
+        let (_s, mut a, _d, seen) = agent(steps, Mode::Ask).await;
+        a.policy.remember("run_shell", Kind::Shell, "git fetch");
+        a.policy.outside_text();
+        let never = std::future::pending::<Result<Option<Answer>, String>>();
+        let _ = a.policy.within(true, Duration::ZERO, &std::sync::OnceLock::new(), never).await;
+        a.approver = Arc::new(Here);
+        a.by_itself = true;
+        a.persons_part = Some("make it pass".into());
+        a.turn("(Code Arena) Goal (turn 2): make it pass", &mut Quiet).await.expect("turn");
+        let r = last_result(&seen, 1);
+        assert!(r.contains("Nobody answered"), "{r}");
+        a.turn("go on", &mut Quiet).await.expect("turn");
+        let r = last_result(&seen, 3);
+        assert!(!r.contains("Nobody answered"), "{r}");
+    }
+
+    #[tokio::test]
+    async fn a_call_held_for_the_persons_yes_is_not_run_by_a_hooks_allow_and_is_asked_about_without_one() {
+        let (_s, mut a, _d, _seen) = agent(vec![], Mode::Ask).await;
+        a.approver = Arc::new(Here);
+        a.policy.only_asked(&["run_shell(git push*)"], "held for now");
+        let given = Value::Null;
+        let said = Call { id: "c1", name: "run_shell", subject: "git push origin", arguments: &given };
+        assert_eq!(a.allow(Kind::Shell, &said, Some("allow"), &mut Quiet).await, Err("held for now".into()));
+        assert_eq!(a.allow(Kind::Shell, &said, None, &mut Quiet).await, Ok(()));
     }
 
     /// A person who is asked and never answers; `asked` is told when the question comes.
