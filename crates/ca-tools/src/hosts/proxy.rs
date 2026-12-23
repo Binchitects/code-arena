@@ -10,6 +10,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -24,6 +25,10 @@ const HEAD: usize = 64 * 1024;
 const HEAD_TIME: Duration = Duration::from_secs(30);
 const LOOK_TIME: Duration = Duration::from_secs(20);
 const CONNECT_TIME: Duration = Duration::from_secs(10);
+/// How long a connection of which one side is done waits for the other's next bytes, and how long a host may leave what
+/// it is sent unread. Without it a host that never closes would keep the place of a command that ended long ago, and
+/// after [`MOST`] of those no command would reach anything.
+const LEFT: Duration = Duration::from_secs(600);
 /// Connections at once: each holds two of this program's descriptors, which it needs for its own work too. One more
 /// waits for its turn.
 const MOST: usize = 128;
@@ -162,9 +167,56 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, state: &S
         }
         there.write_all(&rest).await
     };
-    if begun.await.is_ok() {
-        // Until both sides are done; a command that ends closes its own.
-        let _ = tokio::io::copy_bidirectional(&mut s, &mut there).await;
+    if matches!(tokio::time::timeout(LEFT, begun).await, Ok(Ok(()))) {
+        carry(s, there, LEFT).await;
+    }
+}
+
+/// Passes what each side says on to the other, until both are done; a command that ends closes its own. A connection
+/// both sides hold may be silent for as long as they like (a server that thinks, a stream of events): only one that
+/// is half over, or whose host reads no more, ends after `left`.
+async fn carry<A: AsyncRead + AsyncWrite, B: AsyncRead + AsyncWrite>(ours: A, theirs: B, left: Duration) {
+    let ((mut said, mut to_us), (mut answered, mut to_them)) = (tokio::io::split(ours), tokio::io::split(theirs));
+    let half = AtomicBool::new(false);
+    let up = pass(&mut said, &mut to_them, &half, left, Some(left));
+    // A command that reads slowly is alive, and its own business; one that is gone makes the write fail.
+    let down = pass(&mut answered, &mut to_us, &half, left, None);
+    tokio::pin!(up, down);
+    tokio::select! {
+        whole = &mut up => if whole { down.await; },
+        whole = &mut down => if whole { up.await; },
+    }
+}
+
+/// One direction, to its end; whether it ended as it should, so that the other may go on.
+async fn pass(
+    from: &mut (impl AsyncRead + Unpin),
+    to: &mut (impl AsyncWrite + Unpin),
+    half: &AtomicBool,
+    left: Duration,
+    unread: Option<Duration>,
+) -> bool {
+    let mut buf = vec![0u8; 16 * 1024];
+    loop {
+        let n = match tokio::time::timeout(left, from.read(&mut buf)).await {
+            Ok(Ok(0)) => {
+                half.store(true, Ordering::Relaxed);
+                let _ = to.shutdown().await;
+                return true;
+            }
+            Ok(Ok(n)) => n,
+            Ok(Err(_)) => return false,
+            Err(_) if half.load(Ordering::Relaxed) => return false,
+            Err(_) => continue,
+        };
+        let sent = to.write_all(&buf[..n]);
+        let sent = match unread {
+            Some(t) => tokio::time::timeout(t, sent).await.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())),
+            None => sent.await,
+        };
+        if sent.is_err() {
+            return false;
+        }
     }
 }
 
@@ -217,7 +269,9 @@ fn asked(head: &[u8]) -> Result<Asked, No> {
     let (host, port) = authority(&after[..end], Some(80))?;
     let path = after[end..].split('#').next().unwrap_or_default();
     let slash = if path.starts_with('/') { "" } else { "/" };
-    let mut out = format!("{method} {slash}{path} HTTP/1.1\r\nHost: {}\r\n", &after[..end]);
+    // An old program's version is kept: it would not read an answer in chunks, which 1.1 lets a host send.
+    let version = if version == "HTTP/1.0" { version } else { "HTTP/1.1" };
+    let mut out = format!("{method} {slash}{path} {version}\r\nHost: {}\r\n", &after[..end]);
     let mut headers = Vec::new();
     for l in lines {
         let Some((name, value)) = l.split_once(':') else { return Err(bad("a header does not read")) };
@@ -271,7 +325,7 @@ fn authority(text: &str, port: Option<u16>) -> Result<(String, u16), No> {
 async fn reach(asked: &Asked, state: &State, look: &Look) -> Result<TcpStream, No> {
     let (host, port) = (asked.host.as_str(), asked.port);
     let mut addresses = match host.parse::<IpAddr>() {
-        Ok(ip) if state.has(ip, port) => vec![SocketAddr::new(ip, port)],
+        Ok(ip) if state.lets(ip, port) => vec![SocketAddr::new(ip, port)],
         Err(_) if state.names(host, port) => {
             match tokio::time::timeout(LOOK_TIME, look(host.to_string(), port)).await {
                 Ok(Ok(found)) => found,
@@ -279,7 +333,11 @@ async fn reach(asked: &Asked, state: &State, look: &Look) -> Result<TcpStream, N
                 Err(_) => return Err(No(504, format!("{host} was not found in {} s", LOOK_TIME.as_secs()))),
             }
         }
-        _ => return Err(said(&state.refuse(host, port, Why::NotListed))),
+        // An address inside is no question for the person in a chat: only the settings let one through.
+        ip => {
+            let inside = ip.ok().and_then(ca_net::fetch::refused_address);
+            return Err(said(&state.refuse(host, port, inside.map_or(Why::NotListed, |w| Why::Private(w.into())))));
+        }
     };
     let here = host == "localhost" || host.ends_with(".localhost");
     let mut why = None;

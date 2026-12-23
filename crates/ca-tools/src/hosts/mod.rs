@@ -103,6 +103,13 @@ impl State {
         self.set.read().is_ok_and(|s| s.rules.hosts.has(ip, port))
     }
 
+    /// Whether an address asked for as such is let through: one the settings list, or one of the public internet's the
+    /// person said yes to.
+    fn lets(&self, ip: std::net::IpAddr, port: u16) -> bool {
+        self.has(ip, port)
+            || ca_net::fetch::refused_address(ip).is_none() && self.set.read().is_ok_and(|s| s.said_yes.has(ip, port))
+    }
+
     fn refuse(&self, host: &str, port: u16, why: Why) -> Refused {
         let host = if matches!(port, 80 | 443) {
             host.to_string()

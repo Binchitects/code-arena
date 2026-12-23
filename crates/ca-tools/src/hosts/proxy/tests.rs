@@ -161,6 +161,60 @@ async fn a_plain_request_goes_on_as_the_host_expects_it_and_names_no_other() {
 }
 
 #[tokio::test]
+async fn an_old_programs_request_stays_one() {
+    let port = echo().await;
+    let s = state(&[&format!("localhost:{port}")]);
+    let got = answer(&s, system().as_ref(), &format!("GET http://localhost:{port}/a HTTP/1.0\r\n\r\n")).await;
+    assert!(got.starts_with("HERE:GET /a HTTP/1.0\r\n"), "{got}");
+}
+
+#[tokio::test]
+async fn an_address_inside_is_refused_as_one_and_not_as_a_host_to_ask_about() {
+    let s = state(&["good.example.com"]);
+    let (look, _) = finds(vec![vec![]]);
+    for (inside, public) in [("127.0.0.1:5432", false), ("[fd00::1]:443", false), ("93.184.215.14:443", true)] {
+        let got = answer(&s, look.as_ref(), &format!("CONNECT {inside} HTTP/1.1\r\n\r\n")).await;
+        assert!(got.starts_with("HTTP/1.1 403 "), "{got}");
+        let why = s.refused.lock().expect("kept").back().map(|k| k.refused.why.clone()).expect("kept");
+        assert_eq!(why == Why::NotListed, public, "{inside}: {why:?}");
+    }
+}
+
+/// A command that ended leaves no connection behind it, whatever its host does: neither one that never closes nor one
+/// that never reads.
+#[tokio::test]
+async fn a_host_that_never_ends_does_not_keep_a_place_for_ever() {
+    const LEFT: Duration = Duration::from_millis(50);
+    let in_time = |f| tokio::time::timeout(Duration::from_secs(60), f);
+    let (ours, s) = tokio::io::duplex(64);
+    let (there, _silent) = tokio::io::duplex(64);
+    drop(ours);
+    in_time(carry(s, there, LEFT)).await.expect("ended, its command gone");
+    let (mut ours, s) = tokio::io::duplex(1024);
+    let (there, _deaf) = tokio::io::duplex(64);
+    ours.write_all(&[0; 512]).await.expect("sent");
+    drop(ours);
+    in_time(carry(s, there, LEFT)).await.expect("ended, its host reading nothing");
+}
+
+#[tokio::test]
+async fn a_connection_both_sides_hold_may_be_silent_for_longer() {
+    let (mut ours, s) = tokio::io::duplex(64);
+    let (there, mut host) = tokio::io::duplex(64);
+    let carried = tokio::spawn(carry(s, there, Duration::from_millis(20)));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut got = [0u8; 5];
+    host.write_all(b"event").await.expect("it stands");
+    ours.read_exact(&mut got).await.expect("came");
+    assert_eq!(&got, b"event");
+    ours.write_all(b"hello").await.expect("it stands");
+    host.read_exact(&mut got).await.expect("came");
+    assert_eq!(&got, b"hello");
+    drop((ours, host));
+    carried.await.expect("ended");
+}
+
+#[tokio::test]
 async fn a_request_that_could_be_read_in_two_ways_is_not_carried_out() {
     let s = state(&["good.example.com", "localhost"]);
     let (look, asked) = finds(vec![vec!["127.0.0.1"]]);
@@ -190,8 +244,10 @@ async fn a_request_that_could_be_read_in_two_ways_is_not_carried_out() {
 
 #[tokio::test]
 async fn a_host_that_does_not_answer_is_said_and_is_no_refusal() {
-    // A port nothing listens on: taken, and let go.
-    let port = TcpListener::bind("127.0.0.1:0").await.expect("a port").local_addr().expect("it").port();
+    // A port nothing listens on: held for the test, so that no other program takes it meanwhile.
+    let held = tokio::net::TcpSocket::new_v4().expect("a socket");
+    held.bind("127.0.0.1:0".parse().expect("an address")).expect("a port");
+    let port = held.local_addr().expect("it").port();
     let s = state(&[&format!("localhost:{port}")]);
     let got = answer(&s, system().as_ref(), &format!("CONNECT localhost:{port} HTTP/1.1\r\n\r\n")).await;
     assert!(got.starts_with("HTTP/1.1 502 ") && got.contains("could not be reached"), "{got}");

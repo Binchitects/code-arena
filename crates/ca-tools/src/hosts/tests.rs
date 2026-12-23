@@ -71,7 +71,13 @@ fn a_host_is_asked_about_once_and_a_private_address_never() {
 fn a_yes_to_a_name_is_none_to_a_private_address() {
     let h = hosts(rules(&["a.test"], &[]));
     h.answer("10.0.0.1", true);
-    assert!(!h.state.has("10.0.0.1".parse().expect("an address"), 443));
+    let ip = |t: &str| t.parse().expect("an address");
+    assert!(!h.state.has(ip("10.0.0.1"), 443) && !h.state.lets(ip("10.0.0.1"), 443));
+    // A public one the person was asked about is let through, as they were told.
+    assert_eq!(h.askable(&[refused("93.184.215.14")], None), ["93.184.215.14"]);
+    h.answer("93.184.215.14", true);
+    assert!(h.state.lets(ip("93.184.215.14"), 443) && !h.state.lets(ip("93.184.215.14"), 22));
+    assert!(!h.state.lets(ip("93.184.215.15"), 443));
 }
 
 #[test]
