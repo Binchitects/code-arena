@@ -15,6 +15,79 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :rocket: Epics and highlights
+
+- **Going back works after a restart.** `/rewind`, "Rewind to here" and Agent changes now also work in a session you
+  take up again, for its last 50 questions.
+- **What your models cost, and a limit in money.** Write your prices once, and every answer says what it cost. A run, a
+  goal or a review can be given a limit.
+- **Secrets in what tools give are hidden** before they are shown, kept or sent to the model.
+
+### :sparkles: New features & Enhancements
+
+- **Rewind.** The copies are kept beside the session store in files only you can read (on Windows, as your account's
+  other files), at most 32 MB a file, 256 MB a session and 1 GB in all, and go after 30 days without use. A fork takes
+  them with it. docs/undo.md has the details.
+- A rewind names the files changed since the agent wrote them, by you or by a command, and leaves them unless you say
+  otherwise: `/rewind N keep` or `overwrite`, `/plan undo N overwrite`, or a box in the window and the page. The page
+  shows first what would change.
+- **Prices.** The setting `models.prices` holds input, cached input and output per million tokens, by a model's name or
+  the start of one with a `*`, and one currency label. Answers, `/cost`, `/stats`, `code-arena stats`, the Metrics view
+  and the result of `-p` then say what was spent. Code Arena has no prices of its own, and a project's file cannot set
+  them. Where a provider gives no token counts, or an answer breaks off, the cost is an estimate and marked as one.
+- **Limits.** `code-arena -p --max-cost N` ends a run once it has cost that much (exit code 4, `exit_reason`
+  `max_cost`), `/goal TEXT --cost N` does the same for a goal, and `code-arena review --pr N --max-cost N` for a review.
+  Sub-agents, summaries, reviews and other requests on the side count. The requests already on their way can go over the
+  limit a little. A turn whose work was done when the review after it used up the limit still counts as completed.
+- **Hidden secrets.** Private keys and tokens of a known shape in what commands, searches, background commands, MCP
+  servers, web pages, the browser and `run_code` give are replaced by a short marker such as `[secret hidden: GitHub
+  token]`. So are those in the changes a review is given and in the logs of `/pr watch`. The setting `tools.hideSecrets`
+  (on by default) turns it off, but not for the logs of `/pr watch`; a project's settings cannot change it, and an
+  administrator can lock it. When `read_file` reads a file that holds a secret, the model gets it as it is and you are
+  told once for that file.
+- **code_nav**, a read-only tool with which the agent asks the window's language servers where a symbol is defined, who
+  refers to it, what it is, and what is wrong in a file or the project. It is loaded only when needed. Each answer says
+  whether it comes from the language server or, by name only, from the code index. A server that does not answer is
+  given up on after 5 seconds at most.
+- **/share**, for a session kept with a chat in Arena. It first warns that the chat may hold secrets; `/share yes` then
+  sends what Arena lacks, prints the chat's address and opens the page where the Share button is. A session kept on this
+  machine only is pointed to `/export`.
+- A review whose findings could not be checked a second time says so, the review after a turn too.
+
+### :bug: Bugs fixed
+
+- Agent changes shows the right session's files after you switch sessions in the same folder, after a restart and after
+  a rewind.
+
+### :boom: Breaking changes & Deprecations
+
+- A change that would write the marker of a hidden secret into a file, a command, a program, a skill, a memory or a
+  server's tool is refused before you are asked.
+- Files that may hold secrets, by name or by what looks like a key or a password in them, are never copied to the disk
+  for `/rewind`; they can be put back only in the run that changed them.
+- A rewind no longer writes through a link that was put in a file's place, and does not put back a file whose folder has
+  become a link.
+- With a cost limit, a run, a goal or a review does not start if a model it would use has no price, and says which. A
+  model without a price that would come in later is not used, or the turn ends with words. A provider's own app is not
+  used under a limit. A price of zero is a price.
+- A fix of `/pr watch` that a goal's cost limit cuts short is not committed or offered, and the watch ends.
+- Request ids that begin with `codeArena/` are refused to a window that talks to a language server.
+
+### Not in this release
+
+- What shell commands changed is not put back by a rewind, and `/plan undo` works only in the run that began the step.
+- The goal forms of the window and the page have no field for a cost (type `--cost`). Code completion as you type is not
+  counted, a dearer price for writing the cache cannot be given, and the schedules' history and the CSV export do not
+  name the currency.
+- Plain or short passwords, bare hexadecimal keys, encoded keys and a single middle line of a private key are not found.
+  Your own messages, the files you attach and the model's own words are not altered, and the changes read to write a
+  commit message or a pull request's text are not looked through. docs/trust.md has the list.
+- Language servers for the terminal chat and `-p` runs: only the code index answers there.
+- Tested on Linux with stand-in servers and forges, and looked at on a virtual screen. Not tried by hand on macOS or
+  Windows, or with a real language server or forge.
+
 ## v2.6.0 (2026-12-23)
 
 ### :rocket: Epics and highlights
