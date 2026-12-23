@@ -404,6 +404,16 @@ impl Store {
         match saved {
             Ok(dropped) => {
                 self.let_go_undo(dropped);
+                // A file that was there before its row was could be cleaned up in between, by another process: its row
+                // keeps it now, so it is written again.
+                for (c, row) in changes.iter().zip(&rows) {
+                    if let UndoChange::Copy { before: UndoGiven::Bytes { bytes, .. }, .. } = c
+                        && let (Some(dir), Some(UndoBefore::File { name, .. })) = (&folder, row)
+                        && !dir.join(name).exists()
+                    {
+                        let _ = write_copy(dir, name, bytes);
+                    }
+                }
                 Ok(())
             }
             Err(e) => {
@@ -424,19 +434,29 @@ impl Store {
         Ok(n.max(0) as u64)
     }
 
-    /// Takes away the files of these no row names any more (a fork's row may): how many, and their bytes.
+    /// Takes away the files of these no row names any more (a fork's row may): how many, and their bytes. With the
+    /// write lock held, a part of them at a time, so that no process gives one a row between the look and the end of it.
     pub(crate) fn let_go_undo(&self, names: Vec<String>) -> (usize, u64) {
         let (mut files, mut bytes) = (0, 0);
-        for name in names.into_iter().collect::<HashSet<_>>() {
-            let named: rusqlite::Result<bool> =
-                self.db.query_row("SELECT EXISTS (SELECT 1 FROM undo_copies WHERE file = ?1)", [&name], |r| r.get(0));
-            let folder = self.undo_folder().filter(|_| !named.unwrap_or(true));
-            let Some(path) = folder.and_then(|d| undo_file(&d, &name)) else { continue };
-            let len = std::fs::metadata(&path).map_or(0, |m| m.len());
-            if std::fs::remove_file(path).is_ok() {
-                files += 1;
-                bytes += len;
-            }
+        let Some(folder) = self.undo_folder() else { return (0, 0) };
+        let names: Vec<String> = names.into_iter().collect::<HashSet<_>>().into_iter().collect();
+        for part in names.chunks(100) {
+            // Without the lock nothing goes: the next cleaning finds them.
+            let _ = self.write(|db| {
+                for name in part {
+                    let named: bool =
+                        db.query_row("SELECT EXISTS (SELECT 1 FROM undo_copies WHERE file = ?1)", [name], |r| {
+                            r.get(0)
+                        })?;
+                    let Some(path) = undo_file(&folder, name).filter(|_| !named) else { continue };
+                    let len = std::fs::metadata(&path).map_or(0, |m| m.len());
+                    if std::fs::remove_file(path).is_ok() {
+                        files += 1;
+                        bytes += len;
+                    }
+                }
+                Ok(())
+            });
         }
         (files, bytes)
     }
@@ -465,7 +485,12 @@ impl Store {
                 on_disk.insert(name, (meta.len(), written.map_or(at, |d| d.as_millis() as i64)));
             }
         }
-        let mut total: u64 = on_disk.values().map(|f| f.0).sum();
+        // Only what a session keeps counts: a file no row names goes by its age below, and pushes no session's out.
+        let named: HashSet<String> = {
+            let mut q = self.db.prepare("SELECT DISTINCT file FROM undo_copies WHERE file IS NOT NULL")?;
+            q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        let mut total: u64 = on_disk.iter().filter(|(name, _)| named.contains(*name)).map(|(_, f)| f.0).sum();
         for (id, used) in sessions {
             if at - used < ms(policy.unused_after) && total <= policy.most_bytes {
                 break;
@@ -681,6 +706,18 @@ mod tests {
         let r = s.clean_undo(&UndoPolicy::default(), now() + 41 * DAY).expect("clean");
         assert_eq!((r.sessions, kept(&s, &ids[1]).len(), kept(&s, &ids[2]).len()), (1, 0, 1));
         assert!(mine.exists());
+    }
+
+    #[test]
+    fn a_file_no_row_names_pushes_no_sessions_copies_out() {
+        let d = tempfile::tempdir().expect("temp");
+        let s = store(d.path());
+        let id = session(&s, 1);
+        s.undo_save(&id, &[copy(0, "/w/a", 0, b"a0")]).expect("kept");
+        std::fs::write(d.path().join("undo/gone-u0000000000000001-900.copy"), [0u8; 900]).expect("w");
+        let small = UndoPolicy { most_bytes: 500, ..UndoPolicy::default() };
+        assert_eq!(s.clean_undo(&small, now()).expect("clean").sessions, 0);
+        assert_eq!(kept(&s, &id), ["0 /w/a a0"]);
     }
 
     #[test]
