@@ -16,6 +16,7 @@
 //! | `/pr watch [N]`, `/pr stop` | `ide_pr_watch`'s `pr_watch_start`, and both areas' stop |
 //! | `/clear`, `/new` | `ide_sessions`'s |
 //! | `/review [WHAT]` | a turn: the model reviews the changes not committed yet |
+//! | `/resolve [PATH]` | a turn: the files in conflict (`ide_resolve`; one of one's own named `resolve` goes before it) |
 //! | `/exit`, `/quit` | a notice: the window is closed to leave |
 //! | the rest of `/help`'s list | the terminal's own command, its words collected (`Ui::capture`) and said as one notice; `status` and `tasks` follow, for what it changed (the model, the mode) |
 //!
@@ -97,6 +98,10 @@ pub const BUILTINS: &[Builtin] = &[
         "/pr",
         "Open a pull request (merge request) for this branch: BASE, draft or ready; watch follows its checks and has what fails fixed; you are asked before anything is sent",
     ),
+    b(
+        "/resolve",
+        "Have the conflicts of the merge or rebase under way resolved: all, or one PATH; you stage and finish",
+    ),
     b("/hooks", "Show the hooks that run; trust runs the project's own"),
     b("/rate", "Rate the last answer up or down, with a reason and words; clear takes it back"),
     b("/sync", "Show where this session stands with its chat in Arena"),
@@ -145,6 +150,8 @@ pub enum Route {
     Say(&'static str),
     /// A turn with the review asked for.
     Review(String),
+    /// A turn with the conflicts under way to resolve (of this path; empty: all).
+    Resolve(String),
     Exit,
 }
 
@@ -191,6 +198,7 @@ pub fn route(line: &str) -> Route {
             }
         }
         "/review" => Route::Review(rest.to_string()),
+        "/resolve" => Route::Resolve(rest.to_string()),
         "/pr" => Route::Post(crate::ide_pr::typed(rest)),
         "/rate" => match super::rating::words(rest) {
             Ok(m) => Route::Post(m),
@@ -262,6 +270,7 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
     let route = route(&line);
     let theirs = line.split_whitespace().next() == Some("/pr")
         && matches!(&route, Route::Post(m) if !crate::ide_pr::takes(ctx.sh, m, &line, &ctx.p.sources));
+    let theirs = theirs || matches!(route, Route::Resolve(_)) && !crate::conflicts::is_ours(&line, &ctx.p.sources);
     if route == Route::Leave || theirs {
         return;
     }
@@ -298,6 +307,12 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
         Route::Review(what) => {
             sent.model = review_prompt(&what);
             sent.done = false;
+        }
+        Route::Resolve(path) => {
+            if let Some(message) = crate::ide_resolve::begin(ctx, &path).await {
+                sent.model = message;
+                sent.done = false;
+            }
         }
         Route::Exit => {
             say(&out, "To leave, close the window (File > Exit). This session is kept: /resume brings it back.")
@@ -452,6 +467,8 @@ pub async fn commit_turn(ctx: &mut Ctx<'_>, outcome: Option<&ca_agent::TurnOutco
         && !o.wrote.is_empty()
         // The fix of a watched check is committed by the watch, which asks about the push and not about the commit.
         && !crate::ide_pr_watch::fixing(ctx.sh)
+        // The person stages and commits what was in conflict.
+        && !crate::ide_resolve::working(ctx.sh)
     {
         let review = ctx.app.settings.bool(&ca_settings::schema::AUTO_COMMIT_REVIEW);
         let cap = Ui::capture();
@@ -618,6 +635,7 @@ mod tests {
         assert_eq!(route("/pr watch"), Route::Post(json!({"type": "pr_watch_start", "tries": 3})));
         assert_eq!(route("/pr yes"), Route::Post(json!({"type": "pr_answer", "yes": true})));
         assert_eq!(route("/review the parser"), Route::Review("the parser".into()));
+        assert_eq!(route("/resolve src/a b.rs"), Route::Resolve("src/a b.rs".into()));
         assert!(review_prompt("the parser").ends_with("Look especially at: the parser"));
         assert_eq!(ui_action("goal", "x"), json!({"type": "ui_action", "open": "goal", "text": "x"}));
         assert_eq!(ui_action("tasks", ""), json!({"type": "ui_action", "open": "tasks"}));
