@@ -212,7 +212,12 @@ test("a session is not taken up or started while an answer is being written, and
   const asked = sent("sessions").length;
   f.send({ t: "out", line: '{"type":"fake_turn","on":false}' });
   await until(() => sent("sessions").length > asked);
-  await f.cmds["codeArena.newSession"]();
+  // That may be the list asked for at the start, sent late: the command is refused until the turn's end has arrived.
+  await until(async () => {
+    const refused = f.warnings.length;
+    await f.cmds["codeArena.newSession"]();
+    return f.warnings.length === refused;
+  });
   await until(() => sent("session_new").length === 1);
 });
 

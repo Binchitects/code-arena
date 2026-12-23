@@ -153,6 +153,7 @@ Sections used:
   refused and left as it is, instead of being moved aside.
 - Over ACP, a prompt sent right behind a `session/load` of an unknown session is answered with an error, not as
   cancelled.
+- A message sent from the web just as a turn ends is shown at once in the terminal; it could stay unseen until the next one.
 
 ### :package: Packages
 
