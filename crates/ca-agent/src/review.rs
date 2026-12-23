@@ -279,6 +279,14 @@ fn severity_of(s: &str) -> &'static str {
     }
 }
 
+/// A finding the checker kept, but gave back without how it could be used, has the reviewer's words for that.
+pub fn keep_attacks(checked: &mut Review, first: &Review) {
+    for f in checked.findings.iter_mut().filter(|f| f.attack.is_none()) {
+        let same = |o: &&Finding| o.path == f.path && (o.line == f.line || o.title == f.title);
+        f.attack = first.findings.iter().find(same).and_then(|o| o.attack.clone());
+    }
+}
+
 /// How sure a finding is, as one of three (none: it is in no such word).
 fn confidence_of(s: &str) -> Option<&'static str> {
     match s.trim().to_ascii_lowercase().as_str() {
@@ -494,6 +502,22 @@ mod tests {
         // One of another review has neither, in what is kept of it too.
         let plain = serde_json::to_string(&Finding::default()).expect("json");
         assert!(!plain.contains("attack") && !plain.contains("confidence"), "{plain}");
+    }
+
+    #[test]
+    fn a_finding_the_checker_keeps_does_not_lose_how_it_could_be_used() {
+        let of = |path: &str, line, attack: Option<&str>| Finding {
+            path: path.into(),
+            line,
+            attack: attack.map(str::to_string),
+            ..Finding::default()
+        };
+        let list = |findings| Review { findings, ..Review::default() };
+        let first = list(vec![of("a.rs", 3, Some("Anybody.")), of("b.rs", 3, Some("Nobody."))]);
+        let mut checked = list(vec![of("a.rs", 3, None), of("b.rs", 3, Some("A guest.")), of("c.rs", 3, None)]);
+        keep_attacks(&mut checked, &first);
+        let attacks: Vec<Option<&str>> = checked.findings.iter().map(|f| f.attack.as_deref()).collect();
+        assert_eq!(attacks, [Some("Anybody."), Some("A guest."), None]);
     }
 
     #[test]

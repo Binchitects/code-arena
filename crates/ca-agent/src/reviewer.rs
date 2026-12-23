@@ -94,6 +94,7 @@ pub async fn passes_over(
             return Ok(first);
         }
     };
+    engine::keep_attacks(&mut checked, &first);
     checked.findings.extend(first.findings.drain(given.load(Ordering::Relaxed)..));
     engine::settle(&mut checked);
     Ok(checked)
