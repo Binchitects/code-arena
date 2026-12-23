@@ -60,7 +60,7 @@ impl Events for Lines {
         line(json!({"type": "tool_start", "id": call.id, "name": call.name, "subject": call.subject}));
     }
     fn tool_end(&mut self, call: &Call<'_>, o: &Output, took: std::time::Duration) {
-        let shown: String = o.text.chars().take(2000).collect();
+        let shown: String = ca_tools::untrusted::bare(&o.text).chars().take(2000).collect();
         line(json!({
             "type": "tool_end", "id": call.id, "name": call.name, "subject": call.subject, "is_error": o.is_error,
             "output": shown, "ms": took.as_millis() as u64,
@@ -135,6 +135,9 @@ impl Approver for AllowOnce {
         let (tool, subject) = self.allowed.as_ref()?;
         let it = q.tool == tool && q.subject == subject;
         (it && !self.used.swap(true, std::sync::atomic::Ordering::SeqCst)).then_some(Answer::Yes)
+    }
+    fn has_a_person(&self) -> bool {
+        false
     }
 }
 
@@ -226,7 +229,7 @@ impl Events for Progress {
         self.ui.say(&format!("{} {name} {}", self.ui.dim("●"), self.ui.dim(&s)));
         // An edit shows its diff (a dozen lines at most); anything else its first line.
         let shown = if matches!(name, "edit_file" | "write_file") && !o.is_error { 13 } else { 1 };
-        for (i, l) in o.text.lines().take(shown).enumerate() {
+        for (i, l) in ca_tools::untrusted::bare(&o.text).lines().take(shown).enumerate() {
             let l: String = l.chars().take(160).collect();
             let line = if i == 0 { format!("  └ {l}") } else { format!("    {l}") };
             let painted = if o.is_error {

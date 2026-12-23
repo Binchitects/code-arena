@@ -231,7 +231,7 @@ impl Events for Says {
             let new = file_text(&p)??;
             Some(diff_part(&p, old.as_deref(), &new))
         });
-        let content = diff.unwrap_or_else(|| text_part(&cut(&output.text, MOST_OUTPUT)));
+        let content = diff.unwrap_or_else(|| text_part(&cut(&ca_tools::untrusted::bare(&output.text), MOST_OUTPUT)));
         self.ended(call, output.is_error, vec![content]);
         let planned = self.plan.changes();
         if planned != self.planned {
@@ -410,7 +410,7 @@ pub fn again(to: &To, store: &ca_session::Store, session: &str, ws: &Workspace) 
                 open.retain(|o| o != id);
                 to.update(json!({
                     "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed",
-                    "content": [text_part(&cut(text, MOST_OUTPUT))],
+                    "content": [text_part(&cut(&ca_tools::untrusted::bare(text), MOST_OUTPUT))],
                 }));
             }
             _ => {}

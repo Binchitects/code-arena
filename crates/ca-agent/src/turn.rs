@@ -648,6 +648,9 @@ impl Agent {
             None if self.by_itself => "",
             None => text,
         };
+        if !from.is_empty() {
+            self.policy.person_is_here();
+        }
         // Skills the person typed `/NAME` for that run in a sub-agent: the turn begins with those calls. Where it
         // cannot make them (an app's turn, a run whose tools or rules leave the skill tool out) their instructions
         // are in the message, put there before its `@files` are looked for, and kept as any skill's are.
@@ -842,6 +845,9 @@ impl Agent {
                     Some(i) => i.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default(),
                     None => vec![],
                 };
+                if !waiting.is_empty() {
+                    self.policy.person_is_here();
+                }
                 for text in waiting {
                     events.notice(&format!("› {text}  (sent while it worked)"));
                     if endless {
@@ -3103,6 +3109,12 @@ impl Agent {
         };
         let laya_asks = decision == Decision::Run && risk.is_some_and(|r| r.asks());
         let decision = policy::weigh(decision, risk.as_ref());
+        // An "always" from before text of strangers came in asks once more, for what could carry something out.
+        let again = decision == Decision::Run
+            && permission != Some("allow")
+            && self.approver.has_a_person()
+            && self.policy.asks_again(said.name, kind, said.subject);
+        let decision = if again { Decision::Ask } else { decision };
         match decision {
             Decision::Run => Ok(()),
             Decision::Refuse(why) => Err(why),
@@ -3120,6 +3132,8 @@ impl Agent {
                     format!("Run this command as root?{outside}")
                 } else if root {
                     format!("Allow {} to run this as root?", said.name)
+                } else if again {
+                    format!("{} {}", policy::title(said.name, kind), policy::outside::WHY)
                 } else {
                     policy::title(said.name, kind)
                 };
@@ -3140,7 +3154,7 @@ impl Agent {
                     Decision::Refuse(why) => Some(why),
                     _ => None,
                 };
-                let answer = Self::ask_while(
+                let asking = Self::ask_while(
                     &self.policy,
                     self.hooks.clone(),
                     self.approver.clone(),
@@ -3148,8 +3162,15 @@ impl Agent {
                     &withdrawn,
                     changes,
                     refuses,
-                )
-                .await?;
+                );
+                let answer = self.policy.within(again, policy::outside::WAIT, &withdrawn, asking).await?;
+                if answer.is_some() && self.approver.has_a_person() {
+                    self.policy.person_is_here();
+                }
+                // Nobody can be asked in this run: what was said "always" to holds, as before.
+                if answer.is_none() && again {
+                    return Ok(());
+                }
                 if answer.is_none() {
                     self.note_refused(said.name, said.subject, &title);
                 }
@@ -3289,7 +3310,7 @@ impl Agent {
             .run(
                 "PostToolUse",
                 name,
-                serde_json::json!({"tool_name": name, "tool_input": args, "tool_response": {"output": o.text, "is_error": o.is_error}}),
+                serde_json::json!({"tool_name": name, "tool_input": args, "tool_response": {"output": ca_tools::untrusted::bare(&o.text), "is_error": o.is_error}}),
             )
             .await;
         for n in &said.notes {
@@ -3566,6 +3587,11 @@ impl Agent {
     /// whole, and the view is of the whole, with the lines it leaves out that look like errors. The size is the
     /// tool's own: a hook's `words`, then `note`, follow what it gives.
     fn push_result(&mut self, call: &ToolCall, o: Output, words: &str, note: Option<String>) {
+        if ca_tools::untrusted::is_marked(&o.text) {
+            self.policy.outside_text();
+        } else if call.name == "ask_person" && o.text.starts_with(crate::ask_person::ANSWERED) {
+            self.policy.person_is_here();
+        }
         let most = self.ctx.result_chars;
         let full = o.whole.as_deref().unwrap_or(&o.text);
         let over = full.chars().count() > most;
@@ -5651,6 +5677,76 @@ mod tests {
         assert_eq!(kept.len(), 3, "the result, the person's message, the answer");
         assert_eq!((kept[0].role, kept[0].tool_call_id.as_deref()), (ca_llm::Role::Tool, Some("c-x")));
         assert_eq!(kept[1].role, ca_llm::Role::User);
+    }
+
+    /// A person who says yes.
+    struct Here;
+    #[async_trait::async_trait]
+    impl crate::policy::Approver for Here {
+        async fn ask(&self, _q: &Question<'_>) -> Option<Answer> {
+            Some(Answer::Yes)
+        }
+    }
+
+    /// Nobody: a worker, whose calls that ask are refused.
+    struct Alone;
+    #[async_trait::async_trait]
+    impl crate::policy::Approver for Alone {
+        async fn ask(&self, _q: &Question<'_>) -> Option<Answer> {
+            Some(Answer::No)
+        }
+        fn has_a_person(&self) -> bool {
+            false
+        }
+    }
+
+    /// `git fetch`, said "always" to before text from outside came, is not waited for once nobody answered.
+    #[tokio::test]
+    async fn an_always_from_before_holds_where_no_person_is_and_is_asked_about_again_once_one_is_heard_of() {
+        let (_s, mut a, _d, _seen) = agent(vec![say("ok", "stop"), say("ok", "stop")], Mode::Ask).await;
+        a.policy.remember("run_shell", Kind::Shell, "git fetch");
+        a.policy.outside_text();
+        let given = Value::Null;
+        let said = |subject| Call { id: "c1", name: "run_shell", subject, arguments: &given };
+        a.approver = Arc::new(Alone);
+        assert_eq!(a.allow(Kind::Shell, &said("git fetch origin"), None, &mut Quiet).await, Ok(()));
+        // A person who was away once: refused at once, whatever they would say now.
+        let away = async |a: &Agent| {
+            let never = std::future::pending::<Result<Option<Answer>, String>>();
+            let _ = a.policy.within(true, Duration::ZERO, &std::sync::OnceLock::new(), never).await;
+        };
+        a.approver = Arc::new(Here);
+        away(&a).await;
+        let r = a.allow(Kind::Shell, &said("git fetch origin"), None, &mut Quiet).await;
+        assert!(r.is_err_and(|why| why.starts_with("Nobody answered.")));
+        // An answer to any other question, to one of the model's own, and a line sent while it works say they are back.
+        assert_eq!(a.allow(Kind::Shell, &said("make"), None, &mut Quiet).await, Ok(()));
+        assert_eq!(a.allow(Kind::Shell, &said("git fetch origin"), None, &mut Quiet).await, Ok(()));
+        away(&a).await;
+        let asked = ToolCall { id: "q".into(), name: "ask_person".into(), arguments: "{}".into() };
+        a.push_result(&asked, Output::ok(format!("{}Blue.", crate::ask_person::ANSWERED)), "", None);
+        assert_eq!(a.allow(Kind::Shell, &said("git fetch origin"), None, &mut Quiet).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_line_sent_while_it_works_says_the_person_is_back_to_be_asked() {
+        let steps = vec![
+            call("read_file", r#"{"path":"none.txt"}"#),
+            call("run_shell", r#"{"command":"git fetch origin"}"#),
+            say("ok", "stop"),
+        ];
+        let (_s, mut a, _d, seen) = agent(steps, Mode::Ask).await;
+        a.policy.remember("run_shell", Kind::Shell, "git fetch");
+        a.policy.outside_text();
+        let never = std::future::pending::<Result<Option<Answer>, String>>();
+        let _ = a.policy.within(true, Duration::ZERO, &std::sync::OnceLock::new(), never).await;
+        a.approver = Arc::new(Here);
+        // A turn the session began by itself (a job that ended), not the person.
+        a.by_itself = true;
+        a.inbox = Some(Arc::new(std::sync::Mutex::new(vec!["go on".to_string()])));
+        a.turn("(a job ended)", &mut Quiet).await.expect("turn");
+        let r = last_result(&seen, 2);
+        assert!(!r.contains("Nobody answered"), "{r}");
     }
 
     /// A person who is asked and never answers; `asked` is told when the question comes.

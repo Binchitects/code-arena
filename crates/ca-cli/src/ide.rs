@@ -347,7 +347,9 @@ fn usage(u: &ca_llm::Usage, ms: u64, times: &Times, model: &str) -> Value {
 const SHOWN_ARGUMENT: usize = 8000;
 
 /// A result as the page shows it: its start, and whether the rest was cut.
+/// The lines that mark text from outside are the model's alone: without them a server's rows are shown as a table still.
 fn shown_result(text: &str) -> (String, bool) {
+    let text = ca_tools::untrusted::bare(text);
     (text.chars().take(SHOWN_RESULT).collect(), text.chars().count() > SHOWN_RESULT)
 }
 
@@ -3095,6 +3097,14 @@ mod tests {
         assert!(calls[3].get("ok").is_none() && calls[4].get("ok").is_none());
         assert_eq!(shell_ended_well("Exit code 137: killed by SIGKILL\n"), Some(false));
         assert_eq!(shell_ended_well("Ended by a signal\n(no output)"), Some(false));
+    }
+
+    #[test]
+    fn a_servers_marked_rows_are_shown_as_it_gave_them() {
+        let rows = r#"[{"name": "b"}, {"name": "a"}]"#;
+        assert_eq!(shown_result(&ca_tools::untrusted::wrap(rows)), (rows.to_string(), false));
+        let long = ca_tools::untrusted::wrap(&"y".repeat(SHOWN_RESULT));
+        assert_eq!(shown_result(&long), ("y".repeat(SHOWN_RESULT), false), "the markers take none of its room");
     }
 
     #[test]

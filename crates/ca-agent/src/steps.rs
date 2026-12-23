@@ -62,6 +62,9 @@ impl Approver for OnlyItsCheck {
             _ => Answer::No,
         })
     }
+    fn has_a_person(&self) -> bool {
+        false
+    }
 }
 
 /// A check as it runs: the backticks a plan may put round it are not part of it (in a shell they would run what it
@@ -202,6 +205,15 @@ async fn consent(
             ),
         };
         match crate::policy::weigh(decision, risk.as_ref()) {
+            // An "always" from before text of strangers came in asks once more, as for a call of run_shell. With no
+            // word of why it cannot run unasked: where nobody can be asked it runs, as before.
+            Decision::Run
+                if hook.permission.as_deref() != Some("allow")
+                    && approver.has_a_person()
+                    && policy.asks_again("run_shell", Kind::Shell, cmd) =>
+            {
+                asks.push((s.number, cmd, risk, String::new()));
+            }
             Decision::Run => c.runs.push(s.number),
             Decision::Refuse(why) => c.refused.push(not_run(&why)),
             Decision::Ask => asks.push((s.number, cmd, risk, unasked)),
@@ -216,8 +228,10 @@ async fn consent(
         json!({"checks": asks.iter().map(|(n, cmd, ..)| json!({"step": n, "command": cmd})).collect::<Vec<_>>()});
     let top = |r: &Risk| r.destructive.max(r.outside).max(r.network);
     let risk = asks.iter().filter_map(|a| a.2).max_by(|a, b| top(a).total_cmp(&top(b)));
+    let again = asks.iter().all(|a| a.3.is_empty());
+    let title = crate::policy::title("run_steps", Kind::Shell);
     let title = with_root(
-        crate::policy::title("run_steps", Kind::Shell),
+        if again { format!("{title} {}", crate::policy::outside::WHY) } else { title },
         &asks.iter().filter(|a| crate::policy::elevates(a.1)).map(|a| a.0).collect::<Vec<_>>(),
     );
     let withdrawn = std::sync::OnceLock::new();
@@ -238,11 +252,19 @@ async fn consent(
         Decision::Refuse(why) => Some(why),
         _ => None,
     };
-    let answer =
-        crate::turn::Agent::ask_while(policy, hooks.clone(), approver.clone(), &q, &withdrawn, changes, refuses).await;
+    let asking =
+        crate::turn::Agent::ask_while(policy, hooks.clone(), approver.clone(), &q, &withdrawn, changes, refuses);
+    let answer = policy.within(again, crate::policy::outside::WAIT, &withdrawn, asking).await;
+    if matches!(answer, Ok(Some(_))) && approver.has_a_person() {
+        policy.person_is_here();
+    }
     for (n, cmd, _, unasked) in asks {
         let why = match &answer {
             Ok(Some(Answer::Yes | Answer::Always)) => {
+                c.runs.push(n);
+                continue;
+            }
+            Ok(None) if unasked.is_empty() => {
                 c.runs.push(n);
                 continue;
             }
@@ -714,6 +736,27 @@ mod tests {
         assert_eq!(c, Consent { runs: vec![2, 3], refused: vec![] });
         let (c, _) = asked(Mode::AutoEdit, json!({}), Some(Answer::Always)).await;
         assert_eq!(c.runs, [2, 3], "always is a yes, and nothing more");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_check_said_always_to_before_text_from_outside_came_asks_and_runs_where_nobody_can_be_asked() {
+        let steps = [step(2, &["a"], Some("git fetch origin")), step(3, &["b"], Some("npm test"))];
+        for (answer, runs) in [(Some(Answer::Yes), &[3, 2][..]), (Some(Answer::No), &[3]), (None, &[3, 2])] {
+            let policy = Policy::new(Mode::Ask, Rules::default());
+            policy.remember("run_shell", Kind::Shell, "git fetch origin");
+            policy.remember("run_shell", Kind::Shell, "npm test");
+            let who = Arc::new(Asked(Mutex::default(), answer));
+            let approver: Arc<dyn Approver> = who.clone();
+            let c = consent(&policy, &Arc::default(), &approver, &steps, Path::new(".")).await;
+            assert_eq!((c.runs.len(), who.0.lock().expect("held").len()), (2, 0));
+            policy.outside_text();
+            let c = consent(&policy, &Arc::default(), &approver, &steps, Path::new(".")).await;
+            assert_eq!(c.runs, runs, "{answer:?}");
+            let asked = who.0.lock().expect("held").clone();
+            assert_eq!(asked.len(), 1, "{asked:?}");
+            assert_eq!(asked[0].1, "step 2: git fetch origin");
+        }
     }
 
     /// Never answers; the mode is changed to `to` once it is asked, and what its question was taken back with is
