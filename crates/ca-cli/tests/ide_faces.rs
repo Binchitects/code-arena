@@ -167,3 +167,46 @@ async fn the_state_a_face_asks_for_is_sent_to_it_alone_whether_a_turn_runs_or_no
     say(&mut a, json!({"type": "stop"})).await;
     until(&mut a, |v| v["type"] == "turn_end").await;
 }
+
+#[tokio::test]
+async fn a_turn_and_a_goal_say_what_they_cost_by_the_persons_prices() {
+    let (home, folder) = home_and_folder();
+    let settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false,
+                          "models.prices": {"currency": "EUR", "models": {"qwen": {"input": 1000, "output": 1000}}}});
+    std::fs::write(home.path().join("config").join("settings.json"), settings.to_string()).expect("settings");
+    let gw = MockServer::start().await;
+    Mock::given(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "qwen"}, {"id": "other"}]})))
+        .mount(&gw)
+        .await;
+    let words = json!({"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]});
+    let used = json!({"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 100}});
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("data: {words}\n\ndata: {used}\n\ndata: [DONE]\n\n")),
+        )
+        .mount(&gw)
+        .await;
+    let (_child, url) = ide(home.path(), folder.path(), &gw.uri());
+    let mut a = page(&url).await;
+    until(&mut a, |v| v["type"] == "tasks").await;
+    say(&mut a, json!({"type": "send", "text": "hello"})).await;
+    let end = until(&mut a, |v| v["type"] == "turn_end").await.pop().expect("the end");
+    assert_eq!((&end["usage"]["cost"], &end["usage"]["currency"]), (&json!(1.1), &json!("EUR")), "{end}");
+
+    // A goal with a limit in money: its turn passes it, the check fails, and the goal ends there with its cost said.
+    let set = json!({"type": "goal_set", "text": "make it", "check": {"kind": "command", "text": "exit 1"},
+                     "budget": {"cost": 1}});
+    say(&mut a, set).await;
+    let ended = |v: &Value| v["type"] == "tasks" && v["goal"]["status"] == "budget";
+    let goal = until(&mut a, ended).await.pop().expect("tasks")["goal"].take();
+    assert_eq!((&goal["cost"], &goal["budget"]["cost"]), (&json!(1.1), &json!(1.0)), "{goal}");
+    assert_eq!(goal["budget"]["currency"], "EUR", "{goal}");
+
+    // The goal that ended holds nothing back: the person's next message is asked and answered.
+    say(&mut a, json!({"type": "send", "text": "hello again"})).await;
+    let end = until(&mut a, |v| v["type"] == "turn_end" && v["usage"]["prompt"] == 1000).await.pop().expect("the end");
+    assert_eq!((&end["ok"], &end["usage"]["cost"]), (&json!(true), &json!(1.1)), "{end}");
+}

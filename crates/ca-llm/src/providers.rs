@@ -606,6 +606,11 @@ impl AnthropicStream {
         !self.calls.is_empty()
     }
 
+    /// The size of its calls' arguments so far.
+    pub(crate) fn written(&self) -> usize {
+        self.calls.iter().map(|(_, _, args)| args.len()).sum()
+    }
+
     pub fn calls(&self) -> Vec<crate::ToolCall> {
         self.calls
             .iter()

@@ -31,7 +31,8 @@ cost, and the path of its trajectory. `trajectories/<task>-<run>.jsonl` holds th
 | `-p PROMPT --output stream-json` | One JSON object per line as the run goes; the last one has `"type": "result"`. |
 | `--max-turns N` | End after N requests to the model. Not with `--goal`. |
 | `--max-seconds S` | End after S seconds of wall time. |
-| result `exit_reason` | `completed`, `error`, `needs_decision`, `max_turns`, `max_seconds`, `unfinished` or `blocked`. |
+| `--max-cost N` | End after N in money, by the prices in the settings (`docs/costs.md`). |
+| result `exit_reason` | `completed`, `error`, `needs_decision`, `max_turns`, `max_seconds`, `max_cost`, `unfinished` or `blocked`. |
 | result `steps`, `tool_calls` | Requests to the model and tool calls over the run. |
 
 Exit codes of `-p`: 0 the model answered; 1 an error; 3 a call that would ask was not run (it waits for a decision);
@@ -44,7 +45,7 @@ session as JSON lines with every tool result's whole output; open it, or a run's
 `eval/viewer.html` (no network, no build). `eval/harbor/` is the adapter for external-agent benchmarks and its dry run
 (`python3 eval/harbor/dry_run.py`, which uses only an image already on the machine). See `docs/benchmarks.md`.
 
-Not there yet: a token or cost cap inside the agent (the runner caps cost between runs only).
+Not there yet: a token cap inside the agent, and the runner passing `--max-cost` on (it caps cost between runs only).
 
 ## Tasks
 

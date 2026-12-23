@@ -151,15 +151,15 @@ pub fn view(turns: &[TurnUsage], tool_calls: u64) -> Value {
     let mut sessions: Vec<(&str, (Totals, i64, String))> = by_session.into_iter().collect();
     // The dearest first (a session whose cost is not known after the ones whose is), then the longest.
     sessions.sort_by(|a, b| {
-        let cost = |s: &(Totals, i64, String)| s.0.cost.unwrap_or(-1.0);
-        cost(&b.1).total_cmp(&cost(&a.1)).then(b.1.0.ms.cmp(&a.1.0.ms)).then(b.1.1.cmp(&a.1.1))
+        let cost = |s: &(Totals, i64, String)| s.0.cost;
+        cost(&b.1).cmp(&cost(&a.1)).then(b.1.0.ms.cmp(&a.1.0.ms)).then(b.1.1.cmp(&a.1.1))
     });
     let sessions: Vec<Value> = sessions
         .into_iter()
         .take(SESSIONS_SHOWN)
         .map(|(id, (t, _, day))| {
-            json!({"id": project_mark(id), "day": day, "turns": t.turns, "ms": t.ms, "cost": t.cost,
-                   "prompt": t.prompt, "completion": t.completion})
+            json!({"id": project_mark(id), "day": day, "turns": t.turns, "ms": t.ms, "cost": t.cost.map(|c| c.to_f64()),
+                   "currency": t.currency, "cost_approx": t.cost_approx, "prompt": t.prompt, "completion": t.completion})
         })
         .collect();
     let mut tools: Vec<(String, (u64, u64))> = by_tool.into_iter().collect();

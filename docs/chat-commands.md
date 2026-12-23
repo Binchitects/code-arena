@@ -111,3 +111,8 @@ command that touches a file does not bring its rules in, nor does a turn a provi
 
 `/context` lists the rules and which of them the model has read; `code-arena doctor` lists them too, with what is wrong
 in one and which match no file.
+
+## What it costs: `/cost` and a goal's `--cost`
+
+`/cost` says what the session's requests cost by the prices you wrote in `models.prices`, and `/goal TEXT --cost N` ends
+a goal once that much was spent on it. Both, and `--max-cost` for `-p`, are told in [costs.md](costs.md).

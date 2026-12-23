@@ -396,9 +396,24 @@ pub fn footer_tip(u: &Usage) -> String {
     time_tip(u).into_iter().chain(speed_tip(u)).chain(tokens).collect::<Vec<_>>().join("\n")
 }
 
-/// A cost: "$0.012", "$1.25".
-pub fn cost(c: f64) -> String {
-    if c < 1.0 { format!("${c:.3}") } else { format!("${c:.2}") }
+/// A cost with its currency: "$0.012", "$1.25", "0.012 EUR", "~$0.000125" (`~`: some of it is an estimate). A sign goes
+/// before the amount, a word after it; an amount too small for three digits is said with six.
+pub fn cost(c: f64, currency: &str, approx: bool) -> String {
+    let number = match c {
+        _ if c >= 1.0 => format!("{c:.2}"),
+        _ if c >= 0.01 || c == 0.0 => format!("{c:.3}"),
+        _ => {
+            let n = format!("{c:.6}");
+            let short = n.trim_end_matches('0');
+            n[..short.len().max("0.000".len())].to_string()
+        }
+    };
+    let about = if approx { "~" } else { "" };
+    if currency.chars().next().is_some_and(char::is_alphabetic) {
+        format!("{about}{number} {currency}")
+    } else {
+        format!("{about}{currency}{number}")
+    }
 }
 
 /// The footer's line after the copy button: "model · 12 s · 41 tok/s · first token 0.8 s · thinking 3.2 s (1.1K) ·
@@ -416,7 +431,7 @@ pub fn footer_line(model: &str, u: &Usage) -> String {
         parts.push(usage_line(u));
     }
     if let Some(c) = u.cost {
-        parts.push(cost(c));
+        parts.push(cost(c, &u.currency.label(), u.cost_approx));
     }
     parts.join(" \u{b7} ")
 }
@@ -800,7 +815,12 @@ mod tests {
         assert_eq!(usage_line(&none), "0 in \u{b7} 0 out");
         assert_eq!(footer_line("", &none), "");
         assert_eq!(thousands(1_234_567), "1,234,567");
-        assert_eq!(cost(1.254), "$1.25");
+        assert_eq!(cost(1.254, "$", false), "$1.25");
+        assert_eq!(cost(0.0123, "EUR", false), "0.012 EUR");
+        assert_eq!((cost(0.000125, "$", true), cost(0.002, "$", false)), ("~$0.000125".into(), "$0.002".into()));
+        assert_eq!(cost(0.0, "\u{20ac}", false), "\u{20ac}0.000");
+        let kept = serde_json::json!({"cost": 0.5, "currency": "EUR", "cost_approx": true});
+        assert_eq!(footer_line("", &Usage::from_json(&kept).expect("usage")), "~0.500 EUR");
         assert_eq!(footer_tip(&none), "");
     }
 

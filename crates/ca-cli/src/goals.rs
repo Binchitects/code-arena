@@ -1,5 +1,5 @@
 //! Goal mode in the terminal: `/goal TEXT [--check CMD | --when CONDITION] [--steps N] [--minutes N] [--tokens N]
-//! [--until-met]` (until it is met unless a limit is given; only the limits given count), `/goal` (where it stands), `pause`, `resume`, `cancel`, `next`, `drop N`; and
+//! [--cost N] [--until-met]` (until it is met unless a limit is given; only the limits given count), `/goal` (where it stands), `pause`, `resume`, `cancel`, `next`, `drop N`; and
 //! `code-arena -p --goal TEXT`. After each goal turn the check runs (a command in the sandbox as run_shell runs one; a
 //! condition read by a fresh sub-agent), and the next turn starts by itself while the goal is worked on. The IDE's
 //! goal messages (`ide_goal.rs`) change the goals through the same functions.
@@ -14,6 +14,8 @@ use crate::session::Prepared;
 
 /// The check, as the session runs it.
 pub struct SessionChecker {
+    /// What the session's requests cost: the check's own are the goal's.
+    pub meter: ca_llm::money::Meter,
     pub ctx: ca_tools::Context,
     pub crew: Arc<std::sync::Mutex<Option<ca_agent::task::Crew>>>,
 }
@@ -51,6 +53,10 @@ impl Checker for SessionChecker {
         let why = report.split_once('\n').map(|(_, w)| w.trim().to_string()).unwrap_or_default();
         (first.starts_with("MET"), if why.is_empty() { report } else { why })
     }
+
+    fn paid(&self) -> (ca_llm::money::Money, bool) {
+        self.meter.take_goal()
+    }
 }
 
 /// What a goal's check command runs with: the session's context, as root when it runs something as root and the
@@ -77,7 +83,7 @@ pub fn command(rest: &str, p: &mut Prepared) -> String {
             Some(n) => said(book.change(|g| drop_waiting(g, n))),
             None => "/goal drop N: the waiting goal's number.".into(),
         },
-        Some(_) => match parse(rest) {
+        Some(_) => match parse(rest).and_then(|g| crate::cost::for_goal(g, p)) {
             Ok(goal) => said(book.change(|g| g.set(goal))),
             Err(e) => e,
         },
@@ -140,7 +146,7 @@ pub fn drop_waiting(g: &mut Goals, n: usize) -> Result<String, String> {
     }
 }
 
-/// `TEXT [--check CMD | --when CONDITION] [--steps N] [--minutes N] [--tokens N] [--until-met]`.
+/// `TEXT [--check CMD | --when CONDITION] [--steps N] [--minutes N] [--tokens N] [--cost N] [--until-met]`.
 pub fn parse(rest: &str) -> Result<Goal, String> {
     let mut text = Vec::new();
     let mut check: Option<Check> = None;
@@ -176,12 +182,14 @@ pub fn parse(rest: &str) -> Result<Goal, String> {
             "--steps" => budget.steps = Some(number(rest_of(&mut words), "steps")?),
             "--minutes" => budget.minutes = Some(number(rest_of(&mut words), "minutes")?),
             "--tokens" => budget.tokens = Some(number(rest_of(&mut words), "tokens")?),
+            "--cost" => budget.cost = Some(crate::cost::amount(&rest_of(&mut words), "--cost")?),
             "--until-met" => until_met = true,
             other => text.push(other),
         }
     }
     // A limit given is a budget, unless --until-met says there is none.
-    budget.until_met = until_met || budget.steps.is_none() && budget.minutes.is_none() && budget.tokens.is_none();
+    budget.until_met = false;
+    budget.until_met = until_met || budget.unlimited();
     if check.as_ref().is_some_and(|c| c.text.is_empty()) {
         return Err("--check takes the command, --when the condition.".into());
     }
@@ -219,23 +227,35 @@ impl GoalCheck {
     pub fn of(p: &mut Prepared, out: Option<&ca_agent::TurnOutcome>, took: std::time::Duration) -> Option<GoalCheck> {
         // No outcome: stopped by the person, or failed. A turn that used the goal's steps ended well: its budget ends
         // the goal.
-        let spent = spent(out, took, out.is_none());
-        let text = p.goals.turn_ends(spent)?;
+        let mut spent = spent(out, took, out.is_none());
+        spent.cost = p.agent.gateway.meter.take_goal();
+        let Some(text) = p.goals.turn_ends(spent) else {
+            lift(&p.goals, &p.agent.gateway.meter);
+            return None;
+        };
         crate::session::refresh_crew(p, p_ui(p));
-        let checker = SessionChecker { ctx: p.agent.ctx.clone(), crew: p.crew.clone() };
+        let checker =
+            SessionChecker { meter: p.agent.gateway.meter.clone(), ctx: p.agent.ctx.clone(), crew: p.crew.clone() };
         Some(GoalCheck { book: p.goals.clone(), spent, checker, text })
     }
 
     /// The check run, and the goal met, carried on or ended; the wait before the next goal turn (a run that does
     /// nothing turn after turn waits longer each time) is said through `say` as it begins. What to say.
     pub async fn run_saying(&self, say: &dyn Fn(&str)) -> String {
-        goal::after_turn_saying(&self.book, self.spent, &self.checker, say).await
+        let said = goal::after_turn_saying(&self.book, self.spent, &self.checker, say).await;
+        lift(&self.book, &self.checker.meter);
+        said
     }
 
     /// The check stopped before it ended (its future dropped): the turn's spend is counted and the goal paused, as if
     /// the turn itself had been stopped. What to say.
     pub fn stopped(&self) -> String {
-        goal::check_stopped(&self.book, self.spent, &self.text)
+        let mut spent = self.spent;
+        let (money, approx) = self.checker.meter.take_goal();
+        spent.cost = (spent.cost.0.plus(money), spent.cost.1 || approx);
+        let said = goal::check_stopped(&self.book, spent, &self.text);
+        lift(&self.book, &self.checker.meter);
+        said
     }
 
     /// The goal it checks is no longer the one worked on: the person paused, cancelled or set it aside meanwhile.
@@ -250,6 +270,7 @@ impl GoalCheck {
 /// its spend is counted on that goal at its end, even when the person paused or cancelled the goal meanwhile.
 pub fn budget_turn(p: &mut Prepared) {
     p.goals.turn_begins();
+    limit_cost(p);
     let goals = p.goals.get();
     p.agent.step_budget = goals
         .current
@@ -266,6 +287,31 @@ pub fn budget_turn(p: &mut Prepared) {
     };
 }
 
+/// A goal that ended or waits no longer limits what the session asks: the person's next message is not its work.
+fn lift(book: &GoalBook, meter: &ca_llm::money::Meter) {
+    if !book.get().working() {
+        meter.rest_goal();
+    }
+}
+
+/// What the goal worked on has left to spend, held from here on by the session's gateway: every request of the session
+/// counts, its sub-agents' and those beside the turn too. What was spent since the goal's last check (memory, a commit's
+/// message) is put on it first.
+fn limit_cost(p: &mut Prepared) {
+    let meter = &p.agent.gateway.meter;
+    let between = meter.take_goal();
+    let going = |g: &Goal| g.status == goal::WORKING && g.turns > 0;
+    if !between.0.is_zero() && p.goals.get().current.as_ref().is_some_and(going) {
+        p.goals.change(|g| {
+            if let Some(c) = g.current.as_mut() {
+                c.pay(between);
+            }
+        });
+    }
+    let left = p.goals.get().current.as_ref().filter(|g| g.status == goal::WORKING).and_then(Goal::cost_left);
+    meter.limit_goal(left);
+}
+
 /// What a goal's turn spent, from its outcome (none: it has none to say).
 fn spent(out: Option<&ca_agent::TurnOutcome>, took: std::time::Duration, stopped: bool) -> TurnSpent {
     TurnSpent {
@@ -277,6 +323,8 @@ fn spent(out: Option<&ca_agent::TurnOutcome>, took: std::time::Duration, stopped
         blocked: out.is_some_and(|o| o.blocked),
         refused: out.is_some_and(|o| !o.refused.is_empty()),
         wrote: out.map(|o| o.wrote.len() as u64).unwrap_or(0),
+        // Read from the session's meter by the caller.
+        cost: Default::default(),
     }
 }
 
@@ -312,6 +360,17 @@ pub fn book(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_goals_cost_is_read_as_an_amount_and_is_a_limit_by_itself() {
+        let g = parse("make it work --cost 2.50 --check cargo test").expect("a goal");
+        assert_eq!(g.budget.cost.map(|c| c.to_string()).as_deref(), Some("2.5"));
+        assert!(!g.budget.unlimited() && g.text == "make it work");
+        assert!(parse("x --cost 2 --until-met").expect("a goal").budget.unlimited());
+        for bad in ["x --cost", "x --cost 0", "x --cost two", "x --cost -1"] {
+            assert!(parse(bad).is_err_and(|e| e.contains("--cost takes an amount")), "{bad}");
+        }
+    }
 
     #[test]
     fn a_goals_check_that_runs_as_root_runs_as_one_and_the_rest_cannot_gain_root() {

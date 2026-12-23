@@ -7,6 +7,7 @@ pub mod builtin_skills;
 pub mod code_mode;
 pub mod commits;
 pub mod context;
+pub mod cost;
 pub mod critic;
 pub mod goal;
 pub mod hooks;

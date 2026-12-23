@@ -378,7 +378,7 @@ fn help() -> &'static str {
 /thinking [level]     show the model's levels, or set one: default, off, low, medium, high, xhigh, max\n\
 /team [on|off]        team mode: plan, helpers at once, a checker; much more tokens\n\
 /route [KIND ...]     which model and thinking a kind of request takes: /route summary model=small thinking=off\n\
-/cost                 tokens spent in this session\n\
+/cost                 tokens spent in this session, and what they cost by your prices (models.prices)\n\
 /stats                this session's time, speed (tokens a second, first token, thinking) and tokens\n\
 /context              what fills the model's window, piece by piece\n\
 /compact [WORDS]      summarize the older part of the conversation now, with WORDS kept in mind\n\
@@ -420,7 +420,8 @@ fn help() -> &'static str {
 /arena-agents [run N] your agents in Arena (Agent Studio); run one, told when it ends\n\
 /arena-tasks [run N|runs N] your scheduled tasks in Arena; run one now, or its last runs\n\
 /goal [TEXT | pause | resume | cancel | drop N]  goal mode: the agent works until TEXT is met; --check CMD or --when
-                      CONDITION says how it is checked; until met unless --steps N --minutes N --tokens N give limits
+                      CONDITION says how it is checked; until met unless --steps N --minutes N --tokens N --cost N give
+                      limits (--cost: money, by models.prices)
                       (only those given count; --until-met drops them)\n\
 /commit [yes|no]      commits of the working tree's changes, grouped and written by the model; yes makes them\n\
 /review [BASE]        a reviewer reads the changes not committed yet (or this branch over BASE) and says what is wrong,\n\
@@ -827,6 +828,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         let request = p.store.lock().ok().and_then(|store| session::end_turn(&store, &p.session, ended));
         let took = started.elapsed();
         let tokens = outcome.as_ref().map(|o| o.usage).unwrap_or_default();
+        let mut used = session::usage_kept(&tokens, took, &p.agent.model);
+        let cost = session::keep_cost(&p, &mut used);
         match result {
             None => {
                 let after = crate::run::took_words(took.as_millis() as u64);
@@ -835,7 +838,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             Some(Ok(out)) => {
                 session_usage.add(out.usage);
                 p.nudge = out.steps >= 8;
-                ui.say(&ui.dim(&format!("{} · {}", usage_line(&out, took), context_line(&p.agent))));
+                let cost = crate::cost::words(&cost, &p.agent.gateway.meter.currency());
+                let cost = cost.map(|c| format!(" · {c}")).unwrap_or_default();
+                ui.say(&ui.dim(&format!("{}{cost} · {}", usage_line(&out, took), context_line(&p.agent))));
                 if took.as_secs() > 10 {
                     ui::out("\x07");
                 }
@@ -852,7 +857,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         // Its time and tokens kept with it, for the IDE's footer when the session is taken up there (the time's parts
         // are not measured here: the footer says the whole only).
         if let Ok(store) = p.store.lock() {
-            session::keep_usage(&store, &p.session, request, &session::usage_kept(&tokens, took, &p.agent.model));
+            session::keep_usage(&store, &p.session, request, &used);
         }
         if let Some(s) = &p.sync {
             s.end_turn_soon();
@@ -1505,10 +1510,11 @@ pub(crate) async fn command(
             Err(e) => ui.say(&ui.red(&e)),
         },
         "/cost" => ui.say(&format!(
-            "This run: {} in ({} read from the cache) · {} out.",
+            "This run: {} in ({} read from the cache) · {} out.{}",
             ui::thousands(usage.prompt),
             ui::thousands(usage.cached),
-            ui::thousands(usage.completion)
+            ui::thousands(usage.completion),
+            crate::cost::line(p)
         )),
         "/stats" => {
             let said = match p.store.lock() {

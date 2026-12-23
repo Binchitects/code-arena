@@ -4,6 +4,7 @@ import {
   canRate,
   duration,
   endLine,
+  costWords,
   footerLine,
   footerTip,
   rateRequest,
@@ -17,6 +18,15 @@ import {
   timeTip,
   tokens,
 } from "./answer.ts";
+
+test("a cost is said with its currency, small ones too, and an estimate is marked", () => {
+  assert.equal(costWords(1.254), "$1.25");
+  assert.equal(costWords(0.0123, "EUR"), "0.012 EUR");
+  assert.equal(costWords(0.000125, "$", true), "~$0.000125");
+  assert.equal(costWords(0.002), "$0.002");
+  assert.equal(costWords(0, "\u20ac"), "\u20ac0.000");
+  assert.equal(footerLine({ cost: 0.5, currency: "EUR", cost_approx: true }), "~0.500 EUR");
+});
 
 test("times read as the chat says them, a running one by whole seconds gone by", () => {
   assert.equal(duration(12_000), "12 s");

@@ -684,6 +684,12 @@ pub fn settings_changed(
         }
         p.agent.gateway.router = router;
     }
+    if changed(&schema::PRICES) {
+        // What was asked before stays as it was counted.
+        let (prices, wrong) = crate::cost::prices(now);
+        said.extend(wrong);
+        p.agent.gateway.meter.set_prices(prices);
+    }
     p.agent.critic = critic(app, &p.crew);
     let browser =
         [&schema::BROWSER_ENABLED, &schema::BROWSER_EXECUTABLE, &schema::BROWSER_HEADLESS, &schema::BROWSER_ARGS];
@@ -1784,6 +1790,22 @@ pub fn keep_usage(store: &Store, session: &str, request: Option<i64>, usage: &se
 pub fn usage_kept(tokens: &ca_llm::Usage, took: std::time::Duration, model: &str) -> serde_json::Value {
     json!({"prompt": tokens.prompt, "cached": tokens.cached, "completion": tokens.completion,
            "ms": took.as_millis() as u64, "model": model})
+}
+
+/// What the turn just ended cost, put in what is kept of it where the person's prices say it. It holds all the session
+/// asked since the turn before was kept: the turn's own requests, its sub-agents' and those beside it.
+pub fn keep_cost(p: &Prepared, usage: &mut serde_json::Value) -> ca_llm::money::Spent {
+    let meter = &p.agent.gateway.meter;
+    let spent = meter.take_turn();
+    spent.put(usage, &meter.currency());
+    // The models a request that shows nothing passed over for want of a price.
+    let unsaid = meter.take_unsaid();
+    if !unsaid.is_empty()
+        && let Ok(mut n) = p.notices.lock()
+    {
+        n.extend(unsaid.into_iter().map(|s| (true, s)));
+    }
+    spent
 }
 
 /// Keeps each message in the session's store as it is added.

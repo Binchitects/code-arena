@@ -126,6 +126,11 @@ person reads them (the first character of a file is line 1, column 1; the editor
   since, total, tool_calls, cost_known, turns, sessions, tools}` (or `{key, scope, error}`), ready to draw and bounded:
   the last 40 turns, the 8 dearest sessions and the 6 slowest tools. It holds numbers, model names, days and tool names:
   no prompt, answer, path or call subject. A face takes the replies whose `key` it asked with.
+- A cost, where the person wrote prices ([costs.md](costs.md)), is three optional fields: `cost` (a number), `currency`
+  (its label) and `cost_approx: true` (an estimate is in it). They are in the `usage` of an answer and of `turn_end`, in
+  `total` and in each of `sessions`. With no `currency`, `$` is meant. A goal in `tasks` has `cost` and `cost_approx`,
+  and its `budget` has `cost` and `currency`; `goal_set` takes `budget.cost` (a number, or its digits as text), and is
+  refused in words where a model it would use has no price.
 - `live{tokens, tok_s, approx}` is said by the driver, to every face, about once a second while a turn writes: the tokens
   so far (counted from the words, so `approx: true`) and the speed now (`tok_s` null while it does not write). Faces
   clear it at `turn_start`, `turn_end` and a `state` with `running: false`.

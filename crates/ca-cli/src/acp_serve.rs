@@ -670,7 +670,9 @@ impl Session {
                 let _ = store.merge_details(&p.session, at, &fields);
             }
             let tokens = outcome.map(|o| o.usage).unwrap_or_default();
-            session::keep_usage(&store, &p.session, request, &session::usage_kept(&tokens, took, &p.agent.model));
+            let mut used = session::usage_kept(&tokens, took, &p.agent.model);
+            session::keep_cost(p, &mut used);
+            session::keep_usage(&store, &p.session, request, &used);
         }
         if let Some(s) = &p.sync {
             s.end_turn_soon();

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ca_llm::ToolDef;
+use ca_llm::money::{CURRENCY, Money};
 use ca_tools::{Context, Kind, Output, Tool};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -86,6 +87,12 @@ pub struct Budget {
     pub minutes: Option<u64>,
     #[serde(default)]
     pub tokens: Option<u64>,
+    /// What the goal may cost, by the person's prices (`models.prices`), all that is asked for it counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Money>,
+    /// The currency's label of `cost`, as it was when the goal was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
     /// No budget, whatever the limits say.
     #[serde(default)]
     pub until_met: bool,
@@ -94,18 +101,24 @@ pub struct Budget {
 impl Default for Budget {
     /// Until it is met: a limit is the person's own, set only when they give it.
     fn default() -> Self {
-        Budget { steps: None, minutes: None, tokens: None, until_met: true }
+        Budget { steps: None, minutes: None, tokens: None, cost: None, currency: None, until_met: true }
     }
 }
 
 impl Budget {
     /// No limit at all: the goal is worked on until it is met.
     pub fn unlimited(&self) -> bool {
-        self.until_met || (self.steps.is_none() && self.minutes.is_none() && self.tokens.is_none())
+        self.until_met
+            || (self.steps.is_none() && self.minutes.is_none() && self.tokens.is_none() && self.cost.is_none())
     }
 
-    /// Each limit set, as words, with what is left of it after `spent` (steps, ms, tokens).
-    fn left(&self, spent: (u64, u64, u64)) -> Vec<String> {
+    /// The label its amounts are said with.
+    pub fn currency(&self) -> &str {
+        self.currency.as_deref().unwrap_or(CURRENCY)
+    }
+
+    /// Each limit set, as words, with what is left of it after `spent` (steps, ms, tokens, money).
+    fn left(&self, spent: (u64, u64, u64, Money)) -> Vec<String> {
         let mut v = Vec::new();
         if let Some(s) = self.steps {
             v.push(format!("{} steps", s.saturating_sub(spent.0)));
@@ -115,6 +128,9 @@ impl Budget {
         }
         if let Some(t) = self.tokens {
             v.push(format!("{}k tokens", t.saturating_sub(spent.2) / 1000));
+        }
+        if let Some(c) = self.cost {
+            v.push(c.less(spent.3).words(self.currency()));
         }
         v
     }
@@ -130,6 +146,9 @@ impl Budget {
         }
         if let Some(t) = self.tokens {
             v.push(format!("{}k tokens", t / 1000));
+        }
+        if let Some(c) = self.cost {
+            v.push(c.words(self.currency()));
         }
         v
     }
@@ -150,6 +169,11 @@ pub struct Goal {
     pub steps: u64,
     #[serde(default)]
     pub tokens: u64,
+    /// What it cost so far, where the person wrote prices; `cost_approx`: some of it is an estimate.
+    #[serde(default, skip_serializing_if = "Money::is_zero")]
+    pub cost: Money,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cost_approx: bool,
     #[serde(default)]
     pub ms: u64,
     #[serde(default)]
@@ -172,6 +196,8 @@ impl Goal {
             turns: 0,
             steps: 0,
             tokens: 0,
+            cost: Money::ZERO,
+            cost_approx: false,
             ms: 0,
             idle_turns: 0,
             passed: None,
@@ -182,13 +208,36 @@ impl Goal {
 
     pub fn usage(&self) -> String {
         format!(
-            "{} turn{}, {} steps, {} min, {}k tokens",
+            "{} turn{}, {} steps, {} min, {}k tokens{}",
             self.turns,
             if self.turns == 1 { "" } else { "s" },
             self.steps,
             self.ms / 60_000,
-            self.tokens / 1000
+            self.tokens / 1000,
+            if self.cost.is_zero() { String::new() } else { format!(", {}", self.cost_words()) }
         )
+    }
+
+    /// What it cost so far, as people read it.
+    pub fn cost_words(&self) -> String {
+        let about = if self.cost_approx { "about " } else { "" };
+        format!("{about}{}", self.cost.words(self.budget.currency()))
+    }
+
+    /// More was spent on it.
+    pub fn pay(&mut self, (money, approx): (Money, bool)) {
+        self.cost = self.cost.plus(money);
+        self.cost_approx |= approx;
+    }
+
+    /// What its limit in money has left (none: it has no such limit).
+    pub fn cost_left(&self) -> Option<Money> {
+        self.budget.cost.filter(|_| !self.budget.until_met).map(|c| c.less(self.cost))
+    }
+
+    /// Its limit in money is reached.
+    pub fn cost_is_spent(&self) -> bool {
+        self.budget.cost.is_some_and(|c| !self.budget.until_met && self.cost >= c)
     }
 
     /// The outcome of a goal the person cancelled: what it spent, as it stands (said again when a turn of its is
@@ -207,6 +256,8 @@ impl Goal {
             Some(format!("its {s} steps are used"))
         } else if let Some(m) = b.minutes.filter(|m| self.ms / 60_000 >= *m) {
             Some(format!("its {m} minutes are used"))
+        } else if let Some(c) = b.cost.filter(|_| self.cost_is_spent()) {
+            Some(format!("its cost limit of {} is reached", c.words(b.currency())))
         } else {
             b.tokens.filter(|t| self.tokens >= *t).map(|t| format!("its {}k tokens are used", t / 1000))
         }
@@ -315,7 +366,7 @@ impl Goals {
         let budget = if g.budget.unlimited() {
             "No budget: work until it is met, as long as it takes (a long session: keep notes in files and commit as you go).".to_string()
         } else {
-            format!("Budget left: {}.", g.budget.left((g.steps, g.ms, g.tokens)).join(", "))
+            format!("Budget left: {}.", g.budget.left((g.steps, g.ms, g.tokens, g.cost)).join(", "))
         };
         let after = match self.next.len() {
             0 => String::new(),
@@ -510,6 +561,10 @@ pub trait Checker: Send + Sync {
     async fn command(&self, text: &str, root: bool) -> (bool, String);
     /// `persons`: the condition is the person's own words, not one the agent wrote down.
     async fn condition(&self, text: &str, persons: bool) -> (bool, String);
+    /// What was spent of the goal's money since its turn's was taken: the check's own requests.
+    fn paid(&self) -> (Money, bool) {
+        (Money::ZERO, false)
+    }
 }
 
 /// What a goal turn spent and whether it did anything.
@@ -517,6 +572,8 @@ pub trait Checker: Send + Sync {
 pub struct TurnSpent {
     pub steps: u64,
     pub tokens: u64,
+    /// What it cost, and whether some of that is an estimate.
+    pub cost: (Money, bool),
     pub ms: u64,
     pub tool_calls: u64,
     /// The person stopped it (Ctrl+C).
@@ -535,6 +592,7 @@ impl TurnSpent {
         g.turns += 1;
         g.steps += self.steps;
         g.tokens += self.tokens;
+        g.pay(self.cost);
         g.ms += self.ms;
         if g.status == CANCELLED {
             g.outcome = Some(g.cancelled());
@@ -605,6 +663,9 @@ pub async fn after_turn_saying(book: &GoalBook, spent: TurnSpent, checker: &dyn 
     } else {
         checker.condition(&check.text, check.by == "person").await
     };
+    // The check's own requests are the goal's too, whatever comes of it.
+    let paid = checker.paid();
+    goal.pay(paid);
     goal.passed = Some(passed);
     goal.said = Some(said.clone());
     let one_line =
@@ -616,6 +677,7 @@ pub async fn after_turn_saying(book: &GoalBook, spent: TurnSpent, checker: &dyn 
         // Paused, cancelled or set aside while the check ran: the person's word stands, the turn's spend is counted.
         if !g.current.as_ref().is_some_and(|c| c.status == WORKING && c.text == goal.text) {
             if let Some(c) = g.current.as_mut().filter(|c| c.text == goal.text) {
+                c.pay(paid);
                 spent.count(c);
             }
             return String::new();
@@ -777,9 +839,68 @@ mod tests {
         assert!(kept.spent().is_none(), "until it is met wins over a limit");
     }
 
+    fn money(s: &str) -> Money {
+        Money::parse(s).expect("an amount")
+    }
+
+    #[test]
+    fn a_goals_limit_in_money_is_kept_said_and_counted_exactly() {
+        let budget =
+            Budget { cost: Some(money("0.3")), currency: Some("EUR".into()), until_met: false, ..Budget::default() };
+        assert!(!budget.unlimited());
+        let mut g = Goal::new("x", None, budget);
+        for _ in 0..2 {
+            g.pay((money("0.1"), false));
+        }
+        assert_eq!((g.spent(), g.cost_left()), (None, Some(money("0.1"))));
+        let said = Goals { current: Some(g.clone()), next: vec![] }.prompt().expect("prompt");
+        assert!(said.contains("Budget left: 0.10 EUR."), "{said}");
+        g.pay((money("0.1"), true));
+        assert_eq!(g.spent().as_deref(), Some("its cost limit of 0.30 EUR is reached"));
+        assert!(g.usage().ends_with(", about 0.30 EUR"), "{}", g.usage());
+        let kept = serde_json::to_string(&g).expect("kept");
+        assert_eq!(serde_json::from_str::<Goal>(&kept).expect("read again"), g);
+        // One from before has no cost, and one with none is kept as it was.
+        let before = json!({"text": "y", "status": "working", "budget": {"steps": 3, "untilMet": false}});
+        let old: Goal = serde_json::from_value(before).expect("read");
+        assert_eq!((old.cost, old.cost_left(), old.spent()), (Money::ZERO, None, None));
+        let again = serde_json::to_string(&old).expect("kept");
+        assert!(!again.contains("cost") && !again.contains("currency"), "{again}");
+    }
+
+    #[tokio::test]
+    async fn what_a_goals_check_costs_is_the_goals_and_ends_it_at_its_limit() {
+        struct Dear;
+        #[async_trait::async_trait]
+        impl Checker for Dear {
+            async fn command(&self, _t: &str, _root: bool) -> (bool, String) {
+                (false, String::new())
+            }
+            async fn condition(&self, _t: &str, _persons: bool) -> (bool, String) {
+                (false, "not yet".into())
+            }
+            fn paid(&self) -> (Money, bool) {
+                (Money::parse("0.5").expect("an amount"), false)
+            }
+        }
+        let book = GoalBook::default();
+        let check = Check { kind: "condition".into(), text: "it holds".into(), by: "person".into(), root: false };
+        let budget = Budget { cost: Some(money("1")), until_met: false, ..Budget::default() };
+        book.change(|g| g.set(Goal::new("x", Some(check), budget))).expect("set");
+        let turn = || TurnSpent { cost: (money("0.2"), false), ..spent(1) };
+        after_turn(&book, turn(), &Dear).await;
+        let now = book.get().current.expect("goal");
+        assert_eq!((now.status.as_str(), now.cost), (WORKING, money("0.7")));
+        let said = after_turn(&book, turn(), &Dear).await;
+        let now = book.get().current.expect("goal");
+        assert_eq!((now.status.as_str(), now.cost), (BUDGET, money("1.4")), "{said}");
+        assert!(said.contains("its cost limit of $1.00 is reached"), "{said}");
+    }
+
     #[test]
     fn arena_is_sent_a_budget_only_when_every_limit_is_set() {
-        let all = Budget { steps: Some(5), minutes: Some(10), tokens: Some(20_000), until_met: false };
+        let all =
+            Budget { steps: Some(5), minutes: Some(10), tokens: Some(20_000), until_met: false, ..Budget::default() };
         assert_eq!(
             Goal::new("x", None, all.clone()).to_arena()["budget"],
             json!({"steps": 5, "minutes": 10, "tokens": 20_000})

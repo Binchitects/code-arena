@@ -4,12 +4,12 @@
 // session the page is connected to.
 import { createStore } from "solid-js/store";
 import { listen, send } from "./stream.ts";
-import { duration, shortTime, speedWords, tokens } from "./answer.ts";
+import { costWords, duration, shortTime, speedWords, tokens } from "./answer.ts";
 
 export type Scope = "session" | "project" | "all";
 
 export type TurnPoint = { at: number; ms: number; model_ms: number; tools_ms: number; wait_ms: number; tok_s: number | null; model: string };
-export type SessionRow = { id: string; day: string; turns: number; ms: number; cost: number | null; prompt: number; completion: number };
+export type SessionRow = { id: string; day: string; turns: number; ms: number; cost: number | null; currency?: string; cost_approx?: boolean; prompt: number; completion: number };
 export type ToolRow = { tool: string; ms: number; calls: number };
 export type Totals = {
   turns: number;
@@ -76,6 +76,8 @@ export function dataOf(m: any): Data {
       turns: num(x.turns),
       ms: num(x.ms),
       cost: numOrNull(x.cost),
+      ...(typeof x.currency === "string" ? { currency: x.currency } : {}),
+      ...(x.cost_approx === true ? { cost_approx: true } : {}),
       prompt: num(x.prompt),
       completion: num(x.completion),
     })),
@@ -145,9 +147,9 @@ export function liveWords(l: { tokens?: number; tokS?: number | null }): string 
 }
 
 /** Money as the view says it: "not known" when the model's price is not (never $0). */
-export function moneyWords(cost: number | null | undefined): string {
+export function moneyWords(cost: number | null | undefined, currency?: string, approx?: boolean): string {
   if (cost === null || cost === undefined) return "not known";
-  return cost < 1 ? `$${cost.toFixed(3)}` : `$${cost.toFixed(2)}`;
+  return costWords(cost, currency, approx);
 }
 
 /** The totals as one line: "12 turns · 4 min 5 s · 41 tok/s (median 38, p95 52) · 8.6K in · 1.2K out". */

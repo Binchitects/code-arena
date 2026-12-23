@@ -17,6 +17,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [chat-commands.md](chat-commands.md) | `/compact WORDS`, `/review` and the review after a turn, exporting a session as Markdown or HTML, and rules by path |
 | [notices.md](notices.md) | Being told when a run waits for you, ends or fails: a push to your own server, a notice from the terminal's chat |
 | [stats.md](stats.md) | The speed, time and token numbers, the live line, the Metrics view and the exports |
+| [costs.md](costs.md) | Your models' prices, what an answer cost, and a limit in money for a run (`--max-cost`) or a goal (`--cost`) |
 | [trust.md](trust.md) | What stays on this machine |
 | [install.md](install.md) | Every way to install: the script, winget, apt, dnf, Homebrew, Scoop, Chocolatey, the AUR, Nix, cargo |
 | [pull-requests.md](pull-requests.md) | `/pr`: opening a pull or merge request through your own `gh` or `glab`, what you are asked, which program, hosts of your own |

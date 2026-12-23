@@ -7,6 +7,7 @@ import { Frame, closePanel } from "./frame";
 import { Glyph } from "./glyph";
 import { type Goal, ask, listen, projectGate, send, session, setDetail, setItems, tasks, vscode } from "./stream";
 import { toHost } from "./host";
+import { costWords } from "./answer";
 import { panel, pageKey, setPanel } from "./panel-store";
 import { EVERY, type GoalForm, actionOf, blankGoal, goalButtons, goalMessage, heldRequest, loopLine, loopMessage, sessionGroups, sessionTitle, type SessionRow } from "./panels";
 import { produce } from "solid-js/store";
@@ -122,6 +123,7 @@ function words(g: Goal): string {
   const parts = [`${g.status}`, `${g.turns} turn${g.turns === 1 ? "" : "s"}`];
   if (g.steps) parts.push(`${g.steps} step${g.steps === 1 ? "" : "s"}`);
   if (g.ms) parts.push(`${Math.round(g.ms / 1000)} s`);
+  if (g.cost) parts.push(costWords(g.cost, g.budget?.currency ?? undefined, g.cost_approx));
   return parts.join(" · ");
 }
 
@@ -129,7 +131,7 @@ function budgetWords(g: Goal): string {
   const b = g.budget;
   if (!b) return "";
   if (b.until_met) return "until it is met";
-  const parts = [b.steps ? `${b.steps} steps` : "", b.minutes ? `${b.minutes} minutes` : "", b.tokens ? `${b.tokens} tokens` : ""].filter(Boolean);
+  const parts = [b.steps ? `${b.steps} steps` : "", b.minutes ? `${b.minutes} minutes` : "", b.tokens ? `${b.tokens} tokens` : "", b.cost ? costWords(b.cost, b.currency ?? undefined) : ""].filter(Boolean);
   return parts.join(", ");
 }
 

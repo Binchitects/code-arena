@@ -97,7 +97,7 @@ export function MetricsPanel() {
               <For each={d().sessions}>
                 {(s) => (
                   <li>
-                    <span class="num">{moneyWords(s.cost)}</span>
+                    <span class="num">{moneyWords(s.cost, s.currency, s.cost_approx)}</span>
                     <span>{s.day}</span>
                     <span class="muted">
                       {s.turns} {s.turns === 1 ? "turn" : "turns"} · {duration(s.ms)} · {tokens(s.prompt + s.completion)} tokens
