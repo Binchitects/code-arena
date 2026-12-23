@@ -166,16 +166,15 @@ impl Settings {
             // A file that cannot be read says nothing about what the person wants: the last good copy of it does,
             // deny rules and hooks too.
             Err(why) => {
-                let copy = last_good(file);
-                let kept = object_in(&copy).ok().flatten();
+                let kept = last_good(file).and_then(|copy| Some((object_in(&copy).ok()??, copy)));
                 let so = match &kept {
-                    Some(_) => {
+                    Some((_, copy)) => {
                         format!("the copy of its last good content, {}, is used until it is put right", copy.display())
                     }
                     None => "what it set, deny rules and hooks too, is not in force until it is put right".into(),
                 };
                 self.say(file, layer, "", format!("not read: {why}; {so}"));
-                kept?
+                kept?.0
             }
         };
         let mut read = File { path: file.to_path_buf(), ..Default::default() };
@@ -1011,6 +1010,9 @@ pub fn edited(text: &str, language: Option<&str>, key: &str, value: Option<&Valu
 /// What a settings file holds: `None` when there is no file, why when it cannot be read as an object.
 fn object_in(file: &Path) -> Result<Option<Map<String, Value>>, String> {
     let Some(text) = text_of(file).map_err(|e| e.to_string())? else { return Ok(None) };
+    if cut_short(file, &text) {
+        return Err("it is empty".into());
+    }
     match jsonc::parse(&text) {
         Ok(Value::Object(map)) => Ok(Some(map)),
         Ok(_) => Err("it is not a JSON object".into()),
@@ -1028,19 +1030,32 @@ fn text_of(file: &Path) -> std::io::Result<Option<String>> {
     }
 }
 
-/// Where the last good content of a settings file is kept: beside it, `.bak` added to its name.
-fn last_good(file: &Path) -> PathBuf {
+/// Where the last good content of the person's settings file is kept: beside it, `.bak` added to its name. A
+/// project's files get no copy, which would be one more file in the person's repository.
+fn last_good(file: &Path) -> Option<PathBuf> {
+    let folder = file.parent().and_then(Path::file_name);
+    if folder.is_some_and(|f| f == ".code-arena" || f == ".vscode") {
+        return None;
+    }
     let mut name = file.as_os_str().to_owned();
     name.push(".bak");
-    PathBuf::from(name)
+    Some(PathBuf::from(name))
 }
 
-/// Keeps a copy of a settings file that reads well, for the day it does not. Nothing when it is not there, does not
-/// read, or cannot be written beside.
+/// An empty file beside a copy that holds something is a write that was cut short, not the person's choice (who
+/// writes `{}`, or removes the copy too).
+fn cut_short(file: &Path, text: &str) -> bool {
+    text.trim().is_empty() && last_good(file).is_some_and(|c| std::fs::metadata(c).is_ok_and(|m| m.len() > 0))
+}
+
+/// Keeps a copy of the person's settings file that reads well, for the day it does not. Nothing when it is not there,
+/// is empty, does not read, or cannot be written beside.
 pub fn keep_good(file: &Path) {
-    let Ok(Some(text)) = text_of(file) else { return };
-    let copy = last_good(file);
-    if matches!(jsonc::parse(&text), Ok(Value::Object(_))) && !std::fs::read_to_string(&copy).is_ok_and(|c| c == text) {
+    let (Ok(Some(text)), Some(copy)) = (text_of(file), last_good(file)) else { return };
+    if !text.trim().is_empty()
+        && matches!(jsonc::parse(&text), Ok(Value::Object(_)))
+        && !std::fs::read_to_string(&copy).is_ok_and(|c| c == text)
+    {
         let _ = ca_core::durable::write_private(&copy, text.as_bytes());
     }
 }
@@ -1050,9 +1065,10 @@ fn edit(file: &Path, language: Option<&str>, key: &str, value: Option<&Value>) -
     let failed = |e: String| std::io::Error::other(format!("{}: {e}", file.display()));
     let text = text_of(file).map_err(|e| failed(e.to_string()))?.unwrap_or_default();
     // A file that does not parse is the person's to put right: a change made to it could drop what it holds.
-    if !text.trim().is_empty() {
-        jsonc::parse(&text).map_err(|e| failed(e.to_string()))?;
+    if cut_short(file, &text) {
+        return Err(failed("it is empty, and a copy of its last good content is beside it".into()));
     }
+    jsonc::parse(&text).map_err(|e| failed(e.to_string()))?;
     let out = edited(&text, language, key, value).map_err(failed)?;
     if out == text {
         return Ok(());
@@ -1288,6 +1304,29 @@ mod managed_tests {
         assert!(s.managed().is_none());
         assert_eq!(s.resolve(&schema::MODE).0, json!("yolo"));
         assert!(s.problems.iter().any(|p| p.message.contains("nothing in it is applied")), "{:?}", s.problems);
+    }
+
+    #[test]
+    fn an_emptied_file_keeps_its_copy_and_a_projects_file_gets_none() {
+        let d = tempfile::tempdir().expect("temp");
+        let f = d.path().join("settings.json");
+        std::fs::write(&f, r#"{"permissions": {"deny": ["read_file(.env*)"]}}"#).expect("w");
+        keep_good(&f);
+        std::fs::write(&f, "").expect("cut");
+        // The next start must not take the empty file for the good one.
+        keep_good(&f);
+        assert!(keep(&f, "model", &serde_json::json!("m")).is_err());
+        let s = Settings::load(&f, None, Env::from_pairs([]));
+        assert!(s.value(&schema::PERMISSIONS)["deny"].to_string().contains(".env"), "{:?}", s.problems);
+        for folder in [".code-arena", ".vscode"] {
+            let project = d.path().join(folder).join("settings.json");
+            keep(&project, "model", &serde_json::json!("m")).expect("kept");
+            assert_eq!(std::fs::read_dir(d.path().join(folder)).expect("dir").count(), 1, "{folder}");
+        }
+        // With no copy, an empty file is one with nothing set.
+        let bare = d.path().join("bare.json");
+        std::fs::write(&bare, "").expect("w");
+        keep(&bare, "model", &serde_json::json!("m")).expect("kept");
     }
 
     #[test]

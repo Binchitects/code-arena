@@ -41,8 +41,16 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     {
         std::fs::create_dir_all(dir)?;
     }
-    if real.as_ref().is_some_and(|m| m.permissions().readonly() || other_names(m)) {
+    if real.as_ref().is_some_and(|m| m.permissions().readonly() || other_names(m) || marked(m)) {
         return in_place(path, bytes);
+    }
+    // Its folder's permissions would let a new file take its place; the file's own decide. The write bits alone do not
+    // say whether this person may write it (another's bit, an access list).
+    if real.is_some()
+        && let Err(e) = std::fs::OpenOptions::new().write(true).open(path)
+        && e.kind() == io::ErrorKind::PermissionDenied
+    {
+        return Err(e);
     }
     let Some(temp) = beside(path, bytes, real.as_ref())? else { return in_place(path, bytes) };
     put(&temp, path).or_else(|_| {
@@ -198,6 +206,16 @@ fn other_names(_: &std::fs::Metadata) -> bool {
     false
 }
 
+/// Whether the file is hidden or a system file (Windows), which a new file in its place would not be.
+#[cfg(windows)]
+fn marked(m: &std::fs::Metadata) -> bool {
+    std::os::windows::fs::MetadataExt::file_attributes(m) & (0x2 | 0x4) != 0
+}
+#[cfg(not(windows))]
+fn marked(_: &std::fs::Metadata) -> bool {
+    false
+}
+
 #[cfg(unix)]
 fn same_owner(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -235,6 +253,36 @@ mod tests {
         write(&a, b"short").expect("written");
         assert_eq!(std::fs::read(&hard).expect("r"), b"short");
         assert_eq!(std::fs::read_dir(d.path()).expect("dir").count(), 3, "no temporary file is left");
+    }
+
+    #[test]
+    fn a_file_this_person_may_not_write_is_not_replaced_though_its_folder_would_let_it() {
+        let d = tempfile::tempdir().expect("temp");
+        let a = d.path().join("a");
+        std::fs::write(&a, "old").expect("w");
+        // Writable by others than its owner, so that it does not count as read-only.
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o464)).expect("mode");
+        // Root may write any file: nothing to refuse there.
+        if std::fs::OpenOptions::new().write(true).open(&a).is_ok() {
+            return;
+        }
+        for wrote in [write(&a, b"new"), replace(&a, b"new")] {
+            assert_eq!(wrote.expect_err("refused").kind(), io::ErrorKind::PermissionDenied);
+        }
+        assert_eq!(std::fs::read(&a).expect("r"), b"old");
+        assert_eq!(std::fs::read_dir(d.path()).expect("dir").count(), 1);
+    }
+
+    #[test]
+    fn a_writable_file_in_a_folder_that_takes_no_new_file_is_written() {
+        let d = tempfile::tempdir().expect("temp");
+        let a = d.path().join("a");
+        std::fs::write(&a, "old").expect("w");
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o555)).expect("mode");
+        let wrote = write(&a, b"new");
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).expect("mode");
+        wrote.expect("written");
+        assert_eq!(std::fs::read(&a).expect("r"), b"new");
     }
 
     #[test]

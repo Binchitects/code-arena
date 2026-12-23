@@ -67,7 +67,7 @@ Sections used:
   leaves the file empty or cut short: the new file takes the old one's place only once it is on the disk.
 - Messages, tool results and /rewind's copies are flushed to the disk as they are saved, and the IDE's backups of
   unsaved text are replaced whole. A backup that cannot be read is named.
-- A settings file that is broken is no longer replaced by one holding a single setting, and the copy of its last good
+- A settings file that is broken is no longer replaced by one holding a single setting, and the copy of your own file's last good
   content (`settings.json.bak`) keeps its deny rules and hooks in force until it is put right.
 - A `--keep-going` run is no longer forgotten when its window closes or its connection drops, nor, on macOS, when the
   machine is shut down. See docs/reliability.md.

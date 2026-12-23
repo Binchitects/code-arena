@@ -8,13 +8,15 @@ drive or file system that reports a write as done before it is can still lose it
 `write_file` and `edit_file`, the IDE's Save, replace in files and the undoing of a shown change, work brought back
 from a worktree, and memory files are written beside the target, flushed to the disk and then moved into its place.
 After a power cut or a kill the file holds the old content or the new. On a full disk the write fails and the old
-content stays. A symbolic link is followed to its file, and permissions and owner are kept.
+content stays. A symbolic link is followed to its file (a memory file rewritten by `/memory` is the exception: the link
+is replaced, not followed), and permissions and owner are kept. A file that you may not write is not replaced.
 
 Some files cannot be replaced and are written in place: one with a second name (a hard link), a read-only one that you
-are still allowed to write, one whose folder takes no new file, and one whose owner or group a new file would not have.
+are still allowed to write, one whose folder takes no new file, one whose owner or group a new file would not have, and
+on Windows a hidden or system file.
 There a full disk still leaves the old content (on file systems that write over a file's own blocks), but a power cut
 in the middle of the write can leave a mix of old and new. Extended attributes and access lists are not carried over to
-the new file. A kill can leave a `.NAME.*.code-arena-tmp` file beside the target; it can be deleted.
+the new file. On Windows a second name of a file is not seen: after a write it keeps the old content. A kill can leave a `.NAME.*.code-arena-tmp` file beside the target; it can be deleted.
 
 Files written by shell commands, formatters run by your own tools, and `git` are theirs to keep safe.
 
@@ -34,11 +36,11 @@ cannot be read is named when the window opens, and left where it is.
 ## Settings
 
 A change made through Code Arena replaces the settings file whole. A file that does not parse, or cannot be read, is
-never written over. A copy of the last content that read well is kept beside the file as `settings.json.bak` (for your
-own file also when you edited it by hand, the next time Code Arena starts in a terminal or for the IDE). When the file
-is broken, the copy is used instead, deny rules and hooks included, and you are told. With no copy, nothing the broken
-file set is in force, and you are told that too. An empty file counts as broken: to start over, delete the `.bak` as
-well, or write `{}`.
+never written over. A copy of the last content of your own file that read well is kept beside it as `settings.json.bak`
+(also when you edited it by hand, the next time Code Arena starts in a terminal or for the IDE); a project's files get
+no copy. When your file is broken, the copy is used instead, deny rules and hooks included, and you are told. With no copy, nothing the broken
+file set is in force, and you are told that too. An empty file beside a copy counts as broken: to start over, delete
+the `.bak` as well, or write `{}`.
 
 ## Runs with --keep-going
 

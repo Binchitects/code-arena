@@ -220,10 +220,10 @@ pub fn id_of(text: &str) -> String {
     format!("{h:08x}")
 }
 
-/// Writes a file whole ([`ca_core::durable::write`]): a reader, and a power cut, see the old text or the new, never
-/// half.
+/// Writes a file whole ([`ca_core::durable::replace`]): a reader, and a power cut, see the old text or the new, never
+/// half. A link in its place is replaced and not followed: a project may bring one that leads elsewhere.
 pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    ca_core::durable::write(path, text.as_bytes())
+    ca_core::durable::replace(path, text.as_bytes())
 }
 
 /// What Arena last gave this project: its note, the ids the note holds and every memory it may read, so that a start
