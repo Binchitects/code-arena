@@ -289,6 +289,7 @@ listen((m) => {
       setQuick("paths", m.paths);
       break;
     case "backups":
+      if (m.unreadable?.length) alert(`Unsaved changes kept aside cannot be read:\n${m.unreadable.join("\n")}`);
       for (const b of m.items) {
         const had = models.get(b.path);
         if (had) {

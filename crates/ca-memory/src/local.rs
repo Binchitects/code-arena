@@ -79,7 +79,7 @@ impl Files {
             text.push('\n');
         }
         text.push_str(&format!("- {line}\n"));
-        std::fs::write(file, text)?;
+        ca_core::durable::write(file, text.as_bytes())?;
         Ok(true)
     }
 
@@ -164,7 +164,7 @@ impl Files {
             let done = f.with_extension("md.imported");
             let before = std::fs::read_to_string(&done).unwrap_or_default();
             let now = std::fs::read_to_string(f).unwrap_or_default();
-            if std::fs::write(&done, before + &now).is_ok() {
+            if ca_core::durable::write(&done, (before + &now).as_bytes()).is_ok() {
                 let _ = std::fs::remove_file(f);
             }
         }
@@ -220,15 +220,10 @@ pub fn id_of(text: &str) -> String {
     format!("{h:08x}")
 }
 
-/// Writes a file whole through a temporary file beside it, which then takes its place (a reader sees the old text or the
-/// new, never half).
+/// Writes a file whole ([`ca_core::durable::replace`]): a reader, and a power cut, see the old text or the new, never
+/// half. A link in its place is replaced and not followed: a project may bring one that leads elsewhere.
 pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.tmp"));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    ca_core::durable::replace(path, text.as_bytes())
 }
 
 /// What Arena last gave this project: its note, the ids the note holds and every memory it may read, so that a start

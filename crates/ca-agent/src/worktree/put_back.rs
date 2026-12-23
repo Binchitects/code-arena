@@ -298,7 +298,7 @@ fn write(
         }
         match after {
             Held::File { exec, bytes } => {
-                std::fs::write(&path, bytes)?;
+                ca_core::durable::write(&path, bytes)?;
                 let is = matches!(look(root, &w.rel), Found::File { exec: true });
                 if is != *exec {
                     set_executable(&path, *exec)?;

@@ -366,10 +366,7 @@ pub fn write_user(config: &Path, name: &str, text: &str) -> Value {
     if text.len() as u64 > MOST {
         return fail(format!("{name} is too big to keep here"));
     }
-    let written = match path.parent() {
-        Some(dir) => std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, text)),
-        None => std::fs::write(&path, text),
-    };
+    let written = ca_core::durable::write(&path, text.as_bytes());
     match written {
         Ok(()) => json!({
             "type": "saved_user",

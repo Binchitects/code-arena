@@ -195,20 +195,10 @@ fn read_json<T: serde::de::DeserializeOwned>(file: &Path) -> Option<T> {
 
 /// Written beside it and renamed over it, readable by the person alone: a prompt is in it.
 fn write_json<T: Serialize>(dir: &Path, name: &str, v: &T) -> anyhow::Result<()> {
-    use std::io::Write as _;
-    let (file, tmp) = (dir.join(name), dir.join(format!("{name}.tmp")));
-    let mut open = std::fs::OpenOptions::new();
-    open.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-    let mut f = open.open(&tmp).with_context(|| format!("{}", tmp.display()))?;
-    f.write_all(&serde_json::to_vec(v)?)?;
-    // On the disk before it takes the old one's place: after a power cut an empty file here would be a run that begins
-    // its task anew, or that is forgotten.
-    f.sync_data()?;
-    drop(f);
-    std::fs::rename(&tmp, &file).with_context(|| format!("{}", file.display()))?;
-    Ok(())
+    let file = dir.join(name);
+    // On the disk, its folder too: after a power cut an empty or an older file here would be a run that begins its
+    // task anew, that is forgotten, or that takes its own turns for somebody else's.
+    ca_core::durable::write_private(&file, &serde_json::to_vec(v)?).with_context(|| format!("{}", file.display()))
 }
 
 impl Record {
@@ -504,11 +494,11 @@ impl Kept {
         self.note(|s| s.result = None);
     }
 
-    /// The run came to an end of its own, which is written down, so that it is not started again. Not when the
-    /// machine goes down, which ends it as a person does: the person stopped nothing, and it is gone on with afterwards.
+    /// The run came to an end of its own, which is written down, so that it is not started again. Not when it was only
+    /// interrupted ([`super::only_interrupted`]): the person stopped nothing, and it is gone on with afterwards.
     pub async fn ended_with(&self, result: &anyhow::Result<i32>) {
         match result {
-            Ok(code) if super::as_the_machine_asks(*code) && super::going_down().await => {}
+            Ok(code) if super::only_interrupted(*code).await => {}
             Ok(code) => self.ends(*code),
             Err(_) if self.may_yet() => {}
             Err(_) => self.ends(1),

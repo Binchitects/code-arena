@@ -78,6 +78,11 @@ impl Places {
                 ca_settings::settings::keep(&self.person, key(), &ts::with(&all, name, choice)).map_err(failed)
             }
             "here" => {
+                // One that cannot be read holds what was set for every project here: it is not written over.
+                if read_json(&self.here).is_none() && std::fs::symlink_metadata(&self.here).is_ok() {
+                    let at = self.here.display();
+                    return Err(format!("Not saved: {at} cannot be read; put it right or remove it first."));
+                }
                 let mut all = self.here_all();
                 if !all["folders"].is_object() {
                     all["folders"] = json!({});
@@ -91,11 +96,8 @@ impl Places {
                         f.insert(self.folder.clone(), mine);
                     }
                 }
-                if let Some(dir) = self.here.parent() {
-                    std::fs::create_dir_all(dir).map_err(failed)?;
-                }
                 let text = serde_json::to_string_pretty(&all).unwrap_or_default();
-                std::fs::write(&self.here, text + "\n").map_err(failed)
+                ca_core::durable::write(&self.here, (text + "\n").as_bytes()).map_err(failed)
             }
             _ => {
                 Err("Tool settings are kept for you (person: every project) or for you in this project (here).".into())

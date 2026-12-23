@@ -536,8 +536,8 @@ impl Tool for WriteFile {
         }
         ctx.checkpoints.before_write(&real, &ctx.owner);
         let bytes = text::encode(&content, enc);
-        let written = write_held(|| std::fs::write(&real, &bytes), held_open).await;
-        // Said for a write that failed too: a full disk can leave the file cut short, which is not the person's doing.
+        let written = write_held(|| ca_core::durable::write(&real, &bytes), held_open).await;
+        // Said for a write that failed too: what was done to the file, if anything, is not the person's doing.
         ctx.checkpoints.wrote(&real);
         if let Err(e) = written {
             return Output::error(format!("{shown}: {}", io_words(&e)));
@@ -779,8 +779,8 @@ impl Tool for EditFile {
         };
         ctx.checkpoints.before_write(&real, &ctx.owner);
         let bytes = text::encode(&changed, enc);
-        let written = write_held(|| std::fs::write(&real, &bytes), held_open).await;
-        // Said for a write that failed too: a full disk can leave the file cut short, which is not the person's doing.
+        let written = write_held(|| ca_core::durable::write(&real, &bytes), held_open).await;
+        // Said for a write that failed too: what was done to the file, if anything, is not the person's doing.
         ctx.checkpoints.wrote(&real);
         if let Err(e) = written {
             return Output::error(format!("{shown}: {}", io_words(&e)));
@@ -1568,5 +1568,29 @@ mod tests {
             .run(serde_json::json!({"path": ".env", "old_string": "API_KEY=changeme", "new_string": "x"}), &ctx)
             .await;
         assert!(o.is_error && !o.text.contains("do-not-show") && o.text.contains("read_file"), "{}", o.text);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_write_and_an_edit_put_a_new_file_in_the_old_ones_place() {
+        use std::io::Read as _;
+        let (d, ctx) = context();
+        let file = d.path().join("a.txt");
+        std::fs::write(&file, "one\n").expect("write");
+        assert!(!ReadFile.run(json!({"path": "a.txt"}), &ctx).await.is_error);
+        for (edit, args) in [
+            (false, json!({"path": "a.txt", "content": "two\n"})),
+            (true, json!({"path": "a.txt", "old_string": "two", "new_string": "three"})),
+        ] {
+            let was = std::fs::read_to_string(&file).expect("read");
+            // Whoever had it open still reads the old content whole: the file was replaced, not written over.
+            let mut held = std::fs::File::open(&file).expect("open");
+            let o = if edit { EditFile.run(args, &ctx).await } else { WriteFile.run(args, &ctx).await };
+            assert!(!o.is_error, "{}", o.text);
+            let mut said = String::new();
+            held.read_to_string(&mut said).expect("read");
+            assert_eq!(said, was);
+        }
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), "three\n");
     }
 }

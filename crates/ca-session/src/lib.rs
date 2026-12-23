@@ -209,7 +209,13 @@ fn private_folder(dir: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         b.mode(0o700);
     }
-    b.create(dir)
+    let new = !dir.is_dir();
+    b.create(dir)?;
+    // What is kept in a new folder is lost with it when the folder's own entry is not on the disk.
+    if let Some(above) = dir.parent().filter(|_| new) {
+        ca_core::durable::sync_dir(above);
+    }
+    Ok(())
 }
 
 /// Whether the file holds exactly `text`, read a chunk at a time.
@@ -519,7 +525,11 @@ impl Store {
         // Before all else: another process may be opening the store at the same time.
         db.busy_timeout(BUSY_WAIT)?;
         retried(|| Ok(db.pragma_update(None, "journal_mode", "WAL")?))?;
-        db.pragma_update(None, "synchronous", "NORMAL")?;
+        // A commit is on the disk when it is done: a power cut takes back no message, result or undo row whose edits
+        // and commands have happened. The last two matter on macOS, where a plain fsync stops at the drive's cache.
+        db.pragma_update(None, "synchronous", "FULL")?;
+        db.pragma_update(None, "fullfsync", "ON")?;
+        db.pragma_update(None, "checkpoint_fullfsync", "ON")?;
         db.pragma_update(None, "foreign_keys", "ON")?;
         let read = |db: &Connection| -> Result<i64> { Ok(db.pragma_query_value(None, "user_version", |r| r.get(0))?) };
         let version = retried(|| read(&db))?;
@@ -1166,7 +1176,7 @@ impl Store {
                 let name = format!("{id}-{rid}.txt");
                 private_folder(dir).ok()?;
                 written.borrow_mut().push(name.clone());
-                write_private(&dir.join(&name), text).ok()?;
+                ca_core::durable::write_private(&dir.join(&name), text.as_bytes()).ok()?;
                 Some(name)
             });
             let row_text = match &spilled {
@@ -2566,5 +2576,16 @@ mod tests {
         let list = s.list("/w", 10).expect("list");
         assert_eq!(list.iter().map(|x| x.id.clone()).collect::<Vec<_>>(), vec![b.clone(), a]);
         assert_eq!(s.latest("/w").expect("latest").expect("one").id, b);
+    }
+
+    /// A power cut takes back nothing that was committed: each commit is flushed as it is made.
+    #[test]
+    fn every_commit_is_on_the_disk_when_it_is_done() {
+        let d = tempfile::tempdir().expect("temp");
+        let s = Store::open(&d.path().join("sessions.db")).expect("open");
+        for (name, on) in [("synchronous", 2), ("fullfsync", 1), ("checkpoint_fullfsync", 1)] {
+            let is: i64 = s.db.pragma_query_value(None, name, |r| r.get(0)).expect("pragma");
+            assert_eq!(is, on, "{name}");
+        }
     }
 }

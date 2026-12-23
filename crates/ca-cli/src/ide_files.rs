@@ -397,21 +397,6 @@ fn stamp(p: &Path) -> Option<u64> {
     std::fs::metadata(p).ok().map(|m| modified(&m))
 }
 
-/// Writes a file only its owner may read.
-fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(file)?;
-        f.write_all(text.as_bytes())
-    }
-    #[cfg(not(unix))]
-    std::fs::write(file, text)
-}
-
 /// A whole path as the page names it: as [`person_path`] has it, with slashes (`C:/Users/me`), which [`Side::real`]
 /// takes back to the same place.
 pub(crate) fn page_path(p: &Path) -> String {
@@ -641,7 +626,7 @@ impl Side {
         {
             kept["path"] = json!(now);
             let new = self.backups.join(format!("{}.json", name_of(&now)));
-            if write_private(&new, &kept.to_string()).is_ok() {
+            if ca_core::durable::write_private(&new, kept.to_string().as_bytes()).is_ok() {
                 let _ = std::fs::remove_file(&old);
             }
         }
@@ -942,7 +927,10 @@ impl Side {
         {
             return fail(&e.to_string());
         }
-        if let Err(e) = std::fs::write(&real, text) {
+        // A save puts a new file in the old one's place, which changes the folder too: for a file that was there, that
+        // is no change the folder's list has to show.
+        let folder = real.parent().filter(|_| real.is_file()).map(|d| (d.to_path_buf(), stamp(d)));
+        if let Err(e) = ca_core::durable::write(&real, text.as_bytes()) {
             return fail(&e.to_string());
         }
         let m = std::fs::metadata(&real).map(|m| modified(&m)).unwrap_or(0);
@@ -952,6 +940,13 @@ impl Side {
             && let Some(known) = w.files.get_mut(&shown)
         {
             *known = Some(m);
+        }
+        if let Some((dir, before)) = folder
+            && let Ok(mut w) = self.watch.lock()
+            && let Some(known) = w.folders.get_mut(&parent_of(&shown))
+            && *known == before
+        {
+            *known = stamp(&dir);
         }
         let _ = std::fs::remove_file(self.backups.join(format!("{}.json", name_of(&shown))));
         json!({"type": "saved", "path": shown, "modified": m})
@@ -1058,7 +1053,8 @@ impl Side {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        write_private(&file, &json!({"path": shown, "text": text, "at": at}).to_string()).map_err(|e| e.to_string())?;
+        let kept = json!({"path": shown, "text": text, "at": at}).to_string();
+        ca_core::durable::write_private(&file, kept.as_bytes()).map_err(|e| e.to_string())?;
         // The project's backups kept under 50 MB: the oldest go first.
         let mut all: Vec<(std::time::SystemTime, u64, PathBuf)> = std::fs::read_dir(&self.backups)
             .into_iter()
@@ -1081,14 +1077,22 @@ impl Side {
         Ok(())
     }
 
+    /// The unsaved texts kept aside; a file of one that cannot be read is named, so that it is not lost without a
+    /// word (it stays where it is).
     fn list_backups(&self) -> Value {
-        let items: Vec<Value> = std::fs::read_dir(&self.backups)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| serde_json::from_str::<Value>(&std::fs::read_to_string(e.path()).ok()?).ok())
-            .collect();
-        json!({"type": "backups", "items": items})
+        let (mut items, mut unreadable) = (Vec::new(), Vec::new());
+        for file in std::fs::read_dir(&self.backups).into_iter().flatten().flatten().map(|e| e.path()) {
+            // A backup is `NAME.json`; one being written has another name until it is whole.
+            if file.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            let kept = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+            match kept.filter(|v| v["path"].is_string() && v["text"].is_string()) {
+                Some(v) => items.push(v),
+                None => unreadable.push(person_path(&file)),
+            }
+        }
+        json!({"type": "backups", "items": items, "unreadable": unreadable})
     }
 
     /// When each file was last changed (or that it is gone): open tabs are checked so when the window comes back.
@@ -1821,7 +1825,7 @@ fn replace(ask: &Ask, with: &str, files: Vec<(String, PathBuf)>, only: &HashMap<
         if count == 0 {
             continue;
         }
-        match std::fs::write(&real, new) {
+        match ca_core::durable::write(&real, new.as_bytes()) {
             Ok(()) => done.push(json!({"path": rel, "count": count})),
             Err(e) => errors.push(json!({"path": rel, "error": e.to_string()})),
         }
@@ -2283,6 +2287,37 @@ mod tests {
         );
         assert!(s.handle(&json!({"type": "backup", "path": "../x.txt", "text": "x"})));
         assert!(drain(&mut rx).iter().any(|v| v["type"] == "notice"), "a path outside is refused");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_save_and_a_replace_put_a_new_file_in_the_old_ones_place_and_a_broken_backup_is_named() {
+        use std::io::Read as _;
+        let (d, s, mut rx) = side();
+        let file = d.path().join("src/main.rs");
+        for ask in [
+            json!({"type": "save", "path": "src/main.rs", "text": "fn main() { one(); }\n"}),
+            json!({"type": "replace", "query": "one", "replacement": "two", "paths": ["src/main.rs"]}),
+        ] {
+            let was = std::fs::read_to_string(&file).expect("read");
+            let mut held = std::fs::File::open(&file).expect("open");
+            s.handle(&ask);
+            let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::fs::read_to_string(&file).expect("read") == was {
+                assert!(std::time::Instant::now() < by, "{ask} did not write");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let mut said = String::new();
+            held.read_to_string(&mut said).expect("read");
+            assert_eq!(said, was, "the old file was not written over");
+        }
+        drain(&mut rx);
+        std::fs::create_dir_all(&s.backups).expect("dir");
+        std::fs::write(s.backups.join("cut.json"), r#"{"path": "a"#).expect("w");
+        s.handle(&json!({"type": "backups"}));
+        let got = drain(&mut rx);
+        let listed = got.iter().find(|v| v["type"] == "backups").expect("listed");
+        assert!(listed["unreadable"][0].as_str().is_some_and(|p| p.ends_with("cut.json")), "{listed}");
     }
 
     #[test]

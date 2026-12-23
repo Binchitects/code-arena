@@ -8,6 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+ca-core.workspace = true
 ca-llm.workspace = true
 chrono.workspace = true
 rusqlite.workspace = true

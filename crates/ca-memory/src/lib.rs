@@ -654,7 +654,7 @@ impl Memory {
                     true
                 })
                 .collect();
-            std::fs::write(file, kept.join("\n") + "\n").map_err(|e| e.to_string())?;
+            ca_core::durable::write(file, (kept.join("\n") + "\n").as_bytes()).map_err(|e| e.to_string())?;
         }
         Ok(text)
     }
