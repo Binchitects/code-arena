@@ -203,7 +203,9 @@ impl Sandbox {
     /// `/run` and `/tmp` of its own: not what is hidden, and of those two only what is in a folder it may write.
     fn seen_sockets(&self, bound: Vec<PathBuf>) -> Vec<PathBuf> {
         let own = |p: &Path| ["/run", "/tmp", "/dev", "/proc"].iter().any(|d| p.starts_with(d));
-        let given = |p: &Path| self.writable.iter().any(|w| p.starts_with(w));
+        let given = |p: &Path| {
+            self.writable.iter().any(|w| p.starts_with(w)) || crate::hosts::RUN_READ.iter().any(|r| p.starts_with(r))
+        };
         bound.into_iter().filter(|p| !self.hidden.iter().any(|h| p.starts_with(h)) && (!own(p) || given(p))).collect()
     }
 
@@ -259,7 +261,10 @@ impl Sandbox {
                 }
                 if let Some(h) = hosts {
                     let folders: Vec<&PathBuf> = self.writable.iter().collect();
-                    a.extend(h.after(&self.seen_sockets(bound_sockets(&folders))));
+                    a.extend(h.after(&self.seen_sockets(bound_sockets(&folders)), &self.writable));
+                    // Started by root, bubblewrap leaves a command root's capabilities, with which it could take away
+                    // what covers the host's sockets, or mount the disk anew.
+                    a.extend(["--cap-drop".into(), "ALL".into()]);
                 }
                 if !self.network || hosts.is_some() {
                     a.push("--unshare-net".into());
@@ -748,13 +753,17 @@ pub fn ipc_filter() -> Option<Vec<u8>> {
 /// The sockets bound at a path in this machine's network namespace, as `/proc/net/unix` lists them, each where it
 /// really is: a safe run must not connect to one it sees (a project's own Docker or dev server's, a tool's). One bound
 /// by a name relative to its binder's working folder is listed by that name: it is looked for in each of `readable`
-/// (a dev server in the project binding `tmp/app.sock`). One bound after its sandbox is made, or in another network
-/// namespace (a container's), is not among them, nor one bound by a relative name in a folder deeper than those.
+/// (a dev server in the project binding `tmp/app.sock`). One given another name since it was bound (ssh's shared
+/// connections are) is listed by the old one: every socket in that one's folder is taken for it. One bound after its
+/// sandbox is made, or in another network namespace (a container's), is not among them, nor one bound by a relative
+/// name in a folder deeper than those.
 #[cfg(target_os = "linux")]
 fn bound_sockets(readable: &[&PathBuf]) -> Vec<PathBuf> {
     use std::os::unix::fs::FileTypeExt;
     let Ok(text) = std::fs::read_to_string("/proc/net/unix") else { return Vec::new() };
     let mut found: Vec<PathBuf> = Vec::new();
+    let mut looked = std::collections::HashSet::new();
+    let socket = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.file_type().is_socket());
     for line in text.lines().skip(1) {
         // Num RefCount Protocol Flags Type St Inode, then the path where there is one (`@…` is an abstract name).
         let mut rest = line;
@@ -771,9 +780,17 @@ fn bound_sockets(readable: &[&PathBuf]) -> Vec<PathBuf> {
             readable.iter().map(|r| r.join(path)).collect()
         };
         for place in places {
-            let Ok(real) = std::fs::canonicalize(place) else { continue };
-            if std::fs::metadata(&real).is_ok_and(|m| m.file_type().is_socket()) {
-                found.push(real);
+            if let Ok(real) = std::fs::canonicalize(&place) {
+                if socket(&real) {
+                    found.push(real);
+                }
+            } else if path.starts_with('/')
+                && let Some(folder) = place.parent()
+                && looked.insert(folder.to_path_buf())
+            {
+                let there = std::fs::read_dir(folder).into_iter().flatten().flatten();
+                let named = there.filter(|e| e.file_type().is_ok_and(|t| t.is_socket()));
+                found.extend(named.filter_map(|e| std::fs::canonicalize(e.path()).ok()));
             }
         }
     }
@@ -1397,6 +1414,11 @@ mod tests {
         let _listening: Vec<std::os::unix::net::UnixListener> =
             [&seen, &hidden, &own].iter().map(|p| std::os::unix::net::UnixListener::bind(p).expect("bind")).collect();
         assert!(bound_sockets(&[]).contains(&seen), "/proc/net/unix lists it");
+        // Given another name since, as ssh does with its shared connections: listed by the old one, open by the new.
+        let (old, new) = (home.join("proj/run/shared.tmp"), home.join("proj/run/shared"));
+        let _shared = std::os::unix::net::UnixListener::bind(&old).expect("bind");
+        std::fs::rename(&old, &new).expect("renamed");
+        assert!(bound_sockets(&[]).contains(&new), "found by its folder");
         let safe = Safe::new(
             Kind::Bubblewrap("/usr/bin/bwrap".into()),
             &home.join("arena/safe/work"),

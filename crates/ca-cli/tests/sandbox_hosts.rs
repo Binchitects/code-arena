@@ -238,6 +238,21 @@ fn a_command_ends_as_it_would_and_the_ones_beside_it_too() {
     assert!(work.join("made").exists());
 }
 
+/// `/tmp` as the project, where the proxies' folders are on a machine with no runtime folder: the filter there is what
+/// keeps the next command from other sockets, and none may change it.
+#[test]
+fn a_command_that_may_write_in_tmp_does_not_reach_the_filter() {
+    let (_d, work) = folder();
+    let Some(s) = held_to(&["none".into()], &work) else { return };
+    let s = s.writing(Path::new("/tmp"));
+    let mine = format!("/tmp/code-arena-net-{}-*", std::process::id());
+    let o = run(&s, &work, "sh", &["-c", &format!("for f in {mine}/*; do echo \"$f\"; : > \"$f\"; done")]);
+    // None is there, so the pattern stays as it is.
+    assert!(!said(&o).contains("/filter"), "{}", said(&o));
+    let o = run(&s, &work, "python3", &["-c", "import socket; socket.socket(40, socket.SOCK_STREAM)"]);
+    assert!(said(&o).contains("97"), "the filter still holds: {}", said(&o));
+}
+
 /// git's own way over HTTP goes through the proxy, and a redirect to a host that is not listed is refused there.
 #[test]
 fn git_clones_from_a_listed_host_and_follows_no_redirect_to_another() {
@@ -391,6 +406,26 @@ fn git_over_https_and_a_package_manager_work_through_the_proxy() {
         ["install", "tiny-part", &registry, "--prefix", "app", "--cache", "npm-cache", "--no-audit", "--no-fund"];
     let o = run(&s, &work, "npm", &args);
     assert!(o.status.success() && work.join("app/node_modules/tiny-part/index.js").exists(), "{}", said(&o));
+}
+
+/// Cargo asks the proxy for its registry: refused by name here, so that no registry need be served.
+#[test]
+fn cargo_asks_the_proxy_for_its_registry() {
+    let (_d, work) = folder();
+    let Some(s) = held_to(&["none".into()], &work) else { return };
+    std::fs::create_dir_all(work.join("app/src")).expect("made");
+    std::fs::create_dir_all(work.join("app/.cargo")).expect("made");
+    let part = "[workspace]\n[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\n\
+                tiny-part = { version = \"1\", registry = \"ours\" }\n";
+    std::fs::write(work.join("app/Cargo.toml"), part).expect("written");
+    std::fs::write(work.join("app/src/lib.rs"), "").expect("written");
+    let registry = "[registries.ours]\nindex = \"sparse+http://registry.example.test:81/index/\"\n[net]\nretry = 0\n";
+    std::fs::write(work.join("app/.cargo/config.toml"), registry).expect("written");
+    let fetch = "cd app && CARGO_NET_OFFLINE=false CARGO_HOME=\"$PWD/home\" cargo fetch";
+    let o = run(&s, &work, "sh", &["-c", fetch]);
+    assert!(!o.status.success() && said(&o).contains("403"), "{}", said(&o));
+    let refused = s.hosts.as_ref().expect("the list").since(0);
+    assert_eq!(refused.iter().map(|r| r.host.as_str()).collect::<Vec<_>>(), ["registry.example.test:81"]);
 }
 
 fn sse(delta: Value, finish: &str) -> ResponseTemplate {

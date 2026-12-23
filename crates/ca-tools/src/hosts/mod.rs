@@ -401,7 +401,7 @@ const FILTER: &str = "filter";
 const INSIDE: &str = "/run/code-arena";
 
 /// What of `/run` a command still reads: where NixOS has its programs, a graphics driver, and disks put in.
-const RUN_READ: &[&str] = &["/run/current-system", "/run/opengl-driver", "/run/media"];
+pub(crate) const RUN_READ: &[&str] = &["/run/current-system", "/run/opengl-driver", "/run/media"];
 
 /// Bubblewrap's arguments, by where they stand among the sandbox's own.
 impl Hosts {
@@ -416,9 +416,19 @@ impl Hosts {
     }
 
     /// After all that hides: each of the host's sockets a command would still see is covered, then the way to the proxy
-    /// is put in, and the variables are set.
-    pub(crate) fn after(&self, sockets: &[PathBuf]) -> Vec<String> {
+    /// is put in, and the variables are set. Where commands may write in the folder the proxies' own folders are in
+    /// (`/tmp` opened as the project, on a machine with no runtime folder), those are covered too: a command would
+    /// change the filter the next one is started with.
+    pub(crate) fn after(&self, sockets: &[PathBuf], writable: &[PathBuf]) -> Vec<String> {
         let mut a = Vec::new();
+        if let Way::Socket { folder, .. } = &self.way
+            && let Some(base) = folder.parent()
+            && writable.iter().any(|w| base.starts_with(w))
+        {
+            for f in proxies(base) {
+                a.extend(["--tmpfs".into(), f.display().to_string()]);
+            }
+        }
         for s in sockets {
             a.extend(["--ro-bind".into(), "/dev/null".into(), s.display().to_string()]);
         }
@@ -493,6 +503,16 @@ fn there(program: &Path) -> Option<PathBuf> {
     [program, bare].into_iter().find(|p| p.is_file()).map(Path::to_path_buf)
 }
 
+/// The start of the proxies' folders' names.
+const PREFIX: &str = "code-arena-net-";
+
+/// The proxies' folders in `base`: this program's and others'.
+fn proxies(base: &Path) -> Vec<PathBuf> {
+    let all = std::fs::read_dir(base).into_iter().flatten().flatten();
+    let named = all.filter(|e| e.file_name().to_string_lossy().starts_with(PREFIX));
+    named.filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect()
+}
+
 /// A folder for the socket that only the person may enter, in their runtime folder where there is one (its path is
 /// short, as a socket's must be, and commands do not see it). Those of a program that ended without taking its own away
 /// go first: nothing listens at their sockets.
@@ -500,14 +520,12 @@ fn there(program: &Path) -> Option<PathBuf> {
 fn folder() -> std::io::Result<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
     static MADE: AtomicU64 = AtomicU64::new(0);
-    const PREFIX: &str = "code-arena-net-";
     let base = crate::sandbox::runtime_folder(None, Path::new("/run/user")).unwrap_or_else(|| "/tmp".into());
-    for e in std::fs::read_dir(&base).into_iter().flatten().flatten() {
-        if e.file_name().to_string_lossy().starts_with(PREFIX)
-            && let Err(gone) = std::os::unix::net::UnixStream::connect(e.path().join(SOCKET))
+    for f in proxies(&base) {
+        if let Err(gone) = std::os::unix::net::UnixStream::connect(f.join(SOCKET))
             && gone.kind() == std::io::ErrorKind::ConnectionRefused
         {
-            let _ = std::fs::remove_dir_all(e.path());
+            let _ = std::fs::remove_dir_all(f);
         }
     }
     loop {

@@ -117,6 +117,23 @@ fn on_macos_only_the_proxys_port_is_left_of_the_network() {
     assert!(!a[1].contains("4567") && !a.iter().any(|x| x.contains("PROXY")), "{a:?}");
 }
 
+/// Run by root, a command would else have root's capabilities in it, and take the covers away.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_held_to_a_list_has_no_capabilities_even_when_root_starts_it() {
+    let s = Sandbox {
+        kind: Kind::Bubblewrap("/usr/bin/bwrap".into()),
+        network: true,
+        hosts: None,
+        writable: vec![],
+        hidden: vec![],
+    };
+    let h = Arc::new(hosts(rules(&["a.test"], &[])));
+    let (_, a) = s.reaching(h).wrap("true", &[], Path::new("/"));
+    let end = a.iter().position(|x| x == "--").expect("its end");
+    assert!(a[..end].windows(2).any(|w| w == ["--cap-drop", "ALL"]), "{a:?}");
+}
+
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[test]
 fn the_filter_leaves_the_sockets_a_namespace_holds_and_no_others() {
@@ -178,9 +195,17 @@ fn a_dead_programs_folder_goes_and_a_living_ones_stays() {
     let (dead, alive) = (folder().expect("made"), folder().expect("made"));
     drop(std::os::unix::net::UnixListener::bind(dead.join(SOCKET)).expect("bound"));
     let _listens = std::os::unix::net::UnixListener::bind(alive.join(SOCKET)).expect("bound");
-    let third = folder().expect("made");
-    assert!(!dead.exists() && alive.exists() && third.exists());
-    for d in [alive, third] {
+    // A program another test starts just then holds the closed socket too, until it is itself: looked at again.
+    let mut made = vec![folder().expect("made")];
+    for _ in 0..200 {
+        if !dead.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        made.push(folder().expect("made"));
+    }
+    assert!(!dead.exists() && alive.exists() && made.iter().all(|m| m.exists()));
+    for d in made.into_iter().chain([alive]) {
         std::fs::remove_dir_all(d).expect("removed");
     }
 }
