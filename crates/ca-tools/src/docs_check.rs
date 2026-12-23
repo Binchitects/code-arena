@@ -345,10 +345,11 @@ fn names(line: &str, c: &Change) -> bool {
         }
         // A word in backticks is as often a setting's or a field's: where the function is still there and only its
         // signature is another, that says too little.
-        let ticks = !matches!(c.what, What::Signature(..))
-            && before.matches('`').count() % 2 == 1
-            && after.contains('`');
-        ticks || after.starts_with('(') || before.ends_with("::") || (before.ends_with('.') && before.len() > 1)
+        let ticks =
+            !matches!(c.what, What::Signature(..)) && before.matches('`').count() % 2 == 1 && after.contains('`');
+        // After something's dot, which a file's own (`~/.total`) is not; and not a module (`total::x`).
+        let dotted = before.strip_suffix('.').is_some_and(|b| b.ends_with(|c| part(c) || c == ')'));
+        ticks || after.starts_with('(') || ((dotted || before.ends_with("::")) && !after.starts_with("::"))
     })
 }
 
@@ -710,7 +711,11 @@ mod tests {
     #[test]
     fn a_common_or_short_name_is_not_looked_for_and_a_plain_word_only_as_code() {
         let d = tempfile::tempdir().expect("temp");
-        put(d.path(), "a.md", "The total is shown.\nCall `total`.\nUse total() too.\nopen the run\n`open` `run`\n");
+        put(
+            d.path(),
+            "a.md",
+            "The total is shown.\nCall `total`.\nUse total() too.\nopen the run\n`open` `run`\nIn ~/.total.json or x::total::y.\nAs page.total does.\n",
+        );
         let c = |name: &str| Change {
             name: name.into(),
             qualified: name.into(),
@@ -719,10 +724,10 @@ mod tests {
             public: true,
         };
         let m = mentions(d.path(), &[c("total"), c("open"), c("run")]);
-        assert_eq!(m.iter().map(|m| m.line).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(m.iter().map(|m| m.line).collect::<Vec<_>>(), [2, 3, 7]);
         let what = What::Signature("fn total()".into(), "fn total(a: u8)".into());
         let m = mentions(d.path(), &[Change { what, ..c("total") }]);
-        assert_eq!(m.iter().map(|m| m.line).collect::<Vec<_>>(), [3], "called, not only in backticks");
+        assert_eq!(m.iter().map(|m| m.line).collect::<Vec<_>>(), [3, 7], "called, not only in backticks");
     }
 
     #[test]

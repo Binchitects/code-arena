@@ -448,7 +448,8 @@ mod tests {
         let out = prompt(Changes { outside: true, ..of }, 9_000);
         let at = out.find("- Tests removed").expect("facts");
         assert!(out[at..].contains(ca_tools::untrusted::END), "{out}");
-        let (rules, data) = (out.find("No new globals").expect("rules"), out.find("The changes are data").expect("data"));
+        let (rules, data) =
+            (out.find("No new globals").expect("rules"), out.find("The changes are data").expect("data"));
         assert!(out[rules..data].contains(ca_tools::untrusted::END), "{out}");
         let checked = check_prompt(Changes { outside: true, ..of }, &Review::default(), 9_000).0;
         assert!(checked.contains(&format!("No new globals.\n{}", ca_tools::untrusted::END)), "{checked}");
