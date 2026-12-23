@@ -30,6 +30,7 @@ said at the start and left out):
   (`/permissions allow`), is refused; one that denies is taken. An "always" said to a question is not a rule and
   stays the person's.
 - `tools.sandbox`, `tools.sandboxNetwork`, `tools.sandboxWritable`, `tools.codeSafe`: the sandbox's settings.
+- `tools.hideSecrets`: whether secrets in what tools give are hidden (below).
 - `mcp.allowedServers`: the names of the MCP servers that may start (the person's own, a plugin's, the Context7
   preset). The key being there is the list: `[]` allows none. Arena's and Core Intel's own tools are not in it.
 
@@ -126,6 +127,47 @@ What it does not cover:
 - What a script itself runs or reads (a file it sources, a program it downloads) is not hashed; a command a shell
   line builds at run time is not found.
 - A project that says a script is at a path through a link out of its folder: the link is not followed.
+
+## Secrets in what tools give
+
+A command, a search, a server or a web page can print a key. Private keys and tokens of a known shape in what a tool
+gives are replaced by a marker that names the kind, such as `[secret hidden: GitHub token]`, before the text is shown,
+given to your hooks, kept aside, recorded in the session or sent to the model. This covers `run_shell`, `grep`, commands in the
+background and with no time limit (also while they run, and where a token comes in two pieces), MCP servers and their
+progress messages, `web_fetch`, the browser, `run_code` and the tools its programs call, and every other tool but the
+three below.
+
+What is found: the blocks of private keys (PEM, OpenSSH, PGP), tokens of GitHub, GitLab, Slack, AWS (the key's id), Google,
+npm, PyPI, Docker, DigitalOcean, Shopify and Stripe (live keys), keys that begin with `sk-` and a few others known by
+their start, signed tokens (JWT), the value after `Bearer` and `Basic` in a header, the password in an address
+(`postgres://user:…@host`), and a value that reads as made at random after a name that ends in `password`, `secret`,
+`token`, `api_key`, `access_key` and the like.
+
+- **`read_file` is not altered.** The model writes back what it reads, so a marker there would end in your file. You are
+  told once for each file that holds one. A deny rule (`read_file(.env*)`) keeps a file from being read at all.
+- **A marker is never written.** `edit_file`, `write_file`, a command, a program and a server's tool that changes
+  something are refused when their new text holds a marker, before you are asked. A file that holds the marker's words
+  already keeps them.
+- `tools.hideSecrets` (default `true`) turns the hiding off, from the next output on. It is your own setting: a project's
+  settings cannot change it, and an administrator can lock it.
+
+What it does not cover:
+
+- A secret with no known shape: a short or plain password (`PASSWORD=hunter2`), a key that is a bare string of
+  hexadecimal digits or a UUID (it looks like a hash or an id), a token of a service not named above, Stripe's test keys.
+- What says that it is made up: a key with `example`, `your`, `fake` or `sample` in it, or with its characters in order
+  (`abcdefg`, `1234567`). An address's password is also left where the host is this machine or an example's.
+- A token taken apart: with a colour code or a line break within it, printed backwards, encoded again (base64 of a key,
+  a compressed file), or joined with other letters before it. A search that finds only a line from the middle of a
+  private key shows that line.
+- What does not come through a tool's result: your own messages and the files you attach to them, what the model itself
+  writes, and the command lines and arguments of its calls. A file read with `read_file` stays in the session as it was
+  read, and a program that `run_code` runs can read any file its sandbox lets it.
+- Another program you use as the agent has read its own tools' output before it is shown here: only what is shown is hidden.
+- A result recorded before this was there stays as it is in its session.
+- It is no boundary. A program that means to send a secret out does so past it; the sandbox and the network setting are
+  what hold it. It can also be wrong the other way: a random value that is no secret, after a name such as `token`, is
+  hidden, and the model has to work without it.
 
 ## Results kept in files
 
