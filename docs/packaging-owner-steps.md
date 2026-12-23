@@ -63,8 +63,8 @@ Needs: a GPG signing key for the repository (the owner makes it: `gpg --quick-ge
 this is not the release signing key), and somewhere to host static files: GitHub Pages of this repository
 (Settings, Pages, deploy from a branch `gh-pages`, or a workflow), or the project's own domain.
 1. Build the debs and the tree: `sh scripts/build-deb.sh 2.1.0` then `CODE_ARENA_APT_KEY_ID=<fingerprint> sh scripts/build-apt-repo.sh dist apt`.
-2. Publish `apt/` at `https://binchitects.github.io/code-arena/apt` (the address in `docs/install.md`; change it there and in
-   `packaging/apt/README.md` if the owner hosts elsewhere). Keep older `.deb` files in the pool if users should be able to pin versions
+2. Publish `apt/` at `https://binchitects.github.io/code-arena/apt` (the address in `packaging/apt/README.md`; change it there if
+   the owner hosts elsewhere). Only once it answers, put the commands into `docs/install.md` and `README.md`. Keep older `.deb` files in the pool if users should be able to pin versions
    (the script rebuilds the pool from the folder it is given).
 CI later: a job imports the key from the secret `APT_SIGNING_KEY` (armored private key) into a temporary `GNUPGHOME`, sets
 `CODE_ARENA_APT_KEY_ID` and pushes the tree to the `gh-pages` branch with the default token (permissions: contents: write).
@@ -102,7 +102,7 @@ binary repackaging and does not qualify. Only worth it if the project wants to b
 
 `apt.code-arena.example`-style addresses make the repository's address stable when hosting moves: buy the domain, point
 a CNAME at GitHub Pages (Settings, Pages, Custom domain), then replace `binchitects.github.io/code-arena` in
-`docs/install.md`, `packaging/apt/README.md` and `packaging/rpm/code-arena.repo.in`.
+`packaging/apt/README.md`, `packaging/rpm/README.md` and `packaging/rpm/code-arena.repo.in`.
 
 ## What CI can do once the owner adds a secret
 
