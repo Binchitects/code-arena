@@ -489,7 +489,7 @@ while IFS= read -r line; do
   case "$line" in
     [Cc]ontent-Length:*) n=${line#*:} ;;
     "")
-      body=$(head -c "$n")
+      body=$(dd bs=1 count="$n" 2>/dev/null)
       case "$body" in
         *'"initialize"'*) send '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}' ;;
         *'"textDocument/didOpen"'*)
