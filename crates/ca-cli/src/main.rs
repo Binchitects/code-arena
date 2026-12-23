@@ -331,10 +331,10 @@ enum Command {
         /// Serve the IDE to a browser instead of opening its native window.
         #[arg(long = "web", visible_alias = "browser")]
         browser: bool,
-        /// With --browser: the port to listen on, on 127.0.0.1 (any free one when not given).
+        /// With --web: the port to listen on, on 127.0.0.1 (any free one when not given).
         #[arg(long)]
         port: Option<u16>,
-        /// With --browser: print the address only; open no browser.
+        /// With --web: print the address only; open no browser.
         #[arg(long)]
         no_open: bool,
         /// This folder in Arena's Code Studio too, while this runs (needs code-arena login); opens no browser here.
