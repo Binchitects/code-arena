@@ -3046,13 +3046,16 @@ impl Agent {
                             // asked of them.
                             ctx.as_root = policy::elevated(&m.name, &subject);
                             let (checks, changes) = (self.ctx.plan.checks(), self.ctx.plan.changes());
+                            let refused = self.hosts_refused();
                             let o = if m.name == crate::code_mode::RUN_CODE {
                                 self.run_code(&call.id, &m.args, events).await
                             } else {
                                 tool.run(m.args.clone(), &ctx).await
                             };
+                            let took = began.elapsed();
+                            let o = self.ask_hosts(refused, kind, &m.name, o).await;
                             let o = self.hide_secrets(&said, o, events);
-                            events.tool_end(&said, &o, began.elapsed());
+                            events.tool_end(&said, &o, took);
                             let changed = self.ctx.plan.changes() != changes;
                             let made = if kind == Kind::Read {
                                 crate::keep_plan::Ran::read(&m.name, &o, changed)
@@ -3757,7 +3760,7 @@ fn answer_on(answer: &mut String, words: &str, apart: &mut bool) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::policy::{Mode, NoAsking, Rules};
     use ca_core::Secret;
@@ -3813,7 +3816,7 @@ mod tests {
         format!("data: {event}\n\ndata: [DONE]\n\n")
     }
 
-    async fn agent(
+    pub(crate) async fn agent(
         answers: Vec<String>,
         mode: Mode,
     ) -> (MockServer, Agent, tempfile::TempDir, Arc<std::sync::Mutex<Vec<Value>>>) {
