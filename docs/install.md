@@ -1,42 +1,59 @@
 # Installing Code Arena
 
-The ways to install it that work today, with the exact commands. Package managers and their repositories are
-[not published yet](#not-published-yet).
+The ways to install it that work today, with the exact commands. Every release from 2.1.0 on stays installable from the
+apt and dnf repositories.
 
 | Method | System | Install | Update | Remove |
 |---|---|---|---|---|
 | Install script | Linux, macOS | `curl -fsSL https://github.com/Binchitects/code-arena/releases/latest/download/install.sh \| sh` | `code-arena update` | `code-arena uninstall`, then delete `~/.code-arena` |
 | Install script | Windows | `irm https://github.com/Binchitects/code-arena/releases/latest/download/install.ps1 \| iex` | `code-arena update` | `code-arena uninstall`, then delete `%LOCALAPPDATA%\Programs\code-arena` |
+| apt | Debian, Ubuntu (amd64, arm64) | see [apt](#apt-debian-ubuntu) | `sudo apt update && sudo apt install --only-upgrade code-arena` | `sudo apt remove code-arena` |
+| dnf | Fedora, RHEL family (x86_64, aarch64) | see [dnf](#dnf-fedora-rhel) | `sudo dnf upgrade code-arena` | `sudo dnf remove code-arena` |
 | .deb file | Debian, Ubuntu | `sudo apt install ./code-arena_VERSION_amd64.deb` (from the [releases page](https://github.com/Binchitects/code-arena/releases)) | install the newer file | `sudo apt remove code-arena` |
 | .rpm file | Fedora, RHEL, openSUSE | `sudo dnf install ./code-arena-VERSION-1.x86_64.rpm` (from the [releases page](https://github.com/Binchitects/code-arena/releases)) | install the newer file | `sudo dnf remove code-arena` |
 | cargo | any with Rust 1.89+ | `cargo install --git https://github.com/Binchitects/code-arena --locked ca-cli` | the same with `--force` | `cargo uninstall ca-cli` |
 | Archive | any | download `code-arena-VERSION-RID.tar.gz` (`.zip` on Windows), check it against `SHA256SUMS`, unpack, put the folder on PATH | `code-arena update` | delete the folder |
 
-A `.deb` or `.rpm` installed by hand is not updated by `apt upgrade` or `dnf upgrade`: there is no repository to take
-the newer one from. Download the newer file and install it the same way.
+## apt (Debian, Ubuntu)
+
+The repository is signed, and apt is told to trust its key for this source only. The commands stop at the first one that
+fails, so no source is left behind without its key:
+
+```sh
+curl -fsSL https://github.com/Binchitects/code-arena/releases/download/apt/code-arena-archive-keyring.asc -o /tmp/code-arena.asc &&
+sudo install -D -m 0644 /tmp/code-arena.asc /etc/apt/keyrings/code-arena.asc &&
+echo "deb [signed-by=/etc/apt/keyrings/code-arena.asc] https://github.com/Binchitects/code-arena/releases/download apt/" | sudo tee /etc/apt/sources.list.d/code-arena.list &&
+sudo apt update && sudo apt install code-arena
+```
+
+A version of your choice: `sudo apt install code-arena=2.4.1` (add `--allow-downgrades` to go back); `apt list -a
+code-arena` lists them. A `.deb` installed by hand before is taken over by the repository.
+
+If an earlier version of this page had you add `https://binchitects.github.io/code-arena/apt`, the commands above
+replace it.
+
+## dnf (Fedora, RHEL)
+
+```sh
+printf '[code-arena]\nname=Code Arena\nbaseurl=https://github.com/Binchitects/code-arena/releases/download\nenabled=1\ngpgcheck=0\nrepo_gpgcheck=1\ngpgkey=https://github.com/Binchitects/code-arena/releases/download/repodata/code-arena.asc\n' | sudo tee /etc/yum.repos.d/code-arena.repo &&
+sudo dnf install code-arena
+```
+
+`repo_gpgcheck=1` checks the signature of the index, which holds each package's SHA-256. A version of your choice:
+`sudo dnf install code-arena-2.4.1` (`sudo dnf downgrade code-arena-2.4.1` to go back).
 
 ## Not published yet
 
-winget, Scoop, Chocolatey, Homebrew, the AUR, Nix, an apt repository and a dnf repository have recipes but nothing
-published to them. Do not add an apt or dnf source for Code Arena now: its address does not exist, and a source that
-does not answer makes `apt update` fail. If you added one by an earlier version of this page, remove it:
-
-```sh
-sudo rm -f /etc/apt/sources.list.d/code-arena.list /etc/apt/keyrings/code-arena.asc
-```
-
-```sh
-sudo rm -f /etc/yum.repos.d/code-arena.repo
-```
-
-A recipe can still be tried by hand from a release's `code-arena-packaging-VERSION.tar.gz`. What the owner has to do
-to publish each is in [packaging-owner-steps.md](packaging-owner-steps.md).
+winget, Chocolatey, the AUR and Nix have recipes but nothing published to them. A recipe can still be tried by hand
+from a release's `code-arena-packaging-VERSION.tar.gz`; what the owner has to do to publish each is in
+[packaging-owner-steps.md](packaging-owner-steps.md).
 
 ## Which build a package holds
 
-The Linux packages (apt, dnf, .deb, .rpm, Homebrew) hold the build whose IDE opens its own window (glibc 2.35 or later:
-Ubuntu 22.04, Debian 12, Fedora 36; a GPU driver). `code-arena ide --web` serves the IDE to a browser instead. For an
-older system or musl, the install script and the `-static` archives have a build without the window.
+From 2.7.0 the Linux packages (apt, dnf, .deb, .rpm, and Homebrew on Linux) hold the build whose IDE opens its own window
+(glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36; a GPU driver). `code-arena ide --web` serves the IDE to a
+browser instead. Packages of 2.6.0 and earlier, the Nix recipe, the install script on an older system and the `-static`
+archives hold a build without the window, which serves the IDE to a browser.
 On macOS and Windows every method holds the build that opens its own window. `cargo install` builds from
 source: the IDE's page is not in it unless `web/` is built first (`npm ci && npm run build` in `web/`), so `code-arena ide`
 without a built page opens the window only.

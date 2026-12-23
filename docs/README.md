@@ -22,7 +22,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [stats.md](stats.md) | The speed, time and token numbers, the live line, the Metrics view and the exports |
 | [costs.md](costs.md) | Your models' prices, what an answer cost, and a limit in money for a run (`--max-cost`) or a goal (`--cost`) |
 | [trust.md](trust.md) | What stays on this machine |
-| [install.md](install.md) | Every way to install that works today (script, .deb, .rpm, cargo, archive), and what is not published yet |
+| [install.md](install.md) | Every way to install that works today (script, apt, dnf, .deb, .rpm, cargo, archive), and what is not published yet |
 | [pull-requests.md](pull-requests.md) | `/pr`: opening a pull or merge request through your own `gh` or `glab`, what you are asked, which program, hosts of your own |
 | [review-requests.md](review-requests.md) | `code-arena review --pr N`: a pull or merge request reviewed, printed or put up as one review, its exit codes and JSON |
 | [questions.md](questions.md) | The agent's questions with options: how to answer or skip, when none is asked, the setting |
