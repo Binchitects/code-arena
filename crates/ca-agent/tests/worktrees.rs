@@ -209,6 +209,20 @@ async fn two_that_change_files_work_at_the_same_time_and_a_rewind_takes_both_bac
     assert_eq!((c.has("a.txt"), c.has("one.txt"), c.has("two.txt")), (Some(lines("1", "8")), None, None));
 }
 
+/// What follows a turn (a commit of its own changes, a goal's count of its work) asks for every file it changed: a new
+/// name committed without the old one's end would leave both.
+#[tokio::test]
+async fn a_file_renamed_in_the_worktree_is_the_turns_under_both_names() {
+    let answers = vec![call(1, "run_shell", json!({"command": "git mv a.txt b.txt"})), say("Renamed.")];
+    let c = case(Mode::Yolo, true, vec![("JOB", answers)]).await;
+    let o = c.task("JOB").await;
+    assert!(!o.is_error && o.text.contains("a.txt (deleted)"), "{}", o.text);
+    assert_eq!((c.has("a.txt"), c.has("b.txt")), (None, Some(lines("1", "8"))));
+    let mut wrote = o.wrote.clone();
+    wrote.sort();
+    assert_eq!(wrote, [c.root.join("a.txt"), c.root.join("b.txt")]);
+}
+
 #[tokio::test]
 async fn it_is_told_of_its_worktree_and_reads_what_is_not_committed_there() {
     let answers = vec![call(1, "read_file", json!({"path": "notes.txt"})), say("Read it.")];

@@ -315,6 +315,17 @@ pub struct TurnOutcome {
     pub blocked: bool,
 }
 
+impl TurnOutcome {
+    /// These files are the turn's too, each once.
+    fn has_written(&mut self, files: &[PathBuf]) {
+        for f in files {
+            if !self.wrote.contains(f) {
+                self.wrote.push(f.clone());
+            }
+        }
+    }
+}
+
 /// A call that would have asked the person, in a run with nobody to ask: what it was, and the question it put.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
@@ -2978,6 +2989,11 @@ impl Agent {
                         ..crate::keep_plan::Ran::read(&m.name, &o, changed)
                     });
                     let words = self.post_tool(&m.name, &m.args, &o, events).await + &self.rules_for(&m.args, &o);
+                    // What a sub-agent changed for the turn is the turn's: a commit of its changes holds it. What a
+                    // call that only reads leaves (a screenshot) is not.
+                    if crate::task::HANDS_ON.contains(&m.name.as_str()) {
+                        out.has_written(&o.wrote);
+                    }
                     self.push_result(&calls[idx], o, &words, mend::note(&m));
                 }
                 self.ctx.result_chars = budget;
@@ -3062,11 +3078,7 @@ impl Agent {
                             ran.push(crate::keep_plan::Ran { call: call.id.clone(), ..made });
                             let words =
                                 self.post_tool(&m.name, &m.args, &o, events).await + &self.rules_for(&m.args, &o);
-                            for w in &o.wrote {
-                                if !out.wrote.contains(w) {
-                                    out.wrote.push(w.clone());
-                                }
-                            }
+                            out.has_written(&o.wrote);
                             self.push_result(call, o, &words, mend::note(&m));
                         }
                     }
@@ -4001,6 +4013,37 @@ mod tests {
         let r = a.ctx.checkpoints.rewind(0);
         assert_eq!(r.removed.len(), 1);
         assert!(!d.path().join("x.txt").exists());
+    }
+
+    /// A tool that says it only reads, and wrote a file: a sub-agent's work, or a picture of a page.
+    struct Hand(&'static str, PathBuf);
+
+    #[async_trait::async_trait]
+    impl Tool for Hand {
+        fn def(&self) -> ToolDef {
+            let parameters = serde_json::json!({"type": "object"});
+            ToolDef { name: self.0.into(), description: "works".into(), parameters }
+        }
+        fn kind(&self) -> Kind {
+            Kind::Read
+        }
+        fn subject(&self, _a: &Value) -> String {
+            String::new()
+        }
+        async fn run(&self, _a: Value, _ctx: &Context) -> Output {
+            Output { wrote: vec![self.1.clone()], ..Output::ok("done") }
+        }
+    }
+
+    #[tokio::test]
+    async fn what_a_sub_agent_changed_is_among_the_turns_files_and_a_picture_is_not() {
+        let answers = vec![call("task", "{}"), call("look", "{}"), say("Done.", "stop")];
+        let (_s, mut a, d, _) = agent(answers, Mode::AutoEdit).await;
+        let (made, picture) = (d.path().join("made.rs"), d.path().join("page.png"));
+        a.tools.push(Arc::new(Hand("task", made.clone())));
+        a.tools.push(Arc::new(Hand("look", picture)));
+        let out = a.turn("have it made", &mut Quiet).await.expect("turn");
+        assert_eq!(out.wrote, [made]);
     }
 
     #[cfg(unix)]

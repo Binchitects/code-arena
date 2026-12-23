@@ -35,7 +35,7 @@ pub struct Ended {
     pub said: String,
     /// What it changed is not in the folder.
     pub kept: bool,
-    /// The files written into the folder that are there.
+    /// The files changed in the folder, those that are gone from it too.
     pub wrote: Vec<PathBuf>,
 }
 
@@ -301,7 +301,8 @@ fn done(put: &Put, root: &Path) -> Ended {
         said.push_str(n);
     }
     said.push(')');
-    let wrote = put.files.iter().filter(|f| !put.deleted.contains(f)).map(|f| root.join(f)).collect();
+    // The ones that are gone too: a commit of the turn's changes would else hold a renamed file's new name alone.
+    let wrote = put.files.iter().map(|f| root.join(f)).collect();
     Ended { said, kept: false, wrote }
 }
 

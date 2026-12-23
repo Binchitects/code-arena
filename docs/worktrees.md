@@ -36,7 +36,7 @@ Your index, stash, branches and hooks are not touched. While it works, git lists
 ## What comes back
 
 When the sub-agent ends, the files it changed, made or deleted are written into the folder, all of them or none, and the
-result names them. They are not committed and not staged. `/rewind` takes them back with the turn, like the agent's other
+result names them. They are not committed and not staged, unless `git.autoCommit` is on, which commits what the turn changed. `/rewind` takes them back with the turn, like the agent's other
 changes; a symbolic link that was changed is the exception, and the result says so.
 
 - A file that **another sub-agent** changed meanwhile is joined when the two changes do not meet. The result says which

@@ -550,6 +550,10 @@ pub(crate) fn folder_lock(root: PathBuf) -> Arc<tokio::sync::Mutex<()>> {
     all.entry(root).or_default().clone()
 }
 
+/// The calls that hand work to sub-agents. They ask nothing of their own, as a call that reads, and what they wrote is
+/// the turn's all the same.
+pub(crate) const HANDS_ON: [&str; 2] = ["task", "run_steps"];
+
 const SUB_TOOLS_LEFT_OUT: &[&str] = &[
     "task",
     "plan",
