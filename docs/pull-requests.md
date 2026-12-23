@@ -57,6 +57,45 @@ you read before they go. When no model answers, the text is made of the commits'
 The session's model writes it, or the one that the `commits` kind of `agent.routes` names: the route of the commit
 messages, with its thinking and its fallback.
 
+## Watching its checks
+
+```
+/pr watch [N]
+```
+
+follows the checks of the open pull request of the branch you are on (on GitHub check runs and commit statuses, on GitLab
+the jobs of its pipeline) and has the agent fix what fails, `N` times at most: 1 to 10, 3 when you do not say. It works in
+an open chat: the terminal, the window, the page and the editor extension.
+
+1. The forge is asked at once, then after half a minute and less and less often while nothing changes, down to once in
+   five minutes. No model is asked anything meanwhile. When the forge asks for a pause (a rate limit), the watch waits
+   as long as it says. An outage is said once and waited out, up to six hours. The checks of one commit are followed for
+   a day.
+2. When a check has failed, the agent gets the end of its log and the lines round its errors as the session's next
+   message, up to three logs in about an eighth of the model's window. A log is written by others: it is marked as data,
+   and the memory keeps nothing of that turn by itself. What you write goes first, and so does a goal that is worked on.
+3. The agent fixes it and runs what shows it is fixed, in the session's mode, so it asks for what it always asks for. Its
+   changes are committed on this computer, without those in files that held uncommitted changes of yours. As with
+   `/commit`, what you had staged is not staged any more afterwards; nothing of it is lost from the files.
+4. You are asked before the push, in every mode: the remote, the branch, the pull request, the commits and the files.
+   Answer with the card, or type `/pr yes` or `/pr no`. The question holds nothing up: the chat goes on, and it waits as
+   long as you like.
+5. On a yes exactly the commit you were shown is pushed, never by force, and only when the pull request is still open and
+   its branch has not moved. When the push cannot be made for now, you are asked again. Then its checks are followed.
+
+It ends, and says why, when all checks have passed (seen twice, as one more may join), after `N` fixes, when the pull
+request is merged or closed, when no check begins within ten minutes, when a check waits for somebody on the forge,
+when the agent changes nothing (commits of yours that were here already are not offered as its fix), when the same
+failure gets the same fix again, on `/pr no`, and on `/pr stop`. Ctrl+C or Stop during the fix ends it too. What was
+changed or committed stays on this computer. It is not kept: closing the chat or opening another session ends it.
+
+It never answers a comment. While the fix is made, the agent's own `git push`, and commenting on, changing or merging
+a pull request through `gh` or `glab` (their `api` command too), are refused where they would run unasked. That reads
+the commands as the other rules do; it is no wall against a script that pushes.
+
+Where nobody can answer (`-p`, a schedule) nothing is waited for: it says that it needs an open chat and ends with exit
+code 1. In an editor connected through `code-arena acp` it does nothing, as `/pr` itself.
+
 ## Which program
 
 The host of the remote's address chooses it, not what is installed: `gh` for github.com, `glab` for gitlab.com. A host of
@@ -89,4 +128,5 @@ To have a request that is open already reviewed, see [review-requests.md](review
 
 ## Tested how
 
-With stand-in `gh` and `glab` programs and bare repositories on the same disk, not against a real forge.
+With stand-in `gh` and `glab` programs and bare repositories on the same disk, not against a real forge. That goes for the
+watch too: the answers it reads are shaped as the forges' documentation has them.

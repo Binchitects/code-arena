@@ -13,6 +13,7 @@
 //!
 //! [`draft`] is the schedules' own way, which pushes nothing; [`run`] is how a program is run and stopped.
 
+pub mod checks;
 pub mod draft;
 #[cfg(test)]
 pub mod fake;

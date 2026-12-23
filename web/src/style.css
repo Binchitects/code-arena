@@ -701,6 +701,8 @@ button.link {
 .pull-request dd {
   margin: 0;
   overflow-wrap: anywhere;
+  /* The commits of a fix and its files are a line each (pr-watch-view.tsx). */
+  white-space: pre-line;
 }
 
 .pull-request label {

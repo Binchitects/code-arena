@@ -60,6 +60,10 @@ Two settings, both off until you turn them on in your own `settings.json`:
 Sends this branch and opens a pull request (a merge request) for it through your own `gh` or `glab`, after it showed
 you what goes where and you said yes: see [pull-requests.md](pull-requests.md).
 
+`/pr watch [N]` follows the checks of the branch's open pull request: what fails is given to the agent, `N` times at most
+(3), and you are asked before each fix is pushed. `/pr stop` ends it. See
+[Watching its checks](pull-requests.md#watching-its-checks).
+
 ## `/export [FILE]` and `code-arena export`
 
 Writes the session to read or to share. In the chat, `/export` makes a Markdown file named after the session in the
