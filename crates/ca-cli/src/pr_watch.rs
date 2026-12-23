@@ -925,16 +925,8 @@ async fn commit(p: &mut Prepared, wrote: &[PathBuf], dirty: &[String], branch: &
     // A formatter or a generator that it ran wrote these, not one of its tools.
     let known = commits::git(&top, &["diff", "--name-only", "-z", "HEAD"], None).await.unwrap_or_default();
     all.extend(known.split('\0').filter(|f| !f.is_empty()).map(|f| top.join(f)));
-    all.sort();
-    all.dedup();
-    let mut mine: Vec<String> = wrote
-        .iter()
-        .filter_map(|w| w.strip_prefix(&top).ok().map(|r| r.to_string_lossy().replace('\\', "/")))
-        .filter(|f| dirty.contains(f))
-        .map(|f| visible(&f))
-        .collect();
-    mine.sort();
-    mine.dedup();
+    let mine: Vec<String> =
+        commits::names(&top, wrote).iter().filter(|f| dirty.contains(f)).map(|f| visible(f)).collect();
     let cap = crate::ui::Ui::capture();
     let said = crate::commit::after_turn(p, &all, dirty, false, cap.ui).await;
     if head().await == before {

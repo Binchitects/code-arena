@@ -4,5 +4,5 @@
 mod paths;
 mod project;
 
-pub use paths::{Outside, Workspace};
+pub use paths::{Outside, Workspace, name_below};
 pub use project::{Created, ensure_project_folder};
