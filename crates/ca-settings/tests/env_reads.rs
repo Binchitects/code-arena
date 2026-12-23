@@ -59,6 +59,9 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/pull_request.rs", "std::env::var_os(\"GIT_SSH\")"),
     // A test's own: the stand-in for that program goes before the system's.
     ("ca-cli/tests/pull_request.rs", "std::env::var_os(\"PATH\")"),
+    ("ca-cli/tests/pull_review.rs", "std::env::var_os(\"PATH\")"),
+    // Which of a review's words are a secret this process was given: compared with, never kept or said.
+    ("ca-cli/src/pull_review/secrets.rs", "std::env::vars_os()"),
     // A schedule's idle condition asks the login manager about the session the person is in.
     ("ca-cli/src/schedules/conditions.rs", "std::env::var_os(\"XDG_SESSION_ID\")"),
     // A test's own: it runs itself as the program that starts a browser, told the folder to start it in.
