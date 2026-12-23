@@ -404,38 +404,9 @@ fn kept_items(items: Vec<Value>, root: &Path) -> Vec<Value> {
     items
 }
 
-/// The check the folder's files call for, the first found of: a .NET solution or project, a TypeScript project,
-/// an npm `lint` script, a Cargo package, a Go module, a Python project.
+/// The check the folder's files call for ([`ca_tools::project_check::problems`]).
 pub fn detect(root: &Path) -> Option<String> {
-    let has = |name: &str| root.join(name).is_file();
-    let names: Vec<String> = std::fs::read_dir(root)
-        .map(|d| d.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
-        .unwrap_or_default();
-    let dotnet = [".sln", ".slnx", ".csproj", ".fsproj", ".vbproj"];
-    if names.iter().any(|n| dotnet.iter().any(|x| n.ends_with(x))) {
-        return Some("dotnet build".into());
-    }
-    if has("tsconfig.json") {
-        return Some("npx --no-install tsc --noEmit --pretty false -p .".into());
-    }
-    let lint = std::fs::read_to_string(root.join("package.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .is_some_and(|p| p["scripts"]["lint"].is_string());
-    if lint {
-        return Some("npm run --silent lint".into());
-    }
-    if has("Cargo.toml") {
-        return Some("cargo check --message-format=short".into());
-    }
-    if has("go.mod") {
-        return Some("go vet ./...".into());
-    }
-    if ["pyproject.toml", "ruff.toml", ".ruff.toml", "setup.py", "setup.cfg", "requirements.txt"].iter().any(|n| has(n))
-    {
-        return Some("ruff check --output-format=concise .".into());
-    }
-    None
+    ca_tools::project_check::problems(root)
 }
 
 #[cfg(test)]

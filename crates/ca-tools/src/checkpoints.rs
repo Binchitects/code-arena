@@ -17,11 +17,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 mod keep;
+mod passing;
 mod restore;
 
 pub use keep::{
     Change, Given, Keep, Loaded, MOST_KEPT, Slot, Stamp, Stored, StoredCopy, Theirs, Why, may_hold_secrets,
 };
+pub use passing::{RestorePassing, Since};
 
 /// How many turns keep their checkpoint.
 const KEPT: usize = 50;
@@ -62,6 +64,8 @@ struct Inner {
     accepted: BTreeMap<PathBuf, Was>,
     /// What each file held once the agent had written it (`None`: it was not there).
     left: BTreeMap<PathBuf, Option<Stamp>>,
+    /// The checks that passed in this run, and what was written since each.
+    marks: Vec<passing::Mark>,
 }
 
 /// What a file held.
@@ -244,6 +248,9 @@ impl Checkpoints {
         {
             take(step, path, at, foreign, &before);
         }
+        if slot != Slot::Apart {
+            passing::wrote(&mut g.marks, path, at, foreign, &before);
+        }
         let files = match slot {
             Slot::Turn(t) => g.turns.entry(t).or_default(),
             _ => &mut g.apart,
@@ -319,6 +326,8 @@ impl Checkpoints {
                 }
             }
             g.steps.retain(|(n, files)| !undone.contains(n) || !files.is_empty());
+            // The files are no longer what the marks know of.
+            g.marks.clear();
         }
         self.settled(&reached, &stays, &now, vec![]);
         Some((undone, r))
@@ -426,6 +435,7 @@ impl Checkpoints {
         let (r, now) = self.go_back(std::slice::from_ref(&reached), Changed::PutBack);
         for (p, now) in &now {
             if let Ok(mut g) = self.inner.lock() {
+                g.marks.clear();
                 g.left.insert(p.to_path_buf(), stamp_of(now).unwrap_or_default());
             }
             self.save(&[left(p, now)]);
@@ -492,6 +502,7 @@ impl Checkpoints {
         let mut dropped: Vec<(Slot, PathBuf)> = Vec::new();
         let mut ended: Vec<i64> = Vec::new();
         if let Ok(mut g) = self.inner.lock() {
+            g.marks.clear();
             let first = earliest(g.turns.range(seq..).map(|(_, files)| files));
             for (t, files) in g.turns.range_mut(seq..) {
                 files.retain(|p, _| {

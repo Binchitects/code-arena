@@ -741,6 +741,26 @@ pub static COMPACT_TARGET: Setting = Setting {
     section: "Agent",
 };
 
+pub static CLEAR_AT: Setting = Setting {
+    key: "agent.clearAt",
+    kind: Kind::Integer { min: 20, max: 95 },
+    default: "85",
+    description: "How far a turn's older tool results are cleared when the conversation is to be summarized: until the next request is under this share of where it would be (percent). Lower than 85 they are also cleared as soon as a request is over that share, before anything is summarized. What is cleared can be read again by its handle.",
+    scope: Scope::User,
+    env: None,
+    section: "Agent",
+};
+
+pub static VERIFY_COMMAND: Setting = Setting {
+    key: "verify.command",
+    kind: Kind::String,
+    default: "",
+    description: "The command that checks the project, in the place of the one its files call for (Cargo, npm, Go, pytest or unittest, .NET, Maven, Gradle): the model is asked to run it at the end of a turn that changed code no check passed after. A project's own value counts only in a trusted folder. Empty: by its files.",
+    scope: Scope::Project,
+    env: None,
+    section: "Agent",
+};
+
 pub static SANDBOX: Setting = Setting {
     key: "tools.sandbox",
     kind: Kind::Enum(&["auto", "on", "off"]),
@@ -964,6 +984,8 @@ pub static ALL: &[&Setting] = &[
     &CONTEXT,
     &COMPACT_AT,
     &COMPACT_TARGET,
+    &CLEAR_AT,
+    &VERIFY_COMMAND,
     &ROUTES,
     &PRICES,
     &OUTAGE_WAIT,

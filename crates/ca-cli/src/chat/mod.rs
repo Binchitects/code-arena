@@ -394,6 +394,7 @@ fn help() -> &'static str {
 /jobs [stop N]        commands run with no time limit or in the background; stop N stops one (stop-left: those from before)\n\
 /tools [on|off NAME]  the tools, by group; turn a tool or a server's tools on or off for this session\n\
 /index [off|on|rebuild] the code index: what it holds; off or on for this session, or read again whole\n\
+/coverage [REPORT]      which lines changed in this session (or on the branch) the tests do not run\n\
 /permissions [allow|deny RULE]  the kept rules, and more for this session\n\
 /compact-at [% [%]]   when the session compacts, and what it keeps; off for only when a request would not fit\n\
 /sandbox              what commands in the sandbox may do\n\
@@ -2018,6 +2019,9 @@ pub(crate) async fn command(
             let (rest, ix) = (rest.to_string(), p.agent.ctx.index.clone());
             let said = tokio::task::spawn_blocking(move || crate::index_cli::command(&rest, ix.as_ref())).await;
             ui.say(&said.unwrap_or_default());
+        }
+        "/coverage" => {
+            ui.say(&crate::coverage_cli::in_chat(app, &p.agent.ctx, rest).await);
         }
         "/permissions" => {
             let (cmd, rule) = rest.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())).unwrap_or((rest, ""));

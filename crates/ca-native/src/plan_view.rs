@@ -42,6 +42,9 @@ pub struct Step {
     /// "passed" or "failed", since the step began.
     pub check_result: Option<String>,
     pub check_output: Option<String>,
+    /// The command that shows the fault it mends, and how it went before and after.
+    pub reproduce: Option<String>,
+    pub shown: Option<String>,
     pub files: Vec<String>,
     pub symbols: Vec<String>,
     pub depends_on: Vec<u64>,
@@ -103,6 +106,8 @@ pub fn plan_of(m: &Value) -> Option<Plan> {
             check: text(&s["check"]),
             check_result: text(&s["checkResult"]),
             check_output: text(&s["checkOutput"]),
+            reproduce: text(&s["reproduce"]),
+            shown: text(&s["shown"]),
             files: strings(&s["files"]),
             symbols: strings(&s["symbols"]),
             depends_on: s["dependsOn"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect(),
@@ -158,6 +163,12 @@ pub fn check_line(s: &Step) -> Option<String> {
         Some(r) => format!("Done when: `{check}` · {r}"),
         None => format!("Done when: `{check}`"),
     })
+}
+
+/// How the fault it mends was shown: "Shown by `command` · failed before, passes now".
+pub fn proof_line(s: &Step) -> Option<String> {
+    let command = s.reproduce.as_ref()?;
+    Some(format!("Shown by `{command}` · {}", s.shown.as_deref().unwrap_or("not run yet")))
 }
 
 /// What the step waits for: "after 1, 2".
@@ -469,6 +480,9 @@ fn step_row(ui: Ui, send: Send, s: Step, proposed: floem::reactive::Memo<bool>) 
     let mut lines: Vec<floem::AnyView> = Vec::new();
     if let Some(after) = after_line(&s) {
         lines.push(desc(t, after).into_any());
+    }
+    if let Some(proof) = proof_line(&s) {
+        lines.push(desc(t, proof).into_any());
     }
     if let Some(check) = check_line(&s) {
         let failed = s.check_result.as_deref() == Some("failed");

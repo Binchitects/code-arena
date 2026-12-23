@@ -223,3 +223,71 @@ async fn code_written_after_a_run_in_a_project_with_tests_is_sent_back() {
     assert_eq!(out.steps, 6);
     assert_eq!(reqs[4]["messages"].as_array().expect("m").last().expect("last")["content"], NUDGE);
 }
+
+fn shell(n: usize, command: &str) -> String {
+    call(n, "run_shell", json!({"command": command}))
+}
+
+fn last_note(req: &serde_json::Value) -> String {
+    req["messages"].as_array().expect("m").last().expect("last")["content"].as_str().unwrap_or_default().to_string()
+}
+
+/// A test that passes as long as add() adds.
+fn with_a_test(d: &tempfile::TempDir) {
+    std::fs::create_dir_all(d.path().join("tests")).expect("mkdir");
+    std::fs::write(
+        d.path().join("test_calc.py"),
+        "import unittest\nfrom calc import add\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n",
+    )
+    .expect("write");
+}
+
+fn write_as(n: usize, op: &str) -> String {
+    // The length differs too: Python takes a file of the same second and size for the one it compiled.
+    call(
+        n,
+        "write_file",
+        json!({"path": "calc.py", "content": format!("def add(a, b):\n    return a {op} b  # {}\n", "x".repeat(n))}),
+    )
+}
+
+#[tokio::test]
+async fn a_command_that_checks_nothing_does_not_spare_the_turn() {
+    let d = project(true);
+    let (out, reqs) =
+        turn_of(&d, Mode::Yolo, vec![write_py(1), shell(2, "echo done"), say("Done."), say("Not run, no Python.")])
+            .await;
+    assert_eq!(out.steps, 4);
+    let n = last_note(&reqs[3]);
+    assert!(n.contains("nothing you ran after the last change checks it. Run `python3 -m unittest`"), "{n}");
+}
+
+#[tokio::test]
+async fn a_check_that_failed_is_sent_back_once_and_what_was_written_since_it_passed_is_named() {
+    let d = project(true);
+    with_a_test(&d);
+    let answers = vec![
+        write_as(1, "+"),
+        unittest(2),
+        write_as(3, "-"),
+        write_as(4, "*"),
+        unittest(5),
+        say("Done."),
+        say("It still fails: add multiplies."),
+    ];
+    let (out, reqs) = turn_of(&d, Mode::Yolo, answers).await;
+    assert_eq!(out.steps, 7, "sent back once, then it ends");
+    let result = last_note(&reqs[5]);
+    assert!(result.contains("it passed before; changed since: calc.py. restore_passing can put them back"), "{result}");
+    let n = last_note(&reqs[6]);
+    assert!(n.contains("the last check, `python3 -m unittest`, failed") && n.contains("AssertionError"), "{n}");
+}
+
+#[tokio::test]
+async fn a_check_that_passes_adds_nothing_to_the_turn() {
+    let d = project(true);
+    with_a_test(&d);
+    let (out, reqs) = turn_of(&d, Mode::Yolo, vec![write_as(1, "+"), unittest(2), say("Done.")]).await;
+    assert_eq!(out.steps, 3);
+    assert!(!last_note(&reqs[2]).contains("Code Arena"), "{}", last_note(&reqs[2]));
+}

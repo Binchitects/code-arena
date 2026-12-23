@@ -310,6 +310,13 @@ mod tests {
     }
 
     #[test]
+    fn a_test_run_many_times_by_one_call_is_no_repeat() {
+        let mut w = RepeatWatch::default();
+        let call = Made::new("flaky_test", r#"{"test":"a::b","runs":50}"#, "a::b: failed 50 of 50", false, false);
+        assert!(w.step(vec![call.clone()]).is_none() && w.step(vec![call]).is_none());
+    }
+
+    #[test]
     fn a_b_a_b_is_a_note_in_four_steps_and_not_more_in_six() {
         let mut w = RepeatWatch::default();
         let mut found = vec![];

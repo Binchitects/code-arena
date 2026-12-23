@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 use crate::{Context, Kind, Output, Tool};
 
 pub mod file;
+pub mod proof;
 
 pub const MOST_STEPS: usize = 200;
 /// What the plan tool's result holds of the plan at most: a longer plan is said a line a step.
@@ -58,6 +59,13 @@ pub struct Step {
     /// What a change to its symbols reaches, as Core Intel found it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub impact: Option<String>,
+    /// A command that shows the fault the step mends, how it went before and after, and that in words (see [`proof`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reproduce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<proof::Proof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
 }
 
 impl Step {
@@ -75,6 +83,9 @@ impl Step {
             check_output: None,
             checked_at: None,
             impact: None,
+            reproduce: None,
+            proof: None,
+            shown: None,
         }
     }
 
@@ -299,6 +310,9 @@ impl Plan {
                 step.check = if c.trim().is_empty() { None } else { Some(cut(c.trim(), 1000)) };
                 step.clear_check();
             }
+            if let Some(c) = str_of(change, "reproduce") {
+                step.show_with(Some(c));
+            }
             // Taken as done without its check: what the step's notes say of it.
             let mut unchecked: Option<&str> = None;
             if let Some(status) = str_of(change, "status") {
@@ -517,6 +531,9 @@ impl Plan {
                     "\n   check: {c}{}",
                     s.check_result.as_ref().map(|r| format!(" ({r})")).unwrap_or_default()
                 ));
+            }
+            if let Some(l) = s.proof_line() {
+                line.push_str(&format!("\n   {l}"));
             }
             if !s.files.is_empty() {
                 line.push_str(&format!("\n   files: {}", s.files.join(", ")));
@@ -839,6 +856,20 @@ impl PlanBook {
         }
     }
 
+    /// The command that shows a step's fault ran, its own exit code known.
+    pub fn reproduced(&self, command: &str, passed: bool) {
+        if let Some(p) = self.get().reproduced(command, passed) {
+            self.set(p);
+        }
+    }
+
+    /// The agent wrote code: a fix shown before is to be shown again.
+    pub fn wrote(&self) {
+        if let Some(p) = self.get().wrote() {
+            self.set(p);
+        }
+    }
+
     /// How many times the plan was changed in this session (taken from the store is not a change).
     pub fn changes(&self) -> u64 {
         self.changes.load(Ordering::Relaxed)
@@ -868,12 +899,13 @@ impl Tool for PlanTool {
                 "properties": {
                     "title": {"type": "string"},
                     "goal": {"type": "string", "description": "What the whole plan achieves."},
-                    "clear": {"type": "boolean", "description": "Start again from nothing."},
+                    "clear": {"type": "boolean"},
                     "steps": {"type": "array", "items": {"type": "object", "properties": {
-                        "number": {"type": "integer", "description": "The step to change; leave out to add one."},
+                        "number": {"type": "integer"},
                         "title": {"type": "string"},
                         "status": {"type": "string", "enum": STATES},
                         "check": {"type": "string", "description": "What done means: a command, or what to look at."},
+                        "reproduce": {"type": "string", "description": "A command that shows the fault it mends: run it before and after."},
                         "files": {"type": "array", "items": {"type": "string"}},
                         "symbols": {"type": "array", "items": {"type": "string"}, "description": "The functions, types or classes it changes."},
                         "depends_on": {"type": "array", "items": {"type": "integer"}},

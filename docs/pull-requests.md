@@ -76,6 +76,8 @@ an open chat: the terminal, the window, the page and the editor extension.
    [text from outside](trust.md#text-from-outside), with [what looks like a secret](trust.md#secrets-in-what-tools-give)
    in it hidden, so an older "always" may ask once more after it, and the memory keeps
    nothing of that turn by itself. What you write goes first, and so does a goal that is worked on.
+   A failed test that `code-arena flaky` found to be flaky in this project is named first, to you and to the agent, so
+   that a fix is not spent on it unknowingly ([checks.md](checks.md#flaky-tests)). It still counts as a failure.
 3. The agent fixes it and runs what shows it is fixed, in the session's mode, so it asks for what it always asks for. Its
    changes are committed on this computer, without those in files that held uncommitted changes of yours. As with
    `/commit`, what you had staged is not staged any more afterwards; nothing of it is lost from the files.

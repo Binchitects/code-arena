@@ -3,19 +3,23 @@
 pub mod backlog;
 pub mod bigfile;
 pub mod browser;
+pub mod changes;
 pub mod checkpoints;
 pub mod code_index;
 pub mod code_nav;
 pub mod commits;
+pub mod coverage;
 pub mod diagnostics;
 mod edit;
 mod files;
+pub mod flaky;
 pub mod formatters;
 pub mod git;
 pub mod hosts;
 pub mod jobs;
-pub(crate) mod outline;
+pub mod outline;
 pub mod plan;
+pub mod project_check;
 pub mod root;
 pub mod rules;
 pub mod sandbox;
@@ -183,6 +187,8 @@ pub struct Context {
     pub pages: Option<web::Reader>,
     /// Where a sub-agent's own git worktree is made; `None`: in the system's folder for temporary files.
     pub worktrees: Option<std::path::PathBuf>,
+    /// `verify.command`: what checks the project, in the place of what its files say.
+    pub verify: Option<String>,
     /// Whether secrets in what its calls give are hidden, and which files the person was told hold one.
     pub secrets: Arc<secrets::Secrets>,
 }
@@ -236,6 +242,7 @@ impl Context {
             rules: Arc::default(),
             pages: None,
             worktrees: None,
+            verify: None,
             secrets: Arc::default(),
         }
     }

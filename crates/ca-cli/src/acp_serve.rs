@@ -780,6 +780,12 @@ fn not_here(line: &str, session: &str) -> String {
                 crate::mcp_auth::command::to_run(server, None)
             )
         }
+        "/coverage" => {
+            "Coverage is not measured from this editor, since it runs the whole test suite. In a terminal, run \
+                        code-arena coverage --changed in this folder: it says which of the branch's changed lines the \
+                        tests do not run."
+                .into()
+        }
         "/mode" => "The mode is changed with the editor's own choice of modes, also while a turn runs.".into(),
         _ if crate::ide_chat::builtins::BUILTINS.iter().any(|c| c.name == name) => format!(
             "{name} is a command of the terminal's own, and is not in the editor. Run code-arena chat in this folder \

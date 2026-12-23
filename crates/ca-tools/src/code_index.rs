@@ -5,6 +5,7 @@
 //! never read past what shows it is one. Go to Symbol in Workspace, the agent's `code_search`, `code_symbol` and
 //! `code_outline`, `code-arena index` and `code-arena search` all read it.
 
+pub mod affected;
 pub mod parse;
 pub mod tools;
 

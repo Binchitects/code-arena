@@ -422,7 +422,8 @@ fn window_for(
         info.and_then(|m| m.max_output),
         compact_at,
         app.settings.integer(&schema::COMPACT_TARGET) as u64,
-    );
+    )
+    .clearing_at(app.settings.integer(&schema::CLEAR_AT));
     let window_said = (window.size, format!("{} {model}", gateway.base()));
     if let Some(n) = engine_window(app, &window_said.1, window_said.0) {
         window.engine_holds(n);
@@ -1440,6 +1441,9 @@ pub fn render_plan(plan: &ca_tools::plan::Plan, ui: crate::ui::Ui) -> String {
             }
         };
         lines.push(format!("{mark}{}. {title}{check}", s.number));
+        if let Some(l) = s.proof_line() {
+            lines.push(ui.dim(&format!("     {l}")));
+        }
         if let Some(i) = &s.impact {
             for l in i.lines() {
                 lines.push(ui.dim(&format!("     impact: {l}")));
@@ -1535,6 +1539,7 @@ pub fn undo_step(p: &mut Prepared, n: u32, changed: Changed) -> Result<String, S
         s.check_result = None;
         s.check_output = None;
         s.checked_at = None;
+        (s.proof, s.shown) = (None, None);
     }
     p.agent.ctx.plan.set(plan);
     let ws = &p.agent.ctx.workspace;
@@ -2728,6 +2733,10 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     defer_vm_tools(&mut agent);
     // Listed too: the language servers' answers about code (the window's; in a terminal the code index's).
     agent.deferred.push(Arc::new(ca_tools::code_nav::CodeNav));
+    // And what is wanted now and then of checks: a test run many times, the files as at the last passing check.
+    agent.deferred.push(Arc::new(ca_tools::flaky::FlakyTest { data: Some(app.paths.data.clone()) }));
+    agent.deferred.push(Arc::new(ca_tools::checkpoints::RestorePassing));
+    agent.ctx.verify = crate::tests_cli::verify_command(app, agent.ctx.workspace.root());
     // A resumed session's summary is Code Arena's note, not the person's words.
     agent.notes = agent
         .history
@@ -2965,6 +2974,8 @@ fn own_tool_names(app: &App, root: &std::path::Path, memory: &Arc<ca_memory::Mem
         "arena_agents",
         "run_arena_agent",
         ca_tools::code_nav::NAME,
+        "flaky_test",
+        "restore_passing",
     ];
     // Kept for its own only where it is offered: a server of that name is skipped otherwise.
     let web = ca_tools::web::offered(app.settings.string(&schema::WEB_FETCH).as_deref().unwrap_or("auto"), &[])
