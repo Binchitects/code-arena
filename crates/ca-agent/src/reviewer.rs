@@ -58,7 +58,7 @@ pub async fn passes(
     passes_over(crew, run, hear, engine::Changes::own(scope, diff), stopped).await
 }
 
-/// The same for changes that may be a stranger's.
+/// The same for changes that may be a stranger's, or for one kind of fault alone.
 pub async fn passes_over(
     crew: &Crew,
     run: u64,
@@ -73,7 +73,7 @@ pub async fn passes_over(
         hear(Heard::Given { whole: !engine::cut_diff(of.diff, most).1 });
         engine::prompt(of, most)
     };
-    let mut first = engine::parse(&pass(crew, run, hear, engine::REVIEWER, ask, "Review the changes").await?)?;
+    let mut first = of.focus.parse(&pass(crew, run, hear, of.focus.reviewer(), ask, "Review the changes").await?)?;
     if first.findings.is_empty() || stopped() {
         return Ok(first);
     }
@@ -85,15 +85,16 @@ pub async fn passes_over(
         given.store(n, Ordering::Relaxed);
         prompt
     };
-    let checked = pass(crew, run, hear, engine::CHECKER, ask, "Check the findings").await;
+    let checked = pass(crew, run, hear, of.focus.checker(), ask, "Check the findings").await;
     // A checker that could not answer leaves the reviewer's findings as they were.
-    let mut checked = match checked.and_then(|s| engine::parse(&s)) {
+    let mut checked = match checked.and_then(|s| of.focus.parse(&s)) {
         Ok(r) => r,
         Err(why) => {
             hear(Heard::Unchecked(why));
             return Ok(first);
         }
     };
+    engine::keep_attacks(&mut checked, &first);
     checked.findings.extend(first.findings.drain(given.load(Ordering::Relaxed)..));
     engine::settle(&mut checked);
     Ok(checked)

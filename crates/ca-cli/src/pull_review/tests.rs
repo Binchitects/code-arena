@@ -68,6 +68,14 @@ fn a_secret_in_an_answer_is_neither_shown_nor_kept_and_the_line_is_the_one_quote
 }
 
 #[test]
+fn a_secret_in_how_a_fault_could_be_used_is_not_shown_either() {
+    let mut leaks = finding("src/a.rs", 10, "error", "fine");
+    leaks.attack = Some(format!("Send ghp_{}", "a1B2c3D4e5".repeat(4)));
+    let (r, held) = tidied(review(vec![leaks]), &files_of(PATCH), &secrets::Known::default());
+    assert!(held.is_some() && r.findings[0].attack.is_none() && r.findings[0].title.starts_with("(left out"));
+}
+
+#[test]
 fn what_the_reviewer_is_given_keeps_the_strangers_lines_set_in() {
     let mut p = pull();
     p.title = "Fix\u{202e} it".into();
@@ -93,6 +101,7 @@ fn the_result_is_one_object_and_the_words_name_each_place() {
         model: "m".into(),
         review: review(vec![finding("src/a.rs", 11, "error", "one"), finding("b", 2, "info", "two")]),
         in_diff: vec![true, false],
+        focus: Focus::All,
         put: Some(Put { url: Some("https://x".into()), updated: true, on_lines: 1, gone: 2 }),
         held: None,
         failed: None,

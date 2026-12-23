@@ -152,6 +152,25 @@ async fn a_review_shows_its_findings_and_the_model_reads_them_with_the_next_mess
     chat.pty.stop();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_for_security_asks_for_those_faults_alone_and_says_it_is_no_scan() {
+    let (gateway, seen) = model(Duration::ZERO).await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), repository());
+    let mut chat = Chat::start(home.path(), folder.path(), &gateway, "/review security");
+    chat.until("the finding", |s| {
+        s.contains("for security faults") && s.contains("Wrong-number") && s.contains("not a scan")
+    });
+    chat.pty.stop();
+    let asked = seen.lock().expect("seen");
+    assert_eq!(asked.len(), 2, "the reviewer, then the checker");
+    for (a, words) in
+        asked.iter().zip(["# You review code changes for security", "# You check a code review for security"])
+    {
+        let a = a.to_string();
+        assert!(a.contains(words) && a.contains("how, and what they would gain") && a.contains("+two"), "{a}");
+    }
+}
+
 /// The key as a Unix terminal sends it; a Windows console makes an event of its own of it.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]

@@ -16,7 +16,7 @@
 //! | `/pr watch [N]`, `/pr stop` | `ide_pr_watch`'s `pr_watch_start`, and both areas' stop |
 //! | `/plugin [WORDS]` | `ide_catalogue`'s `plugin_line` (a command or skill of one's own named `plugin` goes before it) |
 //! | `/clear`, `/new` | `ide_sessions`'s |
-//! | `/review [WHAT]` | a turn: the model reviews the changes not committed yet |
+//! | `/review [WHAT]` | a turn: the model reviews the changes not committed yet; `security` first: for security faults |
 //! | `/resolve [PATH]` | a turn: the files in conflict (`ide_resolve`; one of one's own named `resolve` goes before it) |
 //! | `/exit`, `/quit` | a notice: the window is closed to leave |
 //! | the rest of `/help`'s list | the terminal's own command, its words collected (`Ui::capture`) and said as one notice; `status` and `tasks` follow, for what it changed (the model, the mode) |
@@ -218,9 +218,28 @@ pub fn route(line: &str) -> Route {
 
 /// What the model is asked by `/review`.
 fn review_prompt(what: &str) -> String {
+    let (first, rest) = what.split_once(char::is_whitespace).unwrap_or((what, ""));
+    if first == "security" {
+        return security_prompt(rest.trim());
+    }
     let mut ask = "Review the changes in this working tree that are not committed yet (git status, git diff and git \
                    diff --staged). Look for bugs, risky changes and what is missing (tests, docs); say what you find \
                    by file and line, the worst first. Change nothing."
+        .to_string();
+    if !what.is_empty() {
+        ask.push_str(&format!("\n\nLook especially at: {what}"));
+    }
+    ask
+}
+
+/// What it is asked by `/review security`.
+fn security_prompt(what: &str) -> String {
+    let mut ask = "Review the changes in this working tree that are not committed yet (git status, git diff and git \
+                   diff --staged) for security faults alone: those that the changes bring in or lay open. Follow the \
+                   data from where it comes in to where it is used, and leave out what you cannot say how to use. Say \
+                   each by file and line, the worst first: what is wrong, how it could be used and by whom, how sure \
+                   you are (high, medium or low), and the fix. Change nothing. End by saying that this is a review of \
+                   the changes, not a scan, and can miss a fault."
         .to_string();
     if !what.is_empty() {
         ask.push_str(&format!("\n\nLook especially at: {what}"));
@@ -644,6 +663,9 @@ mod tests {
         assert_eq!(route("/pr yes"), Route::Post(json!({"type": "pr_answer", "yes": true})));
         assert_eq!(route("/review the parser"), Route::Review("the parser".into()));
         assert_eq!(route("/resolve src/a b.rs"), Route::Resolve("src/a b.rs".into()));
+        assert!(!review_prompt("the parser").contains("security") && !review_prompt("securityx").contains("how sure"));
+        let safe = review_prompt("security the sign-in");
+        assert!(safe.contains("how sure you are") && safe.ends_with("Look especially at: the sign-in"), "{safe}");
         assert!(review_prompt("the parser").ends_with("Look especially at: the parser"));
         assert_eq!(ui_action("goal", "x"), json!({"type": "ui_action", "open": "goal", "text": "x"}));
         assert_eq!(ui_action("tasks", ""), json!({"type": "ui_action", "open": "tasks"}));

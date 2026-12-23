@@ -35,6 +35,24 @@ jobs:
         working-directory: web
         run: npm ci && npm test && npm run build
 
+  sdk:
+    name: The clients in sdk/
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # The compiler is the page's: the clients have no packages of their own.
+      - name: Types
+        run: npm ci --prefix web && web/node_modules/.bin/tsc -p sdk/typescript
+      - name: Tests, with a stand-in for the program
+        run: |
+          python3 -m unittest discover -s sdk/python
+          node --test sdk/typescript/code-arena.test.ts
+
   install-scripts:
     name: The install scripts
     runs-on: ubuntu-24.04

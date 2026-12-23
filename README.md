@@ -95,6 +95,9 @@ code-arena import                         # what VS Code, VSCodium, Cursor or ZC
 code-arena import --from code --take settings,theme,keybindings   # copy those (never over yours, no secrets)
 ```
 
+From another program: `-p` with [`--output stream-json`](docs/stream-json.md) writes what the run does line by line,
+and [sdk/](sdk/README.md) has two small clients to copy, for TypeScript and Python.
+
 ### Model routing
 
 The `agent.routes` setting says, for a kind of request, which model answers it, how much it thinks and which models

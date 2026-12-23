@@ -16,6 +16,7 @@ use serde_json::json;
 
 use crate::app::App;
 use crate::session::{self, Opts, Resume};
+use crate::stream_json::{self, Kind};
 use crate::ui::{self, Ui};
 
 /// The exit code of a run that refused a call because it could not ask: the call waits for the person's decision.
@@ -53,48 +54,9 @@ async fn saved_again(mut unsaved: impl FnMut() -> Option<ca_agent::Unsaved>, pau
 pub enum OutputFormat {
     Text,
     Json,
-    /// One JSON object a line on stdout, as the turn goes: its words, thinking, calls and notices, then the result.
+    /// One JSON object a line on stdout, as the turn goes: its words, thinking, calls and notices, then the result
+    /// (`crate::stream_json`, docs/stream-json.md).
     StreamJson,
-}
-
-/// `--output stream-json`'s lines.
-struct Lines;
-
-/// A notice of the parent of a run that is kept going, among the run's own lines.
-pub fn notice_line(text: &str) {
-    line(json!({"type": "notice", "text": text}));
-}
-
-fn line(v: serde_json::Value) {
-    use std::io::Write;
-    let mut o = std::io::stdout().lock();
-    let _ = writeln!(o, "{v}");
-    let _ = o.flush();
-}
-
-impl Events for Lines {
-    fn text(&mut self, d: &str) {
-        line(json!({"type": "text", "text": d}));
-    }
-    fn reasoning(&mut self, d: &str) {
-        line(json!({"type": "thinking", "text": d}));
-    }
-    fn notice(&mut self, t: &str) {
-        line(json!({"type": "notice", "text": t}));
-    }
-    fn tool_start(&mut self, call: &Call<'_>) {
-        line(json!({"type": "tool_start", "id": call.id, "name": call.name, "subject": call.subject}));
-    }
-    fn tool_end(&mut self, call: &Call<'_>, o: &Output, took: std::time::Duration) {
-        let shown: String = ca_tools::untrusted::bare(&o.text).chars().take(2000).collect();
-        line(json!({
-            "type": "tool_end", "id": call.id, "name": call.name, "subject": call.subject, "is_error": o.is_error,
-            "output": shown, "ms": took.as_millis() as u64,
-        }));
-    }
-    fn step_end(&mut self) {
-        line(json!({"type": "step_end"}));
-    }
 }
 
 pub struct RunArgs {
@@ -535,7 +497,10 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
     progress.plan = vec![p.agent.ctx.plan.clone()];
     crate::ide_memory::apply(&p.memory, &app.settings, p.agent.window.size);
     if args.output == OutputFormat::StreamJson {
-        line(json!({"type": "start", "session": p.session, "model": model, "edition": app.edition().name()}));
+        stream_json::say(
+            Kind::Start,
+            json!({"format": stream_json::FORMAT, "session": p.session, "model": model, "edition": app.edition().name()}),
+        );
     }
     // Goal mode: the prompt is the goal (and its check); turns go on until it is met, stops or is out of budget.
     let mut prompt = prompt;
@@ -618,7 +583,7 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         } else {
             p.agent.step_budget = kept_going.as_ref().map_or(args.max_turns, |k| k.turns_left());
         }
-        let mut lines = Lines;
+        let mut lines = stream_json::Lines;
         let inner: &mut dyn Events = if args.output == OutputFormat::StreamJson { &mut lines } else { &mut progress };
         let mut events = crate::keep_going::record::Counting { inner, kept: kept_going.as_deref(), used: 0 };
         result = p.agent.turn(&prompt, &mut events).await;
@@ -915,7 +880,7 @@ fn print_result(
 
 /// A result's line. Nobody may read it any more (`| head`): that is no crash of a run that has ended.
 pub fn print_body(body: &serde_json::Value) {
-    line(body.clone());
+    stream_json::write(body);
 }
 
 /// The run's result as JSON: its answer (or error), its session, what it used and how long it took, and the calls that
@@ -946,8 +911,9 @@ fn result_body(
         "usage": {"input_tokens": usage.prompt, "cached_tokens": usage.cached, "output_tokens": usage.completion},
         // How long the run took (none: it failed before its session began).
         "duration_ms": ms,
-        // Why the run ended: completed, error, needs_decision, max_turns, max_seconds, max_cost or unfinished (exit 0, 1, 3, 4, 4, 4, 5);
-        // crashed (exit 1): a run that was kept going died each time (`keep_going`).
+        // Why the run ended: completed, error, needs_decision, max_turns, max_seconds, max_cost, unfinished, blocked or
+        // unsaved (exit 0, 1, 3, 4, 4, 4, 5, 5, 6); crashed (exit 1): a run that was kept going died each time
+        // (`keep_going`).
         "exit_reason": exit_reason,
         // Requests to the model and tool calls (none: it failed before its session began).
         "steps": counts.map(|c| c.0),
@@ -963,7 +929,7 @@ fn result_body(
         body["benchmark"] = crate::bench::record();
     }
     if output == OutputFormat::StreamJson {
-        body["type"] = json!("result");
+        return stream_json::line(Kind::Result, body);
     }
     body
 }

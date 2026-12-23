@@ -10,6 +10,7 @@
 //! - what the reviewer answers is looked through for secrets ([`secrets`]) before it is shown or put up, and what goes
 //!   up is made plain words first ([`says`]).
 
+pub mod local;
 mod says;
 mod secrets;
 
@@ -19,8 +20,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
-use ca_agent::review::{self as engine, Finding, Review, rank};
+use ca_agent::review::{self as engine, Finding, Focus, Review, rank};
 use ca_agent::reviewer::{Hear, Heard, passes_over, unchecked};
+use ca_agent::task::Crew;
 use ca_llm::money::{Meter, Money};
 use serde_json::{Value, json};
 
@@ -63,6 +65,8 @@ pub struct Args {
     pub remote: Option<String>,
     /// `--max-cost N`: both passes together (see `crate::cost`).
     pub max_cost: Option<Money>,
+    /// `--security`: for security faults alone.
+    pub focus: Focus,
     /// The folder, the model and its thinking.
     pub opts: Opts,
 }
@@ -74,6 +78,7 @@ struct Done {
     unread: String,
     model: String,
     review: Review,
+    focus: Focus,
     /// Whether each finding stands on a line that the diff shows.
     in_diff: Vec<bool>,
     put: Option<Put>,
@@ -131,18 +136,13 @@ pub async fn command(app: &mut App, args: Args) -> anyhow::Result<i32> {
     };
     let ms = began.elapsed().as_millis() as u64;
     let meter = metered.lock().ok().and_then(|m| m.clone()).unwrap_or_default();
-    // `cost`, `currency` and `cost_approx`, as the result of `-p` has them.
-    let paid = |mut v: Value| {
-        meter.total().put(&mut v, &meter.currency());
-        v
-    };
-    if !json && let Some(cost) = crate::cost::words(&meter.total(), &meter.currency()) {
-        ui.say(&ui.dim(&format!("The review cost {cost}.")));
+    if !json {
+        say_cost(&meter, ui);
     }
     match ended {
         Ok(done) => {
             if json {
-                println!("{}", paid(result(&done, ms)));
+                println!("{}", paid(&meter, result(&done, ms)));
             } else {
                 print!("{}", shown(&done, ui));
                 match (&done.put, &done.held) {
@@ -157,20 +157,71 @@ pub async fn command(app: &mut App, args: Args) -> anyhow::Result<i32> {
             }
             Ok(if done.held.is_some() { HELD_BACK } else { 0 })
         }
-        Err(e) => {
-            let (late, dear) = (e.is::<Late>(), meter.run_is_spent());
-            if json {
-                let reason = match () {
-                    () if late => "max_seconds",
-                    () if dear => "max_cost",
-                    () => "error",
-                };
-                println!("{}", paid(json!({"error": format!("{e:#}"), "exit_reason": reason, "duration_ms": ms})));
-            }
-            ui.say(&ui.red(&format!("{e:#}")));
-            Ok(if late || dear { LIMIT } else { 1 })
-        }
+        Err(e) => Ok(failed(&e, &meter, json, ms, ui)),
     }
+}
+
+/// An object with `cost`, `currency` and `cost_approx`, as the result of `-p` has them.
+fn paid(meter: &Meter, mut v: Value) -> Value {
+    meter.total().put(&mut v, &meter.currency());
+    v
+}
+
+fn say_cost(meter: &Meter, ui: Ui) {
+    if let Some(cost) = crate::cost::words(&meter.total(), &meter.currency()) {
+        ui.say(&ui.dim(&format!("The review cost {cost}.")));
+    }
+}
+
+/// Says why there is no review, and gives the exit code.
+fn failed(e: &anyhow::Error, meter: &Meter, json: bool, ms: u64, ui: Ui) -> i32 {
+    let (late, dear) = (e.is::<Late>(), meter.run_is_spent());
+    if json {
+        let reason = match () {
+            () if late => "max_seconds",
+            () if dear => "max_cost",
+            () => "error",
+        };
+        println!("{}", paid(meter, json!({"error": format!("{e:#}"), "exit_reason": reason, "duration_ms": ms})));
+    }
+    ui.say(&ui.red(&format!("{e:#}")));
+    if late || dear { LIMIT } else { 1 }
+}
+
+/// Holds the review to its limit in money, and keeps its meter where it is read when it ends.
+fn limited(crew: &Crew, most: Option<Money>, metered: &Metered) -> anyhow::Result<()> {
+    let meter = crew.gateway.meter.clone();
+    if let Some(limit) = most {
+        if let Some(why) = crate::cost::unpriced(&crew.gateway, &crew.model, true) {
+            bail!("{why}");
+        }
+        meter.limit_run(limit);
+    }
+    if let Ok(mut m) = metered.lock() {
+        *m = Some(meter);
+    }
+    Ok(())
+}
+
+/// Who hears the passes: their steps are said as they come, and it is kept whether the changes were cut for the
+/// reviewer, and whether the findings were checked only once.
+fn hearing(ui: Ui) -> (Hear, Arc<AtomicBool>, Arc<AtomicBool>) {
+    let (cut, once) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (told, only) = (cut.clone(), once.clone());
+    let step = move |text: &str| {
+        let line: String = visible(text.lines().next().unwrap_or_default()).chars().take(120).collect();
+        ui.say(&ui.dim(&format!("  ↳ {line}")));
+    };
+    let hear: Hear = Arc::new(move |heard| match heard {
+        Heard::Step(text) => step(&text),
+        Heard::Given { whole } => told.store(!whole, Ordering::Relaxed),
+        Heard::Unchecked(why) => {
+            only.store(true, Ordering::Relaxed);
+            step(&unchecked(&why));
+        }
+        Heard::Began(_) => {}
+    });
+    (hear, cut, once)
 }
 
 /// A call of the forge's, off the runtime's own threads.
@@ -208,17 +259,8 @@ async fn run(app: &mut App, args: Args, stop: &Stop, metered: &Metered) -> anyho
     if diff.files.iter().all(|f| f.hunks.is_empty()) {
         bail!("{} changes nothing that can be read as text: there is nothing to review", pull.url);
     }
-    let mut crew = crate::session::reads::crew(app, &args.opts).await?;
-    let meter = crew.gateway.meter.clone();
-    if let Some(limit) = args.max_cost {
-        if let Some(why) = crate::cost::unpriced(&crew.gateway, &crew.model, true) {
-            bail!("{why}");
-        }
-        meter.limit_run(limit);
-    }
-    if let Ok(mut m) = metered.lock() {
-        *m = Some(meter);
-    }
+    let mut crew = crate::session::reads::crew(app, &args.opts, |_| false).await?;
+    limited(&crew, args.max_cost, metered)?;
     // As in a session that such text came into: what the markers mean is told, and no older "always" lets a call out.
     ca_agent::instructions::keep_outside_line(&mut crew.system, true);
     crew.policy.outside_text();
@@ -227,29 +269,16 @@ async fn run(app: &mut App, args: Args, stop: &Stop, metered: &Metered) -> anyho
     crew.system.push_str(LINES);
     let model = ca_agent::reviewer::model_of(&crew);
     ui.say(&ui.dim(&format!(
-        "Reviewing {} ({}, {} changed) with {model}. Nothing of it is checked out or run.",
+        "Reviewing {} ({}, {} changed){} with {model}. Nothing of it is checked out or run.",
         pull.url,
         pull.title,
-        files(diff.files.len())
+        files(diff.files.len()),
+        args.focus.words()
     )));
-    let (cut, once) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-    let (told, only) = (cut.clone(), once.clone());
-    let step = move |text: &str| {
-        let line: String = visible(text.lines().next().unwrap_or_default()).chars().take(120).collect();
-        ui.say(&ui.dim(&format!("  ↳ {line}")));
-    };
-    let hear: Hear = Arc::new(move |heard| match heard {
-        Heard::Step(text) => step(&text),
-        Heard::Given { whole } => told.store(!whole, Ordering::Relaxed),
-        Heard::Unchecked(why) => {
-            only.store(true, Ordering::Relaxed);
-            step(&unchecked(&why));
-        }
-        Heard::Began(_) => {}
-    });
+    let (hear, cut, once) = hearing(ui);
     let scope = format!("a {} into {}", forge.forge.request(), pull.base);
     let given = given(&pull, &diff);
-    let of = engine::Changes { scope: &scope, diff: &given, outside: true };
+    let of = engine::Changes { scope: &scope, diff: &given, outside: true, focus: args.focus };
     let read = passes_over(&crew, 1, &hear, of, || false).await.map_err(anyhow::Error::msg)?;
     let known = secrets::Known::here(app);
     let (review, held) = tidied(read, &diff.files, &known);
@@ -261,6 +290,7 @@ async fn run(app: &mut App, args: Args, stop: &Stop, metered: &Metered) -> anyho
         unread,
         model,
         review,
+        focus: args.focus,
         put: None,
         held: None,
         failed: None,
@@ -418,15 +448,20 @@ fn unread(diff: &Diff, cut: bool, once: bool) -> String {
     if diff.more {
         said.push("The request is larger than what is read of one: its last files were not read.".to_string());
     }
+    said.extend(of_the_reviewer(cut, once).into_iter().map(str::to_string));
+    said.join(" ")
+}
+
+/// What the passes themselves left out, in words.
+fn of_the_reviewer(cut: bool, once: bool) -> Vec<&'static str> {
+    let mut said = Vec::new();
     if cut {
-        said.push(
-            "The reviewer had no room for all of the changes: the last of them were not given to it.".to_string(),
-        );
+        said.push("The reviewer had no room for all of the changes: the last of them were not given to it.");
     }
     if once {
-        said.push("The findings were not checked a second time, so one of them may not hold.".to_string());
+        said.push("The findings were not checked a second time, so one of them may not hold.");
     }
-    said.join(" ")
+    said
 }
 
 /// The file of the request a finding names.
@@ -445,7 +480,7 @@ fn tidied(mut r: Review, files: &[File], known: &secrets::Known) -> (Review, Opt
         held = Some(what);
     }
     for f in &mut r.findings {
-        for text in [&mut f.path, &mut f.title, &mut f.why, &mut f.fix] {
+        for text in [&mut f.path, &mut f.title, &mut f.why, &mut f.fix].into_iter().chain(&mut f.attack) {
             *text = visible(text);
         }
         f.path = named(&f.path);
@@ -461,7 +496,8 @@ fn tidied(mut r: Review, files: &[File], known: &secrets::Known) -> (Review, Opt
         }
         let all = {
             let x = f.replacement.clone().unwrap_or_default();
-            [f.path.as_str(), &f.title, &f.why, &f.fix, &x.old, &x.new].join("\n")
+            let attack = f.attack.as_deref().unwrap_or_default();
+            [f.path.as_str(), &f.title, &f.why, attack, &f.fix, &x.old, &x.new].join("\n")
         };
         if let Some(what) = known.found(&all) {
             // The path too, when it is where it stands.
@@ -539,44 +575,51 @@ fn shown(d: &Done, ui: Ui) -> String {
         out.push(ui.yellow(&d.unread));
     }
     if d.review.findings.is_empty() {
-        out.push("Nothing found to fix.".into());
+        out.push(d.focus.nothing().into());
     }
-    for (i, f) in d.review.findings.iter().enumerate() {
+    out.extend(finding_lines(&d.review, &d.in_diff, ui));
+    if d.focus == Focus::Security {
+        out.push(ui.dim(engine::security::NO_SCAN));
+    }
+    out.join("\n") + "\n"
+}
+
+/// Each finding with its place and what is said of it, as lines for a terminal.
+fn finding_lines(review: &Review, in_diff: &[bool], ui: Ui) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, f) in review.findings.iter().enumerate() {
         let severity = match rank(&f.severity) {
             0 => ui.red(&f.severity),
             1 => ui.yellow(&f.severity),
             _ => ui.dim(&f.severity),
         };
-        let apart = if d.in_diff.get(i) == Some(&true) { "" } else { " (not in the diff)" };
+        let apart = if in_diff.get(i) == Some(&true) { "" } else { " (not in the diff)" };
         let at = ui.bold(&format!("{}:{}", f.path, f.line));
         out.push(format!("{}. {severity} {at}{apart}  {}", i + 1, f.title));
-        for part in [f.why.trim(), f.fix.trim()].into_iter().filter(|t| !t.is_empty()) {
-            out.push(format!("   {}", part.replace('\n', "\n   ")));
-        }
+        out.extend(f.parts().iter().map(|part| format!("   {}", part.replace('\n', "\n   "))));
     }
-    out.join("\n") + "\n"
+    out
+}
+
+/// The findings of a result, each with whether it is on a line that the diff shows.
+fn findings(review: &Review, in_diff: &[bool]) -> Vec<Value> {
+    let one = |(f, in_diff): (&Finding, &bool)| {
+        let mut v = json!(f);
+        v["in_diff"] = json!(in_diff);
+        v
+    };
+    review.findings.iter().zip(in_diff).map(one).collect()
 }
 
 /// `--json`'s one object (`docs/review-requests.md` has it field by field).
 fn result(d: &Done, ms: u64) -> Value {
-    let findings: Vec<Value> = d
-        .review
-        .findings
-        .iter()
-        .zip(&d.in_diff)
-        .map(|(f, in_diff)| {
-            let mut v = json!(f);
-            v["in_diff"] = json!(in_diff);
-            v
-        })
-        .collect();
     let p = &d.pull;
     let mut all = json!({
         "request": {"number": p.number, "url": p.url, "title": p.title, "author": p.author, "base": p.base,
                     "commit": p.commit, "files": d.files},
         "verdict": d.review.verdict,
         "summary": d.review.summary,
-        "findings": findings,
+        "findings": findings(&d.review, &d.in_diff),
         "unread": (!d.unread.is_empty()).then_some(&d.unread),
         "posted": d.put.as_ref().map(|p| json!({
             "url": p.url, "updated": p.updated, "comments": p.on_lines, "not_found_again": p.gone,
@@ -586,6 +629,9 @@ fn result(d: &Done, ms: u64) -> Value {
         "duration_ms": ms,
         "exit_reason": if d.held.is_some() { "held_back" } else { "completed" },
     });
+    if let Some(focus) = d.focus.name() {
+        all["focus"] = json!(focus);
+    }
     if let Some(why) = &d.failed {
         (all["error"], all["exit_reason"]) = (json!(why), json!("error"));
     }

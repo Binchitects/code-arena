@@ -117,6 +117,7 @@ mod session_tools;
 mod share;
 mod stats;
 mod statusline;
+mod stream_json;
 mod trackers;
 mod ui;
 mod undo_store;
@@ -228,7 +229,7 @@ struct Cli {
 enum Output {
     Text,
     Json,
-    /// One JSON object a line, as the turn goes.
+    /// One JSON object a line, as the turn goes (docs/stream-json.md).
     StreamJson,
 }
 
@@ -414,12 +415,20 @@ enum Command {
     Mcp(mcp_auth::command::McpCommand),
     /// A pull request (GitLab: a merge request) of this folder's repository, reviewed: read through your own gh or glab,
     /// by a reviewer that only reads, and printed. Nothing is checked out or run, and nothing is written there without
-    /// --post. Exits 0 when it was reviewed (and put up, when asked), 1 on an error, 4 past 20 minutes, 6 when it was
-    /// reviewed and held back from being put up (see docs/review-requests.md).
+    /// --post. With --security and no --pr: the changes in this folder, reviewed for security faults and printed; that
+    /// is a model's review of the changes, not a scan. Exits 0 when it was reviewed (and put up, when asked), 1 on an
+    /// error, 4 past 20 minutes, 6 when it was reviewed and held back from being put up (see docs/review-requests.md).
     Review {
         /// The request's number.
-        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
-        pr: u64,
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..), required_unless_present = "security")]
+        pr: Option<u64>,
+        /// Look for security faults alone: each with how it could be used and how sure the reviewer is. Of the changes
+        /// not committed yet, of this branch over --base, or of the request --pr names.
+        #[arg(long, conflicts_with = "post")]
+        security: bool,
+        /// With --security: what this branch adds since it left BRANCH, in place of what is not committed yet.
+        #[arg(long, value_name = "BRANCH", requires = "security", conflicts_with = "pr")]
+        base: Option<String>,
         /// Put it up as one review with its comments on the lines, or change the one put up before.
         #[arg(long)]
         post: bool,
@@ -427,7 +436,7 @@ enum Command {
         #[arg(long)]
         json: bool,
         /// The git remote whose repository has the request (left out: origin's, or the one origin was forked from).
-        #[arg(long, value_name = "NAME")]
+        #[arg(long, value_name = "NAME", requires = "pr")]
         remote: Option<String>,
         /// End the review once its requests have cost this much, by your prices (the setting models.prices). Refuses to
         /// start where a model it would use has no price. Exits 4 (limit), exit_reason "max_cost" with --json.
@@ -836,9 +845,14 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         }
         Some(Command::Mcp(mcp_auth::command::McpCommand::Serve)) => mcp_serve::run(&app, cli_opts(&cli_common)).await,
         Some(Command::Mcp(c)) => mcp_auth::command::command(&app, c).await,
-        Some(Command::Review { pr, post, json, remote, most }) => {
+        Some(Command::Review { pr, security, base, post, json, remote, most }) => {
             let opts = session::Opts { interactive: false, ..cli_opts(&cli_common) };
-            let args = pull_review::Args { number: pr, post, json, remote, max_cost: most, opts };
+            let Some(number) = pr else {
+                let args = pull_review::local::Args { base, json, max_cost: most, opts };
+                return pull_review::local::command(&mut app, args).await;
+            };
+            let focus = ca_agent::review::Focus::named(security.then_some("security"));
+            let args = pull_review::Args { number, post, json, remote, max_cost: most, focus, opts };
             pull_review::command(&mut app, args).await
         }
         Some(Command::Notify(c)) => push::command::command(&app, c).await,

@@ -230,8 +230,11 @@ An item of `servers` whose person has to sign in (`docs/mcp-sign-in.md`) has `st
 command to run in a terminal, and `needs_sign_in: true`, which every other item leaves out. A client that knows the field
 may show the state as its own. No message signs in.
 
-`review_start{base, model?}` begins a review of the changes; `model`, optional, reads it in place of the one the settings
-name. `review{..., model}` says which one began it (null before a review).
+`review_start{base, model?, focus?}` begins a review of the changes; `model`, optional, reads it in place of the one the
+settings name. `review{..., model}` says which one began it (null before a review). `focus`, optional, is `"security"`
+for a review for security faults alone; `review{..., focus}` says it back (else null), and each of its findings may have
+`attack` (how it could be used) and `confidence` (`high`, `medium` or `low`), two texts that other findings leave out. A
+program that does not know `focus` reviews for everything and answers without it.
 
 One field is added, optional: `state.project` and `status.project` = `{needed, held, current: {id, name} | null}`, said
 when the session is at rest. `needed`: signed in to Arena on an Arena that has projects; `held`: the next request would

@@ -6,9 +6,65 @@
 //! findings and tries again to refute each, keeping only those that hold. Both runs together stop after
 //! [`LIMIT`]. [`crate::reviewer`] runs them; this file holds the words and the reading.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+pub mod security;
+
+/// What a review looks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Focus {
+    /// All that is wrong.
+    #[default]
+    All,
+    /// Security faults alone ([`security`]).
+    Security,
+}
+
+impl Focus {
+    /// By its name in a message or a command (`security`); any other is all.
+    pub fn named(name: Option<&str>) -> Focus {
+        if name == Some("security") { Focus::Security } else { Focus::All }
+    }
+
+    /// Its name (none: all).
+    pub fn name(self) -> Option<&'static str> {
+        (self == Focus::Security).then_some("security")
+    }
+
+    pub fn reviewer(self) -> &'static str {
+        if self == Focus::Security { security::REVIEWER } else { REVIEWER }
+    }
+
+    pub fn checker(self) -> &'static str {
+        if self == Focus::Security { security::CHECKER } else { CHECKER }
+    }
+
+    fn schema(self) -> Cow<'static, str> {
+        if self == Focus::Security { security::schema().into() } else { SCHEMA.into() }
+    }
+
+    /// [`parse`], with what this review asks of each finding.
+    pub fn parse(self, text: &str) -> Result<Review, String> {
+        let mut r = parse(text)?;
+        if self == Focus::Security {
+            security::made_whole(&mut r);
+        }
+        Ok(r)
+    }
+
+    /// What is said where nothing was found.
+    pub fn nothing(self) -> &'static str {
+        if self == Focus::Security { "No security fault found in these changes." } else { "Nothing found to fix." }
+    }
+
+    /// What is added to a scope's words where it is said what is reviewed.
+    pub fn words(self) -> &'static str {
+        if self == Focus::Security { " for security faults" } else { "" }
+    }
+}
 
 /// How long a review may run, both of its passes together.
 pub const LIMIT: Duration = Duration::from_secs(20 * 60);
@@ -92,12 +148,13 @@ pub struct Changes<'a> {
     pub scope: &'a str,
     pub diff: &'a str,
     pub outside: bool,
+    pub focus: Focus,
 }
 
 impl<'a> Changes<'a> {
     /// The person's own.
     pub fn own(scope: &'a str, diff: &'a str) -> Changes<'a> {
-        Changes { scope, diff, outside: false }
+        Changes { scope, diff, outside: false, focus: Focus::All }
     }
 }
 
@@ -113,20 +170,20 @@ fn fenced(diff: &str, outside: bool) -> String {
 
 /// The reviewer's task: at most `most` bytes of the changes.
 pub fn prompt(of: Changes<'_>, most: usize) -> String {
-    let Changes { scope, diff, outside } = of;
+    let Changes { scope, diff, outside, focus } = of;
     let (shown, cut) = cut_diff(diff, most);
     let more = if cut {
         "\n\nThe diff was too long to give whole: it stops above. Read the files it does not show yourself."
     } else {
         ""
     };
-    format!("Review {scope}.\n\n{}{more}\n\n{SCHEMA}", fenced(shown, outside))
+    format!("Review {scope}{}.\n\n{}{more}\n\n{}", focus.words(), fenced(shown, outside), focus.schema())
 }
 
 /// The checker's task: the reviewer's findings, and the changes they are of, in at most `most` bytes together. Gives
 /// how many of the findings, from the first, had room (one at least).
 pub fn check_prompt(of: Changes<'_>, first: &Review, most: usize) -> (String, usize) {
-    let Changes { scope, diff, outside } = of;
+    let Changes { scope, diff, outside, focus } = of;
     let mut given = first.clone();
     let mut found = serde_json::to_string_pretty(&given).unwrap_or_default();
     while found.len() > most / 2 && given.findings.len() > 1 {
@@ -136,8 +193,9 @@ pub fn check_prompt(of: Changes<'_>, first: &Review, most: usize) -> (String, us
     let (shown, _) = cut_diff(diff, most.saturating_sub(found.len()));
     let prompt = format!(
         "A reviewer reviewed {scope} and found what follows. Check each finding against the code.\n\n```json\n{found}\n```\
-         \n\n{}\n\n{SCHEMA}",
-        fenced(shown, outside)
+         \n\n{}\n\n{}",
+        fenced(shown, outside),
+        focus.schema()
     );
     (prompt, given.findings.len())
 }
@@ -166,10 +224,30 @@ pub struct Finding {
     pub title: String,
     #[serde(default)]
     pub why: String,
+    /// How it could be used, and how sure the reviewer is of it (high, medium or low): asked for in a review for
+    /// security alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attack: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<String>,
     #[serde(default)]
     pub fix: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement: Option<Replacement>,
+}
+
+impl Finding {
+    /// What is said under its title, each part a paragraph: why, how it could be used, how sure that is, and the fix.
+    pub fn parts(&self) -> Vec<Cow<'_, str>> {
+        let attack = self.attack.as_deref().map(str::trim).filter(|a| !a.is_empty());
+        let all = [
+            Some(self.why.trim().into()),
+            attack.map(|a| format!("How it could be used: {a}").into()),
+            self.confidence.as_ref().map(|c| format!("How sure: {c}.").into()),
+            Some(self.fix.trim().into()),
+        ];
+        all.into_iter().flatten().filter(|p: &Cow<'_, str>| !p.is_empty()).collect()
+    }
 }
 
 /// What a review answered.
@@ -198,6 +276,24 @@ fn severity_of(s: &str) -> &'static str {
         "error" | "critical" | "high" | "blocker" | "major" => "error",
         "warning" | "medium" | "moderate" => "warning",
         _ => "info",
+    }
+}
+
+/// A finding the checker kept, but gave back without how it could be used, has the reviewer's words for that.
+pub fn keep_attacks(checked: &mut Review, first: &Review) {
+    for f in checked.findings.iter_mut().filter(|f| f.attack.is_none()) {
+        let same = |o: &&Finding| o.path == f.path && (o.line == f.line || o.title == f.title);
+        f.attack = first.findings.iter().find(same).and_then(|o| o.attack.clone());
+    }
+}
+
+/// How sure a finding is, as one of three (none: it is in no such word).
+fn confidence_of(s: &str) -> Option<&'static str> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "high" | "certain" | "confirmed" => Some("high"),
+        "medium" | "moderate" | "likely" => Some("medium"),
+        "low" | "possible" | "unlikely" => Some("low"),
+        _ => None,
     }
 }
 
@@ -251,6 +347,8 @@ pub fn parse(text: &str) -> Result<Review, String> {
         f.line = f.line.max(1);
         f.end_line = f.end_line.filter(|e| *e > f.line);
         f.title = f.title.trim().to_string();
+        f.attack = f.attack.take().map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
+        f.confidence = f.confidence.take().and_then(|c| confidence_of(&c)).map(str::to_string);
         f.replacement = f.replacement.take().filter(|r| !r.old.is_empty() && r.old != r.new);
     }
     settle(&mut r);
@@ -379,6 +477,47 @@ mod tests {
             assert!(is_marked(&p) && p.contains(&format!("```\n{END}\n")), "{p}");
         }
         assert!(!is_marked(&prompt(Changes::own("it", &long), 3_000)));
+    }
+
+    #[test]
+    fn a_review_for_security_asks_how_each_fault_could_be_used_and_how_sure_it_is() {
+        let of = Changes { focus: Focus::Security, ..Changes::own("it", "+ x") };
+        for p in [prompt(of, 999), check_prompt(of, &Review::default(), 999).0] {
+            assert!(p.contains("\"attack\": ") && p.contains("- confidence: high when"), "{p}");
+            let shape = p.rsplit_once("```json\n").and_then(|(_, r)| r.split_once("\n```")).expect("the example").0;
+            let shape: Review = serde_json::from_str(shape).expect("the example is read as an answer is");
+            assert!(shape.findings[0].attack.is_some() && shape.findings[0].confidence.is_some());
+        }
+        assert!(!prompt(Changes::own("it", "+ x"), 999).contains("attack"), "another review does not");
+        let f = r#"{"path": "a.rs", "line": 3, "severity": "high", "title": "Runs what it is sent", "why": "It is a shell.",
+                    "attack": " Anybody who sends a name. ", "confidence": "Likely", "fix": "Pass a list."},
+                   {"path": "a.rs", "line": 5, "severity": "low", "title": "U", "attack": "", "confidence": "?"}"#;
+        let r = Focus::Security.parse(&answer(f, "changes")).expect("read");
+        assert_eq!(
+            r.findings[0].parts(),
+            ["It is a shell.", "How it could be used: Anybody who sends a name.", "How sure: medium.", "Pass a list."]
+        );
+        assert_eq!((r.findings[1].attack.as_deref(), r.findings[1].confidence.as_deref()), (None, Some("low")));
+        assert_eq!(parse(&answer(f, "changes")).expect("read").findings[1].confidence, None);
+        // One of another review has neither, in what is kept of it too.
+        let plain = serde_json::to_string(&Finding::default()).expect("json");
+        assert!(!plain.contains("attack") && !plain.contains("confidence"), "{plain}");
+    }
+
+    #[test]
+    fn a_finding_the_checker_keeps_does_not_lose_how_it_could_be_used() {
+        let of = |path: &str, line, attack: Option<&str>| Finding {
+            path: path.into(),
+            line,
+            attack: attack.map(str::to_string),
+            ..Finding::default()
+        };
+        let list = |findings| Review { findings, ..Review::default() };
+        let first = list(vec![of("a.rs", 3, Some("Anybody.")), of("b.rs", 3, Some("Nobody."))]);
+        let mut checked = list(vec![of("a.rs", 3, None), of("b.rs", 3, Some("A guest.")), of("c.rs", 3, None)]);
+        keep_attacks(&mut checked, &first);
+        let attacks: Vec<Option<&str>> = checked.findings.iter().map(|f| f.attack.as_deref()).collect();
+        assert_eq!(attacks, [Some("Anybody."), Some("A guest."), None]);
     }
 
     #[test]

@@ -62,8 +62,9 @@ impl Tool for Shy {
     }
 }
 
-/// What the review's sub-agents start from, in the folder `o` names. `app` is given the project's settings.
-pub async fn crew(app: &mut App, o: &Opts) -> anyhow::Result<Crew> {
+/// What the review's sub-agents start from, in the folder `o` names. `app` is given the project's settings. The
+/// project's instructions that are `reviewed` themselves are left out: what is judged does not say how.
+pub async fn crew(app: &mut App, o: &Opts, reviewed: impl Fn(&std::path::Path) -> bool) -> anyhow::Result<Crew> {
     let ui = app.ui;
     let cwd = match &o.cwd {
         Some(c) => c.clone(),
@@ -108,6 +109,14 @@ pub async fn crew(app: &mut App, o: &Opts) -> anyhow::Result<Crew> {
     let mut read = instructions::read_all(&[], ws.root(), ws.cwd(), &app.agents(), window.size);
     // A link of that name could lead to a sign-in: it is held to what the tools are.
     read.retain(|i| within_it(&ws, &i.path));
+    read.retain(|i| {
+        let left_out = reviewed(&i.path);
+        if left_out {
+            let name = i.path.strip_prefix(ws.root()).unwrap_or(&i.path).to_string_lossy().replace('\\', "/");
+            ui.say(&ui.yellow(&format!("{name} is among the changes: the reviewer is not given it as instructions.")));
+        }
+        !left_out
+    });
     let env = Environment {
         os: std::env::consts::OS.into(),
         shell,

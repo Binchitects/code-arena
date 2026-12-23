@@ -27,6 +27,7 @@ use anyhow::Context as _;
 
 use crate::app::App;
 use crate::run::{self, OutputFormat, RunArgs};
+use crate::stream_json;
 use record::{Kept, Record};
 
 /// How many times a run that died is started again.
@@ -252,7 +253,7 @@ impl Drop for Shown {
 fn say(app: &App, record: &Record, text: &str) {
     app.ui.say(&app.ui.yellow(text));
     if record.asked.output == OutputFormat::StreamJson {
-        run::notice_line(text);
+        stream_json::say(stream_json::Kind::Notice, serde_json::json!({"text": text}));
     }
 }
 
