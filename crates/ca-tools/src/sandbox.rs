@@ -206,6 +206,10 @@ impl Sandbox {
         if git_too {
             s.writable.push(git);
         }
+        // What is hidden in the folder came into the copy with the rest: hidden there too.
+        let too: Vec<PathBuf> =
+            s.hidden.iter().filter_map(|h| h.strip_prefix(root).ok()).map(|r| tree.join(r)).collect();
+        s.hidden.extend(too);
         s
     }
 
@@ -1246,6 +1250,12 @@ mod tests {
         let s = of(vec![root.clone(), other.clone()]).moved(&root, &tree);
         assert_eq!(s.writable, vec![tree.clone(), other, root.join(".git")]);
         assert_eq!(s.git_settings(), vec![root.join(".git/config"), root.join(".git/hooks")]);
+        // What is hidden in the folder is hidden in the copy, which holds it too.
+        let hiding = Sandbox { hidden: vec![root.join("own/config"), base.join("keys")], ..of(vec![root.clone()]) };
+        assert_eq!(
+            hiding.moved(&root, &tree).hidden,
+            vec![root.join("own/config"), base.join("keys"), tree.join("own/config")]
+        );
         // Opened on a folder of the repository, its commands cannot write in `.git`: nor can they for the copy.
         assert_eq!(of(vec![root.join("web")]).moved(&root, &tree).writable, vec![tree.join("web")]);
     }
