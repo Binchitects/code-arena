@@ -6,7 +6,7 @@
 #
 # SUMS_DIR holds each release's SHA256SUMS as VERSION.sums. The newest version is Formula/code-arena.rb and
 # bucket/code-arena.json; every version is also Formula/code-arena@VERSION.rb. Scoop makes an older version from the
-# manifest's autoupdate (`scoop install code-arena@2.5.0`).
+# manifest's autoupdate (`scoop install code-arena@2.5.0`); such a version is pinned until it is uninstalled.
 set -eu
 CDPATH=
 root=$(cd "$(dirname "$0")/.." && pwd)

@@ -140,7 +140,7 @@ jobs:
           code-arena --version | grep -F "${{ needs.publish.outputs.newest }}"
 
   scoop:
-    name: Scoop installs a version, then upgrades
+    name: Scoop installs a chosen version, then the newest
     needs: publish
     runs-on: windows-2025
     steps:
@@ -152,5 +152,7 @@ jobs:
           scoop bucket add code-arena "https://github.com/$env:GITHUB_REPOSITORY"
           scoop install "code-arena/code-arena@${{ needs.publish.outputs.oldest }}"
           code-arena --version | Select-String -SimpleMatch "${{ needs.publish.outputs.oldest }}" -ErrorAction Stop
-          scoop update code-arena
+          # A version chosen with @ is pinned: Scoop leaves it at that. Going on to the newest is a reinstall.
+          scoop uninstall code-arena
+          scoop install code-arena/code-arena
           if (-not (code-arena --version | Select-String -SimpleMatch "${{ needs.publish.outputs.newest }}")) { exit 1 }
