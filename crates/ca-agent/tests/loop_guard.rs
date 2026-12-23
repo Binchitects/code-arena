@@ -171,8 +171,7 @@ async fn turn_of(
 #[tokio::test]
 async fn code_written_and_not_run_is_sent_back_once_and_the_turn_ends_after_the_run() {
     let d = project(true);
-    let (out, reqs) =
-        turn_of(&d, Mode::Yolo, vec![write_py(1), say("Done."), test(3), say("It ran: all pass.")]).await;
+    let (out, reqs) = turn_of(&d, Mode::Yolo, vec![write_py(1), say("Done."), test(3), say("It ran: all pass.")]).await;
     assert_eq!(out.steps, 4);
     assert!(out.answer.ends_with("It ran: all pass."), "{}", out.answer);
     assert_eq!(reqs[2]["messages"].as_array().expect("m").last().expect("last")["content"], NUDGE);
@@ -235,8 +234,7 @@ async fn a_repo_with_no_test_marker_and_notes_written_after_the_run_never_send_i
 async fn code_written_after_a_run_in_a_project_with_tests_is_sent_back() {
     let d = project(true);
     let (out, reqs) =
-        turn_of(&d, Mode::Yolo, vec![write_py(1), test(2), write_py(3), say("Done."), test(5), say("Ran.")])
-            .await;
+        turn_of(&d, Mode::Yolo, vec![write_py(1), test(2), write_py(3), say("Done."), test(5), say("Ran.")]).await;
     assert_eq!(out.steps, 6);
     assert_eq!(reqs[4]["messages"].as_array().expect("m").last().expect("last")["content"], NUDGE);
 }
@@ -250,19 +248,14 @@ fn last_note(req: &serde_json::Value) -> String {
 }
 
 fn write_as(n: usize, op: &str) -> String {
-    call(
-        n,
-        "write_file",
-        json!({"path": "calc.py", "content": format!("def add(a, b):\n    return a {op} b\n")}),
-    )
+    call(n, "write_file", json!({"path": "calc.py", "content": format!("def add(a, b):\n    return a {op} b\n")}))
 }
 
 #[tokio::test]
 async fn a_command_that_checks_nothing_does_not_spare_the_turn() {
     let d = project(true);
     let (out, reqs) =
-        turn_of(&d, Mode::Yolo, vec![write_py(1), shell(2, "echo done"), say("Done."), say("Not run.")])
-            .await;
+        turn_of(&d, Mode::Yolo, vec![write_py(1), shell(2, "echo done"), say("Done."), say("Not run.")]).await;
     assert_eq!(out.steps, 4);
     let n = last_note(&reqs[3]);
     assert!(n.contains("nothing you ran after the last change checks it. Run `./gradlew test`"), "{n}");
@@ -296,16 +289,6 @@ async fn a_check_that_passes_adds_nothing_to_the_turn() {
     assert!(!last_note(&reqs[2]).contains("Code Arena"), "{}", last_note(&reqs[2]));
 }
 
-/// What the person is told while a turn runs.
-#[derive(Default)]
-struct Told(Vec<String>);
-
-impl ca_agent::Events for Told {
-    fn notice(&mut self, text: &str) {
-        self.0.push(text.to_string());
-    }
-}
-
 #[tokio::test]
 async fn a_fix_is_shown_by_the_steps_own_command_before_and_after_it() {
     let d = project(true);
@@ -326,7 +309,7 @@ async fn a_fix_is_shown_by_the_steps_own_command_before_and_after_it() {
     tools.push(std::sync::Arc::new(ca_tools::plan::PlanTool));
     let window = ca_agent::Window::new(Some(131_000), Some(8_000), Some(80), 25);
     let mut a = agent(&server, d.path(), tools, window, Mode::Yolo, "sys");
-    let mut told = Told::default();
+    let mut told = Notices::default();
     let out = a.turn("Mend add().", &mut told).await.expect("turn");
     assert_eq!(out.steps, 9);
     let reqs = main_requests(&seen);
