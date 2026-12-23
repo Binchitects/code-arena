@@ -43,12 +43,13 @@ under the answer in the terminal, the window and the page, by `/cost` and `/stat
 Metrics view, and in the result of `-p --output json` as `cost`, with its `currency`.
 
 It is kept with the turn on this machine as the optional fields `cost`, `currency` and `cost_approx`. A turn that
-asked a model with no price has no cost: it is "not known", not the sum of the rest.
+asked a model with no price has no cost: it is "not known", not the sum of the rest. A sum over many turns is of those
+whose cost is known, and `code-arena stats` says how many of them that is ("$0.30 for 2 of 3 turns").
 
 Sums are made in whole numbers of a millionth of a millionth, so nothing is lost or gained by adding many small ones.
 
 **An estimate is marked** (`about`, `~`, `cost_approx: true`). It is used where a provider says no token counts, and
-for a request that was stopped or broke off after it was sent: the tokens are then counted from the characters, three
+for a request that was stopped or broke off after it was sent (each try of it): the tokens are then counted from the characters, three
 and a half to a token. A model that thinks without showing it costs more than such an estimate.
 
 What is not in it:
@@ -79,8 +80,8 @@ you can be charged.
 would use, or one that `agent.routes` gives a part of the work, has no price, and says which. A model that would come
 in later is another matter. Under a limit:
 
-- a fallback, a second model for a helper or a route's model with no price is passed over and named once, and the work
-  goes to the next that has one;
+- a fallback, a second model for a helper or a route's model with no price is passed over and named once (after the turn,
+  where the request shows nothing by itself, as a note for the memory), and the work goes to the next that has one;
 - a sub-agent whose definition names such a model is taken over by the session's model, and this is said;
 - a session switched to such a model ends its turn with words that name it;
 - a provider's app is not used as a source, since it does not say what it costs.

@@ -244,6 +244,66 @@ async fn a_goal_ends_where_its_cost_is_reached_and_one_that_is_met_there_is_met(
 }
 
 #[tokio::test]
+async fn a_condition_read_after_the_last_turn_is_in_the_runs_cost_and_in_the_stats() {
+    let p = Place::new(prices(json!({"qwen": one()})), vec![looks("a"), says("tried"), says("MET\nIt is.")]).await;
+    let (out, v) = p.run(&["--goal", "make it --when it is made --cost 9"]);
+    assert_eq!((out.status.code(), &v["cost"]), (Some(0), &json!(3.3)), "{}", said(&out));
+    let stats = p.command().args(["stats", "--json"]).output().expect("stats");
+    let s: Value = serde_json::from_slice(&stats.stdout).unwrap_or(Value::Null);
+    assert_eq!((&s["total"]["cost"], &s["total"]["turns"]), (&json!(3.3), &json!(1)), "{}", said(&stats));
+    // One the money does not reach for is not read, and what was not read is not met.
+    let p = Place::new(prices(json!({"qwen": one()})), vec![looks("a"), says("tried"), says("MET\nIt is.")]).await;
+    let (out, v) = p.run(&["--goal", "make it --when it is made --cost 2.2"]);
+    assert_eq!((out.status.code(), &v["exit_reason"]), (Some(LIMIT), &json!("max_cost")), "{}", said(&out));
+    assert_eq!(p.asked().await, 2);
+}
+
+/// A sub-agent's own model with no price: the session's does its work, and the person is told.
+#[tokio::test]
+async fn a_sub_agents_model_with_no_price_gives_way_to_the_sessions() {
+    let task = calls("t1", "task", json!({"description": "look", "prompt": "look around", "agent": "scout"}));
+    let p = Place::new(prices(json!({"qwen": one()})), vec![task, says("nothing here"), says("done")]).await;
+    let agents = p.home.path().join("config").join("agents");
+    std::fs::create_dir_all(&agents).expect("agents");
+    std::fs::write(agents.join("scout.md"), "---\ndescription: Looks\nmodel: other\n---\nLook.\n").expect("agent");
+    let (out, v) = p.run(&["--max-cost", "9"]);
+    assert_eq!((out.status.code(), &v["cost"]), (Some(0), &json!(3.3)), "{}", said(&out));
+    let models: Vec<Value> = p
+        .gateway
+        .received_requests()
+        .await
+        .expect("kept")
+        .iter()
+        .filter(|r| r.url.path() == "/v1/chat/completions")
+        .map(|r| serde_json::from_slice::<Value>(&r.body).expect("json")["model"].take())
+        .collect();
+    assert_eq!(models, [json!("qwen"), json!("qwen"), json!("qwen")]);
+    assert!(said(&out).contains("other has no price in models.prices"), "{}", said(&out));
+}
+
+#[tokio::test]
+async fn a_goals_cost_is_kept_with_its_session() {
+    let answers = vec![looks("a"), says("tried")];
+    let p = Place::new(prices(json!({"qwen": one()})), answers).await;
+    let (_, v) = p.run(&["--goal", "make it --check exit 1 --cost 9", "--max-cost", "2"]);
+    assert_eq!((&v["exit_reason"], &v["cost"]), (&json!("max_cost"), &json!(2.2)), "{v}");
+    let session = v["session_id"].as_str().or(v["session"].as_str()).expect("its session").to_string();
+    // It is still worked on, and has the rest of its money.
+    let mut c = p.command();
+    c.args(["-p", "go on", "--resume", &session, "--mode", "yolo", "--goal", "after it", "-C"]).arg(p.folder.path());
+    let out = c.output().expect("runs");
+    let body: Vec<String> = p
+        .gateway
+        .received_requests()
+        .await
+        .expect("kept")
+        .iter()
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert!(body.last().is_some_and(|b| b.contains("Budget left: 6.80 EUR.")), "{}", said(&out));
+}
+
+#[tokio::test]
 async fn a_goals_run_is_held_to_the_runs_own_cost_too() {
     let answers = vec![looks("a"), says("tried"), looks("b"), says("tried again")];
     let p = Place::new(prices(json!({"qwen": one()})), answers).await;

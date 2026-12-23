@@ -42,8 +42,8 @@ session, this project or all time:
 - the totals as one line (turns, time, tokens a second with its median and 95th percentile, the first token, tokens);
 - the time of each of the last 40 turns, split into the model, the calls and the wait for you;
 - the speed of each of those turns (a turn that measured none is a gap, not zero);
-- the cost of each of the eight dearest sessions: "not known" where a model it used has no price ([costs.md](costs.md): you
-  write them), never zero;
+- the cost of each of the eight dearest sessions: "not known" where none of its turns has one ([costs.md](costs.md): you
+  write the prices), never zero; a turn that asked a model with no price adds nothing to its session's;
 - the six slowest tools by total time and their calls.
 
 The session works them out when the view is shown and when a turn ends while it is shown, from the session store, and

@@ -464,6 +464,8 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
     let mut unfinished: Option<String> = None;
     // A limit in money ended the last turn.
     let mut cost_ended = false;
+    // The last turn as it is kept: what is asked after it (the goal's last check) is put on it too.
+    let mut kept = None;
     let mut blocked = false;
     // The run's time, said with what it used.
     let began = std::time::Instant::now();
@@ -501,8 +503,10 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
             let request = crate::session::end_turn(&store, &p.session, ended);
             let tokens = result.as_ref().map(|o| o.usage).unwrap_or_default();
             let mut used = crate::session::usage_kept(&tokens, started.elapsed(), &model);
-            crate::session::keep_cost(&p, &mut used);
+            ca_llm::metrics::take(&p.session).put(&mut used);
+            let cost = crate::session::keep_cost(&p, &mut used);
             crate::session::keep_usage(&store, &p.session, request, &used);
+            kept = Some((request, used, cost));
         }
         // A turn that failed leaves its refusals with the agent; its sub-agents' are the crew's.
         let mut more = match &result {
@@ -532,6 +536,17 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
             }
             _ => break,
         }
+    }
+    let after = meter.take_turn();
+    if after != Default::default()
+        && let Some((request, mut used, cost)) = kept
+        && let Ok(store) = p.store.lock()
+    {
+        for field in ["cost", "currency", "cost_approx"] {
+            used.as_object_mut().map(|o| o.remove(field));
+        }
+        cost.and(after).put(&mut used, &meter.currency());
+        crate::session::keep_usage(&store, &p.session, request, &used);
     }
     // A goal met by its check is done, whatever its last turn's words were.
     // A goal met is done, whatever its last turn's words were; one the agent could not carry on (stuck) is not a run

@@ -22,10 +22,12 @@ pub struct Totals {
     pub completion: u64,
     /// What the turns whose cost is known came to, exact; none where none is, or where they are in two currencies.
     pub cost: Option<Money>,
-    /// The currency's label of `cost` (none: a session from before it was kept).
+    /// The currency's label of `cost`.
     pub currency: Option<String>,
     /// Some of `cost` is an estimate.
     pub cost_approx: bool,
+    /// The turns `cost` is the sum of: fewer than all where a model had no price.
+    pub costed: u64,
     /// Costs in two currencies came: they have no sum.
     pub mixed: bool,
     /// Turns whose calls measured their speed, and their sums.
@@ -55,7 +57,9 @@ impl Totals {
         self.think_tokens += n("think_tokens");
         self.retries += n("retries");
         if let Some(c) = u["cost"].as_f64().and_then(Money::of_f64) {
-            let currency = u["currency"].as_str().map(str::to_string);
+            self.costed += 1;
+            // One kept with no label is in the label there is without one.
+            let currency = Some(u["currency"].as_str().unwrap_or(ca_llm::money::CURRENCY).to_string());
             self.mixed |= self.cost.is_some() && self.currency != currency;
             self.cost = (!self.mixed).then(|| self.cost.unwrap_or_default().plus(c));
             self.cost_approx |= u["cost_approx"] == true;
@@ -128,11 +132,16 @@ impl Totals {
         v
     }
 
-    /// The cost in words, where it is known.
+    /// The cost in words, where it is known, with how many of the turns it is of where that is not all.
     pub fn cost_words(&self) -> Option<String> {
         let about = if self.cost_approx { "about " } else { "" };
         let currency = self.currency.as_deref().unwrap_or(ca_llm::money::CURRENCY);
-        self.cost.map(|c| format!("{about}{}", c.words(currency)))
+        let of = if self.costed < self.turns {
+            format!(" for {} of {} turns", self.costed, self.turns)
+        } else {
+            String::new()
+        };
+        self.cost.map(|c| format!("{about}{}{of}", c.words(currency)))
     }
 }
 
@@ -605,13 +614,19 @@ mod tests {
         // A turn whose cost is not known takes nothing from what is.
         t.add(&json!({"prompt": 5}));
         assert_eq!((&t.to_json()["cost"], &t.to_json()["currency"]), (&json!(0.3), &json!("EUR")));
-        assert_eq!(t.cost_words().as_deref(), Some("0.30 EUR"));
+        // Nor is the sum said as if it were all of them.
+        assert_eq!(t.cost_words().as_deref(), Some("0.30 EUR for 2 of 3 turns"));
         t.add(&json!({"cost": 0.05, "currency": "EUR", "cost_approx": true}));
-        assert_eq!(t.cost_words().as_deref(), Some("about 0.35 EUR"));
+        assert_eq!(t.cost_words().as_deref(), Some("about 0.35 EUR for 3 of 4 turns"));
         for currency in ["$", "EUR"] {
             t.add(&json!({"cost": 1, "currency": currency}));
             assert_eq!((t.cost, t.to_json().get("currency")), (None, None), "two currencies have no sum");
         }
+        // No label is the label there is without one.
+        let mut t = Totals::default();
+        t.add(&json!({"cost": 1}));
+        t.add(&json!({"cost": 1, "currency": "$"}));
+        assert_eq!(t.cost_words().as_deref(), Some("$2.00"));
     }
 
     #[test]
