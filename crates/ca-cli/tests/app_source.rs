@@ -8,7 +8,8 @@ use std::process::Command;
 const FAKE: &str = r#"#!/bin/sh
 [ "$1" = "--acp" ] || exit 2
 log=./acp.log
-env | grep -c -i -e KEY -e TOKEN > ./acp.env
+# The names alone: a temporary folder in a value may hold "key" by chance.
+env | sed "s/=.*//" | grep -c -i -e KEY -e TOKEN > ./acp.env
 up() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":%s}}\n' "$1"; }
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$log"

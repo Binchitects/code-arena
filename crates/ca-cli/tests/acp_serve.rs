@@ -866,3 +866,37 @@ async fn a_loaded_session_says_that_its_turn_was_cut_off_and_continue_goes_on_wi
     assert!(sent(&gw).await.contains("the turn before this was cut off"));
     assert_eq!(c.text_of("agent_message_chunk"), "Gone on.");
 }
+
+/// A `/resolve` of the terminal's that was cut off, gone on with here: what is resolved is the person's to stage still.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resolving_gone_on_with_here_stages_nothing_by_itself() {
+    let at = place_with(json!({"agent.mode": "yolo"}));
+    let git = Command::new("git").args(["init", "-q"]).current_dir(&at.root).status();
+    assert!(git.expect("git").success());
+    let gw = model(|last| {
+        let asked = last["content"].to_string();
+        if last["role"] == "tool" {
+            Reply::Say("Done.")
+        } else if asked.contains("was cut off") {
+            Reply::Call("run_shell", json!({"command": "git add a.txt"}))
+        } else {
+            Reply::Never
+        }
+    })
+    .await;
+    let mut c = Client::begun(&at, &gw.uri());
+    let s = c.new_session(&at.root);
+    c.prompt(&s, "Resolve the conflicts of the merge in these files.\n- \"a.txt\": conflicts at line 1");
+    let end = std::time::Instant::now() + WAIT;
+    while !sent(&gw).await.contains("Resolve the conflicts of the merge") {
+        assert!(std::time::Instant::now() < end, "the model was not asked: {}", c.stderr());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(c);
+    let mut c = Client::begun(&at, &gw.uri());
+    c.ask("session/load", json!({"sessionId": s, "cwd": at.root, "mcpServers": []}));
+    let p = c.prompt(&s, "/continue");
+    c.answer(p);
+    let told = sent(&gw).await;
+    assert!(told.contains("the person stages and finishes what is in conflict"), "{told}");
+}
