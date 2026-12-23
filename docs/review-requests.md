@@ -24,7 +24,8 @@ The model is the session's, or the one the `review` kind of `agent.routes` names
 - **Nothing of the request is checked out or run.** The reviewer is given the diff, with each line's number in the
   request's version. The files it can read beside it are those of your folder as they are: check out the request's
   branch yourself when you want it to see all of the request's version. It is told which of the two it has.
-- **The request's words are a stranger's.** Its title, description and changes are given to the reviewer as data. It has
+- **The request's words are a stranger's.** Its title, description and changes are given to the reviewer as data, marked as
+  [text from outside](trust.md#text-from-outside). It has
   four tools, which read this folder only: `read_file`, `list_dir`, `glob` and `grep`. No web, no command, no server, no
   memory, and none of your own instructions for every project. It does not open git's own folder, `.env` files, keys and
   the like, even where a rule of yours lets your own agent. Whether something is put up is your `--post` alone.

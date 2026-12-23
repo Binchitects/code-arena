@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use ca_agent::review::{self as engine, Finding, Review, rank};
-use ca_agent::reviewer::{Hear, Heard, passes};
+use ca_agent::reviewer::{Hear, Heard, passes_over};
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -189,6 +189,9 @@ async fn run(app: &mut App, args: Args, stop: &Stop) -> anyhow::Result<Done> {
         bail!("{} changes nothing that can be read as text: there is nothing to review", pull.url);
     }
     let mut crew = crate::session::reads::crew(app, &args.opts).await?;
+    // As in a session that such text came into: what the markers mean is told, and no older "always" lets a call out.
+    ca_agent::instructions::keep_outside_line(&mut crew.system, true);
+    crew.policy.outside_text();
     crew.system.push_str(STRANGERS);
     crew.system.push_str(if here { "the very commit it is at." } else { "another version." });
     crew.system.push_str(LINES);
@@ -211,7 +214,8 @@ async fn run(app: &mut App, args: Args, stop: &Stop) -> anyhow::Result<Done> {
     });
     let scope = format!("a {} into {}", forge.forge.request(), pull.base);
     let given = given(&pull, &diff);
-    let read = passes(&crew, 1, &hear, &scope, &given, || false).await.map_err(anyhow::Error::msg)?;
+    let of = engine::Changes { scope: &scope, diff: &given, outside: true };
+    let read = passes_over(&crew, 1, &hear, of, || false).await.map_err(anyhow::Error::msg)?;
     let known = secrets::Known::here(app);
     let (review, held) = tidied(read, &diff.files, &known);
     let (comments, on) = comments(&review, &diff.files);
