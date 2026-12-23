@@ -1,6 +1,6 @@
-//! The lines of `code-arena acp`: JSON-RPC 2.0, one message a line, each way. What comes in is read with a bound on a
-//! line's length and sorted into requests, notices and answers; what goes out is written by a thread of its own, so a
-//! client that reads slowly never holds a turn.
+//! The lines of `code-arena acp`, and of `code-arena mcp serve`: JSON-RPC 2.0, one message a line, each way. What comes
+//! in is read with a bound on a line's length and sorted into requests, notices and answers; what goes out is written
+//! by a thread of its own, so a client that reads slowly never holds a turn.
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -165,10 +165,20 @@ impl Out {
     /// Asks the client, and waits for its answer: its result, or null when it answers with an error or is gone. The
     /// question is forgotten when the wait is dropped: an answer that comes later is nobody's.
     pub async fn ask(&self, method: &str, params: Value) -> Value {
+        self.put(method, params, None).await
+    }
+
+    /// The same, and when the wait is dropped the client is told so with the notice `back`: what it shows its person
+    /// would else stay there, to be answered for nothing.
+    pub async fn ask_or_take_back(&self, method: &str, params: Value, back: &'static str) -> Value {
+        self.put(method, params, Some(back)).await
+    }
+
+    async fn put(&self, method: &str, params: Value, back: Option<&'static str>) -> Value {
         let n = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.asked().insert(n, tx);
-        let _forget = Forget { out: self, n };
+        let _forget = Forget { out: self, n, back };
         self.say(&json!({"jsonrpc": "2.0", "id": n, "method": method, "params": params}));
         rx.await.unwrap_or(Value::Null)
     }
@@ -191,11 +201,16 @@ impl Out {
 struct Forget<'a> {
     out: &'a Out,
     n: u64,
+    back: Option<&'static str>,
 }
 
 impl Drop for Forget<'_> {
     fn drop(&mut self) {
-        self.out.asked().remove(&self.n);
+        // One that was answered is not among those asked any more.
+        let waits = self.out.asked().remove(&self.n).is_some();
+        if let Some(back) = self.back.filter(|_| waits) {
+            self.out.notify(back, json!({"requestId": self.n, "reason": "No answer is waited for any more."}));
+        }
     }
 }
 
@@ -228,6 +243,11 @@ impl Reply {
         if let Some(id) = self.id.take() {
             self.out.say(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
         }
+    }
+
+    /// Nothing is answered: the client took its request back, and waits for no answer.
+    pub fn none(mut self) {
+        self.id = None;
     }
 
     pub fn error(mut self, code: i64, why: &str) {

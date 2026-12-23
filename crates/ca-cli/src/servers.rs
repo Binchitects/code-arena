@@ -595,7 +595,7 @@ fn own_spec(
             .flatten()
             .filter_map(|a| a.as_str().map(|s| expand(s).0))
             .collect();
-        let env = v
+        let env: Vec<(String, Option<String>)> = v
             .get("env")
             .and_then(Value::as_object)
             .into_iter()
@@ -608,6 +608,8 @@ fn own_spec(
                 }
                 None => (k.clone(), None),
             })
+            // Last, so that no entry takes it back.
+            .chain(crate::mcp_serve::mark())
             .collect();
         let cwd = v.get("cwd").and_then(Value::as_str).map(PathBuf::from);
         Spec::Stdio(StdioSpec { name: name.to_string(), command: cmd.into(), args, env, cwd })

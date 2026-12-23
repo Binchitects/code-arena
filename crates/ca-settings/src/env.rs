@@ -31,6 +31,7 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
         "a managed settings file, read only where the system's place (/etc/code-arena/managed-settings.json) has none",
     ),
     ("ProgramData", "where Windows keeps the managed settings file (CodeArena\\managed-settings.json)"),
+    (MCP_SERVED, "set by code-arena mcp serve for the MCP servers its tasks start: one that is it again takes no task"),
     (USAGE_LOG, "a file each request's counts are appended to, a JSON line each (never its words, never a key)"),
     ("ANTHROPIC_API_KEY", "Anthropic's key, for the provider anthropic; never printed"),
     ("OPENAI_API_KEY", "OpenAI's key, for the provider openai; never printed"),
@@ -61,6 +62,9 @@ pub const UPDATE_RELEASES: &str = "CODE_ARENA_UPDATE_RELEASES";
 pub const MEMDIAG: &str = "CODE_ARENA_MEMDIAG";
 pub const MEMDIAG_CMD: &str = "CODE_ARENA_MEMDIAG_CMD";
 pub const MEMDIAG_TRIM: &str = "CODE_ARENA_MEMDIAG_TRIM";
+
+/// The variable that marks what a task of `code-arena mcp serve` started.
+pub const MCP_SERVED: &str = "CODE_ARENA_MCP_SERVED";
 
 /// The variable that names the usage log.
 pub const USAGE_LOG: &str = "CODE_ARENA_USAGE_LOG";

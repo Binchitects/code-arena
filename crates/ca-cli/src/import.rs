@@ -45,7 +45,7 @@ const HARMLESS: &[&str] = &["files.associations"];
 const RUNS: &[&str] = &["codeArena.checkCommand"];
 
 /// MCP server names Code Arena keeps for its own.
-const RESERVED: &[&str] = &["arena", "core-intel", "context7"];
+pub const RESERVED: &[&str] = &["arena", "core-intel", "context7"];
 
 /// Where the editors keep their settings on this system: `%APPDATA%` on Windows, `~/Library/Application Support` on
 /// macOS, else `$XDG_CONFIG_HOME` or `~/.config` (the system's own config folder when `home` is the person's home).

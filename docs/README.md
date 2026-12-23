@@ -29,6 +29,8 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [arena-chats.md](arena-chats.md) | Chats kept with Arena: what is said when the web's side cannot be read whole, and how the model's view is kept valid |
 | [panels.md](panels.md) | Settings, Skills, Memory, Hooks, Plugins, Providers, MCP servers and Permissions in one view, in the browser and in VS Code |
 | [mcp-sign-in.md](mcp-sign-in.md) | Signing in to your own MCP servers: the commands, the settings, where it is kept, what is checked |
+| [trackers.md](trackers.md) | Jira and Linear through their makers' own MCP servers: `code-arena mcp add` |
+| [mcp-serve.md](mcp-serve.md) | `code-arena mcp serve`: another agent gives Code Arena tasks in a folder you name; what it can and cannot do |
 | [import-legacy.md](import-legacy.md) | Bringing the chats of the older .NET Code Arena over: the command, the offer, what comes across |
 
 ## Building on Code Arena
