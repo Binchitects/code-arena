@@ -73,19 +73,37 @@ fn bare(text: &str) -> String {
     text.chars().filter(char::is_ascii_alphanumeric).collect()
 }
 
+/// Whether the environment's `name` is one a secret goes by, and `value` may be it.
+fn is_secret(name: &str, value: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    let within =
+        ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY", "ACCESS_KEY", "PRIVATE_KEY", "CREDENTIAL"];
+    (within.iter().any(|w| n.contains(w)) || ["_KEY", "_PASS", "_PAT"].iter().any(|w| n.ends_with(w)))
+        // The name of a file that keeps one is no secret; a key may begin with a `/` as well.
+        && !(std::path::Path::new(value).is_absolute() && std::path::Path::new(value).exists())
+        // Nor is a plain word, which a review may well say.
+        && (value.len() >= 16 || !value.chars().all(|c| c.is_ascii_lowercase()))
+}
+
 /// The secrets this process was given, in each of the ways they are looked for.
 #[derive(Default)]
-pub struct Known(Vec<String>);
+pub struct Known {
+    /// As they are.
+    whole: Vec<String>,
+    /// By their letters and digits alone, and turned round or encoded.
+    bare: Vec<String>,
+}
 
 impl Known {
     pub fn of(values: impl IntoIterator<Item = String>) -> Known {
-        let mut all = Vec::new();
+        let (mut whole, mut all) = (Vec::new(), Vec::new());
         for v in values {
             let v = v.trim();
             // Shorter ones are words that stand in many a text.
             if v.len() < 8 {
                 continue;
             }
+            whole.push(v.to_string());
             let hex: String = v.bytes().map(|b| format!("{b:02x}")).collect();
             for way in [
                 v.to_string(),
@@ -99,26 +117,16 @@ impl Known {
                 }
             }
         }
-        Known(all)
+        Known { whole, bare: all }
     }
 
     /// Those of the person's connection, and what the environment calls by such a name.
     pub fn here(app: &crate::app::App) -> Known {
         let c = &app.connection;
         let keys = c.api_key.iter().chain(c.providers.values().filter_map(|p| p.api_key.as_ref()));
-        let named = |n: &str| {
-            let n = n.to_ascii_uppercase();
-            ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY", "ACCESS_KEY", "PRIVATE_KEY", "CREDENTIAL"]
-                .iter()
-                .any(|w| n.contains(w))
-        };
         let env = std::env::vars_os()
             .filter_map(|(n, v)| Some((n.into_string().ok()?, v.into_string().ok()?)))
-            .filter(|(n, _)| named(n))
-            // The name of a file that keeps one is no secret.
-            .filter(|(_, v)| !std::path::Path::new(v).is_absolute())
-            // Nor is a plain word, which a review may well say.
-            .filter(|(_, v)| v.len() >= 16 || !v.chars().all(|c| c.is_ascii_lowercase()))
+            .filter(|(n, v)| is_secret(n, v))
             .map(|(_, v)| v);
         Known::of(keys.map(|k| k.expose().to_string()).chain(env))
     }
@@ -126,8 +134,10 @@ impl Known {
     /// What `text` holds that must not be shown, said without it.
     pub fn found(&self, text: &str) -> Option<&'static str> {
         shape(text).or_else(|| {
-            let text = bare(text);
-            self.0.iter().any(|k| text.contains(k.as_str())).then_some("a key or a token of this run's own")
+            let close = bare(text);
+            let held = self.whole.iter().any(|k| text.contains(k.as_str()))
+                || self.bare.iter().any(|k| close.contains(k.as_str()));
+            held.then_some("a key or a token of this run's own")
         })
     }
 }
@@ -187,12 +197,37 @@ mod tests {
     }
 
     #[test]
+    fn what_the_environment_calls_a_secret_is_one_unless_it_names_a_file_or_is_a_word() {
+        let here = std::env::current_dir().expect("folder").display().to_string();
+        for (name, value) in [
+            ("X_SECRET_ACCESS_KEY", "/k3yTh4tBeginsWithASlash/x"),
+            ("DEPLOY_KEY", "a1b2c3d4"),
+            ("db_pass", "Hunter-22"),
+            ("GH_PAT", "0123456789abcdef"),
+        ] {
+            assert!(is_secret(name, value), "{name}");
+        }
+        for (name, value) in [
+            ("SIGN_IN_TOKEN_FILE", here.as_str()),
+            ("TOKENIZERS", "false"),
+            ("KEYBOARD", "de-1x"),
+            ("PATH", "/a1b2c3d4"),
+        ] {
+            assert!(!is_secret(name, value), "{name}");
+        }
+    }
+
+    #[test]
     fn a_value_of_this_runs_own_is_seen_in_other_dress() {
         let k = Known::of(["hunter-Two_99x".to_string(), "short".to_string(), String::new()]);
         for text in ["hunter-Two_99x", "h u n t e r - T w o _ 9 9 x", "x99_owT-retnuh", "aHVudGVyLVR3b185OXg="] {
             assert!(k.found(&format!("Look: {text}")).is_some(), "{text}");
         }
         assert_eq!(k.found("a short hunter"), None);
+        // Of few letters and digits, or none of this alphabet: as it is, at least.
+        let odd = Known::of(["p@ss-w!rd".to_string(), "пароль-тайна".to_string()]);
+        assert!(odd.found("it is p@ss-w!rd.").is_some() && odd.found("it is пароль-тайна.").is_some());
+        assert_eq!(odd.found("pss wrd"), None);
         assert_eq!(Known::default().found("anything"), None);
     }
 }
