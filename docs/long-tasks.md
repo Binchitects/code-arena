@@ -124,6 +124,7 @@ the rest of the turn.
 | The turn ended with work left (a run with persistence off): sent back 5 times and no tool call; an answer still cut after 40 carries; the repeat guard ended the turn; a goal stuck | `unfinished` | 5 |
 | The model wrote `BLOCKED:` and what blocks it, or left only plan steps marked blocked (where nobody answers: twice, questioned between) | `blocked` | 5 |
 | A call needs a decision nobody can give | `needs_decision` | 3 |
+| The session could not be saved (with `--keep-going`, only for a cause that will not pass) | `unsaved` | 6 |
 | `--max-turns` or `--max-seconds` | `max_turns`, `max_seconds` | 4 |
 | `--max-cost`, or a goal's `--cost` with the goal not met | `max_cost` | 4 |
 | A run with `--keep-going` whose program died four times, or whose session somebody took up after it died | `crashed` | 1 |
