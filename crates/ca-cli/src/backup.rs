@@ -1,0 +1,452 @@
+//! `code-arena backup` and `restore`: the settings and data folders in one zip file, the session store as a
+//! consistent copy of it. Keys and tokens are left out unless `--with-secrets` asks for them. A restore moves what it
+//! replaces into a `before-restore-*` folder, and removes nothing.
+
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::{Context as _, bail};
+use serde_json::{Value, json};
+use zip::write::SimpleFileOptions;
+
+use crate::app::App;
+
+/// The archive's layout, as its manifest says it.
+const FORMAT: u64 = 1;
+const MANIFEST: &str = "manifest.json";
+const STORE: &str = "data/sessions.db";
+
+/// What of the data folder is the person's: the rest (logs, caches, downloads, browser profiles) is made again.
+const DATA: &[&str] = &[
+    "results",
+    "undo",
+    "memory",
+    "history",
+    "sessions",
+    "jobs",
+    "ide",
+    "ide-backups",
+    "ide.json",
+    "workspaces",
+    "recent-folders.json",
+    "plugins",
+    "trust.json",
+    "trusted-hooks",
+    "trusted-plugins",
+    "arena-projects.json",
+    "skills-usage.json",
+];
+
+/// What of the settings folder is Code Arena's own, not the person's.
+const NOT_CONFIG: &[&str] = &["builtin-skills", "plugin-skills"];
+
+/// The file that holds keys, in the settings folder.
+const KEYS: &str = "credentials.json";
+
+/// What stands where a key or token was left out.
+const LEFT_OUT: &str = "(left out of the backup)";
+
+/// Whether a value of this name is a key or a token.
+fn names_a_secret(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["token", "apikey", "api_key", "api-key", "secret", "password", "authorization"].iter().any(|w| name.contains(w))
+}
+
+/// Takes the keys and tokens written out in a settings file (`env` and `headers` of a server, the push address, any
+/// value named as one). A `${NAME}` and the word `keyring` name where one is kept, and stay. Whether any was taken.
+fn take_secrets(value: &mut Value, all: bool) -> bool {
+    let mut taken = false;
+    match value {
+        Value::Object(map) => {
+            for (name, v) in map {
+                let all_below = all || name == "env" || name == "headers";
+                if name == "notify.push"
+                    && let Some(url) = v.get_mut("url")
+                {
+                    taken |= take_secrets(url, true);
+                }
+                if names_a_secret(name) && v.is_string() {
+                    taken |= take_secrets(v, true);
+                } else {
+                    taken |= take_secrets(v, all_below);
+                }
+            }
+        }
+        Value::Array(list) => {
+            for v in list {
+                taken |= take_secrets(v, all);
+            }
+        }
+        Value::String(s) if all && !s.is_empty() && !s.starts_with("${") && s != "keyring" && s != LEFT_OUT => {
+            *s = LEFT_OUT.into();
+            taken = true;
+        }
+        _ => {}
+    }
+    taken
+}
+
+/// Puts into a restored settings file the keys and tokens the file in its place has where they were left out.
+fn keep_secrets(restored: &mut Value, now: Option<&Value>) {
+    match restored {
+        Value::Object(map) => {
+            for (name, v) in map {
+                keep_secrets(v, now.and_then(|n| n.get(name)));
+            }
+        }
+        Value::Array(list) => {
+            for (i, v) in list.iter_mut().enumerate() {
+                keep_secrets(v, now.and_then(|n| n.get(i)));
+            }
+        }
+        Value::String(s) if s == LEFT_OUT => {
+            if let Some(Value::String(mine)) = now {
+                s.clone_from(mine);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The files under `at` (a file or a folder), with their names in the archive. Links are not followed.
+fn files(at: &Path, name: String, into: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
+    let Ok(meta) = std::fs::symlink_metadata(at) else { return Ok(()) };
+    if meta.is_file() {
+        into.push((name, at.to_path_buf()));
+    } else if meta.is_dir() {
+        for entry in std::fs::read_dir(at)? {
+            let entry = entry?;
+            let Some(part) = entry.file_name().to_str().map(str::to_string) else { continue };
+            files(&entry.path(), format!("{name}/{part}"), into)?;
+        }
+    }
+    Ok(())
+}
+
+fn private(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
+    options
+}
+
+fn stamp() -> String {
+    chrono::Local::now().format("%Y%m%d-%H%M%S").to_string()
+}
+
+/// What a backup or a restore did.
+pub struct Done {
+    pub files: usize,
+    /// Settings files with keys or tokens left out of them.
+    pub without: Vec<String>,
+}
+
+/// Writes the backup of `config` and `data` to `to`, which must not be there yet.
+pub fn backup(config: &Path, data: &Path, to: &Path, with_secrets: bool) -> anyhow::Result<Done> {
+    let to = std::path::absolute(to)?;
+    if to.exists() {
+        bail!("{} is there already: name another file", to.display());
+    }
+    if to.starts_with(config) || to.starts_with(data) {
+        bail!("a backup is not written inside the folders it backs up");
+    }
+    let mut list = Vec::new();
+    for name in DATA {
+        files(&data.join(name), format!("data/{name}"), &mut list)?;
+    }
+    for entry in std::fs::read_dir(config).into_iter().flatten() {
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+        if NOT_CONFIG.contains(&name.as_str()) || name.starts_with("before-restore-") || (name == KEYS && !with_secrets)
+        {
+            continue;
+        }
+        files(&entry.path(), format!("config/{name}"), &mut list)?;
+    }
+
+    let part = to.with_extension("part");
+    let snapshot = to.with_extension("db-part");
+    let done = (|| -> anyhow::Result<Done> {
+        let store = data.join("sessions.db");
+        if store.is_file() {
+            ca_session::snapshot_to(&store, &snapshot).context("the session store could not be copied")?;
+            list.insert(0, (STORE.to_string(), snapshot.clone()));
+        }
+        let mut o = std::fs::OpenOptions::new();
+        let out = private(o.write(true).create(true).truncate(true)).open(&part)?;
+        let mut zip = zip::ZipWriter::new(out);
+        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let mut done = Done { files: 0, without: Vec::new() };
+        for (name, path) in &list {
+            // One that went away since it was listed (swept by a program that runs) is not an error.
+            let mut from = match File::open(path) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e).with_context(|| path.display().to_string()),
+            };
+            let settings =
+                !with_secrets && name.strip_prefix("config/").is_some_and(|n| !n.contains('/') && n.ends_with(".json"));
+            let large = from.metadata()?.len() >= u64::from(u32::MAX) / 2;
+            if settings {
+                let mut text = String::new();
+                from.read_to_string(&mut text).with_context(|| path.display().to_string())?;
+                // One that is no JSON cannot be looked through, so it is not taken.
+                let Ok(mut value) = ca_settings::jsonc::parse(&text) else {
+                    done.without.push(name.clone());
+                    continue;
+                };
+                if take_secrets(&mut value, false) {
+                    done.without.push(name.clone());
+                    text = serde_json::to_string_pretty(&value)?;
+                }
+                zip.start_file(name.as_str(), options)?;
+                zip.write_all(text.as_bytes())?;
+            } else {
+                zip.start_file(name.as_str(), options.large_file(large))?;
+                std::io::copy(&mut from, &mut zip)?;
+            }
+            done.files += 1;
+        }
+        let manifest = json!({
+            "format": FORMAT,
+            "version": env!("CARGO_PKG_VERSION"),
+            "created": chrono::Local::now().to_rfc3339(),
+            "secrets": with_secrets,
+        });
+        zip.start_file(MANIFEST, options)?;
+        zip.write_all(manifest.to_string().as_bytes())?;
+        zip.finish()?.sync_all()?;
+        std::fs::rename(&part, &to)?;
+        Ok(done)
+    })();
+    let _ = std::fs::remove_file(&snapshot);
+    let _ = std::fs::remove_file(&part);
+    done
+}
+
+/// Where an archive's name goes: under one of the two folders, and nowhere else.
+fn place(name: &str, config: &Path, data: &Path) -> Option<(PathBuf, PathBuf)> {
+    let (root, rest) = match name.split_once('/')? {
+        ("config", rest) => (config, rest),
+        ("data", rest) => (data, rest),
+        _ => return None,
+    };
+    let rest = Path::new(rest);
+    (rest.components().all(|c| matches!(c, Component::Normal(_)))).then(|| (root.to_path_buf(), rest.to_path_buf()))
+}
+
+/// Puts the backup `from` in place of what `config` and `data` hold. What is replaced is moved into
+/// `before-restore-TIME` in the same folder. Files the backup does not have are left.
+pub fn restore(config: &Path, data: &Path, from: &Path) -> anyhow::Result<Done> {
+    let mut zip = zip::ZipArchive::new(File::open(from).with_context(|| from.display().to_string())?)
+        .context("this is no backup file")?;
+    let manifest: Value = {
+        let mut text = String::new();
+        zip.by_name(MANIFEST).context("this is no backup of Code Arena")?.read_to_string(&mut text)?;
+        serde_json::from_str(&text)?
+    };
+    if manifest["format"] != FORMAT {
+        bail!("this backup is of a newer Code Arena: update this one (code-arena update)");
+    }
+    // Every file is read through before anything is replaced: a damaged archive changes nothing.
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        let name = entry.name()?.into_owned();
+        if name != MANIFEST && !entry.is_dir() && place(&name, config, data).is_none() {
+            bail!("the backup names a file outside the folders: {name}");
+        }
+        std::io::copy(&mut entry, &mut std::io::sink()).with_context(|| format!("{name} in the backup"))?;
+    }
+    std::fs::create_dir_all(data)?;
+    std::fs::create_dir_all(config)?;
+    let store = data.join("sessions.db");
+    let Some(_alone) = ca_session::alone(&store) else {
+        bail!("Code Arena is running and has the session store open: close it, then restore");
+    };
+    let before = format!("before-restore-{}", stamp());
+    let keep = |root: &Path, rest: &Path| -> std::io::Result<()> {
+        let to = root.join(&before).join(rest);
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        match std::fs::rename(root.join(rest), to) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    };
+    // The store is opened where it was unpacked first: one of a newer version is refused before anything is replaced.
+    let staged = data.join("restore-part");
+    let _ = std::fs::remove_dir_all(&staged);
+    let has_store = zip.index_for_name(STORE).is_some();
+    if has_store {
+        std::fs::create_dir_all(&staged)?;
+        let mut o = std::fs::OpenOptions::new();
+        let mut out = private(o.write(true).create_new(true)).open(staged.join("sessions.db"))?;
+        std::io::copy(&mut zip.by_name(STORE)?, &mut out)?;
+        out.sync_all()?;
+        drop(ca_session::Store::open(&staged.join("sessions.db")).context("the backup's session store")?);
+    }
+    let mut done = Done { files: 0, without: Vec::new() };
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        let name = entry.name()?.into_owned();
+        let Some((root, rest)) = place(&name, config, data) else { continue };
+        if entry.is_dir() || name == STORE {
+            continue;
+        }
+        let to = root.join(&rest);
+        let now = std::fs::read_to_string(&to).ok();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes)?;
+        if name.starts_with("config/")
+            && name.ends_with(".json")
+            && let Ok(mut value) = serde_json::from_slice::<Value>(&bytes)
+            && String::from_utf8_lossy(&bytes).contains(LEFT_OUT)
+        {
+            let mine = now.as_deref().and_then(|t| ca_settings::jsonc::parse(t).ok());
+            keep_secrets(&mut value, mine.as_ref());
+            bytes = serde_json::to_vec_pretty(&value)?;
+            if String::from_utf8_lossy(&bytes).contains(LEFT_OUT) {
+                done.without.push(name.clone());
+            }
+        }
+        keep(&root, &rest)?;
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let part = to.with_file_name(format!("{}.part", to.file_name().unwrap_or_default().to_string_lossy()));
+        let mut o = std::fs::OpenOptions::new();
+        let mut out = private(o.write(true).create(true).truncate(true)).open(&part)?;
+        out.write_all(&bytes)?;
+        out.sync_all()?;
+        std::fs::rename(&part, &to)?;
+        done.files += 1;
+    }
+    if has_store {
+        // Its log with it: an old one beside the new store would be taken for its own.
+        for name in ["sessions.db-wal", "sessions.db-shm", "sessions.db"] {
+            keep(data, Path::new(name))?;
+        }
+        std::fs::rename(staged.join("sessions.db"), &store)?;
+        done.files += 1;
+    }
+    let _ = std::fs::remove_dir_all(&staged);
+    Ok(done)
+}
+
+pub fn backup_command(app: &App, to: Option<PathBuf>, with_secrets: bool) -> anyhow::Result<()> {
+    let to = to.unwrap_or_else(|| PathBuf::from(format!("code-arena-backup-{}.zip", stamp())));
+    let done = backup(&app.paths.config, &app.paths.data, &to, with_secrets)?;
+    println!("{} files backed up to {}", done.files, to.display());
+    if with_secrets {
+        println!("It holds your keys and tokens: keep it as you keep them.");
+    } else {
+        println!("Keys and tokens written in the settings were left out (--with-secrets takes them).");
+        for name in &done.without {
+            println!("  left out of or with: {name}");
+        }
+    }
+    println!(
+        "It holds your conversations, which may hold secrets. Sign-ins kept in the system's keyring are not in it."
+    );
+    Ok(())
+}
+
+pub fn restore_command(app: &App, from: &Path) -> anyhow::Result<()> {
+    let done = restore(&app.paths.config, &app.paths.data, from)?;
+    println!(
+        "{} files restored. What they replaced is in before-restore-* in the settings and data folders.",
+        done.files
+    );
+    for name in &done.without {
+        println!("  a key or token to fill in: {name}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(at: PathBuf, text: &str) {
+        std::fs::create_dir_all(at.parent().expect("parent")).expect("dirs");
+        std::fs::write(at, text).expect("write");
+    }
+
+    fn read(at: PathBuf) -> String {
+        std::fs::read_to_string(at).expect("read")
+    }
+
+    fn all_of(zip: &Path) -> String {
+        let mut z = zip::ZipArchive::new(File::open(zip).expect("open")).expect("zip");
+        let mut out = String::new();
+        for i in 0..z.len() {
+            let mut e = z.by_index(i).expect("entry");
+            let mut bytes = Vec::new();
+            e.read_to_end(&mut bytes).expect("read");
+            out.push_str(&e.name().expect("name"));
+            out.push_str(&String::from_utf8_lossy(&bytes));
+        }
+        out
+    }
+
+    #[test]
+    fn a_backup_leaves_secrets_out_and_restores_onto_what_is_there() {
+        let home = tempfile::tempdir().expect("dir");
+        let (config, data) = (home.path().join("config"), home.path().join("data"));
+        let settings = r#"{"agent.compactAt": 70, // mine
+            "mcpServers": {"x": {"url": "https://x", "headers": {"Authorization": "Bearer hunter2"}, "env": {"K": "${K}"}}}}"#;
+        put(config.join("settings.json"), settings);
+        put(config.join(KEYS), r#"{"key": "sk-topsecret"}"#);
+        put(data.join("memory/notes.md"), "remember");
+        put(data.join("logs/a.log"), "noise");
+        let store = data.join("sessions.db");
+        let id = {
+            let s = ca_session::Store::open(&store).expect("open");
+            s.create("/p", "m", "ask").expect("session")
+        };
+        let zip = home.path().join("b.zip");
+        let done = backup(&config, &data, &zip, false).expect("backup");
+        assert_eq!(done.without, ["config/settings.json"]);
+        let held = all_of(&zip);
+        assert!(!held.contains("hunter2") && !held.contains("sk-topsecret") && !held.contains("noise"), "{held}");
+        assert!(held.contains("${K}"));
+        assert!(backup(&config, &data, &zip, false).is_err(), "never written over");
+
+        // Changed since: the settings, the memory, the store.
+        put(config.join("settings.json"), &settings.replace("70", "50"));
+        put(data.join("memory/notes.md"), "forgot");
+        std::fs::remove_file(&store).expect("lose the store");
+        let open = ca_session::Store::open(&store).expect("open");
+        assert!(restore(&config, &data, &zip).is_err(), "not under a program that has it open");
+        drop(open);
+        let done = restore(&config, &data, &zip).expect("restore");
+        assert!(done.without.is_empty(), "{:?}", done.without);
+        let now = read(config.join("settings.json"));
+        assert!(now.contains("70") && now.contains("Bearer hunter2"), "{now}");
+        assert_eq!(read(config.join(KEYS)), r#"{"key": "sk-topsecret"}"#);
+        assert_eq!(read(data.join("memory/notes.md")), "remember");
+        assert!(ca_session::Store::open(&store).expect("open").summary(&id).is_ok());
+        let before = std::fs::read_dir(&data)
+            .expect("dir")
+            .filter_map(|e| e.ok())
+            .find(|e| e.file_name().to_string_lossy().starts_with("before-restore-"))
+            .expect("kept aside");
+        assert_eq!(read(before.path().join("memory/notes.md")), "forgot");
+        assert!(before.path().join("sessions.db").exists());
+
+        let with = home.path().join("c.zip");
+        backup(&config, &data, &with, true).expect("backup");
+        let held = all_of(&with);
+        assert!(held.contains("hunter2") && held.contains("sk-topsecret"));
+    }
+
+    #[test]
+    fn a_name_that_leaves_the_folders_is_refused() {
+        let (c, d) = (Path::new("/c"), Path::new("/d"));
+        for name in ["data/../x", "config//etc/passwd", "other/x", "data/a/../../x"] {
+            assert!(place(name, c, d).is_none(), "{name}");
+        }
+        assert_eq!(place("data/undo/a", c, d), Some((PathBuf::from("/d"), PathBuf::from("undo/a"))));
+    }
+}

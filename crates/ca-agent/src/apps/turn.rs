@@ -211,6 +211,7 @@ impl crate::Agent {
         events.step_end();
         self.streamed = Default::default();
         let _ = self.add(Message::assistant(answer.clone()), false);
+        self.saved()?;
         out.answer = answer;
         out.refused = std::mem::take(&mut self.refused);
         log_usage(self, kind, &out);

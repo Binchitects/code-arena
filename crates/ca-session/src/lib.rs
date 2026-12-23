@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 mod across;
 pub mod legacy;
 pub mod live;
+mod recover;
 mod spill;
 mod undo;
 pub use across::{Cost, Standing};
+pub use recover::{alone, heard, maintain, recovered, snapshot_to, snapshots};
 pub use spill::{SpillPolicy, SpillReport};
 pub use undo::{ACCEPTED, APART, Undo, UndoBefore, UndoChange, UndoCopy, UndoGiven, UndoPolicy, UndoReport, undo_file};
 
@@ -27,12 +29,33 @@ pub enum SessionError {
     NotFound(String),
     #[error("a kept result's file, {0}")]
     File(String),
+    #[error(
+        "the session store is a newer Code Arena's (its version is {found}, this one knows {known}): update this one \
+         (code-arena update). Its files are left as they are.",
+        known = SCHEMA
+    )]
+    Newer { found: i64 },
+}
+
+impl SessionError {
+    /// Whether what refused a write may be gone later (a full disk, another program's lock, a disk that does not
+    /// answer), so that the same write is worth asking again.
+    pub fn may_pass(&self) -> bool {
+        use ErrorCode::*;
+        match self {
+            SessionError::File(_) => true,
+            SessionError::Sql(rusqlite::Error::SqliteFailure(f, _)) => matches!(
+                f.code,
+                DiskFull | SystemIoFailure | CannotOpen | ReadOnly | DatabaseBusy | DatabaseLocked | OutOfMemory
+            ),
+            _ => false,
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, SessionError>;
 
-/// The schema's version. Before 1.0 a store of another version is not migrated: it is moved aside and a new one
-/// begun (the plan's "no backward compatibility before 1.0").
+/// The schema's version. An older store is upgraded; a newer one is refused (`SessionError::Newer`).
 const SCHEMA: i64 = 5;
 
 const CREATE: &str = r#"
@@ -510,6 +533,8 @@ pub enum Imported {
 
 pub struct Store {
     db: Connection,
+    /// Held while it is open, so that no salvage moves its files away (`recover`).
+    _lock: Option<std::fs::File>,
 }
 
 fn now() -> i64 {
@@ -517,13 +542,44 @@ fn now() -> i64 {
 }
 
 impl Store {
+    /// Opens the store, making or upgrading it. A damaged one that no other program has open is salvaged first
+    /// (`recover`), and [`recovered`] then says what came of it. One of a newer version is refused and left alone.
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
+        recover::finish(path);
+        let lock = recover::shared(path);
+        let opened = Self::begin(path);
+        let salvage = match &opened {
+            Ok(_) => recover::marked(path),
+            Err(e) => recover::damaged(e),
+        };
+        if !salvage {
+            return opened.map(|db| Self { db, _lock: lock });
+        }
+        // Closed and let go: a salvage needs the files to itself.
+        let failed = opened.err();
+        drop(lock);
+        let done = recover::salvage(path)?;
+        let lock = recover::shared(path);
+        match failed {
+            Some(e) if !done => Err(e),
+            _ => Ok(Self { db: Self::begin(path)?, _lock: lock }),
+        }
+    }
+
+    /// The connection to the store at `path`, its schema made current.
+    fn begin(path: &Path) -> Result<Connection> {
         let db = Connection::open(path)?;
         // Before all else: another process may be opening the store at the same time.
         db.busy_timeout(BUSY_WAIT)?;
+        let read = |db: &Connection| -> Result<i64> { Ok(db.pragma_query_value(None, "user_version", |r| r.get(0))?) };
+        // Before anything that writes: a store of a newer version is not touched.
+        let version = retried(|| read(&db))?;
+        if !(0..=SCHEMA).contains(&version) {
+            return Err(SessionError::Newer { found: version });
+        }
         retried(|| Ok(db.pragma_update(None, "journal_mode", "WAL")?))?;
         // A commit is on the disk when it is done: a power cut takes back no message, result or undo row whose edits
         // and commands have happened. The last two matter on macOS, where a plain fsync stops at the drive's cache.
@@ -531,9 +587,15 @@ impl Store {
         db.pragma_update(None, "fullfsync", "ON")?;
         db.pragma_update(None, "checkpoint_fullfsync", "ON")?;
         db.pragma_update(None, "foreign_keys", "ON")?;
-        let read = |db: &Connection| -> Result<i64> { Ok(db.pragma_query_value(None, "user_version", |r| r.get(0))?) };
-        let version = retried(|| read(&db))?;
-        if (0..SCHEMA).contains(&version) {
+        if version < SCHEMA {
+            // A snapshot of it as it was. The upgrade is one transaction and goes on without one.
+            if version > 0 {
+                let dir = recover::snapshots(path);
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                if private_folder(&dir).is_ok() {
+                    let _ = recover::copy_into(&db, &dir.join(format!("{name}-before-v{SCHEMA}.db")));
+                }
+            }
             // Read again with the write lock: another process may have made or upgraded it meanwhile.
             writing(&db, |db| {
                 let version = read(db)?;
@@ -555,15 +617,9 @@ impl Store {
                 }
                 Ok(db.pragma_update(None, "user_version", SCHEMA)?)
             })?;
-        } else if version != SCHEMA {
-            drop(db);
-            let aside = path.with_extension(format!("v{version}.db"));
-            std::fs::rename(path, &aside)
-                .map_err(|e| SessionError::Sql(rusqlite::Error::InvalidPath(aside.join(e.to_string()))))?;
-            return Self::open(path);
         }
         add_missing(&db)?;
-        Ok(Self { db })
+        Ok(db)
     }
 
     /// The file it is kept in; none for one in memory.
@@ -575,7 +631,15 @@ impl Store {
         let db = Connection::open_in_memory()?;
         db.execute_batch(CREATE)?;
         add_missing(&db)?;
-        Ok(Self { db })
+        Ok(Self { db, _lock: None })
+    }
+
+    /// For tests: a store that takes no more data, as on a full disk, or takes it again.
+    #[doc(hidden)]
+    pub fn set_full(&self, full: bool) -> Result<()> {
+        let most: i64 = if full { 1 } else { 1_073_741_823 };
+        self.db.query_row(&format!("PRAGMA max_page_count = {most}"), [], |_| Ok(()))?;
+        Ok(())
     }
 
     /// An old session (the .NET Code Arena's) written as a session of this store, in one transaction, with its own
@@ -703,7 +767,13 @@ impl Store {
 
     /// A write, alone in its transaction (see `writing`).
     fn write<T>(&self, f: impl FnMut(&Connection) -> Result<T>) -> Result<T> {
-        writing(&self.db, f)
+        let done = writing(&self.db, f);
+        if done.as_ref().is_err_and(recover::damaged)
+            && let Some(file) = self.file()
+        {
+            recover::mark_damaged(&file);
+        }
+        done
     }
 
     /// One statement that writes; the rows it changed.
@@ -1697,6 +1767,24 @@ mod tests {
         s.append(id, &a, false).expect("call");
         s.append(id, &Message::tool(format!("c{n}"), "result"), false).expect("result");
         s.append(id, &Message::assistant(format!("answer {n}")), false).expect("answer");
+    }
+
+    #[test]
+    fn a_store_of_a_newer_version_is_refused_and_left_where_it_is() {
+        let d = tempfile::tempdir().expect("dir");
+        let path = d.path().join("sessions.db");
+        // The newer program has it open, its last commit still in the WAL.
+        let newer = Connection::open(&path).expect("open");
+        newer.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(())).expect("wal");
+        newer
+            .execute_batch("CREATE TABLE later (x); INSERT INTO later VALUES (1); PRAGMA user_version = 99;")
+            .expect("write");
+        let e = Store::open(&path).err().expect("refused");
+        assert!(matches!(e, SessionError::Newer { found: 99 }), "{e}");
+        assert!(path.exists() && d.path().join("sessions.db-wal").exists());
+        assert!(!d.path().join("sessions.v99.db").exists());
+        let kept: i64 = newer.query_row("SELECT COUNT(*) FROM later", [], |r| r.get(0)).expect("read");
+        assert_eq!(kept, 1);
     }
 
     #[test]

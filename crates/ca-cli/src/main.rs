@@ -4,6 +4,7 @@ mod account;
 mod acp_serve;
 mod app;
 mod automation;
+mod backup;
 mod bench;
 mod browser_open;
 mod chat;
@@ -312,6 +313,18 @@ enum Command {
         #[arg(long, value_name = "ID", conflicts_with_all = ["words", "json", "state", "here", "limit"])]
         open: Option<String>,
     },
+    /// The settings and data folders in one file (sessions, memory, schedules, undo copies, settings), to restore
+    /// after a lost disk or on another machine. Keys and tokens are left out unless --with-secrets.
+    Backup {
+        /// The file to write (code-arena-backup-DATE-TIME.zip here when not given).
+        file: Option<PathBuf>,
+        /// Take the keys and tokens too.
+        #[arg(long)]
+        with_secrets: bool,
+    },
+    /// Put a backup's files back. What they replace is moved to before-restore-* folders, not removed. Close every
+    /// other Code Arena first.
+    Restore { file: PathBuf },
     /// A session to read or share: export --markdown | --html [--session ID] [--out FILE] [--force]. It may hold
     /// secrets: look before sharing it. As JSON lines for a benchmark or a viewer: export --trajectory [--session ID] [--out FILE]
     /// [--spill DIR] (-C FOLDER goes before `export`; the whole output of every tool result the model saw cut goes in DIR, named in its line).
@@ -670,6 +683,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             overview::command(&app, &args)
         }
         Some(Command::Worktrees { args }) => worktrees::command(&app, &args),
+        Some(Command::Backup { file, with_secrets }) => backup::backup_command(&app, file, with_secrets).map(|()| 0),
+        Some(Command::Restore { file }) => backup::restore_command(&app, &file).map(|()| 0),
         Some(Command::Export { args }) => export::command(&app, cli_common.cwd.as_deref(), &args),
         Some(Command::Schedule { args }) => {
             let cwd = std::env::current_dir()?;

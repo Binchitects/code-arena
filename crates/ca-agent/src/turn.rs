@@ -61,6 +61,9 @@ const SHARED_WAITS: u32 = 3;
 /// What the model is told of a call the person said no to (a session read back knows such a call by it).
 pub const SAID_NO: &str = "The person said no to this call";
 
+/// What a call that was not run is answered with when the session could not be saved.
+const NOT_SAVED: &str = "Not run: the session could not be saved.";
+
 /// What the model is told of a call that never gave a result: its turn was stopped, or Code Arena closed, while it
 /// ran or waited for the person.
 pub const NOT_ENDED: &str = "This call did not end: the turn was stopped, or Code Arena closed, before it gave a result. It may not have run, or may have run only in part: check before relying on it.";
@@ -269,6 +272,8 @@ pub enum TurnError {
     Cut(String),
     /// The provider's app that is the session's source could not give the turn (`crate::apps`).
     App(String),
+    /// A message could not be saved in the session: the turn stopped before anything more was run.
+    Unsaved(String),
 }
 
 impl std::fmt::Display for TurnError {
@@ -276,6 +281,10 @@ impl std::fmt::Display for TurnError {
         match self {
             TurnError::Llm(e) => write!(f, "{e}"),
             TurnError::Blocked(why) | TurnError::App(why) => write!(f, "{why}"),
+            TurnError::Unsaved(why) => write!(
+                f,
+                "the session could not be saved ({why}): the turn stopped before anything more was run. What was not saved is held, and written first when it can be while Code Arena stays open."
+            ),
             TurnError::Cut(name) => write!(
                 f,
                 "the model's {name} call was cut off at the limit of one answer twice in the same place: the turn ends here (ask for the work in smaller parts)"
@@ -527,6 +536,14 @@ fn listed_names(arguments: &str) -> Vec<String> {
 }
 
 /// Keeps each message as it is added, before the turn goes on.
+/// What a recorder holds that it could not save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsaved {
+    pub why: String,
+    /// Whether the same write may pass later (a full disk, another program's lock).
+    pub may_pass: bool,
+}
+
 pub trait Recorder: Send {
     /// `begins_turn`: the person's own message, which starts a turn. Gives its place in the session.
     fn record(&mut self, message: &Message, begins_turn: bool) -> Option<i64>;
@@ -534,6 +551,10 @@ pub trait Recorder: Send {
     fn compacted(&mut self, _summary: &str, _kept: usize) {}
     /// The answer being written, as it stands (every two seconds while it comes); its message replaces it.
     fn draft(&mut self, _text: &str, _reasoning: &str) {}
+    /// Tries again to save what it holds unsaved: none when nothing is left.
+    fn unsaved(&mut self) -> Option<Unsaved> {
+        None
+    }
     /// The session of the provider's app that is the chat's source (`crate::apps`), to go on with: kept with the
     /// turn's message.
     fn app_session(&mut self, _app: &str, _id: &str) {}
@@ -714,6 +735,7 @@ impl Agent {
         let pictures = !attached.images.is_empty();
         asked.images = attached.images;
         let seq = self.add(asked, true).unwrap_or(self.history.len() as i64);
+        self.saved()?;
         // A model that names a provider's app: the turn is the app's (its tools, its loop), its asks the session's.
         if of_app {
             if pictures {
@@ -825,6 +847,7 @@ impl Agent {
             let mut first = Message::assistant("");
             first.tool_calls.clone_from(&calls);
             self.add(first, false);
+            self.saved()?;
             out.tool_calls += calls.len();
             let ran = self.run_calls(&calls, events, &mut out).await;
             // One a hook stopped is not the model's to load later.
@@ -838,6 +861,7 @@ impl Agent {
             }
         }
         loop {
+            self.saved()?;
             // A turn on a goal takes no more steps than its budget has left: it ends here, and the goal says so.
             if self.step_budget.is_some_and(|b| out.steps >= b) {
                 events.notice("The goal's steps are used: the turn ends here.");
@@ -1114,6 +1138,13 @@ impl Agent {
             self.streamed = Streamed::default();
             let answer_at = self.history.len();
             self.add(c.message, false);
+            // Its calls are answered as not run: they stay whole in the history.
+            if let Err(e) = self.saved() {
+                for call in &calls {
+                    self.add(Message::tool(call.id.clone(), NOT_SAVED), false);
+                }
+                return Err(e);
+            }
             let cut_call = !calls.is_empty() && matches!(finish, Finish::Length | Finish::Dropped);
             if !cut_call {
                 last_cut = None;
@@ -2881,6 +2912,13 @@ impl Agent {
         let schemas = self.schemas();
         let mut i = 0;
         while i < calls.len() {
+            // A result that could not be saved: no tool runs after it.
+            if self.unsaved().is_some() {
+                for call in &calls[i..] {
+                    self.push_result(call, Output::error(NOT_SAVED), "", None);
+                }
+                break;
+            }
             // The mode may have changed since the step began: each call is decided by the mode as it is now.
             self.sync_planning();
             if calls[i].name == LOAD_TOOLS {
@@ -3376,6 +3414,19 @@ impl Agent {
             words = cut;
         }
         words
+    }
+
+    /// What the session still has not saved, tried once more.
+    pub fn unsaved(&mut self) -> Option<Unsaved> {
+        self.recorder.as_mut().and_then(|r| r.unsaved())
+    }
+
+    /// Nothing is run, and nothing more asked of the model, past a message the session could not save.
+    pub(crate) fn saved(&mut self) -> Result<(), TurnError> {
+        match self.unsaved() {
+            Some(u) => Err(TurnError::Unsaved(u.why)),
+            None => Ok(()),
+        }
     }
 
     pub(crate) fn add(&mut self, m: Message, begins_turn: bool) -> Option<i64> {
@@ -5739,6 +5790,39 @@ mod tests {
         // One line cut at that room is kept as it is, and it is not asked again.
         let (notes, asked) = second_reading(vec![say("Step 1 has no", "length")], true).await;
         assert_eq!((notes.as_str(), asked.len()), ("Step 1 has no", 1));
+    }
+
+    /// A store that takes `room` messages and holds the rest, as on a disk that fills.
+    struct Fills(usize, usize);
+    impl Recorder for Fills {
+        fn record(&mut self, _m: &Message, _begins_turn: bool) -> Option<i64> {
+            self.1 += 1;
+            (self.1 <= self.0).then_some(self.1 as i64 - 1)
+        }
+        fn unsaved(&mut self) -> Option<Unsaved> {
+            (self.1 > self.0).then(|| Unsaved { why: "the disk is full".into(), may_pass: true })
+        }
+    }
+
+    #[tokio::test]
+    async fn no_tool_runs_past_a_message_that_could_not_be_saved() {
+        let write = |f: &str| format!(r#"{{"path":"{f}","content":"x"}}"#);
+        let two = || {
+            let one = |i: usize, f: &str| serde_json::json!({"index": i, "id": format!("c{i}"), "function": {"name": "write_file", "arguments": write(f)}});
+            let event = serde_json::json!({"choices": [{"delta": {"tool_calls": [one(0, "a.txt"), one(1, "b.txt")]}, "finish_reason": "tool_calls"}]});
+            format!("data: {event}\n\ndata: [DONE]\n\n")
+        };
+        // Room for none, for the request alone, for it and the answer with its calls, then for one result too.
+        for (room, asked, ran) in [(0, 0, 0), (1, 1, 0), (2, 1, 1), (3, 1, 1)] {
+            let (_s, mut a, d, seen) = agent(vec![two(), say("Done.", "stop")], Mode::Yolo).await;
+            a.recorder = Some(Box::new(Fills(room, 0)));
+            let e = a.turn("write both", &mut Quiet).await.expect_err("stopped");
+            assert!(matches!(e, TurnError::Unsaved(_)), "{e}");
+            assert_eq!(seen.lock().expect("lock").len(), asked, "room {room}: requests to the model");
+            // With room for two, the first call ran before its result found the disk full.
+            let wrote = ["a.txt", "b.txt"].iter().filter(|f| d.path().join(f).exists()).count();
+            assert_eq!(wrote, if room == 3 { 2 } else { ran }, "room {room}");
+        }
     }
 
     /// A recorder that keeps what it is given, in order.
