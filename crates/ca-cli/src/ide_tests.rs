@@ -393,9 +393,16 @@ fn kill(pid: Option<u32>) {
     if let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()) {
         let _ = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGKILL);
     }
-    // Elsewhere the program itself ends as its handle is let go.
-    #[cfg(not(unix))]
-    let _ = pid;
+    // Windows has no groups to signal: the program is still there, so what it started is found from it.
+    #[cfg(windows)]
+    if let Some(pid) = pid {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 #[cfg(test)]

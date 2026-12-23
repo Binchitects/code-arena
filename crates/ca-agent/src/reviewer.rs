@@ -72,7 +72,8 @@ pub async fn passes_over(
     // As a command's output is, before they are cut and marked: a change may bring a key, or take one away.
     let diff = crew.ctx.secrets.hide_in_diff(of.diff);
     let facts = crew.ctx.secrets.hide(of.facts.to_string());
-    let of = engine::Changes { diff: &diff, facts: &facts, ..of };
+    let rules = crew.ctx.secrets.hide(of.rules.to_string());
+    let of = engine::Changes { diff: &diff, facts: &facts, rules: &rules, ..of };
     let ask = |most| {
         hear(Heard::Given { whole: !engine::cut_diff(of.diff, of.room(most)).1 });
         engine::prompt(of, most)

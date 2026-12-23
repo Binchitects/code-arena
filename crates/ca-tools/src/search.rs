@@ -882,6 +882,13 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_that_may_hold_secrets_is_not_named_by_what_the_index_adds() {
+        let (_d, ctx) = indexed(&[CALLS, (".env.py", "def load_all():\n    pass\n")]);
+        let o = Grep.run(json!({"pattern": "load_all"}), &ctx).await;
+        assert!(o.text.starts_with("a.rs\n") && !o.text.contains("def load_all"), "{}", o.text);
+    }
+
+    #[tokio::test]
     async fn what_the_index_adds_stays_within_the_results_size() {
         let (_d, mut ctx) = indexed(&[CALLS, DECLARES]);
         ctx.result_chars = 100;

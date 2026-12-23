@@ -74,7 +74,7 @@ async fn run(app: &mut App, args: Args, metered: &Metered) -> anyhow::Result<Rea
         Some(c) => c.clone(),
         None => std::env::current_dir()?,
     };
-    let base = args.base.clone();
+    let (base, folder) = (args.base.clone(), dir.clone());
     let (diff, more, rules) = tokio::task::spawn_blocking(move || {
         let more = if base.is_none() { crate::review_run::untracked_left_out(&dir) } else { 0 };
         // As the base has them, not as the changes may have made them.
@@ -94,8 +94,14 @@ async fn run(app: &mut App, args: Args, metered: &Metered) -> anyhow::Result<Rea
     let scope = engine::scope_words(args.base.as_deref());
     ui.say(&ui.dim(&format!("Reviewing {scope} for security faults with {model}. It only reads.")));
     let (hear, cut, once) = hearing(ui);
-    let of =
-        engine::Changes { outside: true, focus: Focus::Security, rules: &rules, ..engine::Changes::own(&scope, &diff) };
+    let (facts, _) = ca_agent::review_facts::of_folder(&crew.ctx, &folder, &diff).await;
+    let of = engine::Changes {
+        outside: true,
+        focus: Focus::Security,
+        facts: &facts,
+        rules: &rules,
+        ..engine::Changes::own(&scope, &diff)
+    };
     let read = passes_over(&crew, 1, &hear, of, || false).await.map_err(anyhow::Error::msg)?;
     let files = files_of(&diff);
     let (review, _) = tidied(read, &files, &secrets::Known::here(app));
