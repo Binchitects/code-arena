@@ -43,7 +43,9 @@ fn all_in(under: &Path) -> Vec<(PathBuf, Info, bool)> {
     all.into_iter()
         .filter_map(|own| {
             let info = Info::read(&own)?;
-            // What is removed is what this program made here, whatever the file says.
+            // What is removed is what this program made here, whatever the file says: a command may write in the
+            // caches. A name of its own, since `..` leads to the folder of them all.
+            info.tree.file_name()?;
             let same = |a: &Path| std::fs::canonicalize(a).ok();
             info.tree.parent().and_then(same).filter(|p| same(&own).is_some_and(|o| o == *p))?;
             let alive = std::fs::File::open(own.join(ALIVE)).is_ok_and(|f| f.try_lock().is_err());

@@ -38,7 +38,7 @@ pub struct Put {
 
 /// What a path holds, its bytes with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Held {
+pub(super) enum Held {
     Nothing,
     File {
         exec: bool,
@@ -60,7 +60,7 @@ fn held(top: &Path, rel: &Path) -> std::io::Result<Held> {
     })
 }
 
-struct Write {
+pub(super) struct Write {
     rel: PathBuf,
     /// What the folder holds now, put back when a later file cannot be written.
     before: Held,
@@ -79,7 +79,7 @@ impl Tree {
             self.remove();
             return Back::Nothing;
         }
-        let writes = match self.plan(&changes, checkpoints) {
+        let writes = match self.plan(&changes, checkpoints, MOST) {
             Ok(w) => w,
             Err(why) => return self.stays(why),
         };
@@ -124,20 +124,26 @@ impl Tree {
     }
 
     /// What would be written, each with whether two changes were put together; or why nothing can be.
-    fn plan(&self, changes: &Changes, checkpoints: &Checkpoints) -> Result<Vec<(Write, bool)>, Vec<String>> {
+    pub(super) fn plan(
+        &self,
+        changes: &Changes,
+        checkpoints: &Checkpoints,
+        most: u64,
+    ) -> Result<Vec<(Write, bool)>, Vec<String>> {
         let (root, tree) = (&self.info.root, &self.info.tree);
         let mut why: Vec<String> = changes
             .repositories
             .iter()
             .map(|p| format!("{} is a repository of its own, which is not put back", git::shown(p)))
             .collect();
-        let size = |p: &PathBuf| std::fs::symlink_metadata(tree.join(p)).map_or(0, |m| m.len());
-        let bytes: u64 = changes.files.iter().map(|(p, ..)| size(p)).sum();
-        if bytes > MOST {
+        let size = |p: PathBuf| std::fs::symlink_metadata(p).map_or(0, |m| m.len());
+        // The larger of the two sides: a file that was removed is held too, for what the folder has of it.
+        let bytes: u64 = changes.files.iter().map(|(p, ..)| size(tree.join(p)).max(size(root.join(p)))).sum();
+        if bytes > most {
             why.push(format!(
                 "it changed {} of files, more than the {} put back",
                 super::size(bytes),
-                super::size(MOST)
+                super::size(most)
             ));
         }
         if !why.is_empty() {

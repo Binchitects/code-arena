@@ -27,6 +27,7 @@ mod put_back;
 mod tests;
 
 use files::{Entry, Files, Found, look};
+pub use git::shown;
 pub use put_back::{Back, Put};
 
 /// How the folder of a worktree is named, in the folder that holds them all.
@@ -225,7 +226,12 @@ impl Tree {
         stop: &dyn Fn() -> bool,
     ) -> Result<Tree, No> {
         let repo = repository(root)?;
-        let files = listed(root)?;
+        let mut files = listed(root)?;
+        // Kept inside the folder itself (a portable copy's home there), the other worktrees are not the folder's files.
+        let within = std::fs::canonicalize(under).ok().and_then(|u| Some(u.strip_prefix(root).ok()?.to_path_buf()));
+        if let Some(within) = within {
+            files.retain(|f| !f.starts_with(&within));
+        }
         if files.len() > limits.files {
             return Err(format!("the repository has {} files, more than the {} copied", files.len(), limits.files));
         }
@@ -330,11 +336,7 @@ impl Tree {
         changes(&self.info, &self.base, &self.written())
     }
 
-    /// Kept for the person, and why. What is said of it: where it is, and what to do.
-    pub fn keep(mut self, why: &str) -> String {
-        self.kept(why)
-    }
-
+    /// Kept for the person, and why. What is said of it: where it is.
     fn kept(&mut self, why: &str) -> String {
         self.ended = true;
         self.info.kept = Some(why.to_string());
@@ -409,9 +411,11 @@ fn clear(own: &Path, info: &Info) -> bool {
     if !gone(&info.tree) {
         return false;
     }
-    // Only the one that says it is this worktree's: never the repository's own.
-    let of_it = std::fs::read(info.git_dir.join("gitdir"))
-        .is_ok_and(|g| git::path_of(g.strip_suffix(b"\n").unwrap_or(&g)).parent() == Some(info.tree.as_path()));
+    // Only the one that says it is this worktree's: never the repository's own, whatever was written there.
+    let among = info.git_dir.parent().and_then(Path::file_name) == Some(std::ffi::OsStr::new("worktrees"));
+    let of_it = among
+        && std::fs::read(info.git_dir.join("gitdir"))
+            .is_ok_and(|g| git::path_of(g.strip_suffix(b"\n").unwrap_or(&g)).parent() == Some(info.tree.as_path()));
     if of_it && !gone(&info.git_dir) {
         return false;
     }

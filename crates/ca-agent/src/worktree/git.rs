@@ -22,7 +22,14 @@ pub fn run<S: AsRef<OsStr>>(
     input: Option<Vec<u8>>,
 ) -> Result<Ran, String> {
     let mut cmd = Command::new("git");
-    let own = [ca_tools::git::NO_NETWORK, "core.quotepath=false", "core.untrackedCache=false", "core.longpaths=true"];
+    let own = [
+        ca_tools::git::NO_NETWORK,
+        "core.quotepath=false",
+        "core.untrackedCache=false",
+        "core.longpaths=true",
+        // By its whole path, by which the worktree's folder in the repository is known when it is removed.
+        "worktree.useRelativePaths=false",
+    ];
     for c in ca_tools::git::SAFE_CONFIG.iter().chain(&own) {
         cmd.arg("-c").arg(c);
     }
@@ -85,7 +92,8 @@ pub fn path_of(name: &[u8]) -> PathBuf {
         PathBuf::from(OsStr::from_bytes(name))
     }
     #[cfg(not(unix))]
-    String::from_utf8_lossy(name).split('/').collect()
+    // Not part by part: `C:` and a name joined are a path in whichever folder is open on that drive.
+    PathBuf::from(String::from_utf8_lossy(name).replace('/', std::path::MAIN_SEPARATOR_STR))
 }
 
 /// A path as git names it.

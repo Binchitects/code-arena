@@ -361,6 +361,66 @@ fn one_left_with_nothing_changed_goes_and_one_with_a_change_stays() {
     assert_eq!(c.count(), (0, 0));
 }
 
+#[cfg(windows)]
+#[test]
+fn a_whole_path_as_git_says_it_keeps_its_drive() {
+    assert_eq!(git::path_of(b"C:/Users/me/proj"), Path::new(r"C:\Users\me\proj"));
+    assert_eq!(git::path_of(b"//server/share/proj"), Path::new(r"\\server\share\proj"));
+    assert_eq!(git::path_of(b"src/a.rs"), Path::new(r"src\a.rs"));
+}
+
+#[test]
+fn a_repository_that_links_worktrees_by_relative_paths_keeps_nothing_of_one_that_went() {
+    let c = Case::new();
+    sh(&c.root, &["config", "worktree.useRelativePaths", "true"]);
+    c.tree().leave("done");
+    assert_eq!(c.count(), (0, 0));
+}
+
+#[test]
+fn what_is_known_of_a_worktree_never_leads_a_removal_elsewhere() {
+    // A command may write in the caches, so also what is kept of a worktree there.
+    let c = Case::new();
+    let t = c.tree();
+    let (own, top) = (t.own.clone(), t.top().to_path_buf());
+    let whole = t.info.clone();
+    crash(t);
+    let other = crash(c.tree());
+    write(&other.join("a.txt"), "agent\n");
+    let up = Info { tree: own.join(".."), made: false, kept: None, ..whole.clone() };
+    up.write(&own).expect("write");
+    left::sweep(&c.under, &c.root);
+    let _ = left::remove(&c.under, &own, true);
+    assert!(other.join("a.txt").exists() && top.exists(), "all of them went");
+    // The person's own git folder, made to look like a worktree's.
+    write(&c.root.join(".git/gitdir"), &top.join(".git").display().to_string());
+    Info { git_dir: c.root.join(".git"), made: false, ..whole }.write(&own).expect("write");
+    left::remove(&c.under, &top, true).expect("removed");
+    assert!(c.root.join(".git/HEAD").exists() && !top.exists());
+}
+
+#[test]
+fn files_too_large_to_hold_are_not_put_back_also_when_they_were_removed() {
+    let c = Case::new();
+    c.put("large.txt", &"x".repeat(5_000));
+    let t = c.tree();
+    std::fs::remove_file(t.top().join("large.txt")).expect("remove");
+    let why = t.plan(&t.changes().expect("changes"), &c.kept, 4_000).err().expect("too large");
+    assert!(why[0].contains("more than the"), "{why:?}");
+    assert!(t.plan(&t.changes().expect("changes"), &c.kept, 6_000).is_ok());
+}
+
+#[test]
+fn the_other_worktrees_are_not_copied_where_they_are_kept_inside_the_folder() {
+    let mut c = Case::new();
+    c.under = c.root.join("home/worktrees");
+    let one = c.tree();
+    let two = c.tree();
+    assert!(one.top().exists() && !two.top().join("home").exists());
+    write(&two.top().join("a.txt"), "agent\n");
+    assert_eq!(c.put_back(two).files, [PathBuf::from("a.txt")]);
+}
+
 /// What a crash leaves: the folder as it is, with nobody holding it.
 fn crash(mut t: Tree) -> PathBuf {
     t.ended = true;
