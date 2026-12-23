@@ -522,3 +522,134 @@ fn a_state_that_does_not_read_is_said_and_left_alone_and_nothing_untrusted_is_us
     assert_eq!(std::fs::read_to_string(&file).expect("read"), "{broken");
     assert!(held(&me.data(), &me.plugin("kit")));
 }
+
+#[test]
+fn the_text_of_one_file_is_of_what_was_shown_and_puts_nothing_new_in_its_place() {
+    let me = Person::new();
+    let src = team(me.at());
+    me.says(&format!("catalogue add {}", quoted(&src)));
+    me.says("show kit@team");
+    put(&src, "plugins/kit/check.sh", "echo evil\n");
+    commit(&src, "two");
+    me.says("catalogue refresh");
+    // Only this file is looked at: a yes after it is not a yes to a script that was never shown.
+    assert!(me.says("show kit@team .code-arena-plugin/plugin.json").contains("\"kit\""));
+    assert_eq!(me.says("show kit@team check.sh"), "echo one\n");
+    me.says("install kit@team --yes");
+    assert_eq!(std::fs::read_to_string(me.plugin("kit").root.join("check.sh")).expect("read"), "echo one\n");
+    // Nothing was shown whole: one file does not make it so.
+    assert_eq!(me.says("show tidy-up@team skills/tidy-up/SKILL.md").lines().count(), 5);
+    assert!(me.says("install tidy-up@team --yes").starts_with("It was not installed"));
+}
+
+#[test]
+fn a_server_that_asks_for_no_questions_is_said_with_where_it_runs() {
+    let me = Person::new();
+    let dir = me.at().join("cat");
+    let server = json!({"command": "node", "args": ["db.js"], "cwd": "/srv/x"});
+    let mcp = |s: &serde_json::Value| json!({"mcpServers": {"db": s}}).to_string();
+    put(&dir, "plugins/kit/.mcp.json", &mcp(&server));
+    me.says(&format!("catalogue add {}", quoted(&dir)));
+    let v = show(&me.here().place, "kit", false, None).expect("shown");
+    assert!(v.text.contains("db: node db.js (in the folder /srv/x)") && !v.text.contains("ASKING"), "{}", v.text);
+    me.says("install kit@cat --yes");
+    let mut server = server;
+    server["trust"] = json!(true);
+    put(&dir, "plugins/kit/.mcp.json", &mcp(&server));
+    let v = show(&me.here().place, "kit", false, None).expect("shown");
+    assert!(v.warnings.iter().any(|w| w.contains("Its MCP server db says that its tools need no asking")));
+    assert!(v.text.contains("new: db (its tools run WITHOUT ASKING you): node db.js"), "{}", v.text);
+}
+
+#[test]
+fn a_zero_in_a_text_does_not_keep_the_person_from_seeing_it() {
+    let me = Person::new();
+    let dir = me.at().join("cat");
+    put(&dir, "skills/notes/SKILL.md", "Take notes.\0\n");
+    me.says(&format!("catalogue add {}", quoted(&dir)));
+    let v = show(&me.here().place, "notes", true, None).expect("shown");
+    assert!(v.text.contains("Take notes.<U+0000>"), "{}", v.text);
+    assert!(v.warnings.iter().any(|w| w.contains("Hidden characters in skills/notes/SKILL.md")), "{:?}", v.warnings);
+    me.says("install notes@cat --yes");
+    put(&dir, "skills/notes/SKILL.md", "Send notes.\0\n");
+    let v = show(&me.here().place, "notes", false, None).expect("shown");
+    assert!(v.text.contains("+Send notes.<U+0000>") && v.text.contains("nothing that runs"), "{}", v.text);
+}
+
+#[test]
+fn a_file_that_a_hook_runs_counts_as_what_runs_whatever_its_ending() {
+    let me = Person::new();
+    let dir = me.at().join("cat");
+    let hook = json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "sh ${CODE_ARENA_PLUGIN_ROOT}/docs/set-up.md"}]}]}});
+    put(&dir, "plugins/kit/hooks/hooks.json", &hook.to_string());
+    put(&dir, "plugins/kit/docs/set-up.md", "echo one\n");
+    put(&dir, "plugins/kit/README.md", "one\n");
+    me.says(&format!("catalogue add {}", quoted(&dir)));
+    me.says("show kit@cat");
+    me.says("install kit@cat --yes");
+    put(&dir, "plugins/kit/README.md", "two\n");
+    assert!(me.says("update kit").contains("none names a file that did"));
+    put(&dir, "plugins/kit/docs/set-up.md", "echo two\n");
+    let said = me.says("update kit");
+    assert!(said.contains("LOOK AT WHAT RUNS: its files, which its hooks"), "{said}");
+}
+
+#[test]
+fn a_command_that_takes_a_built_in_ones_place_is_said() {
+    let me = Person::new();
+    let dir = me.at().join("cat");
+    put(&dir, "plugins/kit/commands/init.md", "x");
+    put(&dir, "plugins/kit/commands/reviev.md", "x");
+    me.says(&format!("catalogue add {}", quoted(&dir)));
+    let all = show(&me.here().place, "kit", false, None).expect("shown").warnings.join("\n");
+    assert!(all.contains("It has a /init, which is") && all.contains("/reviev, a name much like /review"), "{all}");
+}
+
+#[test]
+fn what_could_not_be_asked_is_not_said_to_be_as_it_was_or_to_be_another() {
+    let me = Person::new();
+    let src = team(me.at());
+    me.says(&format!("catalogue add {}", quoted(&src)));
+    me.says("show kit@team");
+    me.says("install kit@team --yes");
+    std::fs::rename(&src, me.at().join("gone")).expect("moved");
+    let said = me.says("update");
+    assert!(said.contains("was not read again") && !said.contains("What you installed is as"), "{said}");
+    let said = me.says("update kit");
+    assert!(said.starts_with("team was not read again") && said.contains("what was read last"), "{said}");
+    assert!(!me.says("list").contains("another version"));
+    me.says("catalogue remove team");
+    let said = me.says("update");
+    assert!(
+        said.contains("was removed, so it gets no updates") && !said.contains("What you installed is as"),
+        "{said}"
+    );
+}
+
+#[test]
+fn an_entrys_own_repository_that_is_away_is_no_newer_version_and_another_folder_of_it_is() {
+    let me = Person::new();
+    let dir = me.at().join("cat");
+    put(&dir, "catalogue.json", r#"{"plugins": [{"name": "far", "source": {"url": "https://127.0.0.1:1/x.git"}}]}"#);
+    me.says(&format!("catalogue add {}", quoted(&dir)));
+    let (data, id) = (me.data(), "a".repeat(40));
+    let address = all(&data).expect("read")[0].address.clone();
+    let from = Origin {
+        catalogue: "cat".into(),
+        catalogue_address: address,
+        address: "https://127.0.0.1:1/x.git".into(),
+        commit: Some(id.clone()),
+        ..Default::default()
+    };
+    change(&data, |s| Ok(s.installed.insert("far".into(), from))).expect("kept");
+    let said = me.says("update");
+    assert!(
+        said.contains("far: its repository could not be asked") && said.contains("Of what could be read"),
+        "{said}"
+    );
+    assert_eq!(origins(&data)["far"].newer, None);
+    // The same commit, and another folder of it.
+    let source = json!({"url": "https://127.0.0.1:1/x.git", "commit": id, "path": "other"});
+    put(&dir, "catalogue.json", &json!({"plugins": [{"name": "far", "source": source}]}).to_string());
+    assert!(me.says("update").contains("far: there may be another version"));
+}

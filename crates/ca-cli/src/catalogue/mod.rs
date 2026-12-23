@@ -126,10 +126,15 @@ fn change<T>(data: &Path, f: impl FnOnce(&mut State) -> Result<T, String>) -> Re
         .map_err(said)?;
     let mut now = state(data)?;
     let done = f(&mut now)?;
-    let text = serde_json::to_string_pretty(&now).map_err(|e| e.to_string())?;
-    ca_memory::local::write_atomic(&root.join("catalogues.json"), &text).map_err(said)?;
+    save(data, &now)?;
     drop(lock);
     Ok(done)
+}
+
+fn save(data: &Path, now: &State) -> Result<(), String> {
+    let file = root(data).join("catalogues.json");
+    let text = serde_json::to_string_pretty(now).map_err(|e| e.to_string())?;
+    ca_memory::local::write_atomic(&file, &text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// The catalogues added.
@@ -236,15 +241,13 @@ fn found(tree: &Tree, agents: &Agents) -> Result<Index, String> {
         let read = tree.read(&asked, 1024 * 1024)?;
         for (name, about) in names.iter().zip(read.chunks(files.len())) {
             if !is_name(name) {
-                index
-                    .left_out
-                    .push(format!("{}: not a name (letters, digits, - and _, at most 64)", text::line(name, 64)));
+                index.leave(format!("{}: not a name (letters, digits, - and _, at most 64)", text::line(name, 64)));
                 continue;
             }
             let about = about.iter().flatten().next();
             let (description, version) = match (kind, about) {
                 (Kind::Skill, None) => {
-                    index.left_out.push(format!("{name}: it has no SKILL.md"));
+                    index.leave(format!("{name}: it has no SKILL.md"));
                     continue;
                 }
                 (_, None) => (String::new(), String::new()),
@@ -411,11 +414,8 @@ pub fn refresh(place: &Place, name: Option<&str>) -> Result<Vec<String>, String>
     }
     let mut said = Vec::new();
     for c in s.catalogues.iter().filter(|c| name.is_none_or(|n| n == c.name)) {
-        match refresh_one(place, c) {
-            Ok(line) => said.push(line),
-            // One that is away does not keep the others from being read, and stays as it was read last.
-            Err(e) => said.push(format!("{} was not read again, and stays as it was: {e}.", c.name)),
-        }
+        // One that is away does not keep the others from being read, and stays as it was read last.
+        said.push(again(place, c).map_or_else(|e| e, |r| r.said));
     }
     if said.is_empty() {
         said.push("No catalogue is added: plugin catalogue add ADDRESS.".into());
@@ -423,12 +423,27 @@ pub fn refresh(place: &Place, name: Option<&str>) -> Result<Vec<String>, String>
     Ok(said)
 }
 
-fn refresh_one(place: &Place, c: &Catalogue) -> Result<String, String> {
+/// A catalogue read again.
+pub struct Again {
+    pub said: String,
+    /// Whether all that was installed from it could be compared: an entry's own repository may be away.
+    pub whole: bool,
+}
+
+/// One catalogue read again: what is said of it, or that it was not read.
+pub fn again(place: &Place, c: &Catalogue) -> Result<Again, String> {
+    refresh_one(place, c).map_err(|e| format!("{} was not read again, and stays as it was: {e}.", c.name))
+}
+
+/// Whether another one is there now, and what is said of it; or why that could not be asked.
+type Newer = Result<Option<String>, String>;
+
+fn refresh_one(place: &Place, c: &Catalogue) -> Result<Again, String> {
     let temp = Temp::new(&root(&place.data))?;
     let (tree, index) = read(&c.address, c.reference.as_deref(), &temp.0, &place.agents)?;
     let mine: Vec<(String, Origin)> =
         origins(&place.data).into_iter().filter(|(_, o)| o.catalogue_address == c.address).collect();
-    let looked: Vec<(String, String, Option<String>)> =
+    let looked: Vec<(String, String, Newer)> =
         mine.into_iter().map(|(n, o)| (n.clone(), o.sha256.clone(), newer(place, &tree, &index, &n, &o))).collect();
     let commit = tree.commit().map(str::to_string);
     let same = commit.is_some() && commit == c.commit;
@@ -440,8 +455,11 @@ fn refresh_one(place: &Place, c: &Catalogue) -> Result<String, String> {
         swap(&temp.0, &root(&place.data).join("read").join(&c.name))?;
         (kept.commit, kept.read) = (commit.clone(), now());
         for (name, was, newer) in &looked {
-            // Not where it was installed anew while this looked at what was there before.
-            if let Some(o) = s.installed.get_mut(name).filter(|o| o.sha256 == *was) {
+            // What could not be asked is not known to be another. Not where it was installed anew while this looked at
+            // what was there before.
+            if let Ok(newer) = newer
+                && let Some(o) = s.installed.get_mut(name).filter(|o| o.sha256 == *was)
+            {
                 o.newer.clone_from(newer);
             }
         }
@@ -449,22 +467,23 @@ fn refresh_one(place: &Place, c: &Catalogue) -> Result<String, String> {
     })?;
     let at = commit.map(|c| format!(" at commit {}", short(&c))).unwrap_or_default();
     let mut line = format!("{}: {}{at}{}", c.name, count(index.entries.len()), if same { ", as before." } else { "." });
+    let whole = looked.iter().all(|(_, _, newer)| newer.is_ok());
     for (name, _, newer) in looked {
-        if let Some(what) = newer {
+        if let Some(what) = newer.unwrap_or_else(Some) {
             line.push_str(&format!("\n  {name}: {what}."));
         }
     }
-    Ok(line)
+    Ok(Again { said: line, whole })
 }
 
 /// What is said of an installed plugin when its catalogue has another one now.
-fn newer(place: &Place, tree: &Tree, index: &Index, name: &str, o: &Origin) -> Option<String> {
+fn newer(place: &Place, tree: &Tree, index: &Index, name: &str, o: &Origin) -> Newer {
     let Some(e) = index.entries.iter().find(|e| e.name == name) else {
-        return Some("its catalogue lists it no more".into());
+        return Ok(Some("its catalogue lists it no more".into()));
     };
-    match &e.repo {
+    Ok(match &e.repo {
         None => {
-            let temp = Temp::new(&root(&place.data)).ok()?;
+            let temp = Temp::new(&root(&place.data))?;
             let built = show::build(tree, e, &temp.0.join("it"));
             match built {
                 Ok(b) if b.sha256 == o.sha256 => None,
@@ -479,12 +498,12 @@ fn newer(place: &Place, tree: &Tree, index: &Index, name: &str, o: &Origin) -> O
                 None => fetch::newest(repo, &Want::of(e.reference.as_deref(), None), &root(&place.data)),
             };
             match there {
-                Ok(c) if o.commit.as_ref() == Some(&c) && o.address == *repo => None,
+                Ok(c) if o.commit.as_ref() == Some(&c) && o.address == *repo && o.path == e.path => None,
                 Ok(_) => Some(format!("there may be another version: plugin update {name} shows what changed")),
-                Err(why) => Some(format!("its repository could not be asked: {why}")),
+                Err(why) => return Err(format!("its repository could not be asked: {why}")),
             }
         }
-    }
+    })
 }
 
 /// A catalogue's entries as last read.
@@ -626,6 +645,18 @@ fn standing(data: &Path, name: &str, catalogue_address: &str) -> Result<Option<O
     }
 }
 
+fn origin(c: &Catalogue, shown: &Shown) -> Origin {
+    Origin {
+        catalogue: c.name.clone(),
+        catalogue_address: c.address.clone(),
+        address: shown.address.clone(),
+        path: shown.path.clone(),
+        commit: shown.commit.clone(),
+        sha256: shown.sha256.clone(),
+        newer: None,
+    }
+}
+
 /// Installs an entry as it was shown: `sha256` is the hash the person was shown with it. `yours`: the plugins they have
 /// on; an update of one of those is trusted as it was shown. What is said of it.
 pub fn install(place: &Place, spec: &str, sha256: &str, yours: &[String]) -> Result<String, String> {
@@ -652,23 +683,18 @@ pub fn install(place: &Place, spec: &str, sha256: &str, yours: &[String]) -> Res
     }
     let replaced = change(data, |s| {
         let had = standing(data, &e.name, &c.address)?;
-        swap(&copy, &plugins.join(&e.name))?;
+        // Written down first: ended in between, it would be a plugin of no catalogue's, whose text is not held back.
+        let before = s.clone();
+        s.installed.insert(e.name.clone(), origin(&c, &shown));
+        save(data, s)?;
+        if let Err(why) = swap(&copy, &plugins.join(&e.name)) {
+            save(data, &before)?;
+            return Err(why);
+        }
         if had.is_some() && yours.contains(&e.name) {
             // The hash that was shown, not one taken of the folder now: whatever comes in between is not trusted.
             crate::plugins::trust_hash(data, &e.name, &shown.sha256).map_err(|e| format!("it is not trusted: {e}"))?;
         }
-        s.installed.insert(
-            e.name.clone(),
-            Origin {
-                catalogue: c.name.clone(),
-                catalogue_address: c.address.clone(),
-                address: shown.address.clone(),
-                path: shown.path.clone(),
-                commit: shown.commit.clone(),
-                sha256: shown.sha256.clone(),
-                newer: None,
-            },
-        );
         Ok(had.is_some())
     })?;
     if let Some(dir) = note.parent() {

@@ -15,7 +15,7 @@ The words are the same after `code-arena plugin` and, in a chat, after `/plugin`
 | `catalogue refresh [NAME]` | Reads them again, and says which of what you installed has another version there |
 | `catalogue remove NAME` | Removes one. What you installed from it stays |
 | `search [WORDS]` | The entries that have every word |
-| `show NAME[@CATALOGUE]` | All an entry holds; `--all` with the text of its files, or a file's path after it for that one |
+| `show NAME[@CATALOGUE]` | All an entry holds; `--all` with the text of its files, or a file's path after it for that one, as it was shown last |
 | `install NAME@CATALOGUE` | Shows it, and says how to install it: `--yes` installs what was shown to you last, `--sha256 HASH` that content only |
 | `update` | Reads the catalogues you installed from, and says what has another version |
 | `update NAME` | Shows what changed; `--yes` or `--sha256 HASH` puts it in its place |
@@ -31,7 +31,7 @@ section for it; `/plugin` works in its chat.
 
 - where it is from: the repository, the folder in it, the whole commit, and the SHA-256 of all its files;
 - what runs on your computer once it is on: each hook with its command, each MCP server with its command and what it is
-  given, and each script or program among its files;
+  given (and whether it asks for its tools to run without a question), and each script or program among its files;
 - its skills, commands, sub-agents and output styles, and every file with its size;
 - what to look out for: hidden characters (written out as `<U+202E>`), a name much like that of a plugin you have, of
   another catalogue's entry or of what comes with Code Arena, a skill that takes the place of a built-in one, an address

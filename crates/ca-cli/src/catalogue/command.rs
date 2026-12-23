@@ -219,12 +219,21 @@ fn updates(place: &Place) -> Result<String, String> {
     if all.is_empty() {
         return Ok("Nothing is installed from a catalogue.".into());
     }
-    let mut said = Vec::new();
-    for c in super::all(&place.data)?.iter().filter(|c| all.contains(&c.address.as_str())) {
-        said.extend(super::refresh(place, Some(&c.name))?);
+    let (mut said, mut unread) = (Vec::new(), false);
+    let here = super::all(&place.data)?;
+    for c in here.iter().filter(|c| all.contains(&c.address.as_str())) {
+        let line = super::again(place, c);
+        unread |= !line.as_ref().is_ok_and(|r| r.whole);
+        said.push(line.map_or_else(|e| e, |r| r.said));
+    }
+    for (name, o) in from.iter().filter(|(_, o)| !here.iter().any(|c| c.address == o.catalogue_address)) {
+        said.push(format!("{name}: its catalogue ({}) was removed, so it gets no updates.", o.catalogue_address));
+        unread = true;
     }
     let newer = origins(&place.data).values().filter(|o| o.newer.is_some()).count();
     said.push(match newer {
+        // Not of one that could not be asked.
+        0 if unread => "Of what could be read again, all is as its catalogues have it.".into(),
         0 => "What you installed is as its catalogues have it.".into(),
         _ => "Nothing was changed. plugin update NAME shows what changed.".into(),
     });
@@ -246,10 +255,9 @@ fn update(here: &Here, name: &str, yes: bool, hash: Option<&str>) -> Result<Stri
         ));
     };
     // What the person says yes to is what they were shown, so the catalogue is not read again under it.
-    if !yes && hash.is_none() {
-        super::refresh(place, Some(&c.name))?;
-    }
-    take(here, &format!("{name}@{}", c.name), yes, hash)
+    let away = if !yes && hash.is_none() { super::again(place, &c).err() } else { None };
+    let said = take(here, &format!("{name}@{}", c.name), yes, hash)?;
+    Ok(away.map_or(said.clone(), |why| format!("{why} This is of what was read last.\n\n{said}")))
 }
 
 fn catalogues(data: &Path) -> Result<String, String> {
