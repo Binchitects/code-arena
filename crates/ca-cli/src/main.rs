@@ -49,6 +49,7 @@ mod ide_memory;
 mod ide_metrics;
 mod ide_notebook;
 mod ide_notify;
+mod ide_overview;
 mod ide_places;
 mod ide_plan;
 mod ide_pr;
@@ -77,6 +78,7 @@ mod import_legacy;
 mod index_cli;
 mod installed;
 mod memory_cmds;
+mod overview;
 mod plan_file;
 // What a native launch claims is not built into an IDE served only to a browser.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
@@ -270,6 +272,27 @@ enum Command {
     Stats {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// The sessions of every folder, newest first: which work, which wait for you, which were interrupted and which stand
+    /// idle, with what each has cost by your prices. Nothing of a session is shown but its title.
+    Sessions {
+        /// Only those with every one of these words in their title or folder.
+        words: Vec<String>,
+        /// One JSON object, with the command that takes each session up.
+        #[arg(long)]
+        json: bool,
+        /// Only the sessions in this state.
+        #[arg(long, value_enum)]
+        state: Option<overview::State>,
+        /// Only this folder's (-C names another).
+        #[arg(long)]
+        here: bool,
+        /// How many at most; those a program has open are listed past it.
+        #[arg(long, value_name = "N", default_value_t = overview::SHOWN)]
+        limit: usize,
+        /// Open this session in a window of its own; where there is no screen, print the command that takes it up.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["words", "json", "state", "here", "limit"])]
+        open: Option<String>,
     },
     /// A session to read or share: export --markdown | --html [--session ID] [--out FILE] [--force]. It may hold
     /// secrets: look before sharing it. As JSON lines for a benchmark or a viewer: export --trajectory [--session ID] [--out FILE]
@@ -539,6 +562,7 @@ async fn chat(app: &mut app::App, opts: &session::Opts, first: Option<String>, c
         anyhow::bail!("the conversation needs a terminal: with a pipe, use -p (git diff | code-arena -p -)");
     }
     end_on_hang_up();
+    ca_session::live::set_face(overview::face::TERMINAL);
     let args = chat::ChatArgs {
         opts: session::Opts { interactive: true, ..opts.clone() },
         resume: resume_of(c),
@@ -606,6 +630,10 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Models) => account::models(&app).await.map(|()| 0),
         Some(Command::Doctor) => account::doctor(&app, cli_common.cwd.as_deref()).await.map(|()| 0),
         Some(Command::Stats { args }) => stats::command(&app, &args),
+        Some(Command::Sessions { words, json, state, here, limit, open }) => {
+            let args = overview::Args { words, json, state, here, limit, open, cwd: cli_common.cwd.clone() };
+            overview::command(&app, &args)
+        }
         Some(Command::Export { args }) => export::command(&app, cli_common.cwd.as_deref(), &args),
         Some(Command::Schedule { args }) => {
             let cwd = std::env::current_dir()?;
@@ -719,7 +747,10 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             println!("{}", acp_serve::config()?);
             Ok(0)
         }
-        Some(Command::Acp { print_config: false }) => acp_serve::run(&app, cli_opts(&cli_common)).await,
+        Some(Command::Acp { print_config: false }) => {
+            ca_session::live::set_face(overview::face::EDITOR);
+            acp_serve::run(&app, cli_opts(&cli_common)).await
+        }
         Some(Command::Agents { args }) => automation::agents_cli(&app, &args).await,
         Some(Command::Tasks { args }) => automation::tasks_cli(&app, &args).await,
         Some(Command::Plugin { args }) => {
@@ -777,6 +808,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 let output = run_output(cli_common.output);
                 let resume = resume_of(&cli_common);
                 let o = cli_opts(&cli_common);
+                ca_session::live::set_face(overview::face::RUN);
                 run::run_once(
                     &mut app,
                     run::RunArgs {

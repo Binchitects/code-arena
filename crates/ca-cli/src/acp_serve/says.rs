@@ -338,6 +338,7 @@ impl Approver for Asks {
             self.to.update(call_update(ws, &id, q.tool, q.subject, q.arguments, "pending"));
             id
         });
+        let _waits = ca_session::live::asks_in(session);
         // The whole of what is asked about: nothing the person says yes to is cut.
         let mut words = format!("{}\n\n{}", q.title, q.subject);
         if let Some(r) = q.risk {

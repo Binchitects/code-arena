@@ -1687,6 +1687,12 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
             (s.from_page, s.to_pages, Some((s.url, open)), connect.then_some(s.local), Some(s.writers))
         }
     };
+    ca_session::live::set_face(match (native, crate::remote_face::serving()) {
+        (true, false) => crate::overview::face::WINDOW,
+        (true, true) if crate::remote_face::editor() => crate::overview::face::EDITOR,
+        (true, true) => crate::overview::face::REMOTE,
+        (false, _) => crate::overview::face::BROWSER,
+    });
     let kept = Kept::default();
     let pending = kept.of::<Asks>();
     let approver: Arc<dyn ca_agent::Approver> = Arc::new(PageApprover {
