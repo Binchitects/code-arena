@@ -200,7 +200,7 @@ pub fn applied(text: &str, old: &str, new: &str, line: usize) -> Option<String> 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Row {
     File(String, usize),
-    Finding(Finding),
+    Finding(Box<Finding>),
 }
 
 /// The findings under their files, in the order the driver gave them (by file, the worst first).
@@ -213,7 +213,7 @@ pub fn rows_of(findings: &[Finding]) -> Vec<Row> {
             let n = findings.iter().filter(|g| g.path == f.path).count();
             rows.push(Row::File(f.path.clone(), n));
         }
-        rows.push(Row::Finding(f.clone()));
+        rows.push(Row::Finding(Box::new(f.clone())));
     }
     rows
 }
@@ -710,7 +710,7 @@ fn done(ui: Ui, send: Send) -> impl IntoView {
         key,
         move |r| match r {
             Row::File(path, n) => file_row(ui, path, n).into_any(),
-            Row::Finding(f) => finding_row(ui, send.clone(), f).into_any(),
+            Row::Finding(f) => finding_row(ui, send.clone(), *f).into_any(),
         },
     )
     .style(|s| s.flex_col().width_full().margin_top(6.0));
