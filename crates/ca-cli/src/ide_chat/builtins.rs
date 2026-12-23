@@ -101,6 +101,9 @@ pub const BUILTINS: &[Builtin] = &[
         "/pr",
         "Open a pull request (merge request) for this branch: BASE, draft or ready; watch follows its checks and has what fails fixed; you are asked before anything is sent",
     ),
+    b("/best", "Several tries at one task, the best picked by you: made in a terminal"),
+    b("/upgrade", "See which dependencies are due, and upgrade them with a check after each: in a terminal"),
+    b("/test-strength", "See whether the tests notice the change: in a terminal"),
     b(
         "/resolve",
         "Have the conflicts of the merge or rebase under way resolved: all, or one PATH; you stage and finish",
@@ -204,6 +207,7 @@ pub fn route(line: &str) -> Route {
         "/review" => Route::Review(rest.to_string()),
         "/resolve" => Route::Resolve(rest.to_string()),
         "/pr" => Route::Post(crate::ide_pr::typed(rest)),
+        "/best" | "/upgrade" | "/test-strength" => Route::Say(crate::aside::elsewhere(name).unwrap_or_default()),
         // Off the driver's loop: a catalogue may take a while to fetch.
         "/plugin" => Route::Post(json!({"type": "plugin_line", "line": rest})),
         "/rate" => match super::rating::words(rest) {
@@ -297,6 +301,9 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
         && matches!(&route, Route::Post(m) if !crate::ide_pr::takes(ctx.sh, m, &line, &ctx.p.sources));
     let theirs = theirs
         || line.split_whitespace().next() == Some("/plugin") && !crate::catalogue::command::is_ours(&ctx.p.sources);
+    let theirs = theirs
+        || crate::aside::ELSEWHERE.iter().any(|(n, _)| *n == line.split_whitespace().next().unwrap_or(""))
+            && crate::aside::is_ours(&line, &ctx.p.sources).is_none();
     let theirs = theirs || matches!(route, Route::Resolve(_)) && !crate::conflicts::is_ours(&line, &ctx.p.sources);
     if route == Route::Leave || theirs {
         return;
@@ -662,6 +669,9 @@ mod tests {
         assert_eq!(route("/pr watch"), Route::Post(json!({"type": "pr_watch_start", "tries": 3})));
         assert_eq!(route("/pr yes"), Route::Post(json!({"type": "pr_answer", "yes": true})));
         assert_eq!(route("/review the parser"), Route::Review("the parser".into()));
+        for name in ["/best 3 fix it", "/upgrade", "/test-strength --base main"] {
+            assert!(matches!(route(name), Route::Say(s) if s.contains("code-arena chat")), "{name}");
+        }
         assert_eq!(route("/resolve src/a b.rs"), Route::Resolve("src/a b.rs".into()));
         assert!(!review_prompt("the parser").contains("security") && !review_prompt("securityx").contains("how sure"));
         let safe = review_prompt("security the sign-in");

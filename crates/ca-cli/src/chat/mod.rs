@@ -1,6 +1,7 @@
 //! `code-arena chat`: a conversation in this terminal. The prompt is edited in place; the answer streams; what is
 //! typed while a turn runs is read by the model at the turn's next step; Ctrl+C stops the turn and keeps what was said.
 
+mod aside;
 mod editor;
 pub(crate) mod history;
 mod image;
@@ -434,6 +435,11 @@ fn help() -> &'static str {
                       gh or glab: the model writes it, you are shown what goes where, and nothing is sent before your yes\n\
 /pr watch [N] | stop  follow the checks of this branch's pull request: what fails is given to the agent (3 times, or N),
                       and you are asked before a fix is pushed (/pr yes, /pr no); stop ends it\n\
+/best N [--all] TASK  N tries (2 to 4) at a task, one after another, each in a copy of the folder; it stops at the first
+                      that passes the project's check, or makes all; you pick one, or none; --max-cost N for all of them\n\
+/upgrade [PACKAGE] [--list]  what this project depends on and what is out of date or has an advisory; then (without
+                      --list) each is upgraded in a copy of the folder, checked, and offered to you\n\
+/test-strength [--base REF]  do the tests notice the change? Its code is taken back in a copy, its tests stay\n\
 /resolve [PATH]       the agent resolves the conflicts of the merge, rebase or cherry-pick under way (or only PATH's):
                       it edits and tests; you stage, commit, continue or abort\n\
 /loop [EVERY [--edits] PROMPT | stop N]  run PROMPT every 30m (2h, 1d) as a background sub-agent while the session is open\n\
@@ -695,6 +701,30 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             };
             shell_output = [shell_output.take(), found].into_iter().flatten().reduce(|a, b| format!("{a}\n\n{b}"));
             // What was typed meanwhile goes on: a line sent is the next message, one half written waits in the prompt.
+            let left: Vec<String> = inbox.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+            if !left.is_empty() {
+                first = Some(left.join("\n"));
+            } else if !typed.text().is_empty() {
+                ed.set(&typed.text());
+            }
+            continue;
+        }
+        if let Some((name, words)) = crate::aside::is_ours(trimmed, &p.sources).filter(|_| !carry_on) {
+            let mut typed = Editor::default();
+            let (skip, live) = (p.agent.skip.clone(), p.agent.policy.live().cloned());
+            let working = Working {
+                ui,
+                pending: &pending,
+                asked: &asked,
+                skip: &skip,
+                inbox: &inbox,
+                typed: &mut typed,
+                after_turn: &mut after_turn,
+                kept: Some((p.store.clone(), p.session.clone())),
+                mode: live.as_deref(),
+            };
+            let mut keys = Keys { keys: &mut keys, secret: &secret };
+            aside::run((name, words, trimmed), &mut p, app, ui, &mut keys, working).await;
             let left: Vec<String> = inbox.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
             if !left.is_empty() {
                 first = Some(left.join("\n"));

@@ -308,6 +308,67 @@ impl TaskTool {
     }
 }
 
+/// An agent of the crew's for work of its own: its history empty, asking as the session's does, kept nowhere.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn agent_of(
+    crew: &Crew,
+    gateway: Gateway,
+    model: String,
+    window: Window,
+    tools: Vec<Arc<dyn Tool>>,
+    deferred: Vec<Arc<dyn Tool>>,
+    ctx: Context,
+    system: String,
+) -> Agent {
+    Agent {
+        gateway,
+        model,
+        thinking: crew.thinking.clone(),
+        max_tokens: None,
+        tools,
+        deferred,
+        joins: None,
+        ctx,
+        policy: crew.policy.clone(),
+        approver: crew.approver.clone(),
+        step_budget: None,
+        goal_left: None,
+        persist: Some(false),
+        system,
+        history: vec![],
+        call_ids: Default::default(),
+        recorder: None,
+        inbox: None,
+        window,
+        aside: None,
+        notes: vec![],
+        opening: vec![],
+        plain_summary: None,
+        skill_record: None,
+        streamed: Default::default(),
+        tags: vec![],
+        skip: Arc::default(),
+        second_reading: false,
+        nothing_older_said: false,
+        repo_key: None,
+        hooks: crew.hooks.clone(),
+        attached: Default::default(),
+        by_itself: false,
+        persons_part: None,
+        prompt_checked: None,
+        persons_words: false,
+        // It calls its tools one by one: run_code is the session's.
+        tool_mode: crate::code_mode::ToolMode::Direct,
+        kernel: None,
+        safe_code: Default::default(),
+        refused: vec![],
+        first_task: None,
+        team: None,
+        critic: None,
+        apps: Default::default(),
+    }
+}
+
 /// A tool of a forked skill whose `allowed-tools` names it with a pattern (`run_shell(git log*)`): what does not
 /// match is refused before anyone is asked. What matches asks as it always did: a skill gives no permission.
 struct Narrowed {
@@ -390,7 +451,7 @@ fn narrowed(list: Vec<Arc<dyn Tool>>, skill: &str, allowed: &[String]) -> Vec<Ar
 }
 
 /// A sub-agent's steps, shown to the person as lines of their own and told to the watcher.
-struct Steps {
+pub(crate) struct Steps {
     name: String,
     say: Arc<dyn Fn(String) + Send + Sync>,
     watch: Option<(Watch, String)>,
@@ -403,6 +464,19 @@ struct Steps {
 }
 
 impl Steps {
+    pub(crate) fn new(name: &str, say: Arc<dyn Fn(String) + Send + Sync>, watch: Option<(Watch, String)>) -> Steps {
+        Steps {
+            name: name.to_string(),
+            say,
+            watch,
+            thinking: String::new(),
+            text: String::new(),
+            told: Instant::now(),
+            tokens: 0,
+            wrote: vec![],
+        }
+    }
+
     fn tell(&self, work: Work) {
         if let Some((w, call)) = &self.watch {
             w(SubEvent::Step { call: call.clone(), work });
@@ -566,7 +640,7 @@ const SUB_TOOLS_LEFT_OUT: &[&str] = &[
 
 /// The tools of a list a sub-agent is given (sent whole, or listed for it to load): the crew's, but those only the
 /// session's agent has, and only those its definition names when it names some.
-fn sub_tools(list: &[Arc<dyn Tool>], def: Option<&crate::library::SubAgent>) -> Vec<Arc<dyn Tool>> {
+pub(crate) fn sub_tools(list: &[Arc<dyn Tool>], def: Option<&crate::library::SubAgent>) -> Vec<Arc<dyn Tool>> {
     let reads_only = def.is_some_and(|d| is_explore(d) || is_verify(d));
     list.iter()
         .filter(|t| !SUB_TOOLS_LEFT_OUT.contains(&t.def().name.as_str()))
@@ -761,55 +835,12 @@ impl TaskTool {
             with.images.clear();
             with.section = with.section.replace(crate::pictures::SHOWN, crate::pictures::UNSEEN);
         }
-        let mut sub = Agent {
-            gateway,
-            model,
-            thinking: crew.thinking.clone(),
-            max_tokens: None,
-            tools,
-            deferred,
-            joins: None,
-            ctx,
-            policy: crew.policy.clone(),
-            approver: crew.approver.clone(),
-            // A sub-agent runs until it reports, or is stopped (its own Stop, or the turn that called it), or has
-            // taken its steps: then it is made to report.
-            step_budget: Some(step_limit),
-            goal_left: None,
-            persist: Some(false),
-            system,
-            history: vec![],
-            call_ids: Default::default(),
-            recorder: None,
-            inbox: None,
-            window,
-            aside: None,
-            notes: vec![],
-            opening: vec![],
-            plain_summary: None,
-            skill_record: None,
-            streamed: Default::default(),
-            tags: vec![],
-            skip: Arc::default(),
-            second_reading: false,
-            nothing_older_said: false,
-            repo_key: None,
-            hooks: crew.hooks.clone(),
-            attached: with,
-            by_itself: false,
-            persons_part: None,
-            prompt_checked: None,
-            persons_words: self.persons_words,
-            // A sub-agent calls its tools one by one: run_code is the session's.
-            tool_mode: crate::code_mode::ToolMode::Direct,
-            kernel: None,
-            safe_code: Default::default(),
-            refused: vec![],
-            first_task: None,
-            team: None,
-            critic: None,
-            apps: Default::default(),
-        };
+        let mut sub = agent_of(&crew, gateway, model, window, tools, deferred, ctx, system);
+        // A sub-agent runs until it reports, or is stopped (its own Stop, or the turn that called it), or has
+        // taken its steps: then it is made to report.
+        sub.step_budget = Some(step_limit);
+        sub.attached = with;
+        sub.persons_words = self.persons_words;
         (crew.say)(format!("  ↳ {name} starts: {description}"));
         let watch = crew.watch.clone().zip(answers);
         let stop = Arc::new(Stop::default());
@@ -830,16 +861,7 @@ impl TaskTool {
             }));
         }
         let mut ending = Ending { watch: watch.clone() };
-        let mut events = Steps {
-            name: name.clone(),
-            say: crew.say.clone(),
-            watch,
-            thinking: String::new(),
-            text: String::new(),
-            told: Instant::now(),
-            tokens: 0,
-            wrote: vec![],
-        };
+        let mut events = Steps::new(&name, crew.say.clone(), watch);
         // A worktree of its own, where it was asked for and something may be changed: made before it takes a place.
         let (mut own, mut no_worktree) = (None, None);
         if own_worktree && edits && sub.policy.mode() != crate::policy::Mode::Plan {

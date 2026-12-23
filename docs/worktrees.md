@@ -50,6 +50,21 @@ changes; a symbolic link that was changed is the exception, and the result says 
 A sub-agent that failed or was stopped is not put back: its worktree is removed when nothing was changed in it, and kept
 and named otherwise.
 
+## Other work in worktrees
+
+`/best` ([best.md](best.md)), `/upgrade` ([upgrades.md](upgrades.md)) and `/test-strength`
+([test-strength.md](test-strength.md)) use the same worktrees: the same start, the same limits, and the same rule that all
+comes back or nothing. The tries of one `/best` all begin with the same files, also when you change the folder meanwhile.
+The worktrees of `/best` and `/test-strength` are removed at the end, unless a try you picked could not be put back; that
+of `/upgrade` is kept when you do not take what it did.
+
+For the project's check there, and only for it, the folder's `node_modules` is lent to the worktree where git ignores it,
+until something was changed that could change it.
+
+**One build folder for all your checkouts** (`CARGO_TARGET_DIR`, or `build.target-dir` in cargo's settings) is used by
+builds in a worktree too: where the sandbox lets them write there they can replace what your folder built, and otherwise
+they fail. Unset it for the session when you use worktrees.
+
 ## Kept worktrees
 
 ```

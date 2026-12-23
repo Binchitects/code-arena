@@ -3,9 +3,11 @@
 mod account;
 mod acp_serve;
 mod app;
+mod aside;
 mod automation;
 mod backup;
 mod bench;
+mod best;
 mod browser_open;
 mod catalogue;
 mod chat;
@@ -119,9 +121,11 @@ mod share;
 mod stats;
 mod statusline;
 mod stream_json;
+mod test_strength;
 mod trackers;
 mod ui;
 mod undo_store;
+mod upgrade;
 mod web_fetch;
 /// The Windows icon resource: build.rs writes it; here for its tests.
 #[cfg(test)]
@@ -410,6 +414,52 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Several tries at one task, one after another, each in a git worktree of its own that begins with the same files. It
+    /// stops at the first that passes the project's check (--all makes all), shows a table, and puts the one you pick
+    /// into the folder, or none. It may take N times the tokens and the time of doing it once (see docs/best.md).
+    Best {
+        /// How many tries, 2 to 4.
+        #[arg(value_name = "N", value_parser = clap::value_parser!(u8).range(2..=4))]
+        tries: u8,
+        /// The task.
+        #[arg(required = true)]
+        task: Vec<String>,
+        /// Make all of them, though an earlier one passes the check.
+        #[arg(long)]
+        all: bool,
+        /// Put the best into the folder without asking, unless it failed the check or changed nothing.
+        #[arg(long)]
+        take_best: bool,
+        /// End it once all the tries together have cost this much, by your prices (the setting models.prices).
+        #[arg(long = "max-cost", value_name = "N", value_parser = |s: &str| cost::amount(s, "--max-cost"))]
+        most: Option<ca_llm::money::Money>,
+    },
+    /// What this project depends on, what is out of date or has an advisory by the tools you have, and where the code uses
+    /// it; then, without --list, each due package (or PACKAGE) is upgraded in a git worktree with the project's check
+    /// after it, and you are asked before it comes into the folder (see docs/upgrades.md).
+    Upgrade {
+        package: Option<String>,
+        /// Only what is known: no model is asked and nothing is changed.
+        #[arg(long)]
+        list: bool,
+        /// End it once it has cost this much, by your prices (the setting models.prices).
+        #[arg(long = "max-cost", value_name = "N", value_parser = |s: &str| cost::amount(s, "--max-cost"))]
+        most: Option<ca_llm::money::Money>,
+    },
+    /// Whether the tests would notice if the change were wrong: its code is taken back in a git worktree, its tests stay,
+    /// and the project's check runs. No model is asked. Exits 0 when they notice, 1 when they do not, 5 when it cannot be
+    /// told (see docs/test-strength.md).
+    TestStrength {
+        /// What this branch adds since it left REF, in place of what is not committed yet.
+        #[arg(long, value_name = "REF")]
+        base: Option<String>,
+        /// Also have an installed cargo-mutants, Stryker or mutmut put small faults into the changed lines.
+        #[arg(long)]
+        mutants: bool,
+        /// How long that may take.
+        #[arg(long, value_name = "N", default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=600))]
+        minutes: u64,
+    },
     /// Your MCP servers: add jira or add linear (their makers' own), login NAME (in your browser; kept in the system's
     /// keyring), logout NAME; and serve, this program as an MCP server for another agent.
     #[command(subcommand)]
@@ -604,6 +654,11 @@ fn cli_opts(c: &Common) -> session::Opts {
     }
 }
 
+/// One of `/best`, `/upgrade` and `/test-strength` as a command of its own.
+fn alone(c: &Common, work: aside::Work, line: String) -> aside::Alone {
+    aside::Alone { opts: cli_opts(c), work, line, unattended: false, json: false }
+}
+
 fn resume_of(c: &Common) -> session::Resume {
     let r = match (&c.resume, c.continue_last) {
         (Some(id), _) if !id.is_empty() => session::Resume::Id(id.clone()),
@@ -704,6 +759,22 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             overview::command(&app, &args)
         }
         Some(Command::Worktrees { args }) => worktrees::command(&app, &args),
+        Some(Command::Best { tries, task, all, take_best, most }) => {
+            let task = task.join(" ");
+            let what = ca_agent::best::Asked::new(tries.into(), all, &task).map_err(anyhow::Error::msg)?;
+            let line = format!("/best {tries} {task}");
+            let work = aside::Work::Best(best::Asked { what, take_best, most: most.or(cli_common.max_cost) });
+            aside::command(&mut app, alone(&cli_common, work, line)).await
+        }
+        Some(Command::Upgrade { package, list, most }) => {
+            let line = format!("/upgrade {}", package.as_deref().unwrap_or_default()).trim_end().to_string();
+            let work = aside::Work::Upgrade(upgrade::Asked { package, list, most: most.or(cli_common.max_cost) });
+            aside::command(&mut app, alone(&cli_common, work, line)).await
+        }
+        Some(Command::TestStrength { base, mutants, minutes }) => {
+            let work = aside::Work::Strength(test_strength::Asked { base, mutants, minutes });
+            aside::command(&mut app, alone(&cli_common, work, "/test-strength".into())).await
+        }
         Some(Command::Backup { file, with_secrets }) => backup::backup_command(&app, file, with_secrets).map(|()| 0),
         Some(Command::Restore { file }) => backup::restore_command(&app, &file).map(|()| 0),
         Some(Command::Export { args }) => export::command(&app, cli_common.cwd.as_deref(), &args),
@@ -897,6 +968,20 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Chat { prompt }) => chat(&mut app, &cli_opts(&cli_common), prompt, &cli_common).await,
         None => match cli_common.print.clone() {
             Some(prompt) => {
+                // `/best`, `/upgrade` and `/test-strength` ask as they go; here nobody answers, so they do only what
+                // needs no answer.
+                if let Some((name, words)) = aside::is_ours(&prompt, &aside::sources(&app, cli_common.cwd.as_deref())) {
+                    let mut work = aside::read(name, words).map_err(anyhow::Error::msg)?;
+                    if let aside::Work::Best(best::Asked { most, .. })
+                    | aside::Work::Upgrade(upgrade::Asked { most, .. }) = &mut work
+                    {
+                        *most = most.or(cli_common.max_cost);
+                    }
+                    let json = !matches!(cli_common.output, Output::Text);
+                    let line = prompt.trim().to_string();
+                    let a = aside::Alone { unattended: true, json, ..alone(&cli_common, work, line) };
+                    return aside::command(&mut app, a).await;
+                }
                 let output = run_output(cli_common.output);
                 let resume = resume_of(&cli_common);
                 let o = cli_opts(&cli_common);
