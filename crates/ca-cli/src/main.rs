@@ -84,6 +84,7 @@ mod mcp_auth;
 mod plugins;
 mod projects;
 mod pull_request;
+mod pull_review;
 mod remote;
 mod remote_face;
 // The window's side of a host is the native window's.
@@ -324,6 +325,24 @@ enum Command {
     /// Your MCP servers' sign-ins: login NAME (in your browser; kept in the system's keyring), logout NAME.
     #[command(subcommand)]
     Mcp(mcp_auth::command::McpCommand),
+    /// A pull request (GitLab: a merge request) of this folder's repository, reviewed: read through your own gh or glab,
+    /// by a reviewer that only reads, and printed. Nothing is checked out or run, and nothing is written there without
+    /// --post. Exits 0 when it was reviewed (and put up, when asked), 1 on an error, 4 past 20 minutes, 6 when it was
+    /// reviewed and held back from being put up (see docs/review-requests.md).
+    Review {
+        /// The request's number.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+        pr: u64,
+        /// Put it up as one review with its comments on the lines, or change the one put up before.
+        #[arg(long)]
+        post: bool,
+        /// Print the result as one JSON object.
+        #[arg(long)]
+        json: bool,
+        /// The git remote whose repository has the request (left out: origin's, or the one origin was forked from).
+        #[arg(long, value_name = "NAME")]
+        remote: Option<String>,
+    },
     /// The folder's code index brought up to date (--rebuild: read again whole), and what it holds.
     Index {
         #[arg(long)]
@@ -685,6 +704,10 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             plugins::command(&app.paths.data, &file, &yours, &in_force, &args, &app.persons_agents())
         }
         Some(Command::Mcp(c)) => mcp_auth::command::command(&app, c).await,
+        Some(Command::Review { pr, post, json, remote }) => {
+            let opts = session::Opts { interactive: false, ..cli_opts(&cli_common) };
+            pull_review::command(&mut app, pull_review::Args { number: pr, post, json, remote, opts }).await
+        }
         Some(Command::Index { rebuild }) => index_cli::index(&app, cli_common.cwd.as_deref(), rebuild),
         Some(Command::Search { words, limit }) => {
             index_cli::search(&app, cli_common.cwd.as_deref(), &words.join(" "), limit)

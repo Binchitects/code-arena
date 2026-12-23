@@ -43,7 +43,10 @@ fn walk(dir: &Path, ctx: &Context) -> impl Iterator<Item = PathBuf> {
             if plain {
                 return Some(p);
             }
-            ws.resolve(&p.to_string_lossy()).ok().filter(|real| real.is_file()).map(|_| p)
+            let real = ws.resolve(&p.to_string_lossy()).ok().filter(|real| real.is_file())?;
+            // Nor into git's own folder, which is not walked by its name either: its settings may hold a sign-in.
+            let below = real.strip_prefix(ws.root()).unwrap_or(&real);
+            (!below.components().any(|c| c.as_os_str() == ".git")).then_some(p)
         })
 }
 
@@ -514,6 +517,21 @@ mod tests {
         std::fs::write(d.join("src/deep/lib.rs"), "pub fn total() -> u32 { 2 }\n").expect("write");
         std::fs::write(d.join("target/out.rs"), "fn total() {}\n").expect("write");
         std::fs::write(d.join("notes.md"), "Total: none\n").expect("write");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_into_gits_own_folder_is_not_found_or_searched() {
+        let (d, ctx) = context();
+        std::fs::create_dir_all(d.path().join("sub/.git")).expect("mkdir");
+        std::fs::write(d.path().join("sub/.git/config"), "extraheader = basic\n").expect("write");
+        std::fs::write(d.path().join("a.txt"), "extraheader is a setting\n").expect("write");
+        std::os::unix::fs::symlink("sub/.git/config", d.path().join("plain.txt")).expect("link");
+        std::os::unix::fs::symlink("a.txt", d.path().join("b.txt")).expect("link");
+        let o = Grep.run(json!({"pattern": "extraheader"}), &ctx).await;
+        assert!(o.text.contains("a.txt") && o.text.contains("b.txt") && !o.text.contains("basic"), "{}", o.text);
+        let o = super::Glob.run(json!({"pattern": "*.txt"}), &ctx).await;
+        assert_eq!(o.text, "a.txt\nb.txt");
     }
 
     #[tokio::test]

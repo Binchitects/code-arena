@@ -25,6 +25,9 @@ committed yet, with an eye to WORDS, and answers in the chat.
 The model that reads is the session's, or the one the `review` kind of `agent.routes` names
 (`/route review model=NAME`). The Review view of the native window can pick another for its reviews ("Read by").
 
+A pull or merge request is reviewed the same way with `code-arena review --pr N`: see
+[review-requests.md](review-requests.md).
+
 ### A review after each turn
 
 Two settings, both off until you turn them on in your own `settings.json`:

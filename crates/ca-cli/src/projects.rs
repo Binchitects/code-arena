@@ -210,6 +210,35 @@ pub async fn settled(p: &Prepared) {
     let _ = tokio::time::timeout(CHECK_WAIT, checked.wait_for(|done| *done)).await;
 }
 
+/// The same for work that is no session (a review of a pull request): Arena's models held on `gateway` unless the
+/// folder has a project, or needs none. Arena is waited for [`CHECK_WAIT`] at most, and one that does not answer
+/// leaves it as it is known here.
+pub async fn hold_alone(app: &crate::app::App, gateway: &ca_llm::Gateway, folder: &str) {
+    if !needed(app) {
+        return;
+    }
+    let arena = app.arena().ok();
+    let why = match (kept_or_set(app, "", folder), arena) {
+        (Some(c), Some(arena)) => match arena.within(CHECK_WAIT, arena.projects(None)).await {
+            Some(Ok(listed)) => not_listed(&c, &listed.projects),
+            _ => None,
+        },
+        (Some(_), None) => None,
+        (None, Some(arena)) => {
+            let file = ca_arena::Kept::file(&app.paths.servers_dir(), arena.base());
+            let known = arena.within(CHECK_WAIT, arena.capabilities_kept(&file)).await;
+            let without = known.is_some_and(|k| {
+                k.is_ok_and(|c| {
+                    !matches!(c.state(ca_arena::Feature::Projects), ca_arena::State::On | ca_arena::State::Unknown(_))
+                })
+            });
+            (!without).then(|| NEEDED.to_string())
+        }
+        (None, None) => Some(NEEDED.to_string()),
+    };
+    gateway.hold(why);
+}
+
 /// Whether a session on `model` is on Arena's models (not one of the person's own providers').
 pub fn on_arenas_models(gateway: &ca_llm::Gateway, model: &str) -> bool {
     gateway.has_arena()

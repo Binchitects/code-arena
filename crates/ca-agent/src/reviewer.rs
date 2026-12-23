@@ -25,6 +25,9 @@ pub enum Heard {
     Began(Arc<Stop>),
     /// A step of the reviewer's.
     Step(String),
+    /// The reviewer is given the changes: whole, or cut to what its window has room for. Said again where another
+    /// model takes the pass over.
+    Given { whole: bool },
 }
 
 /// Who hears it.
@@ -45,7 +48,10 @@ pub async fn passes(
     diff: &str,
     stopped: impl Fn() -> bool,
 ) -> Result<Review, String> {
-    let ask = |most| engine::prompt(scope, diff, most);
+    let ask = |most| {
+        hear(Heard::Given { whole: !engine::cut_diff(diff, most).1 });
+        engine::prompt(scope, diff, most)
+    };
     let mut first = engine::parse(&pass(crew, run, hear, engine::REVIEWER, ask, "Review the changes").await?)?;
     if first.findings.is_empty() || stopped() {
         return Ok(first);
