@@ -133,9 +133,14 @@ impl From<String> for Refusal {
     }
 }
 
+/// Where an edit says it goes, if it does: a model that fills in every argument gives an empty one with old_string.
+fn at_of(v: &Value) -> Option<&Value> {
+    v.get("at").filter(|a| !a.is_null() && a.as_str().is_none_or(|s| !s.trim().is_empty()))
+}
+
 /// Whether a call names lines.
 fn by_line(args: &Value) -> bool {
-    let at = |v: &Value| v.get("at").is_some_and(|a| !a.is_null());
+    let at = |v: &Value| at_of(v).is_some();
     at(args) || args.get("edits").and_then(Value::as_array).is_some_and(|l| l.iter().any(at))
 }
 
@@ -145,13 +150,17 @@ fn asked(args: &Value) -> Result<(Vec<Asked>, bool), String> {
         let which = n.map(|n| format!("edit {n}: ")).unwrap_or_default();
         let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
         let new = text("new_string").ok_or_else(|| format!("{which}new_string is missing (empty deletes)"))?;
-        let at = match v.get("at").filter(|a| !a.is_null()) {
+        let at = match at_of(v) {
             None => None,
             Some(a) => Some(At::parse(a).ok_or_else(|| {
                 format!("{which}at is a line (\"12\"), lines (\"12-14\") or a place after one (\"12+\"), not {a}")
             })?),
         };
-        let old = text("old_string");
+        let mut old = text("old_string");
+        // Lines to replace are never no text: an empty old_string beside them was only filled in.
+        if at.is_some_and(|a| !a.insert) && old.as_ref().is_some_and(|o| o.is_empty()) {
+            old = None;
+        }
         if at.is_none() && old.as_ref().is_none_or(|o| o.is_empty()) {
             return Err(format!("{which}give at (with first), or old_string"));
         }

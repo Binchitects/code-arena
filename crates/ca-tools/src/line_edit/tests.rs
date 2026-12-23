@@ -193,6 +193,13 @@ async fn several_edits_count_by_the_tagged_text_and_all_or_none_are_made() {
         assert!(o.is_error && o.text.contains(why), "{why}: {}", o.text);
         assert_eq!(now(&d), FIVE);
     }
+    // Arguments filled in with nothing are not given.
+    let o = edit(&ctx, &tag, json!([{"at": "2", "first": "line two", "old_string": "", "new_string": "2"}, {"at": "", "first": "", "old_string": "line three", "new_string": "3"}])).await;
+    assert!(!o.is_error, "{}", o.text);
+    assert_eq!(now(&d), "line one\n2\n3\nline four\nline five\n");
+    let args = json!({"path": "a.rs", "tag": "", "at": "", "first": "", "old_string": "line four", "new_string": "4"});
+    assert!(!call(&ctx, args).await.is_error);
+    let tag = file(&d, &ctx, FIVE).await;
     // Next to each other is no overlap.
     let o = edit(&ctx, &tag, json!([{"at": "2", "first": "line two", "new_string": ""}, {"at": "2+", "new_string": "x"}, {"at": "1+", "new_string": "w"}])).await;
     assert!(!o.is_error, "{}", o.text);

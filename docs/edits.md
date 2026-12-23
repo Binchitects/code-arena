@@ -108,5 +108,6 @@ in that same text.
 
 - A sub-agent shares the session's reads, unless it works in a worktree of its own. So lines that a sub-agent read count
   as shown to the agent that started it. It would need the tag and the beginning of the line to edit them.
+- A sub-agent edits in the session's format, also when it runs on another model.
 - Lines shown by an error or written by an edit count as shown until the context is started afresh, though the error
   itself may be cleared before.
