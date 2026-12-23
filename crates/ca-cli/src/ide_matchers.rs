@@ -511,7 +511,9 @@ impl Live {
         };
         let at = plain(&at);
         // On Windows the folder is a resolved path (`\\?\C:\…`), and a compiler prints a plain one.
-        let path = ca_workspace::name_below(root, &at).unwrap_or_else(|| at.display().to_string());
+        // Back slashes may be printed on any system.
+        let path = ca_workspace::name_below(root, &at)
+            .map_or_else(|| at.display().to_string(), |name| name.replace('\\', "/"));
         let severity = said
             .severity
             .as_deref()
@@ -733,6 +735,11 @@ mod tests {
         let mut w = Watch::new(&[named("$msCompile").expect("it")], Path::new(r"\\?\C:\w"), |_| PathBuf::from(r"C:\w"));
         assert!(w.feed("C:\\w\\src\\a.cs(3,5): error CS1002: ; expected\r\n").problems);
         assert_eq!(w.live[0].found[0].path, "src/a.cs");
+    }
+
+    #[test]
+    fn a_name_printed_with_back_slashes_has_slashes_on_every_system() {
+        assert_eq!(one("$msCompile", r"src\a.cs(3,5): error CS1002: ; expected").path, "src/a.cs");
     }
 
     #[test]
