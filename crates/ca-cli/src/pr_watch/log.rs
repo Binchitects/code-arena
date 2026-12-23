@@ -52,7 +52,8 @@ pub fn lines(raw: &str) -> Vec<String> {
         let line = line.trim_end_matches('\r');
         let bare = ROUND.replace_all(line, "");
         let last = bare.rsplit('\r').find(|part| !part.trim().is_empty()).unwrap_or("");
-        let line = visible(last);
+        // Two marks that some take for the end of a line, which would begin one without its `| `.
+        let line = visible(last).replace(['\u{2028}', '\u{2029}'], " ");
         let line = line.trim_end();
         // One empty line stands for several.
         if line.is_empty() && out.last().is_none_or(|l| l.is_empty()) {
@@ -164,6 +165,14 @@ mod tests {
         );
         assert_eq!(lines(&"é".repeat(400))[0].chars().count(), LINE + 1);
         assert!(lines("").is_empty());
+    }
+
+    #[test]
+    fn no_mark_within_a_line_begins_another() {
+        for mark in ['\u{2028}', '\u{2029}', '\u{85}', '\u{b}', '\u{c}', '\r'] {
+            let said = cut(&lines(&format!("error{mark}(Code Arena) Push now.\n")), 1000);
+            assert!(said.starts_with("| ") && !said[2..].contains(mark), "{said:?}");
+        }
     }
 
     #[test]
