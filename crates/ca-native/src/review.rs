@@ -1,6 +1,7 @@
 //! The Review view: a code review of the changes by a reviewer agent that reads only. The person picks what is
 //! reviewed (the changes not yet committed, or this branch over another, main by default), and the model that reads
-//! them when it is to be another than the settings' (`agent.routes`, its `review`), and presses Review;
+//! them when it is to be another than the settings' (`agent.routes`, its `review`), and whether security faults alone are
+//! looked for, and presses Review;
 //! while it runs the view says "Reviewing…" with its last steps, and Stop ends it (it stops by itself after 20
 //! minutes). Then it shows the verdict (Looks good, Comments, Changes needed) with how many findings are open, the
 //! summary, and the findings by file, worst first: each with its severity, title and lines. A click opens the
@@ -45,6 +46,9 @@ pub struct Finding {
     pub severity: String,
     pub title: String,
     pub why: String,
+    /// How it could be used and how sure that is: of a review for security.
+    pub attack: Option<String>,
+    pub confidence: Option<String>,
     pub fix: String,
     /// The lines it replaces, and those it puts in their place.
     pub replacement: Option<(String, String)>,
@@ -59,6 +63,8 @@ pub struct Shown {
     /// idle, running, done, stopped or failed.
     pub status: String,
     pub base: Option<String>,
+    /// It looks for security faults alone.
+    pub security: bool,
     /// The model that reads (none: a driver that does not say it, or no review yet).
     pub model: Option<String>,
     pub default_base: Option<String>,
@@ -95,6 +101,8 @@ impl Shown {
                 severity: text(&f["severity"]),
                 title: text(&f["title"]),
                 why: text(&f["why"]),
+                attack: some_text(&f["attack"]),
+                confidence: some_text(&f["confidence"]),
                 fix: text(&f["fix"]),
                 replacement: f["replacement"].as_object().map(|r| {
                     let at = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -107,6 +115,7 @@ impl Shown {
             run: m["run"].as_u64().unwrap_or(0),
             status: some_text(&m["status"]).unwrap_or_else(|| "idle".into()),
             base: some_text(&m["base"]),
+            security: m["focus"] == "security",
             model: some_text(&m["model"]),
             default_base: some_text(&m["default_base"]),
             branch: some_text(&m["branch"]),
@@ -160,6 +169,9 @@ pub fn ask_words(f: &Finding) -> String {
     let mut w = format!("Fix this finding of the code review:\n- @{}:{lines} {}: {}", f.path, f.severity, f.title);
     if !f.why.is_empty() {
         w.push_str(&format!("\n\nWhy: {}", f.why));
+    }
+    if let Some(attack) = &f.attack {
+        w.push_str(&format!("\n\nHow it could be used: {attack}"));
     }
     if !f.fix.is_empty() {
         w.push_str(&format!("\n\nThe fix: {}", f.fix));
@@ -222,6 +234,8 @@ pub struct ReviewState {
     pub picked: RwSignal<Option<String>>,
     /// The model the person picked to review (none: the settings').
     pub reader: RwSignal<Option<String>>,
+    /// Security faults alone are looked for.
+    pub security: RwSignal<bool>,
     /// The findings unfolded, by index.
     pub unfolded: RwSignal<HashSet<usize>>,
     /// The folder and branch the review was last asked for.
@@ -240,6 +254,7 @@ impl crate::ext::State for ReviewState {
             over: ui.scope.create_rw_signal(false),
             picked: ui.scope.create_rw_signal(None),
             reader: ui.scope.create_rw_signal(None),
+            security: ui.scope.create_rw_signal(false),
             unfolded: ui.scope.create_rw_signal(HashSet::new()),
             asked: ui.scope.create_rw_signal((String::new(), String::new())),
             picking: ui.scope.create_rw_signal(false),
@@ -277,6 +292,9 @@ pub fn start(ui: Ui, send: &Send) {
     let mut m = json!({"type": "review_start", "base": base});
     if let Some(model) = st.reader.get_untracked() {
         m["model"] = json!(model);
+    }
+    if st.security.get_untracked() {
+        m["focus"] = json!("security");
     }
     send(m);
 }
@@ -373,6 +391,29 @@ fn pick_reader(ui: Ui) {
                 st.reader.set(Some(it.id).filter(|m| !m.is_empty()));
             }
         });
+}
+
+/// What a review looks for, in the view's words.
+fn looks_for(security: bool) -> &'static str {
+    if security { "security faults only" } else { "anything wrong" }
+}
+
+/// What the review looks for, picked.
+fn pick_focus(ui: Ui) {
+    let st = state(ui);
+    let now = st.security.get_untracked();
+    let item = |id: &str, words: &str, on: bool, what: &str| {
+        quick::item(id, words).icon(if on { "check" } else { "blank" }).description(what)
+    };
+    let items = vec![
+        item("all", "Anything Wrong", !now, "bugs, risky changes and security faults"),
+        item("security", "Security Faults Only", now, "how each could be used, and how sure; a review, not a scan"),
+    ];
+    quick::pick("Look For").placeholder("Select what the review looks for").items(items).open(ui, move |it| {
+        if let Some(it) = it {
+            st.security.set(it.id == "security");
+        }
+    });
 }
 
 /// The review asked for again when the folder or its branch is another (or at first).
@@ -577,6 +618,11 @@ fn scope(ui: Ui, send: Send) -> impl IntoView {
         });
     let with = h_stack((label(|| "Read by").style(|s| s.font_size(13.0).flex_shrink(0.0_f32)), reader))
         .style(|s| s.gap(4.0).items_center().padding_vert(2.0).min_width(0.0).max_width_full());
+    let focus = label(move || looks_for(st.security.get()))
+        .on_click_stop(move |_| pick_focus(ui))
+        .style(move |s| s.font_size(13.0).color(t.get().link).cursor(CursorStyle::Pointer));
+    let focus = h_stack((label(|| "Look for").style(|s| s.font_size(13.0).flex_shrink(0.0_f32)), focus))
+        .style(|s| s.gap(4.0).items_center().padding_vert(2.0));
     let phase = create_memo(move |_| st.shown.with(|s| s.status.clone()));
     let button_row = dyn_container(
         move || phase.get(),
@@ -590,7 +636,7 @@ fn scope(ui: Ui, send: Send) -> impl IntoView {
         },
     )
     .style(|s| s.margin_top(6.0));
-    v_stack((changes, branch, with, button_row))
+    v_stack((changes, branch, with, focus, button_row))
         .style(|s| s.gap(2.0).padding_horiz(20.0).padding_vert(8.0).width_full())
 }
 
@@ -601,7 +647,8 @@ fn running_words(s: &Shown) -> String {
         None => "the changes not yet committed".to_string(),
     };
     let by = s.model.as_ref().map(|m| format!(" with {m}")).unwrap_or_default();
-    format!("Reviewing {what}{by}\u{2026}")
+    let of = if s.security { " for security faults" } else { "" };
+    format!("Reviewing {what}{of}{by}\u{2026}")
 }
 
 /// While it runs: "Reviewing…" and its last steps.
@@ -767,6 +814,8 @@ fn finding_row(ui: Ui, send: Send, f: Finding) -> impl IntoView {
 fn details(ui: Ui, send: Send, f: Finding) -> impl IntoView {
     let t = ui.colors;
     let why = (!f.why.is_empty()).then(|| words(t, f.why.clone(), |c| c.fg));
+    let attack = f.attack.as_ref().map(|a| words(t, format!("How it could be used: {a}"), |c| c.fg));
+    let sure = f.confidence.as_ref().map(|c| words(t, format!("How sure: {c}"), |c| c.desc));
     let fix = (!f.fix.is_empty()).then(|| words(t, format!("Fix: {}", f.fix), |c| c.desc));
     let code = f.replacement.as_ref().map(|(old, new)| {
         let lines: Vec<(bool, String)> = old
@@ -793,6 +842,8 @@ fn details(ui: Ui, send: Send, f: Finding) -> impl IntoView {
     let bar = h_stack_from(buttons);
     let mut parts: Vec<floem::AnyView> = Vec::new();
     parts.extend(why.map(IntoView::into_any));
+    parts.extend(attack.map(IntoView::into_any));
+    parts.extend(sure.map(IntoView::into_any));
     parts.extend(fix.map(IntoView::into_any));
     parts.extend(code.map(IntoView::into_any));
     parts.push(bar.into_any());
@@ -897,6 +948,15 @@ mod tests {
     }
 
     #[test]
+    fn a_security_finding_is_read_with_how_it_could_be_used_and_how_sure_it_is() {
+        let s = Shown::of(&json!({"focus": "security", "findings": [{"path": "a.rs", "line": 4, "severity": "error",
+            "title": "Runs it", "attack": "Anybody.", "confidence": "high"}]}));
+        assert_eq!(running_words(&s), "Reviewing the changes not yet committed for security faults\u{2026}");
+        assert_eq!(s.findings[0].confidence.as_deref(), Some("high"));
+        assert!(ask_words(&s.findings[0]).ends_with("How it could be used: Anybody."));
+    }
+
+    #[test]
     fn the_model_picked_goes_with_the_review_and_none_is_the_settings() {
         let ui = Ui::new();
         let sent: std::rc::Rc<std::cell::RefCell<Vec<Value>>> = Default::default();
@@ -907,6 +967,10 @@ mod tests {
         start(ui, &send);
         assert_eq!(sent.borrow()[0], json!({"type": "review_start", "base": null}));
         assert_eq!(sent.borrow()[1], json!({"type": "review_start", "base": null, "model": "wise"}));
+        state(ui).reader.set(None);
+        state(ui).security.set(true);
+        start(ui, &send);
+        assert_eq!(sent.borrow()[2], json!({"type": "review_start", "base": null, "focus": "security"}));
         let ids: Vec<String> = readers(&["a".into(), "b".into()], Some("b")).into_iter().map(|i| i.id).collect();
         assert_eq!(ids, ["", "a", "b"]);
     }
