@@ -14,6 +14,7 @@
 //! | `/rewind N [code\|chat] [keep\|overwrite]` | the driver's `rewind{q, what, changed?}`; `/rewind` alone lists the questions |
 //! | `/pr [BASE] …`, `/pr yes\|no` | `ide_pr`'s `pr_start`, `pr_answer` (a command or skill of one's own named `pr` goes before it) |
 //! | `/pr watch [N]`, `/pr stop` | `ide_pr_watch`'s `pr_watch_start`, and both areas' stop |
+//! | `/plugin [WORDS]` | `ide_catalogue`'s `plugin_line` (a command or skill of one's own named `plugin` goes before it) |
 //! | `/clear`, `/new` | `ide_sessions`'s |
 //! | `/review [WHAT]` | a turn: the model reviews the changes not committed yet |
 //! | `/exit`, `/quit` | a notice: the window is closed to leave |
@@ -100,6 +101,7 @@ pub const BUILTINS: &[Builtin] = &[
         "Open a pull request (merge request) for this branch: BASE, draft or ready; watch follows its checks and has what fails fixed; you are asked before anything is sent",
     ),
     b("/hooks", "Show the hooks that run; trust runs the project's own"),
+    b("/plugin", "Show your plugins; add a catalogue, search it, read what one holds, install or update it"),
     b("/rate", "Rate the last answer up or down, with a reason and words; clear takes it back"),
     b("/sync", "Show where this session stands with its chat in Arena"),
     b("/web", "Show your chats in Arena; /web N continues one here"),
@@ -194,6 +196,8 @@ pub fn route(line: &str) -> Route {
         }
         "/review" => Route::Review(rest.to_string()),
         "/pr" => Route::Post(crate::ide_pr::typed(rest)),
+        // Off the driver's loop: a catalogue may take a while to fetch.
+        "/plugin" => Route::Post(json!({"type": "plugin_line", "line": rest})),
         "/rate" => match super::rating::words(rest) {
             Ok(m) => Route::Post(m),
             Err(how) => Route::Say(how),
@@ -264,6 +268,8 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
     let route = route(&line);
     let theirs = line.split_whitespace().next() == Some("/pr")
         && matches!(&route, Route::Post(m) if !crate::ide_pr::takes(ctx.sh, m, &line, &ctx.p.sources));
+    let theirs = theirs
+        || line.split_whitespace().next() == Some("/plugin") && !crate::catalogue::command::is_ours(&ctx.p.sources);
     if route == Route::Leave || theirs {
         return;
     }

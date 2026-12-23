@@ -7,6 +7,7 @@ mod automation;
 mod backup;
 mod bench;
 mod browser_open;
+mod catalogue;
 mod chat;
 mod chat_backlog;
 mod checklist;
@@ -28,6 +29,7 @@ mod ide_automation;
 mod ide_backlog;
 mod ide_banners;
 mod ide_browser;
+mod ide_catalogue;
 mod ide_chat;
 mod ide_complete;
 mod ide_continue;
@@ -393,7 +395,8 @@ enum Command {
         args: Vec<String>,
     },
     /// Plugins (commands, sub-agents, skills, hooks and MCP servers, in the common layout): list, install PATH|GIT_URL,
-    /// enable NAME, disable NAME, remove NAME.
+    /// enable NAME, disable NAME, remove NAME. From a catalogue you add (a git repository or a folder that lists plugins
+    /// and skills): catalogue add ADDRESS, search WORDS, show NAME, install NAME@CATALOGUE, update.
     Plugin {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -819,13 +822,15 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Agents { args }) => automation::agents_cli(&app, &args).await,
         Some(Command::Tasks { args }) => automation::tasks_cli(&app, &args).await,
         Some(Command::Plugin { args }) => {
-            let file = app.paths.settings_file();
-            // Only your own list, read with the agents you name: a project's files turn no plugin on.
-            let yours = ca_settings::settings::Settings::load(&file, None, Default::default())
-                .strings(&ca_settings::schema::PLUGINS);
-            let in_force: Vec<String> =
-                serde_json::from_value(app.settings.persons(&ca_settings::schema::PLUGINS)).unwrap_or_default();
-            plugins::command(&app.paths.data, &file, &yours, &in_force, &args, &app.persons_agents())
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let here = catalogue::command::Here::new(&app.paths, &app.settings, app.home.clone(), &cwd);
+            let (said, code) = catalogue::command::run(&here, &args)?;
+            if code == 0 {
+                println!("{said}")
+            } else {
+                eprintln!("{said}")
+            }
+            Ok(code)
         }
         Some(Command::Mcp(mcp_auth::command::McpCommand::Serve)) => mcp_serve::run(&app, cli_opts(&cli_common)).await,
         Some(Command::Mcp(c)) => mcp_auth::command::command(&app, c).await,

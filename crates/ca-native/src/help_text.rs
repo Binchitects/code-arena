@@ -87,7 +87,8 @@ report reaches the agent with your next message. /tasks in the terminal lists th
 **Trust…**. **Install from VSIX…** takes a .vsix you downloaded; **VS Code on this computer** imports one VS \
 Code, VSCodium or Cursor has; **Recommended** says where each of the project's recommendations stands here; \
 **Plugins** lists those installed with code-arena plugin install, and asks you to trust one before its switch turns \
-it on. A switch turns one off; the bin uninstalls it. No extension's code runs: ESLint, GitLens, debuggers, \
+it on. **Catalogues** lists what the git repositories or folders you add (the … menu) have of plugins and skills: \
+**Show…** says all one holds before anything of it runs, and installs that very commit, turned off. A switch turns one off; the bin uninstalls it. No extension's code runs: ESLint, GitLens, debuggers, \
 language servers, and the tools and MCP servers an extension gives from its code are not here. **Import Setup from \
 VS Code or ZCode…** (the palette) brings your settings, theme, keybindings, snippets, MCP servers, skills and \
 instructions over, only what you tick.",

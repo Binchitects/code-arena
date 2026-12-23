@@ -226,7 +226,7 @@ fn programs(list: &str) -> Vec<String> {
 /// The person's own ssh command, or ssh, told to ask nothing (a program that is not ssh is not told so: it would not
 /// know the option). None: the person has no command but names a program (`GIT_SSH`, as for PuTTY's), which git takes
 /// only where no command is given.
-fn ssh(own: Option<&str>, names_program: bool) -> Option<String> {
+pub(crate) fn ssh(own: Option<&str>, names_program: bool) -> Option<String> {
     let own = own.map(str::trim).filter(|c| !c.is_empty());
     if own.is_none() && names_program {
         return None;

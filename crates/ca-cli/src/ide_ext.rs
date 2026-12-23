@@ -759,6 +759,7 @@ macro_rules! listed {
             ide_automation,
             ide_banners,
             ide_browser,
+            ide_catalogue,
             ide_chat,
             ide_complete,
             ide_dap,

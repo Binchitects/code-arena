@@ -30,6 +30,7 @@ mod badges;
 mod banners;
 mod bidi;
 mod browser_view;
+mod catalogue_view;
 mod changes;
 mod chat_bridge;
 mod checklists;
