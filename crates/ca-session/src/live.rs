@@ -330,7 +330,7 @@ fn held(lock: &Path) -> Option<bool> {
 
 /// Whether the process of a record still runs.
 fn runs(stem: &Path, r: &Record, now: i64) -> bool {
-    let fresh = (now - r.beat).unsigned_abs() < STALE.as_millis() as u64;
+    let fresh = now.abs_diff(r.beat) < STALE.as_millis() as u64;
     match held(&stem.with_extension("lock")) {
         Some(true) => true,
         Some(false) if r.locked => false,
@@ -366,19 +366,21 @@ pub fn read(dir: &Path) -> Vec<Live> {
         }));
     };
     // Its own are known without the file: some file systems let a process take its own lock again, and would let go of
-    // it with the reader's.
+    // it with the reader's. The store names its folder by its real path, which may not be the one asked for here.
+    let real = std::fs::canonicalize(dir).ok();
     let own = {
         let p = process();
-        p.own.get(dir).map(|own| {
+        let same = |d: &Path| d == dir || real.is_some() && std::fs::canonicalize(d).ok() == real;
+        p.own.iter().find(|(d, _)| same(d)).and_then(|(_, own)| {
             let sessions =
                 own.sessions.iter().map(|(id, m)| Open { id: id.clone(), state: m.told, since: m.since }).collect();
             add(std::process::id(), &p.face, sessions);
-            own.stem.clone()
+            own.stem.file_name().map(std::ffi::OsStr::to_owned)
         })
     };
     let now = now();
     for stem in stems(dir, "json") {
-        if own.as_ref() == Some(&stem) {
+        if own.is_some() && own.as_deref() == stem.file_name() {
             continue;
         }
         if let Some(r) = record(&stem.with_extension("json"))
@@ -514,6 +516,33 @@ mod tests {
         )
         .expect("w");
         assert_eq!(read(&dir).iter().map(|l| (l.session.as_str(), l.state)).collect::<Vec<_>>(), [("s", State::Idle)]);
+    }
+
+    #[test]
+    fn a_heartbeat_of_no_real_time_is_no_running_process_and_stops_no_reader() {
+        let d = tempfile::tempdir().expect("temp");
+        let dir = d.path().join("live");
+        for (n, beat) in [i64::MIN, i64::MAX].into_iter().enumerate() {
+            other(&dir, &format!("7-{n}"), &one(State::Working, false, beat), false);
+        }
+        assert!(read(&dir).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn its_own_record_is_known_by_another_path_to_its_folder_without_its_file_being_opened() {
+        let d = tempfile::tempdir().expect("temp");
+        let real = d.path().join("data");
+        std::fs::create_dir(&real).expect("dir");
+        std::os::unix::fs::symlink(&real, d.path().join("link")).expect("link");
+        let dir = folder(&real.join("sessions.db"));
+        open(&dir, "live-linked");
+        let file = stems(&dir, "json").pop().expect("a record").with_extension("json");
+        // Another's words in the file: they are read only if the file is taken for another process's.
+        std::fs::write(&file, "{}").expect("w");
+        let all = read(&folder(&d.path().join("link").join("sessions.db")));
+        assert_eq!(all.iter().map(|l| l.session.as_str()).collect::<Vec<_>>(), ["live-linked"]);
+        close("live-linked");
     }
 
     #[test]
