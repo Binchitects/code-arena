@@ -36,6 +36,14 @@ const SCRIPT: &str = r#"#!/bin/sh
 D="$(dirname "$0")"
 printf '%s\n' "$*" >> "$D/calls"
 if [ -f "$D/hang" ]; then sleep 600; fi
+if [ -f "$D/routes" ]; then
+  while read -r N P; do
+    case "$*" in *"$P"*)
+      if [ -f "$D/$N.err" ]; then cat "$D/$N.err" >&2; exit 1; fi
+      cat "$D/$N"; exit 0 ;;
+    esac
+  done < "$D/routes"
+fi
 case "$*" in
   *"--method POST"*) K=create; cat > "$D/posted" ;;
   *"/branches/"*) K=branch ;;
@@ -57,6 +65,17 @@ setlocal\r\n\
 set \"D=%~dp0\"\r\n\
 >>\"%D%calls\" echo %*\r\n\
 if exist \"%D%hang\" ping -n 600 127.0.0.1 >nul\r\n\
+if not exist \"%D%routes\" goto known\r\n\
+set N=\r\n\
+for /f \"usebackq tokens=1,2\" %%a in (\"%D%routes\") do if not defined N (echo %*| findstr /C:\"%%b\" >nul && set N=%%a)\r\n\
+if not defined N goto known\r\n\
+if exist \"%D%%N%.err\" goto away\r\n\
+type \"%D%%N%\"\r\n\
+exit /b 0\r\n\
+:away\r\n\
+type \"%D%%N%.err\" 1>&2\r\n\
+exit /b 1\r\n\
+:known\r\n\
 set K=repo\r\n\
 echo %*| findstr /E /C:\"projects/1\" >nul && set K=parent\r\n\
 echo %*| findstr /C:\"pulls?\" /C:\"merge_requests?\" >nul && set K=open\r\n\
@@ -77,11 +96,19 @@ impl Fake {
     pub fn new(program: &str) -> Fake {
         let dir = tempfile::tempdir().expect("temp");
         let file = dir.path().join(if cfg!(windows) { format!("{program}.cmd") } else { program.to_string() });
+        #[cfg(windows)]
         std::fs::write(&file, SCRIPT).expect("script");
+        // Written by a process of its own: a file this one writes may still be open in a child that another test's
+        // thread is starting, and running it then fails with "Text file busy".
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("mode");
+            let draft = dir.path().join("draft");
+            std::fs::write(&draft, SCRIPT).expect("script");
+            let copied = std::process::Command::new("sh")
+                .args(["-c", r#"cat "$0" > "$1" && chmod 755 "$1""#])
+                .args([&draft, &file])
+                .status();
+            assert!(copied.expect("sh").success(), "the stand-in was not written");
         }
         Fake(dir)
     }
@@ -102,6 +129,33 @@ impl Fake {
         std::fs::write(self.at(&format!("{}.code", asked.file())), format!("{code}\n")).expect("code");
         std::fs::write(self.at(&format!("{}.err", asked.file())), format!("{said}\n")).expect("said");
         self
+    }
+
+    /// What it answers to an address with `part` in it (no spaces), before all that is known by its words: the first
+    /// part named that is in the address counts. Named again, it answers this from now on.
+    #[allow(dead_code)] // The tests of other areas ask only what is known.
+    pub fn answers(&self, part: &str, text: &str) -> &Fake {
+        let _ = std::fs::remove_file(self.at(&format!("{}.err", self.route(part))));
+        std::fs::write(self.at(&self.route(part)), text).expect("answer");
+        self
+    }
+
+    /// The same, for one it does not answer: it says this and fails.
+    #[allow(dead_code)]
+    pub fn fails(&self, part: &str, said: &str) -> &Fake {
+        std::fs::write(self.at(&format!("{}.err", self.route(part))), format!("{said}\n")).expect("said");
+        self
+    }
+
+    /// The file an address's answer is in, named in the list the program reads.
+    fn route(&self, part: &str) -> String {
+        let had = std::fs::read_to_string(self.at("routes")).unwrap_or_default();
+        if let Some(name) = had.lines().find_map(|l| l.strip_suffix(part)?.strip_suffix(' ')) {
+            return name.to_string();
+        }
+        let name = format!("route{}", had.lines().count());
+        std::fs::write(self.at("routes"), format!("{had}{name} {part}\n")).expect("routes");
+        name
     }
 
     pub fn hangs(&self) -> &Fake {
