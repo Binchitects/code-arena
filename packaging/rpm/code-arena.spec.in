@@ -1,9 +1,12 @@
-# Code Arena from the release's prebuilt static binary: nothing is compiled here.
-# Built by scripts/build-rpm.sh (one package for each of x86_64 and aarch64, from the -static archives).
+# Code Arena from the release's prebuilt binary that has the native window: nothing is compiled here.
+# Built by scripts/build-rpm.sh (one package for each of x86_64 and aarch64, from the Linux archives).
 %global debug_package %{nil}
 %global __strip /bin/true
-# A static program: no libraries to find, so nothing is required by what rpm would scan.
+# What is required is written here; the window's libraries are loaded when it opens, which rpm's scan cannot see.
 AutoReqProv: no
+Requires:       glibc >= 2.35
+Requires:       libgcc
+Recommends:     libX11, libX11-xcb, libXcursor, libXi, libXrandr, libxkbcommon, libxkbcommon-x11, libwayland-client, libglvnd-glx, libglvnd-egl, vulkan-loader, fontconfig
 
 Name:           code-arena
 Version:        @VERSION@
@@ -11,14 +14,14 @@ Release:        1
 Summary:        Farzan Arena's coding agent, for the terminal and an IDE
 License:        MIT
 URL:            https://github.com/Binchitects/code-arena
-Source0:        code-arena-%{version}-linux-x64-static.tar.gz
-Source1:        code-arena-%{version}-linux-arm64-static.tar.gz
+Source0:        code-arena-%{version}-linux-x64.tar.gz
+Source1:        code-arena-%{version}-linux-arm64.tar.gz
 ExclusiveArch:  x86_64 aarch64
 
 %description
 Code Arena is Farzan Arena's coding agent, written in Rust: one program for the terminal and an IDE,
-working with every Farzan Arena server from 8.0 on. This package holds the release's static build, which runs
-on any Linux; its IDE is served to a browser (code-arena ide).
+working with every Farzan Arena server from 8.0 on. Its IDE (code-arena ide) opens a window of its own;
+code-arena ide --browser serves it to a browser instead.
 
 %prep
 %setup -q -c -T

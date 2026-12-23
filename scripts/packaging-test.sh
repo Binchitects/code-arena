@@ -94,8 +94,8 @@ check "scoop, chocolatey, homebrew and the AUR hold the right hashes" sh -c "
   grep -q '$(sha_of code-arena-$V-win-arm64.zip)' '$out/chocolatey/tools/chocolateyinstall.ps1' &&
   grep -q '$(sha_of code-arena-$V-osx-arm64.tar.gz)' '$out/homebrew/code-arena.rb' &&
   grep -q '$(sha_of code-arena-$V-osx-x64.tar.gz)' '$out/homebrew/code-arena.rb' &&
-  grep -q '$(sha_of code-arena-$V-linux-x64-static.tar.gz)' '$out/homebrew/code-arena.rb' &&
-  grep -q '$(sha_of code-arena-$V-linux-arm64-static.tar.gz)' '$out/homebrew/code-arena.rb' &&
+  grep -q '$(sha_of code-arena-$V-linux-x64.tar.gz)' '$out/homebrew/code-arena.rb' &&
+  grep -q '$(sha_of code-arena-$V-linux-arm64.tar.gz)' '$out/homebrew/code-arena.rb' &&
   grep -q '$(sha_of code-arena-$V-linux-x64.tar.gz)' '$out/aur/PKGBUILD' &&
   grep -q '$(sha_of code-arena-$V-linux-arm64.tar.gz)' '$out/aur/.SRCINFO'"
 check "the AUR's PKGBUILD and .SRCINFO agree" sh -c "
@@ -205,7 +205,7 @@ for how in default ar; do
       grep -qx 'Architecture: $arch' '$work/fields' && grep -qx 'Section: devel' '$work/fields' &&
       grep -qx 'Priority: optional' '$work/fields' && grep -qx 'Maintainer: Test Packager <test@example.org>' '$work/fields' &&
       grep -q '^Description: .' '$work/fields' && grep -qx 'Homepage: https://github.com/Binchitects/code-arena' '$work/fields'"
-    check "  ($how, $arch) no Depends (a static program)" no_text "$work/fields" "Depends:"
+    check "  ($how, $arch) needs glibc 2.35" grep -q "libc6 (>= 2.35)" "$work/fields"
     list_deb "$deb" >"$work/files" 2>/dev/null || true
     check "  ($how, $arch) holds the program, man page, copyright, changelog.Debian.gz, installed-by" sh -c "
       grep -qx './usr/bin/code-arena' '$work/files' && grep -qx './usr/share/man/man1/code-arena.1.gz' '$work/files' &&
@@ -214,7 +214,7 @@ for how in default ar; do
     # Unpacked: the program is the static archive's own bytes, owned by root, the licence is in the copyright file.
     x=$work/x-$how-$arch; rm -rf "$x"; mkdir -p "$x"
     if has dpkg-deb; then dpkg-deb -x "$deb" "$x"; else (cd "$work" && mkdir -p "$x/ar" && cd "$x/ar" && ar x "$deb" && tar -xzf data.tar.gz -C "$x"); fi
-    case $arch in amd64) rid=linux-x64-static ;; *) rid=linux-arm64-static ;; esac
+    case $arch in amd64) rid=linux-x64 ;; *) rid=linux-arm64 ;; esac
     check "  ($how, $arch) /usr/bin/code-arena is the archive's program" cmp -s "$x/usr/bin/code-arena" "$work/stage/code-arena-$V-$rid/code-arena"
     check "  ($how, $arch) it is executable and runs" sh -c "[ -x '$x/usr/bin/code-arena' ] && [ \"\$('$x/usr/bin/code-arena')\" = 'code-arena $V' ]"
     check "  ($how, $arch) the copyright file has the licence" has_text "$x/usr/share/doc/code-arena/copyright" "Permission is hereby granted"
@@ -317,7 +317,7 @@ fi
 spec=$out/rpm/code-arena.spec
 check "the spec: no %build, a prebuilt install, installed-by dnf, both sources" sh -c "
   ! grep -q '^%build' '$spec' && grep -q '^%install' '$spec' && grep -q 'echo dnf' '$spec' &&
-  grep -q 'Source0:.*linux-x64-static' '$spec' && grep -q 'Source1:.*linux-arm64-static' '$spec' && grep -q '^Version: *$V' '$spec'"
+  grep -q 'Source0:.*linux-x64\.tar' '$spec' && grep -q 'Source1:.*linux-arm64\.tar' '$spec' && grep -q '^Version: *$V' '$spec'"
 check "the dnf repo file has gpgcheck" has_text "$out/rpm/code-arena.repo" "gpgcheck=1"
 
 # ---- 5. the release job and the docs ----

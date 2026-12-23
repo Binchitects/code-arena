@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes code-arena-VERSION-1.x86_64.rpm and code-arena-VERSION-1.aarch64.rpm from the release's static Linux archives:
+# Makes code-arena-VERSION-1.x86_64.rpm and code-arena-VERSION-1.aarch64.rpm from the release's Linux archives that have the native window:
 #
 #   scripts/build-rpm.sh VERSION [DIST_DIR [OUT_DIR]]      DIST_DIR default dist, OUT_DIR default DIST_DIR
 #
@@ -52,7 +52,7 @@ fi
 
 top=$work/rpmbuild
 mkdir -p "$top/SOURCES" "$top/SPECS" "$top/BUILD" "$top/RPMS" "$top/SRPMS" "$top/BUILDROOT"
-for rid in linux-x64-static linux-arm64-static; do
+for rid in linux-x64 linux-arm64; do
   f=$dist/code-arena-$version-$rid.tar.gz
   [ -f "$f" ] || fail "$f is not there."
   cp "$f" "$top/SOURCES/"

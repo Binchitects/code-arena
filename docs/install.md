@@ -50,9 +50,11 @@ from a release's `code-arena-packaging-VERSION.tar.gz`; what the owner has to do
 
 ## Which build a package holds
 
-The Linux packages (.deb, .rpm, and the recipes for Homebrew on Linux and Nix) hold the `-static` build, which runs on any Linux and serves the
-IDE to a browser; the AUR recipe holds the build whose IDE opens its own window (glibc 2.35 or later and a GPU
-driver). On macOS and Windows every method holds the build that opens its own window. `cargo install` builds from
+From 2.7.0 the Linux packages (apt, dnf, .deb, .rpm, and Homebrew on Linux) hold the build whose IDE opens its own window
+(glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36; a GPU driver). `code-arena ide --browser` serves the IDE to a
+browser instead. Packages of 2.6.0 and earlier, the Nix recipe, the install script on an older system and the `-static`
+archives hold a build without the window, which serves the IDE to a browser.
+On macOS and Windows every method holds the build that opens its own window. `cargo install` builds from
 source: the IDE's page is not in it unless `web/` is built first (`npm ci && npm run build` in `web/`), so `code-arena ide`
 without a built page opens the window only.
 
