@@ -1079,6 +1079,7 @@ async fn stream_json_says_each_event_on_a_line_then_the_result() {
     let lines: Vec<Value> = stdout.lines().map(|l| serde_json::from_str(l).expect("a JSON line")).collect();
     let kinds: Vec<&str> = lines.iter().map(|l| l["type"].as_str().unwrap_or("")).collect();
     assert_eq!(kinds.first(), Some(&"start"));
+    assert_eq!(lines[0]["format"], 1, "the number docs/stream-json.md describes");
     assert!(kinds.contains(&"tool_end"), "{kinds:?}");
     let tool = lines.iter().find(|l| l["type"] == "tool_end").expect("tool");
     assert_eq!(tool["name"], "read_file");

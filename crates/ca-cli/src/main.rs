@@ -104,6 +104,7 @@ mod session_tools;
 mod share;
 mod stats;
 mod statusline;
+mod stream_json;
 mod ui;
 mod undo_store;
 mod web_fetch;
@@ -201,7 +202,7 @@ struct Cli {
 enum Output {
     Text,
     Json,
-    /// One JSON object a line, as the turn goes.
+    /// One JSON object a line, as the turn goes (docs/stream-json.md).
     StreamJson,
 }
 

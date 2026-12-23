@@ -16,6 +16,7 @@ use serde_json::json;
 
 use crate::app::App;
 use crate::session::{self, Opts, Resume};
+use crate::stream_json::{self, Kind};
 use crate::ui::{self, Ui};
 
 /// The exit code of a run that refused a call because it could not ask: the call waits for the person's decision.
@@ -32,43 +33,9 @@ pub const UNFINISHED: i32 = 5;
 pub enum OutputFormat {
     Text,
     Json,
-    /// One JSON object a line on stdout, as the turn goes: its words, thinking, calls and notices, then the result.
+    /// One JSON object a line on stdout, as the turn goes: its words, thinking, calls and notices, then the result
+    /// (`crate::stream_json`, docs/stream-json.md).
     StreamJson,
-}
-
-/// `--output stream-json`'s lines.
-struct Lines;
-
-fn line(v: serde_json::Value) {
-    use std::io::Write;
-    let mut o = std::io::stdout().lock();
-    let _ = writeln!(o, "{v}");
-    let _ = o.flush();
-}
-
-impl Events for Lines {
-    fn text(&mut self, d: &str) {
-        line(json!({"type": "text", "text": d}));
-    }
-    fn reasoning(&mut self, d: &str) {
-        line(json!({"type": "thinking", "text": d}));
-    }
-    fn notice(&mut self, t: &str) {
-        line(json!({"type": "notice", "text": t}));
-    }
-    fn tool_start(&mut self, call: &Call<'_>) {
-        line(json!({"type": "tool_start", "id": call.id, "name": call.name, "subject": call.subject}));
-    }
-    fn tool_end(&mut self, call: &Call<'_>, o: &Output, took: std::time::Duration) {
-        let shown: String = ca_tools::untrusted::bare(&o.text).chars().take(2000).collect();
-        line(json!({
-            "type": "tool_end", "id": call.id, "name": call.name, "subject": call.subject, "is_error": o.is_error,
-            "output": shown, "ms": took.as_millis() as u64,
-        }));
-    }
-    fn step_end(&mut self) {
-        line(json!({"type": "step_end"}));
-    }
 }
 
 pub struct RunArgs {
@@ -471,7 +438,10 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
     progress.plan = vec![p.agent.ctx.plan.clone()];
     crate::ide_memory::apply(&p.memory, &app.settings, p.agent.window.size);
     if args.output == OutputFormat::StreamJson {
-        line(json!({"type": "start", "session": p.session, "model": model, "edition": app.edition().name()}));
+        stream_json::say(
+            Kind::Start,
+            json!({"format": stream_json::FORMAT, "session": p.session, "model": model, "edition": app.edition().name()}),
+        );
     }
     // Goal mode: the prompt is the goal (and its check); turns go on until it is met, stops or is out of budget.
     let mut prompt = prompt;
@@ -518,7 +488,7 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
             p.agent.step_budget = args.max_turns;
         }
         result = if args.output == OutputFormat::StreamJson {
-            p.agent.turn(&prompt, &mut Lines).await
+            p.agent.turn(&prompt, &mut stream_json::Lines).await
         } else {
             p.agent.turn(&prompt, &mut progress).await
         };
@@ -767,7 +737,8 @@ fn print_result(
         "usage": {"input_tokens": usage.prompt, "cached_tokens": usage.cached, "output_tokens": usage.completion},
         // How long the run took (none: it failed before its session began).
         "duration_ms": ms,
-        // Why the run ended: completed, error, needs_decision, max_turns, max_seconds, max_cost or unfinished (exit 0, 1, 3, 4, 4, 4, 5).
+        // Why the run ended: completed, error, needs_decision, max_turns, max_seconds, max_cost, unfinished or blocked
+        // (exit 0, 1, 3, 4, 4, 4, 5, 5).
         "exit_reason": exit_reason,
         // Requests to the model and tool calls (none: it failed before its session began).
         "steps": counts.map(|c| c.0),
@@ -783,7 +754,7 @@ fn print_result(
         body["benchmark"] = crate::bench::record();
     }
     if output == OutputFormat::StreamJson {
-        body["type"] = json!("result");
+        return stream_json::say(Kind::Result, body);
     }
     println!("{body}");
 }
