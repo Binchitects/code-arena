@@ -65,6 +65,10 @@ impl Teller {
         let mut run = self.held();
         if run.goes_on.take().is_none() || run.began.is_none() {
             run.began = Some(Instant::now());
+            // A question of before may wait for hours beside the chat (a watch's). What this run asks is another event.
+            if let Ok(mut w) = self.waiting.lock() {
+                w.told = false;
+            }
         }
         run.sender = sender;
     }
