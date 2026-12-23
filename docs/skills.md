@@ -11,7 +11,7 @@ of these wins, and the others are skipped:
 
 1. the project: `.code-arena/skills`, `.arena/skills`, and the folders of other tools named in `compat.agents`;
 2. yours: the config folder, `~/.code-arena`, and the home folders of the tools `compat.agents` names;
-3. extensions and plugins that bring skills;
+3. extensions and plugins that bring skills (one from a [catalogue](catalogue.md) is a plugin);
 4. Arena's skills, as Arena last gave them;
 5. the skills that come with Code Arena (`skills.builtIn` turns them off).
 

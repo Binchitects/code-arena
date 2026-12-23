@@ -298,7 +298,24 @@ The page (`web/src`, in the browser and inside the extension's webview) handles 
 Two fields are added to the `plugins` items, optional, said for a plugin in force (`on`): `trust` (`"trusted"`,
 `"never"` or `"changed"`: whether the plugin's folder is as the person trusted it; its hooks and MCP servers run only
 while it is `trusted`) and `hash` (the SHA-256 of its whole folder as it is now, the one a trust keeps). A client that
-does not read them is as before.
+does not read them is as before. One installed from a catalogue also has `from` (`{catalogue, address, commit}`) and
+`newer` (words said when the catalogue has another version, else null).
+
+## Catalogues of plugins and skills
+
+Optional, additive (`docs/catalogue.md`). All of it is answered while a turn runs too. Only `catalogue_add`,
+`catalogue_refresh` and `catalogue_show` of an entry in a repository of its own fetch anything.
+
+- `catalogue{key?}` answers `catalogue{sources: [{name, address, commit, read, entries, error}], items: [{name,
+  catalogue, kind, description, version, from, installed, newer}], more, error?}` as last read; `kind` is `"plugin"` or
+  `"skill"`.
+- `catalogue_add{address, name?, ref?}`, `catalogue_refresh{name?}` and `catalogue_remove{name}` answer a `notice` with
+  that name in `of` (and `error: true` when it did not work), then `plugins` and `catalogue`.
+- `catalogue_show{name, catalogue, key?}` answers `catalogue_entry{name, catalogue, text, sha256, commit, warnings, runs,
+  changes, on}`, or `catalogue_entry{name, catalogue, error}`. `text` is all the entry holds, to be shown as it is.
+- `catalogue_install{name, catalogue, sha256}` installs what `catalogue_entry` showed, named by its `sha256`, or nothing.
+  A new plugin is off. One that is on (`on`) is replaced and trusted as it was shown, so a client says so before it asks.
+- `plugin_line{line}` is the chat's `/plugin LINE`: a `notice` with its words, then `plugins` and `catalogue`.
 
 ## Chats of the older .NET Code Arena
 
