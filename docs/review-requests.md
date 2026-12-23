@@ -30,7 +30,7 @@ The model is the session's, or the one the `review` kind of `agent.routes` names
   memory, and none of your own instructions for every project. It does not open git's own folder, `.env` files, keys and
   the like, even where a rule of yours lets your own agent. Whether something is put up is your `--post` alone.
 - **What it says is looked through for secrets**: the shapes of known tokens and keys, and the keys and tokens this
-  very run was given, also when they are spread out, turned round or encoded. A finding that holds one is shown without
+  very run was given (the address your notices go to is one), also when they are spread out, turned round or encoded. A finding that holds one is shown without
   its words, and then nothing is put up. This is a last look and cannot know every secret.
 - **What goes up is plain words.** A name after `@` tells nobody, a line that begins with `/` is no command, there are no
   pictures, links or hidden HTML, and code that could be read as an order is left out. A change is shown as code to

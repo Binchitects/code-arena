@@ -237,6 +237,16 @@ async fn a_run_that_was_to_go_on_and_did_not_is_told_when_the_session_waits_agai
     assert_eq!(bodies(&s).await, ["Failed", "Ended with work left"]);
 }
 
+#[test]
+fn the_address_is_known_as_what_a_review_must_not_say() {
+    let d = tempfile::tempdir().expect("dir");
+    let file = d.path().join("settings.json");
+    let push = json!({"url": format!("https://push.example.com/{TOPIC}")});
+    std::fs::write(&file, json!({"notify.push": push}).to_string()).expect("written");
+    let known = secrets(&Settings::load(&file, None, Env::default()));
+    assert_eq!(known, [format!("https://push.example.com/{TOPIC}")]);
+}
+
 /// A resolver that says of every name what [`ca_net::fetch`]'s says of one that leads into the network.
 struct Inward;
 
@@ -291,6 +301,20 @@ async fn questions_that_wait_are_told_of_once_when_the_person_has_gone() {
     let _three = t.waits();
     until("the second", async || bodies(&s).await.len() > 1).await;
     assert_eq!(bodies(&s).await, ["Waits for you", "Waits for you"]);
+}
+
+/// The question of a watch before its push stays open beside the chat, for hours if the person likes.
+#[tokio::test]
+async fn a_question_left_open_does_not_keep_a_later_runs_question_from_being_told_of() {
+    let (s, push) = server(ResponseTemplate::new(200)).await;
+    let d = tempfile::tempdir().expect("dir");
+    let me = sender(d.path(), push, json!({"notify.afterSeconds": 0}));
+    let (t, _, _) = teller(true);
+    let _left = t.waits_since(me.clone(), std::time::Instant::now());
+    until("the first", async || !bodies(&s).await.is_empty()).await;
+    t.begins(me);
+    let _asks = t.waits();
+    until("the second", async || bodies(&s).await.len() > 1).await;
 }
 
 #[tokio::test]

@@ -378,6 +378,18 @@ impl Sender {
     }
 }
 
+/// What the person's settings of the push hold that works as a password, for who looks for such in a text: the address,
+/// and a token that a variable gives. Not the topic alone, which may be a word that stands in many a text.
+pub fn secrets(settings: &Settings) -> Vec<String> {
+    let v = settings.persons(&schema::NOTIFY_PUSH);
+    let Ok(Some(p)) = Push::of(&v, ca_settings::env::named) else { return vec![] };
+    let token = match &p.token {
+        Token::Given(t) => Some(t.expose().to_string()),
+        Token::None | Token::Keyring => None,
+    };
+    std::iter::once(p.address.expose().to_string()).chain(token).collect()
+}
+
 /// How one way of telling went.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Said {
