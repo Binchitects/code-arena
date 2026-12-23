@@ -1,5 +1,6 @@
 //! Measures the session store on a long session: `cargo run --release -p ca-session --example measure`.
-//! 10,000 messages (2,500 turns of a question, a tool call, its result and an answer), on disk.
+//! 10,000 messages (2,500 turns of a question, a tool call, its result and an answer), on disk; and the list of all
+//! sessions with 5,000 more in the store.
 
 use std::time::Instant;
 
@@ -54,6 +55,29 @@ fn main() {
         s.search("/w", "parser tests", 20).expect("search");
         search.push(t.elapsed().as_secs_f64() * 1000.0);
     }
+    // 5,000 more sessions, each with a turn that says how it ended.
+    let s = Store::open(&path).expect("open");
+    let mut ended = serde_json::Map::new();
+    ended.insert("ended".into(), "ok".into());
+    for n in 0..5_000 {
+        let id = s.create(&format!("/w/{}", n % 50), "m", "ask").expect("create");
+        s.append(&id, &Message::user(format!("session {n}")), true).expect("u");
+        s.merge_details(&id, 0, &ended).expect("d");
+    }
+    drop(s);
+    let list = |most: usize| {
+        let t = Instant::now();
+        let s = Store::open(&path).expect("open");
+        let mut seen = 0;
+        s.newest(None, |x| {
+            s.standing(&x.id, x.turns)?;
+            seen += 1;
+            Ok(seen < most)
+        })
+        .expect("list");
+        t.elapsed().as_secs_f64() * 1000.0
+    };
+    let (some, all) = (median((0..20).map(|_| list(200)).collect()), median((0..20).map(|_| list(9_999)).collect()));
     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
         + std::fs::metadata(path.with_extension("db-wal")).map(|m| m.len()).unwrap_or(0);
     println!("messages                         10000 ({} MB on disk)", size / 1_000_000);
@@ -62,5 +86,6 @@ fn main() {
     println!("read 30 turns before those       {:.2} ms", median(earlier));
     println!("what the model reads (compacted) {:.2} ms", median(model));
     println!("search the folder's sessions     {:.2} ms", median(search));
+    println!("open, list 200 of 5001 sessions  {some:.2} ms (all of them: {all:.2} ms)");
     let _ = std::fs::remove_dir_all(dir);
 }
