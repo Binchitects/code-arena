@@ -117,6 +117,10 @@ impl Tool for WebFetch {
         Kind::Shell
     }
 
+    fn outside(&self) -> bool {
+        true
+    }
+
     /// The address's host: what the question shows and a rule's `domain:` is matched against.
     fn subject(&self, args: &Value) -> String {
         host_of(args.get("url").and_then(Value::as_str).unwrap_or(""))

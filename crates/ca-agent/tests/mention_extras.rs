@@ -51,7 +51,7 @@ impl Tool for Pages {
         }
         let page = "words of the page ".repeat(if url.contains("long") { 10_000 } else { 1 });
         Output::ok(format!(
-            "[web_fetch] data from the web\n--- begin outside content ---\n{page}\n--- end web content ---"
+            "[web_fetch] data from the web\n--- begin outside content ---\n{page}\n--- end outside content ---"
         ))
     }
 }
