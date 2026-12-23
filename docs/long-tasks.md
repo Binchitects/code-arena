@@ -150,7 +150,9 @@ mode that does it unasked. What is said of a restart goes to standard error, and
 `--output stream-json`; one result is printed at the end, for all starts together.
 
 **What is never started again:** a run that finished, failed with an error, reached a limit, needs a decision, or was
-stopped (Ctrl+C, a TERM, `code-arena schedule stop ID`). One that dies after its work, while it sends its messages on and
+stopped (Ctrl+C, Ctrl+\, `code-arena schedule stop ID`, or on Linux a TERM while the system and your session run on).
+A window that closes or a connection that drops (a HUP) stops nothing: the run's record stays, and the timer below
+takes it up; `schedule stop` keeps it from that. On macOS and Windows a TERM or a shutdown is treated the same way. One that dies after its work, while it sends its messages on and
 closes its servers, is over too: its parent says the result. A `kill -9` of the run is a crash like any other.
 
 **Limits count over all starts:** the steps of `--max-turns`, the seconds of `--max-seconds` (with the pauses, and up to the
@@ -174,8 +176,7 @@ held. A session that you opened or went on with since the run died is yours, and
 After the third restart a run that dies again ends with exit code 1 and `exit_reason` `crashed`. What was asked, the prompt too, is kept in
 `kept-runs/ID/` in the data folder, readable by you alone, until the run ends.
 
-Known limits: on macOS and Windows a machine that shuts down in an orderly way ends the run as a person who stops it does, so it is not taken
-up afterwards (after a power cut or a crash it is); on Linux the service manager says that the machine goes down. The
+Known limits: the
 calls that an earlier start could not ask about are not in the result's `needs_decision`, and its `usage` (the tokens) is
 that of the last start alone, while `steps`, `duration_ms` and `cost` are those of all.
 

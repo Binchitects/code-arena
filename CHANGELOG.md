@@ -63,6 +63,14 @@ Sections used:
 
 ### :bug: Bugs fixed
 
+- A power cut, a kill or a full disk during an agent edit, an IDE Save, replace in files or a memory write no longer
+  leaves the file empty or cut short: the new file takes the old one's place only once it is on the disk.
+- Messages, tool results and /rewind's copies are flushed to the disk as they are saved, and the IDE's backups of
+  unsaved text are replaced whole. A backup that cannot be read is named.
+- A settings file that is broken is no longer replaced by one holding a single setting, and the copy of its last good
+  content (`settings.json.bak`) keeps its deny rules and hooks in force until it is put right.
+- A `--keep-going` run is no longer forgotten when its window closes or its connection drops, nor, on macOS, when the
+  machine is shut down. See docs/reliability.md.
 - Opening a session that is at work in another Code Arena no longer marks its turn as interrupted.
 - A `-p --output json` run whose output nobody reads any more ends normally instead of crashing.
 - `git.autoCommit` and `/pr watch` also commit the files that a sub-agent or `run_steps` changed; they were left out.
@@ -81,7 +89,7 @@ Sections used:
 
 ### Not in this release
 
-- On macOS and Windows a run ended by an orderly shutdown of the machine is not taken up afterwards. Runs of schedules
+- Runs of schedules
   do not use `--keep-going`; they have retries of their own.
 - A session open in another window is not brought to the front. Sessions on an SSH host are listed only by the window on
   that host. A session from an older version shows its cost only after its next priced turn, and what a chat's turn had
