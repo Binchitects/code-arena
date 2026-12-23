@@ -203,7 +203,11 @@ pub fn may_hold_secrets(path: &Path, bytes: &[u8]) -> bool {
     let settings = is_settings(&shown);
     let holds = |b: &[u8]| {
         let text = String::from_utf8_lossy(b);
-        parse::secret_text(&text) || more.is_match(&text) || (settings && set.is_match(&text))
+        // What a tool's output is hidden for counts here too, whatever `tools.hideSecrets` says.
+        crate::secrets::found(&text).is_some()
+            || parse::secret_text(&text)
+            || more.is_match(&text)
+            || (settings && set.is_match(&text))
     };
     // UTF-16's text is found without its zero bytes.
     if bytes.contains(&0) {
@@ -228,7 +232,7 @@ mod tests {
         assert!(!may_hold_secrets(Path::new("/w/src/main.rs"), b"fn main() {}"));
         for (p, text) in [
             ("/w/settings.py", "DATABASES = {'PASSWORD': 'correct-horse'}"),
-            ("/w/src/db.ts", "const url = \"postgres://app:hunter22@db/app\""),
+            ("/w/src/db.ts", "const url = \"postgres://app:hunter22@localhost/app\""),
             ("/w/config.yml", "db:\n  password: correct-horse\n"),
             ("/w/app.properties", "spring.datasource.password=hunter22"),
             ("/w/deploy.sh", "export API_KEY=0a1b2c3d4e\n"),
@@ -247,6 +251,9 @@ mod tests {
         // Put together here, so that no scanner takes this file for one that holds a key.
         let key = format!("token = \"{}{}\"", "gh", "p_0123456789abcdefghijABCDEFGHIJ0123456789");
         assert!(may_hold_secrets(Path::new("/w/notes.txt"), key.as_bytes()));
+        // Of a kind that only the scanner of the tools' outputs knows.
+        let hook = format!("see {}{}", "whsec", "_Zk3Qp9Xw7Rt5Bv1Nm8Lc4Hs6Jd2Fg0Ya");
+        assert!(may_hold_secrets(Path::new("/w/notes.md"), hook.as_bytes()));
         let wide: Vec<u8> = key.encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert!(may_hold_secrets(Path::new("/w/notes.txt"), &wide), "UTF-16");
     }
