@@ -565,8 +565,7 @@ pub fn first_start(ide: &Path, p: &Places, once: &Path) -> Vec<PathBuf> {
         }
         let _ = std::fs::write(once, "The desktop's entry and icon were looked at; code-arena install adds them.\n");
     };
-    let hidden;
-    match std::fs::read_to_string(&entry) {
+    let hidden = match std::fs::read_to_string(&entry) {
         // As this program would write it: nothing to do.
         Ok(text) if text == app_entry(ide) || text == hidden_entry(ide) => return Vec::new(),
         // The person's own.
@@ -580,15 +579,15 @@ pub fn first_start(ide: &Path, p: &Places, once: &Path) -> Vec<PathBuf> {
             return Vec::new();
         }
         // An older install's: written again below, shown or not as it was.
-        Ok(text) => hidden = text.contains("\nNoDisplay=true\n"),
+        Ok(text) => text.contains("\nNoDisplay=true\n"),
         // The package's entry is there: one of this user's would only hide it later.
         Err(_) if system_has(ide, p) => {
             mark();
             return Vec::new();
         }
         // Taken away by the person: not put back in the menu.
-        Err(_) => hidden = once.exists(),
-    }
+        Err(_) => once.exists(),
+    };
     let files: Vec<DesktopFile> = linux_files(ide, p)
         .into_iter()
         .filter(|f| f.path == entry || f.path.starts_with(hicolor(p)))
