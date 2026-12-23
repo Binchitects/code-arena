@@ -25,6 +25,9 @@ committed yet, with an eye to WORDS, and answers in the chat.
 The model that reads is the session's, or the one the `review` kind of `agent.routes` names
 (`/route review model=NAME`). The Review view of the native window can pick another for its reviews ("Read by").
 
+A pull or merge request is reviewed the same way with `code-arena review --pr N`: see
+[review-requests.md](review-requests.md).
+
 ### A review after each turn
 
 Two settings, both off until you turn them on in your own `settings.json`:
@@ -56,6 +59,10 @@ Two settings, both off until you turn them on in your own `settings.json`:
 
 Sends this branch and opens a pull request (a merge request) for it through your own `gh` or `glab`, after it showed
 you what goes where and you said yes: see [pull-requests.md](pull-requests.md).
+
+`/pr watch [N]` follows the checks of the branch's open pull request: what fails is given to the agent, `N` times at most
+(3), and you are asked before each fix is pushed. `/pr stop` ends it. See
+[Watching its checks](pull-requests.md#watching-its-checks).
 
 ## `/export [FILE]` and `code-arena export`
 

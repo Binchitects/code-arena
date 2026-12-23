@@ -252,6 +252,10 @@ impl Tool for Configured {
         self.inner.arena_tool()
     }
 
+    fn outside(&self) -> bool {
+        self.inner.outside()
+    }
+
     fn own(&self) -> Option<Arc<dyn Tool>> {
         Some(self.inner.clone())
     }

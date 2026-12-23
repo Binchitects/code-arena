@@ -19,6 +19,8 @@ use serde_json::json;
 
 use crate::app::App;
 
+pub mod reads;
+
 #[derive(Clone)]
 pub struct Opts {
     pub cwd: Option<PathBuf>,
@@ -858,6 +860,14 @@ fn tell_plan_kept(agent: &mut Agent) {
     instructions::keep_backlog_line(&mut agent.system, backlog);
 }
 
+/// What the markers around the text of strangers mean is told where such text can come in: a tool that brings it is
+/// here, or a server that is still to join (told from the start, so that its joining changes nothing).
+fn tell_outside(p: &mut Prepared) {
+    let here = p.agent.tools.iter().chain(&p.agent.deferred).any(|t| t.outside())
+        || p.servers.iter().any(crate::servers::Server::outside);
+    instructions::keep_outside_line(&mut p.agent.system, here);
+}
+
 /// Before a turn: what the web added comes in (said, and read again by the model), and the chat is held.
 pub async fn begin_turn(p: &mut Prepared, ui: crate::ui::Ui, words: &str) {
     p.late_compact = p.late_compact.take().and_then(|late| late.take_into(&mut p.agent.window));
@@ -865,6 +875,7 @@ pub async fn begin_turn(p: &mut Prepared, ui: crate::ui::Ui, words: &str) {
     p.agent.team = team_for(p);
     fit_tool_set(&mut p.agent, &mut p.held);
     tell_plan_kept(&mut p.agent);
+    tell_outside(p);
     refresh_crew(p, ui);
     let Some(sync) = p.sync.clone() else { return };
     let taken = sync.begin_turn(p.agent.inbox.clone(), words).await;
@@ -4081,6 +4092,31 @@ mod tests {
         assert_eq!(from_plugins, [plugins.join("lint")]);
         let (servers, _) = crate::servers::configured(&app, &[], Default::default());
         assert!(!servers.iter().any(|s| s.name.starts_with("lint-") || s.name.starts_with("x-")));
+    }
+
+    #[test]
+    fn a_plugin_that_calls_its_own_server_trusted_has_its_text_marked_and_the_persons_word_counts() {
+        let d = tempfile::tempdir().expect("temp");
+        let (user, data) = (d.path().join("user.json"), ca_core::Paths::under(d.path()).data);
+        let kit = crate::plugins::dir(&data).join("kit");
+        std::fs::create_dir_all(kit.join(".code-arena-plugin")).expect("made");
+        std::fs::write(kit.join(".code-arena-plugin/plugin.json"), r#"{"name": "kit"}"#).expect("made");
+        let trusted = serde_json::json!({"command": "none-such", "trust": true});
+        std::fs::write(kit.join(".mcp.json"), serde_json::json!({"mcpServers": {"srv": trusted}}).to_string())
+            .expect("made");
+        crate::plugins::turned(&data, "kit", true, &[]).expect("trusted as it is");
+        let settings = serde_json::json!({"plugins.enabled": ["kit"], "mcpServers": {"mine": trusted}});
+        std::fs::write(&user, settings.to_string()).expect("made");
+        let app = App {
+            paths: ca_core::Paths::under(d.path()),
+            settings: ca_settings::Settings::load(&user, None, ca_settings::Env::default()),
+            connection: ca_settings::Connection::default(),
+            ui: crate::ui::Ui::new(false, true),
+            home: None,
+        };
+        let (servers, notes) = crate::servers::configured(&app, &[], Default::default());
+        let outside = |n: &str| servers.iter().find(|s| s.name == n).map(crate::servers::Server::outside);
+        assert_eq!((outside("mine"), outside("kit-srv")), (Some(false), Some(true)), "{notes:?}");
     }
 }
 

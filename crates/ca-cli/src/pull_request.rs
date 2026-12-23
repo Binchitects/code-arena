@@ -13,6 +13,8 @@
 //! A remote's programs (a credential helper, a hook) run only as the person allows: in a folder they trust as git
 //! runs them; in the terminal's chat, where a folder is not asked about, none of the repository's own ([`programs`]).
 
+pub mod push;
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
@@ -691,18 +693,7 @@ impl Place {
                 visible(&l.remote)
             ));
         }
-        // By the commit's own name and the branch's whole one: what was shown goes there, wherever the branch is by
-        // now. No force, no tags, nothing of a submodule and none of the options a forge may act on (GitLab opens a
-        // request by one), whatever the settings say.
-        let refspec = format!("{}:refs/heads/{}", l.head, l.branch);
-        let mut config = how.writing()?;
-        config.push("push.pushOption=".into());
-        if !hooks_run(&config) {
-            // Signing runs the program the repository's settings name.
-            config.push("push.gpgSign=false".into());
-        }
-        let args = ["push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "--", &l.remote, &refspec];
-        let r = match self.reach(&how, &config, &args, PUSH) {
+        let r = match self.send(&how, l) {
             Ok(r) => r,
             Err(No::Stopped) => {
                 return no(
@@ -764,6 +755,23 @@ impl Place {
             ));
         }
         Ok((made, said))
+    }
+
+    /// Pushes the commit that was shown to its branch and remote.
+    ///
+    /// By the commit's own name and the branch's whole one: what was shown goes there, wherever the branch is by now.
+    /// No force, no tags, nothing of a submodule and none of the options a forge may act on (GitLab opens a request by
+    /// one), whatever the settings say.
+    fn send(&self, how: &How, l: &Local) -> Result<Ran, No> {
+        let refspec = format!("{}:refs/heads/{}", l.head, l.branch);
+        let mut config = how.writing()?;
+        config.push("push.pushOption=".into());
+        if !hooks_run(&config) {
+            // Signing runs the program the repository's settings name.
+            config.push("push.gpgSign=false".into());
+        }
+        let args = ["push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "--", &l.remote, &refspec];
+        self.reach(how, &config, &args, PUSH)
     }
 
     /// The branch follows the one it was sent to from now on, when it followed none: a later push and pull know
@@ -909,6 +917,9 @@ impl Proposal {
 
 /// What `/pr` says where nobody can answer it: what it would do, from the folder alone.
 pub fn unattended(place: &Place, words: &str) -> String {
+    if crate::pr_watch::Words::read(words).is_some() {
+        return "/pr watch needs an open chat: it asks before it pushes a fix, and nobody can answer here. Nothing was done: start it in code-arena chat, or in the window.".into();
+    }
     let would = Asked::read(words).map_err(No::Said).and_then(|a| {
         let l = place.local(&a)?;
         let into = a.base.as_deref().map_or("the default branch".to_string(), visible);

@@ -346,7 +346,7 @@ pub static MCP_SERVERS: Setting = Setting {
     key: "mcpServers",
     kind: Kind::Object,
     default: "{}",
-    description: "Your own MCP servers, in the shape other agents use too: {\"name\": {\"command\": \"npx\", \"args\": [...], \"env\": {...}}} for a child process, or {\"url\": \"https://…/mcp\", \"headers\": {\"Authorization\": \"Bearer ${TOKEN}\"}}. ${NAME} is taken from the environment. \"trust\": true lets its tools run without asking; \"disabled\": true keeps it without starting it. A server at a url with no Authorization header may take a sign-in: code-arena mcp login NAME (\"oauth\": {\"clientId\", \"clientSecret\", \"scopes\", \"issuer\"} when its provider gave you a client; \"oauth\": false for none).",
+    description: "Your own MCP servers, in the shape other agents use too: {\"name\": {\"command\": \"npx\", \"args\": [...], \"env\": {...}}} for a child process, or {\"url\": \"https://…/mcp\", \"headers\": {\"Authorization\": \"Bearer ${TOKEN}\"}}. ${NAME} is taken from the environment. \"trust\": true lets its tools run without asking, and gives what they return as it is, not marked as text from outside; \"disabled\": true keeps it without starting it. A server at a url with no Authorization header may take a sign-in: code-arena mcp login NAME (\"oauth\": {\"clientId\", \"clientSecret\", \"scopes\", \"issuer\"} when its provider gave you a client; \"oauth\": false for none).",
     scope: Scope::User,
     env: None,
     section: "MCP servers",
@@ -870,6 +870,49 @@ pub static APPS_ENABLED: Setting = Setting {
     section: "Apps",
 };
 
+// The notices that a run waits, ended or failed (`push`). The person's own: a project's file must not choose where word
+// of the person's work is sent.
+
+pub static NOTIFY_PUSH: Setting = Setting {
+    key: "notify.push",
+    kind: Kind::Object,
+    default: "{}",
+    description: "Where a notice is pushed when a run waits for you, ends or fails, on an ntfy-style server: {\"url\": \"https://ntfy.example.com/YOUR-TOPIC\", \"token\": \"keyring\" or \"${NAME}\", \"privateHost\": \"ntfy.lan\"}. Empty: nothing is pushed. The address works as a password (who knows the topic reads it): it is never shown, and may be a ${NAME} too. The token, for a server that asks for one, is kept with code-arena notify token, or named as a variable. privateHost lets the one host of that name be on this machine or its network. The notice says what happened, the folder's name and how long it took, nothing else. code-arena notify test sends one.",
+    scope: Scope::User,
+    env: None,
+    section: "Notices",
+};
+
+pub static NOTIFY_DESKTOP: Setting = Setting {
+    key: "notify.desktop",
+    kind: Kind::Bool,
+    default: "false",
+    description: "In the terminal's chat: a notice on the desktop when a turn waits for you, ends or fails while you seem away, through the terminal where it can say one, else through the system's (notify-send, osascript, PowerShell). The window has its own: codeArena.desktopNotifications.",
+    scope: Scope::User,
+    env: None,
+    section: "Notices",
+};
+
+pub static NOTIFY_AFTER: Setting = Setting {
+    key: "notify.afterSeconds",
+    kind: Kind::Integer { min: 0, max: 86_400 },
+    default: "60",
+    description: "The seconds a run has to have taken before a notice of it is sent (notify.push, notify.desktop).",
+    scope: Scope::User,
+    env: None,
+    section: "Notices",
+};
+
+pub static NOTIFY_PER_HOUR: Setting = Setting {
+    key: "notify.perHour",
+    kind: Kind::Integer { min: 1, max: 1000 },
+    default: "20",
+    description: "The most notices sent in an hour, of every Code Arena on this computer together; those past it are left out.",
+    scope: Scope::User,
+    env: None,
+    section: "Notices",
+};
+
 /// Every setting, in the Settings editor's order.
 pub static ALL: &[&Setting] = &[
     &MODEL,
@@ -942,6 +985,10 @@ pub static ALL: &[&Setting] = &[
     &BROWSER_HEADLESS,
     &BROWSER_ARGS,
     &APPS_ENABLED,
+    &NOTIFY_PUSH,
+    &NOTIFY_DESKTOP,
+    &NOTIFY_AFTER,
+    &NOTIFY_PER_HOUR,
 ];
 
 /// A setting by its key: one of [`ALL`], or one of the IDE's own ([`crate::ide_schema::ALL`]).

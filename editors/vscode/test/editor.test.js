@@ -417,3 +417,30 @@ test("a driver that is not an editor client answers with a notice and the host c
   assert.equal(s.f.st.executed.length, 0, "no diff opens without diff_content");
   await s.ext.stop();
 });
+
+test("the driver is told whether the person is at the window, when that changes and when it starts again", () => {
+  const { InFront } = require("../out/in-front.js");
+  let heard;
+  const w = { state: { focused: true, active: true }, onDidChangeWindowState: (f) => { heard = f; return { dispose() {} }; } };
+  const sent = [];
+  const seat = new InFront({ window: w }, (o) => sent.push(o));
+  seat.start();
+  heard();
+  assert.deepEqual(sent, [], "no driver yet");
+  seat.setReady(true);
+  heard();
+  assert.deepEqual(sent, [{ type: "in_front", front: true }]);
+  w.state = { focused: true, active: false };
+  heard();
+  w.state = { focused: false, active: false };
+  heard();
+  assert.deepEqual(sent.map((m) => m.front), [true, false]);
+  seat.setReady(false);
+  seat.setReady(true);
+  assert.deepEqual(sent.map((m) => m.front), [true, false, false], "the new driver is told");
+  // An editor that does not say has nothing said for it.
+  const none = new InFront({ window: {} }, (o) => sent.push(o));
+  assert.deepEqual(none.start(), []);
+  none.setReady(true);
+  assert.equal(sent.length, 3);
+});

@@ -13,6 +13,7 @@
 //! | `/rate up\|down [REASON] [words]`, `/rate clear` | the driver's `rate` of the last answer |
 //! | `/rewind N [code\|chat]` | the driver's `rewind{q, what}`; `/rewind` alone lists the questions |
 //! | `/pr [BASE] …`, `/pr yes\|no` | `ide_pr`'s `pr_start`, `pr_answer` (a command or skill of one's own named `pr` goes before it) |
+//! | `/pr watch [N]`, `/pr stop` | `ide_pr_watch`'s `pr_watch_start`, and both areas' stop |
 //! | `/clear`, `/new` | `ide_sessions`'s |
 //! | `/review [WHAT]` | a turn: the model reviews the changes not committed yet |
 //! | `/exit`, `/quit` | a notice: the window is closed to leave |
@@ -93,7 +94,7 @@ pub const BUILTINS: &[Builtin] = &[
     b("/review", "Review the changes not committed yet"),
     b(
         "/pr",
-        "Open a pull request (merge request) for this branch: BASE, draft or ready; you are asked before anything is sent",
+        "Open a pull request (merge request) for this branch: BASE, draft or ready; watch follows its checks and has what fails fixed; you are asked before anything is sent",
     ),
     b("/hooks", "Show the hooks that run; trust runs the project's own"),
     b("/rate", "Rate the last answer up or down, with a reason and words; clear takes it back"),
@@ -451,6 +452,8 @@ pub async fn commit_turn(ctx: &mut Ctx<'_>, outcome: Option<&ca_agent::TurnOutco
     let dirty = ctx.sh.kept.of::<Dirty>().0.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let (Some(dirty), Some(o)) = (dirty, outcome)
         && !o.wrote.is_empty()
+        // The fix of a watched check is committed by the watch, which asks about the push and not about the commit.
+        && !crate::ide_pr_watch::fixing(ctx.sh)
     {
         let review = ctx.app.settings.bool(&ca_settings::schema::AUTO_COMMIT_REVIEW);
         let cap = Ui::capture();
@@ -606,6 +609,7 @@ mod tests {
         assert_eq!(route("/model qwen"), Route::Text);
         assert_eq!(route("/route followup thinking=off"), Route::Text);
         assert_eq!(route("/pr dev"), Route::Post(json!({"type": "pr_start", "words": "dev"})));
+        assert_eq!(route("/pr watch"), Route::Post(json!({"type": "pr_watch_start", "tries": 3})));
         assert_eq!(route("/pr yes"), Route::Post(json!({"type": "pr_answer", "yes": true})));
         assert_eq!(route("/review the parser"), Route::Review("the parser".into()));
         assert!(review_prompt("the parser").ends_with("Look especially at: the parser"));

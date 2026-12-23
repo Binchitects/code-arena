@@ -326,6 +326,18 @@ done
 #[cfg(unix)]
 #[tokio::test]
 async fn the_persons_own_mcp_server_answers_a_call() {
+    // Trusted, nothing in this session brings text of strangers: the prompt says nothing of the markers.
+    let (system, result) = echoed(true, &[]).await;
+    assert!(!system.contains("outside content"), "{system}");
+    assert_eq!(result, "HELLO from the server");
+    let (system, result) = echoed(false, &["--mode", "yolo"]).await;
+    assert_eq!(system.matches("--- begin outside content ---").count(), 1, "{system}");
+    assert_eq!(result, "--- begin outside content ---\nHELLO from the server\n--- end outside content ---");
+}
+
+/// The system prompt, and what the model read of a call of the server's tool, with the server marked as trusted or not.
+#[cfg(unix)]
+async fn echoed(trust: bool, more: &[&str]) -> (String, String) {
     let gateway = MockServer::start().await;
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let call = sse(
@@ -351,7 +363,9 @@ async fn the_persons_own_mcp_server_answers_a_call() {
     let home = tempfile::tempdir().expect("home");
     std::fs::create_dir_all(home.path().join("config")).expect("config");
     let settings = json!({
-        "mcpServers": {"echo": {"command": "sh", "args": ["-c", ECHO_SERVER], "trust": true}},
+        "mcpServers": {"echo": {"command": "sh", "args": ["-c", ECHO_SERVER], "trust": trust}},
+        "tools.webFetch": "off",
+        "browser.enabled": false,
         "mcp.arenaTools": false,
         "mcp.coreIntelTools": false
     });
@@ -360,6 +374,7 @@ async fn the_persons_own_mcp_server_answers_a_call() {
     let out = code_arena(home.path())
         .args(["-p", "shout hello", "--output", "json", "-C"])
         .arg(folder.path())
+        .args(more)
         .env("ARENA_URL", "https://arena.example")
         .env("ARENA_API_KEY", "sk-test-only")
         .env("ARENA_PROJECT", "p-test")
@@ -378,7 +393,8 @@ async fn the_persons_own_mcp_server_answers_a_call() {
         msgs.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("Shout when asked."))),
         "the server's instructions reach the model"
     );
-    assert_eq!(msgs.last().expect("last")["content"], "HELLO from the server");
+    let text = |m: &Value| m["content"].as_str().expect("text").to_string();
+    (text(&msgs[0]), text(msgs.last().expect("last")))
 }
 
 #[tokio::test]

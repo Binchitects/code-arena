@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use ca_llm::ToolDef;
 use ca_session::Store;
-use ca_tools::{Context, Kind, Output, Tool};
+use ca_tools::{Context, Kind, Output, Tool, untrusted};
 use serde_json::{Value, json};
 
 pub fn tools(store: Arc<Mutex<Store>>, session: String, folder: String) -> Vec<Arc<dyn Tool>> {
@@ -60,33 +60,57 @@ impl Tool for ReadResult {
         // A result kept in a file of its own is read a page at a time, never whole.
         if let Some(path) = file {
             let most = ctx.result_chars;
-            return tokio::task::spawn_blocking(move || from_file(&id, &path, &args, find.as_ref(), most))
-                .await
-                .unwrap_or_else(|_| Output::error("The read stopped."));
+            let read = move || {
+                let marked = begins_marked(&path);
+                marked_as(marked, from_file(&id, &path, &args, find.as_ref(), room_marked(marked, most)))
+            };
+            return tokio::task::spawn_blocking(read).await.unwrap_or_else(|_| Output::error("The read stopped."));
         }
         let text = match self.store.lock().map(|s| s.result(&self.session, &id)) {
             Ok(Ok(Some(t))) => t,
             Ok(Ok(None)) => return Output::error(format!("No result {id} is kept in this session.")),
             _ => return Output::error("The session's store could not be read."),
         };
+        let marked = untrusted::is_marked(&text);
+        let most = room_marked(marked, ctx.result_chars);
         let lines: Vec<&str> = text.lines().collect();
         let (from, n) = asked(&args, lines.len());
         if let Some(find) = &find {
             let (hits, total) = matching(lines.iter().enumerate().skip(from - 1).map(|(i, l)| (i + 1, *l)), find);
-            return Output::ok(found(&id, &hits, total, find, ctx.result_chars));
+            return marked_as(marked, Output::ok(found(&id, &hits, total, find, most)));
         }
         let end = (from - 1 + n).min(lines.len());
         if from > lines.len() {
             return Output::error(format!("{id} has {} lines.", lines.len()));
         }
-        Output::ok(shown(
-            lines[from - 1..end].to_vec(),
-            (from, from, end),
-            lines.len(),
-            from_end(&args),
-            ctx.result_chars,
-        ))
+        let page = shown(lines[from - 1..end].to_vec(), (from, from, end), lines.len(), from_end(&args), most);
+        marked_as(marked, Output::ok(page))
     }
+}
+
+/// Room the marker lines take of what a read may give.
+const MARKERS_ROOM: usize = untrusted::BEGIN.len() + untrusted::END.len() + 2;
+
+/// What is left for the lines of a read of `most` characters, when it is `marked`.
+fn room_marked(marked: bool, most: usize) -> usize {
+    if marked { most.saturating_sub(MARKERS_ROOM) } else { most }
+}
+
+/// A part of a kept result that holds text of strangers, marked as the whole was: a part from its middle would
+/// otherwise come without the markers.
+fn marked_as(marked: bool, mut o: Output) -> Output {
+    if marked && !o.is_error {
+        o.text = untrusted::wrap(&o.text);
+    }
+    o
+}
+
+/// Whether a kept result in a file is marked: the marker stands in its first lines, never far into it.
+fn begins_marked(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut start = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| f.take(16 * 1024).read_to_end(&mut start));
+    read.is_ok() && untrusted::is_marked(&String::from_utf8_lossy(&start))
 }
 
 /// What `find` looks for: text as it is, or a regular expression.
@@ -479,6 +503,35 @@ mod tests {
         assert_eq!(o.text, "No line of r1 holds \"^hit 99\\\\d$\".");
         let o = read.run(json!({"id": r, "find": "(", "regex": true}), &ctx).await;
         assert!(o.is_error, "{}", o.text);
+    }
+
+    #[tokio::test]
+    async fn a_part_of_a_kept_result_that_held_text_from_outside_is_marked_as_the_whole_was() {
+        let home = tempfile::tempdir().expect("temp");
+        let store = Arc::new(Mutex::new(Store::open(&home.path().join("sessions.db")).expect("store")));
+        let id = store.lock().expect("lock").create("/f", "m", "ask").expect("session");
+        let ws = ca_workspace::Workspace::open(home.path(), &[]).expect("ws");
+        let ctx = Context::new(Arc::new(ws), None, std::time::Duration::from_secs(30));
+        let read = ReadResult { store: store.clone(), session: id.clone() };
+        // Kept in its row, and in a file of its own.
+        for lines in [2_000, 100_000] {
+            let page: String = (1..=lines).map(|i| format!("{:<90}\n", format!("out {i}"))).collect();
+            let text = untrusted::wrap(&page);
+            let r = store.lock().expect("lock").keep_result(&id, &text).expect("keep");
+            for args in [
+                json!({"id": r, "from": 1_000, "lines": 500}),
+                json!({"id": r, "find": "out 1"}),
+                json!({"id": r, "from": -300}),
+            ] {
+                let o = read.run(args.clone(), &ctx).await;
+                assert!(o.text.starts_with(untrusted::BEGIN) && o.text.ends_with(untrusted::END), "{args}");
+                assert_eq!(o.text.matches(untrusted::END).count(), 1, "{args}");
+                // It still fits: it is not kept aside a second time.
+                assert!(o.text.chars().count() <= ctx.result_chars, "{args}: {}", o.text.chars().count());
+            }
+        }
+        let r = store.lock().expect("lock").keep_result(&id, "a\nb\n").expect("keep");
+        assert!(!untrusted::is_marked(&read.run(json!({"id": r}), &ctx).await.text));
     }
 
     #[tokio::test]

@@ -47,9 +47,11 @@ mod ide_media;
 mod ide_memory;
 mod ide_metrics;
 mod ide_notebook;
+mod ide_notify;
 mod ide_places;
 mod ide_plan;
 mod ide_pr;
+mod ide_pr_watch;
 #[cfg(test)]
 mod ide_probe;
 mod ide_problems;
@@ -82,8 +84,11 @@ mod log;
 mod loops;
 mod mcp_auth;
 mod plugins;
+mod pr_watch;
 mod projects;
 mod pull_request;
+mod pull_review;
+mod push;
 mod remote;
 mod remote_face;
 // The window's side of a host is the native window's.
@@ -150,6 +155,9 @@ struct Cli {
     /// CODE_ARENA_TEMPERATURE go to the model where its provider takes them (CODE_ARENA_BENCHMARK=1 does the same).
     #[arg(long, requires = "print")]
     benchmark: bool,
+    /// With -p: no notice when it ends (what started it tells of it itself: a schedule).
+    #[arg(long = "no-notice", hide = true, requires = "print")]
+    no_notice: bool,
     /// Start the conversation in one of your chats in Arena: its number in /web's list, or its id.
     #[arg(long, value_name = "N|ID")]
     web: Option<String>,
@@ -324,6 +332,28 @@ enum Command {
     /// Your MCP servers' sign-ins: login NAME (in your browser; kept in the system's keyring), logout NAME.
     #[command(subcommand)]
     Mcp(mcp_auth::command::McpCommand),
+    /// A pull request (GitLab: a merge request) of this folder's repository, reviewed: read through your own gh or glab,
+    /// by a reviewer that only reads, and printed. Nothing is checked out or run, and nothing is written there without
+    /// --post. Exits 0 when it was reviewed (and put up, when asked), 1 on an error, 4 past 20 minutes, 6 when it was
+    /// reviewed and held back from being put up (see docs/review-requests.md).
+    Review {
+        /// The request's number.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+        pr: u64,
+        /// Put it up as one review with its comments on the lines, or change the one put up before.
+        #[arg(long)]
+        post: bool,
+        /// Print the result as one JSON object.
+        #[arg(long)]
+        json: bool,
+        /// The git remote whose repository has the request (left out: origin's, or the one origin was forked from).
+        #[arg(long, value_name = "NAME")]
+        remote: Option<String>,
+    },
+    /// Notices to you when a run waits for you, ends or fails (notify.push and notify.desktop in your settings.json):
+    /// test (sends one, and says what came of it), token (keeps the server's token in the system's keyring).
+    #[command(subcommand)]
+    Notify(push::command::NotifyCommand),
     /// The folder's code index brought up to date (--rebuild: read again whole), and what it holds.
     Index {
         #[arg(long)]
@@ -458,6 +488,7 @@ struct Common {
     only_tools: Option<Vec<String>>,
     max_turns: Option<usize>,
     max_seconds: Option<u64>,
+    no_notice: bool,
 }
 
 fn cli_opts(c: &Common) -> session::Opts {
@@ -549,6 +580,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         only_tools: cli.only_tools,
         max_turns: cli.max_turns,
         max_seconds: cli.max_seconds,
+        no_notice: cli.no_notice,
     };
     match cli.command {
         Some(Command::Login { provider, kind, url, user, gateway, ca }) => {
@@ -685,6 +717,11 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             plugins::command(&app.paths.data, &file, &yours, &in_force, &args, &app.persons_agents())
         }
         Some(Command::Mcp(c)) => mcp_auth::command::command(&app, c).await,
+        Some(Command::Review { pr, post, json, remote }) => {
+            let opts = session::Opts { interactive: false, ..cli_opts(&cli_common) };
+            pull_review::command(&mut app, pull_review::Args { number: pr, post, json, remote, opts }).await
+        }
+        Some(Command::Notify(c)) => push::command::command(&app, c).await,
         Some(Command::Index { rebuild }) => index_cli::index(&app, cli_common.cwd.as_deref(), rebuild),
         Some(Command::Search { words, limit }) => {
             index_cli::search(&app, cli_common.cwd.as_deref(), &words.join(" "), limit)
@@ -741,6 +778,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                         only_tools: cli_common.only_tools.clone(),
                         max_turns: cli_common.max_turns,
                         max_seconds: cli_common.max_seconds,
+                        notice: !cli_common.no_notice,
                     },
                 )
                 .await

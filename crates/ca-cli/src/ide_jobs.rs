@@ -276,10 +276,11 @@ impl Approver for JobAsker {
         };
         let (id, rx) = self.sh.kept.of::<crate::ide::Asks>().put(Some(asked));
         let waiting = Waiting { asker: self, id };
+        let told = crate::ide_notify::job_waits(&self.sh);
         (self.told)(Some(&question));
         changed(&self.sh);
         let said = rx.await.unwrap_or(Answer::No);
-        drop(waiting);
+        drop((waiting, told));
         if said == Answer::Yes {
             return Some(Answer::Yes);
         }

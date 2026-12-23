@@ -66,6 +66,12 @@ over), so a client may say more than a driver knows.
   before it refuses, so the client reads that first.
 - A driver asked to stop (TERM) quits at once; updates are the editor's business (the driver asks no one).
 
+## Whether the person is there
+
+- `in_front{front: bool}` says whether the person is at the client: its window in front and used lately. Said when the session
+  starts and whenever it changes. It is optional, and is used only for the person's notices ([notices.md](notices.md)): they
+  are told elsewhere when no client says they are there. Nothing answers it.
+
 ## The editor's state in, and changes out (`--client vscode` only)
 
 Any other client that sends one of these messages is answered with a `notice` ("Only an editor client can ...") and
@@ -171,6 +177,23 @@ What it does and asks is in `docs/pull-requests.md`. One is worked on at a time,
 
 The question and the end are also said as a `notice`. The question's has `card: "pr"`: a face that shows the card passes
 it over; one that knows nothing of this shows its words, which say how to answer by typing (`/pr yes`).
+
+### The watch of its checks
+
+`/pr watch` follows the checks of the branch's open request (`docs/pull-requests.md`). One runs at a time, beside `pr`.
+
+- `pr_watch_start{tries?}`, face to driver: begins one for the project's own repository, or says how the one that runs
+  stands.
+- `pr_watch{id, state, text, checks:{all, passed, failed}, tried, tries, number?, url?, ...}`, driver to every face, and as
+  `state.pr_watch` for a face that joins, while one runs. `text` says it in a line, which is all a face needs to show.
+  `state` is `"finding"`, `"waiting"`, `"fixing"`, `"question"` with `proposal: {asks, commit, commits, facts:[{name,
+  text}]}`, `"pushing"`, and at its end `"ended", said`. A `text` in `facts` may have several lines.
+- `pr_watch_answer{id?, yes}`, face to driver: `yes: true` pushes the commit that was shown, `yes: false` leaves it here
+  and ends the watch. An answer with another `id` changes nothing.
+- `pr_watch_stop{}` ends it.
+
+What it says is also a `notice`; the question's has `card: "pr_watch"`, to be passed over by a face that shows the card.
+The turn that fixes a failure begins with `user{note: true, carried: true}`.
 
 ## Arena's tools for the editor's own agent (`can` holds "mcp")
 

@@ -14,10 +14,12 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [acp.md](acp.md) | `code-arena acp`: Code Arena in an editor that speaks the Agent Client Protocol |
 | [app-sources.md](app-sources.md) | Using the sign-in of a provider's own app as a chat's source |
 | [chat-commands.md](chat-commands.md) | `/compact WORDS`, `/review` and the review after a turn, exporting a session as Markdown or HTML, and rules by path |
+| [notices.md](notices.md) | Being told when a run waits for you, ends or fails: a push to your own server, a notice from the terminal's chat |
 | [stats.md](stats.md) | The speed, time and token numbers, the live line, the Metrics view and the exports |
 | [trust.md](trust.md) | What stays on this machine |
 | [install.md](install.md) | Every way to install: the script, winget, apt, dnf, Homebrew, Scoop, Chocolatey, the AUR, Nix, cargo |
 | [pull-requests.md](pull-requests.md) | `/pr`: opening a pull or merge request through your own `gh` or `glab`, what you are asked, which program, hosts of your own |
+| [review-requests.md](review-requests.md) | `code-arena review --pr N`: a pull or merge request reviewed, printed or put up as one review, its exit codes and JSON |
 | [questions.md](questions.md) | The agent's questions with options: how to answer or skip, when none is asked, the setting |
 | [arena-chats.md](arena-chats.md) | Chats kept with Arena: what is said when the web's side cannot be read whole, and how the model's view is kept valid |
 | [panels.md](panels.md) | Settings, Skills, Memory, Hooks, Plugins, Providers, MCP servers and Permissions in one view, in the browser and in VS Code |

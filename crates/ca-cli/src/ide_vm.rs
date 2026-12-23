@@ -40,7 +40,8 @@ impl Area for Here {
     }
 
     async fn before_turn(ctx: &mut Ctx<'_>, _message: &str) {
-        let asker = Asker(Arc::new(Faces { waiting: ctx.sh.kept.of::<Waiting>(), out: ctx.sh.out.clone() }));
+        let faces: Arc<dyn Login> = Arc::new(Faces { waiting: ctx.sh.kept.of::<Waiting>(), out: ctx.sh.out.clone() });
+        let asker = Asker(Arc::new(crate::ide_notify::Told::new(ctx.sh, faces)));
         ctx.p.agent.ctx.vm_login = Some(asker.clone());
         if let Ok(mut c) = ctx.p.crew.lock()
             && let Some(crew) = c.as_mut()

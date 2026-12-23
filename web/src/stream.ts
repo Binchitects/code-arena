@@ -11,6 +11,7 @@ import { Asked, type Mode, modeOf } from "./mode.ts";
 import { listedModels } from "./models.ts";
 import type { Info } from "./model-menu.ts";
 import { type Pr, prOf, samePr, saysCard } from "./pr.ts";
+import { type Watch, sameWatch, saysWatchCard, watchOf } from "./pr-watch.ts";
 import { PLAN_REPLIES, planReply } from "./replies.ts";
 import { type Legacy, legacyAfter } from "./legacy.ts";
 import { NO_PAGING, OLDER_WAIT_MS, type Paging, isUnreadableNotice, olderFailed, olderRequest, pagingIdle, olderWanted, pagingAfter, pagingOfState, prepend } from "./older.ts";
@@ -128,6 +129,7 @@ export function stopWaitingForOlder(): void {
 
 /** The pull request that is being opened, while one is. */
 export const [pr, setPr] = createSignal<Pr | undefined>(undefined, { equals: samePr });
+export const [prWatch, setPrWatch] = createSignal<Watch | undefined>(undefined, { equals: sameWatch });
 
 export const [detail, setDetail] = createStore<{ open: boolean; data?: Detail }>({ open: false });
 
@@ -301,6 +303,7 @@ export function onMessage(m: any): void {
       unreadable = undefined;
       asked.state();
       setPr(prOf(m.pr));
+      setPrWatch(watchOf(m.pr_watch));
       setWorkbenchMode(vscode ? "workflow" : (modeOf(m.workbench_mode) ?? "coding"));
       if (m.view_state_problem && !lookTold) {
         lookTold = true;
@@ -411,8 +414,11 @@ export function onMessage(m: any): void {
     case "pr":
       setPr(prOf(m));
       break;
+    case "pr_watch":
+      setPrWatch(watchOf(m));
+      break;
     case "notice":
-      if (saysCard(m)) break;
+      if (saysCard(m) || saysWatchCard(m)) break;
       if (paging().loading && typeof m.text === "string" && isUnreadableNotice(m.text)) {
         unreadable = m.text;
         break;

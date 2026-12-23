@@ -332,6 +332,9 @@ impl Tool for Narrowed {
     fn arena_tool(&self) -> Option<String> {
         self.tool.arena_tool()
     }
+    fn outside(&self) -> bool {
+        self.tool.outside()
+    }
     fn given(&self, args: Value) -> Value {
         self.tool.given(args)
     }
@@ -687,7 +690,7 @@ impl TaskTool {
         {
             return Output::error(team.full());
         }
-        let system = if explorer {
+        let mut system = if explorer {
             explore_system(crew.ctx.workspace.root())
         } else if checker {
             verify_system(crew.ctx.workspace.root())
@@ -700,6 +703,10 @@ impl TaskTool {
                     .unwrap_or_default()
             )
         };
+        // The session's prompt says what the markers mean; the explorer's and the checker's own do not yet.
+        if tools.iter().chain(&deferred).any(|t| t.outside()) {
+            crate::instructions::keep_outside_line(&mut system, true);
+        }
         let step_limit = if explorer || checker { EXPLORE_STEPS } else { SUB_STEPS };
         let owner = ctx.owner.within();
         let mut ctx = crew.ctx.clone();

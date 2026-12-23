@@ -23,6 +23,7 @@ pub mod stamps;
 mod syntax;
 pub mod text;
 pub mod turn_diff;
+pub mod untrusted;
 pub mod vm;
 pub mod web;
 
@@ -242,6 +243,11 @@ pub trait Tool: Send + Sync {
     /// Which of Arena's chat tools it is a function of (an assistant's tool groups name these); none for the rest.
     fn arena_tool(&self) -> Option<String> {
         None
+    }
+    /// Whether what it gives may hold text that strangers wrote, which it marks ([`untrusted`]): the system prompt says
+    /// what the markers mean where such a tool is.
+    fn outside(&self) -> bool {
+        false
     }
     /// The tool as it is defined, when this one is it with the person's settings applied (Configure Tools); none
     /// for a tool as it is defined.

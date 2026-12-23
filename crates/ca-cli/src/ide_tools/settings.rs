@@ -196,6 +196,14 @@ pub fn first(p: &mut Prepared, paths: &ca_core::Paths, root: &Path) {
     p.tools_off = s.off.into_iter().collect();
 }
 
+/// The same for tools that belong to no session (a review of a pull request): those turned off are taken out, and how
+/// each of the others asks is given.
+pub fn alone(tools: &mut Vec<Arc<dyn Tool>>, paths: &ca_core::Paths, root: &Path) -> Approvals {
+    let levels = Places::of(paths, root).levels();
+    let lists = Lists { tools, deferred: &mut Vec::new(), disabled: &mut Vec::new() };
+    settle(lists, &levels, &BTreeSet::new(), &[], &BTreeSet::new(), &|_| false).approvals
+}
+
 fn kind_word(k: Kind) -> &'static str {
     match k {
         Kind::Read => "read",

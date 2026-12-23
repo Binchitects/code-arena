@@ -488,11 +488,11 @@ async fn a_session_goes_on_without_a_server_that_needs_a_sign_in_and_takes_it_in
     let joined = tokio::time::timeout(Duration::from_secs(30), later.recv()).await.expect("in time").expect("joined");
     assert_eq!(joined.tools[0].def().name, "mcp__docs__look");
     let call = async || crate::servers::tests::called(&joined.tools[0], f.dir.path()).await;
-    assert_eq!(call().await.text, "found it");
+    assert_eq!(ca_tools::untrusted::bare(&call().await.text), "found it");
 
     // A token the server no longer takes is renewed, and the call sent again.
     *f.w.good.lock().expect("good") = "revoked".into();
-    assert_eq!(call().await.text, "found it");
+    assert_eq!(ca_tools::untrusted::bare(&call().await.text), "found it");
     assert_eq!(f.w.refreshed.load(Ordering::SeqCst), 1);
 
     // It can no longer be renewed: the call says so, and the server is seen to need its person again.
@@ -501,6 +501,13 @@ async fn a_session_goes_on_without_a_server_that_needs_a_sign_in_and_takes_it_in
     let o = call().await;
     assert!(o.is_error && o.text.contains("needs sign-in: run code-arena mcp login docs"), "{}", o.text);
     assert!(o.text.contains("not good: Bearer …") && !o.text.contains("fake-"), "{}", o.text);
+    // What the server says of it is marked as its text; what the person is to do is not.
+    let (own, theirs) = o.text.split_once(ca_tools::untrusted::BEGIN).expect("marked");
+    assert!(
+        own.contains("code-arena mcp login docs") && own.contains("tell them") && !own.contains("not good"),
+        "{own}"
+    );
+    assert!(theirs.contains("not good"), "{theirs}");
     assert!(matches!(s.state(), Stands::NeedsSignIn(_)));
     // Tried again before the sign-in, it stands as it did; after it, as connected, with no call made.
     assert!(s.retry());
@@ -514,7 +521,7 @@ async fn a_session_goes_on_without_a_server_that_needs_a_sign_in_and_takes_it_in
     })
     .await
     .expect("connected");
-    assert_eq!(call().await.text, "found it");
+    assert_eq!(ca_tools::untrusted::bare(&call().await.text), "found it");
     assert!(matches!(s.state(), Stands::Connected { .. }));
 }
 

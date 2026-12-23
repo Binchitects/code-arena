@@ -160,7 +160,14 @@ declare module "vscode" {
     readonly extensionPath: string;
     readonly subscriptions: { dispose(): unknown }[];
   }
+  export interface WindowState {
+    readonly focused: boolean;
+    /** Whether the window was used lately. */
+    readonly active?: boolean;
+  }
   export namespace window {
+    const state: WindowState | undefined;
+    const onDidChangeWindowState: Event<WindowState> | undefined;
     function registerWebviewViewProvider(
       id: string,
       p: WebviewViewProvider,

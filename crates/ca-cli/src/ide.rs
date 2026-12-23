@@ -149,6 +149,8 @@ struct PageApprover {
     questions: Arc<crate::ide_question::Questions>,
     /// The running turn's clock: the time a question waits is the person's.
     times: Arc<TurnTimes>,
+    /// Tells a person who is away that a question waits.
+    notices: Arc<crate::ide_notify::Notices>,
 }
 
 #[async_trait::async_trait]
@@ -161,6 +163,7 @@ impl Approver for PageApprover {
             self.times.ask(std::time::Instant::now(), true);
         }
         send(&self.out, ask_message(id, q));
+        let _told = self.notices.waits();
         let mut taken_back = TakenBack { approver: self, id, why: q.withdrawn, answered: false, turns };
         // A turn stopped (its questions dropped) answers no.
         let answer = rx.await.unwrap_or(Answer::No);
@@ -170,6 +173,7 @@ impl Approver for PageApprover {
 
     async fn question(&self, q: &ca_agent::ask_person::Asking<'_>) -> ca_agent::ask_person::Reply {
         let id = self.asks.number();
+        let _told = self.notices.waits();
         self.questions.ask(id, q, &self.out, &self.times).await
     }
 
@@ -347,7 +351,9 @@ fn usage(u: &ca_llm::Usage, ms: u64, times: &Times, model: &str) -> Value {
 const SHOWN_ARGUMENT: usize = 8000;
 
 /// A result as the page shows it: its start, and whether the rest was cut.
+/// The lines that mark text from outside are the model's alone: without them a server's rows are shown as a table still.
 fn shown_result(text: &str) -> (String, bool) {
+    let text = ca_tools::untrusted::bare(text);
     (text.chars().take(SHOWN_RESULT).collect(), text.chars().count() > SHOWN_RESULT)
 }
 
@@ -780,6 +786,8 @@ fn question_details(v: &mut Value, first: bool, details: Option<&Value>) {
     }
     if note {
         v["note"] = json!(true);
+        let shown = crate::pr_watch::shown(v["text"].as_str().unwrap_or("")).into_owned();
+        v["text"] = json!(shown);
     } else if !first {
         v["taken_in"] = json!(true);
     }
@@ -1694,6 +1702,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         asks: pending.clone(),
         questions: kept.of(),
         times: kept.of::<TurnTimes>(),
+        notices: kept.of(),
     });
     let opts = Opts { interactive: true, modelless: true, kept_account: true, ..args.opts.clone() };
     let mut p = session::prepare(app, &opts, approver.clone(), args.resume).await?;
@@ -1815,6 +1824,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
             turn(&mut w, &mut p, app, &mut drv, &mut side, &mut sh, sent, how).await;
             continue;
         } else {
+            crate::ide_notify::rests(&sh);
             tokio::select! {
                 biased;
                 m = w.from_page.recv() => match m {
@@ -1839,6 +1849,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         };
         let mut msg = msg;
         crate::ide_root::seen(&sh, face, &mut msg);
+        crate::ide_notify::seen(&sh, face, &msg);
         if side.handle(&msg) {
             continue;
         }
@@ -2088,6 +2099,7 @@ async fn turn(
         send(&out, json!({"type": "refused", "of": "send", "key": sent.msg["key"], "reason": why}));
         send(&out, json!({"type": "project_needed", "text": why}));
         ide_ext::say(&out, &why);
+        crate::ide_pr_watch::not_begun(sh, &sent.model, "Pick the project first.");
         return;
     }
     // `/NAME words`: a command or a skill of the project's or yours (`/one /two words`: each of them).
@@ -2149,6 +2161,7 @@ async fn turn(
     };
     if note {
         user["note"] = json!(true);
+        user["text"] = json!(crate::pr_watch::shown(&sent.shown));
     }
     if q.is_none() {
         user["within"] = json!(asked);
@@ -2210,6 +2223,7 @@ async fn turn(
             };
             let mut m = m;
             crate::ide_root::seen(sh, face, &mut m);
+            crate::ide_notify::seen(sh, face, &m);
             // `state{running: true}` with the thread before the turn, then the turn so far, in one go: the face that
             // asked (every face, at the driver's own ask) draws its thread again from them (one that saw the turn as
             // well, so none shows it twice); the others go on with the thread they have.
@@ -2327,6 +2341,8 @@ async fn turn(
     ide_ext::after_turn(&mut Ctx { app: &mut *app, p: &mut *p, side: &mut *side, drv: &mut *drv, sh: &*sh }, &end)
         .await;
     chain_ends(&end, &mut p.said_next);
+    let goes_on = p.said_next.is_some() || drv.inbox.lock().is_ok_and(|q| !q.is_empty());
+    crate::ide_notify::ended(sh, &end, goes_on);
     // A review dropped with the chain takes its words with it.
     if p.said_next.is_none() {
         p.said_words = None;
@@ -2418,6 +2434,7 @@ async fn check_goal(
             };
             let mut m = m;
             crate::ide_root::seen(sh, face, &mut m);
+            crate::ide_notify::seen(sh, face, &m);
             // The turn is kept: a face that comes now is shown the thread as it is, the turn still running, and what
             // the check said since.
             if matches!(ide_ext::kind(&m), "hello" | "state") {
@@ -3095,6 +3112,14 @@ mod tests {
         assert!(calls[3].get("ok").is_none() && calls[4].get("ok").is_none());
         assert_eq!(shell_ended_well("Exit code 137: killed by SIGKILL\n"), Some(false));
         assert_eq!(shell_ended_well("Ended by a signal\n(no output)"), Some(false));
+    }
+
+    #[test]
+    fn a_servers_marked_rows_are_shown_as_it_gave_them() {
+        let rows = r#"[{"name": "b"}, {"name": "a"}]"#;
+        assert_eq!(shown_result(&ca_tools::untrusted::wrap(rows)), (rows.to_string(), false));
+        let long = ca_tools::untrusted::wrap(&"y".repeat(SHOWN_RESULT));
+        assert_eq!(shown_result(&long), ("y".repeat(SHOWN_RESULT), false), "the markers take none of its room");
     }
 
     #[test]

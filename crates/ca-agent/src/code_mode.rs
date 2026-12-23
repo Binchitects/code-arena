@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use ca_llm::ToolDef;
 use ca_pty::contain::Limits;
-use ca_tools::{Context, Kind, Output, Tool};
+use ca_tools::{Context, Kind, Output, Tool, untrusted};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
@@ -871,6 +871,8 @@ pub struct Kernel {
     message_most: usize,
     /// A safe interpreter's watch on its scratch folder, for as long as it lives.
     watch: Option<Watch>,
+    /// A program in it called a tool that gave text of strangers: what it prints from then on may be that text.
+    outside: bool,
     /// The most bytes a line read from it held at once.
     #[cfg(test)]
     peak: usize,
@@ -1301,6 +1303,7 @@ impl Kernel {
             whole: Arc::new(Mutex::new(whole)),
             message_most: MESSAGE_MOST,
             watch: None,
+            outside: false,
             #[cfg(test)]
             peak: 0,
         })
@@ -2126,7 +2129,7 @@ impl Agent {
         let mut out = Bounded::new(MOST_CHARS);
         let mut calls: Vec<String> = Vec::new();
         let mut wrote = Vec::new();
-        let ran = loop {
+        let mut ran = loop {
             match kernel.next(until, &mut out).await {
                 Step::Done(r) => break r,
                 Step::TooLong => {
@@ -2150,8 +2153,17 @@ impl Agent {
                 }
                 Step::Call { name, args } => {
                     let began = Instant::now();
-                    let answer =
-                        self.answer_from_code(call_id, &tools, calls.len(), &name, args, events, &mut wrote).await;
+                    let answer = self
+                        .answer_from_code(
+                            call_id,
+                            &tools,
+                            (calls.len(), &mut kernel.outside),
+                            &name,
+                            args,
+                            events,
+                            &mut wrote,
+                        )
+                        .await;
                     calls.push(name);
                     // The time the person took to answer is not the program's.
                     until += began.elapsed();
@@ -2161,6 +2173,7 @@ impl Agent {
                 }
             }
         };
+        let outside = kernel.outside;
         let exit_code = if ran.ended { kernel.ended().flatten() } else { None };
         // Its watch stopped it: its scratch folder grew past its most. It is emptied now.
         let over = kernel.over();
@@ -2204,6 +2217,9 @@ impl Agent {
                 self.kernel = Some(kernel);
             }
         }
+        if outside && !ran.output.is_empty() {
+            ran.output = untrusted::wrap(&ran.output);
+        }
         let mut text = result_text(&anew, &ran, &shown, &calls, secs, exit_code);
         match over {
             Some(Over::Grew(size)) => text.push_str(&format!(
@@ -2241,7 +2257,7 @@ impl Agent {
         &mut self,
         call_id: &str,
         tools: &[Arc<dyn Tool>],
-        made: usize,
+        (made, outside): (usize, &mut bool),
         name: &str,
         args: Value,
         events: &mut dyn Events,
@@ -2277,6 +2293,12 @@ impl Agent {
         ctx.as_root = crate::policy::elevated(name, &subject);
         let mut o = tool.run(args.clone(), &ctx).await;
         let words = self.post_tool(name, &args, &o, events).await;
+        // The program reads what the tool gave as it gave it (a server's JSON); what it prints is marked instead.
+        if untrusted::is_marked(&o.text) {
+            *outside = true;
+            self.policy.outside_text();
+            o.text = untrusted::bare(&o.text).into_owned();
+        }
         o.text.push_str(&words);
         for w in &o.wrote {
             if !wrote.contains(w) {

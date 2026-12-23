@@ -25,6 +25,9 @@ pub enum Heard {
     Began(Arc<Stop>),
     /// A step of the reviewer's.
     Step(String),
+    /// The reviewer is given the changes: whole, or cut to what its window has room for. Said again where another
+    /// model takes the pass over.
+    Given { whole: bool },
 }
 
 /// Who hears it.
@@ -45,7 +48,21 @@ pub async fn passes(
     diff: &str,
     stopped: impl Fn() -> bool,
 ) -> Result<Review, String> {
-    let ask = |most| engine::prompt(scope, diff, most);
+    passes_over(crew, run, hear, engine::Changes::own(scope, diff), stopped).await
+}
+
+/// The same for changes that may be a stranger's.
+pub async fn passes_over(
+    crew: &Crew,
+    run: u64,
+    hear: &Hear,
+    of: engine::Changes<'_>,
+    stopped: impl Fn() -> bool,
+) -> Result<Review, String> {
+    let ask = |most| {
+        hear(Heard::Given { whole: !engine::cut_diff(of.diff, most).1 });
+        engine::prompt(of, most)
+    };
     let mut first = engine::parse(&pass(crew, run, hear, engine::REVIEWER, ask, "Review the changes").await?)?;
     if first.findings.is_empty() || stopped() {
         return Ok(first);
@@ -54,7 +71,7 @@ pub async fn passes(
     // The findings the checker had no room for are kept as the reviewer said them.
     let given = AtomicUsize::new(0);
     let ask = |most| {
-        let (prompt, n) = engine::check_prompt(scope, diff, &first, most);
+        let (prompt, n) = engine::check_prompt(of, &first, most);
         given.store(n, Ordering::Relaxed);
         prompt
     };

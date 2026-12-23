@@ -5,9 +5,12 @@
 //! view. While the window is hidden (minimized), and once Desktop Notifications is on in the Manage menu, the desktop
 //! says it too (`notify-send`, `osascript`, PowerShell), and the window asks for the person's attention whenever a
 //! bubble comes while it is not in front.
+//!
+//! The session is told whether the person is at the window (`in_front{front}`: it is in front and was used in the last
+//! two minutes), at its start and when that changes, for the notices it may push to them elsewhere.
 
 use std::collections::HashSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use floem::event::{Event, EventListener, EventPropagation};
 use floem::keyboard::{Key, NamedKey};
@@ -32,7 +35,8 @@ const MOST: usize = 4;
 const QUIET: Duration = Duration::from_secs(20);
 const WIDTH: f64 = 320.0;
 /// What a desktop notification says at most, in characters.
-const DESKTOP_MOST: usize = 200;
+#[cfg(test)]
+const DESKTOP_MOST: usize = ca_core::desktop::MOST;
 
 /// What a bubble is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +64,8 @@ pub struct Notice {
 
 /// Where the ids of virtual machines' sign-ins begin among the waiting bubbles' (far past any call's).
 const VM_LOGIN: u64 = 1 << 48;
+/// Where those of a watch's question before a push begin (`/pr watch`), which waits on beside the turns.
+const WATCH: u64 = 1 << 49;
 
 /// What a message from the session tells the person, when it tells them anything: a call to allow, the turn ended
 /// (a turn the person stopped tells them nothing).
@@ -86,6 +92,11 @@ pub fn said(m: &Value) -> Option<(What, String, String)> {
             What::Waiting { call: VM_LOGIN + m["id"].as_u64().unwrap_or(0) },
             format!("Waiting for you: sign in to {}", s("vm")),
             format!("The agent's tools need the guest's user and password ({}).", s("hypervisor")),
+        )),
+        "pr_watch" if m["state"] == "question" => Some((
+            What::Asks { id: WATCH + m["id"].as_u64().unwrap_or(0) },
+            "Waiting for you: a fix is to be pushed".into(),
+            m["proposal"]["asks"].as_str().unwrap_or("Push the fix?").to_string(),
         )),
         "turn_end" if m["ok"] == true => Some((
             What::Ready,
@@ -128,38 +139,9 @@ pub fn looking(window_focused: bool, agent_shown: bool) -> bool {
     window_focused && agent_shown
 }
 
-/// The program and its arguments that say a notification on this desktop (`std::env::consts::OS`), none where
-/// there is no known way. Nothing goes through a shell: the words are arguments, and where a script holds them
-/// (AppleScript, PowerShell) they are quoted as its strings.
-pub fn desktop_command(os: &str, title: &str, body: &str) -> Option<(String, Vec<String>)> {
-    let body: String = body.chars().take(DESKTOP_MOST).collect();
-    match os {
-        "macos" => {
-            let apple = |t: &str| format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\""));
-            let script =
-                format!("display notification {} with title \"Code Arena\" subtitle {}", apple(&body), apple(title));
-            Some(("osascript".into(), vec!["-e".into(), script]))
-        }
-        "windows" => {
-            let ps = |t: &str| format!("'{}'", t.replace('\'', "''"));
-            let script = format!(
-                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
-                 $t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
-                 $x = $t.GetElementsByTagName('text'); \
-                 $x.Item(0).AppendChild($t.CreateTextNode({})) > $null; \
-                 $x.Item(1).AppendChild($t.CreateTextNode({})) > $null; \
-                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\\WindowsPowerShell\\v1.0\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($t))",
-                ps(title),
-                ps(&body)
-            );
-            Some(("powershell".into(), vec!["-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), script]))
-        }
-        "linux" | "freebsd" | "openbsd" | "netbsd" | "dragonfly" => {
-            Some(("notify-send".into(), vec!["--app-name=Code Arena".into(), "--".into(), title.to_string(), body]))
-        }
-        _ => None,
-    }
-}
+/// The program that says a notification on this desktop, and its arguments (`ca_core::desktop`, which the terminal's
+/// chat uses too).
+pub use ca_core::desktop::command as desktop_command;
 
 /// The corner's bubbles and what they need to know.
 #[derive(Clone, Copy)]
@@ -176,6 +158,11 @@ pub struct Notices {
     /// The bubbles a reply is being written in (its field has the keys, or words): they wait while it is.
     kept: RwSignal<HashSet<u64>>,
     next: RwSignal<u64>,
+    /// Whether the session was last told that the person is at the window, and when they last used it.
+    at_it: RwSignal<bool>,
+    used: RwSignal<Instant>,
+    /// A look at whether they still use it is due.
+    look_due: RwSignal<bool>,
 }
 
 impl crate::ext::State for Notices {
@@ -188,6 +175,9 @@ impl crate::ext::State for Notices {
             watcher: ui.scope.create_rw_signal(None),
             kept: ui.scope.create_rw_signal(HashSet::new()),
             next: ui.scope.create_rw_signal(1),
+            at_it: ui.scope.create_rw_signal(false),
+            used: ui.scope.create_rw_signal(Instant::now()),
+            look_due: ui.scope.create_rw_signal(false),
         }
     }
 }
@@ -245,6 +235,50 @@ fn answered(ui: Ui, call: u64) {
     if s.list.with_untracked(|l| l.iter().any(of)) {
         s.list.update(|l| l.retain(|n| !of(n)));
     }
+}
+
+/// How long the window in front is not used before the person seems away from it.
+const IDLE: Duration = Duration::from_secs(120);
+
+/// The session told whether the person is at the window, when that is another answer than the last.
+fn seat(ui: Ui, send: &Send, at_it: bool) {
+    let s = ui.state::<Notices>();
+    if s.at_it.get_untracked() != at_it {
+        s.at_it.set(at_it);
+        send(json!({"type": "in_front", "front": at_it}));
+    }
+}
+
+/// The person used the window (a key, the pointer), or it came to the front: they are at it, until it goes behind or
+/// is not used for a while. Called as often as the pointer moves: it keeps the time, and no more once that was said.
+pub fn used(ui: Ui, send: &Send) {
+    let s = ui.state::<Notices>();
+    s.used.set(Instant::now());
+    if s.at_it.get_untracked() {
+        return;
+    }
+    seat(ui, send, true);
+    if !s.look_due.get_untracked() {
+        s.look_due.set(true);
+        look_after(ui, send.clone(), IDLE);
+    }
+}
+
+fn look_after(ui: Ui, send: Send, after: Duration) {
+    floem::action::exec_after(after, move |_| {
+        let s = ui.state::<Notices>();
+        let idle = s.used.get_untracked().elapsed();
+        if s.at_it.get_untracked() && idle < IDLE {
+            return look_after(ui, send, IDLE - idle);
+        }
+        s.look_due.set(false);
+        seat(ui, &send, false);
+    });
+}
+
+/// The window, or one of its views' own, went behind.
+pub fn behind(ui: Ui, send: &Send) {
+    seat(ui, send, false);
 }
 
 /// Said to the person, unless they look at the chat.
@@ -462,12 +496,16 @@ fn corner(ui: Ui, send: Send) -> AnyView {
 
 /// A view that takes no room and is never hidden: it hears the window come to the front and go behind, and knows
 /// the window.
-fn watcher(ui: Ui, _send: Send) -> AnyView {
+fn watcher(ui: Ui, send: Send) -> AnyView {
     let s = ui.state::<Notices>();
+    // In front until it says otherwise.
+    used(ui, &send);
+    let (came, went) = (send.clone(), send);
     let v = empty();
     let vid = v.id();
     s.watcher.set(Some(vid));
     v.on_event_cont(EventListener::WindowGotFocus, move |_| {
+        used(ui, &came);
         if !s.focused.get_untracked() {
             s.focused.set(true);
         }
@@ -479,6 +517,7 @@ fn watcher(ui: Ui, _send: Send) -> AnyView {
         }
     })
     .on_event_cont(EventListener::WindowLostFocus, move |_| {
+        behind(ui, &went);
         if s.focused.get_untracked() {
             s.focused.set(false);
         }
@@ -509,14 +548,35 @@ pub fn register(_ui: Ui, _send: &Send) {
 
 /// The session's messages that tell the person something (a call to allow, the turn's end), and those that answer
 /// a call, taken in. Never taken away from the rest of the window (false).
-pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
+pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     match m["type"].as_str().unwrap_or("") {
+        // A session's first word, or one of another driver's (a host's link made again): it is told where they are.
+        "state" => send(json!({"type": "in_front", "front": ui.state::<Notices>().at_it.get_untracked()})),
         "answered" | "question_closed" => answered(ui, m["id"].as_u64().unwrap_or(0)),
         "vm_login_done" => answered(ui, VM_LOGIN + m["id"].as_u64().unwrap_or(0)),
+        // The question was answered, here or on another face, or the watch has ended. It may ask again.
+        "pr_watch" if m["state"] != "question" => {
+            let gone = Some(WATCH + m["id"].as_u64().unwrap_or(0));
+            let s = ui.state::<Notices>();
+            if s.list.with_untracked(|l| l.iter().any(|n| n.what.waits() == gone)) {
+                s.list.update(|l| l.retain(|n| n.what.waits() != gone));
+            }
+        }
+        // The turn that made the fix ended a moment ago: the question is told of in place of its end, not beside it.
+        "pr_watch" => {
+            let s = ui.state::<Notices>();
+            let ended = |n: &Notice| n.what == What::Ready && !s.kept.with_untracked(|k| k.contains(&n.id));
+            if s.list.with_untracked(|l| l.iter().any(ended)) {
+                s.list.update(|l| l.retain(|n| !ended(n)));
+            }
+        }
         "turn_end" => {
-            // The calls not answered are no longer asked (the thread says so): their bubbles go.
-            let waiting: Vec<u64> =
-                ui.state::<Notices>().list.with_untracked(|l| l.iter().filter_map(|n| n.what.waits()).collect());
+            // The calls not answered are no longer asked (the thread says so): their bubbles go. A watch's question
+            // is no turn's.
+            let waiting: Vec<u64> = ui
+                .state::<Notices>()
+                .list
+                .with_untracked(|l| l.iter().filter_map(|n| n.what.waits()).filter(|n| *n < WATCH).collect());
             for call in waiting {
                 answered(ui, call);
             }
@@ -620,6 +680,30 @@ mod tests {
     }
 
     #[test]
+    fn a_watchs_question_has_a_bubble_that_outlives_turns_and_goes_once_it_is_answered() {
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        layout_hidden(ui);
+        let asks = json!({"type": "pr_watch", "id": 1, "state": "question", "proposal": {"asks": "Push the fix?"}});
+        take(ui, &asks, &send);
+        take(ui, &json!({"type": "turn_end", "ok": false, "stopped": true}), &send);
+        assert_eq!(bubbles(ui).iter().map(|n| n.detail.as_str()).collect::<Vec<_>>(), ["Push the fix?"]);
+        for state in ["pushing", "ended"] {
+            take(ui, &json!({"type": "pr_watch", "id": 1, "state": state}), &send);
+            assert!(bubbles(ui).is_empty(), "{state}");
+            // The next fix of the same watch is asked about as well.
+            take(ui, &asks, &send);
+            assert_eq!(bubbles(ui).len(), 1);
+        }
+        // The end of the turn that made the fix has no bubble beside it.
+        take(ui, &json!({"type": "pr_watch", "id": 1, "state": "fixing"}), &send);
+        ui.state::<Notices>().list.update(|l| put(l, notice(99, What::Ready)));
+        assert_eq!(bubbles(ui).len(), 1);
+        take(ui, &asks, &send);
+        assert_eq!(bubbles(ui).iter().map(|n| n.detail.as_str()).collect::<Vec<_>>(), ["Push the fix?"]);
+    }
+
+    #[test]
     fn a_finished_turns_bubble_waits_while_a_reply_is_written_in_it() {
         let ui = Ui::new();
         let send: Send = Rc::new(|_| {});
@@ -632,6 +716,28 @@ mod tests {
         keep(ui, id, false);
         fade(ui, id);
         assert!(bubbles(ui).is_empty());
+    }
+
+    #[test]
+    fn the_session_is_told_whether_the_person_is_at_the_window_only_when_that_changes() {
+        let ui = Ui::new();
+        let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let kept = sent.clone();
+        let send: Send = Rc::new(move |m| kept.borrow_mut().push(m["front"].clone()));
+        // A look is due already: the timer is the window's.
+        ui.state::<Notices>().look_due.set(true);
+        for _ in 0..3 {
+            used(ui, &send);
+        }
+        assert_eq!(*sent.borrow(), [json!(true)]);
+        behind(ui, &send);
+        behind(ui, &send);
+        assert_eq!(*sent.borrow(), [json!(true), json!(false)]);
+        // Another driver is told where they are.
+        take(ui, &json!({"type": "state"}), &send);
+        assert_eq!(sent.borrow().last(), Some(&json!(false)));
+        used(ui, &send);
+        assert_eq!(sent.borrow().len(), 4);
     }
 
     #[test]

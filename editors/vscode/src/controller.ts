@@ -7,6 +7,7 @@ import { noPageHtml, pageHtml } from "./html";
 import { McpBroker } from "./mcp";
 import { MCP_MISSING, McpProvider, hasMcpApi, registerMcpProvider } from "./mcp-provider";
 import { oneLine } from "./errors";
+import { InFront } from "./in-front";
 import { PROTOCOL, isErrorLine, isHelloLine, redact } from "./protocol";
 import {
   INSTALL_PAGE_URL,
@@ -162,6 +163,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
 
   const sendLine = (o: Record<string, unknown>): boolean => (host ? host.fromPage(JSON.stringify(o), true) === null : false);
   const tracker = new Tracker(vs, (o) => void sendLine(o), deps.clock ?? realClock);
+  const inFront = new InFront(vs, (o) => void sendLine(o));
   const postInsert = (text: string): void => {
     exec("codeArena.chat.focus");
     if (view && pageReady) swallow("insert", view.webview.postMessage({ t: "insert", text }));
@@ -235,6 +237,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     const ready = s.state === "ready";
     tracker.setReady(ready);
     broker.setReady(ready);
+    inFront.setReady(ready);
     try {
       views?.setReady(ready);
     } catch (e) {
@@ -494,7 +497,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     fail("setting up the views", e);
   }
   try {
-    for (const d of [...actions.register(), ...tracker.start()]) subs.push(d);
+    for (const d of [...actions.register(), ...tracker.start(), ...inFront.start()]) subs.push(d);
   } catch (e) {
     fail("setting up the editor hooks", e);
   }

@@ -13,6 +13,15 @@ use std::time::{Duration, Instant};
 /// The most kept of what a program writes, on each of its two outputs.
 const MOST: usize = 1 << 20;
 
+/// What is kept of a program's output that is longer than what is read of it.
+#[derive(Debug, Clone, Copy)]
+pub enum Keep {
+    /// So many bytes from its start.
+    First(usize),
+    /// So many from its end: a log says at its end what went wrong.
+    Last(usize),
+}
+
 /// How long the rest of a finished program's output is waited for.
 const REST: Duration = Duration::from_secs(2);
 
@@ -103,7 +112,7 @@ struct Reading {
 }
 
 impl Reading {
-    fn of(pipe: Option<impl Read + Send + 'static>) -> Reading {
+    fn of(pipe: Option<impl Read + Send + 'static>, keep: Keep) -> Reading {
         let text: Arc<Mutex<Vec<u8>>> = Arc::default();
         let kept = text.clone();
         let thread = std::thread::spawn(move || {
@@ -114,8 +123,25 @@ impl Reading {
                     break;
                 }
                 let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
-                let room = MOST.saturating_sub(kept.len()).min(n);
-                kept.extend_from_slice(&part[..room]);
+                match keep {
+                    Keep::First(most) => {
+                        let room = most.saturating_sub(kept.len()).min(n);
+                        kept.extend_from_slice(&part[..room]);
+                    }
+                    Keep::Last(most) => {
+                        kept.extend_from_slice(&part[..n]);
+                        // Let go in large pieces, so that a long log is not moved at every read.
+                        if kept.len() > most * 2 {
+                            let past = kept.len() - most;
+                            kept.drain(..past);
+                        }
+                    }
+                }
+            }
+            if let Keep::Last(most) = keep {
+                let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+                let past = kept.len().saturating_sub(most);
+                kept.drain(..past);
             }
         });
         Reading { text, thread }
@@ -132,12 +158,18 @@ impl Reading {
 
 /// Runs a command with `input` on its standard input (nothing: it reads the end at once), for `limit` at most.
 /// `group`: it was given a group of its own ([`own_group`]).
-pub fn limited(
+pub fn limited(cmd: Command, input: Option<Vec<u8>>, limit: Duration, stop: &Stop, group: bool) -> Result<Ran, Halt> {
+    limited_kept(cmd, input, limit, stop, group, Keep::First(MOST))
+}
+
+/// The same, with what is kept of each of its two outputs.
+pub fn limited_kept(
     mut cmd: Command,
     input: Option<Vec<u8>>,
     limit: Duration,
     stop: &Stop,
     group: bool,
+    keep: Keep,
 ) -> Result<Ran, Halt> {
     if stop.asked() {
         return Err(Halt::Stopped);
@@ -152,7 +184,7 @@ pub fn limited(
             let _ = stdin.write_all(&input);
         });
     }
-    let (out, err) = (Reading::of(child.stdout.take()), Reading::of(child.stderr.take()));
+    let (out, err) = (Reading::of(child.stdout.take(), keep), Reading::of(child.stderr.take(), keep));
     let until = Instant::now() + limit;
     loop {
         match child.try_wait() {
@@ -218,6 +250,15 @@ mod tests {
         assert!(!r.ok && !r.err.is_empty(), "{r:?}");
         let none = limited(Command::new("no-such-program-ca"), None, Duration::from_secs(1), &Stop::default(), false);
         assert!(matches!(none, Err(Halt::Failed(_))));
+    }
+
+    #[test]
+    fn of_a_long_output_the_start_or_the_end_is_kept() {
+        let text: Vec<u8> = (0..40_000u32).flat_map(|n| format!("{n:05}\n").into_bytes()).collect();
+        for (keep, is) in [(Keep::First(12), "00000\n00001\n"), (Keep::Last(12), "39998\n39999\n")] {
+            let r = Reading::of(Some(std::io::Cursor::new(text.clone())), keep);
+            assert_eq!(r.done(Instant::now() + Duration::from_secs(60)), is, "{keep:?}");
+        }
     }
 
     #[cfg(unix)]

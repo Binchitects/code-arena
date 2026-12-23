@@ -7,6 +7,7 @@ mod image;
 mod pr;
 mod question;
 mod review;
+mod watch;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -20,6 +21,8 @@ use unicode_width::UnicodeWidthChar;
 use zeroize::Zeroizing;
 
 use crate::app::App;
+use crate::push::What;
+use crate::push::teller::{Seat, Teller};
 use crate::run::{Progress, usage_line};
 use crate::session::{self, Opts, Prepared, Resume};
 use crate::ui::{self, Ui};
@@ -32,27 +35,53 @@ const PROMPT: &str = "› ";
 struct RawMode;
 
 impl RawMode {
-    fn on() -> std::io::Result<Self> {
+    /// `focus`: the terminal is asked to say when it comes to the front and goes behind.
+    fn on(focus: bool) -> std::io::Result<Self> {
         terminal::enable_raw_mode()?;
         let _ = execute!(std::io::stdout(), event::EnableBracketedPaste);
+        FOCUS.store(focus, std::sync::atomic::Ordering::SeqCst);
+        say_focus(true);
         ui::set_raw(true);
         Ok(RawMode)
     }
 }
 
+/// Whether the terminal was asked to say when it is in front (for Ctrl+Z, which gives the terminal back meanwhile).
+static FOCUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Asks the terminal to say when it is in front, or no longer, where the chat has it so.
+fn say_focus(on: bool) {
+    if FOCUS.load(std::sync::atomic::Ordering::SeqCst) {
+        let _ = match on {
+            true => execute!(std::io::stdout(), event::EnableFocusChange),
+            false => execute!(std::io::stdout(), event::DisableFocusChange),
+        };
+    }
+}
+
 impl Drop for RawMode {
     fn drop(&mut self) {
+        say_focus(false);
         let _ = execute!(std::io::stdout(), event::DisableBracketedPaste);
         let _ = terminal::disable_raw_mode();
         ui::set_raw(false);
     }
 }
 
-/// The keys, from a thread of their own: the terminal is read by nothing else.
-fn spawn_input() -> mpsc::UnboundedReceiver<Event> {
+/// The keys, from a thread of their own: the terminal is read by nothing else. What says whether the person is at it
+/// (`seat`) is taken here: whether it is in front goes no further.
+fn spawn_input(seat: Arc<Seat>) -> mpsc::UnboundedReceiver<Event> {
     let (tx, rx) = mpsc::unbounded_channel();
     std::thread::spawn(move || {
         while let Ok(e) = event::read() {
+            match &e {
+                Event::FocusGained | Event::FocusLost => {
+                    seat.front(e == Event::FocusGained);
+                    continue;
+                }
+                Event::Key(_) | Event::Paste(_) => seat.key(),
+                _ => {}
+            }
             if tx.send(e).is_err() {
                 break;
             }
@@ -148,12 +177,14 @@ struct KeyPassword {
     secret: Secret,
     /// Held while one is asked: two commands ask one after another.
     asking: tokio::sync::Mutex<()>,
+    teller: Arc<Teller>,
 }
 
 #[async_trait::async_trait]
 impl ca_tools::root::Password for KeyPassword {
     async fn ask(&self, command: &str) -> Option<Zeroizing<String>> {
         let _one = self.asking.lock().await;
+        let _told = self.teller.waits();
         let (tx, rx) = oneshot::channel();
         if let Ok(mut s) = self.secret.lock() {
             *s = Some((Zeroizing::new(String::new()), tx));
@@ -218,12 +249,15 @@ struct KeyApprover {
     asked: question::Asked,
     /// Held while a question waits: sub-agents reading together ask one after another.
     asking: tokio::sync::Mutex<()>,
+    /// Tells a person who is away that a question waits.
+    teller: Arc<Teller>,
 }
 
 #[async_trait::async_trait]
 impl Approver for KeyApprover {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
         let _one = self.asking.lock().await;
+        let _told = self.teller.waits();
         // Made before the answer's channel, so that it is let go after it.
         let _taken_back = TakenBack { approver: self, why: q.withdrawn };
         let (tx, rx) = oneshot::channel();
@@ -234,9 +268,10 @@ impl Approver for KeyApprover {
         let laya = q.risk.map(|r| format!("\n  {}", self.ui.yellow(&r.line()))).unwrap_or_default();
         let keys = if q.always.is_some() { "[y]es  [n]o  [a]lways for this session" } else { "[y]es  [n]o" };
         ui::out(&format!(
-            "\x07{} {}{laya}\n  {}  ",
+            "\x07{} {}{laya}{}\n  {}  ",
             self.ui.accent(&format!("Allow {}?", q.tool)),
             self.ui.dim(&shown),
+            why_asked(q.title).map(|w| format!("\n  {}", self.ui.yellow(w))).unwrap_or_default(),
             self.ui.bold(keys)
         ));
         rx.await.ok()
@@ -244,6 +279,7 @@ impl Approver for KeyApprover {
 
     async fn question(&self, q: &ca_agent::ask_person::Asking<'_>) -> ca_agent::ask_person::Reply {
         let _one = self.asking.lock().await;
+        let _told = self.teller.waits();
         question::ask(self.ui, &self.asked, q).await
     }
 
@@ -270,6 +306,12 @@ impl Drop for TakenBack<'_> {
         let ui = self.approver.ui;
         ui::out(&format!("{}\n", ui.yellow(&format!("not asked any more: {why}"))));
     }
+}
+
+/// What a question's title says after its question: why it asks ("You said \"always\" to this before …"), or what to
+/// mind ("It runs outside the sandbox.").
+fn why_asked(title: &str) -> Option<&str> {
+    title.rsplit_once("? ").map(|(_, why)| why.trim()).filter(|why| !why.is_empty())
 }
 
 /// A question's subject as the chat shows it. Whole up to 300 characters; past that each line is cut on its own at 300,
@@ -383,6 +425,8 @@ fn help() -> &'static str {
                       the worst first with path:line; it only reads, Ctrl+C stops it\n\
 /pr [BASE] [draft|ready] [--remote NAME]  open a pull request (GitLab: a merge request) for this branch through your
                       gh or glab: the model writes it, you are shown what goes where, and nothing is sent before your yes\n\
+/pr watch [N] | stop  follow the checks of this branch's pull request: what fails is given to the agent (3 times, or N),
+                      and you are asked before a fix is pushed (/pr yes, /pr no); stop ends it\n\
 /loop [EVERY [--edits] PROMPT | stop N]  run PROMPT every 30m (2h, 1d) as a background sub-agent while the session is open\n\
 /hooks [trust]        the hooks that run; trust runs the project's own\n\
 /rate up|down [REASON] [words]  rate the last answer (a down one's REASON: wrong, incomplete, too_long, unsafe,
@@ -410,11 +454,31 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     let ui = app.ui;
     let pending: Pending = Arc::new(Mutex::new(None));
     let asked = question::Asked::default();
-    let approver =
-        Arc::new(KeyApprover { ui, pending: pending.clone(), asked: asked.clone(), asking: Default::default() });
+    // Whether the person is at this terminal, and the notices to them when they are not (`push`).
+    let seat = Arc::new(Seat::default());
+    let unsent = Arc::new(Mutex::new(None::<String>));
+    let teller = {
+        let (seat, unsent) = (seat.clone(), unsent.clone());
+        Arc::new(Teller::new(Arc::new(move || Some(seat.away())), move |why| {
+            if let Ok(mut u) = unsent.lock() {
+                *u = Some(why);
+            }
+        }))
+    };
+    let approver = Arc::new(KeyApprover {
+        ui,
+        pending: pending.clone(),
+        asked: asked.clone(),
+        asking: Default::default(),
+        teller: teller.clone(),
+    });
     let secret: Secret = Arc::default();
-    let password =
-        ca_tools::root::Asker(Arc::new(KeyPassword { ui, secret: secret.clone(), asking: Default::default() }));
+    let password = ca_tools::root::Asker(Arc::new(KeyPassword {
+        ui,
+        secret: secret.clone(),
+        asking: Default::default(),
+        teller: teller.clone(),
+    }));
     let mut resume = args.resume.clone();
     if args.choose {
         let chosen = choose_session(app, &args.opts)?;
@@ -424,8 +488,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         };
     }
     // Keys are read from the start: what is typed while the session gets ready waits for the prompt.
-    let raw = RawMode::on()?;
-    let mut keys = spawn_input();
+    let tells = crate::push::Sender::of(&app.settings, &app.paths.config, std::path::Path::new(""), true).is_some();
+    let raw = RawMode::on(tells)?;
+    let mut keys = spawn_input(seat);
     let mut p = session::prepare(app, &args.opts, approver.clone(), resume).await?;
     let inbox = Arc::new(Mutex::new(Vec::<String>::new()));
     p.agent.inbox = Some(inbox.clone());
@@ -473,8 +538,11 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     let mut first = args.first.clone();
     // Commands typed while a turn ran: they run when it ends, in order.
     let mut after_turn: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    // The watch of a pull request's checks, and what it says meanwhile.
+    let mut watch = watch::Watch::new(teller.clone());
 
     loop {
+        watch.desk.left(&p.session);
         let mut carry_on = false;
         let line = if let Some((l, carried)) = queued(&mut first, &mut after_turn, &mut p.said_next) {
             carry_on = carried;
@@ -483,7 +551,11 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         } else if let Ok(j) = ended.try_recv() {
             carry_on = true;
             job_note(&j, ui)
+        } else if let Some(failure) = watch.next(&p.agent.window) {
+            carry_on = true;
+            failure
         } else {
+            teller.rests();
             // A new session (/clear, /resume, /web) is listened for too.
             if let Some(s) = &p.sync
                 && !listening.as_ref().is_some_and(|l| Arc::ptr_eq(l, s))
@@ -492,6 +564,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 listening = Some(s.clone());
             }
             session::say_notices(&p.notices, ui);
+            if let Some(why) = unsent.lock().ok().and_then(|mut u| u.take()) {
+                ui.say(&ui.dim(&why));
+            }
             // The person's status line, after each turn (not each time the prompt is drawn again).
             if status_due {
                 status_due = false;
@@ -503,7 +578,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 }
             }
             draw(&ed, &mut drawn);
-            match read_line(&mut ed, &mut keys, &mut ended, &mut news, &mut drawn, &mut interrupted_once, ui).await {
+            let (told, once) = (&mut watch.told, &mut interrupted_once);
+            match read_line(&mut ed, &mut keys, &mut ended, &mut news, told, &mut drawn, once, ui).await {
                 Input::Line(l) => l,
                 Input::News => {
                     if let Some(s) = p.sync.clone() {
@@ -520,6 +596,10 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 Input::JobEnded(j) => {
                     carry_on = true;
                     job_note(&j, ui)
+                }
+                Input::Watch(told) => {
+                    watch.take(told, ui);
+                    continue;
                 }
                 Input::Leave => break,
             }
@@ -565,7 +645,13 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         // Two of the chat's commands work beside the prompt for a while, the keys read meanwhile.
         let beside =
             |name: &str| trimmed.strip_prefix(name).filter(|r| !carry_on && (r.is_empty() || r.starts_with(' ')));
-        let pr = beside("/pr").filter(|_| crate::pull_request::is_ours(trimmed, &p.sources));
+        let pr = beside("/pr")
+            .filter(|r| crate::pull_request::is_ours(trimmed, &p.sources) || (watch.desk.busy() && watch::answers(r)));
+        if let Some(words) = pr
+            && watch.command(words, &p, app, ui)
+        {
+            continue;
+        }
         if let Some(words) = pr.or_else(|| beside("/review")) {
             let mut typed = Editor::default();
             let (skip, live) = (p.agent.skip.clone(), p.agent.policy.live().cloned());
@@ -627,8 +713,10 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         } else {
             line
         };
-        let with_output = shell_output.is_some();
-        let message = match shell_output.take() {
+        // A failed check's log goes alone, so that its turn is known for one: the output waits for their next words.
+        let output = shell_output.take_if(|_| !(carry_on && crate::pr_watch::is_failure(&line)));
+        let with_output = output.is_some();
+        let message = match output {
             Some(s) => format!("{s}\n\n{line}"),
             None => line.clone(),
         };
@@ -637,6 +725,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         crate::projects::settled(&p).await;
         if let Some(why) = crate::projects::refusal(&p) {
             ui.say(&ui.yellow(&why));
+            watch.desk.not_begun(&message, "Pick the project first.");
             ui.say(&crate::projects::command("/projects", "", &mut p).await);
             continue;
         }
@@ -644,10 +733,15 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         let dirty_before = if auto_commit { crate::commit::dirty(&p).await } else { vec![] };
         p.memory.end_capture();
         crate::ide_memory::apply(&p.memory, &app.settings, p.agent.window.size);
+        watch.desk.before(&mut p, &message).await;
         session::begin_message_turn(&mut p, ui, &message).await;
         // A turn while a goal is worked on takes no more steps than its budget left; any other runs until it ends.
         crate::goals::budget_turn(&mut p);
         let started = Instant::now();
+        let place = p.agent.ctx.workspace.cwd().to_path_buf();
+        let sender = crate::push::Sender::of(&app.settings, &app.paths.config, &place, true);
+        watch.tells(sender.clone());
+        teller.begins(sender);
         let mut progress = Progress::new(ui, true);
         progress.show_thinking = true;
         progress.plan = vec![p.agent.ctx.plan.clone()];
@@ -727,6 +821,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             p.agent.close_open_calls();
             p.agent.keep_cut_answer();
         }
+        let stopped = result.is_none();
         // Its request (none: never kept, as a hook blocked it): what it used is kept by it.
         let request = p.store.lock().ok().and_then(|store| session::end_turn(&store, &p.session, ended));
         let took = started.elapsed();
@@ -762,7 +857,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             s.end_turn_soon();
         }
         // git.autoCommit: the turn's own changes, as commits the model groups.
+        // A watched check's fix is committed by the watch, below.
         if auto_commit
+            && !watch.desk.fixing()
             && let Some(o) = &outcome
             && !o.wrote.is_empty()
         {
@@ -772,6 +869,12 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             }
         }
         session::keep_window(app, &p);
+        let fixed = match &outcome {
+            Some(o) => crate::pr_watch::Ended::Done(&o.wrote),
+            None if error.is_empty() => crate::pr_watch::Ended::Stopped,
+            None => crate::pr_watch::Ended::Failed(&error),
+        };
+        watch.desk.after(&mut p, &message, fixed).await;
         // Goal mode: the check runs, and the next goal turn starts by itself while the goal is worked on. Ctrl+C stops
         // the check as it stops a turn: the goal is paused.
         if let Some(check) = crate::goals::GoalCheck::of(&mut p, outcome.as_ref(), started.elapsed()) {
@@ -816,6 +919,15 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 p.said_next = Some(next);
             }
         }
+        // The run is over when nothing carries it on: a goal's next turn, or a line the person sent meanwhile.
+        // A watched check's fix goes on in the question before its push, which tells of itself.
+        let how = match (&outcome, stopped) {
+            _ if watch.desk.offers() => None,
+            (Some(o), _) => Some(What::of_turn(o, &p.goals.get())),
+            (None, stopped) => (!stopped).then_some(What::Failed),
+        };
+        let goes_on = p.said_next.is_some() || !after_turn.is_empty() || inbox.lock().is_ok_and(|q| !q.is_empty());
+        teller.ended(how, goes_on);
         // What the turn taught is kept in the background, after the commit and the goal's check (their requests are the
         // person's to wait for), and said at the next prompt.
         if let Some(o) = &outcome {
@@ -831,9 +943,11 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         if !left.is_empty() {
             first = Some(left.join("\n"));
         } else if !typed.text().is_empty() {
-            ed.set(&typed.text());
+            // After what stood in the prompt, when the turn began by itself.
+            ed.set(&(ed.text() + &typed.text()));
         }
     }
+    watch.leave(ui).await;
     if let Some(j) = &p.agent.ctx.jobs {
         j.stop_all();
     }
@@ -1008,14 +1122,18 @@ enum Input {
     JobEnded(ca_tools::jobs::Ended),
     /// The web chat has messages this session lacks.
     News,
+    /// The watch of a pull request has something to say.
+    Watch(watch::Told),
     Leave,
 }
 
+#[allow(clippy::too_many_arguments)] // Each is another thing the prompt waits for.
 async fn read_line(
     ed: &mut Editor,
     keys: &mut mpsc::UnboundedReceiver<Event>,
     ended: &mut mpsc::UnboundedReceiver<ca_tools::jobs::Ended>,
     news: &mut mpsc::UnboundedReceiver<()>,
+    told: &mut mpsc::UnboundedReceiver<watch::Told>,
     drawn: &mut Drawn,
     once: &mut bool,
     ui: Ui,
@@ -1026,6 +1144,10 @@ async fn read_line(
             Some(j) = ended.recv() => {
                 finish_prompt(&ed.text(), drawn);
                 return Input::JobEnded(j);
+            }
+            Some(told) = told.recv() => {
+                clear_prompt(drawn);
+                return Input::Watch(told);
             }
             Some(()) = news.recv() => {
                 // Several at once are one take-in.
@@ -1079,10 +1201,12 @@ async fn read_line(
 fn suspend() {
     #[cfg(unix)]
     {
+        say_focus(false);
         let _ = terminal::disable_raw_mode();
         ui::set_raw(false);
         let _ = nix::sys::signal::raise(nix::sys::signal::Signal::SIGTSTP);
         let _ = terminal::enable_raw_mode();
+        say_focus(true);
         ui::set_raw(true);
     }
 }
@@ -2285,14 +2409,26 @@ mod tests {
         assert!(said.iter().any(|l| l == "mode: plan (from the next call)"), "{said:?}");
     }
 
+    #[test]
+    fn a_question_says_why_it_asks_when_its_title_does() {
+        assert_eq!(why_asked("Run this command?"), None);
+        let again = "Run this command? You said \"always\" to this before text from outside came into the session.";
+        assert!(why_asked(again).is_some_and(|w| w.starts_with("You said \"always\"") && w.ends_with("session.")));
+    }
+
     #[tokio::test]
     async fn the_agents_question_takes_the_line_and_what_was_typed_for_the_model_goes_on_after_it() {
         let capture = Ui::capture();
         let live = ca_agent::LiveMode::new(Mode::Ask);
         let pending: Pending = Arc::new(Mutex::new(None));
         let asked = question::Asked::default();
-        let approver =
-            KeyApprover { ui: capture.ui, pending: pending.clone(), asked: asked.clone(), asking: Default::default() };
+        let approver = KeyApprover {
+            ui: capture.ui,
+            pending: pending.clone(),
+            asked: asked.clone(),
+            asking: Default::default(),
+            teller: Arc::new(Teller::new(Arc::new(|| None), |_| {})),
+        };
         let skip = ca_agent::Skip::default();
         let inbox = Mutex::new(Vec::new());
         let mut typed = Editor::default();

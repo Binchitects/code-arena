@@ -60,7 +60,7 @@ impl Events for Lines {
         line(json!({"type": "tool_start", "id": call.id, "name": call.name, "subject": call.subject}));
     }
     fn tool_end(&mut self, call: &Call<'_>, o: &Output, took: std::time::Duration) {
-        let shown: String = o.text.chars().take(2000).collect();
+        let shown: String = ca_tools::untrusted::bare(&o.text).chars().take(2000).collect();
         line(json!({
             "type": "tool_end", "id": call.id, "name": call.name, "subject": call.subject, "is_error": o.is_error,
             "output": shown, "ms": took.as_millis() as u64,
@@ -91,6 +91,8 @@ pub struct RunArgs {
     pub max_turns: Option<usize>,
     /// `--max-seconds S`: the run ends after S seconds.
     pub max_seconds: Option<u64>,
+    /// A notice when it ends, when one is set (`push`); not where what started it tells of it.
+    pub notice: bool,
 }
 
 /// What a run that cannot ask answers: no, but for the call the person allowed (`--allow-once`), the first time
@@ -135,6 +137,9 @@ impl Approver for AllowOnce {
         let (tool, subject) = self.allowed.as_ref()?;
         let it = q.tool == tool && q.subject == subject;
         (it && !self.used.swap(true, std::sync::atomic::Ordering::SeqCst)).then_some(Answer::Yes)
+    }
+    fn has_a_person(&self) -> bool {
+        false
     }
 }
 
@@ -226,7 +231,7 @@ impl Events for Progress {
         self.ui.say(&format!("{} {name} {}", self.ui.dim("●"), self.ui.dim(&s)));
         // An edit shows its diff (a dozen lines at most); anything else its first line.
         let shown = if matches!(name, "edit_file" | "write_file") && !o.is_error { 13 } else { 1 };
-        for (i, l) in o.text.lines().take(shown).enumerate() {
+        for (i, l) in ca_tools::untrusted::bare(&o.text).lines().take(shown).enumerate() {
             let l: String = l.chars().take(160).collect();
             let line = if i == 0 { format!("  └ {l}") } else { format!("    {l}") };
             let painted = if o.is_error {
@@ -288,10 +293,40 @@ pub fn stop_signals() -> std::io::Result<tokio::sync::mpsc::UnboundedReceiver<i3
     Ok(rx)
 }
 
+/// One run, and a notice of how it ended when it took long enough (`push`): sent after its result is out, and waited
+/// for a few seconds at most.
+pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
+    let began = std::time::Instant::now();
+    let folder = args.cwd.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+    let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
+    let sender =
+        args.notice.then(|| crate::push::Sender::of(&app.settings, &app.paths.config, &folder, false)).flatten();
+    let ui = app.ui;
+    let code = stoppable(app, args).await;
+    let what = code.as_ref().map_or(Some(crate::push::What::Failed), |c| crate::push::What::of_exit(*c));
+    let took = began.elapsed();
+    // Ctrl+C no longer ends the program by itself once a run listened for it.
+    let mut asked = stop_signals().ok();
+    let stop = async {
+        let stopped = match asked.as_mut() {
+            Some(a) => a.recv().await.is_some(),
+            None => false,
+        };
+        if !stopped {
+            std::future::pending::<()>().await;
+        }
+    };
+    let said = crate::push::tell_last_unless(sender, what, took, stop).await;
+    for s in said.iter().filter(|s| s.result.is_err()) {
+        ui.say(&ui.dim(&format!("A notice was not sent to you. {}", s.line())));
+    }
+    code
+}
+
 /// One run. Asked to stop (a schedule's Stop, the IDE that started it ending, Ctrl+C), it is dropped where it is, so
 /// that the command it runs, in a process group of its own, is ended with it; and it ends as the signal would have
 /// ended it (128 and the signal's number).
-pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
+async fn stoppable(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let mut asked = stop_signals().ok();
     let asked = async {
         match asked.as_mut() {

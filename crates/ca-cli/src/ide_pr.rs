@@ -41,6 +41,10 @@ impl Area for Here {
 
     fn shared(sh: &Shared, m: &Value) -> bool {
         let work = sh.kept.of::<Work>();
+        // Typed with no more to it, an answer or a stop may be meant for the watch of one that is open.
+        if crate::ide_pr_watch::takes_from(sh, m, matches!(work.held().at, At::Question(_))) {
+            return true;
+        }
         match kind(m) {
             "pr_start" => begin(sh, &work, m),
             "pr_answer" => {
@@ -309,18 +313,24 @@ fn opening(work: Arc<Work>, out: broadcast::Sender<String>, id: u64, p: Proposal
 /// Whether a typed `/pr …` (as [`typed`] made it) is the chat's own. Where the person or the project has a `/pr`, only
 /// what answers one that is worked on is: the rest goes to theirs, as it did before there was one here.
 pub fn takes(sh: &Shared, m: &Value, line: &str, sources: &[ca_agent::library::Source]) -> bool {
-    let answers = kind(m) != "pr_start" && !matches!(sh.kept.of::<Work>().held().at, At::Idle);
+    let begins = matches!(kind(m), "pr_start" | "pr_watch_start");
+    let busy = !matches!(sh.kept.of::<Work>().held().at, At::Idle) || crate::ide_pr_watch::busy(sh);
+    let answers = !begins && busy;
     answers || crate::pull_request::is_ours(line, sources)
 }
 
 /// What a line `/pr …` of the chat is, as a face's own message.
 pub fn typed(words: &str) -> Value {
     let words = words.trim();
+    if let Some(watch) = crate::ide_pr_watch::typed(words) {
+        return watch;
+    }
     let (first, rest) = words.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())).unwrap_or((words, ""));
     match (first, rest.is_empty()) {
         ("yes" | "no", true) => json!({"type": "pr_answer", "yes": first == "yes"}),
         ("title" | "body", false) => json!({"type": "pr_answer", first: rest}),
-        ("stop", true) => json!({"type": "pr_stop"}),
+        // Typed, it stops all of `/pr`: the watch of an open one too.
+        ("stop", true) => json!({"type": "pr_stop", "watch": true}),
         _ => json!({"type": "pr_start", "words": words}),
     }
 }
@@ -363,7 +373,8 @@ mod tests {
         assert_eq!(typed("yes"), json!({"type": "pr_answer", "yes": true}));
         assert_eq!(typed("no"), json!({"type": "pr_answer", "yes": false}));
         assert_eq!(typed("title fix: a b"), json!({"type": "pr_answer", "title": "fix: a b"}));
-        assert_eq!(typed("stop"), json!({"type": "pr_stop"}));
+        assert_eq!(typed("stop"), json!({"type": "pr_stop", "watch": true}));
+        assert_eq!(typed("watch 5"), json!({"type": "pr_watch_start", "tries": 5}));
         // A yes with more words is none.
         assert_eq!(typed("yes please")["type"], "pr_start");
         let a = asked(&json!({"words": "dev", "ready": true, "remote": "fork"})).expect("asked");

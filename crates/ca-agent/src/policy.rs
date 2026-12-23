@@ -2,12 +2,12 @@
 //! "always" to in this session.
 
 use std::cell::OnceCell;
-use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 
 use ca_tools::Kind;
 use serde_json::Value;
 
+pub(crate) mod outside;
 mod reach;
 mod words;
 
@@ -1247,6 +1247,12 @@ pub trait Approver: Send + Sync {
         crate::ask_person::Reply::Nobody
     }
 
+    /// Whether there may be a person to ask. Where there never is one, an "always" that would ask once more
+    /// ([`Policy::asks_again`]) is not put to it, and holds as it did.
+    fn has_a_person(&self) -> bool {
+        true
+    }
+
     /// Whether it can show those questions: the model is offered `ask_person` only where they can be answered.
     fn shows_questions(&self) -> bool {
         false
@@ -1260,6 +1266,9 @@ pub struct NoAsking;
 impl Approver for NoAsking {
     async fn ask(&self, _q: &Question<'_>) -> Option<Answer> {
         None
+    }
+    fn has_a_person(&self) -> bool {
+        false
     }
 }
 
@@ -1370,7 +1379,7 @@ pub struct Policy {
     pub rules: Rules,
     /// What was said "always" to, one set for the session: its copies (the crew, each sub-agent at work, a loop's
     /// run) share it, so what is said in one holds in all at once. The mode and `contained` stay each copy's own.
-    always: Arc<RwLock<HashSet<String>>>,
+    always: Arc<RwLock<outside::Always>>,
     pub laya: Option<Laya>,
     /// How each tool's calls ask, as the person set it in Configure Tools: "ask" asks every call in every mode,
     /// "allow" runs a call that changes something unasked (Laya still makes a risky command ask).
@@ -1387,6 +1396,8 @@ pub struct Policy {
     /// every mode, whatever a rule, a hook or an "always" says. A `*` in a name stands for any characters
     /// (`mcp__docs__*`) (`mcp__docs__*`). None: no limit, as before.
     only_tools: Option<Arc<Vec<String>>>,
+    /// Calls that run only on the person's yes for now ([`Policy::only_asked`]), and why.
+    only_asked: Option<Arc<(Vec<Rule>, &'static str)>>,
 }
 
 impl Policy {
@@ -1405,7 +1416,26 @@ impl Policy {
             contained: false,
             safe_contained: cfg!(target_os = "linux"),
             only_tools: None,
+            only_asked: None,
         }
+    }
+
+    /// From now on the calls these rules name (as deny rules do) are refused where they would run unasked, whatever
+    /// lets them: the mode, also one chosen later, a kept rule, an "always" or a hook. One that asks still asks.
+    pub fn only_asked(&mut self, rules: &[&str], why: &'static str) {
+        self.only_asked = Some(Arc::new((rules.iter().filter_map(|r| Rule::parse(r)).collect(), why)));
+    }
+
+    /// No call is held so any more.
+    pub fn asked_as_ever(&mut self) {
+        self.only_asked = None;
+    }
+
+    /// Why a call that would run unasked may not ([`Policy::only_asked`]).
+    pub(crate) fn unasked(&self, tool: &str, subject: &str) -> Option<String> {
+        let (rules, why) = self.only_asked.as_deref()?;
+        let reach = OnceCell::new();
+        rules.iter().any(|r| r.matches(tool, subject, &reach)).then(|| why.to_string())
     }
 
     /// From now on only these tools may run (see `only_tools`); an empty list refuses every tool.
@@ -1536,6 +1566,19 @@ impl Policy {
     }
 
     pub fn decide(&self, tool: &str, kind: Kind, subject: &str) -> Decision {
+        match self.ruled(tool, kind, subject) {
+            Decision::Run => self.unasked(tool, subject).map_or(Decision::Run, Decision::Refuse),
+            d => d,
+        }
+    }
+
+    /// [`Policy::decide`] for a call the person is being asked about, which does not run unasked.
+    pub(crate) fn ruled(&self, tool: &str, kind: Kind, subject: &str) -> Decision {
+        self.decide_with(tool, kind, subject, true)
+    }
+
+    /// [`Policy::decide`], or what it would say had the person said no "always" (`always`: false).
+    fn decide_with(&self, tool: &str, kind: Kind, subject: &str, always: bool) -> Decision {
         // Before every rule, mode and "always": a tool outside the run's tool list is never called.
         if let Some(list) = &self.only_tools
             && !tool_listed(list, tool)
@@ -1587,16 +1630,15 @@ impl Policy {
         if self.secret_read(tool, subject) && mode != Mode::Yolo {
             let said = self.approvals.get(tool) == Some(&crate::tool_settings::Approval::Allow)
                 || self.rules.allow.iter().any(|r| r.matches_all(tool, subject))
-                || self
-                    .always_key(tool, kind, subject)
-                    .is_some_and(|k| self.always.read().is_ok_and(|a| a.contains(&k)));
+                || self.always_key(tool, kind, subject).is_some_and(|k| self.always.read().is_ok_and(|a| a.holds(&k)));
             return if said { Decision::Run } else { Decision::Ask };
         }
         if kind == Kind::Read || mode == Mode::Yolo {
             return Decision::Run;
         }
         if self.rules.allow.iter().any(|r| r.matches_all(tool, subject))
-            || self.always_key(tool, kind, subject).is_some_and(|k| self.always.read().is_ok_and(|a| a.contains(&k)))
+            || (always
+                && self.always_key(tool, kind, subject).is_some_and(|k| self.always.read().is_ok_and(|a| a.holds(&k))))
         {
             return Decision::Run;
         }
@@ -1614,7 +1656,7 @@ impl Policy {
         if let Some(k) = self.always_key(tool, kind, subject)
             && let Ok(mut a) = self.always.write()
         {
-            a.insert(k);
+            a.say(k);
         }
     }
 
