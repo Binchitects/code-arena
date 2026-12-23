@@ -6,10 +6,11 @@
 //! (`said_next`), while it is worked on.
 //!
 //! Messages:
-//! - `goal_set{text, check: {kind: command | condition, text} | null, budget: {steps, minutes, tokens, until_met},
-//!   after}` [Q]: answered by `goal_set{said | error}` (with the face's `id`). The goal is worked on at once, or waits
+//! - `goal_set{text, check: {kind: command | condition, text} | null, budget: {steps, minutes, tokens, cost,
+//!   until_met}, after}` [Q]: answered by `goal_set{said | error}` (with the face's `id`). The goal is worked on at once, or waits
 //!   its turn behind the one worked on. No check: the agent writes one down first. Only the limits sent count (each
-//!   may be null or left out); with none, or `until_met`, it is worked on until it is met.
+//!   may be null or left out; `cost` is money by the person's prices, a number or its digits as text, refused where
+//!   a model it would use has no price); with none, or `until_met`, it is worked on until it is met.
 //! - `goal_pause`, `goal_resume`, `goal_cancel`, `goal_next` (the first waiting started), `goal_drop{place}` (from 1)
 //!   [T]: answered by a message of the same name with `said` or `error` (and `place`).
 //! - `loops` [T]: answered by `loops{items: [{id, every, every_words, prompt, edits, runs, skipped, last}]}` (`last`:
@@ -19,7 +20,7 @@
 //! - `/goal ...` and `/loop ...` typed in the box are the terminal's commands, answered as a notice.
 //!
 //! After each goal message, `tasks` is said again: its `goal` carries the whole goal (`check`, `budget`, `steps`,
-//! `tokens`, `ms`, `passed`, `said`, `outcome` beside `text`, `status`, `turns`) and `next` the goals waiting.
+//! `tokens`, `cost` (null: nothing known; with `cost_approx` and the budget's `currency`), `ms`, `passed`, `said`, `outcome` beside `text`, `status`, `turns`) and `next` the goals waiting.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -97,7 +98,7 @@ impl Area for Here {
             "_goal_carry" => carry(ctx),
             "goal_set" => {
                 ctx.sh.kept.of::<crate::ide_question::Questions>().goal_came();
-                let mut reply = match goal_of(m) {
+                let mut reply = match goal_of(m).and_then(|g| crate::cost::for_goal(g, ctx.p)) {
                     Ok(goal) => said("goal_set", ctx.p.goals.change(|g| g.set(goal))),
                     Err(e) => said("goal_set", Err(e)),
                 };
@@ -214,8 +215,10 @@ fn goal_json(g: &Goal) -> Value {
         "text": g.text, "status": g.status, "turns": g.turns,
         "check": g.check.as_ref().map(|c| json!({"kind": c.kind, "text": c.text, "by": c.by})),
         "budget": {"steps": g.budget.steps, "minutes": g.budget.minutes, "tokens": g.budget.tokens,
+                   "cost": g.budget.cost.map(|c| c.to_f64()), "currency": g.budget.currency,
                    "until_met": g.budget.unlimited()},
-        "steps": g.steps, "tokens": g.tokens, "ms": g.ms, "passed": g.passed, "said": g.said, "outcome": g.outcome,
+        "steps": g.steps, "tokens": g.tokens,
+        "cost": (!g.cost.is_zero()).then(|| g.cost.to_f64()), "cost_approx": g.cost_approx, "ms": g.ms, "passed": g.passed, "said": g.said, "outcome": g.outcome,
     })
 }
 
@@ -258,6 +261,15 @@ pub fn goal_of(m: &Value) -> Result<Goal, String> {
         steps: limit("steps")?,
         minutes: limit("minutes")?,
         tokens: limit("tokens")?,
+        cost: match &b["cost"] {
+            Value::Null => None,
+            v => Some(
+                ca_llm::money::Money::of_json(v)
+                    .filter(|c| !c.is_zero())
+                    .ok_or_else(|| "The budget is out of bounds.".to_string())?,
+            ),
+        },
+        currency: None,
         until_met: b["until_met"].as_bool().unwrap_or(false),
     };
     // No limit sent: until it is met.

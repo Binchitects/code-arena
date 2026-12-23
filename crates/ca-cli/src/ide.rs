@@ -336,8 +336,8 @@ impl PageEvents {
 
 /// What a turn used as the faces show it under its answer, and as the session keeps it: the tokens read (and how
 /// many of them from the cache) and written, how long it took (`ms`, of which the calls ran `tools_ms` and the
-/// person was waited for `wait_ms`; the rest is the model's) and on which model. Its cost is added when a model's
-/// prices are known (none are yet). A turn stopped or failed says its time and no tokens.
+/// person was waited for `wait_ms`; the rest is the model's) and on which model. Its cost is added when the
+/// person wrote the model's price (`session::keep_cost`). A turn stopped or failed says its time and no tokens.
 fn usage(u: &ca_llm::Usage, ms: u64, times: &Times, model: &str) -> Value {
     json!({"prompt": u.prompt, "cached": u.cached, "completion": u.completion, "ms": ms,
            "tools_ms": times.tools.as_millis() as u64, "wait_ms": times.wait.as_millis() as u64, "model": model})
@@ -2290,6 +2290,7 @@ async fn turn(
     };
     let mut used = usage(&tokens, ms, &spent, &model);
     ca_llm::metrics::take(&p.session).put(&mut used);
+    session::keep_cost(p, &mut used);
     events.tool_times.put(&mut used);
     if let Ok(store) = p.store.lock() {
         session::keep_usage(&store, &p.session, request, &used);

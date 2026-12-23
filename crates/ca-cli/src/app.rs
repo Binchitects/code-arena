@@ -102,6 +102,11 @@ impl App {
             }
             Err(e) => self.ui.say(&self.ui.yellow(&format!("{e}: no routes used."))),
         }
+        let (prices, wrong) = crate::cost::prices(&self.settings);
+        for w in wrong {
+            self.ui.say(&self.ui.yellow(&w));
+        }
+        g.meter = ca_llm::money::Meter::new(prices);
         Ok(g)
     }
 

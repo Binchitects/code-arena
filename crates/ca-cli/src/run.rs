@@ -21,7 +21,7 @@ use crate::ui::{self, Ui};
 /// The exit code of a run that refused a call because it could not ask: the call waits for the person's decision.
 /// (1 is an error, 2 a command given wrongly.)
 pub const NEEDS_DECISION: i32 = 3;
-/// A limit (`--max-turns`, `--max-seconds`) ended the run before the model answered.
+/// A limit (`--max-turns`, `--max-seconds`, `--max-cost`, a goal's `--cost`) ended the run before the model answered.
 pub const LIMIT: i32 = 4;
 /// The run ended with work left that it could not carry on (the plan's steps open, an answer cut off again and again,
 /// the model repeating itself, a goal stuck): `exit_reason` "unfinished", or "blocked" where the model said what blocks
@@ -91,6 +91,8 @@ pub struct RunArgs {
     pub max_turns: Option<usize>,
     /// `--max-seconds S`: the run ends after S seconds.
     pub max_seconds: Option<u64>,
+    /// `--max-cost N`: the run ends once its requests have cost this much (see `crate::cost`).
+    pub max_cost: Option<ca_llm::money::Money>,
 }
 
 /// What a run that cannot ask answers: no, but for the call the person allowed (`--allow-once`), the first time
@@ -306,22 +308,27 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             None => std::future::pending().await,
         }
     };
+    // The session's meter, for a run ended from outside: what it cost is said then too.
+    let meter = std::sync::Mutex::new(None);
     tokio::select! {
-        r = run(app, args) => r,
+        r = run(app, args, &meter) => r,
         Some(sig) = asked => Ok(128 + sig),
         () = late => {
             let said = format!("the run was ended after {} seconds (--max-seconds)", limit.unwrap_or_default());
             if output == OutputFormat::Text {
                 eprintln!("{said}");
             } else {
-                print_result(output, &said, true, None, None, Default::default(), limit.map(|s| s * 1000), &[], "max_seconds", None, None);
+                print_result(output, &said, true, None, None, Default::default(), limit.map(|s| s * 1000), &[], "max_seconds", None, None, meter.lock().ok().and_then(|m| m.clone()).as_ref());
             }
             Ok(LIMIT)
         }
     }
 }
 
-async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
+/// The run's session's meter, once it has one.
+type Metered = std::sync::Mutex<Option<ca_llm::money::Meter>>;
+
+async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<i32> {
     let entered = std::time::Instant::now();
     let ui = app.ui;
     let prompt = read_prompt(&args.prompt)?;
@@ -358,6 +365,10 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     // What was not read as a hook, and what stays off: said before the turn, as well as what comes during it.
     crate::session::say_notices(&p.notices, ui);
     let model = p.agent.model.clone();
+    let meter = p.agent.gateway.meter.clone();
+    if let Ok(mut m) = metered.lock() {
+        *m = Some(meter.clone());
+    }
     // `/pr` asks before it sends anything, and nobody can answer here: it says what it would do.
     if crate::pull_request::is_ours(&prompt, &p.sources) {
         let place = crate::pull_request::Place {
@@ -383,6 +394,7 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
                 None,
                 &[],
                 "error",
+                None,
                 None,
                 None,
             ),
@@ -411,6 +423,14 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     crate::projects::settled(&p).await;
     if let Some(why) = crate::projects::refusal(&p) {
         anyhow::bail!("{why} {}", crate::projects::UNATTENDED);
+    }
+    // Before anything is asked: a limit that could not be held is no limit.
+    let goal = goal.map(|g| crate::cost::for_goal(g, &p)).transpose().map_err(anyhow::Error::msg)?;
+    if let Some(limit) = args.max_cost {
+        if let Some(why) = crate::cost::refusal(&p) {
+            bail!("{why}");
+        }
+        meter.limit_run(limit);
     }
     let mut progress = Progress::new(ui, args.output == OutputFormat::Text);
     progress.plan = vec![p.agent.ctx.plan.clone()];
@@ -442,6 +462,8 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let (mut steps, mut tool_calls, mut limited) = (0usize, 0usize, false);
     // Why the last turn ended with work left, when it did.
     let mut unfinished: Option<String> = None;
+    // A limit in money ended the last turn.
+    let mut cost_ended = false;
     let mut blocked = false;
     // The run's time, said with what it used.
     let began = std::time::Instant::now();
@@ -470,6 +492,7 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             limited |= args.max_turns.is_some() && o.budget_spent;
             unfinished = o.unfinished.clone();
             blocked = o.blocked;
+            cost_ended = o.cost_limit.is_some();
         }
         let error = result.as_ref().err().map(ToString::to_string).unwrap_or_default();
         let ended = if result.is_ok() { crate::session::Ended::Ok } else { crate::session::Ended::Failed(&error) };
@@ -477,7 +500,8 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             // Its time and tokens kept with it, for the IDE's footer when the session is taken up there.
             let request = crate::session::end_turn(&store, &p.session, ended);
             let tokens = result.as_ref().map(|o| o.usage).unwrap_or_default();
-            let used = crate::session::usage_kept(&tokens, started.elapsed(), &model);
+            let mut used = crate::session::usage_kept(&tokens, started.elapsed(), &model);
+            crate::session::keep_cost(&p, &mut used);
             crate::session::keep_usage(&store, &p.session, request, &used);
         }
         // A turn that failed leaves its refusals with the agent; its sub-agents' are the crew's.
@@ -498,7 +522,8 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             crate::goals::after_turn(&mut p, result.as_ref().ok(), started.elapsed(), &|s| ui.say(&ui.yellow(&s)))
                 .await;
         match next {
-            Some(n) if result.is_ok() => {
+            // Past the run's own limit no other turn begins; past the goal's, the goal has ended.
+            Some(n) if result.is_ok() && !meter.run_is_spent() => {
                 session::begin_turn(&mut p, ui, &n).await;
                 prompt = n;
                 // The goal's next turn, begun by the run itself: it begins with what the plan has open.
@@ -519,6 +544,11 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             Some(ca_agent::goal::MET) => {
                 unfinished = None;
                 blocked = false;
+                cost_ended = false;
+            }
+            // The turn may have ended well and the money with it, or with the check after it.
+            _ if meter.run_is_spent() || current.as_ref().is_some_and(ca_agent::goal::Goal::cost_is_spent) => {
+                cost_ended = true;
             }
             Some(ca_agent::goal::STUCK) if unfinished.is_none() => {
                 let said = current.and_then(|g| g.outcome).map(|o| o.trim_end_matches('.').to_string());
@@ -551,7 +581,7 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     crate::servers::close(&p.servers, std::time::Duration::from_secs(2)).await;
     let code = match &result {
         Err(_) => 1,
-        Ok(_) if limited => LIMIT,
+        Ok(_) if limited || cost_ended => LIMIT,
         Ok(_) if !refused.is_empty() => NEEDS_DECISION,
         Ok(_) if unfinished.is_some() => UNFINISHED,
         Ok(_) => 0,
@@ -559,6 +589,7 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let reason = match code {
         0 => "completed",
         NEEDS_DECISION => "needs_decision",
+        LIMIT if cost_ended => "max_cost",
         LIMIT => "max_turns",
         UNFINISHED if blocked => "blocked",
         UNFINISHED => "unfinished",
@@ -569,7 +600,9 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             if !progress.at_line_start {
                 ui::out("\n");
             }
-            ui.say(&ui.dim(&usage_line(&out, began.elapsed())));
+            let cost = crate::cost::words(&meter.total(), &meter.currency());
+            let cost = cost.map(|c| format!(" · {c}")).unwrap_or_default();
+            ui.say(&ui.dim(&format!("{}{cost}", usage_line(&out, began.elapsed()))));
             if let Some(why) = &unfinished {
                 ui.say(&ui.yellow(&format!("The task is not done: {why}.")));
             }
@@ -597,6 +630,7 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
                 reason,
                 Some((steps, tool_calls)),
                 unfinished.as_deref(),
+                Some(&meter),
             );
         }
     }
@@ -670,6 +704,7 @@ fn print_result(
     exit_reason: &str,
     counts: Option<(usize, usize)>,
     unfinished: Option<&str>,
+    meter: Option<&ca_llm::money::Meter>,
 ) {
     let waiting: Vec<serde_json::Value> =
         refused.iter().map(|r| json!({"tool": r.tool, "subject": r.subject, "title": r.title})).collect();
@@ -682,7 +717,7 @@ fn print_result(
         "usage": {"input_tokens": usage.prompt, "cached_tokens": usage.cached, "output_tokens": usage.completion},
         // How long the run took (none: it failed before its session began).
         "duration_ms": ms,
-        // Why the run ended: completed, error, needs_decision, max_turns, max_seconds or unfinished (exit 0, 1, 3, 4, 4, 5).
+        // Why the run ended: completed, error, needs_decision, max_turns, max_seconds, max_cost or unfinished (exit 0, 1, 3, 4, 4, 4, 5).
         "exit_reason": exit_reason,
         // Requests to the model and tool calls (none: it failed before its session began).
         "steps": counts.map(|c| c.0),
@@ -690,6 +725,10 @@ fn print_result(
         // What was left when the run ended with work not done: why it stopped.
         "unfinished": unfinished,
     });
+    // `cost`, `currency` and `cost_approx`: all the run asked, where every model of it has a price.
+    if let Some(m) = meter {
+        m.total().put(&mut body, &m.currency());
+    }
     if crate::bench::on() {
         body["benchmark"] = crate::bench::record();
     }
@@ -703,7 +742,7 @@ fn print_result(
 /// error is the result object too, with no session, so a script reads one shape.
 pub fn print_failure(output: OutputFormat, error: &str) {
     if output != OutputFormat::Text {
-        print_result(output, error, true, None, None, Default::default(), None, &[], "error", None, None);
+        print_result(output, error, true, None, None, Default::default(), None, &[], "error", None, None, None);
     }
 }
 

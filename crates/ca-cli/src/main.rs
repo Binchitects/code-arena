@@ -9,6 +9,7 @@ mod browser_open;
 mod chat;
 mod checklist;
 mod commit;
+mod cost;
 mod desktop;
 mod edition;
 mod export;
@@ -146,6 +147,12 @@ struct Cli {
     /// With -p: end the run after this many seconds. Exits 4 (limit), exit_reason "max_seconds" in the result.
     #[arg(long = "max-seconds", value_name = "S", requires = "print")]
     max_seconds: Option<u64>,
+    /// With -p: end the run once its requests have cost this much, by your prices (the setting models.prices): the
+    /// model's own, its sub-agents', summaries and reviews all count. Checked before each request, so it may be passed
+    /// by those on their way. Refuses to start where a model it would use has no price. Exits 4 (limit), exit_reason
+    /// "max_cost" in the result.
+    #[arg(long = "max-cost", value_name = "N", requires = "print", value_parser = |s: &str| cost::amount(s, "--max-cost"))]
+    max_cost: Option<ca_llm::money::Money>,
     /// With -p: benchmark mode. No web tools, no memory, no Arena sync, no update check; CODE_ARENA_SEED and
     /// CODE_ARENA_TEMPERATURE go to the model where its provider takes them (CODE_ARENA_BENCHMARK=1 does the same).
     #[arg(long, requires = "print")]
@@ -458,6 +465,7 @@ struct Common {
     only_tools: Option<Vec<String>>,
     max_turns: Option<usize>,
     max_seconds: Option<u64>,
+    max_cost: Option<ca_llm::money::Money>,
 }
 
 fn cli_opts(c: &Common) -> session::Opts {
@@ -549,6 +557,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         only_tools: cli.only_tools,
         max_turns: cli.max_turns,
         max_seconds: cli.max_seconds,
+        max_cost: cli.max_cost,
     };
     match cli.command {
         Some(Command::Login { provider, kind, url, user, gateway, ca }) => {
@@ -741,6 +750,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                         only_tools: cli_common.only_tools.clone(),
                         max_turns: cli_common.max_turns,
                         max_seconds: cli_common.max_seconds,
+                        max_cost: cli_common.max_cost,
                     },
                 )
                 .await

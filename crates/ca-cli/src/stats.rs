@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, bail};
+use ca_llm::money::Money;
 use ca_session::{StatsFilter, Store, TurnUsage};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -19,7 +20,14 @@ pub struct Totals {
     pub prompt: u64,
     pub cached: u64,
     pub completion: u64,
-    pub cost: Option<f64>,
+    /// What the turns whose cost is known came to, exact; none where none is, or where they are in two currencies.
+    pub cost: Option<Money>,
+    /// The currency's label of `cost` (none: a session from before it was kept).
+    pub currency: Option<String>,
+    /// Some of `cost` is an estimate.
+    pub cost_approx: bool,
+    /// Costs in two currencies came: they have no sum.
+    pub mixed: bool,
     /// Turns whose calls measured their speed, and their sums.
     pub measured: u64,
     pub first_ms: u64,
@@ -46,8 +54,12 @@ impl Totals {
         self.think_ms += n("think_ms");
         self.think_tokens += n("think_tokens");
         self.retries += n("retries");
-        if let Some(c) = u["cost"].as_f64() {
-            *self.cost.get_or_insert(0.0) += c;
+        if let Some(c) = u["cost"].as_f64().and_then(Money::of_f64) {
+            let currency = u["currency"].as_str().map(str::to_string);
+            self.mixed |= self.cost.is_some() && self.currency != currency;
+            self.cost = (!self.mixed).then(|| self.cost.unwrap_or_default().plus(c));
+            self.cost_approx |= u["cost_approx"] == true;
+            self.currency = currency;
         }
         if u["gen_ms"].is_u64() {
             self.measured += 1;
@@ -95,15 +107,32 @@ impl Totals {
 
     pub fn to_json(&self) -> Value {
         let r1 = |v: f64| (v * 10.0).round() / 10.0;
-        json!({
+        let mut v = json!({
             "turns": self.turns, "ms": self.ms, "work_ms": self.work_ms(), "wait_ms": self.wait_ms,
             "tools_ms": self.tools_ms, "prompt": self.prompt, "cached": self.cached, "completion": self.completion,
-            "cost": self.cost, "measured_turns": self.measured, "first_token_ms": self.first_token_ms(),
+            "cost": self.cost.map(Money::to_f64), "measured_turns": self.measured, "first_token_ms": self.first_token_ms(),
             "gen_ms": self.gen_ms, "gen_tokens": self.gen_tokens, "tok_s": self.tokens_per_second().map(r1),
             "tok_s_median": self.rate_median().map(r1), "tok_s_p95": self.rate_p95().map(r1),
             "think_ms": self.think_ms, "think_tokens": self.think_tokens, "thinking_percent": self.thinking_share(),
             "retries": self.retries,
-        })
+        });
+        // Beside a cost only.
+        if self.cost.is_some() {
+            if let Some(c) = &self.currency {
+                v["currency"] = json!(c);
+            }
+            if self.cost_approx {
+                v["cost_approx"] = json!(true);
+            }
+        }
+        v
+    }
+
+    /// The cost in words, where it is known.
+    pub fn cost_words(&self) -> Option<String> {
+        let about = if self.cost_approx { "about " } else { "" };
+        let currency = self.currency.as_deref().unwrap_or(ca_llm::money::CURRENCY);
+        self.cost.map(|c| format!("{about}{}", c.words(currency)))
     }
 }
 
@@ -216,9 +245,7 @@ fn line(t: &Totals) -> String {
         parts.push(rate_words(r));
     }
     parts.push(format!("{} in · {} out", tok(t.prompt), tok(t.completion)));
-    if let Some(c) = t.cost {
-        parts.push(format!("${c:.3}"));
-    }
+    parts.extend(t.cost_words());
     parts.join(" · ")
 }
 
@@ -338,7 +365,7 @@ pub fn render_csv(r: &Report) -> String {
             t.prompt,
             t.cached,
             t.completion,
-            cell(t.cost.map(|c| format!("{c:.6}"))),
+            cell(t.cost.map(|c| c.to_string())),
             cell(t.first_token_ms().map(|v| v.to_string())),
             t.gen_ms,
             t.gen_tokens,
@@ -567,6 +594,24 @@ mod tests {
         }
         let r = report(&[turn("/w", DAY, json!({"ms": 1, "model": "/home/me/private/x.gguf"}))], 0);
         assert!(!render_json(&r).contains("/home/me") && !render_csv(&r).contains("private"));
+    }
+
+    #[test]
+    fn costs_are_summed_without_a_floats_errors_and_never_across_two_currencies() {
+        let mut t = Totals::default();
+        for c in [0.1, 0.2] {
+            t.add(&json!({"cost": c, "currency": "EUR"}));
+        }
+        // A turn whose cost is not known takes nothing from what is.
+        t.add(&json!({"prompt": 5}));
+        assert_eq!((&t.to_json()["cost"], &t.to_json()["currency"]), (&json!(0.3), &json!("EUR")));
+        assert_eq!(t.cost_words().as_deref(), Some("0.30 EUR"));
+        t.add(&json!({"cost": 0.05, "currency": "EUR", "cost_approx": true}));
+        assert_eq!(t.cost_words().as_deref(), Some("about 0.35 EUR"));
+        for currency in ["$", "EUR"] {
+            t.add(&json!({"cost": 1, "currency": currency}));
+            assert_eq!((t.cost, t.to_json().get("currency")), (None, None), "two currencies have no sum");
+        }
     }
 
     #[test]

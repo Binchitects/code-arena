@@ -156,7 +156,7 @@ pub fn of_session(config: &Path, session: &str) -> Option<Summed> {
     for turn in &turns {
         t.add(&turn.usage);
     }
-    Some((t.prompt, t.cached, t.completion, t.cost, t.tokens_per_second()))
+    Some((t.prompt, t.cached, t.completion, t.cost.map(|c| c.to_f64()), t.tokens_per_second()))
 }
 
 /// The line that says what came of a run: the first line of its answer (160 characters at most); when there is none,
