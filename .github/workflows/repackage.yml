@@ -1,0 +1,47 @@
+# Builds a release's .deb and .rpm files again, with this branch's packaging, from the release's own archives, and
+# puts them on the release in place of the old ones, with their lines of SHA256SUMS. Run by hand; then the package
+# repositories are published again.
+name: Repackage
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The release to package again, as 2.7.0
+        required: true
+permissions:
+  contents: write
+  actions: write
+jobs:
+  repackage:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update -qq && sudo apt-get install -y rpm
+      - name: The release's Linux archives, checked
+        run: |
+          mkdir -p dist out
+          gh release download "v$VERSION" -D dist -p SHA256SUMS -p "code-arena-$VERSION-linux-x64.tar.gz" -p "code-arena-$VERSION-linux-arm64.tar.gz"
+          cd dist && sha256sum -c --ignore-missing SHA256SUMS
+      - name: The packages
+        env:
+          CODE_ARENA_DEB_MAINTAINER: ${{ vars.CODE_ARENA_DEB_MAINTAINER }}
+          CODE_ARENA_RPM_PACKAGER: ${{ vars.CODE_ARENA_RPM_PACKAGER }}
+        run: |
+          sh scripts/build-deb.sh "$VERSION" dist out
+          CODE_ARENA_REQUIRE_RPMBUILD=1 sh scripts/build-rpm.sh "$VERSION" dist out
+      - name: In place of the old ones
+        env:
+          CODE_ARENA_RELEASE_SIGNING_KEY: ${{ secrets.CODE_ARENA_RELEASE_SIGNING_KEY }}
+        run: |
+          cd out
+          for f in *.deb *.rpm; do
+            grep -q "  $f\$" ../dist/SHA256SUMS || { echo "$f is not one of the release's files"; exit 1; }
+          done
+          { grep -vE '\.(deb|rpm)$' ../dist/SHA256SUMS; sha256sum *.deb *.rpm; } > SHA256SUMS
+          sh ../scripts/release-keys.sh sign ../keys/release-keys.pem .
+          gh release upload "v$VERSION" *.deb *.rpm SHA256SUMS $(ls SHA256SUMS.sig 2>/dev/null) --clobber
+          gh workflow run packages.yml
