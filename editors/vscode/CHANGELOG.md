@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.7.0 (2026-12-23)
+
+- Rewinding works after a restart, answers can say what they cost, and secrets in what tools give are hidden; see the
+  program's changelog.
+
 ## 2.6.0 (2026-12-23)
 
 - `/pr watch` follows the checks of a pull request and has the agent fix what fails, with a question before every push;
