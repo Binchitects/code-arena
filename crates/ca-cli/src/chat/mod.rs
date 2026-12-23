@@ -877,7 +877,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         }
         session::keep_window(app, &p);
         let fixed = match &outcome {
-            Some(o) => crate::pr_watch::Ended::Done(&o.wrote),
+            Some(o) => crate::pr_watch::Ended::of(o),
             None if error.is_empty() => crate::pr_watch::Ended::Stopped,
             None => crate::pr_watch::Ended::Failed(&error),
         };

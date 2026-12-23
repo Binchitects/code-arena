@@ -315,3 +315,16 @@ async fn a_push_that_fails_is_said_once_and_an_hour_has_a_most_of_them() {
     let said = failed.lock().expect("lock").clone();
     assert!(said.len() == 1 && said[0].contains("500") && !said[0].contains(TOPIC), "{said:?}");
 }
+
+#[test]
+fn a_turn_that_its_cost_limit_cut_short_ended_with_work_left_and_is_no_fix_to_push() {
+    use crate::pr_watch::Ended;
+    let none = ca_agent::goal::Goals::default();
+    let wrote = vec![std::path::PathBuf::from("a.rs")];
+    let mut o = ca_agent::TurnOutcome { wrote, ..Default::default() };
+    assert_eq!(What::of_turn(&o, &none), What::Done);
+    assert!(matches!(Ended::of(&o), Ended::Done([_])));
+    o.cost_limit = Some("the cost limit of $1.00 is reached".into());
+    assert_eq!(What::of_turn(&o, &none), What::Unfinished);
+    assert!(matches!(Ended::of(&o), Ended::Failed(why) if why.contains("cost limit")));
+}

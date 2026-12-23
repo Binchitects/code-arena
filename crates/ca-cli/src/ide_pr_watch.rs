@@ -79,7 +79,7 @@ impl Area for Here {
     async fn after_turn(ctx: &mut Ctx<'_>, end: &TurnEnd) {
         let ended = match (&end.outcome, &end.error) {
             (_, Some(why)) => Ended::Failed(why),
-            (Some(o), None) if !end.stopped => Ended::Done(&o.wrote),
+            (Some(o), None) if !end.stopped => Ended::of(o),
             _ => Ended::Stopped,
         };
         desk(ctx.sh).after(ctx.p, &end.message, ended).await;
