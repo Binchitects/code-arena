@@ -15,6 +15,7 @@ use crate::pull_request::Place;
 use crate::push::teller::{Teller, Waiting};
 use crate::push::{Sender, What};
 use crate::session::Prepared;
+use crate::session::left;
 use crate::ui::{self, Ui};
 
 /// What the watch tells this terminal.
@@ -26,6 +27,8 @@ pub(super) enum Told {
 }
 
 struct Terminal {
+    /// The session whose watch this is, where it is kept for the next run (`session::left`).
+    kept: Mutex<Option<(Arc<Mutex<ca_session::Store>>, String)>>,
     tx: mpsc::UnboundedSender<Told>,
     /// Tells a person who is away, as the person had it set when the last turn began.
     teller: Arc<Teller>,
@@ -64,6 +67,15 @@ impl Face for Terminal {
     fn unasked(&self, since: Instant) {
         self.teller.over_since(self.sender(), What::Unfinished, since);
     }
+
+    fn over(&self) {
+        if let Ok(k) = self.kept.lock()
+            && let Some((store, session)) = k.as_ref()
+            && let Ok(s) = store.lock()
+        {
+            left::keep::<u32>(&s, session, left::WATCH, &[]);
+        }
+    }
 }
 
 /// The chat's one watch.
@@ -82,7 +94,7 @@ pub(super) fn answers(words: &str) -> bool {
 impl Watch {
     pub fn new(teller: Arc<Teller>) -> Watch {
         let (tx, told) = mpsc::unbounded_channel();
-        let face = Terminal { tx, teller, sender: Mutex::default() };
+        let face = Terminal { tx, teller, sender: Mutex::default(), kept: Mutex::default() };
         Watch { desk: Arc::default(), told, face: Arc::new(face), due: false }
     }
 
@@ -131,6 +143,13 @@ impl Watch {
             ("stop", _) => Words::Stop,
             _ => return false,
         };
+        // Stopped by the person: nothing of it is offered again.
+        if matches!(words, Words::Stop)
+            && let Ok(s) = p.store.lock()
+        {
+            left::keep::<u32>(&s, &p.session, left::WATCH, &[]);
+            left::forget(&s, &p.session, left::WATCH);
+        }
         match words {
             Words::Wrong => ui.say(USAGE),
             Words::Stop if !self.desk.stop() => ui.say("No pull request is watched: /pr watch begins."),
@@ -152,6 +171,14 @@ impl Watch {
                     window: false,
                     stop: Default::default(),
                 };
+                // Kept until it ends by itself or is stopped, so that one the program ends with is offered again.
+                if let Ok(mut k) = self.face.kept.lock() {
+                    *k = Some((p.store.clone(), p.session.clone()));
+                }
+                if let Ok(s) = p.store.lock() {
+                    left::forget(&s, &p.session, left::WATCH);
+                    left::keep(&s, &p.session, left::WATCH, &[tries]);
+                }
                 self.desk.start(place, &p.session, tries, Pace::default(), self.face.clone());
             }
         }

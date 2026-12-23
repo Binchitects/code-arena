@@ -547,6 +547,10 @@ pub struct Run {
     /// Its answer (the model's last words), for the actions: never written to the record.
     #[serde(skip)]
     pub answer: Option<String>,
+    /// Interrupted by something other than the person: the computer went down or the program died while it ran. It
+    /// is taken up once ([`When::Resume`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 impl Run {
@@ -1258,7 +1262,9 @@ fn settle(config: &Path, name: &str, r: &Run) -> bool {
     }
     let dir = runs_folder(config, name);
     let outcome = if stop_asked(&dir, &r.id) { Outcome::Stopped } else { Outcome::Interrupted };
-    if record(&dir, &Run { outcome, ended: Some(t), ..r.clone() }).is_ok() {
+    // Nobody stopped it, and whoever ran it is gone without a word.
+    let cut = outcome == Outcome::Interrupted;
+    if record(&dir, &Run { outcome, cut, ended: Some(t), ..r.clone() }).is_ok() {
         let _ = std::fs::remove_file(stop_file(&dir, &r.id));
     }
     false
@@ -1322,6 +1328,97 @@ pub enum When {
     Triggered(String),
     Now,
     Again(String),
+    /// Takes up the run of this id, which was cut off: its session where it said one, its prompt again where not.
+    Resume(String),
+}
+
+/// How long after it began a run that was cut off is still taken up: past this its work is taken for stale.
+const TAKE_UP_WITHIN: i64 = 7 * 86_400;
+
+/// The schedule's newest run, when it was cut off and is to be taken up: once (a take-up that is cut off too is left
+/// alone, so that a run that brings the computer down is not made over and over), not one too old, not where the
+/// schedule does not catch up, and not a dry run.
+fn cut_run(config: &Path, s: &Schedule, now: i64) -> Option<Run> {
+    let r = s.last.as_ref().filter(|r| r.outcome == Outcome::Interrupted && r.cut && !r.dry)?;
+    if !s.runnable() || s.ext.catch_up == CatchUp::Skip || now - r.started > TAKE_UP_WITHIN {
+        return None;
+    }
+    let dir = runs_folder(config, &s.name);
+    let took_up_one = r.taken_up.as_deref().and_then(|id| read(&dir, id)).is_some_and(|before| before.cut);
+    (!took_up_one && !gone_on_with(config, r)).then(|| r.clone())
+}
+
+/// Whether the person has the run's session open, or went on with it since: it is theirs then.
+fn gone_on_with(config: &Path, r: &Run) -> bool {
+    let Some(session) = r.session.as_deref() else { return false };
+    let Some(data) = history::data_dir(config) else { return false };
+    let Ok(store) = ca_session::Store::open(&data.join("sessions.db")) else { return false };
+    let Ok(of) = store.summary(session) else { return false };
+    crate::session::cut_off::held_elsewhere(&store, session) || r.ended.is_some_and(|t| of.updated > (t + 1) * 1000)
+}
+
+/// Whether the computer is shutting down, which ends every program with a TERM as a person who stops one does. Told
+/// on Linux, by its service manager; elsewhere not, and a TERM there is a stop.
+fn going_down() -> bool {
+    cfg!(target_os = "linux")
+        && std::process::Command::new("systemctl")
+            .arg("is-system-running")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "stopping")
+}
+
+/// Whether the person's timers run from the start of the computer, without their login. Taken to, where it cannot be
+/// told.
+#[cfg(unix)]
+fn lingers() -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    // This process's own entry is its user's.
+    let Ok(me) = std::fs::metadata("/proc/self") else { return true };
+    std::process::Command::new("loginctl")
+        .args(["show-user", &me.uid().to_string(), "--property=Linger", "--value"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map_or(true, |o| String::from_utf8_lossy(&o.stdout).trim() != "no")
+}
+
+#[cfg(not(unix))]
+fn lingers() -> bool {
+    true
+}
+
+/// What is said where no timer of the system's would take anything up after a restart, or only once the person has
+/// logged in; none where one would from the start.
+pub fn timer_words(home: Option<&Path>) -> Option<String> {
+    let home = home?;
+    let installed = if cfg!(windows) {
+        std::process::Command::new("schtasks")
+            .args(["/Query", "/TN", "Code Arena schedules"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    } else if cfg!(target_os = "macos") {
+        home.join("Library/LaunchAgents/dev.code-arena.schedules.plist").exists()
+    } else {
+        home.join(".config/systemd/user/timers.target.wants/code-arena-schedules.timer").exists()
+    };
+    if !installed {
+        return Some(
+            "No system timer is installed: if this computer restarts or loses power, nothing takes a run up again \
+             until `code-arena schedule due` is run. `code-arena schedule install` sets the timer up."
+                .into(),
+        );
+    }
+    if cfg!(any(windows, target_os = "macos")) {
+        return Some("After a restart the system timer takes runs up once you have logged in, not before.".into());
+    }
+    (!lingers()).then(|| {
+        "After a restart the system timer takes runs up once you have logged in, not before (`loginctl enable-linger` \
+         runs it from the start)."
+            .into()
+    })
 }
 
 /// A run that ended waiting for a decision, as it is taken up: its record, its session, and the call allowed once
@@ -1372,6 +1469,9 @@ struct Stop {
     /// The runs begun in this process whose end is not recorded yet.
     runs: usize,
 }
+
+/// Ctrl+C: the person's own, whatever the computer does.
+const INT: i32 = 2;
 
 /// The signal a run is stopped with (on Windows its processes are ended).
 const TERM: i32 = 15;
@@ -1515,6 +1615,9 @@ pub fn look(config: &Path, s: &Schedule, t: i64) -> Option<When> {
     if s.due(t) {
         return Some(When::Due);
     }
+    if let Some(r) = cut_run(config, s, t) {
+        return Some(When::Resume(r.id));
+    }
     if s.ext.triggers.is_empty() || !s.runnable() || (s.running(t) && s.ext.overlap != Overlap::Queue) {
         return None;
     }
@@ -1601,6 +1704,19 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
             return Ok(None);
         }
     }
+    // Looked at again under the lock, so that two processes take it up once. A condition that does not hold now
+    // leaves it for a later look.
+    let cut = match &when {
+        When::Resume(id) => {
+            let Some(r) =
+                cut_run(config, &s, t).filter(|r| r.id == *id && s.unmet_with(t, &conditions::System).is_none())
+            else {
+                return Ok(None);
+            };
+            Some(r)
+        }
+        _ => None,
+    };
     let dir = runs_folder(config, name);
     // Read under the lock, so that an answer given twice takes it up once.
     let waited = match &when {
@@ -1630,7 +1746,7 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
                 _ => break,
             }
         }
-        let r = attempt(config, exe, &s, &dir, waited.as_ref(), (n, dry), &mut begin)?;
+        let r = attempt(config, exe, &s, &dir, (waited.as_ref(), cut.as_ref()), (n, dry), &mut begin)?;
         let retry = matches!(r.outcome, Outcome::Failed { .. });
         done = Some(r);
         if !retry {
@@ -1683,7 +1799,7 @@ fn attempt(
     exe: &Path,
     s: &Schedule,
     dir: &Path,
-    waited: Option<&Waited>,
+    (waited, cut): (Option<&Waited>, Option<&Run>),
     (n, dry): (u32, bool),
     begin: &mut dyn FnMut(),
 ) -> anyhow::Result<Run> {
@@ -1695,8 +1811,10 @@ fn attempt(
     } else {
         s.prompt.clone()
     };
-    let mode = match (waited, dry) {
-        (Some(w), _) => w.run.mode.clone().unwrap_or_else(|| s.mode.clone()),
+    // A run taken up keeps the mode, folder and tools it began with: a change since widens nothing.
+    let before_it = waited.map(|w| &w.run).or(cut);
+    let mode = match (before_it, dry) {
+        (Some(run), _) => run.mode.clone().unwrap_or_else(|| s.mode.clone()),
         (None, true) => "plan".to_string(),
         (None, false) => s.mode.clone(),
     };
@@ -1706,19 +1824,20 @@ fn attempt(
         started: now(),
         ended: None,
         outcome: Outcome::Running,
-        session: waited.map(|w| w.session.clone()),
+        session: waited.map(|w| w.session.clone()).or_else(|| cut.and_then(|r| r.session.clone())),
         log: dir.join(format!("{id}.log")),
         question: None,
         mode: Some(mode),
-        folder: Some(waited.and_then(|w| w.run.folder.clone()).unwrap_or_else(|| s.folder.clone())),
+        folder: Some(before_it.and_then(|r| r.folder.clone()).unwrap_or_else(|| s.folder.clone())),
         calls: vec![],
-        taken_up: waited.map(|w| w.run.id.clone()),
+        taken_up: before_it.map(|r| r.id.clone()),
         attempt: (s.ext.retries > 0).then_some(n),
         dry,
         stats: None,
         acted: vec![],
-        tools: waited.map_or_else(|| s.ext.tools.clone(), |w| w.run.tools.clone()),
+        tools: before_it.map_or_else(|| s.ext.tools.clone(), |r| r.tools.clone()),
         answer: None,
+        cut: false,
         id,
     };
     let _begun = Begun::new();
@@ -1853,6 +1972,9 @@ fn started(
         (Some(call), Some(session)) => {
             cmd.arg("-p").arg(AGAIN).arg("--resume").arg(session).arg("--allow-once").arg(call);
         }
+        (None, Some(session)) => {
+            cmd.arg("-p").arg(CUT_OFF).arg("--resume").arg(session);
+        }
         _ => {
             cmd.arg("-p").arg(prompt);
         }
@@ -1926,6 +2048,8 @@ fn started(
         let _ = w.join();
     }
     let asked = unfollow(child.id());
+    // The computer going down stops it as a person would: told apart, so that it is taken up after.
+    let by_signal = asking().asked;
     let timed_out = timed_out.load(std::sync::atomic::Ordering::SeqCst);
     if timed_out {
         let _ = writeln!(log, "\nStopped: it ran longer than its time limit of {}.", interval_words(s.ext.timeout));
@@ -1934,7 +2058,10 @@ fn started(
         // Stopped by the person, however it then ended.
         _ if stop_asked(dir, &r.id) => Outcome::Stopped,
         // Asked to stop, however it then ended.
-        _ if asked => Outcome::Interrupted,
+        _ if asked => {
+            r.cut = by_signal != Some(INT) && going_down();
+            Outcome::Interrupted
+        }
         // Past its time limit, as `timeout` says it.
         _ if timed_out => Outcome::Failed { code: Some(TIMED_OUT) },
         Some(Some(0)) => Outcome::Ok,
@@ -1943,14 +2070,27 @@ fn started(
             r.calls = waiting;
             Outcome::Waiting
         }
+        // It heard the computer's TERM before this process did.
+        Some(Some(code)) if code == 128 + TERM && going_down() => {
+            r.cut = true;
+            Outcome::Interrupted
+        }
         Some(Some(code)) => Outcome::Failed { code: Some(code) },
-        // Ended by a signal.
-        _ => Outcome::Interrupted,
+        // Ended by a signal nobody here sent.
+        _ => {
+            r.cut = true;
+            Outcome::Interrupted
+        }
     })
 }
 
 /// What a run that takes up one that waited is told (after `-p --allow-once`'s own word on the call allowed).
 const AGAIN: &str = "Go on.";
+
+/// What a run that takes up one that was cut off is told.
+const CUT_OFF: &str = "(Code Arena: the turn before this was cut off: the computer or the program stopped while this \
+                       scheduled run was at work. Calls it made may have taken effect, in part too: look before you \
+                       make one of them again. Go on with the task.)";
 
 /// A call as a line shows it: its tool and the first line of its subject, 100 characters of it at most.
 pub fn shown_call(call: &str) -> String {
@@ -2273,6 +2413,9 @@ pub fn command(
             println!(
                 "It runs when `code-arena schedule due` runs: `code-arena schedule install` sets a timer of the system's for it."
             );
+            if let Some(words) = timer_words(home) {
+                println!("{words}");
+            }
             Ok(0)
         }
         ["templates"] => {
@@ -2647,6 +2790,7 @@ mod tests {
             acted: vec![],
             tools: vec![],
             answer: None,
+            cut: false,
         }
     }
 
@@ -2906,6 +3050,7 @@ mod tests {
         sweep(c);
         let r = last(c, "n").expect("its run");
         assert_eq!(r.outcome, Outcome::Interrupted);
+        assert!(r.cut, "nobody stopped it: it is to be taken up");
         assert!(r.ended.is_some_and(|t| t >= before), "ended when it was found ended: {r:?}");
         assert_eq!(load(c).expect("load")[0].status(now()).as_deref(), Some("interrupted"));
     }
@@ -3055,6 +3200,49 @@ mod tests {
         std::fs::write(&exe, "#!/bin/sh\necho '{\"type\": \"start\", \"session\": \"s1\"}'\n").expect("write");
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("mode");
         exe
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_cut_off_is_taken_up_once_as_its_session_and_not_one_the_person_stopped() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let c = config.path();
+        // Added two hours ago, run once a day: the next of its own times is far off.
+        kept(c, folder.path(), 86_400, 7200);
+        let dir = runs_folder(c, "n");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let stopped = Run {
+            id: "20261129-080000.000".into(),
+            session: Some("s1".into()),
+            outcome: Outcome::Interrupted,
+            ended: Some(now() - 50),
+            ..running(GONE, now() - 60, dir.join("a.log"))
+        };
+        record(&dir, &stopped).expect("record");
+        let s = || load(c).expect("load").remove(0);
+        assert_eq!(look(c, &s(), now()), None, "stopped by the person: left alone");
+        let cut = Run {
+            id: "20261129-090000.000".into(),
+            cut: true,
+            mode: Some("plan".into()),
+            folder: Some(folder.path().into()),
+            ..stopped
+        };
+        record(&dir, &cut).expect("record");
+        assert_eq!(look(c, &s(), now()), Some(When::Resume(cut.id.clone())));
+        // The take-up is told to resume that session, in the mode the run had; it is killed too.
+        let exe = folder.path().join("code-arena");
+        let said = folder.path().join("asked");
+        let script = format!("#!/bin/sh\necho \"$@\" > '{}'\nkill -9 $$\n", said.display());
+        std::fs::write(&exe, script).expect("write");
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let r = run(c, &exe, "n", When::Resume(cut.id.clone()), || {}).expect("run").expect("taken up");
+        let asked = std::fs::read_to_string(&said).expect("asked");
+        assert!(asked.contains("--resume s1") && asked.contains("--mode plan"), "{asked}");
+        assert_eq!((r.outcome, r.cut, r.taken_up.as_deref()), (Outcome::Interrupted, true, Some(cut.id.as_str())));
+        assert_eq!(look(c, &s(), now()), None, "a take-up cut off too is not made again");
+        assert_eq!(run(c, &exe, "n", When::Resume(cut.id), || panic!("twice")).expect("looked"), None);
     }
 
     #[test]

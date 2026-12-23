@@ -1860,6 +1860,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                 "hello" | "state" => {
                     ide_ext::send_to(&out, face, state(&p, app, &sh, false));
                     ide_ext::send_to(&out, face, tasks(&sh));
+                    crate::ide_left::greet(&out, face, &sh);
                 }
                 "send" => {
                     // One that waited for the turn's end goes with its words as they are now, or not at all.
@@ -2379,6 +2380,7 @@ fn show_running(
     // What waits now: the turn so far says what was sent, not what was changed or taken back since.
     crate::ide_chat::queue::said(sh, None);
     ide_ext::send_to(out, face, tasks(sh));
+    crate::ide_left::greet(out, face, sh);
     replay.kept.cut()
 }
 

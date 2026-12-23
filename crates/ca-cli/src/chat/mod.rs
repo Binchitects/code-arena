@@ -385,12 +385,13 @@ fn help() -> &'static str {
 /btw QUESTION         ask on the side: answered from the conversation, not kept in it\n\
 /recap                a few lines on where this session stands, not kept in the conversation\n\
 /continue             go on with a turn that was cut off because Code Arena closed during it\n\
+/queued [send|discard]  messages that still waited when Code Arena ended: see them, send them or drop them\n\
 /clear                a new session (the last stays saved)\n\
 /resume [id]          the folder's sessions, or switch to one\n\
 /output-style [NAME]  how the agent talks: default, explanatory, learning, or one of yours\n\
 /fork [N]             carry on in a copy of this session (of before question N); this one stays as it was\n\
 /image [PATH | clear] a picture for your next message (@picture.png in it does the same); alone, what waits\n\
-/jobs [stop N]        commands run with no time limit or in the background; stop N stops one\n\
+/jobs [stop N]        commands run with no time limit or in the background; stop N stops one (stop-left: those from before)\n\
 /tools [on|off NAME]  the tools, by group; turn a tool or a server's tools on or off for this session\n\
 /index [off|on|rebuild] the code index: what it holds; off or on for this session, or read again whole\n\
 /permissions [allow|deny RULE]  the kept rules, and more for this session\n\
@@ -547,6 +548,14 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     let mut watch = watch::Watch::new(teller.clone());
 
     loop {
+        // What waits still, now that a turn took its own.
+        {
+            let mut words: Vec<String> = after_turn.iter().cloned().collect();
+            words.extend(first.iter().cloned());
+            if let Ok(s) = p.store.lock() {
+                session::left::keep_queued(&s, &p.session, &words);
+            }
+        }
         watch.desk.left(&p.session);
         let mut carry_on = false;
         let line = if let Some((l, carried)) = queued(&mut first, &mut after_turn, &mut p.said_next) {
@@ -668,6 +677,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 inbox: &inbox,
                 typed: &mut typed,
                 after_turn: &mut after_turn,
+                kept: Some((p.store.clone(), p.session.clone())),
                 mode: live.as_deref(),
             };
             let mut keys = Keys { keys: &mut keys, secret: &secret };
@@ -783,7 +793,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                         if password_key(&secret, &ev) {
                             continue;
                         }
-                        let mut working = Working { ui, pending: &pending, asked: &asked, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn, mode: live.as_deref() };
+                        let mut working = Working { ui, pending: &pending, asked: &asked, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn, kept: Some((p.store.clone(), p.session.clone())), mode: live.as_deref() };
                         if working.key(ev) {
                             // The turn stops, and the commands it started with no time limit; those in the background run on.
                             if let Some(j) = &jobs
@@ -898,7 +908,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                             if password_key(&secret, &ev) {
                                 continue;
                             }
-                            let mut working = Working { ui, pending: &pending, asked: &asked, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn, mode: live.as_deref() };
+                            let mut working = Working { ui, pending: &pending, asked: &asked, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn, kept: Some((p.store.clone(), p.session.clone())), mode: live.as_deref() };
                             if working.key(ev) {
                                 break None;
                             }
@@ -1005,6 +1015,8 @@ struct Working<'a> {
     inbox: &'a Mutex<Vec<String>>,
     typed: &'a mut Editor,
     after_turn: &'a mut std::collections::VecDeque<String>,
+    /// Where what waits is kept with the session (`session::left`).
+    kept: Option<(Arc<Mutex<ca_session::Store>>, String)>,
     /// The session's mode, which `/mode` and Shift+Tab change while it works.
     mode: Option<&'a ca_agent::LiveMode>,
 }
@@ -1012,7 +1024,17 @@ struct Working<'a> {
 impl Working<'_> {
     /// The same, for one wait of several.
     fn again(&mut self) -> Working<'_> {
-        Working { typed: &mut *self.typed, after_turn: &mut *self.after_turn, ..*self }
+        Working {
+            typed: &mut *self.typed,
+            after_turn: &mut *self.after_turn,
+            kept: self.kept.clone(),
+            ui: self.ui,
+            pending: self.pending,
+            asked: self.asked,
+            skip: self.skip,
+            inbox: self.inbox,
+            mode: self.mode,
+        }
     }
 }
 
@@ -1040,6 +1062,25 @@ impl Working<'_> {
     /// line sent is read at the turn's next step (`/mode` is in force at once; another command runs when the turn
     /// ends).
     fn key(&mut self, ev: Event) -> bool {
+        // What it may have added to what waits, or taken back, is kept at once.
+        let changes = matches!(&ev, Event::Key(k) if matches!(k.code, KeyCode::Enter | KeyCode::Up));
+        let stops = self.pressed(ev);
+        if changes {
+            self.keep();
+        }
+        stops
+    }
+
+    fn keep(&self) {
+        let Some((store, session)) = &self.kept else { return };
+        let mut words = self.inbox.lock().map(|q| q.clone()).unwrap_or_default();
+        words.extend(self.after_turn.iter().cloned());
+        if let Ok(s) = store.lock() {
+            session::left::keep_queued(&s, session, &words);
+        }
+    }
+
+    fn pressed(&mut self, ev: Event) -> bool {
         let ui = self.ui;
         // The agent's own question takes the keys (and a paste) but Ctrl+C and Shift+Tab: what was typed for the model
         // meanwhile stays as it is, and goes on once it is answered.
@@ -1429,6 +1470,10 @@ fn offer_plan_left(p: &Prepared, ui: Ui) {
     if let Some(left) = session::plan_left(p) {
         ui.say(&ui.yellow(&session::plan_left_line(&left)));
     }
+    // What waited, looped, was watched or ran when the program ended last.
+    for said in p.store.lock().map(|s| session::left::notices(&s, &p.session)).unwrap_or_default() {
+        ui.say(&ui.yellow(&said));
+    }
 }
 
 /// Runs one of the chat's commands; false when it is none of them (it goes to the model as typed). The IDE runs
@@ -1535,6 +1580,14 @@ pub(crate) async fn command(
         "/continue" if ca_agent::library::load(&p.sources).slash("/continue").is_none() => {
             if let Err(why) = session::cut_off::go_on(p).await {
                 ui.say(&ui.dim(why));
+            }
+        }
+        "/queued" if ca_agent::library::load(&p.sources).slash("/queued").is_none() => {
+            let (said, send) = p.store.lock().map(|s| session::left::queued(&s, &p.session, rest)).unwrap_or_default();
+            ui.say(&said);
+            if let Some(words) = send {
+                p.said_words = Some(words.clone());
+                p.said_next = Some(words);
             }
         }
         "/clear" => {
@@ -2012,10 +2065,17 @@ pub(crate) async fn command(
         "/jobs" => match &p.agent.ctx.jobs {
             None => ui.say("No jobs in this run."),
             Some(j) => {
-                if let Some(id) = rest.strip_prefix("stop").map(str::trim).and_then(|n| n.parse::<u32>().ok()) {
+                if rest == "stop-left" {
+                    let said = p.store.lock().map(|s| session::left::stop_left(&s, &p.session)).unwrap_or_default();
+                    ui.say(&said);
+                } else if let Some(id) = rest.strip_prefix("stop").map(str::trim).and_then(|n| n.parse::<u32>().ok()) {
                     ui.say(if j.stop(id) { "Stopped." } else { "That job is not running." });
                 } else {
                     let list = j.list();
+                    let before = p.store.lock().map(|s| session::left::jobs_left(&s, &p.session)).unwrap_or_default();
+                    if let Some(said) = session::left::jobs_words(&before) {
+                        ui.say(&said);
+                    }
                     if list.is_empty() {
                         ui.say("No command runs with no time limit or in the background.");
                     }
@@ -2432,6 +2492,7 @@ mod tests {
             inbox: &inbox,
             typed: &mut typed,
             after_turn: &mut after_turn,
+            kept: None,
             mode: Some(&live),
         };
         let press = |code, m| Event::Key(KeyEvent::new(code, m));
@@ -2498,6 +2559,7 @@ mod tests {
             inbox: &inbox,
             typed: &mut typed,
             after_turn: &mut after_turn,
+            kept: None,
             mode: Some(&live),
         };
         let press = |code, m| Event::Key(KeyEvent::new(code, m));
@@ -2546,6 +2608,7 @@ mod tests {
             inbox: &inbox,
             typed: &mut typed,
             after_turn: &mut after_turn,
+            kept: None,
             mode: Some(&live),
         };
         let press = |code, m| Event::Key(KeyEvent::new(code, m));

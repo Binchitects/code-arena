@@ -265,10 +265,11 @@ async fn a_run_whose_runner_was_killed_runs_while_its_session_does_then_reads_in
     until("its session to end", || ended(pid).then_some(()));
     assert!(list().contains("(interrupted; "), "{}", list());
     assert_eq!(runs(home.path(), "slow")[0]["outcome"], json!({"state": "running"}), "listing writes nothing");
-    // Looking for due schedules records it; its session is kept, to be opened.
+    // Looking for due schedules records it, its session kept to be opened, and takes it up: nobody stopped it.
     ok(code_arena(home.path()).args(["schedule", "due"]).output().expect("runs"));
     let after = runs(home.path(), "slow");
-    assert_eq!((after.len(), after[0]["outcome"].clone()), (1, json!({"state": "interrupted"})));
+    assert_eq!((after.len(), after[0]["outcome"].clone()), (2, json!({"state": "interrupted"})));
+    assert_eq!((after[0]["cut"].clone(), after[1]["taken_up"].clone()), (json!(true), after[0]["id"].clone()));
     assert_eq!(after[0]["session"], r["session"]);
     assert!(after[0]["ended"].is_i64(), "ended when it was found ended: {}", after[0]);
 }

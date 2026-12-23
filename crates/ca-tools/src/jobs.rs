@@ -47,6 +47,25 @@ pub struct Ended {
     pub tail: String,
 }
 
+/// Where the commands that run are kept, so that the next run of Code Arena knows of those this one left.
+pub trait Ledger: Send + Sync {
+    /// Those that run now, each by its process: said as one starts or ends.
+    fn running(&self, jobs: &[(u32, String)]);
+    /// The process of one an earlier run left that runs still with this command.
+    fn still_runs(&self, command: &str) -> Option<u32>;
+}
+
+/// The running ones, told to the ledger.
+fn book(ledger: Option<&Arc<dyn Ledger>>, jobs: &Mutex<Vec<Job>>) {
+    let Some(ledger) = ledger else { return };
+    let Ok(jobs) = jobs.lock() else { return };
+    let running: Vec<(u32, String)> = jobs
+        .iter()
+        .filter_map(|j| j.info.lock().ok().filter(|i| i.running).and_then(|i| Some((j.pid?, i.command.clone()))))
+        .collect();
+    ledger.running(&running);
+}
+
 struct Job {
     info: Arc<Mutex<JobInfo>>,
     output: Arc<Mutex<VecDeque<u8>>>,
@@ -56,7 +75,8 @@ struct Job {
 
 #[derive(Default)]
 pub struct Jobs {
-    jobs: Mutex<Vec<Job>>,
+    jobs: Arc<Mutex<Vec<Job>>>,
+    ledger: std::sync::OnceLock<Arc<dyn Ledger>>,
     ended: Mutex<Option<mpsc::UnboundedSender<Ended>>>,
     ends: Mutex<Option<mpsc::UnboundedSender<u32>>>,
     current_turn: Mutex<Option<i64>>,
@@ -86,6 +106,11 @@ impl Jobs {
             *e = Some(tx);
         }
         rx
+    }
+
+    /// Where the running commands are kept from now on (once).
+    pub fn keep_in(&self, ledger: Arc<dyn Ledger>) {
+        let _ = self.ledger.set(ledger);
     }
 
     /// Whether the secrets of what jobs say are hidden, as the session's calls have it: from the next job on.
@@ -118,6 +143,15 @@ impl Jobs {
         background: bool,
         owner: &crate::Owner,
     ) -> std::io::Result<u32> {
+        if let Some(pid) = self.ledger.get().and_then(|l| l.still_runs(command)) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!(
+                    "this command already runs, started before Code Arena was last closed (pid {pid}). It was not \
+                     started again: use it, or stop it first (kill -- -{pid})."
+                ),
+            ));
+        }
         let mut cmd = tokio::process::Command::new(program);
         cmd.args(args)
             .current_dir(cwd)
@@ -182,6 +216,8 @@ impl Jobs {
         let (i2, o2, s2) = (info.clone(), output.clone(), stopped.clone());
         let tell = self.ended.lock().ok().and_then(|e| e.clone());
         let ends = self.ends.lock().ok().and_then(|e| e.clone());
+        let (all, ledger) = (self.jobs.clone(), self.ledger.get().cloned());
+        let (listed, listed_rx) = tokio::sync::oneshot::channel::<()>();
         tokio::spawn(async move {
             let status = child.wait().await.ok();
             // The readers end when its pipes close: the output is whole then. A program it left running (`cmd &`)
@@ -199,6 +235,9 @@ impl Jobs {
                 }
                 Err(_) => return,
             };
+            // Not before it is listed, or it would be kept as running after it ended.
+            let _ = listed_rx.await;
+            book(ledger.as_ref(), &all);
             if let Some(tx) = ends {
                 let _ = tx.send(id);
             }
@@ -211,6 +250,8 @@ impl Jobs {
         if let Ok(mut j) = self.jobs.lock() {
             j.push(Job { info, output, pid, stopped });
         }
+        book(self.ledger.get(), &self.jobs);
+        let _ = listed.send(());
         Ok(id)
     }
 
@@ -298,7 +339,8 @@ fn tail_of(out: &Mutex<VecDeque<u8>>, chars: usize) -> String {
     if n <= chars { text.into_owned() } else { text.chars().skip(n - chars).collect() }
 }
 
-pub(crate) fn kill_group(pid: Option<u32>) {
+/// Ends the process group `pid` leads.
+pub fn kill_group(pid: Option<u32>) {
     #[cfg(unix)]
     if let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()) {
         let _ = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGKILL);
@@ -317,6 +359,40 @@ pub(crate) fn kill_group(pid: Option<u32>) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Book(Mutex<Vec<Vec<String>>>);
+
+    impl Ledger for Book {
+        fn running(&self, jobs: &[(u32, String)]) {
+            self.0.lock().expect("book").push(jobs.iter().map(|j| j.1.clone()).collect());
+        }
+
+        fn still_runs(&self, command: &str) -> Option<u32> {
+            (command == "serve").then_some(4242)
+        }
+    }
+
+    #[tokio::test]
+    async fn the_running_ones_are_kept_and_one_left_from_before_is_not_started_again() {
+        let jobs = Jobs::default();
+        let book = Arc::new(Book::default());
+        jobs.keep_in(book.clone());
+        let d = tempfile::tempdir().expect("temp");
+        let args = ["-c".to_string(), "sleep 0.2".to_string()];
+        let owner = crate::Owner::default();
+        let no = jobs.start("serve", "sh", &args, d.path(), &[], true, &owner).expect_err("it runs already");
+        assert!(no.to_string().contains("4242"), "{no}");
+        let id = jobs.start("build", "sh", &args, d.path(), &[], true, &owner).expect("started");
+        assert!(jobs.wait(id, Duration::from_secs(10)).await);
+        for _ in 0..100 {
+            if book.0.lock().expect("book").len() > 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(*book.0.lock().expect("book"), [vec!["build".to_string()], vec![]]);
+    }
 
     #[tokio::test]
     async fn a_job_runs_on_and_tells_when_it_ends() {

@@ -707,6 +707,7 @@ mod tests {
             acted: vec![],
             tools: vec![],
             answer: answer.map(str::to_string),
+            cut: false,
         }
     }
 

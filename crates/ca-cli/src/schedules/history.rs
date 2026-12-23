@@ -330,6 +330,7 @@ mod tests {
             acted: vec![],
             tools: vec![],
             answer: None,
+            cut: false,
         }
     }
 

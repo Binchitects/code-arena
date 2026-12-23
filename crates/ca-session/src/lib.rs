@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 mod across;
+mod kept;
 pub mod legacy;
 pub mod live;
 mod recover;
@@ -340,6 +341,7 @@ fn add_missing(db: &Connection) -> Result<()> {
 /// The tables and indexes added within a schema's version, where the store lacks them.
 fn added_tables(db: &Connection) -> Result<()> {
     db.execute_batch(ADDED_INDEXES)?;
+    db.execute_batch(kept::TABLES)?;
     Ok(db.execute_batch(undo::TABLES)?)
 }
 

@@ -44,6 +44,7 @@ mod ide_goal;
 mod ide_harness;
 mod ide_import;
 mod ide_jobs;
+mod ide_left;
 mod ide_legacy;
 mod ide_lsp;
 mod ide_matchers;

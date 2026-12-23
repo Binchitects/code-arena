@@ -21,6 +21,7 @@ use serde_json::json;
 use crate::app::App;
 
 pub mod cut_off;
+pub mod left;
 pub mod reads;
 
 #[derive(Clone)]
@@ -2357,6 +2358,14 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     store.set_model(&session, &model, mode.name())?;
     // The calls the session keeps, the model's summary of them too: a new call is given an id none of them has.
     let call_ids = store.call_ids(&session).unwrap_or_default();
+    // Taken up: what the run before this one had and did not finish is left to the person. Not of a session another
+    // Code Arena has open, nor one this process holds already (it is prepared again for another account).
+    if resumed.is_some()
+        && !cut_off::held_elsewhere(&store, &session)
+        && store.held(&session).ok().flatten().as_deref() != Some(holder().as_str())
+    {
+        left::take_up(&store, &session);
+    }
     let store = Arc::new(Mutex::new(store));
     let notices: Notices = Arc::new(Mutex::new(Vec::new()));
     // A salvage of the store is told to the person once, in whatever face opens a session first.
@@ -2618,7 +2627,16 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     }
     // A conversation keeps commands with no time limit and in the background; -p ends with its answer.
     if o.interactive {
-        agent.ctx.jobs = Some(Arc::new(ca_tools::jobs::Jobs::default()));
+        let jobs = ca_tools::jobs::Jobs::default();
+        jobs.keep_in(Arc::new(left::Ledger { store: store.clone(), session: session.clone() }));
+        agent.ctx.jobs = Some(Arc::new(jobs));
+    }
+    // Commands an earlier run left running: the model is told, so that it does not start them a second time.
+    if let Some(note) = store.lock().ok().and_then(|s| left::jobs_note(&left::jobs_left(&s, &session))) {
+        if !o.interactive {
+            ui.say(&ui.yellow(&note));
+        }
+        agent.note(note);
     }
     // Benchmark mode asks the model for a seed and a temperature, where the run's environment sets them.
     agent.gateway.sampling = crate::bench::sampling();
