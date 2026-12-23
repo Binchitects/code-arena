@@ -79,7 +79,7 @@ jobs:
           # The signature goes last: a reader in between sees the old one and tries again.
           gh release upload apt out/apt/Packages out/apt/Packages.gz out/apt/code-arena-archive-keyring.asc --clobber
           gh release upload apt out/apt/Release out/apt/Release.gpg out/apt/InRelease --clobber
-          gh release upload repodata $(ls out/repodata/* | grep -v 'repomd\.xml') out/repodata/code-arena.asc --clobber
+          gh release upload repodata $(ls out/repodata/* | grep -v 'repomd\.xml') --clobber
           gh release upload repodata out/repodata/repomd.xml out/repodata/repomd.xml.asc --clobber
           # Indexes of earlier runs, which nothing names any more.
           gh release view repodata --json assets -q '.assets[].name' | while read -r name; do
