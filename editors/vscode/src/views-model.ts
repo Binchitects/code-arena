@@ -44,7 +44,10 @@ export interface SessionItem {
   current: boolean;
   /** Brought over from the older .NET Code Arena (`code-arena import legacy`). */
   imported: boolean;
+  /** What it does where that is worth saying: "working", "waiting for you", "interrupted"; empty for one that is idle, or a driver that does not say. */
+  doing: string;
 }
+const DOING: Record<string, string> = { working: "working", waiting: "waiting for you", interrupted: "interrupted" };
 /** Old chats waiting to be brought over: how many, the words to say, and whether the driver is offering them (`offer`: unasked). */
 export interface LegacyOffer {
   count: number;
@@ -218,7 +221,7 @@ export class ViewModel {
         this.sessions = arr(m.items).flatMap((x) => {
           const o = obj(x);
           return typeof o.id === "string" && o.id !== ""
-            ? [{ id: o.id, title: str(o.title), days: num(o.days), messages: num(o.messages), chat: o.chat === true, current: o.current === true, imported: o.imported === true }]
+            ? [{ id: o.id, title: str(o.title), days: num(o.days), messages: num(o.messages), chat: o.chat === true, current: o.current === true, imported: o.imported === true, doing: DOING[str(o.state)] ?? "" }]
             : [];
         });
         u.changed.add("sessions");

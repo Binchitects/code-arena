@@ -113,7 +113,7 @@ export function sessionItem(vs: Api, n: SessionNode): VS.TreeItem {
   const title = s.title.trim() || (s.messages === 0 ? "New session" : "Untitled session");
   const t = mk(vs, title, s.current ? "check" : s.chat ? "comment-discussion" : "comment");
   t.id = `session:${s.id}`;
-  t.description = [s.current ? "current" : "", s.messages > 0 ? plural(s.messages, "message", "messages") : "", s.imported ? "older Code Arena" : ""].filter(Boolean).join(", ");
+  t.description = [s.current ? "current" : "", s.doing, s.messages > 0 ? plural(s.messages, "message", "messages") : "", s.imported ? "older Code Arena" : ""].filter(Boolean).join(", ");
   t.tooltip = `${title}\n${s.chat ? "Kept with a chat in Arena.\n" : ""}${s.imported ? "Brought over from the older Code Arena (.NET).\n" : ""}${s.current ? "The session open in the chat." : "Click to resume it."}`;
   t.contextValue = s.current ? "sessionCurrent" : "session";
   if (!s.current) t.command = { command: "codeArena.resumeSession", title: "Resume Session", arguments: [s.id] };
