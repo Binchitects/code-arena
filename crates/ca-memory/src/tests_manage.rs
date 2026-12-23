@@ -239,6 +239,7 @@ async fn lines_on_this_machine_and_bullets_of_remember_are_updated_in_place_and_
         "{main}"
     );
     assert_eq!(o.wrote.len(), 2);
+    assert!(o.wrote.iter().all(|w| c.checkpoints.as_left(w)), "a rewind knows them for the agent's own");
     // The bullet changed since the list: told, and the file is not touched.
     let before = std::fs::read_to_string(repo.join(".remember/commands.md")).expect("r");
     let (err, text) = call(&tool, &c, json!({"action": "update", "id": bullet, "text": "Other."})).await;

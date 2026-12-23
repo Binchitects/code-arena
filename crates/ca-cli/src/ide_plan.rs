@@ -9,7 +9,7 @@
 //! Messages:
 //! - `plan_review{action: approve | approve-ask | change | another | reject, step?, text?}` [Q]: answered by the
 //!   next turn, or by `plan_review{action, error}` when there is no plan to review or a step is wrong.
-//! - `plan_undo{step}`, `plan_resume`, `plan_clear` [R]: answered by `plan_undo{step, text | error}`,
+//! - `plan_undo{step, changed?}`, `plan_resume`, `plan_clear` [R]: answered by `plan_undo{step, text | error}`,
 //!   `plan_resume{text | error}`, `plan_clear{text}`.
 //! - `plan_open` [R]: answered by `plan_open{file, path}` (the plan's file below the folder with `/`, and its path on
 //!   this system, written now when it is not there yet) or `plan_open{error}`; the IDE opens it in its own editor.
@@ -107,7 +107,7 @@ impl Area for Here {
             "plan_undo" => {
                 let step = m["step"].as_u64().unwrap_or(0);
                 let reply = match u32::try_from(step).map_err(|_| "No such step.".to_string()) {
-                    Ok(n) => crate::session::undo_step(ctx.p, n),
+                    Ok(n) => crate::session::undo_step(ctx.p, n, crate::ide_chat::rewind::changed(m)),
                     Err(e) => Err(e),
                 };
                 send(&out, said("plan_undo", Some(step), reply));

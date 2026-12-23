@@ -524,7 +524,10 @@ impl Tool for WriteFile {
         }
         ctx.checkpoints.before_write(&real, &ctx.owner);
         let bytes = text::encode(&content, enc);
-        if let Err(e) = write_held(|| std::fs::write(&real, &bytes), held_open).await {
+        let written = write_held(|| std::fs::write(&real, &bytes), held_open).await;
+        // Said for a write that failed too: a full disk can leave the file cut short, which is not the person's doing.
+        ctx.checkpoints.wrote(&real);
+        if let Err(e) = written {
             return Output::error(format!("{shown}: {}", io_words(&e)));
         }
         // What the model wrote is what it knows of the file now: all of it, unless it only added to a file it had
@@ -761,7 +764,10 @@ impl Tool for EditFile {
         };
         ctx.checkpoints.before_write(&real, &ctx.owner);
         let bytes = text::encode(&changed, enc);
-        if let Err(e) = write_held(|| std::fs::write(&real, &bytes), held_open).await {
+        let written = write_held(|| std::fs::write(&real, &bytes), held_open).await;
+        // Said for a write that failed too: a full disk can leave the file cut short, which is not the person's doing.
+        ctx.checkpoints.wrote(&real);
+        if let Err(e) = written {
             return Output::error(format!("{shown}: {}", io_words(&e)));
         }
         ctx.reads.wrote(&real, before == Read::Whole);

@@ -249,7 +249,8 @@ fn undo_step(ui: Ui, send: &Send, n: u64) {
     dialog::ask(&format!("Undo step {n} of the plan?"))
         .detail(
             "Its files go back to how they were before it began, with every step begun after it; those steps are to \
-             do again. What commands changed is not undone.",
+             do again. A file changed since the agent wrote it is left as it is, and what commands changed is not \
+             undone.",
         )
         .kind(dialog::Kind::Warning)
         .button("Undo")

@@ -41,11 +41,13 @@ import {
   revert,
   onInsert,
   projectGate,
+  rewindPreview,
   workbenchMode,
 } from "./stream";
 import { toHost, inserted, loaderShown, panelOf, type Panel } from "./host";
 import { Prose } from "./markdown-view";
 import { follows } from "./follow";
+import { type Back, previewKey, previewLines, rewindMessage } from "./rewind";
 import { mayTakeFocus } from "./question";
 import { PullRequest } from "./pr-view";
 import { PullRequestWatch } from "./pr-watch-view";
@@ -493,9 +495,20 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
 function User(props: { item: Extract<Item, { kind: "user" }> }) {
   const [choosing, setChoosing] = createSignal(false);
   const q = () => props.item.q;
-  const rewind = (what: string) => {
+  const [overwrite, setOverwrite] = createSignal(false);
+  const [asked, setAsked] = createSignal("");
+  const preview = () => (rewindPreview()?.key === asked() ? rewindPreview() : undefined);
+  const choose = () => {
+    const open = !choosing();
+    setChoosing(open);
+    if (!open) return;
+    setOverwrite(false);
+    setAsked(previewKey());
+    send({ type: "rewind_preview", q: q(), key: asked() });
+  };
+  const rewind = (what: Back) => {
     setChoosing(false);
-    send({ type: "rewind", q: q(), what });
+    send(rewindMessage(q(), what, overwrite()));
   };
   return (
     <div class="user-wrap">
@@ -526,14 +539,23 @@ function User(props: { item: Extract<Item, { kind: "user" }> }) {
           >
             Answer again
           </button>
-          <button class="quiet small" onClick={() => setChoosing(!choosing())} aria-expanded={choosing()}>
+          <button class="quiet small" onClick={choose} aria-expanded={choosing()}>
             Rewind to here
           </button>
         </div>
       </Show>
       <Show when={choosing()}>
         <div class="card rewind" role="group" aria-label="Rewind to before this message">
-          <p>Go back to before this message? What came after it goes; the files its turns changed are put back.</p>
+          <p>Go back to before this message? What came after it goes; the files the agent wrote are put back.</p>
+          <For each={previewLines(preview())}>{(line) => <p>{line}</p>}</For>
+          <Show when={preview()?.changed.length}>
+            <p>
+              <label>
+                <input type="checkbox" checked={overwrite()} onChange={(e) => setOverwrite(e.currentTarget.checked)} />{" "}
+                Put these back too: those changes are lost
+              </label>
+            </p>
+          </Show>
           <div class="buttons">
             <button class="primary" onClick={() => rewind("both")}>Conversation and code</button>
             <button onClick={() => rewind("chat")}>Conversation only</button>

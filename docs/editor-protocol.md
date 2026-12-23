@@ -268,6 +268,12 @@ The page (`web/src`, in the browser and inside the extension's webview) handles 
   back in the box and names each file whole in `attachments` (`{id, name, size, kind}` in place of the `id`), for a session
   started since. A stored message shows its `typed` words where the model read others. `user{late, queued}` takes the place
   of the `queued` rows it names.
+- **Rewind to here** asks `rewind_preview{q, key}` first, answered by `rewind_preview{q, key, messages, files: [{path,
+  removed, changed?}], lost: [path], checkpoint}`: how many messages go and what becomes of each file, `changed` for one
+  changed since the agent wrote it, `lost` for those whose content is not kept, `checkpoint: false` when nothing is
+  kept for that question. Then `rewind{q, what: "both"|"chat"|"code", changed?}`: a file changed since is left as it is
+  unless `changed` is `"overwrite"`, and a `notice` names what was put back and what was left. `plan_undo{step,
+  changed?}` is the same for a step of the plan. What commands changed is in none of it ([undo.md](undo.md)).
 - An answer's text is read as Markdown and built as elements: HTML in it is words, a picture in it is a link (nothing is
   fetched), a link opens only `http`, `https` and `mailto`, and one to a file of the folder asks the extension to open it.
 - `account`, `sign_in{url, user, password}`, `sign_in_code{code}`, `sign_out`, `providers`, `provider_add{name, url?,

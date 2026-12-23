@@ -3306,6 +3306,9 @@ impl Agent {
         if !hooks.has("PostToolUse") {
             return String::new();
         }
+        // The files that are as the agent left them now: one the person changed while the tool went on (a sub-agent's
+        // work takes minutes) is theirs, whatever the hook does.
+        let ours: Vec<&PathBuf> = o.wrote.iter().filter(|w| self.ctx.checkpoints.as_left(w)).collect();
         let said = hooks
             .run(
                 "PostToolUse",
@@ -3315,6 +3318,10 @@ impl Agent {
             .await;
         for n in &said.notes {
             events.notice(n);
+        }
+        // A hook may format the file just written: that is no change of someone else's for a rewind to keep.
+        for w in ours {
+            self.ctx.checkpoints.wrote(w);
         }
         let mut words: String =
             said.block.iter().map(|why| format!("\n(A hook of the person's says: {why})")).collect();
@@ -3978,6 +3985,40 @@ mod tests {
         let r = a.ctx.checkpoints.rewind(0);
         assert_eq!(r.removed.len(), 1);
         assert!(!d.path().join("x.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_a_hook_makes_of_a_file_is_the_agents_and_what_the_person_wrote_meanwhile_is_theirs() {
+        let (_s, mut a, d, _) = agent(vec![], Mode::AutoEdit).await;
+        let (list, problems) = crate::hooks::parse(
+            &serde_json::json!({"PostToolUse": [{"hooks": [{"type": "command", "command":
+                "cat >/dev/null; for f in ours.txt theirs.txt; do echo formatted >> $f; done"}]}]}),
+            "test",
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        a.hooks = Arc::new(crate::hooks::Hooks {
+            list,
+            cwd: d.path().to_path_buf(),
+            session: "s1".into(),
+            project_vars: vec![],
+        });
+        let (ours, theirs) = (d.path().join("ours.txt"), d.path().join("theirs.txt"));
+        a.ctx.checkpoints.begin(0);
+        for f in [&ours, &theirs] {
+            std::fs::write(f, "before\n").expect("write");
+            a.ctx.checkpoints.before_write(f, &ca_tools::Owner::Turn(0));
+            std::fs::write(f, "agent\n").expect("write");
+            a.ctx.checkpoints.wrote(f);
+        }
+        // A sub-agent's call ends minutes after its writes: the person changed one of them meanwhile.
+        std::fs::write(&theirs, "the person\n").expect("write");
+        let mut o = Output::ok("done");
+        o.wrote = vec![ours.clone(), theirs.clone()];
+        a.post_tool("task", &serde_json::json!({}), &o, &mut Quiet).await;
+        assert_eq!(std::fs::read_to_string(&ours).expect("read"), "agent\nformatted\n", "the hook ran");
+        let r = a.ctx.checkpoints.rewind_with(0, ca_tools::checkpoints::Changed::Keep);
+        assert_eq!((r.put_back, r.kept), (vec![ours], vec![theirs]));
     }
 
     /// Laya that reads every command as destroying something.

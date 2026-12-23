@@ -10,6 +10,7 @@ import { Deltas } from "./deltas.ts";
 import { Asked, type Mode, modeOf } from "./mode.ts";
 import { listedModels } from "./models.ts";
 import type { Info } from "./model-menu.ts";
+import { type Preview, previewOf } from "./rewind.ts";
 import { type Pr, prOf, samePr, saysCard } from "./pr.ts";
 import { type Watch, sameWatch, saysWatchCard, watchOf } from "./pr-watch.ts";
 import { PLAN_REPLIES, planReply } from "./replies.ts";
@@ -131,6 +132,8 @@ export function stopWaitingForOlder(): void {
 export const [pr, setPr] = createSignal<Pr | undefined>(undefined, { equals: samePr });
 export const [prWatch, setPrWatch] = createSignal<Watch | undefined>(undefined, { equals: sameWatch });
 
+/** What going back would do, as the driver last said it (the card that asked knows it by its key). */
+export const [rewindPreview, setRewindPreview] = createSignal<Preview | undefined>(undefined);
 export const [detail, setDetail] = createStore<{ open: boolean; data?: Detail }>({ open: false });
 
 export type Goal = {
@@ -416,6 +419,9 @@ export function onMessage(m: any): void {
       break;
     case "pr_watch":
       setPrWatch(watchOf(m));
+      break;
+    case "rewind_preview":
+      setRewindPreview(previewOf(m));
       break;
     case "notice":
       if (saysCard(m) || saysWatchCard(m)) break;

@@ -231,6 +231,8 @@ pub async fn switch_in(ctx: &mut Ctx<'_>, resume: Resume, folder: Option<std::pa
         ));
         side.start_watching();
         *ctx.side = side;
+    } else {
+        ctx.side.follow(ctx.p.agent.ctx.checkpoints.clone());
     }
     Ok(())
 }

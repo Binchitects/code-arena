@@ -324,6 +324,7 @@ fn write_bullet(m: &Memory, change: BulletChange, ctx: &Context, mut o: Output, 
     if let Err(e) = local::write_atomic(&change.file, &change.after) {
         return Output::error(e.to_string());
     }
+    ctx.checkpoints.wrote(&change.file);
     o.wrote.push(change.file.clone());
     // MEMORY.md's index follows when it has one.
     let folder = m.root.join(project::FOLDER);
@@ -333,6 +334,7 @@ fn write_bullet(m: &Memory, change: BulletChange, ctx: &Context, mut o: Output, 
         if let Some(index) = typed::refreshed(&folder, now.as_deref(), false) {
             ctx.checkpoints.before_write(&main, &ctx.owner);
             if local::write_atomic(&main, &index).is_ok() {
+                ctx.checkpoints.wrote(&main);
                 o.wrote.push(main);
             }
         }

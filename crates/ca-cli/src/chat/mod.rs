@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ca_agent::{Answer, Approver, Mode, Question, TurnError};
+use ca_tools::checkpoints::Changed;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::{cursor, execute, queue, terminal};
 use tokio::sync::{mpsc, oneshot};
@@ -394,7 +395,8 @@ fn help() -> &'static str {
 /permissions [allow|deny RULE]  the kept rules, and more for this session\n\
 /compact-at [% [%]]   when the session compacts, and what it keeps; off for only when a request would not fit\n\
 /sandbox              what commands in the sandbox may do\n\
-/rewind [N] [code|chat]  your questions; /rewind N goes back to before question N\n\
+/rewind [N] [code|chat] [keep|overwrite]  your questions; /rewind N goes back to before question N, after a restart too;\n\
+                      keep or overwrite: files changed since the agent wrote them. What commands changed is not put back\n\
 /export [FILE]        this session as Markdown to read or share (HTML when FILE ends in .html); it may hold secrets\n\
 /search WORDS         earlier sessions in this folder that said these words\n\
 /commands             your own and the project's commands, sub-agents and skills\n\
@@ -404,7 +406,7 @@ fn help() -> &'static str {
 /mcp                  Arena's, Core Intel's and your MCP servers: connected or not, and why;\n\
                       /mcp login NAME | logout NAME signs in to one of yours in your browser\n\
 /plan                 the working plan; /plan approve [ask] | change N what | another why | reject why reviews a proposed one;\n\
-                      /plan undo N puts the files back as before step N; /plan resume carries on the last session's plan;\n\
+                      /plan undo N [overwrite] puts the files back as before step N (not what commands changed); /plan resume carries on the last session's plan;\n\
                       /plan edit says where the plan's file (.code-arena/plans) is, /plan reload reads your changes\n\
 /backlog              the backlog: the longer task list the agent keeps with the project (shared with its sub-agents)\n\
 /checklist [N|NAME|off]  your checklists; turn one on (the model ticks each item), tick N, new NAME: a; b, edit N: a; b, delete N\n\
@@ -1260,32 +1262,61 @@ fn tools_command(rest: &str, p: &mut Prepared, ui: Ui) {
 }
 
 /// `/rewind`: the questions, with which have a checkpoint; `/rewind N [code|chat]` goes back to before question N:
-/// the files put back (a file a turn made is removed) and the conversation cut there, or only one of them.
+/// the files put back (a file a turn made is removed) and the conversation cut there, or only one of them. Where a file
+/// was changed since the agent wrote it, nothing is done until `keep` or `overwrite` says what becomes of it.
 fn rewind(rest: &str, p: &mut Prepared, ui: Ui) -> anyhow::Result<()> {
     let qs = session::questions(p)?;
     let mut words = rest.split_whitespace();
     let Some(n) = words.next().and_then(|w| w.parse::<usize>().ok()) else {
         for (n, seq, text) in &qs {
             let mark =
-                if p.agent.ctx.checkpoints.has(*seq) { "" } else { "  (conversation only: no checkpoint in this run)" };
+                if p.agent.ctx.checkpoints.has(*seq) { "" } else { "  (conversation only: its files are not kept)" };
             ui.say(&format!("{n:>3}. {text}{}", ui.dim(mark)));
         }
-        ui.say(&ui.dim("/rewind N goes back to before question N: the code and the conversation; /rewind N code or /rewind N chat for one."));
+        ui.say(&ui.dim("/rewind N goes back to before question N: the code and the conversation; /rewind N code or /rewind N chat for one. What commands changed is not put back."));
         return Ok(());
     };
-    let what = words.next().unwrap_or("both");
-    let r = session::rewind_to(p, n, what == "code" || what == "both", what == "chat" || what == "both")?;
+    let Some((what, said)) = crate::ide_chat::rewind::words(words) else {
+        anyhow::bail!("{}", crate::ide_chat::rewind::USAGE)
+    };
+    let (code, chat) = (what != "chat", what != "code");
+    let changed = if said == Some("overwrite") { Changed::PutBack } else { Changed::Keep };
+    if code
+        && said.is_none()
+        && let Some((_, seq, _)) = qs.iter().find(|(k, _, _)| *k == n)
+    {
+        let would = p.agent.ctx.checkpoints.would(*seq);
+        let theirs: Vec<String> =
+            would.iter().filter(|w| w.changed).map(|w| p.agent.ctx.workspace.display(&w.path)).collect();
+        if !theirs.is_empty() {
+            ui.say(&ui.yellow(&format!(
+                "Changed since the agent wrote them, by you or a command: {}. Nothing is done yet.",
+                theirs.join(", ")
+            )));
+            let same = if what == "both" { String::new() } else { format!(" {what}") };
+            ui.say(&ui.dim(&format!(
+                "/rewind {n}{same} keep leaves them as they are; /rewind {n}{same} overwrite puts them back too, and those changes are lost."
+            )));
+            return Ok(());
+        }
+    }
+    let r = session::rewind_to(p, n, code, chat, changed)?;
     for f in &r.put_back {
         ui.say(&format!("  put back {f}"));
     }
     for f in &r.removed {
         ui.say(&format!("  removed {f} (a turn made it)"));
     }
-    for f in &r.failed {
-        ui.say(&ui.red(&format!("  {f}")));
+    for f in &r.kept {
+        ui.say(&format!("  left {f} as it is (changed since the agent wrote it)"));
     }
-    if r.code && r.put_back.is_empty() && r.removed.is_empty() {
-        ui.say(&ui.dim("  No file to put back (what commands changed is not put back: git has it)."));
+    for f in &r.failed {
+        ui.say(&ui.red(&format!("  not put back: {f}")));
+    }
+    if r.code {
+        let none = r.put_back.is_empty() && r.removed.is_empty() && r.kept.is_empty() && r.failed.is_empty();
+        let what = if none { "No file to put back (what" } else { "(What" };
+        ui.say(&ui.dim(&format!("  {what} commands changed is not put back.)")));
     }
     if r.chat {
         ui.say(&format!("Back to before question {n}: {}", r.text));
@@ -1822,10 +1853,16 @@ pub(crate) async fn command(
                 }
                 "edit" => crate::plan_file::edit(&p.agent.ctx.plan).map(|s| (s, false)),
                 "reload" => crate::plan_file::reload(&p.agent.ctx.plan).map(|s| (s, false)),
-                "undo" => match more.trim_start_matches('#').parse::<u32>() {
-                    Ok(n) => session::undo_step(p, n).map(|s| (s, false)),
-                    Err(_) => Err("Say which step to undo: /plan undo 2.".to_string()),
-                },
+                "undo" => {
+                    let (n, changed) = match more.strip_suffix("overwrite") {
+                        Some(n) => (n.trim_end(), Changed::PutBack),
+                        None => (more, Changed::Keep),
+                    };
+                    match n.trim_start_matches('#').parse::<u32>() {
+                        Ok(n) => session::undo_step(p, n, changed).map(|s| (s, false)),
+                        Err(_) => Err("Say which step to undo: /plan undo 2.".to_string()),
+                    }
+                }
                 w => session::review_plan(p, w, more).map(|s| (s, true)),
             };
             match said {

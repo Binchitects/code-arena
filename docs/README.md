@@ -13,6 +13,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [run-code-safe-mode.md](run-code-safe-mode.md) | What a safe `run_code` run may and may not do, per system, with its limits |
 | [acp.md](acp.md) | `code-arena acp`: Code Arena in an editor that speaks the Agent Client Protocol |
 | [app-sources.md](app-sources.md) | Using the sign-in of a provider's own app as a chat's source |
+| [undo.md](undo.md) | `/rewind`, `/plan undo` and **Agent changes**: what goes back, after a restart too, and what does not |
 | [chat-commands.md](chat-commands.md) | `/compact WORDS`, `/review` and the review after a turn, exporting a session as Markdown or HTML, and rules by path |
 | [notices.md](notices.md) | Being told when a run waits for you, ends or fails: a push to your own server, a notice from the terminal's chat |
 | [stats.md](stats.md) | The speed, time and token numbers, the live line, the Metrics view and the exports |

@@ -103,6 +103,7 @@ mod session_tools;
 mod stats;
 mod statusline;
 mod ui;
+mod undo_store;
 mod web_fetch;
 /// The Windows icon resource: build.rs writes it; here for its tests.
 #[cfg(test)]

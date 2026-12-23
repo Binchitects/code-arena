@@ -193,10 +193,11 @@ path.",
         "changes",
         "Agent changes",
         "the-ide",
-        "The files the agent changed in this run that you have not kept or put back yet, and below them **Your \
-changes**: those changed by hand (git's that are not the agent's). Each opens as it was and as it is now. **Accept** \
+        "The files the agent changed in this session (after a restart too) that you have not kept or put back yet, and \
+below them **Your changes**: those changed by hand (git's that are not the agent's). Each opens as it was and as it is now. **Accept** \
 keeps a change, **Revert** puts the file back, **Accept all** keeps them all; a file's right-click menu adds it to the \
-chat, or asks the agent to explain or fix the change. Each group folds; **View as Tree** shows the files under their \
+chat, or asks the agent to explain or fix the change. A file only a command changed is not the agent's here, and \
+**Revert** does not reach it. Each group folds; **View as Tree** shows the files under their \
 folders, and **Collapse All** folds everything.",
     ),
     part(
@@ -323,7 +324,9 @@ your commands and the skills: **/name** and your words uses one (Esc lets it go,
 name typed whole (**/compact**) sends it. A turn that fails says why under the thread (one Arena's safeguards refused \
 names the rule, what it found and in which message). **Rewind to here** beside a question goes back to before it, as \
 /rewind: the conversation and the code, only the conversation, or only the code, with the files that would change \
-shown first. Select words in an answer to **Reply** quoting them (Ctrl+Shift+'), **Ask about this** or **Copy**; \
+shown first. It works after a restart too, for the last 50 questions; a file changed since the agent wrote it is \
+named, and left unless you say otherwise; what commands changed is not put back. Select words in an answer to \
+**Reply** quoting them (Ctrl+Shift+'), **Ask about this** or **Copy**; \
 **Quote part of this answer…** under an answer does it by keyboard. The ring in the box shows how full the model's \
 window is (its share in words once over 70%) and what fills it (your instructions, files, messages, answers and \
 tool results among it, what is kept for the answer and what is free), as **Context** in the status bar does; its \
@@ -407,7 +410,8 @@ session** or **Deny** (stopping a command it runs with no time limit asks every 
             &[
                 "Press **Agent changes** in the activity bar.",
                 "Click a file: it opens as it was before and as it is now.",
-                "Press **Accept** to keep it or **Revert** to put it back; **Accept all** keeps every change.",
+                "Press **Accept** to keep it or **Revert** to put it back; **Accept all** keeps every change. What \
+commands changed is not listed.",
             ],
         ),
         recipe(
