@@ -126,6 +126,7 @@ the rest of the turn.
 | A call needs a decision nobody can give | `needs_decision` | 3 |
 | `--max-turns` or `--max-seconds` | `max_turns`, `max_seconds` | 4 |
 | `--max-cost`, or a goal's `--cost` with the goal not met | `max_cost` | 4 |
+| A run with `--keep-going` whose program died four times, or whose session somebody took up after it died | `crashed` | 1 |
 | An error (a refusal waiting cannot cure; with persistence off, a provider that stayed away past `agent.outageWait`) | `error` | 1 |
 | A goal's own budget (`--steps`, `--minutes`, `--tokens`) used | `completed`, as before: the limit was the person's | 0 |
 
@@ -136,6 +137,46 @@ output prints "The task is not done: ..." under the usage line. A schedule shows
 There is no default cap on steps, time or money in `-p`; `--max-turns N`, `--max-seconds N` and `--max-cost N` set one. A scheduled prompt
 run is limited to 30 minutes (`schedules`), and a sub-agent to 40 steps: for hours of work give the task to the main
 agent, with `--goal "TEXT --check COMMAND"` where it can be checked.
+
+## Going on after a crash: `--keep-going`
+
+    code-arena -p "PROMPT" --mode yolo --keep-going
+
+The command is then a small parent, and the run a process of its own. When the run's program dies (killed, out of
+memory, a crash), the parent starts it again from its session, at most 3 times, after 2, 15 and 60 seconds. The model
+is told that its turn was cut off and which of its calls gave no result, each of which may have taken effect, so that it looks
+before it makes one again. That is a request to the model, not a guarantee: for work that must never be done twice, give no
+mode that does it unasked. What is said of a restart goes to standard error, and is a `notice` line with
+`--output stream-json`; one result is printed at the end, for all starts together.
+
+**What is never started again:** a run that finished, failed with an error, reached a limit, needs a decision, or was
+stopped (Ctrl+C, a TERM, `code-arena schedule stop ID`). A `kill -9` of the run is a crash like any other.
+
+**Limits count over all starts:** the steps of `--max-turns`, the seconds of `--max-seconds` (with the pauses, and up to the
+last 5 seconds written down when the machine went down), and the money of `--max-cost`. A request that was on its way
+when the program died is taken to have cost what it might have, since the provider may bill it. A goal's own budget goes on counting too, and the
+goal is not set anew. The call of `--allow-once` is allowed once over all starts.
+
+**After a restart of the machine** the run is taken up only where you set the system's timer with
+`code-arena schedule install`: `code-arena schedule due`, which it calls, finds the run and gives it a parent again. The time the
+machine was off counts toward no limit. The output of such a run goes to `kept-runs/ID.log` in the data folder, since its terminal is gone. The timer's process has the
+environment of the timer, not of your terminal: a key given only as a variable there is not known (as for schedules). Without a timer
+nothing starts it; its session is there for `--resume` or for Continue in the chat.
+`code-arena schedule list` shows the runs that are kept going, and `code-arena schedule stop ID` stops one, or keeps a
+dead one from being started again.
+
+**Never two at once.** The run holds a lock while it lives, whatever became of its parent, and nothing starts it while the lock is
+held. A session that you opened or went on with since the run died is yours, and the run is not started again.
+
+After the third restart a run that dies again ends with exit code 1 and `exit_reason` `crashed`. What was asked, the prompt too, is kept in
+`kept-runs/ID/` in the data folder, readable by you alone, until the run ends.
+
+Known limits: on macOS and Windows a machine that shuts down in an orderly way ends the run as a person who stops it does, so it is not taken
+up afterwards (after a power cut or a crash it is); on Linux the service manager says that the machine goes down. The
+calls that an earlier start could not ask about are not in the result's `needs_decision`.
+
+**In a chat** nothing goes on by itself. Opening a session whose last turn was cut off shows the offer: `/continue` in the terminal,
+Continue in the window and on the page.
 
 ## What is not done here
 
