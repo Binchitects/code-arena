@@ -8,7 +8,8 @@
 //!
 //! Plugins (commands, sub-agents, skills, hooks and MCP servers in a folder: `code-arena plugin install`) have a
 //! section of their own: each with what it would run, and a switch that asks the person to trust it before it is
-//! turned on. An extension that brings skills or prompt files has Trust… (they reach the agent only once trusted). Above the sections, while nothing is searched for, the view says plainly what a VS Code extension
+//! turned on; one that is on and is not as it was trusted has Trust…. What the person's catalogues have comes after
+//! them (`catalogue_view.rs`). An extension that brings skills or prompt files has Trust… (they reach the agent only once trusted). Above the sections, while nothing is searched for, the view says plainly what a VS Code extension
 //! can and cannot do here.
 //!
 //! The extensions' side is the driver's `ide_extensions.rs`; what installed extensions bring is put in force by
@@ -28,6 +29,7 @@ use floem::views::{
 use floem::{AnyView, View as _, ViewId};
 use serde_json::{Value, json};
 
+use crate::catalogue_view;
 use crate::icons::icon;
 use crate::layout::View;
 use crate::media::Picture;
@@ -106,6 +108,13 @@ pub struct Plug {
     pub commands: Vec<String>,
     pub agents: Vec<String>,
     pub hooks: bool,
+    /// Whether it is on and not as the person trusted it: nothing of it that runs does, until they trust it again.
+    pub waits: bool,
+    /// The hash of its folder as the driver listed it: what trusting it is of.
+    pub hash: String,
+    /// The catalogue it came from, and what is said when that has another one.
+    pub catalogue: String,
+    pub newer: String,
 }
 
 impl Plug {
@@ -145,6 +154,10 @@ pub fn plugins_of(m: &Value) -> Vec<Plug> {
         commands: texts(&v["commands"]),
         agents: texts(&v["agents"]),
         hooks: v["hooks"] == true,
+        waits: v["yours"] == true && v["trust"].as_str().is_some_and(|t| t != "trusted"),
+        hash: text(&v["hash"]),
+        catalogue: text(&v["from"]["catalogue"]),
+        newer: text(&v["newer"]),
     };
     m["items"].as_array().into_iter().flatten().map(one).filter(|p| !p.name.is_empty()).collect()
 }
@@ -236,6 +249,7 @@ pub enum Section {
     Recommended,
     Local,
     Plugins,
+    Catalogues,
 }
 
 impl Section {
@@ -245,6 +259,7 @@ impl Section {
             Section::Recommended => "Recommended",
             Section::Local => "VS Code on This Computer",
             Section::Plugins => "Plugins",
+            Section::Catalogues => "Catalogues",
         }
     }
 }
@@ -278,6 +293,7 @@ pub enum Row {
         p: Plug,
         busy: bool,
     },
+    Catalogue(catalogue_view::Line),
     /// What a VS Code extension can and cannot do here, above the sections.
     About,
 }
@@ -594,6 +610,32 @@ pub fn plugin_rows(
     out
 }
 
+/// The catalogues' section, the last: its head, and the catalogues and entries (none while the search narrows to a kind).
+pub fn catalogue_rows(known: Option<&catalogue_view::Known>, typed: &str, folded: &BTreeSet<Section>) -> Vec<Row> {
+    let find = find_of(typed);
+    // Before the driver answers, and with an older one that has none, there is nothing to say.
+    let Some(known) = known.filter(|_| find.only.is_none()) else { return Vec::new() };
+    let lines = catalogue_view::lines(known, &find.words);
+    if !find.words.is_empty() && lines.is_empty() {
+        return Vec::new();
+    }
+    let section = Section::Catalogues;
+    let open = !folded.contains(&section);
+    let mut out = vec![Row::Head { section, n: known.items.len(), open }];
+    if open && lines.is_empty() {
+        let text = if known.error.is_empty() {
+            "No catalogue yet, and nothing is fetched until you add one. A catalogue is a git repository or a folder that \
+             lists plugins and skills: you read what one holds, and install it at that very commit."
+        } else {
+            &known.error
+        };
+        out.push(Row::Note { section, text: text.into() });
+    } else if open {
+        out.extend(lines.into_iter().map(Row::Catalogue));
+    }
+    out
+}
+
 /// The view's rows: what a VS Code extension can do here (while nothing is searched for), the extensions' sections,
 /// then the plugins'.
 #[allow(clippy::too_many_arguments)]
@@ -659,6 +701,7 @@ fn ask_all(send: &Send) {
     send(json!({"type": "ext_recommended"}));
     send(json!({"type": "ext_local"}));
     send(json!({"type": "plugins"}));
+    send(json!({"type": "catalogue"}));
 }
 
 fn set_busy(ui: Ui, id: &str, on: bool) {
@@ -759,6 +802,12 @@ pub fn plugin_switch(ui: Ui, send: &Send, name: &str, on: bool) {
     if !holds.is_empty() {
         detail.push_str(&format!("It brings {holds}. "));
     }
+    if p.waits {
+        detail.push_str("It is not as it was when you trusted it, so it waits: this trusts it as it is now. ");
+    }
+    if !p.hash.is_empty() {
+        detail.push_str(&format!("Its folder is sha256 {}. ", p.hash));
+    }
     detail.push_str("A new session uses it.");
     dialog::ask(&format!("Trust and enable the plugin '{name}'?"))
         .detail(&detail)
@@ -767,7 +816,12 @@ pub fn plugin_switch(ui: Ui, send: &Send, name: &str, on: bool) {
         .open(ui, move |a| {
             if a.yes() {
                 set_busy(ui, &busy, true);
-                send(json!({"type": "plugin_set", "name": name, "on": true}));
+                let mut m = json!({"type": "plugin_set", "name": name, "on": true});
+                // Trusting is of the folder as this said it, or of nothing.
+                if !p.hash.is_empty() {
+                    m["hash"] = json!(p.hash);
+                }
+                send(m);
             }
         });
 }
@@ -831,6 +885,13 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
                 })
             })
         })
+    });
+    let cat = catalogue_view::state(ui);
+    let shown = create_memo(move |_| {
+        let mut all = shown.get();
+        let more = cat.known.with(|k| st.find.with(|f| st.folded.with(|fo| catalogue_rows(k.as_deref(), f, fo))));
+        all.extend(more);
+        all
     });
     let none = create_memo(move |_| shown.with(Vec::is_empty));
     let body = dyn_container(
@@ -923,7 +984,7 @@ fn count_badge(t: Theme, n: usize) -> impl IntoView {
 }
 
 /// A small button of an extension's row (Uninstall, Import), as VS Code's `extensionButton`.
-fn small_button(t: Theme, words: &'static str, primary: bool, on: impl Fn() + 'static) -> impl IntoView {
+pub fn small_button(t: Theme, words: &'static str, primary: bool, on: impl Fn() + 'static) -> impl IntoView {
     label(move || words).on_click_stop(move |_| on()).style(move |s| {
         let c = t.get();
         let (bg, fg, hover) = if primary {
@@ -998,20 +1059,20 @@ fn icon_box(ui: Ui, send: &Send, id: &str, version: &str, path: Option<&str>) ->
     .into_any()
 }
 
-/// The words of an extension's row: its name and version (and a tag), what it is, who made it, and its tooltip.
-struct Words {
-    name: String,
-    version: String,
-    tag: Option<&'static str>,
-    middle: String,
-    footer: String,
-    tip: String,
+/// The words of a row's card: its name and version (and a tag), what it is, who made it, and its tooltip.
+pub struct Card {
+    pub name: String,
+    pub version: String,
+    pub tag: Option<&'static str>,
+    pub middle: String,
+    pub footer: String,
+    pub tip: String,
 }
 
 /// An extension's three lines: its name and version (and a tag), what it is, and who made it with its actions.
-fn card(ui: Ui, pic: AnyView, w: Words, actions: AnyView, dim: bool) -> AnyView {
+pub fn card(ui: Ui, pic: AnyView, w: Card, actions: AnyView, dim: bool) -> AnyView {
     let t = ui.colors;
-    let Words { name, version, tag, middle, footer, tip } = w;
+    let Card { name, version, tag, middle, footer, tip } = w;
     let title = h_stack((
         label(move || name.clone())
             .style(|s| bold(s.font_size(13.0)).text_ellipsis().min_width(0.0).flex_shrink(1.0_f32)),
@@ -1065,8 +1126,12 @@ fn row(ui: Ui, send: Send, r: Row) -> AnyView {
         Row::Note { section, text } => {
             let vsix = section == Section::Installed && text.starts_with("No extensions");
             let link = send.clone();
-            let button = small_button(t, "Install from VSIX\u{2026}", true, move || install_vsix(ui, &link))
-                .style(move |s| s.apply_if(!vsix, |s| s.hide()));
+            let add = section == Section::Catalogues;
+            let words = if add { "Add Catalogue\u{2026}" } else { "Install from VSIX\u{2026}" };
+            let button = small_button(t, words, true, move || {
+                if add { catalogue_view::add(ui, &link) } else { install_vsix(ui, &link) }
+            })
+            .style(move |s| s.apply_if(!vsix && !add, |s| s.hide()));
             v_stack((
                 label(move || text.clone()).style(move |s| {
                     s.font_size(13.0)
@@ -1093,6 +1158,7 @@ fn row(ui: Ui, send: Send, r: Row) -> AnyView {
                     .padding_bottom(8.0)
             })
             .into_any(),
+        Row::Catalogue(l) => catalogue_view::row(ui, &send, l),
         Row::Plugin { p, busy } => {
             let pic = icon("package", 32.0).style(move |s| s.color(t.get().icon));
             let pic = container(pic)
@@ -1101,10 +1167,30 @@ fn row(ui: Ui, send: Send, r: Row) -> AnyView {
             let flip = send.clone();
             let (plug, on) = (p.name.clone(), p.yours);
             let toggle = switch(t, p.yours, busy, move || plugin_switch(ui, &flip, &plug, !on));
+            let (to_trust, waiting) = (send.clone(), p.name.clone());
+            let trusts = small_button(t, "Trust\u{2026}", true, move || {
+                if !busy {
+                    plugin_switch(ui, &to_trust, &waiting, true)
+                }
+            })
+            .style({
+                let show = p.waits;
+                move |s| s.apply_if(!show, |s| s.hide())
+            });
+            let (to_show, of, called) = (send.clone(), p.catalogue.clone(), p.name.clone());
+            let update =
+                small_button(t, "Show Update\u{2026}", false, move || catalogue_view::show(ui, &to_show, &called, &of))
+                    .style({
+                        let show = !p.newer.is_empty() && !p.waits;
+                        move |s| s.apply_if(!show, |s| s.hide())
+                    });
+            let toggle = h_stack((trusts, update, toggle)).style(|s| s.items_center().gap(8.0).flex_shrink(0.0_f32));
             let holds = p.holds();
             let middle = if p.description.is_empty() { holds.clone() } else { p.description.clone() };
             let footer = if p.project {
                 "Enabled by this project: its servers wait until you enable it".to_string()
+            } else if p.waits {
+                "Changed since you trusted it: it waits".to_string()
             } else {
                 holds.clone()
             };
@@ -1115,8 +1201,14 @@ fn row(ui: Ui, send: Send, r: Row) -> AnyView {
             for (n, r) in &p.servers {
                 tip.push_str(&format!("\nMCP server {n}: {r}"));
             }
+            if !p.catalogue.is_empty() {
+                tip.push_str(&format!("\nFrom the catalogue {}.", p.catalogue));
+            }
+            if !p.newer.is_empty() {
+                tip.push_str(&format!("\n{}", p.newer));
+            }
             let tag = p.project.then_some("Project");
-            let w = Words { name: p.name, version: p.version, tag, middle, footer, tip };
+            let w = Card { name: p.name, version: p.version, tag, middle, footer, tip };
             card(ui, pic, w, toggle.into_any(), !p.yours || busy)
         }
         Row::Ext { e, busy } => {
@@ -1191,7 +1283,7 @@ fn row(ui: Ui, send: Send, r: Row) -> AnyView {
                 tip.push_str(&format!("\nNot used here: {u}"));
             }
             let tag = (!e.enabled).then_some("Disabled");
-            let w = Words { name: e.name, version: e.version, tag, middle, footer, tip };
+            let w = Card { name: e.name, version: e.version, tag, middle, footer, tip };
             card(ui, pic, w, actions.into_any(), !e.enabled || busy)
         }
         Row::Rec { r, busy } => {
@@ -1215,7 +1307,7 @@ fn row(ui: Ui, send: Send, r: Row) -> AnyView {
                 _ => None,
             };
             let tip = format!("{}\n{}\n{}", r.name, r.id, r.note);
-            let w = Words { name: r.name, version: String::new(), tag, middle: r.note, footer: r.id, tip };
+            let w = Card { name: r.name, version: String::new(), tag, middle: r.note, footer: r.id, tip };
             card(ui, pic, w, act, busy)
         }
         Row::Local { l, busy } => {
@@ -1254,7 +1346,7 @@ fn row(ui: Ui, send: Send, r: Row) -> AnyView {
             if let Some(p) = &l.problem {
                 tip.push_str(&format!("\n{p}"));
             }
-            let w = Words { name: l.name, version: l.version, tag: None, middle, footer, tip };
+            let w = Card { name: l.name, version: l.version, tag: None, middle, footer, tip };
             card(ui, pic, w, act, !l.usable || busy)
         }
     }
@@ -1603,5 +1695,27 @@ mod tests {
         set_busy(ui, "a.b", true);
         take(ui, &json!({"type": "ext_enable", "id": "a.b", "on": false, "error": "No."}), &send);
         assert!(state(ui).busy.get_untracked().is_empty());
+    }
+
+    #[test]
+    fn a_plugin_of_a_catalogue_says_when_it_waits_and_the_catalogues_come_last() {
+        let p = plugins_of(&json!({"items": [
+            {"name": "kit", "yours": true, "trust": "changed", "hash": "ab", "from": {"catalogue": "team"}, "newer": "there is another"},
+            {"name": "off", "yours": false}, {"name": "fine", "yours": true, "trust": "trusted", "hash": "cd", "newer": null}]}));
+        assert_eq!(p.iter().map(|p| p.waits).collect::<Vec<_>>(), [true, false, false]);
+        assert_eq!(
+            (p[0].hash.as_str(), p[0].catalogue.as_str(), p[0].newer.as_str()),
+            ("ab", "team", "there is another")
+        );
+        assert!(p[2].newer.is_empty());
+        let folded = BTreeSet::new();
+        assert!(catalogue_rows(None, "", &folded).is_empty(), "nothing is said before the driver answers");
+        let none = catalogue_rows(Some(&catalogue_view::Known::default()), "", &folded);
+        assert!(matches!(&none[1], Row::Note { text, .. } if text.contains("nothing is fetched until you add one")));
+        let known = catalogue_view::known_of(&json!({"sources": [{"name": "team"}], "items": [{"name": "kit"}]}));
+        assert_eq!(catalogue_rows(Some(&known), "", &folded).len(), 3, "its head, the catalogue, the entry");
+        assert_eq!(catalogue_rows(Some(&known), "kit", &folded).len(), 2);
+        assert!(catalogue_rows(Some(&known), "@installed", &folded).is_empty());
+        assert_eq!(catalogue_rows(Some(&known), "", &BTreeSet::from([Section::Catalogues])).len(), 1);
     }
 }
