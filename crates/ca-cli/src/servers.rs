@@ -1320,17 +1320,7 @@ fn arg_secrets(args: &[String]) -> impl Iterator<Item = &str> {
 
 /// Writes a file only its owner reads, whole or not at all.
 pub fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
-    let mut open = std::fs::OpenOptions::new();
-    open.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-    open.open(&tmp)?.write_all(text.as_bytes())?;
-    std::fs::rename(&tmp, file)
+    ca_core::durable::write_private(file, text.as_bytes())
 }
 
 /// How a server's tools changed between two listings, by their names on the server.

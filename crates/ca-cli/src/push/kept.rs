@@ -33,13 +33,9 @@ pub fn all(config: &Path) -> Vec<PathBuf> {
 pub fn keep(config: &Path, text: &str, what: What, now: i64) {
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = folder(config);
-    let _ = std::fs::create_dir_all(&dir);
     let name = format!("{now:012}-{}-{:04}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
-    let part = dir.join(format!("{name}.part"));
     let line = json!({"at": now, "waits": what == What::Waits, "text": text}).to_string();
-    if std::fs::write(&part, line).is_ok() {
-        let _ = std::fs::rename(&part, dir.join(format!("{name}.json")));
-    }
+    let _ = ca_core::durable::write_private(&dir.join(format!("{name}.json")), line.as_bytes());
     let files = all(config);
     for old in files.iter().take(files.len().saturating_sub(MOST)) {
         let _ = std::fs::remove_file(old);

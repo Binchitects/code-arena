@@ -21,15 +21,16 @@ fn folder(data: &Path) -> PathBuf {
 
 /// `session` is kept with a chat of the Arena at `base`.
 pub fn note(data: &Path, base: &str, session: &str) {
-    let dir = folder(data);
-    let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(dir.join(session), base);
+    // Whole or not at all: a part of the address would match no Arena, and the session would never be sent.
+    let _ = ca_core::durable::write_private(&folder(data).join(session), base.as_bytes());
 }
 
 /// The sessions noted for the Arena at `base`.
 fn noted(data: &Path, base: &str) -> Vec<String> {
     let Ok(all) = std::fs::read_dir(folder(data)) else { return vec![] };
     all.filter_map(Result::ok)
+        // What a write cut off by a power cut left beside a note is no note.
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
         .filter(|e| std::fs::read_to_string(e.path()).is_ok_and(|b| b == base))
         .filter_map(|e| e.file_name().into_string().ok())
         .collect()

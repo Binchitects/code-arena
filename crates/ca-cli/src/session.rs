@@ -10,7 +10,7 @@ use anyhow::{Context as _, bail};
 use ca_agent::instructions::{self, Environment};
 use ca_agent::policy::Policy;
 use ca_agent::{Agent, Approver, Mode, Recorder, Rules};
-use ca_llm::{Message, Thinking};
+use ca_llm::{Message, Role, Thinking};
 use ca_session::Store;
 use ca_settings::schema;
 use ca_tools::Context;
@@ -1855,6 +1855,16 @@ pub struct Unkept {
     told: bool,
 }
 
+/// The person's words that a recorder of this process holds unsaved, with their session.
+static HELD_WORDS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// What the session was told and could not save yet. A message that waited for a turn stays kept as waiting while it
+/// is among these (`left::keep_queued`): closing Code Arena now would lose it otherwise.
+pub fn held_words(session: &str) -> Vec<String> {
+    let all = HELD_WORDS.lock().unwrap_or_else(|e| e.into_inner());
+    all.iter().filter(|(s, _)| s == session).map(|(_, words)| words.clone()).collect()
+}
+
 /// The pauses between the tries of a write that may pass, in milliseconds.
 const SAVE_AGAIN: [u64; 2] = [50, 250];
 
@@ -1865,6 +1875,10 @@ impl Recorder for StoreRecorder {
             && let Some(seq) = self.write_one(message, begins_turn)
         {
             return Some(seq);
+        }
+        if message.role == Role::User {
+            let mut all = HELD_WORDS.lock().unwrap_or_else(|e| e.into_inner());
+            all.push((self.session.clone(), message.content.clone()));
         }
         self.unsaved.held.push_back((message.clone(), begins_turn));
         None
@@ -2027,6 +2041,12 @@ impl StoreRecorder {
                 return false;
             }
             self.unsaved.held.pop_front();
+            if message.role == Role::User {
+                let mut all = HELD_WORDS.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(i) = all.iter().position(|(s, w)| *s == self.session && *w == message.content) {
+                    all.remove(i);
+                }
+            }
         }
         self.unsaved.why = None;
         self.unsaved.told = false;

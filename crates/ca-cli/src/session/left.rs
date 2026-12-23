@@ -83,9 +83,9 @@ pub fn forget(store: &Store, session: &str, kind: &str) {
     write::<()>(store, session, &left_of(kind), &[]);
 }
 
-/// The last message the session has.
+/// The last message the session has; -1 before its first, which is number 0.
 fn last_seq(store: &Store, session: &str) -> i64 {
-    store.page(session, 1, None).ok().and_then(|p| p.messages.last().map(|m| m.seq)).unwrap_or(0)
+    store.page(session, 1, None).ok().and_then(|p| p.messages.last().map(|m| m.seq)).unwrap_or(-1)
 }
 
 /// The messages that wait now, as they are.
@@ -95,19 +95,28 @@ pub fn keep_queued(store: &Store, session: &str, texts: &[String]) {
         return;
     }
     let now = last_seq(store, session);
-    let all: Vec<Queued> = texts
+    let mut all: Vec<Queued> = texts
         .iter()
         .map(|t| match had.iter().position(|q| q.text == *t) {
             Some(i) => had.remove(i),
             None => Queued { text: t.clone(), after: now },
         })
         .collect();
+    // One a turn took and could not save is not gone yet.
+    let mut held = super::held_words(session);
+    for q in had {
+        if let Some(i) = held.iter().position(|w| *w == q.text) {
+            held.remove(i);
+            all.push(q);
+        }
+    }
     write(store, session, QUEUED, &all);
 }
 
 /// Whether the session has the message by now: the turn read it before the program ended.
 fn was_read(store: &Store, session: &str, q: &Queued) -> bool {
-    store.page(session, 3, None).is_ok_and(|p| {
+    // Far enough back for what one turn adds after it.
+    store.page(session, 500, None).is_ok_and(|p| {
         p.messages.iter().any(|m| m.seq > q.after && m.message.role == Role::User && m.message.content == q.text)
     })
 }
@@ -326,6 +335,32 @@ mod tests {
         assert_eq!(send.as_deref(), Some("and the tests\n\nnew"), "{answer}");
         assert!(answer.contains("/compact"), "{answer}");
         assert_eq!(queued(&store, &id, "send").1, None, "once");
+    }
+
+    #[test]
+    fn a_waiting_message_the_turn_could_not_save_stays_kept() {
+        use ca_agent::Recorder as _;
+        let dir = tempfile::tempdir().expect("dir");
+        let store = Arc::new(Mutex::new(Store::open(&dir.path().join("sessions.db")).expect("store")));
+        let id = store.lock().expect("lock").create("/w", "m", "ask").expect("session");
+        let long = "and the tests ".repeat(20_000);
+        keep_queued(&store.lock().expect("lock"), &id, std::slice::from_ref(&long));
+        let mut r = crate::session::StoreRecorder {
+            store: store.clone(),
+            session: id.clone(),
+            sync: None,
+            unsaved: Default::default(),
+        };
+        store.lock().expect("lock").set_full(true).expect("full");
+        assert_eq!(r.record(&ca_llm::Message::user(long.clone()), false), None, "held");
+        // The turn took it from the queue: nothing waits there, and it is not in the session.
+        keep_queued(&store.lock().expect("lock"), &id, &[]);
+        assert_eq!(read::<Queued>(&store.lock().expect("lock"), &id, QUEUED).len(), 1);
+        store.lock().expect("lock").set_full(false).expect("room");
+        assert_eq!(r.unsaved(), None);
+        let s = store.lock().expect("lock");
+        take_up(&s, &id);
+        assert!(left::<Queued>(&s, &id, QUEUED).is_empty(), "saved after all: not offered again");
     }
 
     #[test]

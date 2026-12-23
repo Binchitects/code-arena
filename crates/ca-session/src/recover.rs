@@ -16,8 +16,18 @@ const KEPT: usize = 3;
 /// The age at which the newest snapshot is made again.
 const EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 /// The tables whose rows a salvage copies. The search index is not copied: it is made again from the messages.
-const TABLES: &[&str] =
-    &["sessions", "messages", "compactions", "results", "drafts", "imports", "undo_turns", "undo_copies", "undo_left"];
+const TABLES: &[&str] = &[
+    "sessions",
+    "messages",
+    "compactions",
+    "results",
+    "drafts",
+    "kept",
+    "imports",
+    "undo_turns",
+    "undo_copies",
+    "undo_left",
+];
 
 /// `path` with `end` after its whole name (`sessions.db` + `.lock`).
 fn beside(path: &Path, end: &str) -> PathBuf {
@@ -111,7 +121,11 @@ pub(crate) fn copy_into(db: &Connection, to: &Path) -> Result<()> {
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(file)?;
     }
     OpenOptions::new().write(true).open(&tmp).and_then(|f| f.sync_all()).map_err(file)?;
-    std::fs::rename(&tmp, to).map_err(file)
+    std::fs::rename(&tmp, to).map_err(file)?;
+    if let Some(dir) = to.parent() {
+        ca_core::durable::sync_dir(dir);
+    }
+    Ok(())
 }
 
 /// The snapshots of the store, newest first.
@@ -221,6 +235,10 @@ pub(crate) fn salvage(path: &Path) -> Result<bool> {
         }
     }
     std::fs::rename(&ready, path).map_err(file)?;
+    ca_core::durable::sync_dir(&aside);
+    if let Some(dir) = path.parent() {
+        ca_core::durable::sync_dir(dir);
+    }
     let _ = std::fs::remove_file(beside(path, ".damaged"));
     let said = format!(
         "The session store was damaged. What could be read of it was saved into a new one{}. The damaged files are kept in {}.",
@@ -231,7 +249,7 @@ pub(crate) fn salvage(path: &Path) -> Result<bool> {
         },
         aside.display()
     );
-    let _ = std::fs::write(beside(path, ".recovered"), said);
+    let _ = ca_core::durable::write_private(&beside(path, ".recovered"), said.as_bytes());
     Ok(true)
 }
 
@@ -279,7 +297,7 @@ fn copy_rows(old: &Connection, new: &Connection) -> Result<bool> {
         }
         whole = false;
         take(&format!("{from} ORDER BY 1 DESC, 2 DESC"), None)?;
-        if matches!(*table, "messages" | "compactions" | "results" | "drafts") {
+        if matches!(*table, "messages" | "compactions" | "results" | "drafts" | "kept") {
             let ids: Vec<String> = new
                 .prepare("SELECT id FROM sessions")?
                 .query_map([], |r| r.get(0))?
@@ -380,6 +398,22 @@ mod tests {
         assert_eq!(s.summary(&id).expect("session").messages, 200, "the end of it was read too");
         assert_eq!(moved_aside(d.path()).len(), 1);
         assert!(!marked(&path));
+    }
+
+    #[test]
+    fn what_a_session_keeps_beside_its_messages_is_salvaged_too() {
+        let d = tempfile::tempdir().expect("dir");
+        let path = d.path().join("sessions.db");
+        let id = filled(&path, 1);
+        Store::open(&path).expect("open").set_kept(&id, "draft", Some("half a thought")).expect("kept");
+        mark_damaged(&path);
+        {
+            let old = Connection::open(&path).expect("open");
+            let new = Store::begin(&d.path().join("new.db")).expect("new");
+            assert!(copy_rows(&old, &new).expect("copy"));
+            let kept: String = new.query_row("SELECT value FROM kept", [], |r| r.get(0)).expect("copied");
+            assert_eq!(kept, "half a thought");
+        }
     }
 
     #[test]

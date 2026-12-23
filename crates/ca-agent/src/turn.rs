@@ -890,11 +890,13 @@ impl Agent {
                     self.policy.person_is_here();
                 }
                 for text in waiting {
-                    events.notice(&format!("› {text}  (sent while it worked)"));
                     if endless {
                         asked.push(text.clone());
                     }
-                    self.add(Message::user(text), false);
+                    // Recorded before it is said to be taken in: who hears that drops it from what it keeps as
+                    // waiting, so by then it is in the session or known to be held unsaved.
+                    self.add(Message::user(text.clone()), false);
+                    events.notice(&format!("› {text}  (sent while it worked)"));
                 }
             }
             // What the last request held, as it was sent, for a summary request to extend (what condensing and clearing

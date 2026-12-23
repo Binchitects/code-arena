@@ -862,9 +862,8 @@ pub fn save(config: &Path, all: &[Schedule]) -> anyhow::Result<()> {
     {
         load(config)?;
     }
-    let tmp = f.with_extension(format!("json.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, json(all)?)?;
-    std::fs::rename(tmp, f)?;
+    // On the disk: a torn list would be every schedule lost.
+    ca_core::durable::write(&f, json(all)?.as_bytes())?;
     Ok(())
 }
 
@@ -1246,9 +1245,8 @@ pub fn runs(config: &Path, name: &str) -> Vec<Run> {
 /// A run's record written (through a temporary file, then renamed over it).
 fn record(dir: &Path, r: &Run) -> anyhow::Result<()> {
     let f = dir.join(format!("{}.json", r.id));
-    let tmp = dir.join(format!("{}.json.tmp", r.id));
-    std::fs::write(&tmp, serde_json::to_string_pretty(r)?)?;
-    std::fs::rename(tmp, f)?;
+    // On the disk: after a power cut this record is what says that the run is to be taken up.
+    ca_core::durable::write_private(&f, serde_json::to_string_pretty(r)?.as_bytes())?;
     Ok(())
 }
 
@@ -1357,16 +1355,29 @@ fn gone_on_with(config: &Path, r: &Run) -> bool {
     crate::session::cut_off::held_elsewhere(&store, session) || r.ended.is_some_and(|t| of.updated > (t + 1) * 1000)
 }
 
-/// Whether the computer is shutting down, which ends every program with a TERM as a person who stops one does. Told
-/// on Linux, by its service manager; elsewhere not, and a TERM there is a stop.
+/// Whether the computer is shutting down, or the person logging out, which ends every program with a TERM as a person
+/// who stops one does. Told on Linux, by its service managers ([`crate::keep_going::going_down`]).
 fn going_down() -> bool {
-    cfg!(target_os = "linux")
-        && std::process::Command::new("systemctl")
-            .arg("is-system-running")
+    let stopping = |args: &[&str]| {
+        std::process::Command::new("systemctl")
+            .args(args)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .output()
             .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "stopping")
+    };
+    cfg!(target_os = "linux") && (stopping(&["is-system-running"]) || stopping(&["--user", "is-system-running"]))
+}
+
+/// Whether a run ended by `signal` was interrupted rather than stopped by the person, by the rule of a run that is kept
+/// going ([`crate::keep_going::only_interrupted`]): a HUP always; a TERM where it cannot be told from the machine's, or
+/// while the machine goes down; Ctrl+C never. The TERM of an IDE that ends is the person's stop (`by_ide`).
+fn interrupted_only(signal: i32, by_ide: bool, down: bool) -> bool {
+    match signal {
+        INT => false,
+        HUP => true,
+        _ => down || (!by_ide && !cfg!(target_os = "linux")),
+    }
 }
 
 /// Whether the person's timers run from the start of the computer, without their login. Taken to, where it cannot be
@@ -1468,10 +1479,15 @@ struct Stop {
     pids: Vec<u32>,
     /// The runs begun in this process whose end is not recorded yet.
     runs: usize,
+    /// The IDE that started them ends: its TERM is the person's stop.
+    by_ide: bool,
 }
 
 /// Ctrl+C: the person's own, whatever the computer does.
 const INT: i32 = 2;
+
+/// A terminal closed, a connection dropped or a session ended.
+const HUP: i32 = 1;
 
 /// The signal a run is stopped with (on Windows its processes are ended).
 const TERM: i32 = 15;
@@ -1482,7 +1498,8 @@ const KILL: i32 = 9;
 /// The exit code a run that lasted past its time limit fails with, as `timeout(1)` gives it.
 pub const TIMED_OUT: i32 = 124;
 
-static STOP: std::sync::Mutex<Stop> = std::sync::Mutex::new(Stop { asked: None, pids: Vec::new(), runs: 0 });
+static STOP: std::sync::Mutex<Stop> =
+    std::sync::Mutex::new(Stop { asked: None, pids: Vec::new(), runs: 0, by_ide: false });
 
 /// Told each time a run's end is recorded.
 static RECORDED: std::sync::Condvar = std::sync::Condvar::new();
@@ -1541,6 +1558,7 @@ fn stopped_by(sig: i32) {
 /// begins after, and the ends of its runs are waited for to be recorded (interrupted), `within` at most. The runs of
 /// other processes (the system's timer, `schedule run`) are not followed here, and go on.
 pub fn stop_runs(within: std::time::Duration) {
+    asking().by_ide = true;
     stopped_by(TERM);
     let s = asking();
     let _ = RECORDED.wait_timeout_while(s, within, |s| s.runs > 0);
@@ -2049,7 +2067,10 @@ fn started(
     }
     let asked = unfollow(child.id());
     // The computer going down stops it as a person would: told apart, so that it is taken up after.
-    let by_signal = asking().asked;
+    let (by_signal, by_ide) = {
+        let s = asking();
+        (s.asked, s.by_ide)
+    };
     let timed_out = timed_out.load(std::sync::atomic::Ordering::SeqCst);
     if timed_out {
         let _ = writeln!(log, "\nStopped: it ran longer than its time limit of {}.", interval_words(s.ext.timeout));
@@ -2059,7 +2080,7 @@ fn started(
         _ if stop_asked(dir, &r.id) => Outcome::Stopped,
         // Asked to stop, however it then ended.
         _ if asked => {
-            r.cut = by_signal != Some(INT) && going_down();
+            r.cut = by_signal.is_some_and(|s| interrupted_only(s, by_ide, going_down()));
             Outcome::Interrupted
         }
         // Past its time limit, as `timeout` says it.
@@ -2070,8 +2091,8 @@ fn started(
             r.calls = waiting;
             Outcome::Waiting
         }
-        // It heard the computer's TERM before this process did.
-        Some(Some(code)) if code == 128 + TERM && going_down() => {
+        // It heard the computer's TERM, or a HUP, before this process did.
+        Some(Some(code)) if matches!(code - 128, TERM | HUP) && interrupted_only(code - 128, false, going_down()) => {
             r.cut = true;
             Outcome::Interrupted
         }

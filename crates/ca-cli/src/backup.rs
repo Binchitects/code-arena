@@ -36,10 +36,50 @@ const DATA: &[&str] = &[
     "trusted-plugins",
     "arena-projects.json",
     "skills-usage.json",
+    "chat-backlog",
+    "reached-servers",
 ];
 
-/// What of the settings folder is Code Arena's own, not the person's.
-const NOT_CONFIG: &[&str] = &["builtin-skills", "plugin-skills"];
+/// What of the settings folder is Code Arena's own, not the person's. Notices that wait to be sent are of this
+/// computer's runs: put back later they would be sent a second time.
+const NOT_CONFIG: &[&str] = &["builtin-skills", "plugin-skills", crate::push::kept::FOLDER];
+
+/// A lock or a half-written file, which is nobody's: a half-written settings file may hold keys.
+fn of_a_moment(name: &str) -> bool {
+    [".lock", ".tmp", ".part", ".code-arena-tmp"].iter().any(|end| name.ends_with(end))
+}
+
+/// The name of the file a copy is of: the last good content of a settings file is kept as `NAME.bak`, a broken list of
+/// schedules as `NAME.bad`.
+fn copied(name: &str) -> &str {
+    name.strip_suffix(".bak").or_else(|| name.strip_suffix(".bad")).unwrap_or(name)
+}
+
+/// Whether the file of this name in the archive is looked through for keys and tokens: a JSON file at the top of the
+/// settings folder, or a copy of one.
+fn holds_settings(name: &str) -> bool {
+    name.strip_prefix("config/").is_some_and(|n| !n.contains('/') && copied(n).ends_with(".json"))
+}
+
+/// A run record put back says nothing of a run that goes on or is still to be taken up: what ran when the backup was
+/// made has ended since, here or on the computer it was made on, and would be done a second time.
+fn ended_run(name: &str, bytes: Vec<u8>) -> Vec<u8> {
+    if !(name.starts_with("config/schedules/") && name.ends_with(".json")) {
+        return bytes;
+    }
+    let Ok(mut run) = serde_json::from_slice::<Value>(&bytes) else { return bytes };
+    let running = run["outcome"]["state"] == "running";
+    if !running && run.get("cut").is_none() {
+        return bytes;
+    }
+    if running {
+        run["outcome"] = json!({"state": "interrupted"});
+    }
+    if let Some(map) = run.as_object_mut() {
+        map.remove("cut");
+    }
+    serde_json::to_vec_pretty(&run).unwrap_or(bytes)
+}
 
 /// The file that holds keys, in the settings folder.
 const KEYS: &str = "credentials.json";
@@ -157,13 +197,16 @@ pub fn backup(config: &Path, data: &Path, to: &Path, with_secrets: bool) -> anyh
     for entry in std::fs::read_dir(config).into_iter().flatten() {
         let entry = entry?;
         let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
-        if NOT_CONFIG.contains(&name.as_str()) || name.starts_with("before-restore-") || (name == KEYS && !with_secrets)
+        if NOT_CONFIG.contains(&name.as_str())
+            || name.starts_with("before-restore-")
+            || (copied(&name) == KEYS && !with_secrets)
         {
             continue;
         }
         files(&entry.path(), format!("config/{name}"), &mut list)?;
     }
 
+    list.retain(|(name, _)| !of_a_moment(name));
     let part = to.with_extension("part");
     let snapshot = to.with_extension("db-part");
     let done = (|| -> anyhow::Result<Done> {
@@ -184,8 +227,7 @@ pub fn backup(config: &Path, data: &Path, to: &Path, with_secrets: bool) -> anyh
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e).with_context(|| path.display().to_string()),
             };
-            let settings =
-                !with_secrets && name.strip_prefix("config/").is_some_and(|n| !n.contains('/') && n.ends_with(".json"));
+            let settings = !with_secrets && holds_settings(name);
             let large = from.metadata()?.len() >= u64::from(u32::MAX) / 2;
             if settings {
                 let mut text = String::new();
@@ -217,6 +259,9 @@ pub fn backup(config: &Path, data: &Path, to: &Path, with_secrets: bool) -> anyh
         zip.write_all(manifest.to_string().as_bytes())?;
         zip.finish()?.sync_all()?;
         std::fs::rename(&part, &to)?;
+        if let Some(dir) = to.parent() {
+            ca_core::durable::sync_dir(dir);
+        }
         Ok(done)
     })();
     let _ = std::fs::remove_file(&snapshot);
@@ -298,8 +343,7 @@ pub fn restore(config: &Path, data: &Path, from: &Path) -> anyhow::Result<Done> 
         let now = std::fs::read_to_string(&to).ok();
         let mut bytes = Vec::new();
         entry.read_to_end(&mut bytes)?;
-        if name.starts_with("config/")
-            && name.ends_with(".json")
+        if holds_settings(&name)
             && let Ok(mut value) = serde_json::from_slice::<Value>(&bytes)
             && String::from_utf8_lossy(&bytes).contains(LEFT_OUT)
         {
@@ -310,24 +354,23 @@ pub fn restore(config: &Path, data: &Path, from: &Path) -> anyhow::Result<Done> 
                 done.without.push(name.clone());
             }
         }
+        let bytes = ended_run(&name, bytes);
         keep(&root, &rest)?;
-        if let Some(dir) = to.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let part = to.with_file_name(format!("{}.part", to.file_name().unwrap_or_default().to_string_lossy()));
-        let mut o = std::fs::OpenOptions::new();
-        let mut out = private(o.write(true).create(true).truncate(true)).open(&part)?;
-        out.write_all(&bytes)?;
-        out.sync_all()?;
-        std::fs::rename(&part, &to)?;
+        ca_core::durable::write_private(&to, &bytes)?;
         done.files += 1;
     }
     if has_store {
+        // Set where the store finishes a move that was cut off (`Store::open`): a power cut here leaves the old store or
+        // the new one, never none.
+        let ready = data.join("sessions.db.salvage");
+        std::fs::rename(staged.join("sessions.db"), &ready)?;
+        ca_core::durable::sync_dir(data);
         // Its log with it: an old one beside the new store would be taken for its own.
         for name in ["sessions.db-wal", "sessions.db-shm", "sessions.db"] {
             keep(data, Path::new(name))?;
         }
-        std::fs::rename(staged.join("sessions.db"), &store)?;
+        std::fs::rename(&ready, &store)?;
+        ca_core::durable::sync_dir(data);
         done.files += 1;
     }
     let _ = std::fs::remove_dir_all(&staged);
@@ -439,6 +482,36 @@ mod tests {
         backup(&config, &data, &with, true).expect("backup");
         let held = all_of(&with);
         assert!(held.contains("hunter2") && held.contains("sk-topsecret"));
+    }
+
+    #[test]
+    fn copies_of_settings_keep_no_secret_and_a_run_put_back_is_not_done_again() {
+        let home = tempfile::tempdir().expect("dir");
+        let (config, data) = (home.path().join("config"), home.path().join("data"));
+        let secret = r#"{"mcpServers": {"x": {"env": {"K": "hunter2"}}}}"#;
+        put(config.join("settings.json.bak"), secret);
+        put(config.join("schedules.json.bad"), secret);
+        put(config.join(".settings.json.1-0.code-arena-tmp"), secret);
+        put(config.join("credentials.json.bak"), "sk-topsecret");
+        put(config.join("notices-unsent/1.json"), "old notice");
+        put(config.join("schedules/n.lock"), "");
+        put(config.join("schedules/n/a.json"), r#"{"id": "a", "outcome": {"state": "running"}}"#);
+        put(config.join("schedules/n/b.json"), r#"{"id": "b", "outcome": {"state": "interrupted"}, "cut": true}"#);
+        put(data.join("chat-backlog/s1"), "https://arena");
+        put(data.join("reached-servers"), "https://arena:443\n");
+        let zip = home.path().join("b.zip");
+        backup(&config, &data, &zip, false).expect("backup");
+        let held = all_of(&zip);
+        for not in ["hunter2", "sk-topsecret", "old notice", "n.lock", "code-arena-tmp"] {
+            assert!(!held.contains(not), "{not}: {held}");
+        }
+        assert!(held.contains("data/chat-backlog/s1") && held.contains("data/reached-servers"), "{held}");
+        std::fs::remove_dir_all(&config).expect("lost");
+        restore(&config, &data, &zip).expect("restore");
+        for run in ["a", "b"] {
+            let v: Value = serde_json::from_str(&read(config.join(format!("schedules/n/{run}.json")))).expect("json");
+            assert_eq!((&v["outcome"]["state"], v.get("cut")), (&json!("interrupted"), None), "{v}");
+        }
     }
 
     #[test]

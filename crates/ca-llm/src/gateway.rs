@@ -238,10 +238,7 @@ impl Gateway {
             r.extend(text.lines().filter(|l| !l.is_empty()).map(str::to_string));
         }
         let text: String = r.iter().map(|o| format!("{o}\n")).collect();
-        let part = file.with_extension(format!("part{}", std::process::id()));
-        if std::fs::write(&part, text).is_ok() && std::fs::rename(&part, file.as_path()).is_err() {
-            let _ = std::fs::remove_file(&part);
-        }
+        let _ = ca_core::durable::write_private(file, text.as_bytes());
     }
 
     /// How long the server may send nothing before a request is given up.

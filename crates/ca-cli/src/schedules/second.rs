@@ -664,3 +664,14 @@ fn a_home_with_no_timer_is_said_to_take_nothing_up_after_a_restart() {
     std::fs::write(wants.join("code-arena-schedules.timer"), "").expect("enabled");
     assert!(timer_words(Some(home.path())).is_none_or(|w| !w.starts_with("No system timer")));
 }
+
+#[test]
+fn a_scheduled_run_and_a_kept_one_are_interrupted_by_the_same_signals() {
+    // HUP: a window closed, for both. Ctrl+C: the person's, even while the machine goes down.
+    assert!(interrupted_only(1, false, false) && !interrupted_only(2, false, true));
+    // A TERM is the machine's where the two cannot be told apart, and on Linux while it goes down.
+    assert_eq!(interrupted_only(TERM, false, false), !cfg!(target_os = "linux"));
+    assert!(interrupted_only(TERM, false, true) && interrupted_only(TERM, true, true));
+    // An IDE that ends stops its runs.
+    assert!(!interrupted_only(TERM, true, false));
+}
