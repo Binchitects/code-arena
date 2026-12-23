@@ -565,7 +565,7 @@ pub fn first_start(ide: &Path, p: &Places, once: &Path) -> Vec<PathBuf> {
         }
         let _ = std::fs::write(once, "The desktop's entry and icon were looked at; code-arena install adds them.\n");
     };
-    let mut hidden = false;
+    let hidden;
     match std::fs::read_to_string(&entry) {
         // As this program would write it: nothing to do.
         Ok(text) if text == app_entry(ide) || text == hidden_entry(ide) => return Vec::new(),
