@@ -1,0 +1,60 @@
+# All sessions in one list
+
+Every conversation Code Arena keeps on this machine, whatever its folder, with what it does now: newest first.
+
+```
+code-arena sessions                        # the 30 newest, and every one a program has open
+code-arena sessions cart tests             # those with both words in their title or folder
+code-arena sessions --state waiting        # working, waiting, idle or interrupted
+code-arena sessions --here                 # this folder's (-C names another)
+code-arena sessions --limit 200 --json     # for a script
+code-arena sessions --open ID              # in a window of its own
+```
+
+In the native window it is **All Folders** in the Sessions view (**Show the Sessions of All Folders** in the command
+palette). It is read again every three seconds while it is shown. A click opens a session in a window of its own, and the
+one worked in stays as it is.
+
+| State | What it means |
+|---|---|
+| working | a turn of it runs |
+| waiting for you | it asked you something (a permission, a question, sudo's password) and goes on once you answer |
+| interrupted | its last turn never ended: the program was closed, killed or crashed during it |
+| idle | none of these; `idle, open` in the terminal's list when a program has it open |
+
+A session is not opened in a second place while a program has it open, since both would write it: the list says where it
+is open instead. `--open` prints the command that takes the session up when there is no screen to open a window on (over
+ssh, on a server), or when Code Arena was built without its window.
+
+The cost is what the session's turns cost by the prices you wrote ([costs.md](costs.md)): `about` when some of it is an
+estimate, a `+` after it when some turns' cost is not known. It is added up from a session's next turn on, so an older
+session has none until you go on with it. Money spent on turns you went back over with `/rewind` stays in it.
+
+The page in a browser and the editor extension show the states in the list they had, which is their own folder's sessions.
+They are not told of other folders'. Sessions of another computer (an SSH host) are listed by the window that is on it.
+
+## How a session's state is known
+
+A running program says it itself. Each has one small file in `live/` beside the session store (`sessions.db` in the data
+folder), which only you can read: its process, what it is worked with (`terminal`, `window`, `browser`, `editor`, `run`),
+the ids of its sessions and what each does. No title and no text of a session is in it. The file is written when a state
+changes and every 15 seconds, and goes when the program ends.
+
+A program that was killed leaves its file. Whether it still runs is told by a lock it holds for as long as it lives, which
+the system lets go of however the program ends, on Linux, macOS and Windows; another program that is later given the same
+process id does not hold it. Where the file system has no locks, a file not written for a minute is taken for a dead one's.
+
+The list is read through a connection of its own to the store, by an index, and only as far as it is shown: a running
+session does not wait for it. Nothing of it is sent anywhere.
+
+## The JSON
+
+`{"version": 1, "sessions": [...], "more": false}`. `more` says that the limit left some out. A session has `id`, `title`,
+`folder`, `model`, `state` (`working`, `waiting`, `idle`, `interrupted`), `updated` (milliseconds since 1970), `age`,
+`messages`, `turns` and `resume` (the command that takes it up in a terminal), and where they are known:
+
+- `open`: `{"pid", "face"}`, the program that has it open;
+- `since`: since when it is in its state;
+- `cost`: `{"words", "by": [{"currency", "amount"}], "approx", "partial"}`.
+
+`version` changes only when a key is renamed or goes.

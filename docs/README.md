@@ -17,6 +17,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [undo.md](undo.md) | `/rewind`, `/plan undo` and **Agent changes**: what goes back, after a restart too, and what does not |
 | [chat-commands.md](chat-commands.md) | `/compact WORDS`, `/review` and the review after a turn, exporting a session as Markdown or HTML, `/share`, and rules by path |
 | [notices.md](notices.md) | Being told when a run waits for you, ends or fails: a push to your own server, a notice from the terminal's chat |
+| [sessions.md](sessions.md) | All sessions in one list: `code-arena sessions`, All Folders in the window, and how a session is known to work, wait or be interrupted |
 | [stats.md](stats.md) | The speed, time and token numbers, the live line, the Metrics view and the exports |
 | [costs.md](costs.md) | Your models' prices, what an answer cost, and a limit in money for a run (`--max-cost`) or a goal (`--cost`) |
 | [trust.md](trust.md) | What stays on this machine |
