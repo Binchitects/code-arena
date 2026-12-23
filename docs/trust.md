@@ -187,7 +187,9 @@ gives are replaced by a marker that names the kind, such as `[secret hidden: Git
 given to your hooks, kept aside, recorded in the session or sent to the model. This covers `run_shell`, `grep`, commands in the
 background and with no time limit (also while they run, and where a token comes in two pieces), MCP servers and their
 progress messages, `web_fetch`, the browser, `run_code` and the tools its programs call, and every other tool but
-`read_file`.
+`read_file`. The changes a review is given (`/review`, the one after a turn, `code-arena review --pr`) and the logs of
+failed checks that `/pr watch` hands over are treated the same way. Where a text is also marked as
+[text from outside](#text-from-outside), its secrets are hidden first and the marker lines stay whole.
 
 What is found: the blocks of private keys (PEM, OpenSSH, PGP), tokens of GitHub, GitLab, Slack, AWS (the key's id), Google,
 npm, PyPI, Docker, DigitalOcean, Shopify and Stripe (live keys), keys that begin with `sk-` and a few others known by
@@ -201,7 +203,8 @@ their start, signed tokens (JWT), the value after `Bearer` and `Basic` in a head
   tool that changes something, a memory and a skill are refused when their new text holds a marker, before you are asked. A file that holds the marker's words
   already keeps them. A program or a command that puts the marker together from parts is not found out.
 - `tools.hideSecrets` (default `true`) turns the hiding off, from the next output on. It is your own setting: a project's
-  settings cannot change it, and an administrator can lock it.
+  settings cannot change it, and an administrator can lock it. Two things stay hidden with it off: the logs of
+  `/pr watch`, and what is never copied to the disk for `/rewind` ([undo.md](undo.md)).
 
 What it does not cover:
 

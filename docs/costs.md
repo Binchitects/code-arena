@@ -86,6 +86,10 @@ in later is another matter. Under a limit:
 - a session switched to such a model ends its turn with words that name it;
 - a provider's app is not used as a source, since it does not say what it costs.
 
+**A review of a request** takes the same limit: `code-arena review --pr 7 --max-cost 0.50` holds for its two passes
+together. When the first one reaches it, its findings are printed and said to be unchecked
+([review-requests.md](review-requests.md)).
+
 ## A limit for a goal: `--cost`
 
 ```
@@ -98,5 +102,8 @@ session is taken up again. Where it is reached the turn ends, the check runs onc
 condition would have to be read by a model, and is not), and a goal that is not met ends as its other budgets end it.
 With `-p` that is exit code 4 and `max_cost`. `--max-cost` works with `--goal` too, and holds for the run as a whole;
 both can be given.
+
+The fix of a failed check that `/pr watch` hands over while a goal is worked on counts toward the goal as well. Where the
+limit cuts it short, the watch ends and the fix is neither committed nor offered. Following the checks asks no model.
 
 A goal paused, cancelled or ended limits nothing any more: your next message is asked as ever.

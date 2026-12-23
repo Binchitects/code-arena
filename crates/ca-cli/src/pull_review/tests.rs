@@ -76,8 +76,12 @@ fn what_the_reviewer_is_given_keeps_the_strangers_lines_set_in() {
     let g = given(&p, &d);
     assert_eq!(g.lines().filter(|l| l.starts_with("===")).collect::<Vec<_>>(), ["=== src/a.rs (changed)"], "{g}");
     assert!(g.contains("\n    2 +=== src/x.rs (deleted)\n") && g.contains("… (cut)") && g.len() < 3000, "{g}");
-    assert!(unread(&d, false).contains("1 file") && unread(&d, false).contains("last files"), "{}", unread(&d, false));
-    assert_eq!(unread(&Diff::default(), false), "");
+    assert!(
+        unread(&d, false, false).contains("1 file") && unread(&d, false, false).contains("last files"),
+        "{}",
+        unread(&d, false, false)
+    );
+    assert_eq!(unread(&Diff::default(), false, false), "");
 }
 
 #[test]

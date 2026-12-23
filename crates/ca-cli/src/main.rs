@@ -358,6 +358,10 @@ enum Command {
         /// The git remote whose repository has the request (left out: origin's, or the one origin was forked from).
         #[arg(long, value_name = "NAME")]
         remote: Option<String>,
+        /// End the review once its requests have cost this much, by your prices (the setting models.prices). Refuses to
+        /// start where a model it would use has no price. Exits 4 (limit), exit_reason "max_cost" with --json.
+        #[arg(long = "max-cost", value_name = "N", value_parser = |s: &str| cost::amount(s, "--max-cost"))]
+        most: Option<ca_llm::money::Money>,
     },
     /// Notices to you when a run waits for you, ends or fails (notify.push and notify.desktop in your settings.json):
     /// test (sends one, and says what came of it), token (keeps the server's token in the system's keyring).
@@ -728,9 +732,10 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             plugins::command(&app.paths.data, &file, &yours, &in_force, &args, &app.persons_agents())
         }
         Some(Command::Mcp(c)) => mcp_auth::command::command(&app, c).await,
-        Some(Command::Review { pr, post, json, remote }) => {
+        Some(Command::Review { pr, post, json, remote, most }) => {
             let opts = session::Opts { interactive: false, ..cli_opts(&cli_common) };
-            pull_review::command(&mut app, pull_review::Args { number: pr, post, json, remote, opts }).await
+            let args = pull_review::Args { number: pr, post, json, remote, max_cost: most, opts };
+            pull_review::command(&mut app, args).await
         }
         Some(Command::Notify(c)) => push::command::command(&app, c).await,
         Some(Command::Index { rebuild }) => index_cli::index(&app, cli_common.cwd.as_deref(), rebuild),

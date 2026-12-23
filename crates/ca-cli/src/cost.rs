@@ -33,13 +33,18 @@ pub fn refusal(p: &Prepared) -> Option<String> {
     if let Some(kind) = p.agent.apps.source(model, providers) {
         return Some(format!("There is no cost limit here: {}.", ca_agent::cost::app_refused(kind.product())));
     }
-    let plan = (p.agent.policy.mode() == ca_agent::Mode::Plan).then_some("plan");
+    unpriced(gateway, model, p.agent.policy.mode() == ca_agent::Mode::Plan)
+}
+
+/// The same for work that has no session (`code-arena review`): a model it would use has no price.
+pub fn unpriced(gateway: &ca_llm::Gateway, model: &str, plans: bool) -> Option<String> {
+    let plan = plans.then_some("plan");
     let routed = ROUTED.iter().copied().chain(plan).filter_map(|kind| {
         let model = gateway.router.get(kind)?.model.as_deref()?;
         Some((model, format!(" (the route of {kind} in agent.routes)")))
     });
     let mut missing: Vec<String> = Vec::new();
-    for (model, whose) in std::iter::once((model.as_str(), String::new())).chain(routed) {
+    for (model, whose) in std::iter::once((model, String::new())).chain(routed) {
         if !gateway.meter.has_price(model) && !missing.iter().any(|m| m.split(' ').next() == Some(model)) {
             missing.push(format!("{model}{whose}"));
         }

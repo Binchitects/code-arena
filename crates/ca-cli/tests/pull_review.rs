@@ -344,3 +344,77 @@ async fn a_diff_the_reviewer_had_no_room_for_is_said_to_be_read_in_part() {
     let sent = w.forge.sent();
     assert!(sent[0].1["body"].as_str().is_some_and(|b| b.contains("no room")), "who reads the review is told too");
 }
+
+/// A token as a service gives one out, put together here so that this file holds none.
+fn token() -> String {
+    format!("{}{}", "ghp", "_Zk3Qp9Xw7Rt5Bv1Nm8Lc4Hs6Jd2Fg0YaTuE")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_the_request_brings_is_hidden_from_the_model_within_the_markers_and_the_review_of_it_goes_up() {
+    let says = json!({"verdict": "changes", "summary": "A token is committed.", "findings": [{"path": "a.rs", "line": 2,
+        "severity": "error", "title": "Holds [secret hidden: GitHub token]", "why": "Anybody can use it."}]});
+    let w = World::github(says).await;
+    w.forge.on(
+        "/pulls/7/files",
+        &json!([{"filename": "a.rs", "status": "changed",
+                "patch": format!("@@ -1,2 +1,3 @@\n one\n+let key = \"{}\";\n two", token())}]),
+    );
+    let (code, out, err) = w.run(&["--post", "--json"]).await;
+    assert_eq!(code, 0, "what stands in its place is no secret: {out}\n{err}");
+    assert_eq!(w.forge.sent().len(), 1);
+    let asked = w.asked().await;
+    assert_eq!(asked.len(), 2);
+    for a in asked {
+        let given = a["messages"][1]["content"].as_str().expect("task");
+        let marked = given.split_once(BEGIN).and_then(|(_, t)| t.split_once(END)).expect("marked").0;
+        assert!(marked.contains("[secret hidden: GitHub token]") && !given.contains(&token()), "{given}");
+    }
+}
+
+impl World {
+    /// The person's prices, by which a request here costs more than a cent.
+    fn prices(&self, model: &str) {
+        let prices = json!({"models.prices": {"currency": "EUR", "models": {model: {"input": 100, "output": 100}}}});
+        std::fs::write(self.home().join("config/settings.json"), prices.to_string()).expect("settings");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cost_limit_holds_for_both_passes_and_what_was_spent_is_said() {
+    let w = World::github(found()).await;
+    // No price, no limit to hold: nobody is asked.
+    let (code, out, _) = w.run(&["--max-cost", "0.01", "--json"]).await;
+    let v: Value = serde_json::from_str(&out).expect("one object");
+    assert_eq!((code, &v["exit_reason"]), (1, &json!("error")), "{v}");
+    assert!(v["error"].as_str().is_some_and(|e| e.contains("models.prices has none for: qwen")), "{v}");
+    assert!(w.asked().await.is_empty());
+
+    // The reviewer's own request reaches it: its findings stand, the checker is not asked, and both are said.
+    w.prices("qwen");
+    let (code, out, err) = w.run(&["--max-cost", "0.01", "--json"]).await;
+    assert_eq!(code, 0, "{out}\n{err}");
+    let v: Value = serde_json::from_str(&out).expect("one object");
+    assert_eq!((w.asked().await.len(), v["findings"].as_array().map(Vec::len)), (1, Some(2)), "{v}");
+    assert!(v["unread"].as_str().is_some_and(|u| u.contains("not checked a second time")), "{v}");
+    assert!(v["cost"].as_f64().is_some_and(|c| c > 0.01), "{v}");
+    assert_eq!((&v["currency"], &v["cost_approx"]), (&json!("EUR"), &json!(true)), "{v}");
+    assert!(err.contains("cost limit"), "{err}");
+
+    // It is reached while the reviewer still reads: there is no review, and the exit code says why.
+    let call = json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {
+        "name": "list_dir", "arguments": "{\"path\": \".\"}"}}]}, "finish_reason": "tool_calls"}]});
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("data: {call}\n\ndata: [DONE]\n\n")),
+        )
+        .with_priority(1)
+        .mount(&w.model)
+        .await;
+    let (code, out, err) = w.run(&["--max-cost", "0.01", "--json"]).await;
+    let v: Value = serde_json::from_str(&out).expect("one object");
+    assert_eq!((code, &v["exit_reason"]), (4, &json!("max_cost")), "{v}\n{err}");
+    assert!(v["cost"].is_number() && w.asked().await.len() == 2, "{v}");
+}

@@ -5,7 +5,7 @@ reviewed by the two passes of [`/review`](chat-commands.md), and prints what the
 unless you add `--post`.
 
 ```
-code-arena review --pr N [--post] [--json] [--remote NAME] [-m MODEL] [--thinking LEVEL] [-C FOLDER]
+code-arena review --pr N [--post] [--json] [--remote NAME] [--max-cost N] [-m MODEL] [--thinking LEVEL] [-C FOLDER]
 ```
 
 | | |
@@ -14,6 +14,7 @@ code-arena review --pr N [--post] [--json] [--remote NAME] [-m MODEL] [--thinkin
 | `--post` | Put the review up, or change the one you put up before |
 | `--json` | Print one JSON object on the standard output (the steps stay on the standard error) |
 | `--remote NAME` | The remote whose repository has the request. Left out: `origin`, or the only remote there is; where that is a fork, the repository it was forked from |
+| `--max-cost N` | End it once its requests have cost this much by your prices ([costs.md](costs.md)). It does not start where a model it would use has no price |
 
 Run it in a clone of the repository: its remote says where the request is, and the reviewer reads the files around the
 changes there. The program, the host and the setting `git.forges` are those of [`/pr`](pull-requests.md#which-program).
@@ -29,6 +30,9 @@ The model is the session's, or the one the `review` kind of `agent.routes` names
   four tools, which read this folder only: `read_file`, `list_dir`, `glob` and `grep`. No web, no command, no server, no
   memory, and none of your own instructions for every project. It does not open git's own folder, `.env` files, keys and
   the like, even where a rule of yours lets your own agent. Whether something is put up is your `--post` alone.
+- **A secret the request brings is not given to the reviewer.** Where a token or a private key stands in the changes, it
+  reads `[secret hidden: GitHub token]` and the like ([trust.md](trust.md#secrets-in-what-tools-give)), and can say that
+  one is committed without repeating it. `tools.hideSecrets` turns this off.
 - **What it says is looked through for secrets**: the shapes of known tokens and keys, and the keys and tokens this
   very run was given, also when they are spread out, turned round or encoded. A finding that holds one is shown without
   its words, and then nothing is put up. This is a last look and cannot know every secret.
@@ -65,7 +69,7 @@ put up: run it again.
 | 0 | Reviewed, and put up when that was asked, whatever was found |
 | 1 | An error: the request could not be read, no model answered, or the forge did not take the review |
 | 2 | The command was given wrongly |
-| 4 | It took longer than 20 minutes |
+| 4 | It took longer than 20 minutes, or reached `--max-cost` before there was a review |
 | 6 | Reviewed and printed, but held back with `--post`: it holds what looks like a secret, or the request is another than the one that was read |
 | 128 + N | It was stopped by the signal N (130 for Ctrl+C); nothing is printed. A review that was being put up may be there in part: run it again and it is changed |
 
@@ -95,9 +99,13 @@ To fail a build on what was found, look at `verdict` in the JSON: `changes` when
 - `unread` says in words what of the request was not read: files the forge gives no lines of, and the end of a very large
   request (over 3,000 files or 4 MB of changes). The reviewer itself is given at most 120,000 characters of a diff, and
   less in a small window; past that the diff is cut, and `unread` and the review that goes up say so.
+  It also says when the findings were not checked a second time, because the model gave no answer or `--max-cost` was
+  reached after the first pass.
+- `cost`, `currency` and `cost_approx` are there where your prices know the models it asked, after an error too. The
+  review has no session, so `code-arena stats` does not count it.
 - `posted` is null without `--post` or when nothing went up; `not_posted` then says why it was held back.
 - After an error the object is `{"error": "…", "exit_reason": "error", "duration_ms": …}`, with `max_seconds` for the
-  20 minutes. When only putting it up failed, `error` stands beside all of the above.
+  20 minutes and `max_cost` for the limit in money. When only putting it up failed, `error` stands beside all of the above.
 
 ## Tested how
 
