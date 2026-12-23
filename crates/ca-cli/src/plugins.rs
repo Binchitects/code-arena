@@ -5,7 +5,7 @@
 //! (`plugins.enabled`, in your own settings only: a project's files turn no plugin on; `session::plugins_in_use`),
 //! which the Extensions view asks you to trust first; its MCP servers start only once you enabled it yourself
 //! ([`trusted_servers`]). `${CODE_ARENA_PLUGIN_ROOT}` (and a named agent's `${NAME_PLUGIN_ROOT}`) in its hooks and
-//! servers is its folder.
+//! servers is its folder. One may also come from a catalogue the person added (`crate::catalogue`), at one commit.
 
 use std::path::{Path, PathBuf};
 
@@ -27,7 +27,7 @@ pub struct Plugin {
 
 use ca_core::compat::Agents;
 
-fn manifest(root: &Path, agents: &Agents) -> Option<Value> {
+pub fn manifest(root: &Path, agents: &Agents) -> Option<Value> {
     std::iter::once(root.join(".code-arena-plugin/plugin.json"))
         .chain(agents.plugin_folders().iter().map(|f| root.join(f).join("plugin.json")))
         .chain(std::iter::once(root.join("plugin.json")))
@@ -172,7 +172,8 @@ pub enum Trust {
 }
 
 /// A plugin's trust now. Its hooks and its MCP servers run only while this is [`Trust::Trusted`]; its skills,
-/// commands and sub-agents are text the model reads, and are not held back.
+/// commands and sub-agents are text the model reads, and are held back only for one from a catalogue
+/// (`catalogue::held`).
 pub fn trust_of(data: &Path, p: &Plugin) -> Trust {
     trust_and_hash(data, p).0
 }
@@ -194,12 +195,17 @@ fn trust_and_hash(data: &Path, p: &Plugin) -> (Trust, String) {
 pub fn trust(data: &Path, p: &Plugin) -> std::io::Result<String> {
     let hash = crate::hook_trust::folder_hash(&p.root)
         .ok_or_else(|| std::io::Error::other(format!("{} could not be read", p.root.display())))?;
-    let file = trust_file(data, &p.name);
+    trust_hash(data, &p.name, &hash)?;
+    Ok(hash)
+}
+
+/// A plugin trusted as the content with this hash, whatever is in its folder now.
+pub fn trust_hash(data: &Path, name: &str, hash: &str) -> std::io::Result<()> {
+    let file = trust_file(data, name);
     if let Some(d) = file.parent() {
         std::fs::create_dir_all(d)?;
     }
-    std::fs::write(file, &hash)?;
-    Ok(hash)
+    std::fs::write(file, hash)
 }
 
 /// Why a plugin's hooks and servers do not run, in the words said to the person; `None` while it is trusted. Names
@@ -210,8 +216,11 @@ pub fn untrusted_said(data: &Path, p: &Plugin) -> Option<String> {
         Trust::Never(h) => ("has not been trusted as it is", h),
         Trust::Changed(h) => ("has changed since you trusted it", h),
     };
+    // One from a catalogue is held back whole (`catalogue::held`).
+    let from = crate::catalogue::origins(data).contains_key(&p.name);
+    let text = if from { ", and its skills, commands and sub-agents are left out" } else { "" };
     Some(format!(
-        "The plugin {} {why} (its folder {} is sha256 {hash}): its hooks and MCP servers do not run. \
+        "The plugin {} {why} (its folder {} is sha256 {hash}): its hooks and MCP servers do not run{text}. \
          code-arena plugin enable {} trusts it as it is now.",
         p.name,
         p.root.display(),
@@ -219,22 +228,28 @@ pub fn untrusted_said(data: &Path, p: &Plugin) -> Option<String> {
     ))
 }
 
+/// What a server's declaration runs, or the address it is reached at.
+pub fn runs(v: &Value) -> String {
+    match v["url"].as_str() {
+        Some(u) => u.to_string(),
+        None => std::iter::once(v["command"].as_str().unwrap_or(""))
+            .chain(v["args"].as_array().into_iter().flatten().filter_map(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
 /// The plugins installed as the Extensions view lists them: whether the person enabled each (`yours`) or only the
 /// project did (`project`), and what it holds: the MCP servers with what each would run, skills, commands,
-/// sub-agents, and whether it has hooks.
+/// sub-agents, and whether it has hooks. One from a catalogue says which (`from`), and what is said when that has
+/// another version (`newer`).
 pub fn listed(data: &Path, in_force: &[String], yours: &[String], agents: &Agents) -> Vec<Value> {
+    let from = crate::catalogue::origins(data);
     installed(data, agents)
         .into_iter()
         .map(|p| {
-            let run = |v: &Value| match v["url"].as_str() {
-                Some(u) => u.to_string(),
-                None => std::iter::once(v["command"].as_str().unwrap_or(""))
-                    .chain(v["args"].as_array().into_iter().flatten().filter_map(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            };
             let servers: Vec<Value> =
-                servers(&p, agents).iter().map(|(n, v)| serde_json::json!({"name": n, "run": run(v)})).collect();
+                servers(&p, agents).iter().map(|(n, v)| serde_json::json!({"name": n, "run": runs(v)})).collect();
             let mut skills: Vec<String> = std::fs::read_dir(p.root.join("skills"))
                 .into_iter()
                 .flatten()
@@ -268,12 +283,16 @@ pub fn listed(data: &Path, in_force: &[String], yours: &[String], agents: &Agent
                 item["trust"] = serde_json::json!(trust);
                 item["hash"] = serde_json::json!(hash);
             }
+            if let Some(o) = from.get(&p.name) {
+                item["from"] = serde_json::json!({"catalogue": o.catalogue, "address": o.address, "commit": o.commit});
+                item["newer"] = serde_json::json!(o.newer);
+            }
             item
         })
         .collect()
 }
 
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+pub fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)?.flatten() {
         let name = e.file_name();
@@ -354,6 +373,8 @@ pub fn install(data: &Path, src: &str, agents: &Agents) -> anyhow::Result<(Plugi
     let to = dir(data).join(&p.name);
     let _ = std::fs::remove_dir_all(&to);
     copy_tree(&from, &to)?;
+    // One of a catalogue's under this name was replaced by what is not.
+    crate::catalogue::forget(data, &p.name);
     let parts = parts(&to);
     Ok((Plugin { root: to, ..p }, parts))
 }
@@ -386,6 +407,7 @@ pub fn remove(data: &Path, name: &str, enabled_now: &[String]) -> anyhow::Result
         bail!("no plugin {name}");
     }
     std::fs::remove_dir_all(&to)?;
+    crate::catalogue::forget(data, name);
     Ok(enabled_now.iter().filter(|n| *n != name).cloned().collect())
 }
 
@@ -424,8 +446,9 @@ pub fn turned(data: &Path, name: &str, on: bool, enabled_now: &[String]) -> anyh
     Ok(names)
 }
 
-/// `code-arena plugin …`. `enabled_now`: your own list, which `enable` and `remove` write; `in_force`: the names
-/// enabled here (yours, flags and variables included).
+/// `code-arena plugin …`, but for what is `catalogue::command`'s: what is said, and the exit code.
+/// `enabled_now`: your own list, which `enable` and `remove` write; `in_force`: the names enabled here (yours, flags
+/// and variables included).
 pub fn command(
     data: &Path,
     settings_file: &Path,
@@ -433,59 +456,60 @@ pub fn command(
     in_force: &[String],
     args: &[String],
     agents: &Agents,
-) -> anyhow::Result<i32> {
+) -> anyhow::Result<(String, i32)> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let keep_enabled =
         |names: Vec<String>| ca_settings::settings::keep(settings_file, "plugins.enabled", &serde_json::json!(names));
-    match words.as_slice() {
+    let said = match words.as_slice() {
         [] | ["list"] => {
-            let all = installed(data, agents);
+            let (all, from) = (installed(data, agents), crate::catalogue::origins(data));
+            let mut lines: Vec<String> = Vec::new();
             if all.is_empty() {
-                println!("No plugins yet: code-arena plugin install PATH|GIT_URL.");
+                lines.push("No plugins yet: code-arena plugin install PATH|GIT_URL.".into());
             }
             for p in all {
-                println!(
-                    "{} {} {}{}",
+                let from = from.get(&p.name).map(|o| {
+                    let at =
+                        o.commit.as_deref().map(|c| format!(" at {}", crate::catalogue::short(c))).unwrap_or_default();
+                    let newer = if o.newer.is_some() { ", another version is there" } else { "" };
+                    format!(" (from {}{at}{newer})", o.catalogue)
+                });
+                lines.push(format!(
+                    "{} {} {}{}{}",
                     if enabled_now.contains(&p.name) { "●" } else { "○" },
                     p.name,
                     if p.version.is_empty() { String::new() } else { format!("{} ", p.version) },
-                    p.description
-                );
+                    p.description,
+                    from.unwrap_or_default()
+                ));
             }
-            Ok(0)
+            lines.join("\n")
         }
-        ["install", src] => {
-            println!("{}", install_said(data, src, in_force, agents)?);
-            Ok(0)
-        }
+        ["install", src] => install_said(data, src, in_force, agents)?,
         ["remove", name] => {
             keep_enabled(remove(data, name, enabled_now)?)?;
-            println!("Removed {name}.");
-            Ok(0)
+            format!("Removed {name}.")
         }
         ["enable", name] => {
             keep_enabled(turned(data, name, true, enabled_now)?)?;
-            println!(
+            let mut said = format!(
                 "{name} is enabled for you (a project enables its own in .code-arena/settings.json, \"plugins.enabled\")."
             );
             if let Some(hash) = crate::hook_trust::folder_hash(&dir(data).join(name)) {
-                println!(
-                    "Trusted as it is: {} is sha256 {hash}. If anything in it changes, its hooks and servers wait until you enable it again.",
+                said.push_str(&format!(
+                    "\nTrusted as it is: {} is sha256 {hash}. If anything in it changes, its hooks and servers wait until you enable it again.",
                     dir(data).join(name).display()
-                );
+                ));
             }
-            Ok(0)
+            said
         }
         ["disable", name] => {
             keep_enabled(turned(data, name, false, enabled_now)?)?;
-            println!("{name} is disabled.");
-            Ok(0)
+            format!("{name} is disabled.")
         }
-        _ => {
-            eprintln!("code-arena plugin [list | install PATH|GIT_URL | enable NAME | disable NAME | remove NAME]");
-            Ok(2)
-        }
-    }
+        _ => return Ok((format!("code-arena {}", crate::catalogue::command::USAGE), 2)),
+    };
+    Ok((said, 0))
 }
 
 #[cfg(test)]

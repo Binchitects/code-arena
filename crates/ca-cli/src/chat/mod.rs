@@ -433,6 +433,7 @@ fn help() -> &'static str {
                       and you are asked before a fix is pushed (/pr yes, /pr no); stop ends it\n\
 /loop [EVERY [--edits] PROMPT | stop N]  run PROMPT every 30m (2h, 1d) as a background sub-agent while the session is open\n\
 /hooks [trust]        the hooks that run; trust runs the project's own\n\
+/plugin [WORDS]       your plugins; catalogue add ADDRESS, search WORDS, show NAME, install NAME@CATALOGUE, update\n\
 /rate up|down [REASON] [words]  rate the last answer (a down one's REASON: wrong, incomplete, too_long, unsafe,
                       ignored_instructions, other); /rate clear takes it back; sent to Arena with the chat
 /sync [on|off|all]    where this session stands with its chat in Arena; off keeps it here only; all sends every session here\n\
@@ -1845,6 +1846,15 @@ pub(crate) async fn command(
                     p.hooks_shown = Some(subject);
                 }
             }
+        }
+        "/plugin" if crate::catalogue::command::is_ours(&p.sources) => {
+            let here = crate::catalogue::command::Here::new(
+                &app.paths,
+                &app.settings,
+                app.home.clone(),
+                p.agent.ctx.workspace.cwd(),
+            );
+            ui.say(&crate::catalogue::command::slash(here, rest.to_string()).await)
         }
         "/projects" | "/project" => ui.say(&crate::projects::command(name, rest, p).await),
         "/assistant" => ui.say(&crate::projects::assistant(rest, p).await),

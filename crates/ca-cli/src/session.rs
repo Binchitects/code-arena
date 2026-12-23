@@ -1041,6 +1041,8 @@ fn load_hooks(
                 None => add(&h, &format!("the plugin {}", p.name)),
                 Some(why) => held.push(why),
             }
+        } else if let Some(why) = crate::catalogue::text_held_said(&app.paths.data, &p) {
+            held.push(why);
         }
     }
     let project = project_hooks(root, &agents);
@@ -1103,7 +1105,9 @@ pub fn library_sources(app: &App, root: &std::path::Path) -> Vec<ca_agent::libra
     let mut sources =
         ca_agent::library::sources(root, &app.paths.config, app.home.as_deref(), Some(&app.paths.data), &agents);
     let at = sources.iter().position(|s| s.label == "Arena's").unwrap_or(sources.len());
-    for (n, p) in plugins_in_use(app).0.into_iter().enumerate() {
+    // One from a catalogue only while it is as they trusted it: its text is a stranger's too.
+    let used = plugins_in_use(app).0.into_iter().filter(|p| !crate::catalogue::held(&app.paths.data, p));
+    for (n, p) in used.enumerate() {
         sources.insert(at + n, ca_agent::library::Source { label: format!("the plugin {}", p.name), dir: p.root });
     }
     // The extensions whose skills, prompt files and custom agents the person trusted, after the plugins.
