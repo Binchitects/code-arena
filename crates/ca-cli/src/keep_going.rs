@@ -435,7 +435,8 @@ async fn close(app: &App, dir: &Path, record: &Record, done: Done, took: Duratio
     if output == OutputFormat::Text {
         app.ui.say(&app.ui.red(&said));
     } else {
-        run::print_end(output, &said, session, &record.carried, reason);
+        let (prices, _) = crate::cost::prices(&app.settings);
+        run::print_end(output, &said, session, &record.carried, reason, prices);
     }
     crate::log::line(&said);
     if record.asked.notice {

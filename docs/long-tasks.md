@@ -176,7 +176,8 @@ After the third restart a run that dies again ends with exit code 1 and `exit_re
 
 Known limits: on macOS and Windows a machine that shuts down in an orderly way ends the run as a person who stops it does, so it is not taken
 up afterwards (after a power cut or a crash it is); on Linux the service manager says that the machine goes down. The
-calls that an earlier start could not ask about are not in the result's `needs_decision`.
+calls that an earlier start could not ask about are not in the result's `needs_decision`, and its `usage` (the tokens) is
+that of the last start alone, while `steps`, `duration_ms` and `cost` are those of all.
 
 **In a chat** nothing goes on by itself. Opening a session whose last turn was cut off shows the offer: `/continue` in the terminal,
 Continue in the window and on the page.

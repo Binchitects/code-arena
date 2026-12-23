@@ -924,17 +924,20 @@ fn result_body(
 }
 
 /// The result of a run that was kept going and could not say it itself (it died each time), as JSON: what its starts
-/// came to together.
+/// came to together, what they cost by `prices` with it.
 pub fn print_end(
     output: OutputFormat,
     said: &str,
     session: Option<&str>,
     carried: &crate::keep_going::record::Carried,
     reason: &str,
+    prices: ca_llm::money::Prices,
 ) {
     let counts = Some((carried.steps, carried.tool_calls));
     let ms = Some(carried.ran_ms);
-    print_result(output, said, true, session, None, Default::default(), ms, &[], reason, counts, None, None);
+    let meter = ca_llm::money::Meter::new(prices);
+    meter.spent_before(&carried.spent);
+    print_result(output, said, true, session, None, Default::default(), ms, &[], reason, counts, None, Some(&meter));
 }
 
 /// A run that failed before its session began (not signed in, a missing folder, a bad goal): with JSON output its

@@ -268,6 +268,8 @@ async fn a_run_is_started_again_three_times_and_then_given_up() {
     assert_eq!(out.status.code(), Some(1), "{}", said(&out));
     let v = result(&out);
     assert_eq!((&v["exit_reason"], &v["is_error"]), (&json!("crashed"), &json!(true)), "{v}");
+    // None of the four requests was answered, and each may have cost something.
+    assert!(v["cost"].as_f64().is_some_and(|c| c > 0.0) && v["cost_approx"] == true, "{v}");
     assert!(v["session"].as_str().is_some_and(|s| !s.is_empty()), "{v}");
     assert_eq!(p.asked().await.len(), 4);
     assert!(p.records().is_empty());
