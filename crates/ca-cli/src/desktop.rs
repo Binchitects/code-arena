@@ -539,10 +539,16 @@ fn in_build_folder(program: &Path) -> bool {
     })
 }
 
+/// [`app_entry`] as no menu shows it: after `uninstall`, a window still needs an entry to have an icon.
+fn hidden_entry(ide: &Path) -> String {
+    app_entry(ide) + "NoDisplay=true\n"
+}
+
 /// The applications menu's entry and the icon, made right at the IDE's start on Linux: without them the desktop
 /// (GNOME on Wayland, which shows no icon a window sets itself) shows a window of Code Arena's with no icon. Added
 /// when there is no entry and `install` was never run (the install script does not run it), once only (`once`, a
-/// file in the app's data folder, says it was looked at, so that `uninstall` stays undone); written again when the
+/// file in the app's data folder, says it was looked at, so that `uninstall` stays undone in the menu: after it, the
+/// entry written is one no menu shows, only for the window's icon); written again when the
 /// entry is one an older `install` made that no longer says what this one would (an older Code Arena's
 /// `Icon=utilities-terminal`, another program's path). An entry of the person's own is left as it is, a build's
 /// program (in a cargo `target` folder) never written in, and only those files are made (no shortcut on the
@@ -559,9 +565,10 @@ pub fn first_start(ide: &Path, p: &Places, once: &Path) -> Vec<PathBuf> {
         }
         let _ = std::fs::write(once, "The desktop's entry and icon were looked at; code-arena install adds them.\n");
     };
+    let mut hidden = false;
     match std::fs::read_to_string(&entry) {
         // As this program would write it: nothing to do.
-        Ok(text) if text == app_entry(ide) => return Vec::new(),
+        Ok(text) if text == app_entry(ide) || text == hidden_entry(ide) => return Vec::new(),
         // The person's own.
         Ok(text) if !text.contains(MADE_BY) => {
             mark();
@@ -572,21 +579,27 @@ pub fn first_start(ide: &Path, p: &Places, once: &Path) -> Vec<PathBuf> {
             mark();
             return Vec::new();
         }
-        // An older install's: written again below.
-        Ok(_) => {}
-        Err(_) if once.exists() => return Vec::new(),
+        // An older install's: written again below, shown or not as it was.
+        Ok(text) => hidden = text.contains("\nNoDisplay=true\n"),
         // The package's entry is there: one of this user's would only hide it later.
         Err(_) if system_has(ide, p) => {
             mark();
             return Vec::new();
         }
-        Err(_) => {}
+        // Taken away by the person: not put back in the menu.
+        Err(_) => hidden = once.exists(),
     }
     let files: Vec<DesktopFile> = linux_files(ide, p)
         .into_iter()
         .filter(|f| f.path == entry || f.path.starts_with(hicolor(p)))
         // An icon of the person's own where ours would go is theirs.
         .filter(|f| f.path == entry || !f.path.exists() || ours(&f.path))
+        .map(|mut f| {
+            if hidden && f.path == entry {
+                f.bytes = hidden_entry(ide).into_bytes();
+            }
+            f
+        })
         .collect();
     let written: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
     if write_files(files).is_err() {
@@ -939,10 +952,12 @@ mod tests {
         assert!(entry.contains("\nIcon=code-arena\n") && entry.contains("\nStartupWMClass=code-arena\n"), "{entry}");
         assert!(p.data.join("icons/hicolor/256x256/apps/code-arena.png").is_file());
         assert!(!d.path().join("Desktop/code-arena.desktop").exists() && !p.data.join("nautilus").exists());
-        // Uninstall takes them away, and the next start does not put them back.
+        // Uninstall takes them away; the next start puts back only what gives the window its icon, in no menu.
         assert_eq!(linux_uninstall(&ide, &p).expect("uninstall").len(), 4);
+        assert_eq!(first_start(&ide, &p, &once).len(), 4);
+        let entry = std::fs::read_to_string(p.data.join("applications/code-arena.desktop")).expect("entry");
+        assert!(entry.ends_with("\nNoDisplay=true\n"), "{entry}");
         assert!(first_start(&ide, &p, &once).is_empty());
-        assert!(!p.data.join("applications/code-arena.desktop").exists());
         // An entry as install writes it is left as it is.
         let again = d.path().join("data2/desktop-entry-looked-at");
         linux_install(&ide, &p).expect("install");

@@ -72,6 +72,11 @@ Sections used:
 
 ### :package: Packages
 
+- Installing now adds what an editor's installer adds: the .deb and .rpm put Code Arena in the applications menu with its
+  icons, "Open With" for folders and text files, and "Open in Code Arena" in Dolphin and Nemo. The install scripts, Scoop
+  and Chocolatey add the shortcuts and menu items; with winget and Homebrew, run `code-arena install`.
+- "Open in Code Arena" is offered on files too, and `code-arena ide --open FILE` shows a file in the window.
+- A menu entry left by an older copy no longer hides the newer one, and a window opened from a plain download has its icon.
 - The Linux packages (apt, dnf, .deb, .rpm, Homebrew) now hold the build with the native window, so `code-arena ide`
   opens it. They need glibc 2.35 or later; older systems use the install script.
 - `code-arena ide --web` serves the IDE to a browser (`--browser` still works). A build without the window says so and
