@@ -98,8 +98,8 @@ this turn wrote. The stored session is not touched: the thread and the record ke
 fresh start's own notes, and a session taken up again (`--resume`) reads its stored messages, not the short context.
 A compaction after a fresh start counts what the session keeps from its end, so it folds at most as much as it did.
 
-**What still ends such a run:** `--max-turns` and `--max-seconds`; a goal's own budget (its steps, minutes and
-tokens end the turn where they are used, and then the goal); Stop or Ctrl+C; a call that needs a decision nobody can
+**What still ends such a run:** `--max-turns`, `--max-seconds` and `--max-cost` ([costs.md](costs.md)); a goal's own
+budget (its steps, minutes, tokens and cost end the turn where they are used, and then the goal); Stop or Ctrl+C; a call that needs a decision nobody can
 give (exit 3); a refusal waiting cannot cure (a key refused, a bad request, a missing model, a quota or plan spent, a
 malformed answer outside the stream, a name that does not resolve or a certificate not trusted at a server that never answered in the
 run, the safeguards refusing again after the plain summary; at a server that answered before, those are an outage,
@@ -125,6 +125,7 @@ the rest of the turn.
 | The model wrote `BLOCKED:` and what blocks it, or left only plan steps marked blocked (where nobody answers: twice, questioned between) | `blocked` | 5 |
 | A call needs a decision nobody can give | `needs_decision` | 3 |
 | `--max-turns` or `--max-seconds` | `max_turns`, `max_seconds` | 4 |
+| `--max-cost`, or a goal's `--cost` with the goal not met | `max_cost` | 4 |
 | An error (a refusal waiting cannot cure; with persistence off, a provider that stayed away past `agent.outageWait`) | `error` | 1 |
 | A goal's own budget (`--steps`, `--minutes`, `--tokens`) used | `completed`, as before: the limit was the person's | 0 |
 
@@ -132,7 +133,7 @@ the rest of the turn.
 row after being sent back to work, with no tool call: of your plan ..., 1 of 3 steps are done; open: 2 ..."). Text
 output prints "The task is not done: ..." under the usage line. A schedule shows exit 5 as a failed run.
 
-There is no default cap on steps or time in `-p`; `--max-turns N` and `--max-seconds N` set one. A scheduled prompt
+There is no default cap on steps, time or money in `-p`; `--max-turns N`, `--max-seconds N` and `--max-cost N` set one. A scheduled prompt
 run is limited to 30 minutes (`schedules`), and a sub-agent to 40 steps: for hours of work give the task to the main
 agent, with `--goal "TEXT --check COMMAND"` where it can be checked.
 
