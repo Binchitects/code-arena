@@ -7,7 +7,8 @@
 //! - `agent.mode`: the mode every session starts in and keeps.
 //! - `permissions`: `allow` (when given) replaces the person's; `deny` is added to theirs and the project's, so no
 //!   rule of the person's or a project's can lift what the file denies.
-//! - `tools.sandbox`, `tools.sandboxNetwork`, `tools.sandboxWritable`, `tools.codeSafe`: the sandbox's settings.
+//! - `tools.sandbox`, `tools.sandboxNetwork`, `tools.sandboxHosts`, `tools.sandboxWritable`, `tools.codeSafe`: the
+//!   sandbox's settings.
 //! - `tools.hideSecrets`: whether secrets in a tool's output are hidden.
 //! - `mcp.allowedServers`: the names of the MCP servers that may start (the person's own and a plugin's). The key
 //!   being there at all is the list: `[]` allows none. Arena's and Core Intel's own tools are not in it.
@@ -42,6 +43,7 @@ pub const LOCKABLE: &[&str] = &[
     "permissions",
     "tools.sandbox",
     "tools.sandboxNetwork",
+    "tools.sandboxHosts",
     "tools.sandboxWritable",
     "tools.codeSafe",
     "tools.hideSecrets",
