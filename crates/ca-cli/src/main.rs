@@ -110,6 +110,7 @@ mod web_fetch;
 /// The Windows icon resource: build.rs writes it; here for its tests.
 #[cfg(test)]
 mod winres;
+mod worktrees;
 
 use std::path::PathBuf;
 
@@ -335,6 +336,11 @@ enum Command {
     /// Plugins (commands, sub-agents, skills, hooks and MCP servers, in the common layout): list, install PATH|GIT_URL,
     /// enable NAME, disable NAME, remove NAME.
     Plugin {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// The git worktrees sub-agents left, with what each holds that its folder does not: [list] | remove PATH [--force].
+    Worktrees {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -606,6 +612,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Models) => account::models(&app).await.map(|()| 0),
         Some(Command::Doctor) => account::doctor(&app, cli_common.cwd.as_deref()).await.map(|()| 0),
         Some(Command::Stats { args }) => stats::command(&app, &args),
+        Some(Command::Worktrees { args }) => worktrees::command(&app, &args),
         Some(Command::Export { args }) => export::command(&app, cli_common.cwd.as_deref(), &args),
         Some(Command::Schedule { args }) => {
             let cwd = std::env::current_dir()?;
