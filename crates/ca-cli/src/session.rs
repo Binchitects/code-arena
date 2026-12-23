@@ -869,10 +869,12 @@ fn tell_plan_kept(agent: &mut Agent) {
 }
 
 /// What the markers around the text of strangers mean is told where such text can come in: a tool that brings it is
-/// here, or a server that is still to join (told from the start, so that its joining changes nothing).
+/// here, or a server that is still to join (told from the start, so that its joining changes nothing). And where some
+/// came with a message, whatever the tools are.
 fn tell_outside(p: &mut Prepared) {
     let here = p.agent.tools.iter().chain(&p.agent.deferred).any(|t| t.outside())
-        || p.servers.iter().any(crate::servers::Server::outside);
+        || p.servers.iter().any(crate::servers::Server::outside)
+        || p.agent.policy.has_outside_text();
     instructions::keep_outside_line(&mut p.agent.system, here);
 }
 
