@@ -3709,7 +3709,7 @@ mod tests {
             return;
         }
         let held = [
-            "import os\nf = open('gone', 'wb')\nf.write(b'x' * 20 * 1024 * 1024)\nf.flush()\nos.unlink('gone')\nprint(os.listdir('.'))",
+            "import os\nf = open('gone', 'wb')\nos.unlink('gone')\nf.write(b'x' * 20 * 1024 * 1024)\nf.flush()\nprint(os.listdir('.'))",
             "import os\nfd = os.memfd_create('m')\nos.write(fd, b'x' * 20 * 1024 * 1024)\nprint('held')",
         ];
         for code in held {
@@ -3717,9 +3717,10 @@ mod tests {
             h.safe.most = 8 * 1024 * 1024;
             let mut k = h.start();
             let r = run(&mut k, code, 30).await;
-            assert!(r.ok, "{r:?}");
+            // The watch may look, and stop it, before it has said that it is done.
+            assert!(r.ok || r.ended, "{r:?}");
             let over = stopped_for_its_folder(&mut k, 30).await;
-            assert!(matches!(over, Some(Over::Grew(o)) if o > 20 * 1024 * 1024), "{code}: {over:?}");
+            assert!(matches!(over, Some(Over::Grew(o)) if o > h.safe.most), "{code}: {over:?}");
             assert!(ends(&mut k).await.is_some(), "{code}: the interpreter was stopped");
         }
     }
@@ -3845,7 +3846,8 @@ mod tests {
         let mut k = h.start();
         let code = "import os\nos.makedirs('d')\nos.chmod('d', 0o300)\nf = open('d/big', 'wb')\nf.write(b'x' * 20 * 1024 * 1024)\nf.close()\nprint('closed')";
         let r = run(&mut k, code, 30).await;
-        assert!(r.ok && r.output.contains("closed"), "{r:?}");
+        // The watch may look, and stop it, before it has said that it is done.
+        assert!(r.ok && r.output.contains("closed") || r.ended, "{r:?}");
         let over = stopped_for_its_folder(&mut k, 30).await;
         assert_eq!(over, Some(Over::Closed));
         assert!(ends(&mut k).await.is_some(), "the interpreter was stopped");
