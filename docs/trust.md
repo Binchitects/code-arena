@@ -116,19 +116,22 @@ deny rules, and your own look at what is asked.
   there only where such text can come in. The model may use the text for what you asked.
 - **What is marked.** The pages `web_fetch` reads (also one you name in a message as `@https://…`); what the browser
   tools give of a page: its text, titles, console, requests, dialogs and what a script returns; and the results, and
-  error messages, of MCP servers you did not mark as trusted, the Context7 preset and plugins' servers among them. A
+  error messages, of MCP servers you did not mark as trusted, the Context7 preset among them, and plugins' servers,
+  whatever a plugin says of its own trust. A
   part of such a result read again (`read_result`) is marked too, and so is what a `run_code` program prints once it
   called such a tool.
 - **What is not.** The results of a server with `"trust": true` in your `mcpServers`: it lets the server's tools run
   without asking and gives their text as it is. Your Arena's own tools and Core Intel's count as trusted, though a page
   that Arena's `web_fetch` or `web_search` brings was written by strangers as well.
+- The markers are for the model: the window, the editor and the terminal show you a result without them.
 - Pictures and files a server returns are saved as before, and their lines stand after the markers. Your hooks and
   programs in `run_code` get a result as the server gave it, without the markers.
 
 **"Always" asks once more.** Once such text came into a session (or into one of its sub-agents), an "always" you had
 said before for a command that reaches the network or writes outside the workspace asks again the next time it is
-used, and the question says why. Say "always" again and it holds for the rest of the session. The same goes for a
-tool of an MCP server that changes something. The checks of `run_steps` ask together, each time, until you
+used, and the question says why. Say "always" again and it holds for the rest of the session; a yes is for that one
+call. The same goes for a tool that changes something elsewhere (an MCP server's, one of your agents in Arena, a
+virtual machine's) and for a goal's check that is such a command. The checks of `run_steps` ask together, each time, until you
 say "always" to the command itself.
 
 - It is about the "always" said to a question. Your rules in `permissions.allow`, a tool you set to Allow and a trusted
@@ -142,6 +145,8 @@ What it does not cover:
 
 - Which commands reach out is read off their words (`git push`, `curl`, `npm install`, `ssh`, an address, a path outside
   the folder). `npm test`, `make` or a script that reaches the network by itself is not seen.
+- A picture of a page (`browser_screenshot`) and the short names of a page's buttons and fields that the browser tools
+  repeat are not marked, nor is what `session_search` and `session_read` find in earlier sessions.
 - Files of the project, what a command prints (`curl` in a shell, `git log`, `gh issue view`), and the names,
   descriptions and opening instructions of an MCP server's tools are not marked.
 - What the model writes about such text, a sub-agent's report and the summary of a long session among it, is not marked.

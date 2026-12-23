@@ -234,9 +234,10 @@ impl Approver for KeyApprover {
         let laya = q.risk.map(|r| format!("\n  {}", self.ui.yellow(&r.line()))).unwrap_or_default();
         let keys = if q.always.is_some() { "[y]es  [n]o  [a]lways for this session" } else { "[y]es  [n]o" };
         ui::out(&format!(
-            "\x07{} {}{laya}\n  {}  ",
+            "\x07{} {}{laya}{}\n  {}  ",
             self.ui.accent(&format!("Allow {}?", q.tool)),
             self.ui.dim(&shown),
+            why_asked(q.title).map(|w| format!("\n  {}", self.ui.yellow(w))).unwrap_or_default(),
             self.ui.bold(keys)
         ));
         rx.await.ok()
@@ -270,6 +271,12 @@ impl Drop for TakenBack<'_> {
         let ui = self.approver.ui;
         ui::out(&format!("{}\n", ui.yellow(&format!("not asked any more: {why}"))));
     }
+}
+
+/// What a question's title says after its question: why it asks ("You said \"always\" to this before …"), or what to
+/// mind ("It runs outside the sandbox.").
+fn why_asked(title: &str) -> Option<&str> {
+    title.rsplit_once("? ").map(|(_, why)| why.trim()).filter(|why| !why.is_empty())
 }
 
 /// A question's subject as the chat shows it. Whole up to 300 characters; past that each line is cut on its own at 300,
@@ -2283,6 +2290,13 @@ mod tests {
         let said = capture.lines();
         assert!(said.iter().any(|l| l == "The mode is yolo."), "{said:?}");
         assert!(said.iter().any(|l| l == "mode: plan (from the next call)"), "{said:?}");
+    }
+
+    #[test]
+    fn a_question_says_why_it_asks_when_its_title_does() {
+        assert_eq!(why_asked("Run this command?"), None);
+        let again = "Run this command? You said \"always\" to this before text from outside came into the session.";
+        assert!(why_asked(again).is_some_and(|w| w.starts_with("You said \"always\"") && w.ends_with("session.")));
     }
 
     #[tokio::test]
