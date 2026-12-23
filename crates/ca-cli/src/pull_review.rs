@@ -259,7 +259,7 @@ async fn run(app: &mut App, args: Args, stop: &Stop, metered: &Metered) -> anyho
     if diff.files.iter().all(|f| f.hunks.is_empty()) {
         bail!("{} changes nothing that can be read as text: there is nothing to review", pull.url);
     }
-    let mut crew = crate::session::reads::crew(app, &args.opts).await?;
+    let mut crew = crate::session::reads::crew(app, &args.opts, |_| false).await?;
     limited(&crew, args.max_cost, metered)?;
     // As in a session that such text came into: what the markers mean is told, and no older "always" lets a call out.
     ca_agent::instructions::keep_outside_line(&mut crew.system, true);

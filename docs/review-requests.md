@@ -60,7 +60,11 @@ It is a language model's review of the changes and **not a scan**: it can miss a
 Without `--pr` it reads what is not committed yet in this folder (files git does not track among it), or with `--base`
 what this branch adds since it left that one. No forge is asked. What is said above of the reviewer holds here too: the
 changes are taken as a stranger's, as they may be in a pipeline, it has the same four tools, and what it says is looked
-through for secrets before it is printed.
+through for secrets before it is printed. Instructions of the folder (`ARENA.md`) that are themselves among the changes
+are read as changes and not followed.
+
+At most 100 files that git does not track yet are read, and the first 20,000 characters of each; `unread` says when
+there were more files.
 
 It cannot be put up: `--security` and `--post` do not go together. How a fault could be used is for you to read first,
 and it would stand in the place of the review that is there already. The exit codes are those below, without 6.

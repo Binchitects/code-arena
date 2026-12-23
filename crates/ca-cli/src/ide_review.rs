@@ -517,6 +517,37 @@ mod tests {
         assert!(diff_of(dir, Some("nope")).is_err());
     }
 
+    #[test]
+    fn the_sides_of_the_diff_are_named_alike_whatever_the_settings_of_git_say() {
+        let d = tempfile::tempdir().expect("dir");
+        let dir = d.path();
+        sh(dir, &["init", "-q", "-b", "main"]);
+        sh(dir, &["config", "user.email", "t@example.com"]);
+        sh(dir, &["config", "user.name", "T"]);
+        std::fs::write(dir.join("a.txt"), "one\n").expect("write");
+        sh(dir, &["add", "."]);
+        sh(dir, &["commit", "-qm", "a"]);
+        std::fs::write(dir.join("a.txt"), "two\n").expect("write");
+        for setting in ["diff.noprefix", "diff.mnemonicPrefix"] {
+            sh(dir, &["config", setting, "true"]);
+            let changes = diff_of(dir, None).expect("changes");
+            assert!(changes.contains("--- a/a.txt\n+++ b/a.txt\n"), "{setting}: {changes}");
+            sh(dir, &["config", "--unset", setting]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_link_is_shown_as_where_it_leads_and_not_as_what_lies_there() {
+        let (d, away) = (tempfile::tempdir().expect("dir"), tempfile::tempdir().expect("dir"));
+        std::fs::write(away.path().join("private"), "not of this folder\n").expect("write");
+        sh(d.path(), &["init", "-q"]);
+        std::os::unix::fs::symlink(away.path().join("private"), d.path().join("notes.txt")).expect("link");
+        let changes = diff_of(d.path(), None).expect("changes");
+        assert!(changes.contains("+++ b/notes.txt") && changes.contains("/private"), "{changes}");
+        assert!(!changes.contains("not of this folder"), "{changes}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_diff_runs_no_text_conversion_the_repository_names() {

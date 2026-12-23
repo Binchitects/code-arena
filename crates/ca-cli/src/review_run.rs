@@ -71,9 +71,13 @@ const MOST_NEW: usize = 20_000;
 /// The most files git does not track yet that the diff shows.
 const MOST_NEW_FILES: usize = 100;
 
-/// The start of a file, no more of it read than a diff shows.
+/// The start of a file, no more of it read than a diff shows. Of a link it is where it leads, as git keeps it: what
+/// lies there may be outside the folder, and is no part of the changes.
 fn head_of(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
+    if path.symlink_metadata().ok()?.is_symlink() {
+        return Some(std::fs::read_link(path).ok()?.to_string_lossy().into_owned().into_bytes());
+    }
     let mut text = Vec::new();
     std::fs::File::open(path).ok()?.take(MOST_NEW as u64).read_to_end(&mut text).ok()?;
     Some(text)
@@ -99,6 +103,34 @@ pub(crate) fn added(path: &str, text: &[u8]) -> Option<String> {
     Some(d)
 }
 
+/// The files git does not track yet and does not ignore, their paths relative to the folder.
+fn untracked(dir: &Path) -> Vec<String> {
+    let new = said(dir, &["ls-files", "--others", "--exclude-standard"]).unwrap_or_default();
+    new.lines().map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect()
+}
+
+/// How many of the files git does not track yet are more than a diff shows.
+pub(crate) fn untracked_left_out(dir: &Path) -> usize {
+    untracked(dir).len().saturating_sub(MOST_NEW_FILES)
+}
+
+/// Whether a file, or what it leads to when it is a link, is among the changes [`diff_of`] gives. One that git cannot
+/// tell of is taken as if it were.
+pub(crate) fn is_changed(path: &Path, base: Option<&str>) -> bool {
+    let one = |path: &Path| {
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return true };
+        let name = format!(":(literal){}", name.to_string_lossy());
+        let since = match base {
+            Some(b) => format!("{b}...HEAD"),
+            None => if has_ref(dir, "HEAD") { "HEAD" } else { "--cached" }.to_string(),
+        };
+        let some = |args: &[&str]| git(dir, args, None).map_or(true, |o| !o.is_empty());
+        some(&["diff", "--name-only", "--no-ext-diff", "--no-textconv", &since, "--", &name])
+            || base.is_none() && some(&["ls-files", "--others", "--exclude-standard", "--", &name])
+    };
+    one(path) || path.canonicalize().map_or(true, |real| one(&real))
+}
+
 /// The diff to review, its paths relative to the folder: the working tree against HEAD with the files git does not
 /// track yet, or what the branch adds since it left `base`.
 pub(crate) fn diff_of(dir: &Path, base: Option<&str>) -> Result<String, String> {
@@ -106,7 +138,9 @@ pub(crate) fn diff_of(dir: &Path, base: Option<&str>) -> Result<String, String> 
         return Err("This folder is not in a git repository, so there are no changes to review.".into());
     }
     // No text conversion: a diff driver's `textconv` is a command the repository's settings name.
-    let opts = ["--relative", "--no-ext-diff", "--no-textconv", "--no-color", "-M"];
+    // The sides are named as git names them by itself, whatever the person's settings (`diff.noprefix`) make of them.
+    let sides = ["--src-prefix=a/", "--dst-prefix=b/"];
+    let opts = ["--relative", "--no-ext-diff", "--no-textconv", "--no-color", "-M", sides[0], sides[1]];
     match base {
         Some(b) => {
             if !has_ref(dir, b) {
@@ -128,8 +162,7 @@ pub(crate) fn diff_of(dir: &Path, base: Option<&str>) -> Result<String, String> 
             // Before the first commit, what is staged is all there is to compare with.
             args.push(if has_ref(dir, "HEAD") { "HEAD" } else { "--cached" });
             let mut d = git(dir, &args, None).map(|o| String::from_utf8_lossy(&o).into_owned())?;
-            let new = said(dir, &["ls-files", "--others", "--exclude-standard"]).unwrap_or_default();
-            for path in new.lines().map(str::trim).filter(|p| !p.is_empty()).take(MOST_NEW_FILES) {
+            for path in untracked(dir).iter().take(MOST_NEW_FILES) {
                 if let Some(a) = head_of(&dir.join(path)).and_then(|t| added(path, &t)) {
                     d.push_str(&a);
                 }

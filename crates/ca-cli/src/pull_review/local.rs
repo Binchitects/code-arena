@@ -3,7 +3,8 @@
 //!
 //! It asks no forge and puts nothing up. In a pipeline the changes may well be a stranger's all the same, so the
 //! reviewer is the one a request has: tools that read this folder and nothing else, the changes marked as text from
-//! outside, and its answer looked through for secrets.
+//! outside, and its answer looked through for secrets. Instructions of the folder that are among the changes are the
+//! stranger's too, and are not followed.
 
 use ca_agent::review::security::NO_SCAN;
 
@@ -60,7 +61,6 @@ pub async fn command(app: &mut App, args: Args) -> anyhow::Result<i32> {
             } else {
                 say_cost(&meter, ui);
                 print!("{}", shown(&read, ui));
-                ui.say(&ui.dim(NO_SCAN));
             }
             Ok(0)
         }
@@ -75,11 +75,15 @@ async fn run(app: &mut App, args: Args, metered: &Metered) -> anyhow::Result<Rea
         None => std::env::current_dir()?,
     };
     let base = args.base.clone();
-    let diff = tokio::task::spawn_blocking(move || crate::review_run::diff_of(&dir, base.as_deref()))
-        .await
-        .context("the changes could not be read")?
-        .map_err(anyhow::Error::msg)?;
-    let mut crew = crate::session::reads::crew(app, &args.opts).await?;
+    let (diff, more) = tokio::task::spawn_blocking(move || {
+        let more = if base.is_none() { crate::review_run::untracked_left_out(&dir) } else { 0 };
+        crate::review_run::diff_of(&dir, base.as_deref()).map(|d| (d, more))
+    })
+    .await
+    .context("the changes could not be read")?
+    .map_err(anyhow::Error::msg)?;
+    let reviewed = |path: &std::path::Path| crate::review_run::is_changed(path, args.base.as_deref());
+    let mut crew = crate::session::reads::crew(app, &args.opts, reviewed).await?;
     limited(&crew, args.max_cost, metered)?;
     ca_agent::instructions::keep_outside_line(&mut crew.system, true);
     crew.policy.outside_text();
@@ -93,7 +97,13 @@ async fn run(app: &mut App, args: Args, metered: &Metered) -> anyhow::Result<Rea
     let files = files_of(&diff);
     let (review, _) = tidied(read, &files, &secrets::Known::here(app));
     let in_diff = comments(&review, &files).1.iter().map(|o| o.in_diff).collect();
-    let unread = of_the_reviewer(cut.load(Ordering::Relaxed), once.load(Ordering::Relaxed)).join(" ");
+    let mut unread: Vec<String> = Vec::new();
+    if more > 0 {
+        unread.push(format!("There are many files that git does not track yet: {more} of them were not read."));
+    }
+    let of_it = of_the_reviewer(cut.load(Ordering::Relaxed), once.load(Ordering::Relaxed));
+    unread.extend(of_it.into_iter().map(str::to_string));
+    let unread = unread.join(" ");
     Ok(Read { base: args.base, review, in_diff, unread, model })
 }
 
@@ -135,6 +145,7 @@ fn shown(r: &Read, ui: Ui) -> String {
         out.push(Focus::Security.nothing().into());
     }
     out.extend(finding_lines(&r.review, &r.in_diff, ui));
+    out.push(ui.dim(NO_SCAN));
     out.join("\n") + "\n"
 }
 
