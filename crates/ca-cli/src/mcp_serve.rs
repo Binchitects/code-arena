@@ -50,6 +50,12 @@ pub fn mark() -> Option<(String, Option<String>)> {
     SERVING.load(Ordering::Relaxed).then(|| (MCP_SERVED.to_string(), Some("1".to_string())))
 }
 
+/// The variables a provider's app is started with, the mark among them.
+fn app_env(mut own: Vec<(String, String)>) -> Vec<(String, String)> {
+    own.push((MCP_SERVED.to_string(), "1".to_string()));
+    own
+}
+
 /// `code-arena mcp serve`, on the process's own input and output.
 pub async fn run(app: &App, opts: Opts) -> anyhow::Result<i32> {
     let (opts, mode) = settled(opts)?;
@@ -447,6 +453,15 @@ fn hold(p: &mut Prepared, mode: Mode) {
     }
     // A call ends with its answer: no command is left running behind it.
     p.agent.ctx.jobs = None;
+    // A model that is away is waited for as long as `agent.outageWait` says, not without end: a caller that gave up
+    // without a word would hold the one place for good.
+    p.agent.persist = Some(false);
+    // The person named a folder to the caller, not the chats they had in it.
+    let theirs = |t: &Arc<dyn ca_tools::Tool>| t.def().name != "search_sessions";
+    p.agent.tools.retain(theirs);
+    p.agent.deferred.retain(theirs);
+    // A provider's app that is the chat's source may have this server among its own.
+    p.agent.apps.env = Some(app_env(ca_agent::apps::own_env()));
 }
 
 type Turned = Result<ca_agent::TurnOutcome, String>;

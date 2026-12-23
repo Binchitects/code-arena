@@ -30,7 +30,7 @@ pub enum McpCommand {
         name: Option<String>,
     },
     /// This program as an MCP server over stdin and stdout, for another agent to give tasks to: they work in the folder
-    /// of -C and nowhere else, in plan mode unless you give --mode (see docs/mcp-serve.md). Give both before or after
+    /// of -C, in plan mode unless you give --mode (see docs/mcp-serve.md). Give both before or after
     /// `mcp serve`: a caller can change neither.
     Serve,
     /// Sign in to one of your MCP servers (mcpServers, over HTTP) in your browser; kept in the system's keyring.

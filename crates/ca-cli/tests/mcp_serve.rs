@@ -185,8 +185,11 @@ impl Client {
     }
 
     fn until(&mut self, what: &str, is: impl Fn(&Value) -> bool) -> Value {
+        // For all of it: a task that never ends says that it goes on, again and again.
+        let end = std::time::Instant::now() + WAIT;
         loop {
-            let v = self.lines.recv_timeout(WAIT).unwrap_or_else(|e| {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            let v = self.lines.recv_timeout(left).unwrap_or_else(|e| {
                 let said = self.said.lock().map(|s| s.clone()).unwrap_or_default();
                 panic!("no {what} ({e}); read: {:#?}; stderr: {said}", self.seen)
             });
@@ -305,6 +308,46 @@ async fn a_question_goes_to_the_clients_person_and_a_yes_is_for_one_call_only() 
     let form = c.form();
     c.fill(&form, json!({"action": "cancel"}));
     c.answer(id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_that_nobody_waits_for_any_more_is_taken_back() {
+    let at = place(json!({}));
+    let gw = model(writes()).await;
+    let mut c = Client::begun(&at, &gw.uri(), &["--mode", "ask"], json!({"elicitation": {}}));
+    let id = c.begin("write made.txt");
+    let form = c.form();
+    c.line(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}}));
+    let back = c.until("notice", |v| v["method"] == "notifications/cancelled");
+    assert_eq!(back["params"]["requestId"], form["id"]);
+    // A yes that comes all the same is for nothing.
+    c.fill(&form, json!({"action": "accept", "content": {"answer": "yes"}}));
+    assert_eq!(c.ask("ping", json!({}))["result"], json!({}));
+    drop(c.stdin.take());
+    assert_eq!(c.ended(), Some(0));
+    assert!(!at.root.join("made.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_ends_with_an_error_when_the_model_stays_away_past_the_outages_wait() {
+    let at = place(json!({"agent.persistence": true, "agent.outageWait": 1}));
+    let gw = MockServer::start().await;
+    // Asked again at once, so that the test waits for nothing but the end of the wait.
+    let away = ResponseTemplate::new(503).insert_header("retry-after", "0");
+    Mock::given(path("/v1/chat/completions")).respond_with(away).mount(&gw).await;
+    let mut c = Client::begun(&at, &gw.uri(), &[], json!({}));
+    let r = c.task("hello");
+    assert_eq!((&r["isError"], &r["structuredContent"]["status"]), (&json!(true), &json!("failed")), "{r}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_is_not_offered_the_chats_the_person_had_in_the_folder() {
+    let at = place(json!({}));
+    let gw = model(|_| Reply::Say("Here.")).await;
+    let mut c = Client::begun(&at, &gw.uri(), &[], json!({}));
+    c.task("hello");
+    let sent = sent(&gw).await;
+    assert!(sent.contains("session_search") && !sent.contains("search_sessions"), "{sent}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
