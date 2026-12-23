@@ -280,7 +280,7 @@ pub static ALL: &[&Setting] = &[
         "true",
         Scope::Project,
         "Source Control",
-        "Accept Current Change, Accept Incoming Change, Accept Both Changes and Resolve in Merge Editor above each conflict in the editor.",
+        "Accept Current Change, Accept Incoming Change, Accept Both Changes, Resolve in Merge Editor and Resolve with Agent above each conflict in the editor.",
     ),
     &row(
         "merge-conflict.decorators.enabled",

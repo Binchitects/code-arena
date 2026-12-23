@@ -1,7 +1,8 @@
 //! What starts a schedule besides its time: a file that changed inside a glob, a new commit or tag in its folder,
 //! another schedule that ended, or a signal given by hand (`code-arena schedule trigger NAME`).
 //!
-//! A trigger is written as a word: `files:src/**/*.rs`, `git:commit`, `git:tag`, `after:NAME` or `signal`. They are
+//! A trigger is written as a word: `files:src/**/*.rs`, `git:commit`, `git:tag`, `after:NAME`, `signal`, or
+//! `issue:LABEL`, which has a look of its own (`issues.rs`: it asks the forge, and remembers issues). They are
 //! looked at when the schedules are looked at (the IDE's look each minute while it is open, the system's timer every
 //! 5 minutes otherwise), so one that is met is met at the next look, not at once. What each trigger last saw is kept
 //! in `schedules/NAME.seen`; the first look only records it (what was there before the schedule was made does not
@@ -47,6 +48,8 @@ pub enum Trigger {
     /// content, size or time differs from the look before and it has been quiet for [`QUIET`] seconds. A path
     /// inside the schedule's folder, or an absolute one. Nothing is fetched, and no token is used.
     Ci(String),
+    /// An open issue with this label, on the forge of the folder's remote.
+    Issue(String),
 }
 
 impl Trigger {
@@ -68,9 +71,10 @@ impl Trigger {
                 }
                 Ok(Trigger::Ci(p.to_string()))
             }
+            Some(("issue", l)) => super::issues::label(l).map(Trigger::Issue),
             None if t == "signal" => Ok(Trigger::Signal),
             _ => Err(format!(
-                "a trigger is files:GLOB, git:commit, git:tag, after:SCHEDULE, ci:FILE or signal, not {text:?}"
+                "a trigger is files:GLOB, git:commit, git:tag, after:SCHEDULE, ci:FILE, issue:LABEL or signal, not {text:?}"
             )),
         }
     }
@@ -83,6 +87,7 @@ impl Trigger {
             Trigger::After(n) => format!("{n} ends a run"),
             Trigger::Signal => "it is signalled".into(),
             Trigger::Ci(p) => format!("the CI result file {p} changes"),
+            Trigger::Issue(l) => format!("an open issue gets the label {l}"),
         }
     }
 }
@@ -292,6 +297,7 @@ pub fn look(
                     hold("it was signalled".into());
                 }
             }
+            Trigger::Issue(_) => {}
             Trigger::Ci(file) => {
                 let (fp, changed) = ci_fingerprint(folder, file);
                 match before.and_then(|b| b.ci.get(file)) {
@@ -390,7 +396,10 @@ mod tests {
         assert_eq!(Trigger::parse("git:tag"), Ok(Trigger::Tag));
         assert_eq!(Trigger::parse("after:nightly"), Ok(Trigger::After("nightly".into())));
         assert_eq!(Trigger::parse(" signal "), Ok(Trigger::Signal));
-        for bad in ["", "files:", "files:[", "git:push", "after:", "signal:x", "webhook", "every:1h"] {
+        assert_eq!(Trigger::parse("issue:type: bug"), Ok(Trigger::Issue("type: bug".into())));
+        for bad in
+            ["issue:", "issue:a,b", "", "files:", "files:[", "git:push", "after:", "signal:x", "webhook", "every:1h"]
+        {
             assert!(Trigger::parse(bad).is_err(), "{bad:?}");
         }
         assert!(checked(&vec!["signal".to_string(); MOST + 1]).is_err());

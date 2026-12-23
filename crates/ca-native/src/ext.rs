@@ -215,6 +215,7 @@ pub const MODULES: &[Module] = &[
     module!(projects_view),
     module!(providers),
     module!(quick_modes),
+    module!(resolve_agent),
     module!(review),
     module!(root_password),
     module!(run_debug),

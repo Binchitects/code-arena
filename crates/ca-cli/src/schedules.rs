@@ -24,6 +24,9 @@
 //! `code-arena schedule on NAME` and `off NAME` turn one on and off (off, it is not run when due); `logs NAME [RUN]`
 //! writes the output of its newest run (or of the run of that id) out, and says which run that is.
 //!
+//! A run may be given a text from outside: the issue it starts from (`schedules/issues.rs`) or data a script passes
+//! (`schedule run NAME --data FILE`); see `schedules/given.rs`.
+//!
 //! A run is stopped (`code-arena schedule stop NAME`, the IDE's Stop) by leaving `RUN_ID.stop` beside its record and
 //! sending a TERM to its `code-arena -p`'s group: whichever process runs it records it stopped when its `-p` ends,
 //! and the one that stops it does so itself when that process has gone.
@@ -31,7 +34,9 @@
 pub mod actions;
 pub mod conditions;
 pub mod cron;
+pub mod given;
 pub mod history;
+pub mod issues;
 pub mod templates;
 pub mod triggers;
 pub mod words;
@@ -195,6 +200,12 @@ pub struct Ext {
     /// not make it and goes on at its next time; `wait` leaves it due, to be looked at again at the next look.
     #[serde(default, skip_serializing_if = "is_default")]
     pub if_unmet: IfUnmet,
+    /// How many issues start a run in an hour at most (the trigger `issue:LABEL`; 0: [`issues::HOURLY`]).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub issues_per_hour: u32,
+    /// From when a label counts that a change of the schedule gave it ([`issues::since`]).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub issues_since: std::collections::BTreeMap<String, i64>,
     /// Read from a file written with `off: true` for programs from before 2.0: whether it is really off.
     #[serde(default, skip_serializing)]
     pub paused: Option<bool>,
@@ -300,6 +311,9 @@ impl Ext {
         if self.retries > MAX_RETRIES {
             bail!("a schedule is retried {MAX_RETRIES} times at most");
         }
+        if self.issues_per_hour > issues::MOST_HOURLY {
+            bail!("{} issues an hour start a schedule at most", issues::MOST_HOURLY);
+        }
         if self.retry_delay > MAX_SECS || self.timeout > MAX_SECS {
             bail!("the delay between tries and the run time limit are a day at most");
         }
@@ -366,6 +380,9 @@ impl Ext {
         }
         for t in &self.triggers {
             n.push(format!("on {t}"));
+        }
+        if self.issues_per_hour > 0 {
+            n.push(format!("{} issues an hour at most", self.issues_per_hour));
         }
         for a in &self.actions {
             n.push(format!("then {}", a.text()));
@@ -848,6 +865,7 @@ pub fn load(config: &Path) -> anyhow::Result<Vec<Schedule>> {
         s.ext.skipped = skip_read(config, &s.name).filter(|k| k.at >= s.added);
         let t = now();
         s.ext.waiting = wait_read(config, &s.name).filter(|k| k.at >= s.added && t - k.at < WAITING_FRESH);
+        s.ext.waiting = s.ext.waiting.take().or_else(|| issues::said(config, s, t));
     }
     Ok(all)
 }
@@ -1029,13 +1047,14 @@ pub fn checked(all: &[Schedule], n: New, editing: bool) -> anyhow::Result<Schedu
         _ => {}
     }
     // A new one has what it was given; a change that gives none keeps what it has (its confirmation too).
-    let ext = match (n.ext, was) {
+    let mut ext = match (n.ext, was) {
         (Some(e), Some(w)) => Ext { confirmed: e.confirmed || (w.ext.confirmed && e.dry_first), ..e },
         (Some(e), None) => e,
         (None, Some(w)) => w.ext.clone(),
         (None, None) => Ext::default(),
     };
     ext.checked()?;
+    issues::since(&mut ext, was);
     follows_itself(all, name, &ext)?;
     Ok(Schedule {
         name: name.to_string(),
@@ -1299,6 +1318,7 @@ fn prune(dir: &Path) {
     for f in &all[..all.len().saturating_sub(KEEP)] {
         let _ = std::fs::remove_file(f.with_extension("log"));
         let _ = std::fs::remove_file(f.with_extension("stop"));
+        let _ = std::fs::remove_file(f.with_extension(given::KEPT));
         let _ = std::fs::remove_file(f);
     }
 }
@@ -1324,7 +1344,12 @@ pub enum When {
     /// A trigger of its was met (`schedule trigger NAME`, a file, a commit, another schedule's end): the words say
     /// which. Looked at again under its lock, so that two processes start one run.
     Triggered(String),
+    /// An issue with a label it starts from was found (`schedules/issues.rs`): looked at again under its lock, so that
+    /// it starts one run.
+    Issue(Box<issues::Found>),
     Now,
+    /// Asked for now, with data a script passes to it.
+    Data(given::Given),
     Again(String),
     /// Takes up the run of this id, which was cut off: its session where it said one, its prompt again where not.
     Resume(String),
@@ -1639,7 +1664,8 @@ pub fn look(config: &Path, s: &Schedule, t: i64) -> Option<When> {
     if s.ext.triggers.is_empty() || !s.runnable() || (s.running(t) && s.ext.overlap != Overlap::Queue) {
         return None;
     }
-    triggers::met(config, s, t).map(When::Triggered)
+    let met = triggers::met(config, s, t).map(When::Triggered);
+    met.or_else(|| issues::met(config, s, t).map(|f| When::Issue(Box::new(f))))
 }
 
 /// Leaves a signal for the schedule: its `signal` trigger is met at the next look. Refused when it has none.
@@ -1672,7 +1698,9 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
     let mut queued = false;
     let _held = match claim(config, name)? {
         Some(held) => held,
-        None if matches!(when, When::Due | When::Triggered(_)) && first.ext.overlap == Overlap::Queue => {
+        None if matches!(when, When::Due | When::Triggered(_) | When::Issue(_))
+            && first.ext.overlap == Overlap::Queue =>
+        {
             match claim_within(config, name, QUEUE_WAIT)? {
                 Some(held) => {
                     queued = true;
@@ -1735,6 +1763,16 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
         }
         _ => None,
     };
+    let given = match &when {
+        When::Issue(f) => match issues::take(config, &s, f, t)? {
+            Some(g) => Some(g),
+            None => return Ok(None),
+        },
+        When::Data(g) => Some(g.clone()),
+        // What the run cut off was given, for the one that takes it up.
+        When::Resume(id) => given::kept(&runs_folder(config, name), id)?,
+        _ => None,
+    };
     let dir = runs_folder(config, name);
     // Read under the lock, so that an answer given twice takes it up once.
     let waited = match &when {
@@ -1764,7 +1802,7 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
                 _ => break,
             }
         }
-        let r = attempt(config, exe, &s, &dir, (waited.as_ref(), cut.as_ref()), (n, dry), &mut begin)?;
+        let r = attempt(config, exe, &s, &dir, (waited.as_ref(), cut.as_ref()), (n, dry, given.as_ref()), &mut begin)?;
         let retry = matches!(r.outcome, Outcome::Failed { .. });
         done = Some(r);
         if !retry {
@@ -1811,14 +1849,14 @@ fn tell(config: &Path, r: &Run, began: i64) {
 }
 
 /// One run of `s`, recorded: its record is written running and again when it ends. `try` is which try it is (1 is the
-/// first) and whether it is a dry run.
+/// first), whether it is a dry run, and what it is given besides its prompt.
 fn attempt(
     config: &Path,
     exe: &Path,
     s: &Schedule,
     dir: &Path,
     (waited, cut): (Option<&Waited>, Option<&Run>),
-    (n, dry): (u32, bool),
+    (n, dry, given): (u32, bool, Option<&given::Given>),
     begin: &mut dyn FnMut(),
 ) -> anyhow::Result<Run> {
     let id = run_id(dir);
@@ -1829,6 +1867,8 @@ fn attempt(
     } else {
         s.prompt.clone()
     };
+    // After them: no name in it is a variable.
+    let prompt = given.map_or(prompt.clone(), |g| g.after(&prompt));
     // A run taken up keeps the mode, folder and tools it began with: a change since widens nothing.
     let before_it = waited.map(|w| &w.run).or(cut);
     let mode = match (before_it, dry) {
@@ -1859,7 +1899,14 @@ fn attempt(
         id,
     };
     let _begun = Begun::new();
+    // Before its record: one that is cut off before it said its session is taken up with it.
+    if let Some(g) = given {
+        g.keep(dir, &r.id)?;
+    }
     record(dir, &r)?;
+    if let Some(g) = given {
+        let _ = std::fs::write(&r.log, format!("{}\n\n", g.why));
+    }
     if waited.is_none() && n == 1 {
         begin();
     }
@@ -1883,6 +1930,10 @@ fn attempt(
     ));
     record(dir, &r)?;
     let _ = std::fs::remove_file(stop_file(dir, &r.id));
+    // Only one that was cut off is taken up with what it was given.
+    if !r.cut {
+        given::forget(dir, &r.id);
+    }
     Ok(r)
 }
 
@@ -1986,6 +2037,7 @@ fn started(
     let mut cmd = std::process::Command::new(exe);
     let (folder, mode) = (r.folder.as_ref().unwrap_or(&s.folder), r.mode.as_deref().unwrap_or(&s.mode));
     cmd.arg("-C").arg(folder).arg("--mode").arg(mode);
+    let feeds = again.is_none() && r.session.is_none() && given::is_given(prompt);
     match (again, &r.session) {
         (Some(call), Some(session)) => {
             cmd.arg("-p").arg(AGAIN).arg("--resume").arg(session).arg("--allow-once").arg(call);
@@ -1993,8 +2045,9 @@ fn started(
         (None, Some(session)) => {
             cmd.arg("-p").arg(CUT_OFF).arg("--resume").arg(session);
         }
+        // What was given goes on its input, not among its arguments.
         _ => {
-            cmd.arg("-p").arg(prompt);
+            cmd.arg("-p").arg(if feeds { "-" } else { prompt });
         }
     }
     if let Some(m) = &s.model {
@@ -2008,7 +2061,8 @@ fn started(
     cmd.arg("--no-notice");
     // Its events come as lines, the first with its session; they are written to its log as words.
     cmd.arg("--output").arg("stream-json");
-    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(log.try_clone()?);
+    cmd.stdin(if feeds { std::process::Stdio::piped() } else { std::process::Stdio::null() });
+    cmd.stdout(std::process::Stdio::piped()).stderr(log.try_clone()?);
     own_group(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
@@ -2017,6 +2071,7 @@ fn started(
             return Ok(Outcome::Failed { code: None });
         }
     };
+    given::feed(&mut child, prompt);
     r.pid = Some(Proc::of(child.id()));
     let _ = record(dir, r);
     follow(child.id());
@@ -2215,7 +2270,7 @@ pub fn command(
 ) -> anyhow::Result<i32> {
     use std::io::Write as _;
     let exe = std::env::current_exe().context("this program's own path")?;
-    let usage = "code-arena schedule add NAME (--every 2h [--at 09:00] | --cron \"0 9 * * 1-5\" | --template T) [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] [--only-if COMMAND] [--only-if-changes] [--between 09:00-17:00] [--window \"mon-fri 09:00-17:00\"]… [--holiday 2026-12-25]… [--power ac|battery] [--idle 10m] [--if-unmet skip|wait] [--tools read_file,grep,…] [--retries N] [--retry-delay 5m] [--timeout 30m] [--overlap skip|queue] [--catch-up once|skip] [--dry-first] [--on TRIGGER]… [--then WHEN:ACTION[:ARG]]… PROMPT…; --when \"every weekday at 9\" instead of --every/--cron; triggers are files:GLOB, git:commit, git:tag, after:NAME, ci:FILE, signal; actions are success|failure|always:run:NAME, prompt:TEXT, write:FILE, notify, webhook:URL, pr[:TITLE], chat; trigger NAME; history NAME [--json]; when WORDS…; templates; confirm NAME; list; run NAME; stop NAME (or the id of a run kept going, as list shows it); on NAME; off NAME; logs NAME [RUN]; remove NAME; due; install; uninstall";
+    let usage = "code-arena schedule add NAME (--every 2h [--at 09:00] | --cron \"0 9 * * 1-5\" | --template T) [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] [--only-if COMMAND] [--only-if-changes] [--between 09:00-17:00] [--window \"mon-fri 09:00-17:00\"]… [--holiday 2026-12-25]… [--power ac|battery] [--idle 10m] [--if-unmet skip|wait] [--tools read_file,grep,…] [--retries N] [--retry-delay 5m] [--timeout 30m] [--overlap skip|queue] [--catch-up once|skip] [--dry-first] [--issues-per-hour N] [--on TRIGGER]… [--then WHEN:ACTION[:ARG]]… PROMPT…; --when \"every weekday at 9\" instead of --every/--cron; triggers are files:GLOB, git:commit, git:tag, after:NAME, ci:FILE, issue:LABEL, signal; actions are success|failure|always:run:NAME, prompt:TEXT, write:FILE, notify, webhook:URL, pr[:TITLE], chat; trigger NAME; history NAME [--json]; when WORDS…; templates; confirm NAME; list; run NAME [--data FILE]; stop NAME (or the id of a run kept going, as list shows it); on NAME; off NAME; logs NAME [RUN]; remove NAME; due; install; uninstall";
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         [] | ["list"] => {
@@ -2351,6 +2406,13 @@ pub fn command(
                         i += 1;
                     }
                     "--dry-first" => ext.dry_first = true,
+                    "--issues-per-hour" => {
+                        let n = next(i)?.parse().ok().filter(|n| (1..=issues::MOST_HOURLY).contains(n));
+                        ext.issues_per_hour = n.ok_or_else(|| {
+                            anyhow::anyhow!("--issues-per-hour takes a number from 1 to {}", issues::MOST_HOURLY)
+                        })?;
+                        i += 1;
+                    }
                     "--on" => {
                         let t = next(i)?;
                         triggers::Trigger::parse(&t).map_err(|e| anyhow::anyhow!("--on: {e}"))?;
@@ -2423,9 +2485,12 @@ pub fn command(
                 false,
             )?;
             println!("Added: {}", s.line());
-            let dry = s.ext.dry_first;
+            let (dry, issues) = (s.ext.dry_first, issues::added(&s));
             all.push(s);
             save(config, &all)?;
+            if let Some(said) = issues {
+                println!("{said}");
+            }
             if dry {
                 println!(
                     "Its first run is a dry run (plan mode): run it with `code-arena schedule run {name}` or let the timer, read its output with `logs {name}`, then `code-arena schedule confirm {name}` lets it run for real."
@@ -2534,9 +2599,13 @@ pub fn command(
             println!("Removed {name}.");
             Ok(0)
         }
-        ["run", name] => {
+        ["run", name, data @ ..] if matches!(data, [] | ["--data", _]) => {
+            let when = match data {
+                [_, file] => When::Data(given::data(file)?),
+                _ => When::Now,
+            };
             listen().context("listening for Ctrl+C")?;
-            let Some(r) = run(config, &exe, name, When::Now, || {})? else { bail!("{name} is running now") };
+            let Some(r) = run(config, &exe, name, when, || {})? else { bail!("{name} is running now") };
             // Its terminal may be gone (closed: what asked it to stop).
             let _ = writeln!(std::io::stdout(), "{name}: {} (its output: {})", r.words(now()), r.log.display());
             if let Some(sig) = asked() {
@@ -2673,6 +2742,11 @@ fn due(config: &Path, exe: &Path) -> anyhow::Result<()> {
                 }
             }
             Err(e) => eprintln!("{}: {e:#}", s.name),
+        }
+    }
+    for s in load(config)?.iter().filter(|s| !s.off) {
+        if let Some(k) = issues::said(config, s, t).filter(|k| k.at >= t) {
+            println!("{}: {}.", s.name, k.why);
         }
     }
     if ran > 0 {

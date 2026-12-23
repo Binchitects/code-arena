@@ -540,6 +540,8 @@ All** runs them all.",
                 "Open **Source control** and the file under **Merge Changes**.",
                 "Click **Accept Current Change**, **Accept Incoming Change** or **Accept Both Changes** above each \
 conflict, or **Resolve in Merge Editor** to take each side from the panes above the result.",
+                "Or click **Resolve with Agent** there, or type **/resolve**: the agent edits the files and runs the \
+tests, and leaves staging and the commit to you.",
                 "Save, then stage the file (+), or press **Complete Merge** in the merge editor, which does both. \
 Commit to finish the merge.",
             ],

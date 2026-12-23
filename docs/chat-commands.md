@@ -71,6 +71,27 @@ you what goes where and you said yes: see [pull-requests.md](pull-requests.md).
 (3), and you are asked before each fix is pushed. `/pr stop` ends it. See
 [Watching its checks](pull-requests.md#watching-its-checks).
 
+## `/resolve [PATH]`
+
+With a merge, a rebase, a cherry-pick or a revert stopped by conflicts (or a stash that did not apply cleanly), the agent
+is given the files in conflict: all of them, or those of one file or folder. It reads what both sides changed, edits the
+files so that both hold, and runs the tests that cover them.
+
+- **You finish it.** The agent does not stage, commit, continue or abort. While its turn runs, the git commands that do
+  are refused in every mode, also where a rule of yours allows them, and `git.autoCommit` leaves the turn alone. The
+  command is read by its words: a script that calls git itself is not seen, so the end of the turn also says when a file
+  was staged or the branch moved. The question asked again is held in the same way.
+- **What stays yours** is named before the turn: a binary file, one deleted on a side, a link, a submodule, one over 2 MB
+  or outside the folder the agent works in, and one with no conflict marked in it.
+- **After the turn** each file is read again. One with a marker line left is said, with the line. That none is left does
+  not say the result is right: read it before you stage it.
+- In plan mode it changes nothing and says so. It does not run with `-p` or in an editor connected through
+  [`code-arena acp`](acp.md). A command or a skill of your own named `resolve` goes before it.
+
+In the native window **Resolve with Agent** does the same: on Merge Changes in Source Control (all, a folder or a file),
+above each conflict in the editor, in the merge editor and in the palette. A file with changes that are not saved is to be
+saved first. In the page and in VS Code, type `/resolve` in the chat.
+
 ## `/export [FILE]` and `code-arena export`
 
 Writes the session to read or to share. In the chat, `/export` makes a Markdown file named after the session in the

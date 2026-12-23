@@ -109,7 +109,7 @@ fn lines(v: &Value) -> Vec<String> {
 /// schedule keeps what it has). A key it leaves out (or sends as null) keeps what `was` (the schedule's own) has, so a
 /// form that knows only some of the fields never erases the others. Why not when a field cannot be read.
 pub fn ext_of(m: &Value, was: Option<&Ext>) -> Result<Option<Ext>, String> {
-    const KEYS: [&str; 17] = [
+    const KEYS: [&str; 18] = [
         "triggers",
         "actions",
         "guard",
@@ -127,6 +127,7 @@ pub fn ext_of(m: &Value, was: Option<&Ext>) -> Result<Option<Ext>, String> {
         "windows",
         "holidays",
         "if_unmet",
+        "issues_per_hour",
     ];
     let named = |k: &str| m.get(k).is_some_and(|v| !v.is_null());
     if !KEYS.iter().any(|k| named(k)) {
@@ -223,6 +224,10 @@ pub fn ext_of(m: &Value, was: Option<&Ext>) -> Result<Option<Ext>, String> {
             Some(o) => return Err(format!("When the machine is not as asked: skip or wait, not {o:?}")),
             None => return Err("When the machine is not as asked: skip or wait".into()),
         };
+    }
+    if named("issues_per_hour") {
+        let n = m["issues_per_hour"].as_u64().and_then(|n| u32::try_from(n).ok());
+        e.issues_per_hour = n.ok_or("Issues an hour is a number")?;
     }
     Ok(Some(e))
 }

@@ -433,6 +433,8 @@ fn help() -> &'static str {
                       gh or glab: the model writes it, you are shown what goes where, and nothing is sent before your yes\n\
 /pr watch [N] | stop  follow the checks of this branch's pull request: what fails is given to the agent (3 times, or N),
                       and you are asked before a fix is pushed (/pr yes, /pr no); stop ends it\n\
+/resolve [PATH]       the agent resolves the conflicts of the merge, rebase or cherry-pick under way (or only PATH's):
+                      it edits and tests; you stage, commit, continue or abort\n\
 /loop [EVERY [--edits] PROMPT | stop N]  run PROMPT every 30m (2h, 1d) as a background sub-agent while the session is open\n\
 /hooks [trust]        the hooks that run; trust runs the project's own\n\
 /plugin [WORDS]       your plugins; catalogue add ADDRESS, search WORDS, show NAME, install NAME@CATALOGUE, update\n\
@@ -547,6 +549,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     let mut after_turn: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     // The watch of a pull request's checks, and what it says meanwhile.
     let mut watch = watch::Watch::new(teller.clone());
+    // The conflicts `/resolve` gives to the agent.
+    let conflicts = crate::conflicts::Desk::default();
 
     loop {
         // What waits still, now that a turn took its own.
@@ -698,6 +702,21 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             }
             continue;
         }
+        let mut resolving = None;
+        if let Some(path) = beside("/resolve").filter(|_| crate::conflicts::is_ours(trimmed, &p.sources)) {
+            match conflicts.begin(&p, path).await {
+                crate::conflicts::Begun::Said(said) => {
+                    ui.say(&said);
+                    continue;
+                }
+                crate::conflicts::Begun::Turn { said, message } => {
+                    if !said.is_empty() {
+                        ui.say(&said);
+                    }
+                    resolving = Some((message, trimmed.to_string()));
+                }
+            }
+        }
         let sees = p.agent.gateway.sees_pictures(&p.agent.model);
         if !carry_on
             && let Some(said) =
@@ -710,12 +729,20 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         if !carry_on && crate::mcp_auth::command::in_terminal(&p.servers, trimmed, ui, &mut keys).await {
             continue;
         }
-        if !carry_on && trimmed.starts_with('/') && command(trimmed, &mut p, app, ui, &mut session_usage).await? {
+        if !carry_on
+            && resolving.is_none()
+            && trimmed.starts_with('/')
+            && command(trimmed, &mut p, app, ui, &mut session_usage).await?
+        {
             continue;
         }
         // Read again at each message: a command or skill added or changed works now.
         let library = ca_agent::library::load(&p.sources);
-        let line = if !carry_on && trimmed.starts_with('/') {
+        // Of `/resolve` only what they typed is theirs.
+        let (asked_to, typed_line) = resolving.unzip();
+        let line = if let Some(message) = asked_to {
+            message
+        } else if !carry_on && trimmed.starts_with('/') {
             match library.slash_recorded(trimmed, &p.skill_record, ca_agent::library::system_clock()) {
                 Some(expanded) => expanded,
                 None => {
@@ -750,6 +777,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         p.memory.end_capture();
         crate::ide_memory::apply(&p.memory, &app.settings, p.agent.window.size);
         watch.desk.before(&mut p, &message).await;
+        conflicts.before(&mut p, &line).await;
         session::begin_message_turn(&mut p, ui, &message).await;
         // A turn while a goal is worked on takes no more steps than its budget left; any other runs until it ends.
         crate::goals::budget_turn(&mut p);
@@ -769,6 +797,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         p.agent.by_itself = carry_on;
         // What a command of theirs printed before the message is not their words: its mentions are not read.
         p.agent.persons_part = session::persons_part(&mut p.said_words, &p.goals.get(), &line, carry_on)
+            .or(typed_line)
             .or_else(|| with_output.then(|| line.clone()));
         // sudo's password is asked here, of the person at this terminal (the session may be another since the last).
         p.agent.ctx.root_password = Some(password.clone());
@@ -880,6 +909,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         // A watched check's fix is committed by the watch, below.
         if auto_commit
             && !watch.desk.fixing()
+            // The person stages and commits what was in conflict.
+            && !conflicts.working()
             && let Some(o) = &outcome
             && !o.wrote.is_empty()
         {
@@ -895,6 +926,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             None => crate::pr_watch::Ended::Failed(&error),
         };
         watch.desk.after(&mut p, &message, fixed).await;
+        if let Some(said) = conflicts.after(&mut p).await {
+            ui.say(&said);
+        }
         // Goal mode: the check runs, and the next goal turn starts by itself while the goal is worked on. Ctrl+C stops
         // the check as it stops a turn: the goal is paused.
         if let Some(check) = crate::goals::GoalCheck::of(&mut p, outcome.as_ref(), started.elapsed()) {

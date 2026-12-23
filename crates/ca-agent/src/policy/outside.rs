@@ -61,6 +61,11 @@ impl Policy {
         }
     }
 
+    /// Whether such text came.
+    pub fn has_outside_text(&self) -> bool {
+        self.always.read().is_ok_and(|a| a.came)
+    }
+
     /// Whether a call that would run does so only by an "always" that asks once more: said before text from outside
     /// came, for what reaches the network or writes outside the workspace. Not in yolo, where nothing asks.
     pub fn asks_again(&self, tool: &str, kind: Kind, subject: &str) -> bool {

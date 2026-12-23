@@ -143,7 +143,8 @@ pub fn capture_after(
     said: impl FnOnce(String) + Send + 'static,
 ) {
     // Most of its words are a log that strangers wrote: nothing is kept from them.
-    if crate::pr_watch::is_of_a_failure(p, message) {
+    // And a merge's conflicts are of this one time.
+    if crate::pr_watch::is_of_a_failure(p, message) || crate::conflicts::is_of_one(p, message) {
         return;
     }
     p.memory.capture_later(p.agent.gateway.clone(), p.agent.model.clone(), turn_of(p, message, out), said);

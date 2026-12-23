@@ -63,6 +63,7 @@ const ALLOWED: &[(&str, &str)] = &[
     // A test's own: the stand-in for that program goes before the system's.
     ("ca-cli/tests/pull_request.rs", "std::env::var_os(\"PATH\")"),
     ("ca-cli/tests/pull_review.rs", "std::env::var_os(\"PATH\")"),
+    ("ca-cli/tests/schedules.rs", "std::env::var(\"PATH\")"),
     // Which of a review's words are a secret this process was given: compared with, never kept or said.
     ("ca-cli/src/pull_review/secrets.rs", "std::env::vars_os()"),
     // Tests only: how long a run that died waits before it is started again, which they do not wait for.

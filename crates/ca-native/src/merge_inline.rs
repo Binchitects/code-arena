@@ -2,7 +2,7 @@
 //! between `<<<<<<<`, `|||||||`, `=======` and `>>>>>>>` read as conflicts, the current change green, the incoming
 //! blue and the common ancestor grey, each marker line saying which it is, with marks in the overview ruler. After the
 //! `<<<<<<<` line its CodeLens: Accept Current Change | Accept Incoming Change | Accept Both Changes (| Resolve in
-//! Merge Editor, when the merge editor is there), each one edit undone at once. The Merge Conflict commands accept the
+//! Merge Editor, when the merge editor is there) | Resolve with Agent, each accept one edit undone at once. The Merge Conflict commands accept the
 //! conflict at the caret or all of them, and go to the next or previous one. The file's text is read again (off the
 //! window's thread) 100 ms after an edit; `merge-conflict.decorators.enabled` and `merge-conflict.codeLens.enabled`
 //! turn the colours and the lens off. What every part has (`register`, `take`) is said in `ext.rs`.
@@ -141,6 +141,7 @@ fn entries(editor: bool) -> Vec<(&'static str, Pick)> {
     if editor {
         e.push(("Resolve in Merge Editor", Pick::Editor));
     }
+    e.push((crate::resolve_agent::TITLE, Pick::Agent));
     e
 }
 
@@ -149,6 +150,8 @@ fn entries(editor: bool) -> Vec<(&'static str, Pick)> {
 pub enum Pick {
     Accept(Choice),
     Editor,
+    /// The file's conflicts given to the agent.
+    Agent,
 }
 
 /// Between the lens's entries, VS Code's.
@@ -455,6 +458,11 @@ pub fn follow<V: IntoView + 'static>(ui: Ui, view: V, editor: &Editor, path: &st
                         commands::run(ui, &send, MERGE_EDITOR);
                     }
                 }
+                Pick::Agent => {
+                    if let Some(send) = ui.out.get_untracked() {
+                        crate::resolve_agent::ask(ui, &send, &path);
+                    }
+                }
             }
         })
         .style(|s| s.size_full())
@@ -629,6 +637,7 @@ mod tests {
         assert_eq!(pick_at(&drawn, 3, false), None);
         let with = format!("<<<<<<< HEAD{}", lens_text(true));
         assert_eq!(pick_at(&with, with.find("Resolve").expect("in the lens"), true), Some(Pick::Editor));
+        assert_eq!(pick_at(&with, with.find("Agent").expect("in the lens"), true), Some(Pick::Agent));
     }
 
     #[test]

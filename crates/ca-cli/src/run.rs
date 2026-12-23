@@ -490,6 +490,8 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         // It was not done, which whoever started the run must see.
         return Ok(1);
     }
+    // What a schedule was given (an issue, a script's data) is no word of the prompt, nor of a command in it.
+    let (prompt, outside) = crate::schedules::given::split(prompt);
     // `-p "/NAME words"`: a command or a skill of the project's or yours.
     // (Read once: a run that goes on asks for no skill a second time.)
     let prompt = if prompt.trim_start().starts_with('/') && !goes_on {
@@ -507,6 +509,10 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
     // A session taken up again with its plan not done: the run begins with what is left of it, restated.
     let prompt = match resumed.then(|| resume_note(&p.agent.ctx.plan.get())).flatten() {
         Some(left) => format!("{prompt}\n\n{left}"),
+        None => prompt,
+    };
+    let prompt = match outside {
+        Some(o) => o.enters(&mut p, prompt),
         None => prompt,
     };
     // With Farzan: no run on Arena's models, nothing sent to Arena, until the folder or the session has a project.

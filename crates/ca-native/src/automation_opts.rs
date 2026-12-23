@@ -20,6 +20,8 @@ pub struct Fields {
     pub after: String,
     /// A file the person's own CI writes when a build ends (`ci:FILE`).
     pub ci: String,
+    /// The label of an open issue (`issue:LABEL`).
+    pub issue: String,
     /// Open a draft pull request after a run that succeeded (`success:pr`), through the installed `gh` or `glab`.
     pub pr: bool,
     /// Post each run's summary and answer to a chat in Arena (`always:chat`).
@@ -44,6 +46,7 @@ impl Fields {
                 "git:commit" if !f.commit => f.commit = true,
                 "git:tag" if !f.tag => f.tag = true,
                 "signal" if !f.signal => f.signal = true,
+                i if i.starts_with("issue:") && f.issue.is_empty() => f.issue = i["issue:".len()..].to_string(),
                 _ => match (t.strip_prefix("files:"), t.strip_prefix("after:"), t.strip_prefix("ci:")) {
                     (Some(g), _, _) if f.files.is_empty() => f.files = g.to_string(),
                     (_, Some(n), _) if f.after.is_empty() => f.after = n.to_string(),
@@ -96,6 +99,9 @@ impl Fields {
         }
         if !self.ci.trim().is_empty() {
             v.push(format!("ci:{}", self.ci.trim()));
+        }
+        if !self.issue.trim().is_empty() {
+            v.push(format!("issue:{}", self.issue.trim()));
         }
         v.extend(self.rest_triggers.iter().cloned());
         v
@@ -461,6 +467,10 @@ mod tests {
         assert!(f.rest_triggers.is_empty() && f.rest_actions.is_empty());
         assert_eq!(f.triggers(), ["signal", "ci:.ci/result"]);
         assert_eq!(f.actions(), ["failure:notify", "success:pr", "always:chat"]);
+        // An issue's label is one too; a second one is kept as it stands.
+        let f = Fields::of(&words(&["issue:kind: bug", "issue:other"]), &[]);
+        assert_eq!((f.issue.as_str(), f.rest_triggers.as_slice()), ("kind: bug", &["issue:other".to_string()][..]));
+        assert_eq!(f.triggers(), ["issue:kind: bug", "issue:other"]);
     }
 
     #[test]

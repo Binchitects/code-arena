@@ -122,7 +122,8 @@ deny rules, and your own look at what is asked.
   whatever a plugin says of its own trust. A
   part of such a result read again (`read_result`) is marked too, and so is what a `run_code` program prints once it
   called such a tool. The logs of failed checks that `/pr watch` gives the agent, and what `code-arena review --pr`
-  reads of a request, are marked in the same way.
+  reads of a request, are marked in the same way. So are the issue that a schedule starts from and the data a script
+  passes to one ([schedules.md](schedules.md#issues)).
 - **What is not.** The results of a server with `"trust": true` in your `mcpServers`: it lets the server's tools run
   without asking and gives their text as it is. Your Arena's own tools and Core Intel's count as trusted, though a page
   that Arena's `web_fetch` or `web_search` brings was written by strangers as well.

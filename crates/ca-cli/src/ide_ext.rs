@@ -788,6 +788,7 @@ macro_rules! listed {
             ide_pr_watch,
             ide_problems,
             ide_question,
+            ide_resolve,
             ide_review,
             ide_root,
             ide_sessions,

@@ -104,6 +104,7 @@ mod prose;
 mod providers;
 mod quick_modes;
 mod remote;
+mod resolve_agent;
 mod review;
 mod root_password;
 mod run_debug;

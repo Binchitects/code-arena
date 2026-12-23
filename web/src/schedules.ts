@@ -55,7 +55,7 @@ export type Schedule = {
 
 export const MODES = ["plan", "ask", "auto-edit", "yolo"] as const;
 
-export type TriggerKind = "files" | "commit" | "tag" | "after" | "signal" | "ci";
+export type TriggerKind = "files" | "commit" | "tag" | "after" | "signal" | "ci" | "issue";
 export type TriggerRow = { kind: TriggerKind; arg: string };
 
 export const TRIGGER_KINDS: { kind: TriggerKind; label: string; needs: string | null; hint: string }[] = [
@@ -65,6 +65,7 @@ export const TRIGGER_KINDS: { kind: TriggerKind; label: string; needs: string | 
   { kind: "after", label: "another schedule ends", needs: "schedule", hint: "nightly" },
   { kind: "signal", label: "I signal it", needs: null, hint: "" },
   { kind: "ci", label: "my CI result file changes", needs: "file", hint: ".ci/result" },
+  { kind: "issue", label: "an open issue gets a label (your gh or glab)", needs: "label", hint: "agent" },
 ];
 
 export type ActionKind = "run" | "prompt" | "write" | "notify" | "webhook" | "pr" | "chat";
@@ -162,6 +163,7 @@ export function parseTrigger(text: string): TriggerRow | null {
   if (t.startsWith("files:")) return { kind: "files", arg: t.slice(6) };
   if (t.startsWith("after:")) return { kind: "after", arg: t.slice(6) };
   if (t.startsWith("ci:")) return { kind: "ci", arg: t.slice(3) };
+  if (t.startsWith("issue:")) return { kind: "issue", arg: t.slice(6) };
   return null;
 }
 
@@ -173,6 +175,7 @@ export function triggerText(r: TriggerRow): string {
     case "files": return `files:${r.arg.trim()}`;
     case "after": return `after:${r.arg.trim()}`;
     case "ci": return `ci:${r.arg.trim()}`;
+    case "issue": return `issue:${r.arg.trim()}`;
   }
 }
 

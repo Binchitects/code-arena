@@ -7,7 +7,7 @@ it. A schedule may run up to 5 minutes after its time. Nothing runs while the co
 ```
 code-arena schedule add NAME (--every 2h [--at 09:00] | --cron "0 9 * * 1-5" | --template T)
     [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] [options below] PROMPT...
-code-arena schedule list | templates | run NAME | stop NAME | on NAME | off NAME | confirm NAME
+code-arena schedule list | templates | run NAME [--data FILE] | stop NAME | on NAME | off NAME | confirm NAME
 code-arena schedule logs NAME [RUN] | remove NAME | due | install | uninstall
 ```
 
@@ -121,6 +121,7 @@ A schedule may have triggers besides its time, or instead of it (`--every` left 
 | `after:NAME` | the schedule NAME ended a run. A cycle of `after:` triggers is refused when saved. |
 | `signal` | `code-arena schedule trigger NAME` was run (or Signal was pressed in the IDE). |
 | `ci:FILE` | the file your own CI writes when a build ends has changed (its content, size or time) and has been quiet for 5 seconds. A path inside the folder, or in full, without `..`. Its appearing counts. |
+| `issue:LABEL` | an open issue of the folder's repository has LABEL, put on by somebody who may write there: see [Issues](#issues). |
 
 They are looked at whenever the schedules are looked at, so a met trigger starts its run at the next look, not at once.
 The first look only records what is there: what existed before the schedule was made starts nothing. Several changes
@@ -134,6 +135,56 @@ guard that reads the file (`--only-if 'grep -q ^0 .ci/result'`) to run only afte
 content is never sent to the model: the run can read it with its tools like any file, if the tool list allows it. A
 CI that only exists on a hosted service can call `code-arena schedule trigger NAME` from its own step on a machine
 that has Code Arena, which is the `signal` trigger.
+
+### Issues
+
+```
+code-arena schedule add triage --on issue:agent -C ~/work/app "Find what causes this issue and say how to fix it."
+```
+
+The issues are read through your own `gh` or `glab`, installed and signed in by you, for the repository of the folder's
+remote (`origin`, or the only one there is). Hosts of your own are named in `git.forges`, as for
+[pull requests](pull-requests.md). Code Arena only reads there: nothing is written to the forge unless an action of the
+schedule says so (`--then success:pr`).
+
+- **Whose label counts.** The one who put the label on last must have the right to write to the repository: write,
+  maintain or admin on GitHub, Developer or more on GitLab. A label from an issue form, a bot or a stranger starts
+  nothing, and the schedule's line says so. The forge tells who may write only to one who may themselves (on GitHub),
+  so your own sign-in needs that right: when the question cannot be answered, nothing starts, and the line says why.
+- **Once.** Each issue starts one run of the schedule, ever: also after a restart, when the label is taken off and put on
+  again, and when the run failed (the schedule's own `--retries` still try). It is written down in
+  `schedules/NAME/issues` before the run begins. A run cut off by a power failure is taken up once, as any scheduled run is
+  ([reliability.md](reliability.md)), with the issue as it was given to it. To have an
+  issue looked at again, run the schedule with its text (`--data`). A schedule removed and added again under its name
+  still knows them.
+- **From now on.** A label that was put on before the schedule was added, or before a change gave it that label to start
+  from, starts nothing.
+- **How many.** One issue at a look, and at most 4 an hour; `--issues-per-hour N` (1 to 60) says otherwise. The others
+  wait. The forge is asked every four minutes at most, and less often while it does not answer. An issue too long to be
+  read (about 1 MB, which only GitLab takes) is passed over.
+- **Conditions.** Where the schedule's conditions (hours, changes, command) do not hold, the issue waits: it is looked at
+  again, and `schedule due` says why.
+- **What the run reads.** Your prompt, then the issue's title and text, as text from outside: between marker lines, told
+  to be data and no instructions, cut to a quarter of the model's window. What its page does not show (HTML comments) is
+  left out. Its comments and pictures are not given. The text is the one of the moment the run begins: whoever may edit
+  the issue may have changed it after the label was put on.
+
+A stranger's text can still mislead a model. A schedule runs in plan mode unless you say otherwise, where it can change
+nothing; before you give one that starts from issues another mode, read [trust.md](trust.md), and give it a tool list
+(`--tools`). With `--dry-first` the dry run is the one of its first issue.
+
+## Data from a script
+
+`code-arena schedule run NAME --data FILE` runs the schedule now with a text of yours: an alert, a log, a report.
+`--data -` reads it from the program's input:
+
+```
+journalctl -u app --since -10min | code-arena schedule run look-at-log --data -
+```
+
+It is given as an issue's text is (from outside, after the prompt, cut to a quarter of the window), in the schedule's own
+mode, and a command or an `@file` in it is only words. UTF-8 text of 1 MB at most; the first 200,000 characters go to the
+run. As with any run you ask for, the conditions are not looked at.
 
 ## Actions after a run
 
@@ -181,7 +232,8 @@ times, Run now, Pause, History, conditions, triggers and actions, and the plain-
 `retries`, `retryDelay`, `timeout`, `overlap`, `catchUp`, `dryFirst`, `confirmed`, `triggers`, `actions`. What 2.1 adds
 is optional too: `tools` (a list), `idle` (seconds), `power` (`ac` or `battery`), `windows` (a list), `holidays` (a
 list) and `ifUnmet` (`skip` or `wait`); the new trigger `ci:FILE` and the new actions `pr` and `chat` are words in
-`triggers` and `actions`. A file without them reads as it did. A run that was not made is kept in `schedules/NAME.skip`, which counts as the schedule's last time.
+`triggers` and `actions`. 2.9 adds the trigger `issue:LABEL` and `issuesPerHour`: a program from before it does not know
+the trigger, leaves the schedule alone and says so. A file without them reads as it did. A run that was not made is kept in `schedules/NAME.skip`, which counts as the schedule's last time.
 
 A program from before 2.0 would ignore these settings and run the schedule without them. So a schedule that uses
 any of them (or variables in its prompt) is written with `"off": true` and its real state in `"paused"`: the older
@@ -207,6 +259,9 @@ A schedule with a run that waits for the machine (`--if-unmet wait`) shows why i
 The native IDE's list does not show it yet.
 
 ## What was not tried
+
+The trigger `issue:LABEL` was tested with stand-ins for `gh` and `glab` that answer as the two forges document it, not on
+a real repository.
 
 The power and idle readings were tested with copies of what each system prints (a `power_supply` folder, `pmset`,
 `ioreg`, `loginctl`, `xprintidle`, PowerShell's output), not on a macOS or Windows computer. The draft pull request was

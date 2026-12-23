@@ -2182,6 +2182,9 @@ async fn turn(
     let before = state(p, app, sh, true);
     let mut ctx = Ctx { app: &mut *app, p: &mut *p, side: &mut *side, drv: &mut *drv, sh: &*sh };
     ide_ext::before_turn(&mut ctx, typed.as_deref().unwrap_or(&message)).await;
+    // By the message itself: what was typed is only `/resolve`.
+    let again = how == How::Typed && sent.msg["type"] == "again";
+    crate::ide_resolve::before(&mut ctx, &message, again).await;
     session::begin_message_turn(p, ui, &message).await;
     // A turn while a goal is worked on takes no more steps than its budget left; any other runs until it ends.
     crate::goals::budget_turn(p);
