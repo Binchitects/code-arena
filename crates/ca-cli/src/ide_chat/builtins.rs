@@ -452,6 +452,8 @@ pub async fn commit_turn(ctx: &mut Ctx<'_>, outcome: Option<&ca_agent::TurnOutco
     let dirty = ctx.sh.kept.of::<Dirty>().0.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let (Some(dirty), Some(o)) = (dirty, outcome)
         && !o.wrote.is_empty()
+        // The fix of a watched check is committed by the watch, which asks about the push and not about the commit.
+        && !crate::ide_pr_watch::fixing(ctx.sh)
     {
         let review = ctx.app.settings.bool(&ca_settings::schema::AUTO_COMMIT_REVIEW);
         let cap = Ui::capture();

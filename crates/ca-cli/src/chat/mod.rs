@@ -647,8 +647,10 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         } else {
             line
         };
-        let with_output = shell_output.is_some();
-        let message = match shell_output.take() {
+        // A failed check's log goes alone, so that its turn is known for one: the output waits for their next words.
+        let output = shell_output.take_if(|_| !(carry_on && crate::pr_watch::is_failure(&line)));
+        let with_output = output.is_some();
+        let message = match output {
             Some(s) => format!("{s}\n\n{line}"),
             None => line.clone(),
         };
@@ -783,7 +785,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             s.end_turn_soon();
         }
         // git.autoCommit: the turn's own changes, as commits the model groups.
+        // A watched check's fix is committed by the watch, below.
         if auto_commit
+            && !watch.desk.fixing()
             && let Some(o) = &outcome
             && !o.wrote.is_empty()
         {
@@ -858,10 +862,11 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         if !left.is_empty() {
             first = Some(left.join("\n"));
         } else if !typed.text().is_empty() {
-            ed.set(&typed.text());
+            // After what stood in the prompt, when the turn began by itself.
+            ed.set(&(ed.text() + &typed.text()));
         }
     }
-    watch.desk.stop();
+    watch.leave(ui).await;
     if let Some(j) = &p.agent.ctx.jobs {
         j.stop_all();
     }

@@ -3,6 +3,7 @@
 //! nothing of the person's waits.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -74,6 +75,18 @@ impl Watch {
     /// The message of the turn for a failure, once the session has nothing else to do.
     pub fn next(&mut self, window: &ca_agent::context::Window) -> Option<String> {
         std::mem::take(&mut self.due).then(|| self.desk.hand_over(window)).flatten()
+    }
+
+    /// The chat is left: the watch ends, and a push on its way is given a moment to say how far it came.
+    pub async fn leave(&mut self, ui: Ui) {
+        self.desk.stop();
+        let until = Instant::now() + Duration::from_secs(5);
+        while self.desk.busy() && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        while let Ok(told) = self.told.try_recv() {
+            self.take(told, ui);
+        }
     }
 
     /// A `/pr …` that is the watch's: done, and true.

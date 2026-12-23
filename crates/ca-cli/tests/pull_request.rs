@@ -146,6 +146,14 @@ impl wiremock::Respond for Writes {
             let args = json!({"title": "feat: two and three", "body": "Written-by-the-model."}).to_string();
             json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function",
                 "function": {"name": "pull_request", "arguments": args}}]}, "finish_reason": "tool_calls"}]})
+        } else if last_said(&body).contains("failed: \\\"elsewhere\\\".") {
+            // It leaves the branch, and changes a file there.
+            let run = "git switch -q -c other && echo two > mended.txt";
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "s1", "type": "function",
+                "function": {"name": "run_shell", "arguments": json!({"command": run}).to_string()}},
+                {"index": 1, "id": "s2", "type": "function", "function": {"name": "write_file",
+                "arguments": json!({"path": "other.txt", "content": "two"}).to_string()}}]},
+                "finish_reason": "tool_calls"}]})
         } else if asks_for_the_fix(&body) {
             // It writes a file, and tries to push by itself, which is the person's to allow.
             let call = |index: u32, name: &str, args: Value| {
@@ -166,10 +174,16 @@ impl wiremock::Respond for Writes {
     }
 }
 
+/// The last thing said to the model, as JSON writes it.
+fn last_said(body: &Value) -> String {
+    body["messages"].as_array().and_then(|m| m.last()).map(|m| m["content"].to_string()).unwrap_or_default()
+}
+
 /// Whether the last thing said is a failed check, whose log is given: it is answered with a change of the file.
 fn asks_for_the_fix(body: &Value) -> bool {
-    let last = body["messages"].as_array().and_then(|m| m.last()).map(|m| m["content"].to_string()).unwrap_or_default();
-    last.contains("(Code Arena) A check of pull request #7 failed: test.") && last.contains("| error: two is broken")
+    let last = last_said(body);
+    last.contains("(Code Arena) A check of pull request #7 failed: \\\"test\\\".")
+        && last.contains("| error: two is broken")
 }
 
 fn json(body: &[u8]) -> Value {
@@ -234,7 +248,7 @@ async fn in_the_terminal_a_failed_check_is_fixed_and_the_push_waits_for_a_yes_wh
     let w = World::new().await;
     w.failing();
     let was = w.there();
-    let args: Vec<String> = ["chat", "/pr watch", "--mode", "yolo", "-C"]
+    let args: Vec<String> = ["chat", "!echo by-the-person", "--mode", "yolo", "-C"]
         .iter()
         .map(|s| s.to_string())
         .chain([w.work().display().to_string()])
@@ -244,6 +258,9 @@ async fn in_the_terminal_a_failed_check_is_fixed_and_the_push_waits_for_a_yes_wh
     let mut pty = ca_pty::Pty::spawn_without(program, &args, &w.work(), &w.env(), others, 200, 60).expect("pty");
     let (mut screen, mut keys) = (Screen::of(pty.reader().expect("reader")), pty.writer().expect("writer"));
     let mut types = |line: &str| keys.write_all(line.as_bytes()).and_then(|()| keys.flush()).expect("typed");
+    // What a command of the person's printed is for their next words, not for the turn of the failure.
+    screen.until("by-the-person\r\n");
+    types("/pr watch\r");
     screen.until("What fails is given to the agent, 3 times at most");
     screen.until("Failed: test. The agent looks into it (fix 1 of 3).");
     screen.until("Push the fix to pull request #7?");
@@ -262,6 +279,11 @@ async fn in_the_terminal_a_failed_check_is_fixed_and_the_push_waits_for_a_yes_wh
     screen.shown.clear();
     types("hello\r");
     screen.until("A-word.");
+    let with_theirs = w.model.received_requests().await.expect("kept").iter().any(|r| {
+        let said = json(&r.body)["messages"].as_array().and_then(|m| m.last()).map(|m| m["content"].to_string());
+        said.is_some_and(|s| s.contains("I ran `echo by-the-person` myself") && s.contains("hello"))
+    });
+    assert!(with_theirs, "the output goes with their next words");
     assert_eq!(w.there(), was);
     types("/pr yes\r");
     screen.until("Its checks are watched.");
@@ -275,6 +297,26 @@ async fn in_the_terminal_a_failed_check_is_fixed_and_the_push_waits_for_a_yes_wh
     pty.stop();
     assert!(!screen.shown.contains("s3cret"), "{}", screen.shown);
     w.kept_no_secret();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fix_on_a_branch_that_is_not_the_requests_is_committed_nowhere() {
+    let w = World::new().await;
+    w.failing();
+    let run = json!({"id": 11, "name": "elsewhere", "status": "completed", "conclusion": "failure"});
+    w.gh.answers("/check-runs", &json!({"check_runs": [run]}).to_string());
+    w.trust();
+    let was = w.there();
+    let (_child, url) = ide(&w);
+    let mut one = page(&url).await;
+    until(&mut one, |v| v["type"] == "state").await;
+    say(&mut one, json!({"type": "send", "text": "/pr watch"})).await;
+    let end = until(&mut one, |v| v["type"] == "pr_watch" && v["state"] == "ended").await;
+    let said = end["said"].as_str().unwrap_or_default();
+    assert!(said.contains("feature is not checked out any more"), "{end}");
+    assert_eq!(git_says(&w.work(), &["symbolic-ref", "--short", "HEAD"]), "other");
+    assert_eq!((git_says(&w.work(), &["rev-parse", "HEAD"]), w.there()), (was.clone(), was));
+    assert!(w.work().join("other.txt").is_file(), "what was changed is still there");
 }
 
 #[tokio::test(flavor = "multi_thread")]

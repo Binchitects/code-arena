@@ -238,6 +238,11 @@ impl Push {
         brief(&self.local.head)
     }
 
+    /// The commit that goes, whole.
+    pub fn head(&self) -> &str {
+        &self.local.head
+    }
+
     /// The commit the branch is at there now.
     pub fn from(&self) -> &str {
         &self.from

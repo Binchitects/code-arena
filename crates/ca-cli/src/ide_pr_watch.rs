@@ -38,7 +38,7 @@ impl Area for Here {
 
     /// Another session or folder: its watch ends.
     fn start(sh: &Shared) {
-        desk(sh).left(&sh.session);
+        desk(sh).left(&here(sh));
     }
 
     fn shared(sh: &Shared, m: &Value) -> bool {
@@ -98,6 +98,16 @@ fn desk(sh: &Shared) -> Arc<Desk> {
     sh.kept.of::<Kept>().0.clone()
 }
 
+/// The session and its folder: in another of either, the watch ends.
+fn here(sh: &Shared) -> String {
+    format!("{}\n{}", sh.session, sh.folder)
+}
+
+/// Whether the turn that runs, or has just ended, is the watch's fix, whose changes it commits itself.
+pub fn fixing(sh: &Shared) -> bool {
+    desk(sh).fixing()
+}
+
 pub fn busy(sh: &Shared) -> bool {
     desk(sh).busy()
 }
@@ -148,7 +158,7 @@ fn begin(sh: &Shared, m: &Value) {
         stop: Default::default(),
     };
     let face = Arc::new(Faces { out: sh.out.clone(), sh: sh.clone() });
-    desk(sh).start(place, &sh.session, tries, Pace::default(), face);
+    desk(sh).start(place, &here(sh), tries, Pace::default(), face);
 }
 
 fn answer(sh: &Shared, id: Option<u64>, yes: bool) {
