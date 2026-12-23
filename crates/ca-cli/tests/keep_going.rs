@@ -290,6 +290,104 @@ async fn a_run_that_ends_by_itself_is_not_started_again() {
     }
 }
 
+/// Nobody reads its result any more (`| head`): the run is over, and its task is not done again for that.
+#[tokio::test]
+async fn a_result_nobody_reads_is_no_crash() {
+    let p = Place::new(vec![says("Done."), says("never asked")]).await;
+    let mut child = p.run(&[]).spawn().expect("starts");
+    drop(child.stdout.take());
+    let out = Going(Some(child)).end();
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert_eq!(p.asked().await.len(), 1, "{}", said(&out));
+    assert!(p.records().is_empty());
+}
+
+/// Killed after its work, while its messages wait for an Arena that does not answer: it is over, and said by its parent.
+#[tokio::test]
+async fn a_run_killed_after_its_work_is_not_started_again_and_its_result_is_said() {
+    use wiremock::matchers::method;
+    let p = Place::new(vec![says("All done."), says("never asked")]).await;
+    let arena = MockServer::start().await;
+    let list = ResponseTemplate::new(200).set_body_json(json!([]));
+    Mock::given(method("GET")).respond_with(list).mount(&arena).await;
+    let never = ResponseTemplate::new(200).set_delay(LONG * 4);
+    Mock::given(method("POST")).and(path("/api/code-arena/chats")).respond_with(never).mount(&arena).await;
+    let run = Going(Some(p.run(&[]).env("ARENA_URL", arena.uri()).spawn().expect("starts")));
+    let by = Instant::now() + LONG;
+    let over = || p.records().first().and_then(|d| read(&d.join("state.json"))).is_some_and(|s| !s["result"].is_null());
+    while !over() {
+        assert!(Instant::now() < by, "its result was not written down before the last things it does");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    kill(p.child(1));
+    let out = run.end();
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let v = result(&out);
+    assert_eq!((&v["result"], &v["exit_reason"]), (&json!("All done."), &json!("completed")), "{v}");
+    assert_eq!(p.asked().await.len(), 1, "{}", said(&out));
+    assert!(p.records().is_empty());
+}
+
+/// The timer has none of the terminal's variables: a mode given by one must not become the settings' wider one.
+#[tokio::test]
+async fn the_mode_of_the_terminal_holds_for_a_start_the_timer_makes() {
+    let p = Place::new(vec![HANGS.into(), writes("w1", "a.txt"), says("I could not.")]).await;
+    let settings = json!({"agent.mode": "yolo"});
+    std::fs::write(p.home.path().join("config").join("settings.json"), settings.to_string()).expect("settings");
+    let mut c = p.command();
+    c.env("CODE_ARENA_MODE", "plan").args(["-p", "look around", "--output", "json", "--keep-going", "-C"]);
+    let run = Going(Some(c.arg(p.folder.path()).spawn().expect("starts")));
+    p.until_asked(1).await;
+    machine_down(&p, run).await;
+    let out = Going(Some(p.command().args(["schedule", "due"]).spawn().expect("starts"))).end();
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert_eq!(p.asked().await.len(), 3);
+    assert!(!p.folder.path().join("a.txt").exists(), "plan mode writes nothing");
+}
+
+/// A start still too young to hold its lock when its parent died: what takes the run up waits for it.
+#[tokio::test]
+async fn a_start_that_was_just_beginning_is_waited_for_and_not_doubled() {
+    let p = Place::new(vec![HANGS.into(), says("never asked")]).await;
+    let run = p.start(&[]);
+    p.until_asked(1).await;
+    let dir = p.records().remove(0);
+    machine_down(&p, run).await;
+    let due = p.command().env("CODE_ARENA_KEEP_GOING_PAUSE_MS", "4000").args(["schedule", "due"]).spawn();
+    let due = Going(Some(due.expect("starts")));
+    let log = dir.with_extension("log");
+    let by = Instant::now() + LONG;
+    while !std::fs::read_to_string(&log).is_ok_and(|l| l.contains("started again")) {
+        assert!(Instant::now() < by, "it is not taken up");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The start before it, which this test plays: it takes its lock now, and ends well.
+    let lock = std::fs::OpenOptions::new().read(true).write(true).open(dir.join("child.lock"));
+    let lock = lock.expect("open");
+    let held = hold(lock, &dir.join("child.lock"));
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(read(&dir.join("run.json")).expect("record")["starts"], 1, "a second copy was begun");
+    let mut state = read(&dir.join("state.json")).expect("state");
+    state["ended"] = json!(0);
+    std::fs::write(dir.join("state.json"), state.to_string()).expect("written");
+    drop(held);
+    let out = due.end();
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert_eq!(p.asked().await.len(), 1, "{}", std::fs::read_to_string(&log).unwrap_or_default());
+}
+
+#[cfg(unix)]
+fn hold(f: std::fs::File, _file: &Path) -> impl Drop + use<> {
+    nix::fcntl::Flock::lock(f, nix::fcntl::FlockArg::LockExclusive).map_err(|(_, e)| e).expect("held")
+}
+
+#[cfg(windows)]
+fn hold(f: std::fs::File, file: &Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    drop(f);
+    std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(file).expect("held")
+}
+
 #[tokio::test]
 async fn requests_and_money_are_limited_over_all_starts() {
     // The answer before the kill cost 1.1. The request that hung is counted too: as one of the two requests' steps it
@@ -402,6 +500,25 @@ async fn a_run_whose_parent_died_works_on_alone_and_is_not_doubled() {
     assert!(p.records().is_empty());
 }
 
+/// Its parent gone, a run that ends well leaves nothing behind, and is not said to be started again.
+#[tokio::test]
+async fn a_run_that_ended_without_its_parent_is_not_listed_as_dead() {
+    let p = Place::new(vec![says("never asked")]).await;
+    let run = p.start(&["--max-seconds", "600"]);
+    let out = run.end();
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    // As its folder is when the parent died before it: the record, and the word that it ended.
+    let dir = p.home.path().join("data").join("kept-runs").join("run-20260101-000000000-0");
+    std::fs::create_dir_all(&dir).expect("folder");
+    let asked = json!({"prompt": "x", "folder": p.folder.path(), "output": "json", "resume": "new"});
+    let record = json!({"id": "run-20260101-000000000-0", "asked": asked, "starts": 1});
+    std::fs::write(dir.join("run.json"), record.to_string()).expect("record");
+    std::fs::write(dir.join("state.json"), json!({"start": 1, "ended": 0}).to_string()).expect("state");
+    let list = said(&p.command().args(["schedule", "list"]).output().expect("list"));
+    assert!(!list.contains("run-2026"), "{list}");
+    assert!(!dir.exists(), "what was asked is not kept past the run");
+}
+
 #[tokio::test]
 async fn a_run_somebody_took_up_since_is_let_go() {
     let p = Place::new(vec![HANGS.into(), says("Mine now."), says("never asked")]).await;
@@ -465,12 +582,15 @@ mod signals {
         nix::sys::signal::kill(Pid::from_raw(pid as i32), None).is_ok()
     }
 
-    /// Ctrl+C at a terminal goes to the whole group; a TERM may go to the parent alone. Either ends both.
+    /// Ctrl+C at a terminal goes to the whole group, as Ctrl+\ does; a TERM may go to the parent alone. Each ends both.
     #[tokio::test]
     async fn a_stop_ends_parent_and_run_and_nothing_starts_again() {
-        for (sig, group, code) in
-            [(Signal::SIGINT, true, 130), (Signal::SIGINT, false, 130), (Signal::SIGTERM, false, 143)]
-        {
+        for (sig, group, code) in [
+            (Signal::SIGINT, true, 130),
+            (Signal::SIGINT, false, 130),
+            (Signal::SIGTERM, false, 143),
+            (Signal::SIGQUIT, true, 131),
+        ] {
             let p = Place::new(vec![HANGS.into(), says("never asked")]).await;
             let run = Going(Some(p.run(&[]).process_group(0).spawn().expect("starts")));
             p.until_asked(1).await;
