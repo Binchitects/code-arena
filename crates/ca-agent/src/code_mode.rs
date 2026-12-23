@@ -752,7 +752,7 @@ fn safe_env(
 /// may not take. Only where the plain name says the same: a network share's (`\\?\UNC\`), one of `MAX_PATH` or
 /// longer, and one with a part that a plain name would read otherwise (a device's name, `CON`; one ending in a dot
 /// or a space) are kept as they are. Elsewhere the path itself.
-fn plain(p: PathBuf) -> PathBuf {
+pub(crate) fn plain(p: PathBuf) -> PathBuf {
     #[cfg(windows)]
     if let Some(rest) = p.to_str().and_then(plain_name) {
         return PathBuf::from(rest);
