@@ -303,7 +303,7 @@ pub fn save_on(root: &Path, entries: &[Entry], today: chrono::NaiveDate) -> Vec<
             continue;
         }
         let before = std::fs::metadata(&p.file).map(|m| m.len() as usize).unwrap_or(0);
-        if std::fs::write(&p.file, &p.after).is_err() {
+        if ca_core::durable::write(&p.file, p.after.as_bytes()).is_err() {
             continue;
         }
         total = (total + p.after.len()).saturating_sub(before);
@@ -315,7 +315,7 @@ pub fn save_on(root: &Path, entries: &[Entry], today: chrono::NaiveDate) -> Vec<
         let main = folder.join(project::MAIN);
         let now = std::fs::read_to_string(&main).ok();
         if let Some(index) = crate::typed::refreshed(&folder, now.as_deref(), false) {
-            let _ = std::fs::write(&main, index);
+            let _ = ca_core::durable::write(&main, index.as_bytes());
         }
     }
     kept

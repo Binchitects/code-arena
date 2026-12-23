@@ -550,7 +550,7 @@ fn revert(ws: &ca_workspace::Workspace, diffs: &Diffs, dirty: &[String], session
         _ => return reply(false, Some("changed")),
     }
     let done = match &edit.before {
-        Some(before) => std::fs::write(&real, before.as_bytes()),
+        Some(before) => ca_core::durable::write(&real, before.as_bytes()),
         None => std::fs::remove_file(&real),
     };
     match done {

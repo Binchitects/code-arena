@@ -197,16 +197,11 @@ fn write_soon(kept: &Kept, file: &Path, text: String, why: &'static str) {
     *lock(&kept.of::<Writes>().next) = Some((file.to_path_buf(), text, why));
 }
 
-/// `text` written to a temporary file beside `file` and renamed over it, so a crash mid-write leaves the one before.
-/// The temporary file is this process's own: two IDEs under one data folder never write the same one.
+/// `text` written to a temporary file beside `file`, flushed to the disk and renamed over it, so a crash or a power
+/// cut mid-write leaves the one before. The temporary file is this process's own: two IDEs under one data folder never
+/// write the same one.
 pub fn replace(file: &Path, text: &str) -> Result<(), String> {
-    let dir = file.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = file.with_extension(format!("json.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, file)).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })
+    ca_core::durable::write_private(file, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// The folder's look in hand, read from its file the first time (or when the folder is another). `f` is given the

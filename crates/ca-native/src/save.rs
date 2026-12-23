@@ -643,6 +643,9 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         // Only the answer to this window's own asking, once: another would put older texts over newer typing.
         "backups" if s.waiting.get_untracked() => {
             s.waiting.set(false);
+            for file in m["unreadable"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                toast::warning(ui, &format!("Unsaved changes kept aside cannot be read: {file}"));
+            }
             for it in m["items"].as_array().into_iter().flatten() {
                 let (Some(path), Some(kept)) = (it["path"].as_str(), it["text"].as_str()) else { continue };
                 match ui.tab(path).filter(|t| t.is_file()) {
