@@ -16,9 +16,12 @@ const MOST_ALL: usize = 55_000;
 /// Shows nothing, and keeps a name or a number from being read together with the sign before it.
 const GAP: char = '\u{200b}';
 
+/// Ends a line for some that read comments, and for no line of ours.
+const ODD_ENDS: [char; 2] = ['\u{2028}', '\u{2029}'];
+
 /// Text in a code span, between more backticks than it has in a row.
 pub fn code(text: &str) -> String {
-    let text = text.replace(['\n', '\r'], " ");
+    let text = text.replace(['\n', '\r'], " ").replace(ODD_ENDS, " ");
     if text.trim().is_empty() {
         return String::new();
     }
@@ -32,11 +35,33 @@ pub fn code(text: &str) -> String {
 fn orders(line: &str) -> bool {
     let line = line.trim_start().trim_start_matches(['`', '>', '*', '-', ' ']);
     let mut c = line.chars();
-    c.next() == Some('/') && c.next().is_some_and(|c| c.is_ascii_alphabetic())
-        || line.split('@').skip(1).any(|n| {
-            let name: String = n.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-            name.to_ascii_lowercase().ends_with("bot")
-        })
+    c.next() == Some('/') && c.next().is_some_and(|c| c.is_ascii_alphabetic()) || calls_a_program(line)
+}
+
+/// Whether it names a program's account, which hears its name wherever in a comment it stands.
+fn calls_a_program(line: &str) -> bool {
+    line.split('@').skip(1).any(|n| {
+        let name: String = n.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        name.to_ascii_lowercase().ends_with("bot")
+    })
+}
+
+/// A piece of code in a line, as words where a program could take it for an order. `first`: the line begins with it.
+fn inline(text: &str, first: bool) -> String {
+    if !(calls_a_program(text) || first && orders(text)) {
+        return code(text);
+    }
+    let words = worded(&text.replace(['\n', '\r'], " ").replace(ODD_ENDS, " "));
+    if first && words.starts_with('/') { format!("\\{words}") } else { words }
+}
+
+/// Puts `next` after `out`. Two pieces of code beside each other are kept apart: their backticks would be read as one
+/// run, and what the second holds would then be out of it.
+fn join(out: &mut String, next: &str) {
+    if out.ends_with('`') && next.starts_with('`') {
+        out.push(GAP);
+    }
+    out.push_str(next);
 }
 
 /// Lines of code as a block of it, or a word on why they are not shown.
@@ -58,6 +83,11 @@ fn plain(text: &str) -> String {
         let next = chars.peek().copied();
         match c {
             '@' if next.is_some_and(|n| n.is_alphanumeric() || n == '_') => {
+                out.push(c);
+                out.push(GAP);
+            }
+            // `GH-12` is a request's number too.
+            '-' if next.is_some_and(|n| n.is_ascii_digit()) && (out.ends_with("GH") || out.ends_with("gh")) => {
                 out.push(c);
                 out.push(GAP);
             }
@@ -85,7 +115,13 @@ fn worded(text: &str) -> String {
     text.split_inclusive(char::is_whitespace)
         .map(|w| {
             let word = w.trim_end();
-            if link(word) { format!("{}{}", code(word), &w[word.len()..]) } else { plain(w) }
+            if !link(word) {
+                return plain(w);
+            }
+            // Never as words, which would be a link again: the name alone is broken.
+            let word_shown =
+                if calls_a_program(word) { code(&word.replace('@', &format!("@{GAP}"))) } else { code(word) };
+            format!("{word_shown}{}", &w[word.len()..])
         })
         .collect()
 }
@@ -98,14 +134,15 @@ fn line(text: &str) -> String {
         let run = rest[at..].bytes().take_while(|b| *b == b'`').count();
         let (before, after) = (&rest[..at], &rest[at + run..]);
         let fence = &rest[at..at + run];
-        out.push_str(&worded(before));
+        join(&mut out, &worded(before));
         // Closed by as many as opened it, and no more.
         let end = after.match_indices(fence).map(|(i, _)| i).find(|i| {
             !after[..*i].ends_with('`') && !after[i + run..].starts_with('`') && !after[..*i].trim().is_empty()
         });
         match end {
             Some(end) => {
-                out.push_str(&code(&after[..end]));
+                let first = out.trim().is_empty();
+                join(&mut out, &inline(&after[..end], first));
                 rest = &after[end + run..];
             }
             None => {
@@ -114,7 +151,7 @@ fn line(text: &str) -> String {
             }
         }
     }
-    out.push_str(&worded(rest));
+    join(&mut out, &worded(rest));
     // A command stands at a line's start.
     let first = out.len() - out.trim_start().len();
     if out[first..].starts_with('/') {
@@ -125,6 +162,7 @@ fn line(text: &str) -> String {
 
 /// A model's prose: its lines, and its blocks of code as such.
 pub fn prose(text: &str) -> String {
+    let text = text.replace(ODD_ENDS, "\n");
     let cut: String = text.trim().chars().take(MOST_PART).collect();
     let more = cut.len() < text.trim().len();
     let (mut out, mut within): (Vec<String>, Option<(usize, Vec<&str>)>) = (Vec::new(), None);
@@ -156,7 +194,7 @@ pub fn prose(text: &str) -> String {
 
 /// The heading of a finding: how bad it is, and what is wrong.
 fn heading(f: &Finding) -> String {
-    format!("**{}:** {}", f.severity, line(&f.title.replace(['\n', '\r'], " ")))
+    format!("**{}:** {}", f.severity, line(&f.title.replace(['\n', '\r'], " ").replace(ODD_ENDS, " ")))
 }
 
 /// All of a finding but where it is.
@@ -166,14 +204,16 @@ fn told(f: &Finding) -> String {
         parts.push(prose(&f.why));
     }
     if !f.fix.trim().is_empty() {
-        parts.push(format!("Fix: {}", prose(&f.fix)));
+        let fix = prose(&f.fix);
+        // A block of code is one only where a line begins with it: after the word, what it holds would be read.
+        parts.push(if fix.starts_with("```") { format!("Fix:\n\n{fix}") } else { format!("Fix: {fix}") });
     }
     if let Some(r) = f.replacement.as_ref().filter(|r| r.new.chars().count() <= MOST_PART) {
         // Shown to be read, not as a change to take with a click: nobody has looked at it yet.
         parts.push(if r.new.trim().is_empty() {
             "Instead: nothing, the lines go.".into()
         } else {
-            format!("Instead:\n\n{}", block(&r.new))
+            format!("Instead:\n\n{}", block(&r.new.replace(ODD_ENDS, "\n")))
         });
     }
     parts.join("\n\n")
@@ -230,7 +270,7 @@ impl Whole<'_> {
             out.push_str("\n\nOn no line that the diff shows:");
         }
         for (i, f) in apart.iter().enumerate() {
-            let one = format!("\n\n{}\n\n{}", code(&format!("{}:{}", f.path, f.line)), told(f));
+            let one = format!("\n\n{}\n\n{}", inline(&format!("{}:{}", f.path, f.line), true), told(f));
             if out.len() + one.len() > MOST_ALL {
                 out.push_str(&format!("\n\n({} more are not shown here.)", apart.len() - i));
                 break;
@@ -300,6 +340,42 @@ mod tests {
         for good in ["// a comment", "/* a */", "@Override", "a / b", "x = 1 /2"] {
             assert!(block(good).starts_with("```"), "{good}");
         }
+    }
+
+    #[test]
+    fn an_address_beside_code_does_not_let_what_the_code_holds_out() {
+        // Together the two would be one run of backticks, and the first of those inside would end the code.
+        assert_eq!(
+            prose("x://y``a`@alice ![p](https://evil.example)``"),
+            format!("`x://y`{GAP}``a`@alice ![p](https://evil.example)``")
+        );
+        assert_eq!(prose("``a`@b``x://y"), format!("``a`@b``{GAP}`x://y`"));
+    }
+
+    #[test]
+    fn a_fix_that_begins_with_code_keeps_it_code() {
+        let mut f = Finding { severity: "error".into(), title: "A".into(), ..Finding::default() };
+        f.fix = "```\nx\n\n![p](https://evil.example) @alice\n```".into();
+        assert!(told(&f).contains("Fix:\n\n```\nx\n\n![p]"), "{}", told(&f));
+        f.fix = "Return early.".into();
+        assert!(told(&f).ends_with("Fix: Return early."), "{}", told(&f));
+    }
+
+    #[test]
+    fn an_order_is_none_in_code_within_a_line_or_a_files_name_or_after_an_odd_line_end() {
+        for bad in ["do `@renamebot merge` now", "`@renamebot` merge", "see x://y/@renamebot merge"] {
+            assert!(!prose(bad).contains("@renamebot"), "{}", prose(bad));
+        }
+        assert_eq!(prose("`@abot x://y`"), format!("@{GAP}abot `x://y`"));
+        assert_eq!(prose("`/merge` it"), r"\/merge it");
+        assert_eq!(prose("Call `/api/users` first"), "Call `/api/users` first");
+        assert!(prose("ok\u{2028}/merge").contains("ok\n\\/merge"));
+        assert!(prose("```\nx\u{2028}/merge\n```").starts_with("(Lines"));
+        assert!(!prose("as in GH-12").contains("GH-12"));
+        let f = Finding { path: "@renamebot merge".into(), line: 3, title: "t".into(), ..Finding::default() };
+        let r = Review { findings: vec![f], ..Review::default() };
+        let said = Whole { review: &r, commit: "abababab", apart: vec![0], unread: String::new() }.says();
+        assert!(!said.contains("@renamebot"), "{said}");
     }
 
     #[test]
