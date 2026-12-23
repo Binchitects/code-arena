@@ -32,6 +32,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::app::App;
 use crate::servers::State;
+use crate::session::cut_off;
 use crate::session::{self, Opts, Prepared, Resume};
 use crate::ui::{Capture, Ui};
 use says::{Asks, Says, To};
@@ -459,6 +460,7 @@ async fn ready(start: Start, stop: &mut watch::Receiver<Stop>, reply: Reply) -> 
         unsigned: HashSet::new(),
     };
     s.say_commands();
+    s.say_left();
     let plan = s.p.agent.ctx.plan.get();
     if !plan.is_empty() {
         s.to.plan(&plan);
@@ -495,7 +497,26 @@ impl Session {
                 all.push(one(&k.name, &k.description, &k.argument_hint));
             }
         }
+        if !library.commands.iter().any(|c| c.name == "continue") && self.cut_off() {
+            all.push(one("continue", "Go on with the turn that was cut off", ""));
+        }
         self.to.update(json!({"sessionUpdate": "available_commands_update", "availableCommands": all}));
+    }
+
+    /// Whether the session's last turn is one Code Arena ended during.
+    fn cut_off(&self) -> bool {
+        self.p.store.lock().is_ok_and(|s| cut_off::last_turn_was(&s, &self.p.session))
+    }
+
+    /// A session taken up says that its last turn was cut off, and which commands from before may run still.
+    fn say_left(&self) {
+        if self.cut_off() {
+            self.to.notice(CUT_OFF);
+        }
+        let jobs = self.p.store.lock().map(|s| session::left::jobs_left(&s, &self.p.session)).unwrap_or_default();
+        if let Some(said) = session::left::jobs_words(&jobs) {
+            self.to.notice(&said);
+        }
     }
 
     /// What waited to be said to the person, said.
@@ -571,7 +592,14 @@ impl Session {
         if asked.unseen {
             self.to.notice(&format!("{model} does not see pictures: it is told that there is one."));
         }
-        let message = match self.worded(&asked.words) {
+        let worded = self.worded(&asked.words);
+        // `/continue`, unless the person or the project has a command of that name.
+        let message = if asked.words.trim() == "/continue" && worded.is_err() {
+            if self.cut_off() { Ok(cut_off::words(&self.p).await) } else { Err(cut_off::NONE.to_string()) }
+        } else {
+            worded
+        };
+        let message = match message {
             Ok(m) => m,
             Err(why) => {
                 self.to.words(&why);
@@ -710,6 +738,10 @@ impl Session {
         crate::servers::close(&self.p.servers, Duration::from_secs(2)).await;
     }
 }
+
+/// Said as a session whose last turn was cut off is loaded.
+const CUT_OFF: &str = "The last turn was cut off: Code Arena ended before it did, and calls it made may be half done. \
+                       /continue goes on with it; nothing runs until you ask.";
 
 /// What a `/NAME` that is no command or skill is answered: for one of the terminal's own, where it is done instead.
 fn not_here(line: &str, session: &str) -> String {
