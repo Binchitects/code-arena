@@ -1,0 +1,14 @@
+{
+  "id": "fault-go-runs-3",
+  "kind": "fault",
+  "lang": "go",
+  "instruction": "The tests in runs_test.go fail: there is one fault in runs.go. Find it and fix it. Do not change the tests.",
+  "check": "go test -v ./...",
+  "keep": [
+    "runs_test.go"
+  ],
+  "note": "go/runs:58:26:==>!=",
+  "tests": true,
+  "timeout_s": 600,
+  "max_turns": 30
+}

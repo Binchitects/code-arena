@@ -1,0 +1,16 @@
+[
+ "go/bucket:43:6:<=><",
+ "go/grid:49:56:1>2",
+ "python/inventory:31:40:->+",
+ "python/inventory:42:80:0>1",
+ "python/schedule:10:44:0>1",
+ "python/schedule:32:11:->+",
+ "python/schedule:40:50:1>2",
+ "rust/ledger:41:55:0>1",
+ "rust/ledger:57:59:0>1",
+ "rust/wrap:26:12:>=>>",
+ "typescript/pages:22:13:0>1",
+ "typescript/pages:26:21:1>2",
+ "typescript/query:43:40:>=>>",
+ "typescript/query:43:43:1>2"
+]

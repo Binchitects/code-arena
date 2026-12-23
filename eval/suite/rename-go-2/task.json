@@ -1,0 +1,15 @@
+{
+  "id": "rename-go-2",
+  "kind": "rename",
+  "lang": "go",
+  "instruction": "Rename MatchRoute to Fits wherever it is used in this folder, comments included. mount.go has something of its own by the name MatchRoute: that one keeps its name. The tests already use the new name: do not change them.",
+  "check": "go test -v ./... && ! grep -nw MatchRoute route.go table.go",
+  "keep": [
+    "mount_test.go",
+    "route_test.go"
+  ],
+  "note": "MatchRoute>Fits",
+  "tests": true,
+  "timeout_s": 600,
+  "max_turns": 30
+}

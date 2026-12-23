@@ -1,0 +1,14 @@
+{
+  "id": "second-go",
+  "kind": "second",
+  "lang": "go",
+  "instruction": "Search must find a page by a word with an accent left out: Search(pages, \"cafe\") finds \"Caf\u00e9\". The address of a page stays as it is: Slug(\"Caf\u00e9 Noir\") is \"caf\u00e9-noir\". pages_test.go says so; do not change the tests.",
+  "check": "go test -v ./...",
+  "keep": [
+    "pages_test.go"
+  ],
+  "note": "fold() is shared: dropping accents there changes the addresses",
+  "tests": true,
+  "timeout_s": 600,
+  "max_turns": 30
+}

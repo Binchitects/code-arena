@@ -1,0 +1,14 @@
+{
+  "id": "fault-typescript-query-2",
+  "kind": "fault",
+  "lang": "typescript",
+  "instruction": "The tests in query.test.ts fail: there is one fault in query.ts. Find it and fix it. Do not change the tests.",
+  "check": "node --test --test-reporter=tap *.test.ts",
+  "keep": [
+    "query.test.ts"
+  ],
+  "note": "typescript/query:23:19:===>!==",
+  "tests": true,
+  "timeout_s": 600,
+  "max_turns": 30
+}

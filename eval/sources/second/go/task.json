@@ -1,0 +1,4 @@
+{
+  "instruction": "Search must find a page by a word with an accent left out: Search(pages, \"cafe\") finds \"Café\". The address of a page stays as it is: Slug(\"Café Noir\") is \"café-noir\". pages_test.go says so; do not change the tests.",
+  "note": "fold() is shared: dropping accents there changes the addresses"
+}

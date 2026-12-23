@@ -1,0 +1,14 @@
+{
+  "id": "fault-typescript-pages-1",
+  "kind": "fault",
+  "lang": "typescript",
+  "instruction": "The tests in pages.test.ts fail: there is one fault in pages.ts. Find it and fix it. Do not change the tests.",
+  "check": "node --test --test-reporter=tap *.test.ts",
+  "keep": [
+    "pages.test.ts"
+  ],
+  "note": "typescript/pages:13:25:1>2",
+  "tests": true,
+  "timeout_s": 600,
+  "max_turns": 30
+}

@@ -1,0 +1,4 @@
+{
+  "instruction": "Addresses shown to a person must keep the case they were typed in: shown('  Ann@Example.org ') is 'Ann@Example.org'. Two addresses that differ only in case are still the same person. test_people.py says so; do not change the tests.",
+  "note": "clean() is shared: without lower() there, the look-up breaks"
+}

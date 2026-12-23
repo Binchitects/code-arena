@@ -1,0 +1,14 @@
+{
+  "id": "fault-python-schedule-2",
+  "kind": "fault",
+  "lang": "python",
+  "instruction": "The tests in test_schedule.py fail: there is one fault in schedule.py. Find it and fix it. Do not change the tests.",
+  "check": "python3 -B -m unittest -v",
+  "keep": [
+    "test_schedule.py"
+  ],
+  "note": "python/schedule:40:42:+>-",
+  "tests": true,
+  "timeout_s": 600,
+  "max_turns": 30
+}

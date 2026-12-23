@@ -1,0 +1,14 @@
+{
+  "id": "fault-typescript-queue-2",
+  "kind": "fault",
+  "lang": "typescript",
+  "instruction": "The tests in queue.test.ts fail: there is one fault in queue.ts. Find it and fix it. Do not change the tests.",
+  "check": "node --test --test-reporter=tap *.test.ts",
+  "keep": [
+    "queue.test.ts"
+  ],
+  "note": "typescript/queue:27:11:true>false",
+  "tests": true,
+  "timeout_s": 600,
+  "max_turns": 30
+}

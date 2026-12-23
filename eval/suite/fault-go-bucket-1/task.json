@@ -1,0 +1,14 @@
+{
+  "id": "fault-go-bucket-1",
+  "kind": "fault",
+  "lang": "go",
+  "instruction": "The tests in bucket_test.go fail: there is one fault in bucket.go. Find it and fix it. Do not change the tests.",
+  "check": "go test -v ./...",
+  "keep": [
+    "bucket_test.go"
+  ],
+  "note": "go/bucket:19:11:<><=",
+  "tests": true,
+  "timeout_s": 600,
+  "max_turns": 30
+}
