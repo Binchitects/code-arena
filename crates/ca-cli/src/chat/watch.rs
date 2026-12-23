@@ -2,7 +2,7 @@
 //! waits there while the chat goes on, answered with `/pr yes` or `/pr no`. The agent's turn for a failure begins when
 //! nothing of the person's waits.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -12,6 +12,8 @@ use crate::app::App;
 use crate::pr_watch::eye::Pace;
 use crate::pr_watch::{Desk, Face, USAGE, Words};
 use crate::pull_request::Place;
+use crate::push::teller::{Teller, Waiting};
+use crate::push::{Sender, What};
 use crate::session::Prepared;
 use crate::ui::{self, Ui};
 
@@ -23,21 +25,44 @@ pub(super) enum Told {
     Due,
 }
 
-struct Terminal(mpsc::UnboundedSender<Told>);
+struct Terminal {
+    tx: mpsc::UnboundedSender<Told>,
+    /// Tells a person who is away, as the person had it set when the last turn began.
+    teller: Arc<Teller>,
+    sender: Mutex<Option<Sender>>,
+}
+
+impl Terminal {
+    fn tell(&self, told: Told) {
+        let _ = self.tx.send(told);
+    }
+
+    fn sender(&self) -> Option<Sender> {
+        self.sender.lock().ok().and_then(|s| s.clone())
+    }
+}
 
 impl Face for Terminal {
     fn say(&self, text: &str) {
-        let _ = self.0.send(Told::Say(text.to_string()));
+        self.tell(Told::Say(text.to_string()));
     }
 
     fn asks(&self, words: &str) {
-        let _ = self.0.send(Told::Asks(words.to_string()));
+        self.tell(Told::Asks(words.to_string()));
     }
 
     fn shows(&self, _state: Value) {}
 
     fn due(&self) {
-        let _ = self.0.send(Told::Due);
+        self.tell(Told::Due);
+    }
+
+    fn waits(&self, since: Instant) -> Option<Waiting> {
+        Some(self.teller.waits_since(self.sender(), since))
+    }
+
+    fn unasked(&self, since: Instant) {
+        self.teller.over_since(self.sender(), What::Unfinished, since);
     }
 }
 
@@ -55,9 +80,17 @@ pub(super) fn answers(words: &str) -> bool {
 }
 
 impl Watch {
-    pub fn new() -> Watch {
+    pub fn new(teller: Arc<Teller>) -> Watch {
         let (tx, told) = mpsc::unbounded_channel();
-        Watch { desk: Arc::default(), told, face: Arc::new(Terminal(tx)), due: false }
+        let face = Terminal { tx, teller, sender: Mutex::default() };
+        Watch { desk: Arc::default(), told, face: Arc::new(face), due: false }
+    }
+
+    /// Who sends the notices from now on.
+    pub fn tells(&self, sender: Option<Sender>) {
+        if let Ok(mut s) = self.face.sender.lock() {
+            *s = sender;
+        }
     }
 
     /// One thing it told, said.
@@ -142,7 +175,7 @@ mod tests {
 
     #[test]
     fn what_it_tells_is_said_and_a_failure_waits_for_the_session() {
-        let (cap, mut w) = (Ui::capture(), Watch::new());
+        let (cap, mut w) = (Ui::capture(), Watch::new(Arc::new(Teller::new(Arc::new(|| None), |_| {}))));
         w.face.say("Watching.");
         w.face.asks("Push it?");
         w.face.due();

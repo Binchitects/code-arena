@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -70,6 +71,21 @@ pub(crate) fn job_waits(sh: &Shared) -> Waiting {
     sh.kept.of::<Notices>().teller.waits_by(sender(sh))
 }
 
+/// The settings as they are by now: a watch lasts longer than the turn it began in.
+fn sender_now(sh: &Shared) -> Option<Sender> {
+    Sender::of(&crate::ide_settings::current(sh), &sh.paths.config, sh.workspace.root(), false)
+}
+
+/// The question before a watch's push waits (`ide_pr_watch`), after a turn that began then.
+pub(crate) fn waits_since(sh: &Shared, began: Instant) -> Waiting {
+    sh.kept.of::<Notices>().teller.waits_since(sender_now(sh), began)
+}
+
+/// That turn led to no question: the watch has ended with work left.
+pub(crate) fn unasked(sh: &Shared, began: Instant) {
+    sh.kept.of::<Notices>().teller.over_since(sender_now(sh), What::Unfinished, began);
+}
+
 /// A face's message, as the driver reads it, first. One with no number is the only face there is.
 pub(crate) fn seen(sh: &Shared, face: Option<u64>, m: &Value) {
     let face = face.unwrap_or(0);
@@ -87,6 +103,8 @@ pub(crate) fn seen(sh: &Shared, face: Option<u64>, m: &Value) {
 /// A turn ended. `goes_on`: another begins by itself (a goal's next, what the person sent meanwhile).
 pub(crate) fn ended(sh: &Shared, end: &TurnEnd, goes_on: bool) {
     let what = match (&end.outcome, &end.error) {
+        // A watched check's fix goes on in the question before its push, which tells of itself.
+        _ if crate::ide_pr_watch::offers(sh) => None,
         _ if end.stopped => None,
         (Some(o), _) => Some(What::of_turn(o, &sh.goals.get())),
         (None, Some(_)) => Some(What::Failed),

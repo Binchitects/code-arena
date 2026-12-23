@@ -77,8 +77,14 @@ impl Teller {
 
     /// The same for what waits outside a turn (a job's question), with who sends it.
     pub fn waits_by(&self, sender: Option<Sender>) -> Waiting {
-        let Some(sender) = sender else { return Waiting(None) };
         let began = self.held().began.unwrap_or_else(Instant::now);
+        self.waits_since(sender, began)
+    }
+
+    /// The same for what a run came to that began then and is over by now (the fix of a watched check, whose push is
+    /// asked about).
+    pub fn waits_since(&self, sender: Option<Sender>, began: Instant) -> Waiting {
+        let Some(sender) = sender else { return Waiting(None) };
         let (away, failed, waiting) = (self.away.clone(), self.failed.clone(), self.waiting.clone());
         let mine = waiting.clone();
         if let Ok(mut w) = waiting.lock() {
@@ -120,6 +126,11 @@ impl Teller {
         if let Some((what, took)) = run.goes_on.take() {
             self.over(std::mem::take(&mut *run), what, took);
         }
+    }
+
+    /// A run that began then ended so, outside the turns this knows of.
+    pub fn over_since(&self, sender: Option<Sender>, what: What, began: Instant) {
+        self.over(Run { sender, ..Run::default() }, Some(what), began.elapsed());
     }
 
     fn over(&self, run: Run, what: Option<What>, took: Duration) {

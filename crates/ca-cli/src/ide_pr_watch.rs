@@ -15,6 +15,7 @@
 //! closed with a question open pushes nothing.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -23,6 +24,7 @@ use crate::ide_ext::{Area, Ctx, Rule, Shared, TurnEnd, kind, say, send};
 use crate::pr_watch::eye::Pace;
 use crate::pr_watch::{Desk, Ended, Face, TRIES, USAGE, Words};
 use crate::pull_request::Place;
+use crate::push::teller::Waiting;
 use crate::session::Prepared;
 
 /// This area in the driver.
@@ -108,6 +110,11 @@ pub fn fixing(sh: &Shared) -> bool {
     desk(sh).fixing()
 }
 
+/// Whether the turn that has just ended goes on in the watch's question, which is told of by itself. Asked once a turn.
+pub fn offers(sh: &Shared) -> bool {
+    desk(sh).offers()
+}
+
 pub fn busy(sh: &Shared) -> bool {
     desk(sh).busy()
 }
@@ -133,6 +140,14 @@ impl Face for Faces {
 
     fn due(&self) {
         self.sh.post(json!({"type": "_pr_watch_due"}));
+    }
+
+    fn waits(&self, since: Instant) -> Option<Waiting> {
+        Some(crate::ide_notify::waits_since(&self.sh, since))
+    }
+
+    fn unasked(&self, since: Instant) {
+        crate::ide_notify::unasked(&self.sh, since);
     }
 }
 

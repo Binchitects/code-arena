@@ -49,7 +49,9 @@ Ghostty, foot, rxvt-unicode) is asked to; in any other, and inside tmux or scree
 - When you seem away. The terminal's chat asks the terminal whether it is in front, and counts you as away after two
   minutes with nothing typed; the window, the browser's page and the editor's extension say the same of themselves. Where
   nothing says it (`-p`, a schedule), the notice is sent.
-- Once an event. Several questions waiting together are one. A sub-agent's end is none, and neither is a run you stopped.
+- Once an event. The question of [`/pr watch`](pull-requests.md#watching-its-checks) before a push is told of in place of
+  the end of the turn that made the fix. That a watch ended (all checks passed, no fix left) is said in the chat only.
+  Several questions waiting together are one. A sub-agent's end is none, and neither is a run you stopped.
 - `notify.perHour` (20) at most, all of this computer's Code Arenas together. The rest are left out. The times are counted in
   `notices-sent` beside your settings.
 

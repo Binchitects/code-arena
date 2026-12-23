@@ -19,6 +19,7 @@ mod log;
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,7 @@ use crate::forge::checks::{Seen, State, Trouble};
 use crate::forge::visible;
 use crate::pull_request::push::{Push, Target, Unsent};
 use crate::pull_request::{No, Place};
+use crate::push::teller::Waiting;
 use crate::session::Prepared;
 use eye::{Counts, Eye, Next, Pace, listed, pause};
 
@@ -94,6 +96,13 @@ pub trait Face: Send + Sync {
     fn shows(&self, state: Value);
     /// [`Desk::hand_over`] has a turn for the session, once it is free.
     fn due(&self);
+    /// Its question waits for the person, after a turn that began then: held for as long as it does, so that one who
+    /// is away is told (`push`).
+    fn waits(&self, _since: Instant) -> Option<Waiting> {
+        None
+    }
+    /// The turn that began then led to no question after all: a person who is away is told that the run is over.
+    fn unasked(&self, _since: Instant) {}
 }
 
 /// How the turn that was to fix it ended.
@@ -181,6 +190,11 @@ pub fn is_failure(message: &str) -> bool {
     message.starts_with(BEGINS)
 }
 
+/// A session's message as a person is shown it: a failure without the lines that mark its log, which are the model's.
+pub fn shown(message: &str) -> std::borrow::Cow<'_, str> {
+    if is_failure(message) { untrusted::bare(message) } else { message.into() }
+}
+
 /// Follows the checks of the request's commit until something failed, or there is nothing more to wait for (the last
 /// words). `old` and `after`: the commit that a push has just replaced, and its pipeline. `tell`: the counts, and what
 /// is to be said meanwhile.
@@ -190,11 +204,6 @@ async fn follow(
     (old, after): (Option<String>, u64),
     first: Duration,
     tell: impl Fn(Counts, Option<String>),
-/// A session's message as a person is shown it: a failure without the lines that mark its log, which are the model's.
-pub fn shown(message: &str) -> std::borrow::Cow<'_, str> {
-    if is_failure(message) { untrusted::bare(message) } else { message.into() }
-}
-
 ) -> Result<Failure, String> {
     let mut eye = Eye::new(pace, old);
     let began = Instant::now();
@@ -263,6 +272,8 @@ pub struct Desk {
     st: Mutex<St>,
     /// The rules that keep the agent's turn from pushing by itself, taken away when it ends.
     denied: Mutex<Vec<&'static str>>,
+    /// The turn that has just ended goes on in its question: its end is not told of, the question is.
+    offers: AtomicBool,
 }
 
 #[derive(Default)]
@@ -295,6 +306,8 @@ struct Was {
     dirty: Vec<String>,
     /// The commit that is checked out (empty: git did not say).
     head: String,
+    /// When the turn began (none: a test's).
+    began: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -315,7 +328,8 @@ enum At {
     },
     /// The turn has ended: its changes are committed and read.
     Reading,
-    Question(Failure, Box<Push>),
+    /// With what tells a person who is away of it.
+    Question(Failure, Box<Push>, Option<Waiting>),
     Pushing,
 }
 
@@ -339,6 +353,7 @@ const NOT_BY_ITSELF: &[(&str, &str)] = &[
     ("run_shell(glab mr note*)", "glab mr note"),
     ("run_shell(glab mr update*)", "glab mr update"),
     ("run_shell(glab mr merge*)", "glab mr merge"),
+    ("run_shell(code-arena*review*--post*)", "code-arena review --pr 1 --post"),
 ];
 
 impl Desk {
@@ -353,12 +368,17 @@ impl Desk {
     /// Whether its question waits for an answer.
     pub fn asks(&self) -> bool {
         matches!(self.held().at, At::Question(..))
-    ("run_shell(code-arena*review*--post*)", "code-arena review --pr 1 --post"),
     }
 
     /// Whether the turn that runs, or has just ended, is its fix, whose changes it commits itself.
     pub fn fixing(&self) -> bool {
         matches!(self.held().at, At::Fixing { .. })
+    }
+
+    /// Whether the turn that has just ended goes on in the watch's question, which is what the person is told of. Asked
+    /// once a turn.
+    pub fn offers(&self) -> bool {
+        self.offers.swap(false, Ordering::SeqCst)
     }
 
     /// Where it is, for a face that comes later. None: nothing is watched.
@@ -523,7 +543,8 @@ impl Desk {
             return;
         }
         let head = commits::git(p.agent.ctx.workspace.root(), &["rev-parse", "HEAD"], None).await.unwrap_or_default();
-        let was = Was { dirty: crate::commit::dirty(p).await, head: head.trim().to_string() };
+        let began = Some(Instant::now());
+        let was = Was { dirty: crate::commit::dirty(p).await, head: head.trim().to_string(), began };
         if !self.begins(was) {
             return;
         }
@@ -537,6 +558,9 @@ impl Desk {
                 denied.push(rule);
             }
         }
+        // The log comes with the message and not as a tool's result, which would say it by itself. After the rules: an
+        // "always" from before is refused in this turn, and asks once more in those after it.
+        p.agent.policy.outside_text();
     }
 
     /// The turn it was handed to begins: one try more.
@@ -558,9 +582,6 @@ impl Desk {
         if matches!(st.at, At::Due(_) | At::Given(..))
             && let Some(on) = &st.on
         {
-        // The log comes with the message and not as a tool's result, which would say it by itself. After the rules: an
-        // "always" from before is refused in this turn, and asks once more in those after it.
-        p.agent.policy.outside_text();
             on.face.due();
         }
         let At::Fixing { failure, message: m, was } = &st.at else { return None };
@@ -578,6 +599,7 @@ impl Desk {
         for rule in self.denied.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
             p.agent.policy.rules.forget(rule);
         }
+        self.offers.store(false, Ordering::SeqCst);
         let Some((id, failure, was)) = self.turn_over(message) else { return };
         let wrote = match ended {
             Ended::Done(wrote) => wrote,
@@ -613,12 +635,13 @@ impl Desk {
             });
         }
         let desk = self.clone();
-        self.run(id, async move { desk.offer(id, failure, mine, was.head).await });
+        self.offers.store(true, Ordering::SeqCst);
+        self.run(id, async move { desk.offer(id, failure, mine, was).await });
     }
 
     /// What the turn left is read, and the person asked. `mine`: files it wrote that held changes of theirs, which are
-    /// in no commit. `was`: the commit the turn began at.
-    async fn offer(&self, id: u64, failure: Failure, mine: Vec<String>, was: String) {
+    /// in no commit. `was`: the folder as the turn found it.
+    async fn offer(&self, id: u64, failure: Failure, mine: Vec<String>, was: Was) {
         let Some((place, target, last)) = ({
             let st = self.held();
             st.on.as_ref().filter(|_| st.id == id).and_then(|on| Some((on.place.clone(), on.target.clone()?, on.last)))
@@ -629,17 +652,18 @@ impl Desk {
         let read = tokio::task::spawn_blocking(move || place.commits_for(&target, &head)).await;
         let push = match read.unwrap_or_else(|e| Err(No::Said(format!("It ended unexpectedly: {e}")))) {
             Ok(push) => push,
-            Err(no) => return self.end(id, &format!("Nothing was pushed: {}", no.said())),
+            Err(no) => return self.unasked(id, was.began, &format!("Nothing was pushed: {}", no.said())),
         };
         let theirs = format!("The fix is also in files that held changes of yours: {}", mine.join(", "));
         // Commits of the person's that were here before the turn are no fix of the agent's.
         let (fix, before) = match push {
-            Some(push) if push.head() == was => (None, true),
-            push => (push, !was.is_empty() && was != failure.head),
+            Some(push) if push.head() == was.head => (None, true),
+            push => (push, !was.head.is_empty() && was.head != failure.head),
         };
         let Some(mut push) = fix else {
-            return self.end(
+            return self.unasked(
                 id,
+                was.began,
                 &if mine.is_empty() {
                     let next = if before {
                         "Commits here are not in it yet: push them yourself if they are what it needs, then /pr watch again."
@@ -660,7 +684,7 @@ impl Desk {
         }
         let now = (failure.print, push.print);
         if last == Some(now) {
-            return self.end(id, "The same check fails in the same way and the fix is the same as the last one, so the watch has ended. Nothing more was pushed.");
+            return self.unasked(id, was.began, "The same check fails in the same way and the fix is the same as the last one, so the watch has ended. Nothing more was pushed.");
         }
         self.change(id, |st| {
             if let Some(on) = &mut st.on {
@@ -668,9 +692,23 @@ impl Desk {
                 on.face
                     .asks(&format!("{}\n\n/pr yes pushes it, /pr no leaves it here and ends the watch.", push.words()));
             }
-            st.at = At::Question(failure, Box::new(push));
+            let since = was.began.unwrap_or_else(Instant::now);
+            let told = st.on.as_ref().and_then(|on| on.face.waits(since));
+            st.at = At::Question(failure, Box::new(push), told);
             true
         });
+    }
+
+    /// Its last words after a turn that led to no question, whose end nobody was told of yet.
+    fn unasked(&self, id: u64, began: Option<Instant>, said: &str) {
+        let face = {
+            let st = self.held();
+            st.on.as_ref().filter(|_| st.id == id).map(|on| on.face.clone())
+        };
+        self.end(id, said);
+        if let (Some(face), Some(began)) = (face, began) {
+            face.unasked(began);
+        }
     }
 
     /// The person's answer to its question. `which`: the watch a card is of (none: it was typed). Whether it waited
@@ -682,7 +720,9 @@ impl Desk {
             return false;
         }
         let Some(place) = st.on.as_ref().map(|on| on.place.clone()) else { return false };
-        let At::Question(failure, push) = std::mem::replace(&mut st.at, At::Pushing) else { return false };
+        let At::Question(failure, push, told) = std::mem::replace(&mut st.at, At::Pushing) else { return false };
+        // They answered: nothing waits for them any more.
+        drop(told);
         if !yes {
             drop(st);
             self.end(id, &format!("Not pushed: the fix is here as {}. The watch has ended.", push.commit()));
@@ -725,7 +765,8 @@ impl Desk {
                                 "{said}\n/pr yes tries the push again, /pr no leaves the fix here and ends the watch."
                             ));
                         }
-                        st.at = At::Question(failure, push);
+                        let told = st.on.as_ref().and_then(|on| on.face.waits(Instant::now()));
+                        st.at = At::Question(failure, push, told);
                         true
                     });
                     if !asked {
@@ -814,7 +855,7 @@ impl St {
                 format!("{name}: the agent looks into {} (fix {} of {}).", failure.named(), on.tried, on.tries)
             }
             At::Reading => format!("{name}: reading what the agent changed."),
-            At::Question(_, push) => format!("{name}: the fix {} waits for your yes.", push.commit()),
+            At::Question(_, push, _) => format!("{name}: the fix {} waits for your yes.", push.commit()),
             At::Pushing => format!("{name}: the fix is being pushed."),
         }
     }
@@ -827,7 +868,7 @@ impl St {
             At::Finding => "finding",
             At::Waiting => "waiting",
             At::Due(_) | At::Given(..) | At::Fixing { .. } | At::Reading => "fixing",
-            At::Question(_, push) => {
+            At::Question(_, push, _) => {
                 v["proposal"] = push.card();
                 "question"
             }

@@ -539,7 +539,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     // Commands typed while a turn ran: they run when it ends, in order.
     let mut after_turn: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     // The watch of a pull request's checks, and what it says meanwhile.
-    let mut watch = watch::Watch::new();
+    let mut watch = watch::Watch::new(teller.clone());
 
     loop {
         watch.desk.left(&p.session);
@@ -738,7 +738,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         crate::goals::budget_turn(&mut p);
         let started = Instant::now();
         let place = p.agent.ctx.workspace.cwd().to_path_buf();
-        teller.begins(crate::push::Sender::of(&app.settings, &app.paths.config, &place, true));
+        let sender = crate::push::Sender::of(&app.settings, &app.paths.config, &place, true);
+        watch.tells(sender.clone());
+        teller.begins(sender);
         let mut progress = Progress::new(ui, true);
         progress.show_thinking = true;
         progress.plan = vec![p.agent.ctx.plan.clone()];
@@ -917,7 +919,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             }
         }
         // The run is over when nothing carries it on: a goal's next turn, or a line the person sent meanwhile.
+        // A watched check's fix goes on in the question before its push, which tells of itself.
         let how = match (&outcome, stopped) {
+            _ if watch.desk.offers() => None,
             (Some(o), _) => Some(What::of_turn(o, &p.goals.get())),
             (None, stopped) => (!stopped).then_some(What::Failed),
         };

@@ -80,7 +80,7 @@ an open chat: the terminal, the window, the page and the editor extension.
    `/commit`, what you had staged is not staged any more afterwards; nothing of it is lost from the files.
 4. You are asked before the push, in every mode: the remote, the branch, the pull request, the commits and the files.
    Answer with the card, or type `/pr yes` or `/pr no`. The question holds nothing up: the chat goes on, and it waits as
-   long as you like.
+   long as you like. With notices set you are told that it waits when you are away ([notices.md](notices.md)).
 5. On a yes exactly the commit you were shown is pushed, never by force, and only when the pull request is still open and
    its branch has not moved. When the push cannot be made for now, you are asked again. Then its checks are followed.
 
