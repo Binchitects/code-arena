@@ -45,12 +45,9 @@ installed version, also while it is running. Then it prints the next command. On
   signed), checked against its `SHA256SUMS` only.
 - `CODE_ARENA_INSTALL_DIR` picks another folder; `CODE_ARENA_STATIC=1` takes the Linux `-static` build anyway.
 
-On Debian, Ubuntu, Fedora and RHEL you can also take the `.deb` or `.rpm` from the
-[releases page](https://github.com/Binchitects/code-arena/releases) (`sudo apt install ./FILE.deb` or
-`sudo dnf install ./FILE.rpm`; install a newer file the same way, as there is no repository to update from). With Rust:
-`cargo install --git https://github.com/Binchitects/code-arena --locked ca-cli`.
-
-No package manager or package repository has Code Arena yet; [docs/install.md](docs/install.md) says which are planned.
+With a package manager: apt (Debian, Ubuntu) and dnf (Fedora, RHEL) have a signed repository with every release from
+2.1.0 on; the two commands that add it are in [docs/install.md](docs/install.md), and `apt upgrade` or `dnf upgrade`
+keep it current from then on. With Rust: `cargo install --git https://github.com/Binchitects/code-arena --locked ca-cli`.
 
 A program installed from a package is updated by the package (`code-arena update` refuses and names a command);
 `code-arena version` says how yours was installed.
