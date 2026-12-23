@@ -29,7 +29,8 @@ said at the start and left out):
   project's, so no rule of theirs lifts what the file denies. A rule that allows, said in a session
   (`/permissions allow`), is refused; one that denies is taken. An "always" said to a question is not a rule and
   stays the person's.
-- `tools.sandbox`, `tools.sandboxNetwork`, `tools.sandboxWritable`, `tools.codeSafe`: the sandbox's settings.
+- `tools.sandbox`, `tools.sandboxNetwork`, `tools.sandboxHosts`, `tools.sandboxWritable`, `tools.codeSafe`: the
+  sandbox's settings.
 - `tools.hideSecrets`: whether secrets in what tools give are hidden (below).
 - `mcp.allowedServers`: the names of the MCP servers that may start (the person's own, a plugin's, the Context7
   preset). The key being there is the list: `[]` allows none. Arena's and Core Intel's own tools are not in it.
@@ -101,6 +102,69 @@ What it does not cover:
 
 A deny rule keeps a mistake from happening; it does not hold back a program that means to get past it. The boundary is
 the sandbox (`tools.sandbox`): what a command cannot reach or write there, it cannot whatever its line says.
+
+## The hosts commands may reach
+
+`tools.sandboxHosts` lists the only hosts the agent's commands reach, on Linux and macOS, as part of the sandbox. Empty
+(the default) there is no such limit, as before.
+
+```json
+{ "tools.sandboxHosts": ["github.com", "*.githubusercontent.com", "registry.npmjs.org", "registry.example.com:8443"] }
+```
+
+- `example.com` is that name alone; `*.example.com` every name under it, at any depth, and not `example.com` itself.
+  Without a port an entry stands for ports 80 and 443; `example.com:8443` for that port only.
+- An address (`10.1.2.3`) or a network (`10.1.0.0/16`) stands for itself. A listed **name** that leads to a private,
+  loopback, link-local or reserved address, or to an address of this computer's own, is refused unless that address is
+  listed too, also when the resolver's answer changes later. `localhost:3000` lists a service of this computer.
+- `none` as the only entry lets no host through. An entry that does not read is said at the start and lets nothing through.
+- A project's settings may only take away: what holds is what both lists allow, or the project's alone where you have
+  none. A change of the project's file widens nothing in a session that runs. An administrator can lock the list.
+- `tools.sandboxNetwork: false` still means no network at all, whatever is listed.
+
+**How it works.** A command has no network but a small proxy inside Code Arena, for HTTP and `CONNECT` (HTTPS). The
+usual variables (`HTTP_PROXY`, `HTTPS_PROXY` and the like) name it. It decides by the host's name before anything is
+looked up, resolves the name itself and connects only to an address it checked; each redirect is a new request. It does
+not read what is encrypted. git over HTTPS and package managers that follow those variables work through it. A program
+that does not follow them gets no network: ssh (so `git@…` addresses), `ping`, DNS lookups, most database clients, and Maven and Gradle
+until you give them a proxy in their own settings.
+
+**A refusal** names the host in the command's result. In a chat you are then asked, once for each host, whether commands
+may reach it for the rest of the session; the model neither asks nor answers this. The command has ended by then, so
+nothing waits for you. In `-p`, in `yolo`, in background tasks and where nobody answers in 5 minutes, it stays refused.
+
+**Where it cannot be held to**, it is not pretended: with your list set and no sandbox to be had (bubblewrap is missing
+or too old, `tools.sandbox` is `off`), the session does not start and says why. A list that only a project sets does not stop you: with no
+sandbox you are told that there is no such limit, and where only the list cannot be kept its commands get no network. **On Windows** the setting has no
+effect: the session says so, and commands ask as before.
+
+What is closed, and tried by the tests on Linux: a direct connection (IPv4, IPv6, UDP), DNS, the services of this
+computer's own loopback, Unix sockets bound at a path when the command starts (Docker's, a database's) and all of the host's `/run`
+(the system bus, its resolver), abstract Unix sockets, a virtual machine's socket to its host, raw and Bluetooth sockets,
+io_uring, the kernel's key service (which can have the host look a name up), descriptors left open, and `/proc`.
+
+What it does not cover:
+
+- **What a listed host does with what it is sent.** A host where anyone may put files, comments or packages (`github.com`,
+  `*.github.io`, a package registry, a cloud's storage) is a way out. So are other sites served from the same machines
+  as a listed one: the proxy sees the name in the request for a tunnel, not the one inside it. `*.example.com` also lets
+  a command look up any name under it, which its owner's name servers see.
+- Only commands: `run_shell`, jobs, and full runs of `run_code`. A command you allow to run as root is outside the
+  sandbox. The browser, `web_fetch`, MCP servers, your hooks, a program you debug, tasks you start and another coding agent used as an app are not
+  held to the list. Language servers and formatters have no network at all.
+- Unix sockets bound outside `/run` and `/tmp` **after** a command started, those a container bound in a folder the command sees, and
+  network folders mounted on this computer (NFS, SMB, sshfs): a command reads and writes those as files.
+- Files. What a command writes in the project or a cache and something outside the sandbox later runs has the network that has.
+- A connection already open when the list is made narrower stays open.
+- This computer's own proxy: with `HTTPS_PROXY` set for Code Arena, commands' connections still go out directly. Where
+  only that proxy leads out, they fail, and the error says so.
+- A server a command starts is on the sandbox's own loopback on Linux: other commands, you and the browser do not reach it.
+  On macOS a command cannot listen at all.
+- **macOS** has not been tried against attacks yet. Its profile leaves the proxy's port and a few system services and
+  denies the rest (the resolver, Unix sockets, opening an address in the browser, the certificate service), so programs
+  that check certificates through the system, such as those written in Go, may fail there. It starts from allowing
+  everything else, as the sandbox's profile does. Another program on the Mac can use the proxy's port while a session runs.
+- 32-bit programs have no sockets at all. On processors other than x86-64 and ARM64 the list cannot be held to.
 
 ## Text from outside
 

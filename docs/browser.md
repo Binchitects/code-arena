@@ -99,7 +99,8 @@ through `browser_snapshot`, `browser_eval` and the console.
 Start it with `run_shell` in the background (`npm run dev`), then `browser_open` with no url: the newest local
 address the command printed (`http://localhost:5173/`, its colours taken out) is opened once it listens. With
 `tools.sandboxNetwork` off the commands have no network, so a server they start cannot be reached from the browser:
-`browser_open` says so.
+`browser_open` says so. The same holds on Linux while `tools.sandboxHosts` lists the hosts commands may reach (see
+[trust](trust.md#the-hosts-commands-may-reach)).
 
 ## The Browser view
 
