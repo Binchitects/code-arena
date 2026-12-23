@@ -358,6 +358,7 @@ class Run:
                 self._session, self._model = event.session or None, event.model or None
                 if event.format is not None and event.format > FORMAT:
                     self.stop()
+                    self._close()
                     raise UnknownFormat(
                         f"this Code Arena writes format {event.format} and this file reads {FORMAT}: take the "
                         "code_arena.py of its version. The run was stopped"
