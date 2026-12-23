@@ -322,8 +322,14 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     if let Some(k) = &kept {
         k.ended_with(&code).await;
     }
-    let what = code.as_ref().map_or(Some(crate::push::What::Failed), |c| crate::push::What::of_exit(*c));
-    let took = began.elapsed();
+    let what = match (&code, &kept) {
+        // Its parent starts it again, and tells of it once when that comes to nothing.
+        (Err(_), Some(k)) if k.may_yet() => None,
+        (Err(_), _) => Some(crate::push::What::Failed),
+        (Ok(c), _) => crate::push::What::of_exit(*c),
+    };
+    // A run that is kept going is one run, however often it was started.
+    let took = began.elapsed() + kept.as_ref().map_or_else(Default::default, |k| k.ran_before());
     // Ctrl+C no longer ends the program by itself once a run listened for it.
     let mut asked = stop_signals().ok();
     let stop = async {
