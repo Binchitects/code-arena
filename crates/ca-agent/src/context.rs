@@ -1314,6 +1314,13 @@ mod tests {
     }
 
     #[test]
+    fn a_reads_lines_are_known_whatever_is_said_after_them() {
+        for after in ["", "tag k7fd", "… 40 more lines: read on with offset 3.\ntag k7fd"] {
+            assert_eq!(read_span(&format!("     1\ta\n     2\tb\n{after}")), Some((1, 2)), "{after}");
+        }
+    }
+
+    #[test]
     fn the_lists_of_every_summary_before_go_on() {
         // A session taken up again reads one note with the summary of earlier turns, then of a turn's steps.
         let earlier = "a\n\n<read-files>\nfirst.rs\n</read-files>\n\n## The steps after it\nb\n\n<read-files>\nsecond.rs\n</read-files>\n<modified-files>\nthird.rs\n</modified-files>";

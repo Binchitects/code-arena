@@ -655,11 +655,18 @@ mod tests {
         assert!(t.ends_with("\na c\n"));
         // The other way: the file has the keyboard's.
         assert_eq!(apply("say \"hi\" - now\n", "“hi” — now", "\"ho\"").expect("found").0, "say \"ho\"\n");
-        match locate("it’s\nit’s\n", "it's", "x") {
-            Err(Miss::Many { count: 2, lines, ignoring: Some(w) }) => {
-                assert_eq!((lines, w.as_str()), (vec![1, 2], "typographic quotes, dashes or spaces"));
+        for (text, old) in [
+            ("it’s\nit’s\n", "it's"),
+            ("“a”\n“a”\n", "\"a\""),
+            ("a – b\na — b\n", "a - b"),
+            ("a\u{a0}b\na\u{202f}b\n", "a b"),
+        ] {
+            match locate(text, old, "x") {
+                Err(Miss::Many { count: 2, lines, ignoring: Some(w) }) => {
+                    assert_eq!((lines, w.as_str()), (vec![1, 2], "typographic quotes, dashes or spaces"));
+                }
+                r => panic!("{old}: {r:?}"),
             }
-            r => panic!("{r:?}"),
         }
     }
 

@@ -38,6 +38,7 @@ Each part must be in the file once, whole lines, in that order, at most 200 line
 
 - a part is not there, is there more than once, or comes before the one it should follow;
 - the lines left out were not shown to the model by a read, or that read was cleared from its context;
+- one of them holds what looks like a secret, which is hidden from the model;
 - the file has a line of `…` of its own among them, or `new_string` has one.
 
 The question before the edit, the hooks and an editor's diff show the lines written out, where they can be told.
@@ -102,7 +103,7 @@ After two refusals for one file in a turn, the error says to use `old_string`.
 
 **What you are asked.** The lines are looked up before anyone is asked: the question in the terminal, the window and an
 editor (ACP), and the hooks, get the old text of the lines as `old_string` beside `at`. After a yes the edit is made only
-in that same text.
+in that same text. The terminal shows the first 24 changed lines and how many more there are.
 
 ## Limits
 

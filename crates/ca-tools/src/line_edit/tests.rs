@@ -441,6 +441,13 @@ async fn lines_left_out_are_written_out_for_the_question_and_only_where_they_wer
     file(&d, &ctx, FIVE).await;
     let o = EditFile.run(args.clone(), &ctx).await;
     assert_eq!(o.text, "Edited a.rs (lines 1-1; … stood for lines 2-3).");
+    // A secret among them was hidden from the model: it is told so, and the question does not hold it.
+    let text = format!("line one\nlet key = \"{}\";\nline four\nline five\n", token());
+    file(&d, &ctx, &text).await;
+    assert_eq!(EditFile.placed(args.clone(), &ctx).expect("as it is"), args);
+    let o = EditFile.run(args.clone(), &ctx).await;
+    assert!(o.is_error && o.text.contains("line 2 too, which holds what looks like a secret"), "{}", o.text);
+    assert!(!o.text.contains(&token()) && now(&d) == text);
     // Only the ends were read.
     ctx.reads.clear();
     std::fs::write(d.path().join("a.rs"), FIVE).expect("write");

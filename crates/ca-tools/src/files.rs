@@ -822,6 +822,16 @@ pub(crate) async fn write_edit(
 
 /// Why an edit whose `…` stands for lines the model was not shown is refused.
 pub(crate) fn unseen(ctx: &Context, real: &Path, text: &str, f: &Found) -> Option<String> {
+    if f.omitted.is_empty() {
+        return None;
+    }
+    // A hidden secret was not shown either: it is not taken away unseen, nor written out for the question.
+    let secrets = if ctx.secrets.on() { crate::secrets::lines_with(text) } else { vec![] };
+    if let Some((s, _)) = f.omitted.iter().find_map(|(a, b)| secrets.iter().find(|(s, e)| s <= b && e >= a)) {
+        return Some(format!(
+            "… stands for line {s} too, which holds what looks like a secret: leave that line out of the edit. Nothing was changed."
+        ));
+    }
     let (a, b) = f.omitted.iter().find(|l| !ctx.reads.has_shown(real, text, **l))?;
     Some(format!(
         "… stands for lines {a}-{b}, and you were not shown all of them: read_file them first (offset {a}, limit {}). Nothing was changed.",
