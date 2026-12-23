@@ -21,6 +21,9 @@ impl Respond for Model {
         let said = last["content"].as_str().unwrap_or_default();
         let ev = if last["role"] == "tool" {
             json!({"choices": [{"delta": {"content": "It says hi."}, "finish_reason": "stop"}]})
+        } else if said.contains("make b.txt") {
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c2", "function": {
+                "name": "write_file", "arguments": "{\"path\":\"b.txt\",\"content\":\"new\"}"}}]}, "finish_reason": "tool_calls"}]})
         } else if said.contains("read a.txt") {
             json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {
                 "name": "read_file", "arguments": "{\"path\":\"a.txt\"}"}}]}, "finish_reason": "tool_calls"}]})
@@ -60,6 +63,7 @@ async fn story(mut client: Command) -> Value {
     let o = tokio::task::spawn_blocking(move || client.output()).await.expect("joined").expect("the client runs");
     let said = String::from_utf8_lossy(&o.stdout).into_owned();
     assert!(o.status.success(), "{said}\n{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(std::fs::read_to_string(folder.path().join("b.txt")).ok().as_deref(), Some("new"), "{said}");
     serde_json::from_str(said.trim()).expect("one object")
 }
 
@@ -73,6 +77,9 @@ fn holds(v: &Value) {
     assert_eq!(v["first"], json!(["completed", 0, "It says hi."]), "{v}");
     assert_eq!(v["second"], json!(["completed", 0, "Turn 2."]), "the session goes on: {v}");
     assert_eq!(v["same"], json!(true), "{v}");
+    assert_eq!(v["asks"], json!(["needs_decision", 3, "write_file b.txt"]), "{v}");
+    assert_eq!(v["allowed"], json!(["completed", 0]), "the call that was allowed once runs: {v}");
+    assert_eq!(v["all"], json!(["completed", 0, "Turn 1."]), "the program takes the options: {v}");
     assert_eq!(v["stopped"], json!(["stopped", 143]), "{v}");
 }
 
@@ -83,7 +90,7 @@ async fn the_python_client_follows_a_session_of_the_program_and_stops_a_run() {
         return;
     }
     let code = r#"
-import json, sys, threading
+import json, tempfile
 import code_arena as c
 kinds = {c.Start: "start", c.Text: "text", c.ToolStart: "tool_start", c.ToolEnd: "tool_end", c.StepEnd: "step_end"}
 talk = c.Session(mode="plan")
@@ -91,6 +98,12 @@ run = talk.start("read a.txt")
 events = list(run)
 first = run.wait()
 second = talk.start("and again").wait()
+asks = c.start("make b.txt", mode="ask")
+asks = asks.wait()
+call = asks.needs_decision[0]
+allowed = c.start("make b.txt", mode="ask", resume=asks.session, allow_once=call).wait()
+every = c.start("hello", folder=".", add_dirs=[tempfile.gettempdir()], mode="plan", model="qwen", thinking="off",
+    only_tools=["read_file", "grep"], max_turns=5, max_seconds=100).wait()
 halt = talk.start("wait")
 next(iter(halt))
 halt.stop()
@@ -99,7 +112,9 @@ print(json.dumps({
     "kinds": [kinds.get(type(e), "other") for e in events], "format": events[0].format,
     "tool": next(e.name + " " + e.subject for e in events if isinstance(e, c.ToolEnd)),
     "first": [first.exit_reason, first.code, first.result], "second": [second.exit_reason, second.code, second.result],
-    "same": first.session == second.session == talk.id, "stopped": [last.exit_reason, last.code]}))
+    "same": first.session == second.session == talk.id, "stopped": [last.exit_reason, last.code],
+    "asks": [asks.exit_reason, asks.code, call.tool + " " + call.subject], "allowed": [allowed.exit_reason, allowed.code],
+    "all": [every.exit_reason, every.code, every.result]}))
 "#;
     let mut c = Command::new("python3");
     c.args(["-B", "-c", code]).env("PYTHONPATH", sdk("python"));
@@ -118,13 +133,18 @@ async fn the_typescript_client_follows_a_session_of_the_program_and_stops_a_run(
         return;
     }
     let code = r#"
-const { Session } = await import(process.env.CLIENT);
+const { Session, start } = await import(process.env.CLIENT);
 const talk = new Session({ mode: "plan" });
 const run = talk.start("read a.txt");
 const events = [];
 for await (const e of run) events.push(e);
 const first = await run.end();
 const second = await talk.start("and again").end();
+const asks = await start("make b.txt", { mode: "ask" }).end();
+const call = asks.needsDecision[0];
+const allowed = await start("make b.txt", { mode: "ask", resume: asks.session, allowOnce: call }).end();
+const every = await start("hello", { folder: ".", addDirs: [process.env.CODE_ARENA_HOME], mode: "plan", model: "qwen",
+  thinking: "off", onlyTools: ["read_file", "grep"], maxTurns: 5, maxSeconds: 100 }).end();
 const halt = talk.start("wait");
 for await (const _ of halt) break;
 await halt.stop();
@@ -134,6 +154,8 @@ console.log(JSON.stringify({
   kinds: events.map((e) => e.type), format: events[0].format, tool: `${tool.name} ${tool.subject}`,
   first: [first.exitReason, first.code, first.result], second: [second.exitReason, second.code, second.result],
   same: first.session === second.session && talk.id === first.session, stopped: [last.exitReason, last.code],
+  asks: [asks.exitReason, asks.code, `${call.tool} ${call.subject}`], allowed: [allowed.exitReason, allowed.code],
+  all: [every.exitReason, every.code, every.result],
 }));
 "#;
     let mut c = Command::new("node");

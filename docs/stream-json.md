@@ -22,8 +22,9 @@ Two small clients that read it are in [`sdk/`](../sdk/README.md), for TypeScript
 - Each line is one JSON object in UTF-8 that ends with a line feed. `type` says its kind. The order of the fields in it
   says nothing.
 - **Pass over what you do not know**: a line whose `type` is new to you, a field that is new, and a line that is not JSON.
-- `start` comes first and `result` comes last, once each. A run that fails before its session begins (not signed in, a
-  folder that is not there) has no `start`, and its `result` has `session` null.
+- `start` comes first and `result` comes last, once each. A run that ends before its work begins (not signed in, a
+  folder that is not there, a prompt that is `/pr`, which must ask) has no `start`, and the `session` of its `result` is
+  most often null.
 - A run that is stopped from outside (Ctrl+C, a signal) says **no** `result`: its exit code is 128 and the signal's
   number. A command given wrongly says nothing on the standard output at all, and exits with 2. So wait for the end of
   the process too, not for `result` alone.
@@ -107,12 +108,12 @@ How the run ended: the last line. `--output json` prints this object alone, with
 | `is_error` | Whether the run failed. A run that ended at a limit, or with work left, did not fail: read `exit_reason` |
 | `exit_reason` | Why it ended: see [below](#how-a-run-ends) |
 | `session` | The session's id. Null where the run failed before it began, and where `--max-seconds` ended it: the one of `start` holds then |
-| `model` | The model. Null where `session` is |
+| `model` | The model. Null where the run ended before its work began, and where `session` is |
 | `needs_decision` | The calls that were not run because this run could not ask: a list of `{"tool", "subject", "title"}`. `--resume ID --allow-once "TOOL SUBJECT"` lets one of them run |
 | `unfinished` | With `unfinished` and `blocked`: what was left, or what blocks it, in words. Else null |
 | `usage` | `{"input_tokens", "cached_tokens", "output_tokens"}`: the tokens of the run's last turn |
 | `duration_ms` | How long the run took, in milliseconds. Null where it failed before its session began |
-| `steps` | How many requests went to the model. Null where that is not known (as for `session`) |
+| `steps` | How many requests went to the model. After an error, those of the turns before it. Null where that is not known (as for `model`) |
 | `tool_calls` | How many tool calls ran. Null as `steps` is |
 | `cost` | What the run cost, a number. Only where every model it asked has a price ([costs.md](costs.md)) |
 | `currency` | The currency of `cost`. Only with it |
