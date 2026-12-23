@@ -96,7 +96,10 @@ pub fn proofs(before: &ca_tools::plan::Plan, now: &ca_tools::plan::Plan, wrote: 
 fn as_named(line: &str, what: &str, code: Option<i64>) -> Option<Judged> {
     let (said, what) = (normal(line), normal(what));
     let bare = said.strip_prefix("cd ").and_then(|r| r.split_once(" && ")).map(|(_, c)| c);
-    (!what.is_empty() && (said == what || bare == Some(what.as_str()))).then(|| match code {
+    if what.is_empty() || (said != what && bare != Some(what.as_str())) {
+        return None;
+    }
+    Some(match code {
         Some(0) => Judged::Passed,
         Some(126 | 127 | 9009) => Judged::Unknown,
         _ => Judged::Failed,
