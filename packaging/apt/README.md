@@ -15,8 +15,11 @@ refuses it. Serve `apt/` over https (GitHub Pages, say: `https://binchitects.git
 
 ## The user's commands (once the repository is published and signed)
 
-    sudo install -d -m 0755 /etc/apt/keyrings
-    curl -fsSL https://binchitects.github.io/code-arena/apt/code-arena-archive-keyring.asc | sudo tee /etc/apt/keyrings/code-arena.asc >/dev/null
+It is not published: do not give these to anyone before its address answers. The first line stops the others if the key
+cannot be fetched, so that no source is left behind with an empty key.
+
+    curl -fsSL https://binchitects.github.io/code-arena/apt/code-arena-archive-keyring.asc -o code-arena.asc &&
+    sudo install -D -m 0644 code-arena.asc /etc/apt/keyrings/code-arena.asc &&
     echo "deb [signed-by=/etc/apt/keyrings/code-arena.asc] https://binchitects.github.io/code-arena/apt stable main" | sudo tee /etc/apt/sources.list.d/code-arena.list
     sudo apt update
     sudo apt install code-arena

@@ -15,9 +15,9 @@ in `dist/` with `rpmbuild`; where `rpmbuild` is not installed it only checks the
     gpg --detach-sign --armor repo/x86_64/repodata/repomd.xml    # likewise aarch64 (repo_gpgcheck=1)
     gpg --export --armor KEYID > repo/code-arena.asc
 
-Serve `repo/` over https (GitHub Pages, for one). Users:
+Serve `repo/` over https (GitHub Pages, for one). It is not published yet. Once it is, users run:
 
-    sudo curl -fsSL -o /etc/yum.repos.d/code-arena.repo https://binchitects.github.io/code-arena/rpm/code-arena.repo
+    sudo curl -fsSL -o /etc/yum.repos.d/code-arena.repo https://binchitects.github.io/code-arena/rpm/code-arena.repo &&
     sudo dnf install code-arena
 
 `code-arena.repo` here is that file (the rendered one is in the release's packaging archive). Without a signing key,
