@@ -390,10 +390,15 @@ pub fn speed_tip(u: &Usage) -> Option<String> {
     chars.next().map(|c| c.to_uppercase().chain(chars).collect())
 }
 
-/// The footer's tooltip: where the time went, the speed, then the tokens exactly.
+/// The footer's tooltip: where the time went, the speed, the tokens exactly, then the cost, whose end a narrow chat
+/// cuts off the footer itself.
 pub fn footer_tip(u: &Usage) -> String {
     let tokens = (u.prompt + u.completion > 0).then(|| usage_tip(u));
-    time_tip(u).into_iter().chain(speed_tip(u)).chain(tokens).collect::<Vec<_>>().join("\n")
+    let money = u.cost.map(|c| {
+        let part = if u.cost_approx { " (some of it is an estimate)" } else { "" };
+        format!("Cost {}{part}", cost(c, &u.currency.label(), u.cost_approx))
+    });
+    time_tip(u).into_iter().chain(speed_tip(u)).chain(tokens).chain(money).collect::<Vec<_>>().join("\n")
 }
 
 /// A cost with its currency: "$0.012", "$1.25", "0.012 EUR", "~$0.000125" (`~`: some of it is an estimate). A sign goes
@@ -822,6 +827,8 @@ mod tests {
         let kept = serde_json::json!({"cost": 0.5, "currency": "EUR", "cost_approx": true});
         assert_eq!(footer_line("", &Usage::from_json(&kept).expect("usage")), "~0.500 EUR");
         assert_eq!(footer_tip(&none), "");
+        let kept = Usage::from_json(&kept).expect("usage");
+        assert_eq!(footer_tip(&kept), "Cost ~0.500 EUR (some of it is an estimate)");
     }
 
     #[test]
