@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.6.0 (2026-12-23)
+
+- `/pr watch` follows the checks of a pull request and has the agent fix what fails, with a question before every push;
+  see the program's changelog.
+
 ## 2.5.0 (2026-12-23)
 
 - Pull requests from the chat, "Needs sign-in" for your own MCP servers, a second model for parts of the work and a review

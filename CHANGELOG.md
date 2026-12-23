@@ -15,6 +15,78 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v2.6.0 (2026-12-23)
+
+### :rocket: Epics and highlights
+
+- **It works on while you are away.** `/pr watch` follows the checks of your pull request and has the agent fix what
+  fails, and a notice tells you when it needs you. You are asked before every push.
+
+### :sparkles: New features & Enhancements
+
+- **`/pr watch [N]`** in an open chat (terminal, window, page, editor extension) follows the checks of the branch's open
+  pull request or merge request through your own `gh` or `glab`. When a check fails, the agent gets the part of its log
+  that matters, fixes it and commits the fix on your computer. You are asked before every push, in every mode, and
+  exactly the commit you were shown is pushed, never by force. It makes 3 fixes at most unless you say another number (1
+  to 10). Waiting costs no model request. It ends, and says why, when all checks pass, when the tries are used up, when
+  the request is merged or closed, when the agent changes nothing, when no project is picked for the session, on `/pr
+  no` and on `/pr stop`. See docs/pull-requests.md.
+- **`code-arena review --pr N`** reviews a pull request (GitLab: a merge request) through your own `gh` or `glab` and
+  prints what it finds. Nothing of the request is checked out or run, and the reviewer has only tools that read this
+  folder. `--json` prints one object. With `--post` the review goes up: on GitHub as one review with comments on the
+  lines, on GitLab as a note and a thread for each line. A second run changes the review you put up before. It is held
+  back when it seems to hold a secret, or when the request has new commits or is no longer open. See
+  docs/review-requests.md.
+- **Notices.** Code Arena can tell you when a run waits for you, ends or fails while you do something else:
+  `notify.push` in your own settings pushes to an ntfy-style server, `notify.desktop` shows a notice on the desktop from
+  the terminal's chat. Both are off until you set them. A notice has what happened, the folder's name and the time it
+  took, nothing else. It is sent after runs of at least `notify.afterSeconds` (60), only when you seem away where that
+  can be known, and at most `notify.perHour` (20) an hour for all Code Arenas on the computer. `-p` runs and schedules
+  push once, when they end. The question of `/pr watch` before a push is told of too.
+- `code-arena notify test` sends one notice and says what came of it; `code-arena notify token` keeps your server's
+  token in the system's keyring. See docs/notices.md.
+- **Text from outside is marked.** Web pages, browser pages, the results and errors of MCP servers you did not mark with
+  `"trust": true`, the logs of failed checks and the requests that are reviewed reach the model between two marker lines
+  that the text cannot write itself, and the model is told that it is data, not instructions. You see results, and
+  sessions exported as Markdown or HTML, without these lines. This lowers the odds that a model follows such text; it
+  does not rule it out. See docs/trust.md.
+- The window shows a bubble while the question of `/pr watch` waits.
+
+### :bug: Bugs fixed
+
+- On Windows, a desktop notice whose words had a typographic quote could run part of them as a script.
+- Searching a folder no longer follows a link that leads into git's own folder.
+
+### :boom: Breaking changes & Deprecations
+
+- **An older "always" asks once more.** Once text from outside came into a session, an "always" you said before it asks
+  again for commands that reach the network or write outside the workspace, and for tools that change something
+  elsewhere (MCP servers, your Arena agents, virtual machines). Say "always" again and it holds. Yolo asks nothing more,
+  and runs where nobody can be asked go on as before. A question left unanswered for 5 minutes leaves the call not run,
+  and the agent goes on without it.
+- `"trust": true` on an MCP server now also means that its results are not marked. A plugin cannot say this of its own
+  server.
+- A file type that an MCP server names is repeated only when it is written as one.
+- While `/pr watch` has a fix made, the agent's own `git push`, its writing through `gh` or `glab` (their `api` command
+  too) and `code-arena review --post` are refused wherever they would run without asking, whatever would let them: the
+  mode, a rule, an "always" or a hook. A push from inside a script or by a server's tool is not seen.
+- The push address has to be https and is never shown, and a project cannot set it. An address on this machine or its
+  network is refused unless you name that one host in `privateHost`. A token written out in the settings file is
+  refused.
+
+### Not in this release
+
+- Marking the output of shell commands, project files, MCP tool descriptions and Arena's own web results; seeing that a
+  script or a build uses the network by itself.
+- Answering review comments; a lock between two Code Arenas that watch the same request; watching in a `-p` run or a
+  schedule (it says that it needs an open chat); keeping the watch after the chat is closed; a notice when a watch ends
+  by itself.
+- A ready-made GitHub action or GitLab job for the review.
+- Notices for sessions run by another editor over ACP.
+- `/pr watch` and `review --pr` were tested with stand-in programs, not against a real GitHub or GitLab. The notices
+  were tested with a stand-in server, not with a real push server, keyring or desktop. None of this was run on macOS or
+  Windows.
+
 ## v2.5.0 (2026-12-23)
 
 ### :rocket: Epics and highlights
