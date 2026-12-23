@@ -70,6 +70,10 @@ Sections used:
   uncommitted.
 - On the page, the answers to a plan that an earlier session left stay in sight in a narrow column.
 
+- Code Arena connects to Core Intel at the address your Arena publishes, instead of guessing `core-intel.DOMAIN`. An
+  address you set yourself still wins, one outside your Arena's own host is ignored, and `code-arena doctor` shows which
+  is used.
+
 ### :package: Packages
 
 - Installing now adds what an editor's installer adds: the .deb and .rpm put Code Arena in the applications menu with its
