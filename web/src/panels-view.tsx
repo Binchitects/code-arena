@@ -9,7 +9,7 @@ import { type Goal, ask, listen, projectGate, send, session, setDetail, setItems
 import { toHost } from "./host";
 import { costWords } from "./answer";
 import { panel, pageKey, setPanel } from "./panel-store";
-import { EVERY, type GoalForm, actionOf, blankGoal, goalButtons, goalMessage, heldRequest, loopLine, loopMessage, sessionGroups, sessionTitle, type SessionRow } from "./panels";
+import { EVERY, type GoalForm, actionOf, blankGoal, goalButtons, goalMessage, heldRequest, loopLine, loopMessage, sessionGroups, sessionState, sessionTitle, type SessionRow } from "./panels";
 import { produce } from "solid-js/store";
 
 const MARK: Record<string, string> = { done: "✓", doing: "◐", blocked: "✗", todo: "○" };
@@ -481,7 +481,7 @@ function SessionsPanel() {
                   <li>
                     <button type="button" class="session" disabled={busy() || s.current} aria-current={s.current ? "true" : undefined} onClick={() => send({ type: "session_resume", id: s.id })}>
                       <span>{sessionTitle(s)}</span>
-                      <span class="muted">{s.current ? "this one" : `${s.messages} message${s.messages === 1 ? "" : "s"}`}{s.unsent ? " · not all in Arena yet" : ""}</span>
+                      <span class="muted">{s.current ? "this one" : `${s.messages} message${s.messages === 1 ? "" : "s"}`}{s.unsent ? " · not all in Arena yet" : ""}{sessionState(s) ? ` · ${sessionState(s)}` : ""}</span>
                     </button>
                   </li>
                 )}

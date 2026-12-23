@@ -5,9 +5,10 @@
 //! One of the IDE's areas: `ide_ext` says how an area joins the driver (its messages and their turn rules, its
 //! fields in `state` and `tasks`, its part around a turn).
 //!
-//! - `sessions` -> `sessions{items: [{id, title, updated, days, messages, chat, unsent, current}]}`: answered
+//! - `sessions` -> `sessions{items: [{id, title, updated, days, messages, chat, unsent, current, state}]}`: answered
 //!   while a turn runs too, read off the driver's loop. `chat`: kept with a chat in Arena; `unsent`: Arena does not
-//!   have all of it yet. The session worked in is there even before it has a message.
+//!   have all of it yet; `state`: `working`, `waiting` (for the person), `idle` or `interrupted`, as `overview` tells it.
+//!   The session worked in is there even before it has a message.
 //! - `session_search{words}` -> `session_found{words, items: [{id, seq, text}]}`: messages of the folder's
 //!   sessions that hold every word.
 //! - `session_new`, `session_resume{id}`, `session_fork{id?, before_q?}`: between turns only (refused while one
@@ -21,6 +22,7 @@ use serde_json::{Value, json};
 
 use crate::ide_ext::{Area, Ctx, Rule, Sent, Shared, send};
 use crate::ide_files::Side;
+use crate::overview::Running;
 use crate::session::{self, Opts, Resume};
 
 mod arena;
@@ -72,11 +74,12 @@ impl Area for Here {
             return true;
         }
         let (store, folder, current, out) = (sh.store.clone(), sh.folder.clone(), sh.session.clone(), sh.out.clone());
-        let m = m.clone();
+        let (m, data) = (m.clone(), sh.paths.data.clone());
         tokio::task::spawn_blocking(move || {
+            let running = Running::read(&data);
             let Ok(store) = store.lock() else { return };
             let reply = if crate::ide_ext::kind(&m) == "sessions" {
-                json!({"type": "sessions", "items": items(&store, &folder, &current, today())})
+                json!({"type": "sessions", "items": items(&store, &folder, &current, today(), &running)})
             } else {
                 let words = m["words"].as_str().unwrap_or("");
                 json!({"type": "session_found", "words": words, "items": found(&store, &folder, words)})
@@ -252,7 +255,7 @@ fn day_of(ms: i64) -> i64 {
 }
 
 /// The folder's sessions as the list shows them, newest first; the one worked in first when it has no message yet.
-fn items(store: &ca_session::Store, folder: &str, current: &str, today: i64) -> Vec<Value> {
+fn items(store: &ca_session::Store, folder: &str, current: &str, today: i64, running: &Running) -> Vec<Value> {
     let list = store.list(folder, MOST).unwrap_or_default();
     let mut out = Vec::with_capacity(list.len() + 1);
     if !list.iter().any(|s| s.id == current) {
@@ -266,10 +269,11 @@ fn items(store: &ca_session::Store, folder: &str, current: &str, today: i64) -> 
         let chat = link.chat.is_some() && !link.off;
         let unsent = chat && store.unsent(&s.id, 1).is_ok_and(|u| !u.is_empty());
         let (up, down) = store.rating_counts(&s.id).unwrap_or_default();
+        let state = running.row(store, s.clone()).map_or("idle", |r| r.state.name());
         out.push(json!({
             "id": s.id, "title": s.title, "updated": s.updated, "days": (today - day_of(s.updated)).max(0),
             "messages": s.messages, "chat": chat, "unsent": unsent, "current": s.id == current,
-            "up": up, "down": down, "imported": origins.contains_key(&s.id),
+            "up": up, "down": down, "imported": origins.contains_key(&s.id), "state": state,
         }));
     }
     out
@@ -354,7 +358,7 @@ mod tests {
         s.append(&b, &Message::user("second words"), true).expect("u");
         let elsewhere = s.create("/x", "m", "ask").expect("x");
         s.append(&elsewhere, &Message::user("other folder"), true).expect("u");
-        let list = items(&s, "/w", &a, today());
+        let list = items(&s, "/w", &a, today(), &Running::default());
         let ids: Vec<&str> = list.iter().map(|i| i["id"].as_str().unwrap_or("")).collect();
         assert_eq!(ids, [b.as_str(), a.as_str()]);
         assert_eq!((list[0]["current"].clone(), list[1]["current"].clone()), (json!(false), json!(true)));
@@ -365,7 +369,7 @@ mod tests {
         );
         // A new session, nothing said in it yet, is there first.
         let fresh = s.create("/w", "m", "ask").expect("new");
-        let list = items(&s, "/w", &fresh, today());
+        let list = items(&s, "/w", &fresh, today(), &Running::default());
         assert_eq!(
             (list.len(), list[0]["id"].as_str(), list[0]["current"].clone()),
             (3, Some(fresh.as_str()), json!(true))
@@ -379,7 +383,7 @@ mod tests {
         let a = s.create("/w", "m", "ask").expect("a");
         s.append(&a, &Message::user("kept"), true).expect("u");
         s.link_chat(&a, "chat-1").expect("link");
-        let list = items(&s, "/w", &a, today());
+        let list = items(&s, "/w", &a, today(), &Running::default());
         assert_eq!((list[0]["chat"].clone(), list[0]["unsent"].clone()), (json!(true), json!(true)));
     }
 
@@ -395,7 +399,7 @@ mod tests {
         s.set_rating(&a, 1, Some(&json!({"up": true}))).expect("rate");
         s.set_rating(&a, 3, Some(&json!({"up": true}))).expect("rate");
         s.set_rating(&a, 5, Some(&json!({"up": false, "reason": "wrong"}))).expect("rate");
-        let list = items(&s, "/w", &a, today());
+        let list = items(&s, "/w", &a, today(), &Running::default());
         assert_eq!((list[0]["up"].clone(), list[0]["down"].clone()), (json!(2), json!(1)));
     }
 

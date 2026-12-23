@@ -137,7 +137,7 @@ export function dayGroup(days: number): { id: string; label: string } {
   return { id: "4", label: "Older" };
 }
 
-export type SessionRow = { id: string; title: string; days: number; messages: number; chat?: boolean; unsent?: boolean; current?: boolean };
+export type SessionRow = { id: string; title: string; days: number; messages: number; chat?: boolean; unsent?: boolean; current?: boolean; state?: string };
 
 /** The sessions as the driver listed them, in groups of days (the driver's order inside each). */
 export function sessionGroups(items: SessionRow[]): { id: string; label: string; items: SessionRow[] }[] {
@@ -149,6 +149,13 @@ export function sessionGroups(items: SessionRow[]): { id: string; label: string;
     into.items.push(s);
   }
   return out.sort((a, b) => Number(a.id) - Number(b.id));
+}
+
+/** What a session does where that is worth saying: idle, or a driver that does not say, is nothing. */
+export function sessionState(s: { state?: string }): string {
+  if (s.state === "working") return "working";
+  if (s.state === "waiting") return "waiting for you";
+  return s.state === "interrupted" ? "interrupted" : "";
 }
 
 /** A session's title, or its short name when it has none. */

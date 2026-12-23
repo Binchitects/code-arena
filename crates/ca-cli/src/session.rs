@@ -1580,6 +1580,10 @@ impl Hold {
     pub fn take(store: &Arc<Mutex<Store>>, session: &str) -> Hold {
         if let Ok(s) = store.lock() {
             let _ = s.hold(session, Some(&holder()));
+            // For the list of all sessions: what it does is said by this process from now on.
+            if let Some(file) = s.file() {
+                ca_session::live::open(&ca_session::live::folder(&file), session);
+            }
         }
         HOLDS.lock().unwrap_or_else(|e| e.into_inner()).push((session.to_string(), store.clone()));
         Hold { store: store.clone(), session: session.to_string() }
@@ -1595,8 +1599,11 @@ impl Drop for Hold {
             }
             !held.iter().any(|(s, _)| *s == self.session)
         };
-        if last && let Ok(s) = self.store.lock() {
-            let _ = s.let_go(&self.session, &holder());
+        if last {
+            ca_session::live::close(&self.session);
+            if let Ok(s) = self.store.lock() {
+                let _ = s.let_go(&self.session, &holder());
+            }
         }
     }
 }
@@ -1604,6 +1611,7 @@ impl Drop for Hold {
 /// The process is about to end by a signal, where nothing is dropped: it lets go of every session it holds (a store
 /// in use elsewhere at that moment is passed over).
 pub fn let_go_all() {
+    ca_session::live::close_all();
     let held = std::mem::take(&mut *HOLDS.lock().unwrap_or_else(|e| e.into_inner()));
     for (session, store) in held {
         if let Ok(s) = store.try_lock() {
@@ -1754,6 +1762,7 @@ pub(crate) fn open_turn(store: &Store, session: &str) -> Option<i64> {
 /// hook blocked the next request before it was kept) or that never was (taken in from Arena) is left as it is.
 /// The request's place when it was open (none: this turn kept no request).
 pub fn end_turn(store: &Store, session: &str, ended: Ended<'_>) -> Option<i64> {
+    ca_session::live::working(session, false);
     let request = open_turn(store, session)?;
     let mut fields = serde_json::Map::new();
     let (word, error) = match ended {
@@ -1825,6 +1834,7 @@ impl Recorder for StoreRecorder {
                 // A request is open until its turn says how it ended (`end_turn`).
                 if begins_turn {
                     mark_turn(&s, &self.session, seq, &json!(OPEN));
+                    ca_session::live::working(&self.session, true);
                 }
                 drop(s);
                 if let Some(sync) = &self.sync {

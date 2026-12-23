@@ -420,7 +420,7 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-fn folder_key(dir: &str) -> String {
+pub(crate) fn folder_key(dir: &str) -> String {
     std::fs::canonicalize(dir).map_or_else(|_| dir.to_string(), |p| p.display().to_string())
 }
 

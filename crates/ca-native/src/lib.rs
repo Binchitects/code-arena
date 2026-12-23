@@ -113,6 +113,7 @@ mod search;
 mod security_review;
 mod sessions;
 mod sessions_arena;
+mod sessions_overview;
 mod settings;
 mod skills_view;
 mod snippets;

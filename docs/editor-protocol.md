@@ -311,6 +311,19 @@ the next start.
 `legacy_scan` asks how many wait now (reply `legacy_found{count, said}`). The `sessions` items gain `imported`, true for a
 session brought over. A client that knows none of it shows no offer.
 
+## What each session does
+
+Optional, additive (`docs/sessions.md`). Each item of `sessions` gains `state`: `working`, `waiting` (it asked the person
+something), `idle` or `interrupted` (its last turn was cut off). A client shows a state it does not know as none.
+
+- `sessions_all{words?, state?, limit?}` is answered with `sessions_all{words, state, items, more, all}`, newest first: the
+  sessions whose title or folder holds every word, in that state. An item has `id`, `title`, `folder`, `model`, `state`,
+  `updated`, `age` (in words), `messages`, `turns`, `resume` (the command that takes it up in a terminal), `current`, and
+  where they are known `since`, `open{pid, face}` and `cost{words, by, approx, partial}`. The window is answered with every
+  folder's (`all: true`); a page and an editor's client with those of the folder they are on (`all: false`).
+- `session_window{id}` opens a session in a window of its own and is answered with `session_window{id, error?}`. A page and
+  an editor's client are refused.
+
 ## Safety
 
 - Standard output carries the protocol and nothing else; the key in the hello is held in memory and kept out of the log

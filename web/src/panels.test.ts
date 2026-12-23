@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { EVERY, actionOf, blankGoal, dayGroup, goalButtons, goalMessage, heldRequest, loopLine, loopMessage, sessionGroups, sessionTitle } from "./panels.ts";
+import { EVERY, actionOf, blankGoal, dayGroup, goalButtons, goalMessage, heldRequest, loopLine, loopMessage, sessionGroups, sessionState, sessionTitle } from "./panels.ts";
 
 test("every view the driver opens has a place", () => {
   const a = (open: string, extra: object = {}, editor = false) => actionOf({ type: "ui_action", open, ...extra }, "me", editor);
@@ -97,6 +97,8 @@ test("sessions are grouped by the days since they were worked in", () => {
   assert.deepEqual(g.map((x) => [x.label, x.items.map((i) => i.id)]), [["Today", ["b", "c"]], ["Older", ["a"]]]);
   assert.equal(sessionTitle({ id: "abcdefghij", title: "  " }), "Session abcdefgh");
   assert.equal(sessionTitle({ id: "x", title: "Fix it" }), "Fix it");
+  // What each does is said only where it is worth saying; a driver from before says nothing.
+  assert.deepEqual(["working", "waiting", "interrupted", "idle", undefined].map((state) => sessionState({ state })), ["working", "waiting for you", "interrupted", "", ""]);
 });
 
 test("while a project is held, every request that starts model work is held with the gate's words", () => {

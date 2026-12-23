@@ -88,7 +88,9 @@ impl Teller {
     /// The same for what a run came to that began then and is over by now (the fix of a watched check, whose push is
     /// asked about).
     pub fn waits_since(&self, sender: Option<Sender>, began: Instant) -> Waiting {
-        let Some(sender) = sender else { return Waiting(None) };
+        // The list of all sessions says it waits, whether or not a notice is sent.
+        let asks = ca_session::live::asks();
+        let Some(sender) = sender else { return Waiting(None, asks) };
         let (away, failed, waiting) = (self.away.clone(), self.failed.clone(), self.waiting.clone());
         let mine = waiting.clone();
         if let Ok(mut w) = waiting.lock() {
@@ -108,7 +110,7 @@ impl Teller {
                 tell(&sender, What::Waits, began.elapsed(), &failed);
             }
         });
-        Waiting(Some((task, waiting)))
+        Waiting(Some((task, waiting)), asks)
     }
 
     /// A turn ended. `goes_on`: the session carries on by itself, so the run is not over. `what` is none for one the person
@@ -160,7 +162,11 @@ fn tell(sender: &Sender, what: What, took: Duration, failed: &Arc<Mutex<Option<T
 }
 
 /// Something that waits for the person: once it is let go, nothing more is told of it.
-pub struct Waiting(Option<(tokio::task::JoinHandle<()>, Arc<Mutex<Asked>>)>);
+pub struct Waiting(
+    Option<(tokio::task::JoinHandle<()>, Arc<Mutex<Asked>>)>,
+    #[allow(dead_code)] // Held for its end.
+    ca_session::live::Asking,
+);
 
 impl Drop for Waiting {
     fn drop(&mut self) {

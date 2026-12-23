@@ -103,7 +103,9 @@ test("a refusal for want of a project holds, and a projects reply with a current
 test("lists are read with what is missing left out, never thrown on", () => {
   const m = new ViewModel();
   m.apply(face({ type: "sessions", items: [{ id: "a", title: "T", days: 0, messages: 2, current: true }, { title: "no id" }, 5, null] }));
-  assert.deepEqual(m.sessions.map((s) => [s.id, s.title, s.current]), [["a", "T", true]]);
+  assert.deepEqual(m.sessions.map((s) => [s.id, s.title, s.current, s.doing]), [["a", "T", true, ""]]);
+  m.apply(face({ type: "sessions", items: [{ id: "a", state: "waiting" }, { id: "b", state: "idle" }, { id: "c", state: "of a later version" }] }));
+  assert.deepEqual(m.sessions.map((s) => s.doing), ["waiting for you", "", ""]);
   m.apply(face({ type: "tools", groups: [{ id: "g", functions: ["a", 3, "b"], on: true }, {}] }));
   assert.deepEqual(m.tools[0].functions, ["a", "b"]);
   m.apply(face({ type: "servers", items: [{ name: "x", state: "weird" }] }));

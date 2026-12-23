@@ -4,9 +4,12 @@
 
 use std::path::{Path, PathBuf};
 
+mod across;
 pub mod legacy;
+pub mod live;
 mod spill;
 mod undo;
+pub use across::{Cost, Standing};
 pub use spill::{SpillPolicy, SpillReport};
 pub use undo::{ACCEPTED, APART, Undo, UndoBefore, UndoChange, UndoCopy, UndoGiven, UndoPolicy, UndoReport, undo_file};
 
@@ -162,6 +165,9 @@ const ADDED: &[(&str, &str, &str)] = &[
     // Where a session came from when it was not begun here: `dotnet 7.8.3` (the older .NET Code Arena's, brought
     // over by `code-arena import legacy`). Absent for a session begun here.
     ("sessions", "origin", "TEXT"),
+    // What the session has cost so far (`Cost`), added to as each turn's use is kept: the list of all sessions shows it
+    // without reading their turns.
+    ("sessions", "cost", "TEXT"),
 ];
 
 /// A kept result past this goes to a file of its own beside the store, not into its row.
@@ -169,6 +175,8 @@ pub const SPILL_BYTES: usize = 8 * 1024 * 1024;
 
 /// What `add_missing` adds beside the columns: their index.
 const ADDED_INDEXES: &str = "CREATE INDEX IF NOT EXISTS results_by_text ON results(session, len, hash);
+-- The sessions of every folder, newest first.
+CREATE INDEX IF NOT EXISTS sessions_by_time ON sessions(updated);
 -- Each old session brought over, by its source (`dotnet:<file's name>`): brought over once, whatever happens to the
 -- session after (a session the person deletes is not brought again).
 CREATE TABLE IF NOT EXISTS imports (source TEXT PRIMARY KEY, session TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;";
@@ -548,6 +556,11 @@ impl Store {
         Ok(Self { db })
     }
 
+    /// The file it is kept in; none for one in memory.
+    pub fn file(&self) -> Option<PathBuf> {
+        self.db.path().filter(|p| !p.is_empty()).map(PathBuf::from)
+    }
+
     pub fn in_memory() -> Result<Self> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(CREATE)?;
@@ -732,6 +745,7 @@ impl Store {
                 .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
+            let used = all.get("usage").cloned();
             for (k, v) in fields {
                 if v.is_null() {
                     all.remove(k);
@@ -741,6 +755,9 @@ impl Store {
             }
             let text = (!all.is_empty()).then(|| serde_json::Value::Object(all).to_string());
             tx.execute("UPDATE messages SET details = ?3 WHERE session = ?1 AND seq = ?2", params![id, seq, text])?;
+            if let Some(usage) = fields.get("usage").filter(|u| u.is_object()) {
+                across::used(tx, id, used.as_ref(), usage)?;
+            }
             Ok(())
         })
     }
@@ -892,12 +909,23 @@ impl Store {
     /// again after a reload. Whether it was kept: a turn the model said nothing in (stopped at once) has no message of
     /// the model's to keep it on.
     pub fn set_usage(&self, id: &str, request: i64, usage: &serde_json::Value) -> Result<bool> {
-        let changed = self.exec(
-            "UPDATE messages SET usage = ?3 WHERE session = ?1 AND seq = (SELECT MAX(seq) FROM messages
-               WHERE session = ?1 AND role = 'assistant' AND seq > ?2)",
-            params![id, request, usage.to_string()],
-        )?;
-        Ok(changed > 0)
+        self.write(|db| {
+            let place: Option<(i64, Option<String>)> = db
+                .query_row(
+                    "SELECT seq, usage FROM messages WHERE session = ?1 AND role = 'assistant' AND seq > ?2
+                       ORDER BY seq DESC LIMIT 1",
+                    params![id, request],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((seq, before)) = place else { return Ok(false) };
+            db.execute(
+                "UPDATE messages SET usage = ?3 WHERE session = ?1 AND seq = ?2",
+                params![id, seq, usage.to_string()],
+            )?;
+            across::used(db, id, before.and_then(|b| serde_json::from_str(&b).ok()).as_ref(), usage)?;
+            Ok(true)
+        })
     }
 
     /// What the turns of messages `from` on used, by the place of the message each is kept on.
