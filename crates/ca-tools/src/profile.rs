@@ -342,6 +342,10 @@ pub struct Row {
 
 /// A file of the project's own, from its root: not one under a folder others' code is put in.
 fn ours(root: &Path, file: &str) -> Option<String> {
+    // Python's names for what is no file: `<frozen importlib._bootstrap>`, `<string>`.
+    if file.starts_with('<') {
+        return None;
+    }
     let p = Path::new(file);
     let whole = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
     let real = std::fs::canonicalize(&whole).unwrap_or(whole);
@@ -896,6 +900,7 @@ mod tests {
         assert_eq!(ours(root, "src/a.js").as_deref(), Some("src/a.js"));
         assert_eq!(ours(root, "node_modules/x/a.js"), None);
         assert_eq!(ours(root, "/somewhere/else.js"), None);
+        assert_eq!(ours(root, "<frozen importlib._bootstrap>"), None);
     }
 
     #[test]

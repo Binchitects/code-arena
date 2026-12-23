@@ -48,5 +48,5 @@ profiler is needed. When a run fails nothing is compared.
 
 ## Tested how
 
-The readers are tested with recorded outputs of each profiler, and the runs with stand-in programs. perf, py-spy and Go
-were not run for real in the tests.
+The readers are tested with recorded outputs of each profiler, and the runs with stand-in programs. By hand, cProfile and
+Node's profiler were run for real on Linux. perf, py-spy and Go's were not.

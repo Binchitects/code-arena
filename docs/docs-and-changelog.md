@@ -31,7 +31,8 @@ you to read. What it does not tell:
 - Names are compared as they are written. A page that describes the behaviour in other words is not found, and one that
   names something else of the same name is.
 - Changelogs are not read. Names of under four letters and very common ones (`name`, `value`, `open`…) are passed over,
-  and one that is a plain word (`total`) counts only where it is written as code.
+  and one that is a plain word (`total`) counts only where it is written as code; where only its signature changed, only
+  where it is written as a call or after a dot or `::`.
 - A name that another file still declares is not taken as gone. A test's own names are left out.
 - "Renamed" is said when a declaration went and one that is the same but for its name came in the same file.
 - The languages are those of the code index. A file that git ignores, is over 1 MB or may hold secrets is not read.

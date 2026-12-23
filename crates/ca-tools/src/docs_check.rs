@@ -325,7 +325,7 @@ fn part(c: char) -> bool {
 }
 
 /// Whether a line names it, as a whole word: a flag or a key to its own end, a plain word only as code (in
-/// backticks, called, or after a dot or `::`).
+/// backticks, called, or after a dot or `::`; one whose signature alone changed not by backticks).
 fn names(line: &str, c: &Change) -> bool {
     let name = c.name.as_str();
     let joined = matches!(c.what, What::Flag | What::Setting);
@@ -343,7 +343,11 @@ fn names(line: &str, c: &Change) -> bool {
         if !plain(name) {
             return true;
         }
-        let ticks = before.matches('`').count() % 2 == 1 && after.contains('`');
+        // A word in backticks is as often a setting's or a field's: where the function is still there and only its
+        // signature is another, that says too little.
+        let ticks = !matches!(c.what, What::Signature(..))
+            && before.matches('`').count() % 2 == 1
+            && after.contains('`');
         ticks || after.starts_with('(') || before.ends_with("::") || (before.ends_with('.') && before.len() > 1)
     })
 }
@@ -716,6 +720,9 @@ mod tests {
         };
         let m = mentions(d.path(), &[c("total"), c("open"), c("run")]);
         assert_eq!(m.iter().map(|m| m.line).collect::<Vec<_>>(), [2, 3]);
+        let what = What::Signature("fn total()".into(), "fn total(a: u8)".into());
+        let m = mentions(d.path(), &[Change { what, ..c("total") }]);
+        assert_eq!(m.iter().map(|m| m.line).collect::<Vec<_>>(), [3], "called, not only in backticks");
     }
 
     #[test]
