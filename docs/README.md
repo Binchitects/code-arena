@@ -15,7 +15,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [acp.md](acp.md) | `code-arena acp`: Code Arena in an editor that speaks the Agent Client Protocol |
 | [app-sources.md](app-sources.md) | Using the sign-in of a provider's own app as a chat's source |
 | [undo.md](undo.md) | `/rewind`, `/plan undo` and **Agent changes**: what goes back, after a restart too, and what does not |
-| [reliability.md](reliability.md) | What survives a power cut, a kill or a full disk, and what does not |
+| [reliability.md](reliability.md) | What survives a power cut, a kill, a full disk or an outage, backup and restore, and what does not |
 | [worktrees.md](worktrees.md) | Sub-agents that change files at the same time, each in a git worktree of its own: asking for it, how the changes come back, what is kept |
 | [chat-commands.md](chat-commands.md) | `/compact WORDS`, `/review` and the review after a turn, exporting a session as Markdown or HTML, `/share`, and rules by path |
 | [notices.md](notices.md) | Being told when a run waits for you, ends or fails: a push to your own server, a notice from the terminal's chat |

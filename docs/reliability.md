@@ -1,7 +1,8 @@
-# What survives a power cut, a kill or a full disk
+# Reliability and recovery
 
-This says what Code Arena does so that work is not lost, and where it stops. It can only be as good as the disk: a
-drive or file system that reports a write as done before it is can still lose it.
+This says what Code Arena does so that work is not lost when the power, the disk, the program or the network fails, and
+where it stops. It can only be as good as the disk: a drive or file system that reports a write as done before it is can
+still lose it.
 
 ## Your files
 
@@ -25,8 +26,8 @@ Files written by shell commands, formatters run by your own tools, and `git` are
 Every message, tool result and undo record is flushed to the disk when it is saved, so a power cut does not take back
 work whose edits and commands already happened. The copy `/rewind` puts back, and a large result kept in a file of its
 own, are flushed before anything refers to them, and the copy before the file is changed. The answer being streamed is
-saved every few seconds; what came after the last save is lost. A message that cannot be saved at all (a full disk) is
-reported on standard error, and the run goes on: that message is not in the session.
+saved every few seconds; what came after the last save is lost.
+A message that cannot be saved stops the turn (next section).
 
 ## Unsaved editor text
 
@@ -42,6 +43,101 @@ no copy. When your file is broken, the copy is used instead, deny rules and hook
 file set is in force, and you are told that too. An empty file beside a copy counts as broken: to start over, delete
 the `.bak` as well, or write `{}`.
 
+## A message that cannot be saved
+
+A message is tried again briefly when the cause may pass (a full disk, another program's lock). If it still cannot be
+written, the turn stops: no further tool runs and the model is not asked again. The error says so in the terminal, the
+IDE and the other faces. A call of the same answer that had not run is answered "Not run".
+
+What was not saved is held in memory, in order, and written first once the store takes writes again. It is lost if
+Code Arena is closed before that. While messages are held, a compaction is not written.
+
+`-p` ends with exit code 6 and `exit_reason` `unsaved`. With `--keep-going`, a cause that may pass is waited for (looked
+at every 10 seconds, within `--max-seconds`), and the task then goes on in the same session.
+
+## A newer store
+
+A `sessions.db` of a newer version is refused with a message saying to update. Its files are left as they are. Versions
+released before this change still move such a store aside.
+
+## Snapshots and salvage
+
+Once a day, when a program opens the store, it is checked in the background (`PRAGMA quick_check`) and, if it passes,
+copied to `backups/` in the data folder. The three newest copies are kept. A copy is also made before an upgrade of the
+store. A program that ends before the copy is done leaves it to the next one. A session you delete stays in the copies
+until they age out.
+
+A store that cannot be opened, or that the check or a write found damaged, is salvaged the next time it is opened while
+no other program has it open. The rows that can be read go into a new store. If some cannot be read, the newest copy
+fills them in, which can bring back sessions deleted since. The damaged files (with `-wal` and `-shm`) are moved into a
+`damaged-DATE-TIME` folder, and the next session opened says what happened.
+
+## Backup and restore
+
+`code-arena backup [FILE]` writes a zip of the settings folder and of your part of the data folder: a consistent copy of
+the session store, stored results, undo copies, memory, history, unsaved editor text, trust decisions and plugins. Logs,
+caches, downloads and browser profiles are not in it, nor are the records of `--keep-going` runs, notices that wait
+to be sent, and lock or half-written files. The notes of unsent chat messages and of the servers that answered are in it.
+
+Without `--with-secrets`, `credentials.json` is left out, and keys and tokens written in the settings folder's JSON
+files and their `.bak` and `.bad` copies (`env`, `headers`, the push address, values named token, key, secret or
+password) are replaced by a note that
+they were left out. A settings file that is not valid JSON is left out. Such rewritten files lose their comments.
+Conversations are in the backup and may hold secrets. Sign-ins kept in the system's keyring are never in it.
+
+`code-arena restore FILE` reads the whole archive first and refuses a damaged one, a store of a newer version, or a
+store another Code Arena has open (versions released before this one are not noticed: close them). Files it replaces are
+moved to `before-restore-DATE-TIME` in the same folder. Files the backup does not have stay. Where a key was left out,
+the one in the file being replaced is kept. A scheduled run that was running or was to be taken up when the backup
+was made is put back as interrupted, and is not run again.
+
+## What is kept when Code Arena ends
+
+Code Arena can end at any moment: a power cut, a shutdown, a killed process. Nothing below is sent, started or stopped
+without your word, except a scheduled run.
+
+### Messages, loops, watches and commands
+
+They are kept with the session, in the session store. A waiting message that a turn took and could not save stays
+kept as waiting. When the session is opened again, you are told what was left.
+The window, the web page and the VS Code view show it in the thread; the terminal chat shows it at the start.
+
+- Messages that waited for a turn: `/queued` shows them, `/queued send` sends the messages, `/queued discard` drops
+  them. Commands among them are listed for you to type again. Only the words are kept, not their pictures.
+- Loops: `/loop again` starts them, `/loop forget` drops them.
+- A pull request watch: `/pr watch N` watches again, `/pr stop` drops it. A watch that ended by itself is not offered.
+- Commands run in the background or with no time limit: you and the model are told which processes of before may run
+  still. The model is refused a second start of the same command while the first is seen to run. `/jobs stop-left`
+  stops them. Whether a process is still the same one can be told on Linux only; elsewhere it is named and not
+  stopped.
+
+### Text typed and not sent
+
+The window keeps it for the folder, while a turn runs too. The web page and the VS Code view give it to the program a
+second after the last key, which keeps it for the session and puts it back in an empty box.
+
+### Scheduled runs
+
+A run is taken up once when the computer or the program ended while it ran: by `code-arena schedule due` (your system
+timer) or an open IDE. It goes on in its session where it had said one, in the mode, folder and tools it began with,
+and is told that its last calls may have taken effect. Its retries and `--then` actions follow as usual.
+
+It is not taken up when you stopped it, when it is a dry run, when the schedule has `--catch-up skip` or is off, when
+it began more than 7 days ago, when you have gone on with its session, or when it was itself a take-up that was cut
+off. Closing the IDE, pressing Ctrl+C and `code-arena schedule stop` are a stop. A HUP (a terminal closed, a
+connection dropped) is not. A TERM is a stop on Linux unless the service manager says that the system or your session
+is stopping; on macOS and Windows the two cannot be told apart, so the run is taken up. These are the rules of
+`--keep-going` too.
+
+### When no system timer is installed
+
+`-p --keep-going` and `schedule add` say when nothing would take a run up after a restart, or only once you have
+logged in. `code-arena schedule install` sets the timer up.
+
+### Editors over ACP
+
+A loaded session whose last turn was cut off says so, and offers `/continue`.
+
 ## Runs with --keep-going
 
 See [long-tasks.md](long-tasks.md). The record of a run is flushed to the disk at each step. A run is taken up again
@@ -50,8 +146,44 @@ it: its parent, or the system's timer (`code-arena schedule install`). Ctrl+C, C
 end it for good. A TERM does too on Linux, unless the service manager says that the system or your session is stopping;
 on macOS and Windows a TERM or a shutdown cannot be told apart, so the run is kept.
 
+## Network outages
+
+### After a restart
+
+The servers that have answered a model request (scheme, host and port) are written to `reached-servers` in the data
+folder. A name that does not resolve, or a certificate that is not trusted, at one of those servers is waited for as an
+outage (`agent.outageWait`). At a server that never answered it still ends the request after a few tries.
+
+### Offline start
+
+When the models cannot be listed, the list kept from the last answered listing is used, and said.
+
+### A silent model server
+
+`agent.stallTimeout` (seconds, default 900, at least 30) is how long a server may send nothing. When part of an answer
+was already shown, the part is kept and the model is asked to carry on, as for a dropped stream.
+
+### Unsent chat messages
+
+A session kept with a chat in Arena is noted in `chat-backlog/` of the data folder. A later start with chat sync on
+sends what such sessions of the same Arena still lack, in the background. It leaves alone sessions that are open, and
+tries again while Arena is out of reach. Sessions from before these notes are sent when they are opened again.
+
+### Push notices
+
+A push that did not get through (no network, no answer, 408, 429, a server error) is kept in `notices-unsent/` of the
+settings folder, without the address or token. It is tried again while the process lives, at the next start that has
+notices set, and at `schedule due`, marked "(sent late)". After a day it is dropped. Desktop notices are not kept.
+
+### Remote window (SSH)
+
+While a turn runs, a silent link is waited for 60 s before it is taken as dropped (15 s otherwise). A link that does
+drop still ends the session on the host and stops the turn; the session then offers Continue. Keeping the turn running
+on the host and attaching to it again is not done.
+
 ## Not covered
 
-A damaged session database is not repaired, and there is no backup of the data folder. A scheduled run that was
-interrupted is not run again. Messages typed while a turn runs are held in memory only. `/loop`, `/pr watch` and
-background shell jobs do not come back after a restart.
+A provider app's turn runs its own tools and records at its end, so a save that fails is seen at its start and end, not
+between its tools. Messages held unsaved are lost if Code Arena closes before the store takes writes. Desktop notices
+are not sent again. There are no scheduled backups. Background commands are not ended with the program; they are
+recorded.

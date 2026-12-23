@@ -60,6 +60,17 @@ Sections used:
   off is not taken up by itself. See docs/mcp-serve.md.
 - **`code-arena mcp add jira`** and **`mcp add linear`** write the makers' own hosted MCP servers into your settings;
   sign in with `code-arena mcp login`. See docs/trackers.md.
+- **`code-arena backup` and `code-arena restore`** for the settings and data folders. Keys and tokens are left out
+  unless `--with-secrets` is given.
+- Messages that waited for a turn, unsent text, loops, a pull request watch and background commands are kept with the
+  session: opening it again says what was left, and nothing is sent or started unasked (`/queued`, `/loop again`,
+  `/jobs stop-left`). A background command still seen running is not started a second time (Linux).
+- A scheduled run cut off by a shutdown, a power cut or a kill is taken up once; `-p --keep-going` and `schedule add`
+  say when no system timer would do so after a restart. Over ACP, a loaded session says its last turn was cut off.
+- New setting `agent.stallTimeout`; an answer that stalls part way is kept and carried on.
+- Without a network, Code Arena starts with the model list kept from last time. After a reboot, a server that answered
+  before is waited for. Chat messages and push notices an outage left unsent are sent later.
+- A remote (SSH) window waits 60 s for a silent link while a turn runs.
 
 ### :bug: Bugs fixed
 
@@ -81,6 +92,12 @@ Sections used:
 - Code Arena connects to Core Intel at the address your Arena publishes, instead of guessing `core-intel.DOMAIN`. An
   address you set yourself still wins, one outside your Arena's own host is ignored, and `code-arena doctor` shows which
   is used.
+- A message that cannot be saved (full disk, unwritable store) stops the turn before more tools run, and is written
+  first once saving works again. `-p` exits 6 (`unsaved`); `--keep-going` waits and goes on.
+- A damaged session store is salvaged into a new one, with the old files kept. A store from a newer Code Arena is
+  refused and left as it is, instead of being moved aside.
+- Over ACP, a prompt sent right behind a `session/load` of an unknown session is answered with an error, not as
+  cancelled.
 
 ### :package: Packages
 
