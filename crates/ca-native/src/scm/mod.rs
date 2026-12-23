@@ -31,6 +31,7 @@ use crate::compare::Source as Src;
 use crate::diff::Line;
 use crate::icons::icon;
 use crate::layout::View;
+use crate::resolve_agent;
 use crate::state::{Send, Ui};
 use crate::widgets::tree as wt;
 use crate::widgets::{dialog, popup, toast};
@@ -804,7 +805,15 @@ fn row_actions(ui: Ui, send: &Send, node: &wt::Node) -> Vec<wt::Action> {
         Some(Row::Group(g)) => {
             let files = move || files_of(ui, g);
             match g {
-                Group::Merge => vec![wt::act("add", "Stage All Merge Changes", move || stage(ui, &s, &files()))],
+                Group::Merge => {
+                    let a = s.clone();
+                    vec![
+                        wt::act("sparkle", resolve_agent::TITLE, move || {
+                            resolve_agent::ask(ui, &a, &repos::selected(ui))
+                        }),
+                        wt::act("add", "Stage All Merge Changes", move || stage(ui, &s, &files())),
+                    ]
+                }
                 Group::Staged => vec![wt::act("remove", "Unstage All Changes", move || unstage(ui, &s, &files()))],
                 Group::Changes => {
                     let d = s.clone();
@@ -820,7 +829,13 @@ fn row_actions(ui: Ui, send: &Send, node: &wt::Node) -> Vec<wt::Action> {
             let folder = path.to_string();
             let files = move || files_under(ui, g, &folder);
             match g {
-                Group::Merge => vec![wt::act("add", "Stage Changes", move || stage(ui, &s, &files()))],
+                Group::Merge => {
+                    let (a, at) = (s.clone(), path.to_string());
+                    vec![
+                        wt::act("sparkle", resolve_agent::TITLE, move || resolve_agent::ask(ui, &a, &at)),
+                        wt::act("add", "Stage Changes", move || stage(ui, &s, &files())),
+                    ]
+                }
                 Group::Staged => vec![wt::act("remove", "Unstage Changes", move || unstage(ui, &s, &files()))],
                 Group::Changes => {
                     let (d, f2) = (s.clone(), files.clone());
@@ -851,8 +866,10 @@ fn row_actions(ui: Ui, send: &Send, node: &wt::Node) -> Vec<wt::Action> {
             match g {
                 Group::Merge => {
                     let (m, p) = (s.clone(), path.clone());
+                    let (a, at) = (s.clone(), path.clone());
                     vec![
                         open,
+                        wt::act("sparkle", resolve_agent::TITLE, move || resolve_agent::ask(ui, &a, &at)),
                         wt::act("git-merge", "Resolve in Merge Editor", move || crate::merge_editor::open(ui, &m, &p)),
                         wt::act("add", "Stage Changes", move || stage(ui, &s, &file())),
                     ]
@@ -1093,7 +1110,10 @@ pub fn menu_of(ui: Ui, send: &Send, id: Option<&str>) -> Vec<popup::Item> {
             let files = move || files_of(ui, g);
             let (d, st) = (s.clone(), s.clone());
             match g {
-                Group::Merge => vec![act("Stage All Merge Changes", move || stage(ui, &st, &files()))],
+                Group::Merge => vec![
+                    act(resolve_agent::TITLE, move || resolve_agent::ask(ui, &d, &repos::selected(ui))),
+                    act("Stage All Merge Changes", move || stage(ui, &st, &files())),
+                ],
                 Group::Staged => vec![act("Unstage All Changes", move || unstage(ui, &st, &files()))],
                 Group::Changes => vec![
                     act("Discard All Changes", move || discard(ui, &d, files())),
@@ -1106,7 +1126,13 @@ pub fn menu_of(ui: Ui, send: &Send, id: Option<&str>) -> Vec<popup::Item> {
             let files = move || files_under(ui, g, &folder);
             let (d, st, f2) = (s.clone(), s.clone(), files.clone());
             let mut out = match g {
-                Group::Merge => vec![act("Stage Changes", move || stage(ui, &st, &files()))],
+                Group::Merge => {
+                    let at = path.to_string();
+                    vec![
+                        act(resolve_agent::TITLE, move || resolve_agent::ask(ui, &d, &at)),
+                        act("Stage Changes", move || stage(ui, &st, &files())),
+                    ]
+                }
                 Group::Staged => vec![act("Unstage Changes", move || unstage(ui, &st, &files()))],
                 Group::Changes => vec![
                     act("Discard Changes", move || discard(ui, &d, f2())),
@@ -1147,6 +1173,8 @@ pub fn menu_of(ui: Ui, send: &Send, id: Option<&str>) -> Vec<popup::Item> {
                 Group::Merge => {
                     let (m, p) = (s.clone(), path.to_string());
                     out.push(act("Resolve in Merge Editor", move || crate::merge_editor::open(ui, &m, &p)));
+                    let at = path.to_string();
+                    out.push(act(resolve_agent::TITLE, move || resolve_agent::ask(ui, &d, &at)));
                     out.push(act("Stage Changes", move || stage(ui, &st, &f2)));
                 }
                 Group::Staged => out.push(act("Unstage Changes", move || unstage(ui, &st, &f2))),

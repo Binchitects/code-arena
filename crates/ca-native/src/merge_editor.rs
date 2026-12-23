@@ -589,7 +589,7 @@ fn finish(ui: Ui, send: &Send, e: &Rc<Entry>, anyway: bool) {
 }
 
 /// The file a command acts on: the editor's that has the keys (its tab, or a merge editor's file).
-fn file_of(ui: Ui) -> Option<String> {
+pub(crate) fn file_of(ui: Ui) -> Option<String> {
     let live = ui.live.with_untracked(|l| l.as_ref().map(|(p, _)| p.clone()));
     let path = live.or_else(|| ui.active.get_untracked())?;
     if let Some(e) = entry(&path) {
@@ -798,7 +798,7 @@ fn result_view(ui: Ui, send: &Send, e: &Rc<Entry>, tab: &Tab) -> (Editor, AnyVie
     let what = move || format!("{file} · {}", remaining(found.with(|f| f.conflicts.len()), had.get()));
     let t = ui.colors;
     let (p1, p2, p3, p4) = (e.path.clone(), e.path.clone(), e.path.clone(), e.path.clone());
-    let send = send.clone();
+    let (agent, of_agent, send) = (send.clone(), e.file.clone(), send.clone());
     let actions = h_stack((
         crate::widgets::tip::tooltip(crate::widgets::action(t, "arrow-up", move || go(ui, &p1, false)), || {
             label(|| "Previous Conflict")
@@ -806,6 +806,7 @@ fn result_view(ui: Ui, send: &Send, e: &Rc<Entry>, tab: &Tab) -> (Editor, AnyVie
         crate::widgets::tip::tooltip(crate::widgets::action(t, "arrow-down", move || go(ui, &p2, true)), || {
             label(|| "Next Conflict")
         }),
+        word(ui, crate::resolve_agent::TITLE, move || crate::resolve_agent::ask(ui, &agent, &of_agent)),
         word(ui, "Reset", move || reset(ui, &p3)),
         crate::widgets::button(t, "Complete Merge", true, move || complete(ui, &send, &p4))
             .style(|s| s.margin_left(6.0).padding_vert(2.0).font_size(12.0)),
