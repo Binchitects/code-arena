@@ -57,6 +57,19 @@ pub async fn top(dir: &Path) -> Option<PathBuf> {
     git(dir, &["rev-parse", "--show-toplevel"], None).await.ok().map(|t| PathBuf::from(t.trim()))
 }
 
+/// The names git has for these files, from the repository's top as git printed it, each once; one that is not in the
+/// repository is left out.
+pub fn names(top: &Path, files: &[PathBuf]) -> Vec<String> {
+    // Git may print the top by a short name or a drive that stands for a folder, which a resolved path has not.
+    let real = std::fs::canonicalize(top).ok();
+    let below =
+        |f: &PathBuf| ca_workspace::name_below(top, f).or_else(|| ca_workspace::name_below(real.as_deref()?, f));
+    let mut names: Vec<String> = files.iter().filter_map(below).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// What git is in the middle of, if anything: no commits are made then.
 pub async fn in_progress(dir: &Path) -> Option<&'static str> {
     let gd = git(dir, &["rev-parse", "--git-dir"], None).await.ok()?;
@@ -318,6 +331,19 @@ mod tests {
         // All of it went in, nothing else.
         assert!(changed(&top).await.expect("status").is_empty());
         assert_eq!(subjects(&top, 5).await, vec!["feat: thirty-eight", "feat: two", "start"]);
+    }
+
+    /// On Windows git prints `C:/work`, and the workspace's files are at `\\?\C:\work`.
+    #[tokio::test]
+    async fn a_file_the_workspace_resolved_has_the_name_git_gives_it() {
+        let (d, other) = (tempfile::tempdir().expect("temp"), tempfile::tempdir().expect("temp"));
+        sh(d.path(), &["init", "-q"]);
+        std::fs::create_dir(d.path().join("src")).expect("folder");
+        std::fs::write(d.path().join("src/new.txt"), "fresh\n").expect("w");
+        let w = ca_workspace::Workspace::open(d.path(), &[]).expect("workspace");
+        let top = top(w.root()).await.expect("top");
+        let wrote = [w.resolve("src/new.txt").expect("in it"), top.join("src/new.txt"), other.path().join("x.txt")];
+        assert_eq!(names(&top, &wrote), changed(&top).await.expect("status"), "{} {wrote:?}", top.display());
     }
 
     #[cfg(unix)]

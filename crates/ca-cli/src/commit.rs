@@ -115,11 +115,8 @@ pub async fn after_turn(
 ) -> Option<String> {
     let top = commits::top(p.agent.ctx.workspace.root()).await?;
     let now = commits::changed(&top).await.ok()?;
-    let own: Vec<String> = wrote
-        .iter()
-        .filter_map(|w| w.strip_prefix(&top).ok().map(|r| r.to_string_lossy().replace('\\', "/")))
-        .filter(|r| now.contains(r) && !dirty_before.contains(r))
-        .collect();
+    let own: Vec<String> =
+        commits::names(&top, wrote).into_iter().filter(|r| now.contains(r) && !dirty_before.contains(r)).collect();
     if own.is_empty() {
         return None;
     }

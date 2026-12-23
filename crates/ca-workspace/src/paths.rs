@@ -183,6 +183,41 @@ fn repository_root(dir: &Path) -> Option<PathBuf> {
     dir.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf)
 }
 
+/// A file's name from a folder it is in, with slashes, as git names it. None: it is not in it. Both are taken by name,
+/// and nothing is looked up. On Windows it does not matter which of its forms each has: a resolved path begins with
+/// `\\?\`, and what git and the compilers print does not, so that `Path::strip_prefix` finds neither in the other.
+pub fn name_below(folder: &Path, file: &Path) -> Option<String> {
+    let name = if cfg!(windows) {
+        windows_name_below(&folder.to_string_lossy(), &file.to_string_lossy())?
+    } else {
+        file.strip_prefix(folder).ok()?.to_string_lossy().into_owned()
+    };
+    (!name.is_empty()).then_some(name)
+}
+
+/// [`name_below`] for Windows' paths, as text.
+fn windows_name_below(folder: &str, file: &str) -> Option<String> {
+    let (folder, file) = (one_form(folder), one_form(file));
+    let rest = file.strip_prefix(folder.trim_end_matches('/'))?;
+    rest.strip_prefix('/').map(str::to_string)
+}
+
+/// A Windows path in the one form its names are compared in: slashes, no `\\?\`, a share as `//server/share`, and the
+/// drive in upper case.
+fn one_form(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let mut path = match path.strip_prefix("//?/") {
+        Some(rest) => rest.strip_prefix("UNC/").map_or_else(|| rest.to_string(), |share| format!("//{share}")),
+        None => path,
+    };
+    if path.as_bytes().get(1) == Some(&b':')
+        && let Some(drive) = path.get_mut(..1)
+    {
+        drive.make_ascii_uppercase();
+    }
+    path
+}
+
 /// On Windows a path as Git's bash writes it (`/c/Users/me`) is `C:/Users/me`.
 fn git_bash_path(path: &str) -> PathBuf {
     if cfg!(windows) {
@@ -197,6 +232,28 @@ fn git_bash_path(path: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_named_from_its_folder_whichever_form_windows_paths_have() {
+        for (folder, file, name) in [
+            // The top as git prints it, and the file as the workspace resolved it.
+            ("C:/Users/me/work", r"\\?\C:\Users\me\work\src\a.rs", Some("src/a.rs")),
+            // The other way round, as a compiler prints a file.
+            (r"\\?\C:\Users\me\work", r"c:\Users\me\work\a.rs", Some("a.rs")),
+            (r"\\?\C:\Users\me\work", r"\\?\C:\Users\me\work\a.rs", Some("a.rs")),
+            ("//?/C:/work", r"C:\work/src/a.rs", Some("src/a.rs")),
+            ("C:/", r"\\?\C:\a.rs", Some("a.rs")),
+            ("//server/share/work", r"\\?\UNC\server\share\work\a.rs", Some("a.rs")),
+            ("C:/work", r"\\?\C:\works\a.rs", None),
+            ("C:/work", r"\\?\D:\work\a.rs", None),
+            ("C:/work", r"\\?\C:\work", None),
+        ] {
+            assert_eq!(windows_name_below(folder, file).as_deref(), name, "{folder} {file}");
+        }
+        let (folder, file) = (Path::new("work"), Path::new("work").join("src").join("a.rs"));
+        assert_eq!(name_below(folder, &file).as_deref(), Some("src/a.rs"));
+        assert_eq!((name_below(folder, folder), name_below(folder, Path::new("works"))), (None, None));
+    }
 
     fn ws() -> (tempfile::TempDir, Workspace, PathBuf) {
         let dir = tempfile::tempdir().expect("temp");
