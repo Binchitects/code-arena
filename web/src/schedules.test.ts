@@ -65,7 +65,7 @@ const sched = (over: Partial<Schedule> = {}): Schedule => ({
 });
 
 test("triggers and actions are rows in the form and words for the driver, and back", () => {
-  for (const t of ["signal", "git:commit", "git:tag", "files:src/**/*.rs", "after:nightly", "ci:.ci/result"]) {
+  for (const t of ["signal", "git:commit", "git:tag", "files:src/**/*.rs", "after:nightly", "ci:.ci/result", "issue:kind: bug"]) {
     const row = parseTrigger(t);
     assert.ok(row, t);
     assert.equal(triggerText(row), t);

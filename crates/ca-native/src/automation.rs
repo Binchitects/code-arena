@@ -901,6 +901,7 @@ struct Auto {
     holidays: RwSignal<String>,
     if_unmet_wait: RwSignal<bool>,
     ci: RwSignal<String>,
+    issue: RwSignal<String>,
     pr: RwSignal<bool>,
     chat: RwSignal<bool>,
     commit: RwSignal<bool>,
@@ -975,6 +976,7 @@ impl crate::ext::State for Auto {
             holidays: s.create_rw_signal(String::new()),
             if_unmet_wait: s.create_rw_signal(false),
             ci: s.create_rw_signal(String::new()),
+            issue: s.create_rw_signal(String::new()),
             pr: s.create_rw_signal(false),
             chat: s.create_rw_signal(false),
             commit: s.create_rw_signal(false),
@@ -1048,6 +1050,7 @@ fn set_options(st: Auto, s: &Sched) {
     st.holidays.set(s.holidays.join(", "));
     st.if_unmet_wait.set(s.if_unmet_wait);
     st.ci.set(f.ci);
+    st.issue.set(f.issue);
     st.pr.set(f.pr);
     st.chat.set(f.chat);
     st.commit.set(f.commit);
@@ -1092,6 +1095,7 @@ fn values(st: Auto) -> Values {
             files: st.files.get_untracked(),
             after: st.after.get_untracked(),
             ci: st.ci.get_untracked(),
+            issue: st.issue.get_untracked(),
             pr: st.pr.get_untracked(),
             chat: st.chat.get_untracked(),
             run_ok: st.run_ok.get_untracked(),
@@ -2027,6 +2031,7 @@ fn more_form(ui: Ui, send: Send) -> AnyView {
         ),
         text("Its runs may use only these tools", st.tools, "read_file, grep, list_dir"),
         text("Also run when this CI result file changes", st.ci, ".ci/result"),
+        text("Also run when an open issue gets this label (your gh or glab)", st.issue, "agent"),
         f.checkbox(ui, st.commit, "Also run on a new commit", ""),
         f.checkbox(ui, st.tag, "Also run on a new tag", ""),
         f.checkbox(
