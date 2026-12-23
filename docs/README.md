@@ -9,12 +9,13 @@ and start. Each page says what it covers and, where it matters, what it has not 
 |---|---|
 | [browser.md](browser.md) | The browser the agent opens, drives, reads and measures, and the Browser view |
 | [web-fetch.md](web-fetch.md) | The `web_fetch` tool: what it reads, which addresses it refuses, how it asks |
+| [code-questions.md](code-questions.md) | The `code_nav` tool: definitions, references, types and problems from the language servers, or from the code index |
 | [mentions.md](mentions.md) | What an `@` in a message sends (files, pictures, symbols, pages), and pictures without Arena |
 | [run-code-safe-mode.md](run-code-safe-mode.md) | What a safe `run_code` run may and may not do, per system, with its limits |
 | [acp.md](acp.md) | `code-arena acp`: Code Arena in an editor that speaks the Agent Client Protocol |
 | [app-sources.md](app-sources.md) | Using the sign-in of a provider's own app as a chat's source |
 | [undo.md](undo.md) | `/rewind`, `/plan undo` and **Agent changes**: what goes back, after a restart too, and what does not |
-| [chat-commands.md](chat-commands.md) | `/compact WORDS`, `/review` and the review after a turn, exporting a session as Markdown or HTML, and rules by path |
+| [chat-commands.md](chat-commands.md) | `/compact WORDS`, `/review` and the review after a turn, exporting a session as Markdown or HTML, `/share`, and rules by path |
 | [notices.md](notices.md) | Being told when a run waits for you, ends or fails: a push to your own server, a notice from the terminal's chat |
 | [stats.md](stats.md) | The speed, time and token numbers, the live line, the Metrics view and the exports |
 | [costs.md](costs.md) | Your models' prices, what an answer cost, and a limit in money for a run (`--max-cost`) or a goal (`--cost`) |

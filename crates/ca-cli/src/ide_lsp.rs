@@ -38,11 +38,17 @@
 //! The agent's edits are checked by them: `diagnose` tells a server of a file the agent wrote and gives the errors
 //! it publishes for it in the result of the edit (`ca_tools::diagnostics::Diagnostics`, in the IDE's context only).
 //!
+//! They answer its questions too: `agent` asks them where a symbol is defined, who uses it, what it is and what is wrong
+//! (`ca_tools::code_nav`), as requests of the driver's own that the window never sees; a window's request whose id
+//! begins with `codeArena/` is refused (-32600).
+//!
 //! One of the IDE's areas: `ide_ext` says how an area joins the driver.
 
+mod agent;
 mod catalog;
 mod diagnose;
 mod relay;
+mod shown;
 mod uris;
 
 use std::ffi::OsString;
@@ -113,16 +119,19 @@ impl Area for Here {
         true
     }
 
-    /// What is wrong in a file the agent wrote is read from the servers the window runs, for the tools of the
-    /// session and of its crew.
+    /// What is wrong in a file the agent wrote is read from the servers the window runs, and its questions about code
+    /// are asked of them, for the tools of the session and of its crew.
     async fn before_turn(ctx: &mut Ctx<'_>, _message: &str) {
         let lsp: Arc<dyn ca_tools::diagnostics::Diagnostics> =
             Arc::new(diagnose::Lsp::new(ctx.sh.kept.of::<Servers>(), ctx.sh.workspace.root().to_path_buf()));
+        let nav: Arc<dyn ca_tools::code_nav::Navigator> = Arc::new(agent::Nav::new(ctx.sh.kept.of::<Servers>()));
         ctx.p.agent.ctx.diagnostics = Some(lsp.clone());
+        ctx.p.agent.ctx.navigator = Some(nav.clone());
         if let Ok(mut c) = ctx.p.crew.lock()
             && let Some(crew) = c.as_mut()
         {
             crew.ctx.diagnostics = Some(lsp);
+            crew.ctx.navigator = Some(nav);
         }
     }
 

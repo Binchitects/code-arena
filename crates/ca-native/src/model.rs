@@ -496,6 +496,7 @@ pub fn summary(tools: &[Tool]) -> String {
         "code_search",
         "code_symbol",
         "code_outline",
+        "code_nav",
     ]);
     if searched > 0 {
         parts.push(format!("searched {}", plural(searched, "once", "times")));
@@ -527,6 +528,7 @@ pub fn summary(tools: &[Tool]) -> String {
         "code_search",
         "code_symbol",
         "code_outline",
+        "code_nav",
         "run_shell",
         "edit_file",
         "write_file",

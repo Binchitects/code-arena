@@ -32,6 +32,13 @@ impl Uris {
         {
             roots.push(real);
         }
+        // As a server writes it, too: without the mark a real path has on Windows.
+        let unmarked: Vec<PathBuf> = roots.iter().map(|r| PathBuf::from(plain(&r.display().to_string()))).collect();
+        for r in unmarked {
+            if !roots.contains(&r) {
+                roots.push(r);
+            }
+        }
         Uris { root: root.to_path_buf(), roots }
     }
 
@@ -95,16 +102,33 @@ impl Uris {
         }
         format!("{OUTSIDE}{after}")
     }
+
+    /// The full path a window's URI names: none for one that is no file's (a page made up by the server) or that
+    /// names another machine's.
+    pub fn window_path(&self, named: &str) -> Option<PathBuf> {
+        if let Some(rest) = named.strip_prefix(PAGE_FILE) {
+            return Some(self.root.join(unescape(split(rest).0)));
+        }
+        let given = unescape(split(named.strip_prefix(OUTSIDE)?).0);
+        let drive = given.as_bytes().get(2) == Some(&b':') && cfg!(windows);
+        given.starts_with('/').then(|| PathBuf::from(if drive { &given[1..] } else { given.as_str() }))
+    }
 }
 
 /// The server's URI of a full path: file:// and the path, each byte but letters, digits, - . _ ~ / (and a drive's
 /// :) percent-encoded.
 pub fn file_uri(full: &Path) -> String {
-    let mut path = full.display().to_string().replace('\\', "/");
+    let mut path = plain(&full.display().to_string()).replace('\\', "/");
     if !path.starts_with('/') {
         path.insert(0, '/');
     }
     format!("{FILE}{}", encode(&path))
+}
+
+/// A path of a drive without the mark Windows gives a real one (`\\?\C:\x`), which no server knows in a URI.
+fn plain(path: &str) -> &str {
+    let b = path.as_bytes();
+    if b.starts_with(br"\\?\") && b.get(5) == Some(&b':') { &path[4..] } else { path }
 }
 
 /// A path with `.` and `..` taken as they read.
@@ -249,6 +273,24 @@ mod tests {
         u.to_window(&mut m);
         assert_eq!(m["params"]["edit"]["changes"], json!({"file:///b.rs": [{"newText": "file:///c.rs"}]}));
         assert_eq!(m["params"]["textDocument"]["uri"], "file:///a.rs");
+    }
+
+    #[test]
+    fn a_real_path_of_windows_is_named_without_its_mark() {
+        assert_eq!(plain(r"\\?\C:\w\a.rs"), r"C:\w\a.rs");
+        assert_eq!(plain(r"\\?\UNC\server\share"), r"\\?\UNC\server\share");
+        assert_eq!(plain("/w/a.rs"), "/w/a.rs");
+        assert_eq!(file_uri(Path::new(r"\\?\C:\w\a b.rs")), "file:///C:/w/a%20b.rs");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_uri_is_a_path_in_the_folder_or_outside_it_and_a_made_up_page_is_none() {
+        let u = Uris::new(Path::new("/w/p"));
+        assert_eq!(u.window_path("file:///src/a%20b.rs#L3"), Some("/w/p/src/a b.rs".into()));
+        assert_eq!(u.window_path(&u.window_uri("file:///usr/x%20y.h")), Some("/usr/x y.h".into()));
+        assert_eq!(u.window_path("outside://server/share"), None);
+        assert_eq!(u.window_path("jdt://contents/A.class"), None);
     }
 
     #[test]

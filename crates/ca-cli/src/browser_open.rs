@@ -12,6 +12,11 @@ pub fn seen() -> bool {
     !remote && display
 }
 
+/// Opens an address where the person would see it: whether it was opened.
+pub fn shown(url: &str) -> bool {
+    seen() && open(url)
+}
+
 /// Opens an http or https address in the system's browser; false when nothing could be started. The address is one
 /// argument of a program, never a shell's to read.
 pub fn open(url: &str) -> bool {

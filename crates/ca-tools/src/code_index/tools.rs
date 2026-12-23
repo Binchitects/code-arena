@@ -190,7 +190,7 @@ pub fn search_text(files: &Files, q: &str, limit: usize) -> String {
 }
 
 /// The index a call reads, synced if it is a few seconds old; or why there is none.
-async fn index(ctx: &Context) -> Result<Arc<CodeIndex>, Output> {
+pub(crate) async fn index(ctx: &Context) -> Result<Arc<CodeIndex>, Output> {
     let ix = ctx.index.clone().unwrap_or_else(|| super::shared(ctx.workspace.root(), None));
     if ix.is_off() {
         return Err(Output::error(
@@ -299,6 +299,10 @@ impl Tool for CodeSymbol {
             n if n > LIMIT => format!("Used in {n} files, among them: {}", shown.join(", ")),
             n => format!("Used in {n} files: {}", shown.join(", ")),
         });
+        // A server that runs tells its users apart from those of another of the name, which the index does not.
+        if ctx.navigator.as_ref().is_some_and(|n| n.serves(&ix.root().join(&defs[0].0))) {
+            out.push(format!("({} gives its exact references.)", crate::code_nav::NAME));
+        }
         Output::ok(out.join("\n"))
     }
 }

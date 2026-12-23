@@ -7,6 +7,7 @@
 //! sending waits for it to be taken in at the next turn's start.
 
 mod convert;
+mod share;
 mod turn;
 mod watch;
 
@@ -19,6 +20,7 @@ use ca_session::Store;
 use tokio::sync::Notify;
 
 pub use convert::{from_arena, to_arena};
+pub use share::Share;
 pub use turn::Taken;
 pub use watch::News;
 
@@ -443,7 +445,7 @@ impl ChatSync {
             (_, true) => "Kept here only: this session is not sent to Arena (/sync on sends it again).".into(),
             (None, _) => "Not in Arena yet: the chat is made at the first message.".into(),
             (Some(c), false) => {
-                let mut line = format!("Kept with the chat {}/chat/{c}", self.arena.base());
+                let mut line = format!("Kept with the chat {}", self.address_of(c));
                 if pending > 0 {
                     line.push_str(&format!("; {pending} message(s) on their way"));
                 } else {

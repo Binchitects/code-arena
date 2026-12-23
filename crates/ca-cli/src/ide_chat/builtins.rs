@@ -75,6 +75,7 @@ pub const BUILTINS: &[Builtin] = &[
     b("/sandbox", "Show what commands in the sandbox may do"),
     b("/rewind", "Show your questions; /rewind N goes back to before question N"),
     b("/export", "Write this session as Markdown, or as HTML by the name's ending; it may hold secrets"),
+    b("/share", "Open this session's chat in Arena, to share it from there; it may hold secrets"),
     b("/search", "Find earlier sessions in this folder that said these words"),
     b("/commands", "Show your own and the project's commands, sub-agents and skills"),
     b("/skills", "Show the skills; import or export one"),

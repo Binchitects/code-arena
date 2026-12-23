@@ -398,6 +398,7 @@ fn help() -> &'static str {
 /rewind [N] [code|chat] [keep|overwrite]  your questions; /rewind N goes back to before question N, after a restart too;\n\
                       keep or overwrite: files changed since the agent wrote them. What commands changed is not put back\n\
 /export [FILE]        this session as Markdown to read or share (HTML when FILE ends in .html); it may hold secrets\n\
+/share [yes]          this session's chat in Arena, opened at its page to share it from there (/share yes after the warning)\n\
 /search WORDS         earlier sessions in this folder that said these words\n\
 /commands             your own and the project's commands, sub-agents and skills\n\
 /skills               the skills; /skills import PATH [--to project|mine|arena] [--replace] (a .zip, a folder, a SKILL.md);\n\
@@ -1786,6 +1787,7 @@ pub(crate) async fn command(
             };
             ui.say(&done.unwrap_or_else(|e| ui.red(&format!("{e:#}"))));
         }
+        "/share" => ui.say(&crate::share::command(rest, p.sync.as_deref(), crate::browser_open::shown).await),
         "/rewind" => rewind(rest, p, ui)?,
         "/web" => web(rest, p, app, ui).await?,
         "/backlog" => ui.say(&session::backlog_text(p)),

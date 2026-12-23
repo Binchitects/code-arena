@@ -1051,8 +1051,18 @@ enum Said {
 /// `git`): a deny rule on one makes a safe run ask. Any rule on a command tool counts, whatever its pattern: a safe
 /// run's program may read what `cat .env` or `git show` would, and which rules keep files from being read cannot be
 /// told from a pattern.
-const READS: &[&str] =
-    &["read_file", "grep", "glob", "list_dir", "code_search", "code_outline", "code_symbol", "run_shell", "git"];
+const READS: &[&str] = &[
+    "read_file",
+    "grep",
+    "glob",
+    "list_dir",
+    "code_search",
+    "code_outline",
+    "code_symbol",
+    "code_nav",
+    "run_shell",
+    "git",
+];
 
 impl Rules {
     /// Whether a deny rule may keep the project's files, their names or their code from being read

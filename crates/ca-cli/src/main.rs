@@ -101,6 +101,7 @@ mod schedules;
 mod servers;
 mod session;
 mod session_tools;
+mod share;
 mod stats;
 mod statusline;
 mod ui;
