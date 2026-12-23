@@ -1247,6 +1247,12 @@ pub trait Approver: Send + Sync {
         crate::ask_person::Reply::Nobody
     }
 
+    /// Whether there may be a person to ask. Where there never is one, an "always" that would ask once more
+    /// ([`Policy::asks_again`]) is not put to it, and holds as it did.
+    fn has_a_person(&self) -> bool {
+        true
+    }
+
     /// Whether it can show those questions: the model is offered `ask_person` only where they can be answered.
     fn shows_questions(&self) -> bool {
         false
@@ -1260,6 +1266,9 @@ pub struct NoAsking;
 impl Approver for NoAsking {
     async fn ask(&self, _q: &Question<'_>) -> Option<Answer> {
         None
+    }
+    fn has_a_person(&self) -> bool {
+        false
     }
 }
 

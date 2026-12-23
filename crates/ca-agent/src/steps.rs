@@ -62,6 +62,9 @@ impl Approver for OnlyItsCheck {
             _ => Answer::No,
         })
     }
+    fn has_a_person(&self) -> bool {
+        false
+    }
 }
 
 /// A check as it runs: the backticks a plan may put round it are not part of it (in a shell they would run what it
@@ -205,7 +208,9 @@ async fn consent(
             // An "always" from before text of strangers came in asks once more, as for a call of run_shell. With no
             // word of why it cannot run unasked: where nobody can be asked it runs, as before.
             Decision::Run
-                if hook.permission.as_deref() != Some("allow") && policy.asks_again("run_shell", Kind::Shell, cmd) =>
+                if hook.permission.as_deref() != Some("allow")
+                    && approver.has_a_person()
+                    && policy.asks_again("run_shell", Kind::Shell, cmd) =>
             {
                 asks.push((s.number, cmd, risk, String::new()));
             }
@@ -250,6 +255,9 @@ async fn consent(
     let asking =
         crate::turn::Agent::ask_while(policy, hooks.clone(), approver.clone(), &q, &withdrawn, changes, refuses);
     let answer = policy.within(again, crate::policy::outside::WAIT, &withdrawn, asking).await;
+    if matches!(answer, Ok(Some(_))) && approver.has_a_person() {
+        policy.person_is_here();
+    }
     for (n, cmd, _, unasked) in asks {
         let why = match &answer {
             Ok(Some(Answer::Yes | Answer::Always)) => {

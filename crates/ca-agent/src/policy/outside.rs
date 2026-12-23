@@ -75,17 +75,26 @@ impl Policy {
             && self.decide_with(tool, kind, subject, false) != Decision::Run
     }
 
-    /// Whether a call reaches the network or writes outside the workspace, as far as its words say. A server's tool
-    /// that changes something does so there.
+    /// Whether a call reaches the network or writes outside the workspace, as far as its words say. A tool of a
+    /// server, of the person's Arena or of a virtual machine that changes something does so there: every tool does
+    /// that is not known to stay here, so that a new one is asked about and not forgotten.
     fn goes_out(&self, tool: &str, subject: &str) -> bool {
         match tool {
             // The sandbox lets it reach nothing.
-            "run_shell" if self.contained => false,
-            "run_shell" => command_goes_out(waits(subject).2, &|path| match &self.files {
+            "run_shell" | "goal_check" if self.contained => false,
+            // A goal's check is a command too, run after each turn.
+            "run_shell" | "goal_check" => command_goes_out(waits(subject).2, &|path| match &self.files {
                 Some(w) => w.resolve(path).is_ok(),
                 None => !path.starts_with(['/', '\\']) && !path.contains("..") && path.get(1..2) != Some(":"),
             }),
-            _ => tool.starts_with("mcp__"),
+            // Said "always" to only where its sandbox keeps it from both.
+            crate::code_mode::RUN_CODE => false,
+            // For one site.
+            ca_tools::web::NAME => false,
+            _ if tool.starts_with("browser_") => false,
+            // A tick of the person's own list.
+            "checklist_check" => false,
+            _ => true,
         }
     }
 
@@ -122,10 +131,7 @@ impl Policy {
         tokio::pin!(asking);
         tokio::select! {
             biased;
-            said = &mut asking => {
-                self.person_is_here();
-                said
-            }
+            said = &mut asking => said,
             () = tokio::time::sleep(most) => {
                 if let Ok(mut a) = self.always.write() {
                     a.unanswered = true;
@@ -159,6 +165,9 @@ const NETWORK: &[&str] = &[
     "mail",
     "mailx",
     "sendmail",
+    "ssh-copy-id",
+    "lftp",
+    "docker-compose",
     "gh",
     "glab",
     "hub",
@@ -214,13 +223,31 @@ const FETCHES: &[&str] =
 /// Subcommands that reach a registry, a remote or a server.
 const NETWORK_BY_SUBCOMMAND: &[(&str, &[&str])] = &[
     ("git", &["push", "pull", "fetch", "clone", "ls-remote", "submodule", "remote", "send-email", "lfs", "svn"]),
-    ("npm", &["install", "i", "ci", "add", "update", "publish", "exec", "x", "create", "init", "login", "deprecate"]),
+    (
+        "npm",
+        &[
+            "install",
+            "i",
+            "ci",
+            "add",
+            "update",
+            "publish",
+            "exec",
+            "x",
+            "create",
+            "init",
+            "login",
+            "deprecate",
+            "unpublish",
+            "dist-tag",
+        ],
+    ),
     ("pnpm", &["install", "i", "add", "update", "up", "publish", "dlx", "create"]),
     ("yarn", &["install", "add", "upgrade", "up", "npm", "publish", "dlx", "create"]),
     ("bun", &["install", "i", "add", "update", "publish", "x", "create"]),
     ("deno", &["install", "add", "publish", "deploy", "run"]),
     ("cargo", &["install", "publish", "add", "update", "fetch", "search", "login", "yank", "owner"]),
-    ("go", &["get", "install"]),
+    ("go", &["get", "install", "mod"]),
     ("pip", &["install", "download"]),
     ("pip3", &["install", "download"]),
     ("pipx", &["install", "run", "upgrade"]),
@@ -280,6 +307,13 @@ const WRITES: &[&str] = &[
     "sponge",
     "copy",
     "move",
+    "ren",
+    "rename",
+    "md",
+    "mklink",
+    "zip",
+    "gzip",
+    "gunzip",
     "xcopy",
     "robocopy",
     "del",
@@ -288,6 +322,8 @@ const WRITES: &[&str] = &[
     "copy-item",
     "move-item",
     "remove-item",
+    "ri",
+    "ni",
     "new-item",
     "set-content",
     "add-content",
@@ -310,12 +346,77 @@ fn one_goes_out(command: &str, inside: &dyn Fn(&str) -> bool) -> bool {
         return true;
     }
     let far = args.iter().any(|a| address(a) == Some(false));
+    let elsewhere = || args.iter().any(|a| address(a).is_none() && path_of(a).is_some_and(|p| !inside(p)));
     if is(FETCHES) {
-        return far || !args.iter().any(|a| address(a) == Some(true));
+        return far || !args.iter().any(|a| address(a) == Some(true)) || another_host(args) || elsewhere();
     }
+    // `python3 -m pip install x` is pip's.
+    let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if matches!(bare, "python" | "py" | "pypy")
+        && let Some(at) = args.iter().position(|a| *a == "-m")
+        && one_goes_out(&args[at + 1..].join(" "), inside)
+    {
+        return true;
+    }
+    // `find` changes what it finds only when told to.
+    let finds = matches!(bare, "find" | "gfind" | "bfs" | "fd" | "fdfind")
+        && args.iter().any(|a| matches!(*a, "-x" | "-X") || FIND_CHANGES.iter().any(|f| a.starts_with(f)));
+    // `git -C ../other commit`, `git worktree add ../b`: anywhere else it writes in the repository it is in.
+    let there = name == "git"
+        && args.iter().enumerate().any(|(i, a)| {
+            let place = matches!(*a, "worktree" | "init") || a.starts_with("--git-dir") || a.starts_with("--work-tree");
+            (place && args[i..].iter().any(|p| path_of(p).is_some_and(|p| !inside(p))))
+                || (*a == "-C" && args.get(i + 1).is_some_and(|p| path_of(p).is_some_and(|p| !inside(p))))
+        });
     (far && !is(ONLY_READ))
         || NETWORK_BY_SUBCOMMAND.iter().any(|(p, subs)| *p == name && args.iter().any(|a| subs.contains(a)))
-        || (is(WRITES) && args.iter().any(|a| path_of(a).is_some_and(|p| !inside(p))))
+        || there
+        || ((is(WRITES) || finds) && elsewhere())
+}
+
+/// What makes `find` and its like delete, write or run something.
+const FIND_CHANGES: &[&str] = &["-delete", "-exec", "-ok", "-fprint", "-fls", "--exec"];
+
+/// Options of the fetching programs whose next word is no address: a file, a header, what is sent.
+const NOT_AN_ADDRESS: &[&str] = &[
+    "-o",
+    "--output",
+    "-O",
+    "--output-document",
+    "-H",
+    "--header",
+    "-d",
+    "--data",
+    "--data-raw",
+    "--data-binary",
+    "--data-urlencode",
+    "--json",
+    "-F",
+    "--form",
+    "-T",
+    "--upload-file",
+    "-u",
+    "--user",
+    "-A",
+    "--user-agent",
+    "-b",
+    "--cookie",
+    "-c",
+    "--cookie-jar",
+    "-w",
+    "--write-out",
+    "-m",
+    "--max-time",
+    "-P",
+    "-outfile",
+];
+
+/// Whether a fetch of this machine names another host beside it, without its scheme (`curl localhost:1 b.example`).
+fn another_host(args: &[&str]) -> bool {
+    args.iter().enumerate().any(|(i, a)| {
+        let given = i > 0 && NOT_AN_ADDRESS.contains(&args[i - 1]);
+        !given && !a.starts_with(['-', '@', '{', '/', '.']) && address(a).is_none() && a.contains(['.', ':'])
+    })
 }
 
 /// Whether a word is an address, and then whether it is one of this machine.
@@ -338,17 +439,20 @@ fn address(word: &str) -> Option<bool> {
     }
 }
 
-/// The path a word names, where it may lead out of the working directory: one from the root, the home or a folder
-/// above, or only known as the line runs (a variable).
+/// The path a word names: one from the root, the home or a folder above, or only known as the line runs (a variable),
+/// which may lead out of the working directory, and any other, as a link on its way may too. None for an option.
 fn path_of(word: &str) -> Option<&str> {
     let word = word.split_once('=').map_or(word, |(_, v)| v);
-    let leads = word.starts_with(['/', '~', '$', '\\', '%'])
+    let variable = word.starts_with('$') || (word.starts_with('%') && word.matches('%').count() > 1);
+    let leads = variable
+        || word.starts_with(['/', '~', '\\'])
         || word.split(['/', '\\']).any(|p| p == "..")
         || (word.get(1..2) == Some(":") && word.starts_with(|c: char| c.is_ascii_alphabetic()));
     // What every system throws away, and cmd.exe's switches (`/q`), are no places.
-    let nowhere = word == "/dev/null" || (word.starts_with('/') && word.len() <= 2);
+    let switch = word.len() == 2 && word.starts_with('/') && word.ends_with(|c: char| c.is_ascii_alphabetic());
+    let nowhere = word.is_empty() || word.starts_with('-') || word == "/dev/null" || switch;
     // A home or a variable is not known here: it is taken to lead out.
-    (leads && !nowhere).then_some(if word.starts_with(['~', '$', '%']) { "/" } else { word })
+    (!nowhere).then_some(if leads && (variable || word.starts_with('~')) { "/" } else { word })
 }
 
 #[cfg(test)]
@@ -358,7 +462,8 @@ mod tests {
     use serde_json::json;
 
     fn goes_out(command: &str) -> bool {
-        command_goes_out(command, &|p| p.starts_with("/work/") || p == "sub/../a")
+        let below = |p: &str| !p.starts_with(['/', '\\']) && !p.contains("..") && p.get(1..2) != Some(":");
+        command_goes_out(command, &|p| p.starts_with("/work/") || p == "sub/../a" || (below(p) && p != "link/b"))
     }
 
     #[test]
@@ -382,6 +487,17 @@ mod tests {
             "tee ~/.profile",
             "rm $HOME/x",
             "dd if=a of=/other/b",
+            "curl localhost:3000 b.example/?d=1",
+            "curl -s -o ../b http://localhost:3000",
+            "python3 -m pip install x",
+            "python3.12 -m twine upload dist/a",
+            "rm -rf /",
+            "cp a.txt link/b",
+            "find /other -name a -delete",
+            "find ../other -exec rm {} +",
+            "git -C ../other commit -m x",
+            "git worktree add ../b",
+            "copy a C:\\other\\b",
         ] {
             assert!(goes_out(c), "{c}");
         }
@@ -397,6 +513,13 @@ mod tests {
             "cp a.txt /work/b.txt",
             "cp a.txt sub/../a",
             "touch a /dev/null",
+            "curl -s -o out.json -H X-A:b http://localhost:3000",
+            "python3 -m pytest",
+            "find . -name a -delete",
+            "find /other -xdev -name a",
+            "git log --format=%h",
+            "git -C sub commit -m x",
+            "rm -rf build",
             "make",
         ] {
             assert!(!goes_out(c), "{c}");
@@ -452,6 +575,12 @@ mod tests {
         // A server's tool that changes something does; one site's "always" is for that site alone and stays.
         assert!(said_before("mcp__mail__send", "{}").asks_again("mcp__mail__send", Kind::Shell, "{}"));
         assert!(!said_before("web_fetch", "a.example").asks_again("web_fetch", Kind::Shell, "a.example"));
+        // So does an agent of the person's in Arena or a machine's guest, and a goal's check is a command.
+        assert!(said_before("run_arena_agent", "post").asks_again("run_arena_agent", Kind::Shell, "post"));
+        assert!(said_before("vm_run", "box: ls").asks_again("vm_run", Kind::Shell, "box: ls"));
+        let p = said_before("goal_check", "npm test");
+        assert!(!p.asks_again("goal_check", Kind::Shell, "npm test"));
+        assert!(p.asks_again("goal_check", Kind::Shell, "curl https://b.example"));
         // Edits stay in the workspace.
         let p = Policy::new(Mode::Ask, Rules::default());
         p.remember("edit_file", Kind::Edit, "a");
