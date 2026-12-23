@@ -161,6 +161,8 @@ export type Tasks = {
   next?: Goal[];
   /** The plan an earlier session of the folder left unfinished, while this one has none of its own. */
   plan_left?: { session: string; title: string; done: number; total: number } | null;
+  /** The session's last turn was cut off (Code Arena closed before it ended), and may be gone on with. */
+  interrupted?: boolean;
   /** The checklist on in the session's chat, as the session last heard of it. */
   checklist?: { name: string; done: number; total: number; items: { number: number; text: string; done: boolean }[] } | null;
   waiting: number;
@@ -339,6 +341,7 @@ export function onMessage(m: any): void {
         goal: m.goal ?? null,
         next: Array.isArray(m.next) ? m.next : [],
         plan_left: m.plan_left ?? null,
+        interrupted: m.interrupted === true,
         checklist: m.checklist ?? null,
         waiting: m.waiting ?? 0,
         jobs: m.jobs ?? [],
