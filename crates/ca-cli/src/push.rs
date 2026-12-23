@@ -196,7 +196,7 @@ impl Push {
         let answer = tokio::time::timeout(PUSH_WAIT, r.send())
             .await
             .map_err(|_| format!("{} did not answer within {} seconds", self.host, PUSH_WAIT.as_secs()))?
-            .map_err(|e| refused_by(&self.host, &e))?;
+            .map_err(|e| refused_by(&self.host, e))?;
         let status = answer.status();
         match status.as_u16() {
             s if status.is_success() => Ok(s),
@@ -215,15 +215,22 @@ fn private_words(host: &str, why: &str) -> String {
 }
 
 /// Why the HTTP client could not send, in words of our own: its own hold the address.
-fn refused_by(host: &str, e: &reqwest::Error) -> String {
+fn refused_by(host: &str, e: reqwest::Error) -> String {
     use ca_net::NetError;
-    match ca_net::explain(e) {
+    // Its address is taken out first: a topic with "certificate" in it is not what went wrong.
+    let e = e.without_url();
+    // The resolver's own refusal comes inside an error about the name, which would be said not to resolve.
+    let mut cause = std::error::Error::source(&e);
+    while let Some(c) = cause {
+        if c.to_string().contains("which a fetch may not reach") {
+            return private_words(host, "on this machine or its network");
+        }
+        cause = c.source();
+    }
+    match ca_net::explain(&e) {
         NetError::Certificate { .. } => format!("the certificate of {host} is not trusted"),
         NetError::Resolve { .. } => format!("the name {host} does not resolve"),
         NetError::Timeout { .. } => format!("{host} did not answer in time"),
-        NetError::Connect { message, .. } if message.contains("which a fetch may not reach") => {
-            private_words(host, "on this machine or its network")
-        }
         _ => format!("{host} could not be reached"),
     }
 }
@@ -394,4 +401,20 @@ pub fn tell_last(sender: Option<Sender>, what: Option<What>, took: Duration) -> 
         return vec![];
     }
     s.tell(what, took).recv_timeout(LAST_WAIT).unwrap_or_default()
+}
+
+/// The same for a program that may be asked to stop meanwhile (`stop`): the notice is not waited for then.
+pub async fn tell_last_unless(
+    sender: Option<Sender>,
+    what: Option<What>,
+    took: Duration,
+    stop: impl Future<Output = ()>,
+) -> Vec<Said> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    // No task of the runtime's: its end would wait for one.
+    std::thread::spawn(move || tx.send(tell_last(sender, what, took)));
+    tokio::select! {
+        said = rx => said.unwrap_or_default(),
+        () = stop => vec![],
+    }
 }

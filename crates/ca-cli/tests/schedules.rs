@@ -1033,3 +1033,35 @@ async fn a_dead_push_server_leaves_a_runs_result_and_its_code_as_they_are() {
     assert!(stderr.contains("A notice was not sent to you.") && !stderr.contains("s3cret-topic"), "{stderr}");
     assert!(ok(out).contains("All is well."));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ctrl_c_ends_a_run_that_only_waits_for_its_notice_and_its_result_stands() {
+    use std::io::Read as _;
+    let (gateway, _) = gateway("All is well.").await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    // A server that takes the connection and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+    let port = silent.local_addr().expect("port").port();
+    std::fs::create_dir_all(config(home.path())).expect("config");
+    let settings = json!({"notify.afterSeconds": 0, "notify.push": {
+        "url": format!("http://127.0.0.1:{port}/s3cret-topic"), "privateHost": "127.0.0.1"}});
+    std::fs::write(config(home.path()).join("settings.json"), settings.to_string()).expect("settings");
+    let mut child = with_gateway(home.path(), &gateway.uri())
+        .args(["-p", "look around", "-C"])
+        .arg(folder.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("runs");
+    // The notice is on its way once the server has its connection: the run's own work is over.
+    let (_taken, _) = tokio::task::spawn_blocking(move || silent.accept()).await.expect("joined").expect("connection");
+    let pid = nix::unistd::Pid::from_raw(child.id() as i32);
+    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).expect("sent");
+    let status = child.wait().expect("ends");
+    let (mut out, mut err) = (String::new(), String::new());
+    child.stdout.take().expect("out").read_to_string(&mut out).expect("read");
+    child.stderr.take().expect("err").read_to_string(&mut err).expect("read");
+    assert!(status.success() && out.contains("All is well."), "{status}: {out}{err}");
+    assert!(!err.contains("A notice was not sent"), "it waited the notice out: {err}");
+}

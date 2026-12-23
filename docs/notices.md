@@ -63,7 +63,7 @@ Ghostty, foot, rxvt-unicode) is asked to; in any other, and inside tmux or scree
 
 A server that is away costs a turn nothing: the notice goes from a thread of its own, waits 5 seconds at most and is tried
 once. The chat says once that a notice was not sent; the IDE's driver writes it to the log. A `-p` run has shown its
-result by then and ends at most 8 seconds later, with the same exit code.
+result by then and ends at most 8 seconds later, with the same exit code. Ctrl+C ends that wait.
 
 ## Trying it
 

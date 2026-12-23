@@ -302,8 +302,19 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let code = stoppable(app, args).await;
     let what = code.as_ref().map_or(Some(crate::push::What::Failed), |c| crate::push::What::of_exit(*c));
     let took = began.elapsed();
-    let said = tokio::task::spawn_blocking(move || crate::push::tell_last(sender, what, took)).await;
-    for s in said.unwrap_or_default().iter().filter(|s| s.result.is_err()) {
+    // Ctrl+C no longer ends the program by itself once a run listened for it.
+    let mut asked = stop_signals().ok();
+    let stop = async {
+        let stopped = match asked.as_mut() {
+            Some(a) => a.recv().await.is_some(),
+            None => false,
+        };
+        if !stopped {
+            std::future::pending::<()>().await;
+        }
+    };
+    let said = crate::push::tell_last_unless(sender, what, took, stop).await;
+    for s in said.iter().filter(|s| s.result.is_err()) {
         ui.say(&ui.dim(&format!("A notice was not sent to you. {}", s.line())));
     }
     code

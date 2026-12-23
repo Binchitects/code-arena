@@ -218,6 +218,64 @@ async fn a_run_is_told_of_once_when_it_is_over_and_only_to_a_person_who_is_away(
 }
 
 #[tokio::test]
+async fn a_run_that_was_to_go_on_and_did_not_is_told_when_the_session_waits_again() {
+    let (s, push) = server(ResponseTemplate::new(200)).await;
+    let d = tempfile::tempdir().expect("dir");
+    let me = sender(d.path(), push, json!({"notify.afterSeconds": 0}));
+    let (t, _, _) = teller(true);
+    t.rests();
+    // A command typed meanwhile was all that followed.
+    t.begins(me.clone());
+    t.ended(Some(What::Failed), true);
+    t.rests();
+    until("the notice", async || !bodies(&s).await.is_empty()).await;
+    // Told already: waiting on tells nothing more.
+    t.rests();
+    t.begins(me);
+    t.ended(Some(What::Unfinished), false);
+    until("the last", async || bodies(&s).await.contains(&"Ended with work left".to_string())).await;
+    assert_eq!(bodies(&s).await, ["Failed", "Ended with work left"]);
+}
+
+/// A resolver that says of every name what [`ca_net::fetch`]'s says of one that leads into the network.
+struct Inward;
+
+impl reqwest::dns::Resolve for Inward {
+    fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async { Err("push.example.com resolves to a private address, which a fetch may not reach".into()) })
+    }
+}
+
+#[tokio::test]
+async fn a_name_that_leads_into_the_network_is_said_to_and_not_that_it_does_not_resolve() {
+    let c = reqwest::Client::builder().no_proxy().dns_resolver(Arc::new(Inward)).build().expect("client");
+    let e = c.post(format!("https://push.example.com/{TOPIC}")).send().await.expect_err("refused");
+    let why = refused_by("push.example.com", e);
+    assert!(why.contains("privateHost") && !why.contains(TOPIC), "{why}");
+}
+
+#[tokio::test]
+async fn a_topics_own_words_are_not_read_as_what_went_wrong() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).expect("port").port();
+    let push = json!({"url": format!("http://127.0.0.1:{port}/certificate"), "privateHost": "127.0.0.1"});
+    let p = read(push).expect("read").expect("set");
+    let why = p.post("x", What::Done, &no_keyring()).await.expect_err("nobody there");
+    assert!(why.contains("could not be reached"), "{why}");
+}
+
+#[tokio::test]
+async fn a_program_asked_to_stop_does_not_wait_for_its_notice() {
+    // One that takes the connection and never answers, of this test alone: the notice may still go to it afterwards.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+    let port = silent.local_addr().expect("port").port();
+    let push = json!({"url": format!("http://127.0.0.1:{port}/{TOPIC}"), "privateHost": "127.0.0.1"});
+    let d = tempfile::tempdir().expect("dir");
+    let me = sender(d.path(), push, json!({"notify.afterSeconds": 0}));
+    let said = tell_last_unless(me, Some(What::Done), Duration::from_secs(1), async {}).await;
+    assert!(said.is_empty(), "its own wait would have said why: {said:?}");
+}
+
+#[tokio::test]
 async fn questions_that_wait_are_told_of_once_when_the_person_has_gone() {
     let (s, push) = server(ResponseTemplate::new(200)).await;
     let d = tempfile::tempdir().expect("dir");

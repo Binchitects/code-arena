@@ -1656,7 +1656,8 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
         }
     }
     prune(&dir);
-    if let Some(r) = done.as_ref().filter(|r| !r.dry) {
+    // A program asked to stop ends now.
+    if let Some(r) = done.as_ref().filter(|r| !r.dry && asked().is_none()) {
         tell(config, r, t);
     }
     Ok(done)
