@@ -1488,6 +1488,11 @@ impl Store {
         })
     }
 
+    /// What holds the session open, as [`Store::hold`] was told (none: nothing does).
+    pub fn held(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.db.query_row("SELECT held FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten())
+    }
+
     /// The process `by` let go of the session (it ended, or moved to another): no longer held, unless another holds
     /// it by now.
     pub fn let_go(&self, id: &str, by: &str) -> Result<()> {
@@ -2291,6 +2296,7 @@ mod tests {
         // Let go of by its process only: one that holds it by now keeps it.
         s.hold(&a, Some("p2")).expect("hold");
         s.let_go(&a, "p1").expect("not held by p1");
+        assert_eq!(s.held(&a).expect("held").as_deref(), Some("p2"));
         assert_eq!(s.plans_left("/w", &b).expect("left")[0].held.as_deref(), Some("p2"));
         s.let_go(&a, "p2").expect("let go");
         assert_eq!(s.plans_left("/w", &b).expect("left")[0].held, None);
