@@ -142,6 +142,8 @@ pub struct Carried {
     /// How long it worked, the pauses between its starts with it.
     pub ran_ms: u64,
     pub spent: Spent,
+    /// What of that the session's turns have kept with them.
+    pub on_turns: Money,
     /// What of these its goal has counted already (its turns that ended).
     pub counted: Counted,
 }
@@ -448,13 +450,31 @@ impl Kept {
 
     /// The run's money counted from here on, over what it had spent before, and kept as it is spent.
     pub fn meters(self: &Arc<Self>, meter: &Meter) {
-        meter.spent_before(&self.before.spent);
+        let spent = &self.before.spent;
+        meter.spent_before(spent);
+        // The turn that was cut off kept nothing of its cost: it goes with the turn that goes on with it, so that the
+        // session's cost is the run's.
+        let left = spent.money.less(self.before.on_turns);
+        if !left.is_zero() {
+            meter.of_this_turn(Spent { money: left, ..spent.clone() });
+        }
         if meter.has_prices() {
             let kept = self.clone();
             meter.keep_with(Arc::new(move |spent, on_way| {
                 kept.note(|s| (s.carried.spent, s.on_way) = (spent.clone(), on_way));
             }));
         }
+    }
+
+    /// The turn's cost is in the session, with all that was spent before it.
+    pub fn turn_is_kept(&self, meter: &Meter) {
+        let all = meter.total().money;
+        self.note(|s| s.carried.on_turns = all);
+    }
+
+    /// How long the starts before this one worked, the pauses with them.
+    pub fn ran_before(&self) -> Duration {
+        Duration::from_millis(self.before.ran_ms)
     }
 
     /// The requests `--max-turns` still allows.

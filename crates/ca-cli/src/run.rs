@@ -607,6 +607,9 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
             ca_llm::metrics::take(&p.session).put(&mut used);
             let cost = crate::session::keep_cost(&p, &mut used);
             crate::session::keep_usage(&store, &p.session, request, &used);
+            if let Some(k) = kept_going.as_ref().filter(|_| request.is_some()) {
+                k.turn_is_kept(&meter);
+            }
             kept = Some((request, used, cost));
         }
         // A turn that failed leaves its refusals with the agent; its sub-agents' are the crew's.
@@ -651,6 +654,9 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         }
         cost.and(after).put(&mut used, &meter.currency());
         crate::session::keep_usage(&store, &p.session, request, &used);
+        if let Some(k) = kept_going.as_ref().filter(|_| request.is_some()) {
+            k.turn_is_kept(&meter);
+        }
     }
     // A goal met by its check is done, whatever its last turn's words were.
     // A goal met is done, whatever its last turn's words were; one the agent could not carry on (stuck) is not a run

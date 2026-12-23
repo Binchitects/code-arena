@@ -405,6 +405,12 @@ impl Meter {
         s.total = std::mem::take(&mut s.total).and(before.clone());
     }
 
+    /// Of what was spent before this program ([`Meter::spent_before`]), what no turn has kept: it goes with this one's.
+    pub fn of_this_turn(&self, before: Spent) {
+        let mut s = self.state();
+        s.turn = before.and(std::mem::take(&mut s.turn));
+    }
+
     /// Has `keeper` told of the money as it is spent, so that it outlives this program: with each request sent, for
     /// what it is taken to cost, and with each answer, for what it did. It is called with the meter held.
     pub fn keep_with(&self, keeper: Keeper) {
@@ -716,6 +722,9 @@ mod tests {
         next.open(&r).answered(&used, &Message::assistant("done"), Finish::Stop);
         assert!(next.run_is_spent());
         assert_eq!(next.total().money, m("2.2"));
+        // What no turn kept of it goes with the next, and is counted once.
+        next.of_this_turn(kept);
+        assert_eq!((next.take_turn().money, next.total().money), (m("2.2"), m("2.2")));
     }
 
     #[test]
