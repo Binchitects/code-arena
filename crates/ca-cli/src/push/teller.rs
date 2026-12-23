@@ -22,8 +22,9 @@ pub type Away = Arc<dyn Fn() -> Option<bool> + Send + Sync>;
 struct Run {
     began: Option<Instant>,
     sender: Option<Sender>,
-    /// The turn that ended said another follows: the next one belongs to the same run.
-    goes_on: bool,
+    /// The turn that ended said another follows, which then belongs to the same run: how the last one ended, and how
+    /// long the run had taken by then. None: the run is over, or its turn is running.
+    goes_on: Option<(Option<What>, Duration)>,
 }
 
 /// What waits for the person now, and whether they were told: several questions at once are one event.
@@ -62,7 +63,7 @@ impl Teller {
     /// A turn begins: the run's first, or one the session carries it on with (`ended` said it goes on).
     pub fn begins(&self, sender: Option<Sender>) {
         let mut run = self.held();
-        if !std::mem::take(&mut run.goes_on) || run.began.is_none() {
+        if run.goes_on.take().is_none() || run.began.is_none() {
             run.began = Some(Instant::now());
         }
         run.sender = sender;
@@ -104,13 +105,25 @@ impl Teller {
     /// stopped.
     pub fn ended(&self, what: Option<What>, goes_on: bool) {
         let mut run = self.held();
-        run.goes_on = goes_on;
+        let took = run.began.map(|b| b.elapsed()).unwrap_or_default();
         if goes_on {
+            run.goes_on = Some((what, took));
             return;
         }
-        let run = std::mem::take(&mut *run);
-        let (Some(what), Some(began), Some(sender)) = (what, run.began, run.sender) else { return };
-        let took = began.elapsed();
+        self.over(std::mem::take(&mut *run), what, took);
+    }
+
+    /// The session waits for the person again. What was to carry the run on may have started no turn (a command typed
+    /// meanwhile, a goal cancelled): the run is over then, told as its last turn ended, and the next one is its own.
+    pub fn rests(&self) {
+        let mut run = self.held();
+        if let Some((what, took)) = run.goes_on.take() {
+            self.over(std::mem::take(&mut *run), what, took);
+        }
+    }
+
+    fn over(&self, run: Run, what: Option<What>, took: Duration) {
+        let (Some(what), Some(sender)) = (what, run.sender) else { return };
         if took >= sender.after() && (self.away)() != Some(false) {
             tell(&sender, what, took, &self.failed);
         }
@@ -196,5 +209,18 @@ mod tests {
         assert!(s.away());
         s.key();
         assert!(!s.away(), "a key says they are back");
+    }
+
+    #[test]
+    fn a_run_that_did_not_go_on_is_over_so_that_the_next_begins_at_its_own_time() {
+        let t = Teller::new(Arc::new(|| None), |_| {});
+        t.begins(None);
+        let first = t.held().began;
+        t.ended(Some(What::Done), true);
+        t.begins(None);
+        assert_eq!(t.held().began, first, "another turn of the same run");
+        t.ended(Some(What::Done), true);
+        t.rests();
+        assert!(t.held().began.is_none() && t.held().goes_on.is_none());
     }
 }

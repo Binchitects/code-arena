@@ -275,16 +275,40 @@ async fn a_typed_skill_with_context_fork_runs_in_a_sub_agent_in_the_chat_and_in_
     forked(&seen);
 }
 
-/// Answers "wait" once the test lets it go on, and anything else at once.
+/// Answers "wait" once the test lets it go on, and anything else at once. It counts what it holds: the server's own list
+/// of requests cannot be read while one is held.
 #[cfg(unix)]
-struct Held(Arc<std::sync::atomic::AtomicBool>);
+#[derive(Clone, Default)]
+struct Held {
+    go: Arc<std::sync::atomic::AtomicBool>,
+    came: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(unix)]
+impl Held {
+    fn let_go(&self, go: bool) {
+        self.go.store(go, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Waits until this many were held.
+    async fn until(&self, most: usize) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while self.came.load(std::sync::atomic::Ordering::SeqCst) < most {
+            assert!(Instant::now() < end, "turn {most} begins");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
 
 #[cfg(unix)]
 impl Respond for Held {
     fn respond(&self, r: &Request) -> ResponseTemplate {
         let end = Instant::now() + Duration::from_secs(60);
         let held = String::from_utf8_lossy(&r.body).contains("wait-for-it");
-        while held && !self.0.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < end {
+        if held {
+            self.came.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        while held && !self.go.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));
         }
         let event = json!({"choices": [{"delta": {"content": "Noted-by-the-model."}, "finish_reason": "stop"}]});
@@ -298,9 +322,9 @@ impl Respond for Held {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_turn_that_ends_while_the_terminal_is_behind_is_told_on_the_desktop_and_one_watched_is_not() {
-    let go = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let held = Held::default();
     let server = MockServer::start().await;
-    Mock::given(path("/v1/chat/completions")).respond_with(Held(go.clone())).mount(&server).await;
+    Mock::given(path("/v1/chat/completions")).respond_with(held.clone()).mount(&server).await;
     let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
     let settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "tools.sandbox": "off",
         "memory.autoCapture": false, "notify.desktop": true, "notify.afterSeconds": 0});
@@ -308,17 +332,25 @@ async fn a_turn_that_ends_while_the_terminal_is_behind_is_told_on_the_desktop_an
     chat.until("the answer", |s| s.contains("Noted-by-the-model.") && s.contains("compacts"));
     assert!(chat.shown.contains("\u{1b}[?1004h"), "the terminal is asked to say when it is in front");
     chat.press(b"wait-for-it\r");
-    let end = Instant::now() + Duration::from_secs(60);
-    while server.received_requests().await.expect("kept").len() < 2 {
-        assert!(Instant::now() < end, "the second turn begins");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    held.until(1).await;
     assert!(!chat.shown.contains("\u{1b}]9;"), "the first was watched");
     // Nothing is shown of the terminal going behind, so the chat is given a while to read it.
     chat.press(b"\x1b[O");
     tokio::time::sleep(Duration::from_secs(2)).await;
-    go.store(true, std::sync::atomic::Ordering::SeqCst);
+    held.let_go(true);
     let name = folder.path().file_name().expect("name").to_string_lossy().into_owned();
-    chat.until("the notice", |s| s.contains(&format!("\u{1b}]9;Code Arena: Done: {name} (")));
+    let notice = format!("\u{1b}]9;Code Arena: Done: {name} (");
+    chat.until("the notice", |s| s.contains(&notice));
+
+    // A command typed meanwhile runs at the turn's end and starts no other turn: the run is told of all the same.
+    held.let_go(false);
+    chat.press(b"wait-for-it again\r");
+    held.until(2).await;
+    chat.press(b"/help\r");
+    chat.until("it is kept", |s| s.contains("/help runs when the turn ends."));
+    chat.press(b"\x1b[O");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    held.let_go(true);
+    chat.until("the second notice", |s| s.matches(&notice).count() == 2);
     chat.pty.stop();
 }

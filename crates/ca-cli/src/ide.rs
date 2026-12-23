@@ -1820,6 +1820,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
             turn(&mut w, &mut p, app, &mut drv, &mut side, &mut sh, sent, how).await;
             continue;
         } else {
+            crate::ide_notify::rests(&sh);
             tokio::select! {
                 biased;
                 m = w.from_page.recv() => match m {

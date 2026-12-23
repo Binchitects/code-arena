@@ -539,6 +539,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             carry_on = true;
             job_note(&j, ui)
         } else {
+            teller.rests();
             // A new session (/clear, /resume, /web) is listened for too.
             if let Some(s) = &p.sync
                 && !listening.as_ref().is_some_and(|l| Arc::ptr_eq(l, s))

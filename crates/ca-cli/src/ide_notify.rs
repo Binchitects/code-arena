@@ -95,6 +95,11 @@ pub(crate) fn ended(sh: &Shared, end: &TurnEnd, goes_on: bool) {
     sh.kept.of::<Notices>().teller.ended(what, goes_on);
 }
 
+/// The driver waits for what the faces say: a run that was to go on, and did not, is over.
+pub(crate) fn rests(sh: &Shared) {
+    sh.kept.of::<Notices>().teller.rests();
+}
+
 /// Who asks for a password or a sign-in, with the person told when it waits.
 pub(crate) struct Told<T: ?Sized> {
     teller: Arc<Teller>,
