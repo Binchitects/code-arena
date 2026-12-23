@@ -488,11 +488,11 @@ async fn a_session_goes_on_without_a_server_that_needs_a_sign_in_and_takes_it_in
     let joined = tokio::time::timeout(Duration::from_secs(30), later.recv()).await.expect("in time").expect("joined");
     assert_eq!(joined.tools[0].def().name, "mcp__docs__look");
     let call = async || crate::servers::tests::called(&joined.tools[0], f.dir.path()).await;
-    assert_eq!(call().await.text, "found it");
+    assert_eq!(ca_tools::untrusted::bare(&call().await.text), "found it");
 
     // A token the server no longer takes is renewed, and the call sent again.
     *f.w.good.lock().expect("good") = "revoked".into();
-    assert_eq!(call().await.text, "found it");
+    assert_eq!(ca_tools::untrusted::bare(&call().await.text), "found it");
     assert_eq!(f.w.refreshed.load(Ordering::SeqCst), 1);
 
     // It can no longer be renewed: the call says so, and the server is seen to need its person again.
@@ -514,7 +514,7 @@ async fn a_session_goes_on_without_a_server_that_needs_a_sign_in_and_takes_it_in
     })
     .await
     .expect("connected");
-    assert_eq!(call().await.text, "found it");
+    assert_eq!(ca_tools::untrusted::bare(&call().await.text), "found it");
     assert!(matches!(s.state(), Stands::Connected { .. }));
 }
 

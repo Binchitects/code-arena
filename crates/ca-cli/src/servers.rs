@@ -148,6 +148,17 @@ impl Server {
         }
     }
 
+    /// Whether what it gives is marked as text from outside: a server of the person's (or a preset, or a plugin's)
+    /// that they did not mark as trusted (`trust`). Their Arena and Core Intel are theirs.
+    pub fn outside(&self) -> bool {
+        self.prefixed && !self.trusted
+    }
+
+    /// What the server wrote, as the model reads it.
+    fn said(&self, text: String) -> String {
+        if self.outside() && !text.trim().is_empty() { ca_tools::untrusted::wrap(&text) } else { text }
+    }
+
     /// Whether a tool it lists asks, and how long it may stay quiet: what the server says changes nothing never
     /// asks, nor a preset's tool known to read only; the rest ask as commands do (a trusted server's run without
     /// asking by a kept rule, and plan mode still refuses them).
@@ -796,6 +807,9 @@ impl Tool for McpTool {
     fn arena_tool(&self) -> Option<String> {
         self.arena_tool.clone()
     }
+    fn outside(&self) -> bool {
+        self.server.outside()
+    }
     async fn run(&self, args: Value, ctx: &Context) -> Output {
         // The server's progress reports, shown on the call (at most ten a second; the last one always).
         let shown = ctx.progress.clone().zip(ctx.call.clone());
@@ -841,9 +855,14 @@ impl Tool for McpTool {
                 self.server.title,
                 self.server.why(&e)
             )),
+            // The server's own words of what went wrong, as its results are.
+            Err(e @ (McpError::Rpc { .. } | McpError::Status { .. } | McpError::Refused { .. })) => {
+                Output::error(self.server.said(format!("{}: {e}", self.server.title)))
+            }
             Err(e) => Output::error(format!("{}: {e}", self.server.title)),
             Ok(r) => {
-                let mut text = r.text;
+                // Marked before the lines about what was saved, which are Code Arena's (the faces read them).
+                let mut text = self.server.said(r.text);
                 for (i, m) in r.media.iter().enumerate() {
                     match save_media(&self.media_dir, &self.def.name, i, m) {
                         Ok(p) => text.push_str(&format!(

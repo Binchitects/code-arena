@@ -346,7 +346,7 @@ pub static MCP_SERVERS: Setting = Setting {
     key: "mcpServers",
     kind: Kind::Object,
     default: "{}",
-    description: "Your own MCP servers, in the shape other agents use too: {\"name\": {\"command\": \"npx\", \"args\": [...], \"env\": {...}}} for a child process, or {\"url\": \"https://…/mcp\", \"headers\": {\"Authorization\": \"Bearer ${TOKEN}\"}}. ${NAME} is taken from the environment. \"trust\": true lets its tools run without asking; \"disabled\": true keeps it without starting it. A server at a url with no Authorization header may take a sign-in: code-arena mcp login NAME (\"oauth\": {\"clientId\", \"clientSecret\", \"scopes\", \"issuer\"} when its provider gave you a client; \"oauth\": false for none).",
+    description: "Your own MCP servers, in the shape other agents use too: {\"name\": {\"command\": \"npx\", \"args\": [...], \"env\": {...}}} for a child process, or {\"url\": \"https://…/mcp\", \"headers\": {\"Authorization\": \"Bearer ${TOKEN}\"}}. ${NAME} is taken from the environment. \"trust\": true lets its tools run without asking, and gives what they return as it is, not marked as text from outside; \"disabled\": true keeps it without starting it. A server at a url with no Authorization header may take a sign-in: code-arena mcp login NAME (\"oauth\": {\"clientId\", \"clientSecret\", \"scopes\", \"issuer\"} when its provider gave you a client; \"oauth\": false for none).",
     scope: Scope::User,
     env: None,
     section: "MCP servers",

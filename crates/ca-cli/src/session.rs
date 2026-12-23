@@ -858,6 +858,14 @@ fn tell_plan_kept(agent: &mut Agent) {
     instructions::keep_backlog_line(&mut agent.system, backlog);
 }
 
+/// What the markers around the text of strangers mean is told where such text can come in: a tool that brings it is
+/// here, or a server that is still to join (told from the start, so that its joining changes nothing).
+fn tell_outside(p: &mut Prepared) {
+    let here = p.agent.tools.iter().chain(&p.agent.deferred).any(|t| t.outside())
+        || p.servers.iter().any(crate::servers::Server::outside);
+    instructions::keep_outside_line(&mut p.agent.system, here);
+}
+
 /// Before a turn: what the web added comes in (said, and read again by the model), and the chat is held.
 pub async fn begin_turn(p: &mut Prepared, ui: crate::ui::Ui, words: &str) {
     p.late_compact = p.late_compact.take().and_then(|late| late.take_into(&mut p.agent.window));
@@ -865,6 +873,7 @@ pub async fn begin_turn(p: &mut Prepared, ui: crate::ui::Ui, words: &str) {
     p.agent.team = team_for(p);
     fit_tool_set(&mut p.agent, &mut p.held);
     tell_plan_kept(&mut p.agent);
+    tell_outside(p);
     refresh_crew(p, ui);
     let Some(sync) = p.sync.clone() else { return };
     let taken = sync.begin_turn(p.agent.inbox.clone(), words).await;
