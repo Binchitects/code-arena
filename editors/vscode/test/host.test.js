@@ -40,7 +40,8 @@ function make(env = {}, extra = {}) {
     log: (t) => logs.push(t),
     // helloMs is far longer than silenceMs: starting node takes more than 150 ms on a loaded Windows machine, and a program
     // that is only slow to start must not be taken for a silent one (the tests of silence set their own helloMs).
-    checkMs: 20, silenceMs: 150, helloMs: 5000, quitMs: 300,
+    // The same holds for silenceMs where the program is to crash: its end can be told late.
+    checkMs: 20, silenceMs: (env.FAKE_MODE || "").startsWith("crash") ? 5000 : 150, helloMs: 5000, quitMs: 300,
     ...extra,
   });
   hosts.push(h);

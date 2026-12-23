@@ -16,8 +16,10 @@ const until = async (f, ms = 6000) => { const t = Date.now(); while (!f()) { if 
 const ctxOf = (f) => ({ extensionUri: f.vs.Uri.file("/ext"), extensionPath: "/ext", subscriptions: [] });
 // helloMs is far longer than silenceMs: a program slow to start (node on a loaded Windows machine) is not a silent one.
 const fast = { checkMs: 20, silenceMs: 150, helloMs: 5000, backoff: () => 10, quitMs: 300 };
+// A crash is told by the end of the program, and a loaded Windows machine tells that late: meanwhile it is not a silent one.
+const dying = { ...fast, silenceMs: 5000 };
 const withMode = (mode, extra = {}) => deps({
-  timing: fast,
+  timing: mode.startsWith("crash") ? dying : fast,
   spawn: (cli, args, cwd) => { process.env.FAKE_MODE = mode; try { return nodeSpawn(process.execPath, [FAKE, ...args], cwd); } finally { delete process.env.FAKE_MODE; } },
   ...extra,
 });
@@ -142,7 +144,9 @@ test("crashed: three automatic restarts, then crashed with a single notification
   const f = fakeVscode({ runCommands: true });
   let n = 0;
   const base = withMode("crash-always");
-  start(f, { ...base, spawn: (...a) => { n++; return base.spawn(...a); } });
+  // The second one is slow to be gone; that is no start more.
+  const spawn = (...a) => { if (++n === 2) process.env.FAKE_END_MS = "300"; try { return base.spawn(...a); } finally { delete process.env.FAKE_END_MS; } };
+  start(f, { ...base, spawn });
   await until(() => f.contexts["codeArena.state"] === "crashed", 10000);
   assert.equal(n, 4);
   assert.equal(f.errors.length, 1);
@@ -190,7 +194,7 @@ test("refused is final, shown in words, never notified, never retried", async ()
 test("starting and reconnecting count as starting (the chat view stays)", async () => {
   const f = fakeVscode();
   let n = 0;
-  const base = withMode("crash-always", { timing: { ...fast, backoff: () => 400 } });
+  const base = withMode("crash-always", { timing: { ...dying, backoff: () => 400 } });
   start(f, { ...base, spawn: (...a) => { n++; return base.spawn(...a); } });
   await until(() => f.posted.some((m) => m.state === "dropped"));
   assert.equal(f.contexts["codeArena.state"], "starting");
