@@ -679,6 +679,50 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
             _ => {}
         }
     }
+    let code = match &result {
+        Err(_) => 1,
+        Ok(_) if limited || cost_ended => LIMIT,
+        Ok(_) if !refused.is_empty() => NEEDS_DECISION,
+        Ok(_) if unfinished.is_some() => UNFINISHED,
+        Ok(_) => 0,
+    };
+    let reason = match code {
+        0 => "completed",
+        NEEDS_DECISION => "needs_decision",
+        LIMIT if cost_ended => "max_cost",
+        LIMIT => "max_turns",
+        UNFINISHED if blocked => "blocked",
+        UNFINISHED => "unfinished",
+        _ => "error",
+    };
+    // Counted over all starts of a run that is kept going (its money is, in the meter).
+    let before = kept_going.as_ref().map(|k| k.before().clone()).unwrap_or_default();
+    let took = || began.elapsed().as_millis() as u64 + before.ran_ms;
+    let mut body = (args.output != OutputFormat::Text).then(|| {
+        let (answer, is_error, usage) = match &result {
+            Ok(o) => (o.answer.clone(), false, o.usage),
+            Err(e) => (e.to_string(), true, Default::default()),
+        };
+        result_body(
+            args.output,
+            &answer,
+            is_error,
+            Some(&p.session),
+            Some(&model),
+            usage,
+            Some(took()),
+            &refused,
+            reason,
+            Some((steps + before.steps, tool_calls + before.tool_calls)),
+            unfinished.as_deref(),
+            Some(&meter),
+        )
+    });
+    // The work is over. What comes yet takes seconds (Arena, the servers), and a program that dies in them has a run
+    // that ended: it is not started again, and its parent says the result where it could not.
+    if let Some(k) = &kept_going {
+        k.finished(code, body.clone());
+    }
     // The turn's messages reach the chat in Arena before the run ends (or are sent with the next session's).
     if let Some(sync) = &p.sync
         && !sync.flush(std::time::Duration::from_secs(10)).await
@@ -698,24 +742,8 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
     }
     // The sessions the MCP servers keep are ended (HTTP's DELETE), two seconds at most.
     crate::servers::close(&p.servers, std::time::Duration::from_secs(2)).await;
-    let code = match &result {
-        Err(_) => 1,
-        Ok(_) if limited || cost_ended => LIMIT,
-        Ok(_) if !refused.is_empty() => NEEDS_DECISION,
-        Ok(_) if unfinished.is_some() => UNFINISHED,
-        Ok(_) => 0,
-    };
-    let reason = match code {
-        0 => "completed",
-        NEEDS_DECISION => "needs_decision",
-        LIMIT if cost_ended => "max_cost",
-        LIMIT => "max_turns",
-        UNFINISHED if blocked => "blocked",
-        UNFINISHED => "unfinished",
-        _ => "error",
-    };
-    match (args.output, result) {
-        (OutputFormat::Text, Ok(out)) => {
+    match (body.as_mut(), result) {
+        (None, Ok(out)) => {
             if !progress.at_line_start {
                 ui::out("\n");
             }
@@ -727,34 +755,17 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
             }
             say_refused(ui, &refused, p.agent.policy.mode(), &p.session);
         }
-        (OutputFormat::Text, Err(e)) => {
+        (None, Err(e)) => {
             ui.say(&ui.red(&e.to_string()));
             say_refused(ui, &refused, p.agent.policy.mode(), &p.session);
         }
-        (OutputFormat::Json | OutputFormat::StreamJson, r) => {
-            let (result, is_error, usage) = match r {
-                Ok(o) => (o.answer, false, o.usage),
-                Err(e) => (e.to_string(), true, Default::default()),
-            };
-            // Counted over all starts of a run that is kept going (its money is, in the meter).
-            let before = kept_going.as_ref().map(|k| k.before().clone()).unwrap_or_default();
-            let (steps, tool_calls) = (steps + before.steps, tool_calls + before.tool_calls);
-            let ms = Some(began.elapsed().as_millis() as u64 + before.ran_ms);
-            print_result(
-                args.output,
-                &result,
-                is_error,
-                Some(&p.session),
-                Some(&model),
-                usage,
-                ms,
-                &refused,
-                reason,
-                Some((steps, tool_calls)),
-                unfinished.as_deref(),
-                Some(&meter),
-            );
+        (Some(body), _) => {
+            body["duration_ms"] = json!(took());
+            print_body(body);
         }
+    }
+    if let Some(k) = &kept_going {
+        k.said_its_result();
     }
     Ok(code)
 }
@@ -811,8 +822,7 @@ fn refused_hint(mode: ca_agent::Mode, session: &str) -> String {
     }
 }
 
-/// The run's result on stdout, as JSON: its answer (or error), its session, what it used and how long it took, and the
-/// calls that wait for a decision.
+/// The run's result on stdout, as JSON ([`result_body`]).
 #[allow(clippy::too_many_arguments)]
 fn print_result(
     output: OutputFormat,
@@ -828,6 +838,44 @@ fn print_result(
     unfinished: Option<&str>,
     meter: Option<&ca_llm::money::Meter>,
 ) {
+    print_body(&result_body(
+        output,
+        result,
+        is_error,
+        session,
+        model,
+        usage,
+        ms,
+        refused,
+        exit_reason,
+        counts,
+        unfinished,
+        meter,
+    ));
+}
+
+/// A result's line. Nobody may read it any more (`| head`): that is no crash of a run that has ended.
+pub fn print_body(body: &serde_json::Value) {
+    line(body.clone());
+}
+
+/// The run's result as JSON: its answer (or error), its session, what it used and how long it took, and the calls that
+/// wait for a decision.
+#[allow(clippy::too_many_arguments)]
+fn result_body(
+    output: OutputFormat,
+    result: &str,
+    is_error: bool,
+    session: Option<&str>,
+    model: Option<&str>,
+    usage: ca_llm::Usage,
+    ms: Option<u64>,
+    refused: &[ca_agent::Refused],
+    exit_reason: &str,
+    counts: Option<(usize, usize)>,
+    unfinished: Option<&str>,
+    meter: Option<&ca_llm::money::Meter>,
+) -> serde_json::Value {
     let waiting: Vec<serde_json::Value> =
         refused.iter().map(|r| json!({"tool": r.tool, "subject": r.subject, "title": r.title})).collect();
     let mut body = json!({
@@ -858,7 +906,7 @@ fn print_result(
     if output == OutputFormat::StreamJson {
         body["type"] = json!("result");
     }
-    println!("{body}");
+    body
 }
 
 /// The result of a run that was kept going and could not say it itself (it died each time), as JSON: what its starts

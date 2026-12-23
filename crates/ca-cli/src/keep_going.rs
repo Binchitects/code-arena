@@ -49,6 +49,8 @@ const HEARD_IN: Duration = Duration::from_millis(700);
 const PAST_LIMIT: Duration = Duration::from_secs(60);
 
 const TERM: i32 = 15;
+#[cfg(unix)]
+const QUIT: i32 = 3;
 
 /// Whether an exit code is that of a request to stop which a machine that goes down makes too: a TERM, or the HUP of
 /// a terminal that is closed with everything else.
@@ -64,12 +66,21 @@ fn pause(n: u32) -> Duration {
 }
 
 /// `-p … --keep-going`: the run written down and kept going until it ends.
-pub async fn start(app: &App, args: RunArgs) -> anyhow::Result<i32> {
+pub async fn start(app: &App, mut args: RunArgs) -> anyhow::Result<i32> {
+    // Pinned: CODE_ARENA_MODE may ask for less than the settings do, and the system's timer does not have it.
+    args.mode = args.mode.or_else(|| app.settings.string(&ca_settings::schema::MODE));
     let asked = record::Asked::of(args)?;
     let (dir, record) = Record::new(&app.paths.data, asked)?;
     let lock = record::run_lock(&dir)?.context("another process took the run's folder")?;
-    record.write(&dir)?;
-    supervise(app, &dir, record, lock, false).await
+    let done = match record.write(&dir) {
+        Ok(()) => supervise(app, &dir, record, lock, false).await,
+        Err(e) => Err(e),
+    };
+    // The person is told that it failed: the system's timer must not take it up behind their back.
+    if done.is_err() {
+        forget(&dir);
+    }
+    done
 }
 
 /// `--take-up DIR`, which `code-arena schedule due` starts: the parent of a run whose parent is gone. Nothing when
@@ -85,6 +96,10 @@ pub async fn take_up(app: &App, dir: &Path) -> anyhow::Result<i32> {
 pub async fn child(app: &mut App, dir: &Path) -> anyhow::Result<i32> {
     let (kept, args) = Kept::begin(dir)?;
     if let Ok(store) = crate::session::open_store(app) {
+        // Looked at by the parent too, but this program took a moment to start: its parent looks again, and says it.
+        if record::taken_by_another(&store, kept.before()).is_some() {
+            return Ok(1);
+        }
         kept.prepares(&store);
     }
     // A run whose parent is gone hears the person's `schedule stop` too.
@@ -120,6 +135,9 @@ enum Waited<T> {
 /// What asks the parent to stop.
 struct Asks {
     signals: Option<tokio::sync::mpsc::UnboundedReceiver<i32>>,
+    /// Ctrl+\ at the terminal ends the run without a word: that is the person's stop too, and no crash.
+    #[cfg(unix)]
+    quit: Option<tokio::signal::unix::Signal>,
     dir: PathBuf,
 }
 
@@ -136,7 +154,12 @@ impl Asks {
                 }
             });
         }
-        Asks { signals: run::stop_signals().ok(), dir: dir.to_path_buf() }
+        Asks {
+            signals: run::stop_signals().ok(),
+            #[cfg(unix)]
+            quit: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::quit()).ok(),
+            dir: dir.to_path_buf(),
+        }
     }
 
     async fn asked(&mut self) -> i32 {
@@ -147,8 +170,18 @@ impl Asks {
                     None => None,
                 }
             };
+            #[cfg(unix)]
+            let quit = async {
+                match self.quit.as_mut() {
+                    Some(q) => q.recv().await.map(|()| QUIT),
+                    None => None,
+                }
+            };
+            #[cfg(not(unix))]
+            let quit = std::future::ready(None::<i32>);
             tokio::select! {
                 Some(sig) = signal => return sig,
+                Some(sig) = quit => return sig,
                 () = tokio::time::sleep(LOOK) => {
                     if record::stop_file(&self.dir).exists() {
                         return TERM;
@@ -239,11 +272,11 @@ async fn supervise(
         // The time is known here to the moment, and to the last beat in the run's own word.
         record.carried.ran_ms = record.carried.ran_ms.max(worked);
         if record.starts > 0 {
-            if record.starts > AGAIN {
-                break Done::GivenUp(how);
-            }
             if let Some(why) = taken(app, &record) {
                 break Done::LetGo(why);
+            }
+            if record.starts > AGAIN {
+                break Done::GivenUp(how);
             }
             let wait = pause(record.starts);
             let again = record.starts;
@@ -258,6 +291,10 @@ async fn supervise(
             );
             if let Waited::Asked(sig) = asks.unless(tokio::time::sleep(wait)).await {
                 break Done::Stopped(sig);
+            }
+            // A start whose parent died as it began it may have been too young to hold its lock before the pause.
+            if matches!(record::child_lock(dir), Ok(None)) {
+                continue;
             }
             // Looked at again after the pause, in which the person may have opened it.
             if let Some(why) = taken(app, &record) {
@@ -282,7 +319,7 @@ async fn supervise(
         let limit = record
             .asked
             .max_seconds
-            .map(|s| Duration::from_secs(s).saturating_sub(Duration::from_millis(before)) + PAST_LIMIT);
+            .map(|s| Duration::from_secs(s).saturating_sub(Duration::from_millis(before)).saturating_add(PAST_LIMIT));
         let late = async {
             match limit {
                 Some(l) => tokio::time::sleep(l).await,
@@ -324,7 +361,7 @@ async fn supervise(
     if as_the_machine_asks(code) && !record::stop_file(dir).exists() && going_down().await {
         return Ok(code);
     }
-    let code = close(app, &record, done, took.elapsed(), &mut asks).await;
+    let code = close(app, dir, &record, done, took.elapsed(), &mut asks).await;
     drop(lock);
     forget(dir);
     Ok(code)
@@ -344,11 +381,17 @@ enum Done {
 }
 
 /// What is said at the end where the run could not say it, and the exit code.
-async fn close(app: &App, record: &Record, done: Done, took: Duration, asks: &mut Asks) -> i32 {
+async fn close(app: &App, dir: &Path, record: &Record, done: Done, took: Duration, asks: &mut Asks) -> i32 {
     let output = record.asked.output;
     let session = record.carried.session.as_deref();
     let (code, reason, said) = match done {
-        Done::Ended(code) => return code,
+        Done::Ended(code) => {
+            // It died after its work, before it could say what that came to.
+            if let Some(result) = record.unsaid(dir) {
+                run::print_body(&result);
+            }
+            return code;
+        }
         Done::Stopped(sig) => return 128 + sig,
         Done::Late => {
             let limit = record.asked.max_seconds.unwrap_or_default();
@@ -441,7 +484,7 @@ fn ended_by_the_person(s: &ExitStatus) -> Option<i32> {
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt as _;
-        s.signal().filter(|n| matches!(n, 1 | 2 | 15))
+        s.signal().filter(|n| matches!(*n, 1 | 2 | QUIT | TERM))
     }
     #[cfg(not(unix))]
     {
@@ -474,6 +517,12 @@ pub struct Going {
     pub alive: bool,
 }
 
+/// Both locks of a run nobody is at, held as long as they are kept. None: its parent or the run itself is at work.
+fn nobody_at(dir: &Path) -> Option<[crate::schedules::Claim; 2]> {
+    let parent = record::run_lock(dir).ok()??;
+    Some([parent, record::child_lock(dir).ok()??])
+}
+
 /// The runs that are kept going on this machine, and those that died with their parent. What is left of ended ones
 /// is removed.
 pub fn all(data: &Path) -> Vec<Going> {
@@ -485,9 +534,13 @@ pub fn all(data: &Path) -> Vec<Going> {
         }
         match Record::read(&dir) {
             Some(record) => {
-                let free = |l: anyhow::Result<Option<crate::schedules::Claim>>| matches!(l, Ok(Some(_)));
-                let alive = !free(record::run_lock(&dir)) || !free(record::child_lock(&dir));
-                found.push(Going { record, dir, alive });
+                let nobody = nobody_at(&dir);
+                // One that ended after its parent died, with nothing left to say: its record (the prompt is in it) goes.
+                if nobody.is_some() && record.clone().take_in(&dir).ended.is_some() && record.unsaid(&dir).is_none() {
+                    forget(&dir);
+                    continue;
+                }
+                found.push(Going { record, dir, alive: nobody.is_none() });
             }
             // One just made has no record for a moment.
             None if e
@@ -549,7 +602,8 @@ pub fn is_id(word: &str) -> bool {
 /// run has that id.
 pub fn stop(data: &Path, id: &str) -> Option<String> {
     let g = all(data).into_iter().find(|g| g.record.id == id)?;
-    if !g.alive {
+    // With its locks held, so that a timer does not begin it as it is taken away.
+    if let Some(_held) = nobody_at(&g.dir) {
         forget(&g.dir);
         return Some(format!("{id} is not started again."));
     }

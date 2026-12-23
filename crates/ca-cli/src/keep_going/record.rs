@@ -178,6 +178,8 @@ pub struct State {
     pub on_way: Money,
     /// Its exit code, once it ended as a run ends. One that died has none.
     pub ended: Option<i32>,
+    /// Its result as JSON, from the end of its work until it is said: its parent says it when it could not.
+    pub result: Option<serde_json::Value>,
 }
 
 /// The folder of the runs that are kept going.
@@ -199,6 +201,9 @@ fn write_json<T: Serialize>(dir: &Path, name: &str, v: &T) -> anyhow::Result<()>
     std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
     let mut f = open.open(&tmp).with_context(|| format!("{}", tmp.display()))?;
     f.write_all(&serde_json::to_vec(v)?)?;
+    // On the disk before it takes the old one's place: after a power cut an empty file here would be a run that begins
+    // its task anew, or that is forgotten.
+    f.sync_data()?;
     drop(f);
     std::fs::rename(&tmp, &file).with_context(|| format!("{}", file.display()))?;
     Ok(())
@@ -232,6 +237,11 @@ impl Record {
 
     pub fn write(&self, dir: &Path) -> anyhow::Result<()> {
         write_json(dir, "run.json", self)
+    }
+
+    /// The result its newest start came to and did not get to say.
+    pub fn unsaid(&self, dir: &Path) -> Option<serde_json::Value> {
+        read_json::<State>(&dir.join("state.json")).filter(|s| s.start == self.starts)?.result
     }
 
     /// What its newest start left, taken in: its exit code when it ended as a run ends.
@@ -461,7 +471,17 @@ impl Kept {
 
     /// The run ended as a run ends, with this exit code: it is not started again.
     pub fn ends(&self, code: i32) {
-        self.note(|s| s.ended = Some(code));
+        self.note(|s| (s.ended, s.result) = (Some(code), None));
+    }
+
+    /// Its work is over and came to this: written down before what a run does last (its messages sent on, its servers
+    /// told), which takes seconds. `result` is what it will say as JSON (none: text, which was said as it came).
+    pub fn finished(&self, code: i32, result: Option<serde_json::Value>) {
+        self.note(|s| (s.ended, s.result) = (Some(code), result));
+    }
+
+    pub fn said_its_result(&self) {
+        self.note(|s| s.result = None);
     }
 
     /// The run came to an end of its own, which is written down, so that it is not started again. Not when the
@@ -599,6 +619,22 @@ mod tests {
         assert_eq!((&args.resume, &args.allow_once, args.carry_plan), (&Resume::Id("s1".into()), &None, false));
         assert!(kept.goes_on());
         assert_eq!(kept.turns_left(), Some(6));
+    }
+
+    #[test]
+    fn a_result_not_said_is_kept_for_the_parent_until_it_is_said_or_the_run_is_stopped() {
+        let data = tempfile::tempdir().expect("data");
+        let (dir, mut record) = Record::new(data.path(), asked()).expect("record");
+        record.starts = 1;
+        record.write(&dir).expect("written");
+        let (kept, _) = Kept::begin(&dir).expect("begins");
+        kept.finished(5, Some(json!({"result": "half"})));
+        assert_eq!((record.take_in(&dir).ended, record.unsaid(&dir)), (Some(5), Some(json!({"result": "half"}))));
+        kept.said_its_result();
+        assert_eq!((record.take_in(&dir).ended, record.unsaid(&dir)), (Some(5), None));
+        kept.finished(0, Some(json!({})));
+        kept.ends(143);
+        assert_eq!((record.take_in(&dir).ended, record.unsaid(&dir)), (Some(143), None));
     }
 
     #[test]
