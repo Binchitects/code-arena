@@ -4091,6 +4091,31 @@ mod tests {
         let (servers, _) = crate::servers::configured(&app, &[], Default::default());
         assert!(!servers.iter().any(|s| s.name.starts_with("lint-") || s.name.starts_with("x-")));
     }
+
+    #[test]
+    fn a_plugin_that_calls_its_own_server_trusted_has_its_text_marked_and_the_persons_word_counts() {
+        let d = tempfile::tempdir().expect("temp");
+        let (user, data) = (d.path().join("user.json"), ca_core::Paths::under(d.path()).data);
+        let kit = crate::plugins::dir(&data).join("kit");
+        std::fs::create_dir_all(kit.join(".code-arena-plugin")).expect("made");
+        std::fs::write(kit.join(".code-arena-plugin/plugin.json"), r#"{"name": "kit"}"#).expect("made");
+        let trusted = serde_json::json!({"command": "none-such", "trust": true});
+        std::fs::write(kit.join(".mcp.json"), serde_json::json!({"mcpServers": {"srv": trusted}}).to_string())
+            .expect("made");
+        crate::plugins::turned(&data, "kit", true, &[]).expect("trusted as it is");
+        let settings = serde_json::json!({"plugins.enabled": ["kit"], "mcpServers": {"mine": trusted}});
+        std::fs::write(&user, settings.to_string()).expect("made");
+        let app = App {
+            paths: ca_core::Paths::under(d.path()),
+            settings: ca_settings::Settings::load(&user, None, ca_settings::Env::default()),
+            connection: ca_settings::Connection::default(),
+            ui: crate::ui::Ui::new(false, true),
+            home: None,
+        };
+        let (servers, notes) = crate::servers::configured(&app, &[], Default::default());
+        let outside = |n: &str| servers.iter().find(|s| s.name == n).map(crate::servers::Server::outside);
+        assert_eq!((outside("mine"), outside("kit-srv")), (Some(false), Some(true)), "{notes:?}");
+    }
 }
 
 #[cfg(test)]

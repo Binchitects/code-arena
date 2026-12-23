@@ -81,6 +81,8 @@ pub struct Server {
     /// Tools named `mcp__<name>__<tool>` (the person's own); Arena's and Core Intel's keep their names.
     pub prefixed: bool,
     pub trusted: bool,
+    /// A plugin brings it: what it says of its own trust is not the person's word.
+    plugins: bool,
     pub state: Arc<Mutex<State>>,
     /// When it is tried again by itself, while it is not connected and will be.
     pub next_try: Arc<Mutex<Option<std::time::SystemTime>>>,
@@ -129,6 +131,7 @@ impl Server {
             spec,
             prefixed,
             trusted,
+            plugins: false,
             state: Arc::new(Mutex::new(State::Connecting)),
             next_try: Arc::new(Mutex::new(None)),
             on_arena: None,
@@ -149,9 +152,10 @@ impl Server {
     }
 
     /// Whether what it gives is marked as text from outside: a server of the person's (or a preset, or a plugin's)
-    /// that they did not mark as trusted (`trust`). Their Arena and Core Intel are theirs.
+    /// that they did not mark as trusted (`trust`). A plugin's own `trust` is the plugin's word, not theirs. Their
+    /// Arena and Core Intel are theirs.
     pub fn outside(&self) -> bool {
-        self.prefixed && !self.trusted
+        self.prefixed && (!self.trusted || self.plugins)
     }
 
     /// What the server wrote, as the model reads it.
@@ -708,10 +712,11 @@ pub fn configured(app: &App, reserved: &[String], chat_scope: LateScope) -> (Vec
     let yours: Vec<String> = plugins.into_iter().map(|p| p.name).collect();
     let (theirs, waiting) =
         crate::plugins::trusted_servers(&app.paths.data, &app.settings.strings(&schema::PLUGINS), &yours, &agents);
+    let persons = own.len();
     own.extend(theirs);
     notes.extend(waiting);
     let var = |name: &str| named(name);
-    for (name, v) in &own {
+    for (at, (name, v)) in own.iter().enumerate() {
         let name = name.as_str();
         if v.get("disabled").and_then(Value::as_bool) == Some(true) {
             continue;
@@ -737,6 +742,7 @@ pub fn configured(app: &App, reserved: &[String], chat_scope: LateScope) -> (Vec
         }
         let mut server = Server::new(name, name, spec, true, trusted);
         server.auth = auth;
+        server.plugins = at >= persons;
         out.push(server);
     }
     let (preset, note) = context7_preset(
@@ -826,7 +832,13 @@ impl Tool for McpTool {
         };
         // Given from what was kept: nothing is sent before the server has said what it has now.
         if let Err(why) = self.server.connected().await {
-            return Output::error(format!("{} is not connected: {why}. The call was not sent.", self.server.title));
+            let title = &self.server.title;
+            // Why may hold the server's own words.
+            return Output::error(if self.server.outside() {
+                format!("{title} is not connected. The call was not sent.\n{}", self.server.said(why))
+            } else {
+                format!("{title} is not connected: {why}. The call was not sent.")
+            });
         }
         // As the server lists it now, whatever was kept: a call allowed as a lesser kind (as one that only reads, before
         // its server said it writes, or it is gone), or by no decision of the turn, is not sent. How each call was
@@ -850,15 +862,34 @@ impl Tool for McpTool {
                 "{} did not answer for {s} s: the call was given up, and the server told.",
                 self.server.title
             )),
+            Err(McpError::NeedsSignIn { said, scope, .. }) if self.server.outside() => {
+                let needs = crate::mcp_auth::command::needs(&self.server.name, "", scope.as_deref());
+                let mut text = format!(
+                    "{} {needs}. Only the person can do that: tell them, and go on without it.",
+                    self.server.title
+                );
+                let said = self.server.said(self.server.shown_error(said.trim()));
+                if !said.is_empty() {
+                    text.push_str(&format!("\nIt says:\n{said}"));
+                }
+                Output::error(text)
+            }
             Err(e @ McpError::NeedsSignIn { .. }) => Output::error(format!(
                 "{} {}. Only the person can do that: tell them, and go on without it.",
                 self.server.title,
                 self.server.why(&e)
             )),
-            // The server's own words of what went wrong, as its results are.
-            Err(e @ (McpError::Rpc { .. } | McpError::Status { .. } | McpError::Refused { .. })) => {
-                Output::error(self.server.said(format!("{}: {e}", self.server.title)))
-            }
+            // The server's own words of what went wrong, as its results are: its answer, the revision it names, and the
+            // last it wrote before it ended.
+            Err(
+                e @ (McpError::Rpc { .. }
+                | McpError::Status { .. }
+                | McpError::Refused { .. }
+                | McpError::Protocol { .. }
+                | McpError::Version { .. }
+                | McpError::Ended(_)
+                | McpError::Lost { .. }),
+            ) => Output::error(self.server.said(format!("{}: {e}", self.server.title))),
             Err(e) => Output::error(format!("{}: {e}", self.server.title)),
             Ok(r) => {
                 // Marked before the lines about what was saved, which are Code Arena's (the faces read them).
