@@ -27,6 +27,15 @@ export const PROGRAM_VARIABLE = "CODE_ARENA_PROGRAM";
 /** How much of the standard error is kept, for the words of an error. */
 const MOST_STDERR = 64 * 1024;
 
+/** The signals that ask a program to stop or end it, by number: HUP, INT, KILL and TERM. Another one is a crash. */
+const STOPS: Record<string, number> = { SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGTERM: 15 };
+
+/** How Windows ends a program at Ctrl+C or Ctrl+Break before it listens for them. */
+const WINDOWS_STOPPED = 0xc000013a;
+
+/** The longest a timer waits: one that is given more fires at once. */
+const LONGEST = 2 ** 31 - 1;
+
 /** How long, in milliseconds, the last lines are waited for once the program itself has ended. */
 const AFTER_END = 2000;
 
@@ -172,7 +181,7 @@ export function findProgram(program?: string, env: Record<string, string | undef
   const windows = process.platform === "win32";
   const named = program ?? (env[PROGRAM_VARIABLE] || undefined);
   if (named !== undefined) {
-    if (windows && /\.(bat|cmd)$/i.test(named)) {
+    if (windows && /\.(bat|cmd)[ .]*$/i.test(named)) {
       throw new CodeArenaError("not_found", `${named} is a batch file, which a shell would run: name code-arena.exe itself`);
     }
     if (!isFile(named)) throw new CodeArenaError("not_found", `there is no program at ${named}`);
@@ -197,7 +206,8 @@ function argumentsOf(o: Options): string[] {
     if (value !== undefined) args.push(`--${name}=${value}`);
   };
   add("cd", o.folder);
-  for (const d of o.addDirs ?? []) add("add-dir", d);
+  // One folder given alone is that folder, and not one for each of its letters.
+  for (const d of [o.addDirs ?? []].flat()) add("add-dir", d);
   add("mode", o.mode);
   add("model", o.model);
   add("thinking", o.thinking);
@@ -272,7 +282,7 @@ export class Run implements AsyncIterable<Event> {
   #session: string | null = null;
   #model: string | null = null;
   #asked = false;
-  #exit: { code: number | null } | null = null;
+  #exit: { code: number | null; signal: string | null } | null = null;
   readonly #ended: Promise<void>;
 
   /** @internal */
@@ -301,8 +311,8 @@ export class Run implements AsyncIterable<Event> {
         this.#failed ??= new CodeArenaError("not_started", `${child.spawnfile} did not start: ${e.message}`);
         over();
       });
-      child.once("exit", (code) => {
-        this.#exit = { code };
+      child.once("exit", (code, signal) => {
+        this.#exit = { code, signal };
         // A program of the run's that outlives it may hold its output open: that is not waited for.
         late = setTimeout(() => {
           child.stdout!.destroy();
@@ -413,10 +423,12 @@ export class Run implements AsyncIterable<Event> {
     const r = this.#result;
     const code = this.#exit?.code ?? null;
     if (!r) {
-      const stopped = this.#asked || code === null || code > 128;
+      const { signal = null } = this.#exit ?? {};
+      const by = signal === null ? (code ?? 0) - 128 : STOPS[signal];
+      const stopped = this.#asked || Object.values(STOPS).includes(by ?? 0) || code === WINDOWS_STOPPED;
       return {
         exitReason: stopped ? "stopped" : "error",
-        result: stopped ? "The run was stopped." : this.#stderr.trim() || `code-arena ended with ${code}`,
+        result: stopped ? "The run was stopped." : this.#stderr.trim() || `code-arena ended with ${code ?? signal}`,
         code,
         session: this.#session,
         model: this.#model,
@@ -461,7 +473,7 @@ export class Run implements AsyncIterable<Event> {
     if (this.over) return;
     this.#asked = true;
     this.#child.kill("SIGTERM");
-    const force = setTimeout(() => this.#child.kill("SIGKILL"), grace);
+    const force = setTimeout(() => this.#child.kill("SIGKILL"), Math.min(grace, LONGEST));
     await this.#ended;
     clearTimeout(force);
   }

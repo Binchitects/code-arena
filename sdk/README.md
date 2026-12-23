@@ -66,13 +66,15 @@ print(talk.id)  # code_arena.Session(id, folder="/work/shop") goes on with it an
   `needs_decision`, and the end lists those calls. Show one to a person, and give it as `allow_once` (`allowOnce`) with
   `resume` to let it run, once.
 - **The end** has the program's [`exit_reason`](../docs/stream-json.md#how-a-run-ends) and its exit code. The clients add
-  one reason of their own: `stopped`, where the run was stopped before it could say how it ended. A run that failed is
+  one reason of their own: `stopped`, where the run was stopped before it could say how it ended. One that crashed is an
+  `error`, with what it last wrote to its standard error. A run that failed is
   an end too and not an exception. Exceptions are for a program that is not there, or does not start, or writes a later
   format than the file reads.
 - **Stopping.** `stop()` asks the run to end, which ends the command it is running too, and after 10 seconds ends it
   by force. The session is kept and can be gone on with. On Windows Node cannot ask, and Python can only from a program
   with a console: there the run is ended at once, and a command it was running may go on.
-- **Limits.** There is none unless you give one: `max_seconds`, `max_turns`, `max_cost`.
+- **Limits.** There is none unless you give one: `max_seconds`, `max_turns`, `max_cost`. `max_turns` does not go with
+  `goal`, and `max_cost` needs the prices of your models ([costs.md](../docs/costs.md)).
 - **What is new is passed over**: lines and fields of a later version that the file does not know. The end has the whole
   result line in `raw`.
 - Leaving the loop over the events early does not stop the run. In Python, leaving the `with` block does.

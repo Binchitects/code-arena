@@ -69,6 +69,11 @@ test("the prompt and the options reach the program as they are", { skip }, async
   ]);
 });
 
+test("one folder given alone is that folder", { skip }, async () => {
+  const end = await run("answers", { addDirs: "/work/shop" as unknown as string[] }).end();
+  assert.deepEqual(given(end.raw).args.filter((a) => a.startsWith("--add-dir")), ["--add-dir=/work/shop"]);
+});
+
 test("a session goes on from run to run, one at a time", { skip }, async () => {
   const talk = new Session({ program, env: { STAND_IN: "answers" }, mode: "plan" });
   assert.equal(talk.id, null);
@@ -103,6 +108,12 @@ test("a run is stopped, by a call or by a signal, and says so", { skip }, async 
   assert.equal((await run("slow", { signal: AbortSignal.abort() }).end()).exitReason, "stopped");
 });
 
+test("a run that may take any time to stop is not ended at once", { skip }, async () => {
+  const r = run("lingers");
+  for await (const e of r) if (e.type === "text") await r.stop(Infinity);
+  assert.equal((await r.end()).code, 143);
+});
+
 test("a run that does not stop when it is asked is ended", { skip }, async () => {
   const r = run("stubborn");
   for await (const e of r) if (e.type === "text") await r.stop(200);
@@ -118,6 +129,9 @@ test("what ends it early is said", { skip }, async () => {
   const wrong = await run("wrong").end();
   assert.deepEqual([wrong.exitReason, wrong.code], ["error", 2]);
   assert.match(wrong.result, /unexpected argument/);
+  const crashed = await run("crashes").end();
+  assert.deepEqual([crashed.exitReason, crashed.code], ["error", null]);
+  assert.match(crashed.result, /overflowed its stack/);
 });
 
 test("much on both outputs is read, a prompt nobody reads holds nothing up, and the loop may be left", { skip }, async () => {
