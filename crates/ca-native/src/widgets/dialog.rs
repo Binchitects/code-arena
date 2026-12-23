@@ -474,6 +474,7 @@ fn body(ui: Ui, state: Open, d: Dialog, buttons: Vec<Button>, b: Buttons, first:
                     let lit = state.lit.get() == Lit::Check;
                     s.width(18.0)
                         .height(18.0)
+                        .flex_shrink(0.0_f32)
                         .items_center()
                         .justify_center()
                         .border(1.0)
@@ -485,7 +486,7 @@ fn body(ui: Ui, state: Open, d: Dialog, buttons: Vec<Button>, b: Buttons, first:
                         .color(c.checkbox_fg)
                 },
             ),
-            label(move || text.clone()).style(|s| s.margin_left(look::GAP)),
+            label(move || text.clone()).style(|s| s.margin_left(look::GAP).min_width(0.0)),
         ))
         .on_click_stop(move |_| {
             state.checked.update(|on| *on = !*on);
