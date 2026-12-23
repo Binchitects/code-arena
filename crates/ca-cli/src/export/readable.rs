@@ -5,6 +5,7 @@
 use anyhow::Context as _;
 use ca_llm::{Role, ToolCall};
 use ca_session::Store;
+use ca_tools::untrusted;
 use serde_json::Value;
 
 /// The most characters of a tool's result that are shown.
@@ -81,7 +82,7 @@ fn pieces(store: &Store, session: &str, turns: i64) -> anyhow::Result<Vec<Piece>
         }
         let text = m.message.content.trim_end();
         match m.message.role {
-            Role::User if crate::session::is_note(text) => out.push(Piece::Note(text.to_string())),
+            Role::User if crate::session::is_note(text) => out.push(Piece::Note(untrusted::bare(text).into_owned())),
             Role::User => {
                 // The words as they were typed, where a command or a skill stood for more.
                 let typed = details.get(&m.seq).and_then(|d| d["typed"].as_str()).filter(|t| !t.trim().is_empty());
@@ -100,7 +101,7 @@ fn pieces(store: &Store, session: &str, turns: i64) -> anyhow::Result<Vec<Piece>
                         .find(|r| r.message.tool_call_id.as_deref() == Some(c.id.as_str()))
                         .map(|r| r.message.content.as_str())
                         .filter(|r| !r.trim().is_empty())
-                        .map(|r| cut(r.trim_end(), RESULT_CHARS, "\n… (cut)"));
+                        .map(|r| cut(untrusted::bare(r).trim_end(), RESULT_CHARS, "\n… (cut)"));
                     out.push(Piece::Call(c.name.clone(), subject(c), result));
                 }
             }
@@ -355,6 +356,23 @@ mod tests {
         assert!(t.contains("look before sharing"));
         assert!(!t.contains("secret-folder"), "no folder path");
         assert_eq!(t.matches("## Code Arena").count(), 2, "one heading an answer: {t}");
+    }
+
+    #[test]
+    fn text_from_outside_is_written_without_the_lines_that_mark_it() {
+        let s = Store::in_memory().expect("store");
+        let id = s.create("/w", "m", "ask").expect("create");
+        let failed = format!("(Code Arena) A check of #7 failed.\n{}", untrusted::wrap("| error: two"));
+        s.append(&id, &Message::user(failed), true).expect("note");
+        let mut call = Message::assistant("");
+        call.tool_calls = vec![ToolCall { id: "c1".into(), name: "web_fetch".into(), arguments: "{}".into() }];
+        s.append(&id, &call, false).expect("call");
+        let page = untrusted::wrap(&"x".repeat(5_000));
+        s.append(&id, &Message::tool("c1", page), false).expect("result");
+        for format in [Format::Markdown, Format::Html] {
+            let t = session(&s, &id, format).expect("written");
+            assert!(t.contains("| error: two") && t.contains("xxx") && !t.contains("outside content"), "{t}");
+        }
     }
 
     #[test]

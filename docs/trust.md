@@ -124,7 +124,8 @@ deny rules, and your own look at what is asked.
 - **What is not.** The results of a server with `"trust": true` in your `mcpServers`: it lets the server's tools run
   without asking and gives their text as it is. Your Arena's own tools and Core Intel's count as trusted, though a page
   that Arena's `web_fetch` or `web_search` brings was written by strangers as well.
-- The markers are for the model: the window, the editor and the terminal show you a result without them.
+- The markers are for the model: the window, the editor and the terminal show you a result without them, and so does a
+  session exported to read (Markdown, HTML).
 - Pictures and files a server returns are saved as before, and their lines stand after the markers. Your hooks and
   programs in `run_code` get a result as the server gave it, without the markers.
 
