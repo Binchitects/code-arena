@@ -84,8 +84,11 @@ pub fn live_line(tokens_so_far: u64, tok_s: Option<f64>) -> String {
 }
 
 /// A cost, or that it is not known (never nothing, never $0).
-pub fn money(c: Option<f64>) -> String {
-    c.map_or_else(|| "not known".to_string(), cost)
+pub fn money(v: &Value) -> String {
+    match v["cost"].as_f64() {
+        Some(c) => cost(c, v["currency"].as_str().unwrap_or("$"), v["cost_approx"] == true),
+        None => "not known".into(),
+    }
 }
 
 fn n(v: &Value, key: &str) -> u64 {
@@ -260,7 +263,7 @@ fn content(ui: Ui, send: Send, data: Option<Value>, error: Option<String>) -> An
             duration(n(&s, "ms")),
             tokens(n(&s, "prompt") + n(&s, "completion"))
         );
-        rows.push(row(t, money(s["cost"].as_f64()), s["day"].as_str().unwrap_or("").to_string(), grey));
+        rows.push(row(t, money(&s), s["day"].as_str().unwrap_or("").to_string(), grey));
     }
     let tools = d["tools"].as_array().cloned().unwrap_or_default();
     if !tools.is_empty() {
@@ -377,9 +380,9 @@ mod tests {
 
     #[test]
     fn a_cost_not_known_is_said_so_and_never_nothing() {
-        assert_eq!(money(None), "not known");
-        assert_eq!(money(Some(0.0123)), "$0.012");
-        assert_eq!(money(Some(12.5)), "$12.50");
+        assert_eq!(money(&json!({"cost": null})), "not known");
+        assert_eq!(money(&json!({"cost": 0.0123})), "$0.012");
+        assert_eq!(money(&json!({"cost": 12.5, "currency": "EUR", "cost_approx": false})), "12.50 EUR");
     }
 
     #[test]

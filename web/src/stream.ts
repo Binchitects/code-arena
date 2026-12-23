@@ -136,7 +136,10 @@ export type Goal = {
   status: string;
   turns: number;
   check?: { kind: string; text: string; by?: string } | null;
-  budget?: { steps?: number | null; minutes?: number | null; tokens?: number | null; until_met?: boolean };
+  budget?: { steps?: number | null; minutes?: number | null; tokens?: number | null; cost?: number | null; currency?: string | null; until_met?: boolean };
+  /** What it cost so far, where the person wrote prices. */
+  cost?: number | null;
+  cost_approx?: boolean;
   steps?: number;
   tokens?: number;
   ms?: number;

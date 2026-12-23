@@ -35,6 +35,8 @@ pub struct Goal {
     pub ms: u64,
     /// Its budget: steps, minutes, tokens (each none: no limit of it), and whether it has none (until it is met).
     pub budget: (Option<u64>, Option<u64>, Option<u64>, bool),
+    /// What it cost so far and what it may cost (each none: not known, no such limit), and the currency's label.
+    pub cost: (Option<f64>, Option<f64>, String),
     /// How it is checked: kind ("command", "condition"), the words, and by whom ("person", "agent").
     pub check: Option<(String, String, String)>,
     pub passed: Option<bool>,
@@ -60,6 +62,11 @@ impl Goal {
                 b["tokens"].as_u64(),
                 b["until_met"].as_bool().unwrap_or(false),
             ),
+            cost: (
+                v["cost"].as_f64(),
+                b["cost"].as_f64(),
+                b["currency"].as_str().filter(|c| !c.is_empty()).unwrap_or("$").to_string(),
+            ),
             check: v["check"]["text"].as_str().map(|t| {
                 let s = |k: &str| v["check"][k].as_str().unwrap_or("").to_string();
                 (s("kind"), t.to_string(), s("by"))
@@ -74,7 +81,7 @@ impl Goal {
         self.status == "working" || self.status == "paused"
     }
 
-    /// The share of its budget the most spent of steps, time and tokens has used (0 to 100).
+    /// The share of its budget the most spent of steps, time, tokens and money has used (0 to 100).
     pub fn most(&self) -> f64 {
         let (steps, minutes, tokens, until) = self.budget;
         if until {
@@ -84,11 +91,29 @@ impl Goal {
             Some(w) if w > 0 => (100.0 * p as f64 / w as f64).min(100.0),
             _ => 0.0,
         };
-        part(self.steps, steps).max(part(self.ms, minutes.map(|m| m * 60_000))).max(part(self.tokens, tokens))
+        let money = match self.cost {
+            (Some(spent), Some(limit), _) if limit > 0.0 => (100.0 * spent / limit).min(100.0),
+            _ => 0.0,
+        };
+        part(self.steps, steps)
+            .max(part(self.ms, minutes.map(|m| m * 60_000)))
+            .max(part(self.tokens, tokens))
+            .max(money)
     }
 
-    /// "turn 2 · 40 of 200 steps · 3 min 5 s of 60 min · 120k of 5M tokens".
+    /// "turn 2 · 40 of 200 steps · 3 min 5 s of 60 min · 120k of 5M tokens · $0.120 of $2.00".
     pub fn usage(&self) -> String {
+        let (spent, limit, currency) = &self.cost;
+        let said = |c: f64| super::answer::cost(c, currency, false);
+        let money = match (spent, limit.filter(|_| !self.budget.3)) {
+            (None, None) => return self.usage_without_cost(),
+            (Some(s), None) => said(*s),
+            (s, Some(l)) => format!("{} of {}", said(s.unwrap_or(0.0)), said(l)),
+        };
+        format!("{} · {money}", self.usage_without_cost())
+    }
+
+    fn usage_without_cost(&self) -> String {
         let (steps, minutes, tokens, until) = self.budget;
         let turn = format!("turn {}", self.turns.max(1));
         if until {
@@ -445,6 +470,12 @@ mod tests {
         steps_only.budget = (Some(200), None, None, false);
         assert_eq!(steps_only.usage(), "turn 2 · 40 of 200 steps · 3 min 5 s · 120k tokens");
         assert_eq!(steps_only.most(), 20.0, "only the limit set counts");
+        let mut money = g.clone();
+        money.cost = (Some(0.12), Some(0.2), "$".into());
+        assert!(money.usage().ends_with(" tokens · $0.120 of $0.200"), "{}", money.usage());
+        assert!((money.most() - 60.0).abs() < 1e-9);
+        money.cost = (Some(0.12), None, "EUR".into());
+        assert!(money.usage().ends_with(" tokens · 0.120 EUR"), "{}", money.usage());
         let mut spent = g.clone();
         spent.steps = 190;
         assert!(spent.most() >= 90.0, "the bar turns to the warning colour");

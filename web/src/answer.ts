@@ -12,6 +12,9 @@ export type Usage = {
   wait_ms?: number;
   model?: string;
   cost?: number;
+  /** The cost's currency, as the person labelled their prices, and whether some of the cost is an estimate. */
+  currency?: string;
+  cost_approx?: boolean;
   /** Speed of the model's calls, where they measured it (optional: sessions from before have none). */
   first_ms?: number;
   gen_ms?: number;
@@ -92,6 +95,15 @@ export function speedParts(u: Usage): string[] {
   return parts;
 }
 
+/** A cost with its currency: "$0.012", "$1.25", "0.012 EUR", "~$0.000125" ("~": some of it is an estimate). A sign goes
+ * before the amount, a word after it; an amount too small for three digits is said with six. */
+export function costWords(cost: number, currency = "$", approx = false): string {
+  let number = cost >= 1 ? cost.toFixed(2) : cost.toFixed(3);
+  if (cost > 0 && cost < 0.01) number = cost.toFixed(6).replace(/0{1,3}$/, "");
+  const label = currency || "$";
+  return (approx ? "~" : "") + (/^\p{L}/u.test(label) ? `${number} ${label}` : `${label}${number}`);
+}
+
 /** The footer's line: "qwen · 12 s · 41 tok/s · first token 0.8 s · thinking 3.2 s (1.1K) · 8.6K in (73% cached) ·
  * 1.2K out · $0.012" (what is not said left out). */
 export function footerLine(u: Usage): string {
@@ -104,7 +116,7 @@ export function footerLine(u: Usage): string {
     const share = cached > 0 && prompt > 0 ? ` (${Math.floor((cached * 100) / prompt)}% cached)` : "";
     parts.push(`${tokens(prompt)} in${share} · ${tokens(completion)} out`);
   }
-  if (u.cost != null) parts.push(u.cost < 1 ? `$${u.cost.toFixed(3)}` : `$${u.cost.toFixed(2)}`);
+  if (u.cost != null) parts.push(costWords(u.cost, u.currency, u.cost_approx));
   return parts.join(" · ");
 }
 
