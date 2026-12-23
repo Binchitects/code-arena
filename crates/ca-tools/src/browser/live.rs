@@ -64,8 +64,16 @@ async fn serve() -> (u16, tokio::task::JoinHandle<()>) {
     (port, task)
 }
 
-/// A tool's call, its answer whatever it is (an error among them: some calls are expected to be refused).
+/// A tool's call, its answer whatever it is (an error among them: some calls are expected to be refused), without the
+/// markers around the page's words.
 async fn try_call(b: &Arc<Browsers>, ctx: &Context, name: &str, args: Value) -> crate::Output {
+    let mut o = marked(b, ctx, name, args).await;
+    o.text = crate::untrusted::bare(&o.text).into_owned();
+    o
+}
+
+/// [`try_call`], as the model reads it.
+async fn marked(b: &Arc<Browsers>, ctx: &Context, name: &str, args: Value) -> crate::Output {
     let t = super::tools(b, None).into_iter().find(|t| t.def().name == name).expect("tool");
     let args = t.given(args);
     t.run(args, ctx).await
@@ -109,9 +117,11 @@ async fn the_tools_drive_a_real_chrome() {
     let (dir, mut ctx) = crate::testing::context();
     ctx.browser = b.clone();
 
-    let o = call(&b, &ctx, "browser_open", json!({"url": home})).await;
-    assert!(o.text.starts_with(&format!("Page 1 is at {home} (\"Shop\").")), "{}", o.text);
-    assert!(o.text.contains("headless"), "{}", o.text);
+    // The page's address and title are marked as text from outside; what the tool did is said after them.
+    let o = marked(&b, &ctx, "browser_open", json!({"url": home})).await;
+    let page = crate::untrusted::wrap(&format!("Page 1 is at {home} (\"Shop\")."));
+    let own = o.text.strip_prefix(&page).unwrap_or_else(|| panic!("{}", o.text));
+    assert!(!o.is_error && own.contains("\n(Started ") && own.contains("headless"), "{}", o.text);
     let snap = call(&b, &ctx, "browser_snapshot", json!({})).await.text;
     assert!(snap.contains("heading \"Welcome\""), "{snap}");
     let (email, go) = (uid(&snap, "textbox \"Email\""), uid(&snap, "button \"Sign up\""));

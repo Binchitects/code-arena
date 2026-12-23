@@ -354,6 +354,12 @@ async fn serve(start: Start, mut told: mpsc::UnboundedReceiver<Told>, mut stop: 
         s.end().await;
     }
     held(&open).retain(|_, r| !Arc::ptr_eq(&r.stop, &reach.stop));
+    // A prompt the end overtook, on a slow computer above all, was stopped and did not fail.
+    while let Ok(t) = told.try_recv() {
+        if let Told::Prompt { reply, .. } = t {
+            reply.ok(json!({"stopReason": "cancelled"}));
+        }
+    }
     // Before the close is looked for: one asked for from here on finds nobody listening, and is answered at once.
     drop((told, stop));
     if let Some(reply) = reach.closing.lock().ok().and_then(|mut c| c.take()) {

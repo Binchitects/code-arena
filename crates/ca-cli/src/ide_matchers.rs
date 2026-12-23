@@ -510,10 +510,10 @@ impl Live {
             _ => self.base.join(written),
         };
         let at = plain(&at);
-        let path = match at.strip_prefix(root) {
-            Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
-            Err(_) => at.display().to_string(),
-        };
+        // On Windows the folder is a resolved path (`\\?\C:\…`), and a compiler prints a plain one.
+        // Back slashes may be printed on any system.
+        let path = ca_workspace::name_below(root, &at)
+            .map_or_else(|| at.display().to_string(), |name| name.replace('\\', "/"));
         let severity = said
             .severity
             .as_deref()
@@ -726,6 +726,20 @@ mod tests {
         let mut w = watch(name);
         assert!(w.feed(&format!("{line}\r\n")).problems, "{name} did not read: {line}");
         w.live[0].found[0].clone()
+    }
+
+    /// A compiler prints a file of the folder by its whole path, without what a resolved folder's begins with.
+    #[cfg(windows)]
+    #[test]
+    fn a_whole_path_in_a_resolved_folder_is_named_from_it() {
+        let mut w = Watch::new(&[named("$msCompile").expect("it")], Path::new(r"\\?\C:\w"), |_| PathBuf::from(r"C:\w"));
+        assert!(w.feed("C:\\w\\src\\a.cs(3,5): error CS1002: ; expected\r\n").problems);
+        assert_eq!(w.live[0].found[0].path, "src/a.cs");
+    }
+
+    #[test]
+    fn a_name_printed_with_back_slashes_has_slashes_on_every_system() {
+        assert_eq!(one("$msCompile", r"src\a.cs(3,5): error CS1002: ; expected").path, "src/a.cs");
     }
 
     #[test]

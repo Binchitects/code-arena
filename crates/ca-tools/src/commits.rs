@@ -57,6 +57,19 @@ pub async fn top(dir: &Path) -> Option<PathBuf> {
     git(dir, &["rev-parse", "--show-toplevel"], None).await.ok().map(|t| PathBuf::from(t.trim()))
 }
 
+/// The names git has for these files, from the repository's top as git printed it, each once; one that is not in the
+/// repository is left out.
+pub fn names(top: &Path, files: &[PathBuf]) -> Vec<String> {
+    // Git may print the top by a short name or a drive that stands for a folder, which a resolved path has not.
+    let real = std::fs::canonicalize(top).ok();
+    let below =
+        |f: &PathBuf| ca_workspace::name_below(top, f).or_else(|| ca_workspace::name_below(real.as_deref()?, f));
+    let mut names: Vec<String> = files.iter().filter_map(below).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// What git is in the middle of, if anything: no commits are made then.
 pub async fn in_progress(dir: &Path) -> Option<&'static str> {
     let gd = git(dir, &["rev-parse", "--git-dir"], None).await.ok()?;
@@ -176,7 +189,8 @@ pub fn parse(diff: &str) -> Vec<Hunk> {
             continue;
         }
         let mut cur = String::new();
-        for line in rest.lines() {
+        // Each line with its own end: a file whose lines end in CR LF takes no patch without the CR.
+        for line in rest.split_inclusive('\n') {
             if line.starts_with("@@ ") && !cur.is_empty() {
                 n += 1;
                 out.push(Hunk {
@@ -188,7 +202,6 @@ pub fn parse(diff: &str) -> Vec<Hunk> {
                 });
             }
             cur.push_str(line);
-            cur.push('\n');
         }
         if !cur.is_empty() {
             n += 1;
@@ -208,8 +221,11 @@ pub fn parse(diff: &str) -> Vec<Hunk> {
 pub fn shown(hunks: &[Hunk], most_chars: usize) -> String {
     let mut out = String::new();
     for h in hunks {
-        let body =
-            if h.whole_file { "(the whole file: a new, deleted or binary file)\n".to_string() } else { h.body.clone() };
+        let body = if h.whole_file {
+            "(the whole file: a new, deleted or binary file)\n".to_string()
+        } else {
+            h.body.replace("\r\n", "\n")
+        };
         let body: String = if body.len() > 4000 {
             format!(
                 "{}…(cut)\n",
@@ -318,6 +334,45 @@ mod tests {
         // All of it went in, nothing else.
         assert!(changed(&top).await.expect("status").is_empty());
         assert_eq!(subjects(&top, 5).await, vec!["feat: thirty-eight", "feat: two", "start"]);
+    }
+
+    /// Lines that end in CR LF, as many a file written on Windows is committed.
+    #[tokio::test]
+    async fn a_file_whose_lines_end_in_cr_lf_is_committed_as_it_is() {
+        let d = tempfile::tempdir().expect("temp");
+        let r = d.path();
+        sh(r, &["init", "-q"]);
+        for (k, v) in [("user.email", "t@example.com"), ("user.name", "T"), ("core.autocrlf", "false")] {
+            sh(r, &["config", k, v]);
+        }
+        let lines: String = (1..=9).map(|i| format!("line {i}\r\n")).collect();
+        std::fs::write(r.join("a.txt"), &lines).expect("w");
+        sh(r, &["add", "."]);
+        sh(r, &["commit", "-qm", "start"]);
+        let edited = lines.replace("line 5\r\n", "line five\r\n");
+        std::fs::write(r.join("a.txt"), &edited).expect("w");
+        std::fs::write(r.join("new.txt"), "fresh\r\n").expect("w");
+        let top = top(r).await.expect("top");
+        let hs = hunks(&top, None).await.expect("hunks");
+        assert!(!shown(&hs, 10_000).contains('\r'), "the model reads them without");
+        commit(&top, &hs.iter().collect::<Vec<_>>(), "fix: five", "s1").await.expect("commit");
+        for (file, held) in [("HEAD:a.txt", edited.as_str()), ("HEAD:new.txt", "fresh\r\n")] {
+            assert_eq!(git(&top, &["show", file], None).await.expect("show"), held);
+        }
+        assert_eq!(changed(&top).await.expect("status"), Vec::<String>::new());
+    }
+
+    /// On Windows git prints `C:/work`, and the workspace's files are at `\\?\C:\work`.
+    #[tokio::test]
+    async fn a_file_the_workspace_resolved_has_the_name_git_gives_it() {
+        let (d, other) = (tempfile::tempdir().expect("temp"), tempfile::tempdir().expect("temp"));
+        sh(d.path(), &["init", "-q"]);
+        std::fs::create_dir(d.path().join("src")).expect("folder");
+        std::fs::write(d.path().join("src/new.txt"), "fresh\n").expect("w");
+        let w = ca_workspace::Workspace::open(d.path(), &[]).expect("workspace");
+        let top = top(w.root()).await.expect("top");
+        let wrote = [w.resolve("src/new.txt").expect("in it"), top.join("src/new.txt"), other.path().join("x.txt")];
+        assert_eq!(names(&top, &wrote), changed(&top).await.expect("status"), "{} {wrote:?}", top.display());
     }
 
     #[cfg(unix)]

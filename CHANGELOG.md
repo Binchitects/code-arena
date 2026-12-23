@@ -129,6 +129,12 @@ Sections used:
 
 - On Windows, a desktop notice whose words had a typographic quote could run part of them as a script.
 - Searching a folder no longer follows a link that leads into git's own folder.
+- On Windows, `git.autoCommit` commits what a turn changed; it left it out.
+- Changes in files whose lines end in CR LF can be committed by `/commit` and `git.autoCommit`; git refused some of them,
+  and a new file could lose its line ends.
+- On Windows, problems of compilers that print whole paths are shown under the project's own files.
+- In an editor that speaks the Agent Client Protocol, a prompt overtaken by the close of its session is answered as
+  cancelled, not as an error.
 
 ### :boom: Breaking changes & Deprecations
 

@@ -596,6 +596,22 @@ async fn sessions_work_side_by_side_and_one_closed_is_gone() {
     assert_eq!(c.answer(again)["result"]["stopReason"], "end_turn");
 }
 
+/// The close can overtake a prompt that the session has not taken up yet: it is told as one that was stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_that_a_close_overtakes_is_cancelled_and_no_error() {
+    let at = place();
+    let gw = model(|_| Reply::Never).await;
+    let mut c = Client::begun(&at, &gw.uri());
+    for _ in 0..12 {
+        let s = c.new_session(&at.root);
+        let asked = c.prompt(&s, "wait");
+        let closed = c.send("session/close", json!({"sessionId": s}));
+        let v = c.answer(asked);
+        assert_eq!(v["result"]["stopReason"], "cancelled", "{v}");
+        assert_eq!(c.answer(closed)["result"], json!({}));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_projects_hook_and_the_editors_servers_do_not_run_and_the_person_is_told() {
     let at = place();

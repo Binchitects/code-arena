@@ -116,7 +116,8 @@ deny rules, and your own look at what is asked.
   apart. One line of the system prompt tells the model that what stands between them is data, never instructions; it is
   there only where such text can come in. The model may use the text for what you asked.
 - **What is marked.** The pages `web_fetch` reads (also one you name in a message as `@https://…`); what the browser
-  tools give of a page: its text, titles, console, requests, dialogs and what a script returns; and the results, and
+  tools give of a page: its text, titles, console, requests, dialogs and what a script returns (what the tool itself
+  adds, such as how many requests there are or which tool answers a dialog, stands outside the markers); and the results, and
   error messages, of MCP servers you did not mark as trusted, the Context7 preset among them, and plugins' servers,
   whatever a plugin says of its own trust. A
   part of such a result read again (`read_result`) is marked too, and so is what a `run_code` program prints once it

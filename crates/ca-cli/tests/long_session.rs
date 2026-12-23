@@ -155,6 +155,20 @@ struct Run {
     requests: Vec<(bool, String)>,
 }
 
+/// The characters of what every request says of the system it runs on: its name, the shell and the project folder's
+/// path. More than any system CI runs has of its own (Windows some 90, 33 of them the shell's path; macOS some 80), so
+/// that a small window is measured alike on each. Measured on Linux at 16,384: 13 summaries up to 94, 14 at 99, 15 at
+/// 109 to 139, 17 at 149.
+const SAID_OF_THE_SYSTEM: usize = 100;
+
+/// The name of a folder in `temp` whose path makes them that many.
+fn filler(temp: &std::path::Path) -> String {
+    let real = temp.canonicalize().expect("real");
+    let path = real.to_string_lossy().trim_start_matches(r"\\?\").chars().count();
+    let said = std::env::consts::OS.len() + ca_tools::shell_for(None).0.chars().count() + path + 1;
+    "p".repeat(SAID_OF_THE_SYSTEM.saturating_sub(said).max(1))
+}
+
 async fn run(window: u64) -> Run {
     let server = MockServer::start().await;
     Mock::given(any()).respond_with(Mcp).mount(&server).await;
@@ -171,13 +185,14 @@ async fn run(window: u64) -> Run {
     let settings = json!({"agent.context": window, "agent.persistence": false, "mcp.coreIntelTools": false, "browser.enabled": false,
         "mcpServers": {"stock": {"url": server.uri()}}});
     std::fs::write(home.path().join("config/settings.json"), settings.to_string()).expect("settings");
-    let project = tempfile::tempdir().expect("project");
-    std::fs::create_dir(project.path().join(".git")).expect("a repository");
-    std::fs::write(project.path().join("finding.txt"), format!("{FINDING}\n")).expect("a file");
+    let temp = tempfile::tempdir().expect("project");
+    let project = temp.path().join(filler(temp.path()));
+    std::fs::create_dir_all(project.join(".git")).expect("a repository");
+    std::fs::write(project.join("finding.txt"), format!("{FINDING}\n")).expect("a file");
     for n in 0..8 {
         let body: String =
             (1..=400).map(|i| format!("module {n} line {i:04}: let value_{i} = compute({i}) + offset;\n")).collect();
-        std::fs::write(project.path().join(format!("module_{n}.rs")), body).expect("a file");
+        std::fs::write(project.join(format!("module_{n}.rs")), body).expect("a file");
     }
     let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
     c.env("CODE_ARENA_HOME", home.path()).env("NO_COLOR", "1").env("NO_PROXY", "127.0.0.1,localhost");
@@ -186,7 +201,7 @@ async fn run(window: u64) -> Run {
     }
     let out = c
         .args(["-p", "repair the lexer", "--mode", "yolo", "--output", "json", "-C"])
-        .arg(project.path())
+        .arg(&project)
         .env("ARENA_URL", "https://arena.example")
         .env("ARENA_API_KEY", "sk-test-only")
         .env("ARENA_PROJECT", "p-test")

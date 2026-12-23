@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -22,6 +23,27 @@ struct World {
     dir: tempfile::TempDir,
     gh: Fake,
     model: MockServer,
+    /// What the model was told last and what it answered, a line for each call.
+    exchanges: Arc<Mutex<Vec<String>>>,
+}
+
+/// A test that fails says what the forge and the model were asked and answered, and how the repositories stand.
+impl Drop for World {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let model = self.exchanges.lock().map(|e| e.join("\n  ")).unwrap_or_default();
+        eprintln!("{}\nThe model was told, and answered:\n  {model}", self.gh.told());
+        for (folder, args) in [
+            (self.work(), &["rev-parse", "--show-toplevel"][..]),
+            (self.work(), &["status", "--short", "--branch"]),
+            (self.work(), &["log", "--all", "--oneline", "--decorate", "-9"]),
+            (self.bare(), &["for-each-ref"]),
+        ] {
+            eprintln!("git {} in {}:\n{}", args.join(" "), folder.display(), git_says(&folder, args));
+        }
+    }
 }
 
 fn slashes(p: &Path) -> String {
@@ -31,9 +53,10 @@ fn slashes(p: &Path) -> String {
 impl World {
     async fn new() -> World {
         let dir = tempfile::tempdir().expect("temp");
-        let w = World { dir, gh: Fake::new("gh"), model: MockServer::start().await };
+        let exchanges = Arc::<Mutex<Vec<String>>>::default();
+        let w = World { dir, gh: Fake::new("gh"), model: MockServer::start().await, exchanges: exchanges.clone() };
         // A model that writes the text by the tool it is given for it, and otherwise says a word.
-        Mock::given(path("/v1/chat/completions")).respond_with(Writes).mount(&w.model).await;
+        Mock::given(path("/v1/chat/completions")).respond_with(Writes(exchanges)).mount(&w.model).await;
         Mock::given(path("/v1/models"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "qwen"}]})))
             .mount(&w.model)
@@ -143,7 +166,7 @@ impl World {
     }
 }
 
-struct Writes;
+struct Writes(Arc<Mutex<Vec<String>>>);
 
 impl wiremock::Respond for Writes {
     fn respond(&self, r: &wiremock::Request) -> ResponseTemplate {
@@ -182,6 +205,9 @@ impl wiremock::Respond for Writes {
         } else {
             json!({"choices": [{"delta": {"content": "A-word."}, "finish_reason": "stop"}]})
         };
+        if let Ok(mut e) = self.0.lock() {
+            e.push(format!("{} -> {}", last_said(&body), event["choices"][0]["delta"]));
+        }
         ResponseTemplate::new(200)
             .insert_header("content-type", "text/event-stream")
             .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
@@ -312,11 +338,18 @@ async fn in_the_terminal_a_failed_check_is_fixed_and_the_push_waits_for_a_yes_wh
     screen.shown.clear();
     types("hello\r");
     screen.until("A-word.");
-    let with_theirs = w.model.received_requests().await.expect("kept").iter().any(|r| {
-        let said = json(&r.body)["messages"].as_array().and_then(|m| m.last()).map(|m| m["content"].to_string());
-        said.is_some_and(|s| s.contains("I ran `echo by-the-person` myself") && s.contains("hello"))
-    });
-    assert!(with_theirs, "the output goes with their next words");
+    let with_theirs = async || {
+        w.model.received_requests().await.expect("kept").iter().any(|r| {
+            let said = last_said(&json(&r.body));
+            said.contains("I ran `echo by-the-person` myself") && said.contains("hello")
+        })
+    };
+    // Asked for and not looked up once: a terminal may draw the answer before this one again.
+    let late = Instant::now() + Duration::from_secs(90);
+    while !with_theirs().await {
+        assert!(Instant::now() < late, "the output goes with their next words: {}", screen.shown);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!(w.there(), was);
     types("/pr yes\r");
     screen.until("Its checks are watched.");
@@ -491,6 +524,21 @@ async fn until(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
     }
 }
 
+/// The same, for what a watch comes to while it goes on: when it ends instead, its last words are the failure.
+async fn until_watch(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
+    let seen = std::cell::RefCell::new(Vec::new());
+    until(page, |v| {
+        let ended = v["type"] == "pr_watch" && v["state"] == "ended";
+        assert!(!ended, "the watch ended: {v:#}\nafter {:#?}", seen.borrow());
+        let found = is(v);
+        if !found {
+            seen.borrow_mut().push(v.clone());
+        }
+        found
+    })
+    .await
+}
+
 async fn say(page: &mut Page, m: Value) {
     page.send(Message::text(m.to_string())).await.expect("send");
 }
@@ -556,7 +604,7 @@ async fn from_a_page_a_failed_check_is_fixed_and_the_card_or_a_typed_word_answer
     say(&mut one, json!({"type": "send", "text": "/pr watch 2"})).await;
     let fixing = until(&mut one, |v| watch("fixing")(v) && v["tried"] == 1).await;
     assert_eq!((&fixing["number"], &fixing["tries"]), (&json!(7), &json!(2)));
-    let asked = until(&mut one, |v| {
+    let asked = until_watch(&mut one, |v| {
         // The failure's turn is a note of the session's own, not a question of the person's.
         assert!(v["type"] != "user" || (v["note"] == true && v["carried"] == true), "{v}");
         v["type"] == "notice" && v["card"] == "pr_watch"
@@ -609,7 +657,7 @@ async fn a_person_who_is_away_is_told_that_the_push_waits_and_not_that_the_fixs_
     until(&mut one, |v| v["type"] == "state").await;
     say(&mut one, json!({"type": "in_front", "front": false})).await;
     say(&mut one, json!({"type": "send", "text": "/pr watch"})).await;
-    until(&mut one, |v| v["type"] == "pr_watch" && v["state"] == "question").await;
+    until_watch(&mut one, |v| v["type"] == "pr_watch" && v["state"] == "question").await;
     let first = pushed(1).await;
     assert!(first.len() == 1 && first[0].starts_with("Waits for you: "), "{first:?}");
     say(&mut one, json!({"type": "send", "text": "/pr no"})).await;
@@ -643,7 +691,7 @@ async fn after_a_failed_checks_log_an_older_always_asks_once_more_and_the_log_is
     let note = until(&mut one, |v| v["type"] == "user" && v["note"] == true).await;
     let text = note["text"].as_str().expect("text");
     assert!(text.contains("| error: two is broken") && !text.contains("outside content"), "{text}");
-    until(&mut one, |v| v["type"] == "pr_watch" && v["state"] == "question").await;
+    until_watch(&mut one, |v| v["type"] == "pr_watch" && v["state"] == "question").await;
     let given = w.model.received_requests().await.expect("kept");
     let given = given.iter().map(|r| last_said(&json(&r.body))).find(|l| l.contains("two is broken")).expect("given");
     assert!(given.contains("--- begin outside content ---\\nLog of"), "{given}");

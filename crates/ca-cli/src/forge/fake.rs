@@ -168,6 +168,22 @@ impl Fake {
         std::fs::read_to_string(self.at("calls")).unwrap_or_default().lines().map(str::to_string).collect()
     }
 
+    /// How it was called and what it answers now, for a test that failed.
+    #[allow(dead_code)]
+    pub fn told(&self) -> String {
+        let mut out = format!("The forge was asked:\n  {}\nand answers:", self.calls().join("\n  "));
+        let mut files: Vec<_> = std::fs::read_dir(self.0.path()).into_iter().flatten().flatten().collect();
+        files.sort_by_key(|f| f.file_name());
+        for f in files {
+            let name = f.file_name().to_string_lossy().into_owned();
+            if name.starts_with("route") || name.ends_with(".json") || name.ends_with(".err") {
+                let text = std::fs::read(f.path()).unwrap_or_default();
+                out.push_str(&format!("\n  {name}: {}", String::from_utf8_lossy(&text).trim_end()));
+            }
+        }
+        out
+    }
+
     /// What it was sent to make a request of, the last time.
     pub fn posted(&self) -> Option<Value> {
         serde_json::from_slice(&std::fs::read(self.at("posted")).ok()?).ok()
