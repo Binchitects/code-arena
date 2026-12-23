@@ -4,6 +4,7 @@
 pub mod apps;
 pub mod ask_person;
 pub mod builtin_skills;
+pub mod changelog;
 pub mod code_mode;
 pub mod commits;
 pub mod context;
@@ -26,6 +27,7 @@ pub mod pull_request;
 mod redact;
 pub mod repeats;
 pub mod review;
+pub mod review_facts;
 pub mod reviewer;
 pub mod rules;
 mod second_model;

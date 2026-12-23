@@ -7,6 +7,8 @@
 //! - `pr_answer{id?, yes: true|false, title?, body?}` [T]: the person's answer to the question that waits, with the
 //!   title and body as they changed them. With no `yes` (`pr_answer{title}`, `/pr title WORDS`) only the text
 //!   changes, and the question is said again. An answer to another `id` changes nothing.
+//!   `pr_answer{changelog: true}` (`/pr changelog`) writes the entry that was shown into the changelog and ends the
+//!   question, nothing sent; `changelog: false` leaves it out and asks again, and none is offered in the session.
 //! - `pr_stop{}` [T]: stops what runs; while the question waits it is a no.
 //! - `pr{id, state, …}`, to every face, and in `state` (`pr`) while one is worked on: `preparing`;
 //!   `question{proposal}`, which [`Proposal::card`] fills; `opening`; then its end: `opened{url, number, said}`,
@@ -213,7 +215,25 @@ impl Work {
             }
             return None;
         }
+        if let Some(add) = m["changelog"].as_bool() {
+            let session = st.here.0.clone();
+            let At::Question(p) = &mut st.at else { return None };
+            if !add {
+                p.entry = None;
+                crate::commit::want_entry(&session, false);
+                st.ask(out);
+                return None;
+            }
+            let (p, place) = (p.clone(), st.place.clone()?);
+            drop(st);
+            let said = format!("{} Nothing was sent.", place.add_entry(&p));
+            self.end(id, out, json!({"state": "closed", "said": said}), &said);
+            return None;
+        }
         if m["yes"] == false {
+            if matches!(&st.at, At::Question(p) if p.entry.is_some()) {
+                crate::commit::want_entry(&st.here.0, false);
+            }
             drop(st);
             self.stop(out);
             return None;
@@ -276,6 +296,7 @@ fn begin(sh: &Shared, work: &Arc<Work>, m: &Value) {
     let window = sh.crew.lock().ok().and_then(|c| c.as_ref().map(|c| c.window.clone())).unwrap_or_default();
     let writer = Writer { gateway: sh.gateway.clone(), model: sh.was.model.clone(), window };
     let (work, out) = (work.clone(), sh.out.clone());
+    let entry = crate::commit::entry_wanted(&sh.session);
     rt.spawn(async move {
         let ready = asked.ready;
         let there = place.clone();
@@ -283,11 +304,12 @@ fn begin(sh: &Shared, work: &Arc<Work>, m: &Value) {
             Found::Open(said) => Err(No::Said(said)),
             Found::Ready(f) => there.material(&f).map(|m| (*f, m)),
         });
-        let (facts, material) = match read.await {
+        let (facts, mut material) = match read.await {
             Ok(Ok(r)) => r,
             Ok(Err(no)) => return failed(&work, id, &out, &no),
             Err(e) => return failed(&work, id, &out, &No::Said(format!("It ended unexpectedly: {e}"))),
         };
+        material.changelog = material.changelog.filter(|_| entry);
         tokio::select! {
             p = compose(Some(writer), facts, &material, ready) => work.question(id, p, place, &out),
             () = stop.wait() => failed(&work, id, &out, &No::Stopped),
@@ -324,6 +346,9 @@ pub fn typed(words: &str) -> Value {
     let words = words.trim();
     if let Some(watch) = crate::ide_pr_watch::typed(words) {
         return watch;
+    }
+    if words == "changelog" || words == "no changelog" {
+        return json!({"type": "pr_answer", "changelog": words == "changelog"});
     }
     let (first, rest) = words.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())).unwrap_or((words, ""));
     match (first, rest.is_empty()) {
@@ -375,6 +400,8 @@ mod tests {
         assert_eq!(typed("title fix: a b"), json!({"type": "pr_answer", "title": "fix: a b"}));
         assert_eq!(typed("stop"), json!({"type": "pr_stop", "watch": true}));
         assert_eq!(typed("watch 5"), json!({"type": "pr_watch_start", "tries": 5}));
+        assert_eq!(typed("changelog"), json!({"type": "pr_answer", "changelog": true}));
+        assert_eq!(typed("no changelog"), json!({"type": "pr_answer", "changelog": false}));
         // A yes with more words is none.
         assert_eq!(typed("yes please")["type"], "pr_start");
         let a = asked(&json!({"words": "dev", "ready": true, "remote": "fork"})).expect("asked");

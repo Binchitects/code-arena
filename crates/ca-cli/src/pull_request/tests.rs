@@ -87,8 +87,8 @@ impl World {
 
     fn proposal(&self, words: &str) -> Proposal {
         let f = self.facts(words).expect("facts");
-        let text = Text { title: "feat: two and three".into(), body: "## What\nTwo.".into() };
-        Proposal { facts: f, draft: true, text, written: true }
+        let text = Text { title: "feat: two and three".into(), body: "## What\nTwo.".into(), entry: None };
+        Proposal { facts: f, draft: true, text, written: true, entry: None }
     }
 
     /// The commit a branch is at in the bare repository (empty: it is not there).
@@ -491,6 +491,31 @@ fn the_model_reads_the_commits_the_diff_and_the_template_of_the_base() {
     assert!(m.diff.contains("+feat: three") && !m.diff.contains("## Why"), "{}", m.diff);
     assert!(m.stat.contains("b.txt"));
     assert_eq!(m.template.as_deref().map(str::trim), Some("## Why\n## Tests"));
+}
+
+#[test]
+fn a_changelog_with_no_entry_for_the_branch_is_offered_one_and_only_the_word_writes_it() {
+    let w = World::new();
+    assert!(git(&w.work(), &["checkout", "-q", "main"]));
+    w.commit("CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- A list.\n");
+    assert!(git(&w.work(), &["push", "-q", "origin", "main"]));
+    let base = git_says(&w.work(), &["rev-parse", "HEAD"]);
+    assert!(git(&w.work(), &["checkout", "-q", "feature"]) && git(&w.work(), &["rebase", "-q", "main"]));
+    w.gh.says(Of::Branch, json!({"commit": {"sha": base}}));
+    let material = || w.place().material(&w.facts("").expect("facts")).expect("material");
+    assert_eq!(material().changelog, None, "text files alone ask for none");
+    std::fs::create_dir(w.work().join("src")).expect("dir");
+    w.commit("src/a.rs", "fn a() {}\n");
+    let log = material().changelog.expect("one is missing");
+    let mut p = w.proposal("");
+    p.entry = Some((log, Entry { section: "Added".into(), text: "A search.".into() }));
+    assert!(p.words().contains("CHANGELOG.md has no entry for this") && p.words().contains("A search."));
+    let said = w.place().add_entry(&p);
+    assert!(said.contains("not committed"), "{said}");
+    let now = std::fs::read_to_string(w.work().join("CHANGELOG.md")).expect("read");
+    assert!(now.ends_with("- A list.\n- A search.\n"), "{now}");
+    assert!(w.place().add_entry(&p).contains("has changed since"), "not twice");
+    assert_eq!(material().changelog, None, "it has a change that is not committed");
 }
 
 #[tokio::test]

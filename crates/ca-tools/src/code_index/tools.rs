@@ -129,6 +129,21 @@ pub fn users(files: &Files, name: &str) -> Vec<String> {
     out.into_iter().map(str::to_string).collect()
 }
 
+/// What the index knows of a file, when that is what the file holds now (its size and change time are as they were
+/// read) and it is no secret's: only the entry is looked at, nothing is read or waited for.
+pub fn fresh(ix: &CodeIndex, file: &std::path::Path) -> Option<(String, Arc<Entry>)> {
+    let rel = ca_workspace::name_below(ix.root(), file)?;
+    let e = ix.entry(&rel)?;
+    let meta = std::fs::metadata(file).ok()?;
+    (!e.secret && !e.unread && e.size == meta.len() && e.modified == super::stamp(&meta)).then_some((rel, e))
+}
+
+/// The function or method a line is in: the innermost one; none for the line that declares it.
+pub fn enclosing(e: &Entry, line: usize) -> Option<&Sym> {
+    let of = |s: &&Sym| matches!(s.kind, "function" | "method") && s.line <= line && line <= s.end;
+    e.symbols.iter().filter(of).max_by_key(|s| s.line).filter(|s| s.line < line)
+}
+
 /// A symbol as one line: where, what, its signature, its doc line.
 pub fn line_of(path: &str, s: &Sym) -> String {
     let lines = if s.end > s.line { format!("{}-{}", s.line, s.end) } else { s.line.to_string() };

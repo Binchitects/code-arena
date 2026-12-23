@@ -75,9 +75,11 @@ async fn run(app: &mut App, args: Args, metered: &Metered) -> anyhow::Result<Rea
         None => std::env::current_dir()?,
     };
     let base = args.base.clone();
-    let (diff, more) = tokio::task::spawn_blocking(move || {
+    let (diff, more, rules) = tokio::task::spawn_blocking(move || {
         let more = if base.is_none() { crate::review_run::untracked_left_out(&dir) } else { 0 };
-        crate::review_run::diff_of(&dir, base.as_deref()).map(|d| (d, more))
+        // As the base has them, not as the changes may have made them.
+        let rules = crate::review_run::rules_at(&dir, base.as_deref().unwrap_or("HEAD"));
+        crate::review_run::diff_of(&dir, base.as_deref()).map(|d| (d, more, rules))
     })
     .await
     .context("the changes could not be read")?
@@ -92,7 +94,8 @@ async fn run(app: &mut App, args: Args, metered: &Metered) -> anyhow::Result<Rea
     let scope = engine::scope_words(args.base.as_deref());
     ui.say(&ui.dim(&format!("Reviewing {scope} for security faults with {model}. It only reads.")));
     let (hear, cut, once) = hearing(ui);
-    let of = engine::Changes { outside: true, focus: Focus::Security, ..engine::Changes::own(&scope, &diff) };
+    let of =
+        engine::Changes { outside: true, focus: Focus::Security, rules: &rules, ..engine::Changes::own(&scope, &diff) };
     let read = passes_over(&crew, 1, &hear, of, || false).await.map_err(anyhow::Error::msg)?;
     let files = files_of(&diff);
     let (review, _) = tidied(read, &files, &secrets::Known::here(app));

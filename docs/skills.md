@@ -97,6 +97,13 @@ A parameter is a map with `name` (letters, digits, `_`, `-`), and the optional `
 `default`. It may be written inline as above, as a block (`- name: version` with its keys indented under it), or as
 a list of names (`parameters: [version, target]`).
 
+## Built-in skills for a change over many files
+
+`codemod` is for one edit that repeats (`/codemod CHANGE`): it uses `ast-grep` where that is installed, else a script
+over the file tools, tries the edit on two files and shows their diff, runs the rest, and ends with the files changed, the
+files skipped, the matches left and what the tests said. `refactor` points to it. `performance-investigation` uses the
+[`profile`](profile.md) tool.
+
 ## What the model sees
 
 The note in the system prompt has a line `- name: description when_to_use` for each skill of the project's, yours,

@@ -278,7 +278,30 @@ async fn run(app: &mut App, args: Args, stop: &Stop, metered: &Metered) -> anyho
     let (hear, cut, once) = hearing(ui);
     let scope = format!("a {} into {}", forge.forge.request(), pull.base);
     let given = given(&pull, &diff);
-    let of = engine::Changes { scope: &scope, diff: &given, outside: true, focus: args.focus };
+    let (facts, rules) = {
+        let (root, diff) = (crew.ctx.workspace.root().to_path_buf(), unified(&diff.files));
+        let (base, remote) = (pull.base.clone(), args.remote.clone());
+        // What a coverage run and the index say is of the folder's own version.
+        let index = here.then(|| ca_tools::code_index::shared(&root, Some(&app.paths.data)));
+        off(move || {
+            if let Some(ix) = &index {
+                ix.load();
+            }
+            let coverage = index.as_deref().and_then(ca_agent::review_facts::coverage_file);
+            let look = ca_agent::review_facts::Look {
+                root: &root,
+                below: "",
+                diff: &diff,
+                index: index.as_deref(),
+                coverage: coverage.as_deref(),
+                here,
+            };
+            (ca_agent::review_facts::facts(&look), base_rules(&root, remote.as_deref(), &base))
+        })
+        .await?
+    };
+    let of =
+        engine::Changes { scope: &scope, diff: &given, outside: true, focus: args.focus, facts: &facts, rules: &rules };
     let read = passes_over(&crew, 1, &hear, of, || false).await.map_err(anyhow::Error::msg)?;
     let known = secrets::Known::here(app);
     let (review, held) = tidied(read, &diff.files, &known);
@@ -338,6 +361,38 @@ async fn run(app: &mut App, args: Args, stop: &Stop, metered: &Metered) -> anyho
         Err(e) => done.failed = Some(format!("{e:#}")),
     }
     Ok(done)
+}
+
+/// The project's rules for reviews as the branch the request is into has them, by what was last fetched of it: never
+/// the request's own, which a stranger wrote. Empty where that branch was not fetched or has none.
+fn base_rules(dir: &std::path::Path, remote: Option<&str>, base: &str) -> String {
+    let remotes = git(dir, &["remote"], None).map(|o| String::from_utf8_lossy(&o).into_owned()).unwrap_or_default();
+    let all: Vec<&str> = remotes.lines().collect();
+    // Where the folder is a fork, the project's own branch before the fork's.
+    let first = remote.or_else(|| all.contains(&"upstream").then_some("upstream"));
+    let of = first.or_else(|| all.contains(&"origin").then_some("origin")).or(all.first().copied());
+    of.map(|r| crate::review_run::rules_at(dir, &format!("refs/remotes/{r}/{base}"))).unwrap_or_default()
+}
+
+/// The changes as git writes a diff, for what reads one.
+fn unified(files: &[File]) -> String {
+    let mut out = String::new();
+    for f in files.iter().filter(|f| !f.hunks.is_empty()) {
+        let path = named(&f.path);
+        out.push_str(&format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"));
+        for h in &f.hunks {
+            out.push_str(&format!("{}\n", h.header));
+            for l in &h.lines {
+                let sign = match (l.old, l.new) {
+                    (Some(_), Some(_)) => ' ',
+                    (None, _) => '+',
+                    _ => '-',
+                };
+                out.push_str(&format!("{sign}{}\n", l.text));
+            }
+        }
+    }
+    out
 }
 
 fn files(n: usize) -> String {

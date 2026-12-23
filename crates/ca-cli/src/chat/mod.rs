@@ -426,7 +426,9 @@ fn help() -> &'static str {
                       CONDITION says how it is checked; until met unless --steps N --minutes N --tokens N --cost N give
                       limits (--cost: money, by models.prices)
                       (only those given count; --until-met drops them)\n\
-/commit [yes|no]      commits of the working tree's changes, grouped and written by the model; yes makes them\n\
+/commit [yes|no]      commits of the working tree's changes, grouped and written by the model; yes makes them; an entry
+                      for the changelog comes with them where one is missing (/commit no changelog leaves it out)\n\
+/docs check [BASE]    docs that mention what the changes not committed yet (or since BASE) removed, renamed or changed\n\
 /review [security] [BASE]  a reviewer reads the changes not committed yet (or this branch over BASE) and says what is
                       wrong, the worst first with path:line; security: security faults alone; it only reads, Ctrl+C
                       stops it\n\
@@ -2014,6 +2016,7 @@ pub(crate) async fn command(
             (Some(s), _) => ui.say(&s.describe()),
         },
         "/tools" => tools_command(rest, p, ui),
+        "/docs" if crate::docs_cli::is_ours(&p.sources) => ui.say(&crate::docs_cli::slash(rest, &p.agent.ctx).await),
         "/index" => {
             let (rest, ix) = (rest.to_string(), p.agent.ctx.index.clone());
             let said = tokio::task::spawn_blocking(move || crate::index_cli::command(&rest, ix.as_ref())).await;

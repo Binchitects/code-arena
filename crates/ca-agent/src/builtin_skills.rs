@@ -9,6 +9,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("api-review", include_str!("../skills/api-review/SKILL.md")),
     ("brainstorm", include_str!("../skills/brainstorm/SKILL.md")),
     ("code-review", include_str!("../skills/code-review/SKILL.md")),
+    ("codemod", include_str!("../skills/codemod/SKILL.md")),
     ("commit-message", include_str!("../skills/commit-message/SKILL.md")),
     ("debug", include_str!("../skills/debug/SKILL.md")),
     ("dependency-upgrade", include_str!("../skills/dependency-upgrade/SKILL.md")),

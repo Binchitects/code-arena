@@ -125,6 +125,7 @@ mod statusbar;
 mod tasks_panel;
 mod tasks_run;
 mod terminal;
+mod tests_view;
 mod theme_menu;
 mod tools_dialog;
 mod trust;

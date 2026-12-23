@@ -972,7 +972,7 @@ pub fn code_elevates(code: &str) -> bool {
 /// Allow, "always" or a hook says.
 pub fn elevated(tool: &str, subject: &str) -> bool {
     match tool {
-        "run_shell" => elevates(waits(subject).2),
+        "run_shell" | ca_tools::profile::NAME => elevates(waits(subject).2),
         // A goal's check: run by itself after every turn once written down, so asked about as it is written.
         "goal_check" => elevates(subject),
         crate::code_mode::RUN_CODE => code_elevates(crate::code_mode::code_of(subject)),
@@ -1554,7 +1554,7 @@ impl Policy {
 
     /// Laya's reading of a command; none for other tools, or with no Laya.
     pub async fn risk(&self, tool: &str, subject: &str) -> Option<Risk> {
-        let laya = self.laya.as_ref().filter(|_| tool == "run_shell")?;
+        let laya = self.laya.as_ref().filter(|_| matches!(tool, "run_shell" | ca_tools::profile::NAME))?;
         laya.0.check(waits(subject).2).await
     }
 
@@ -1644,6 +1644,18 @@ impl Policy {
                 "a kept rule refuses it ({shown}): find another way, or ask the person to change the rule"
             ));
         }
+        // It runs the command it is given: what holds for that command in the shell holds for it here, and a rule or
+        // an approval of its own can let it pass where the shell would ask.
+        if tool == ca_tools::profile::NAME {
+            use crate::tool_settings::Approval;
+            let own = self.approvals.get(tool);
+            let passes = own == Some(&Approval::Allow) || self.rules.allow.iter().any(|r| r.matches_all(tool, subject));
+            return match self.decide_with("run_shell", kind, subject, always) {
+                Decision::Run if own == Some(&Approval::Ask) => Decision::Ask,
+                Decision::Ask if passes && own != Some(&Approval::Ask) && !elevated(tool, subject) => Decision::Run,
+                d => d,
+            };
+        }
         let mode = self.mode();
         let safe = self.safe(tool, subject);
         // A safe run changes nothing a plan would: it writes only its scratch folder, and reaches no network.
@@ -1707,6 +1719,7 @@ impl Policy {
     /// no network (a safe one where safe runs are not contained), and a safe one while a kept rule keeps files from
     /// being read.
     pub fn always_text(&self, tool: &str, kind: Kind, subject: &str) -> Option<String> {
+        let tool = if tool == ca_tools::profile::NAME { "run_shell" } else { tool };
         self.always_key(tool, kind, subject)?;
         let what = match kind {
             Kind::Edit => "about file edits".to_string(),
@@ -1735,6 +1748,7 @@ impl Policy {
     }
 
     fn always_key(&self, tool: &str, kind: Kind, subject: &str) -> Option<String> {
+        let tool = if tool == ca_tools::profile::NAME { "run_shell" } else { tool };
         match (tool, kind) {
             ("stop_command", _) => None,
             // Root is asked about every time.
@@ -1782,6 +1796,29 @@ fn first_words(subject: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_profiled_command_is_held_to_what_holds_for_it_in_the_shell() {
+        let rules = json!({"allow": ["run_shell(npm test*)"], "deny": ["run_shell(rm *)"]});
+        let mut p = Policy::new(Mode::Ask, Rules::from_setting(&rules));
+        let decide = |p: &Policy, c: &str| p.decide("profile", Kind::Shell, c);
+        assert_eq!(decide(&p, "npm test"), Decision::Run);
+        assert_eq!(decide(&p, "make"), Decision::Ask);
+        assert!(matches!(decide(&p, "npm test; rm -rf b"), Decision::Refuse(_)));
+        p.remember("profile", Kind::Shell, "make all");
+        assert_eq!(decide(&p, "make all"), Decision::Run);
+        assert_eq!(decide(&p, "cargo bench"), Decision::Ask);
+        p.rules.allow("profile(cargo *)");
+        assert_eq!(decide(&p, "cargo bench"), Decision::Run);
+        p.rules.deny("profile");
+        assert!(matches!(decide(&p, "make all"), Decision::Refuse(_)));
+        let yolo = Policy::new(Mode::Yolo, Rules::from_setting(&rules));
+        assert_eq!(decide(&yolo, "make"), Decision::Run);
+        assert_eq!(decide(&yolo, "sudo make"), Decision::Ask);
+        assert!(matches!(decide(&yolo, "rm -rf b"), Decision::Refuse(_)));
+        let plan = Policy::new(Mode::Plan, Rules::default());
+        assert!(matches!(decide(&plan, "make"), Decision::Refuse(_)));
+    }
 
     #[test]
     fn a_file_that_may_hold_secrets_is_read_only_with_the_persons_word() {

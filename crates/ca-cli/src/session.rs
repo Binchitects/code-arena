@@ -2728,6 +2728,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     defer_vm_tools(&mut agent);
     // Listed too: the language servers' answers about code (the window's; in a terminal the code index's).
     agent.deferred.push(Arc::new(ca_tools::code_nav::CodeNav));
+    // Listed too: where a command's time goes, for the few turns that ask.
+    agent.deferred.push(Arc::new(ca_tools::profile::Profiler::new(&app.paths.data)));
     // A resumed session's summary is Code Arena's note, not the person's words.
     agent.notes = agent
         .history
@@ -2965,6 +2967,7 @@ fn own_tool_names(app: &App, root: &std::path::Path, memory: &Arc<ca_memory::Mem
         "arena_agents",
         "run_arena_agent",
         ca_tools::code_nav::NAME,
+        ca_tools::profile::NAME,
     ];
     // Kept for its own only where it is offered: a server of that name is skipped otherwise.
     let web = ca_tools::web::offered(app.settings.string(&schema::WEB_FETCH).as_deref().unwrap_or("auto"), &[])

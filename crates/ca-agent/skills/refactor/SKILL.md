@@ -14,4 +14,6 @@ Refactor {{target}} toward {{goal}}, without changing its behaviour.
 4. Keep to the project's style and conventions; do not mix refactoring with new features or bug fixes.
 5. Stop when the goal is met: no gold-plating.
 
+For one edit that repeats over many files, use the codemod skill.
+
 Show the steps taken, and say how behaviour was kept (the tests run, their results).

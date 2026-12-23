@@ -797,6 +797,7 @@ macro_rules! listed {
             ide_snippets,
             ide_symbols,
             ide_tasks,
+            ide_tests,
             ide_tools,
             ide_trust,
             ide_update,

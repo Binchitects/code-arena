@@ -27,14 +27,24 @@ pub(crate) async fn review(
     stopped: impl Fn() -> bool,
 ) -> Result<Review, String> {
     let scope = engine::scope_words(base.as_deref());
+    let folder = dir.clone();
     let diff = tokio::task::spawn_blocking(move || diff_of(&dir, base.as_deref()))
         .await
         .unwrap_or_else(|e| Err(format!("The changes could not be read: {e}")))?;
-    let of = Changes { focus, ..Changes::own(&scope, &diff) };
+    let (facts, rules) = ca_agent::review_facts::of_folder(&crew.ctx, &folder, &diff).await;
+    let of = Changes { focus, facts: &facts, rules: &rules, ..Changes::own(&scope, &diff) };
     match tokio::time::timeout(engine::LIMIT, passes_over(crew, run, hear, of, stopped)).await {
         Ok(r) => r,
         Err(_) => Err(format!("The review took longer than {} minutes and was stopped.", engine::LIMIT.as_secs() / 60)),
     }
+}
+
+/// The project's rules for reviews as a commit has them: where the changes may be a stranger's, the folder's own file
+/// may be theirs too. Empty: there are none at `rev`.
+pub(crate) fn rules_at(dir: &Path, rev: &str) -> String {
+    let at = format!("{rev}:{}", ca_agent::review_facts::RULES);
+    let text = git(dir, &["show", "--no-textconv", "--end-of-options", &at], None).unwrap_or_default();
+    ca_agent::review_facts::cut_rules(&String::from_utf8_lossy(&text))
 }
 
 /// Git's output as text, or none when it failed.

@@ -14,6 +14,8 @@ use crate::pull_request::{Asked, Found, No, Place, Proposal, Writer, compose};
 use crate::session::Prepared;
 use crate::ui::{self, Ui};
 
+const HOW_ENTRY: &str =
+    " changelog writes the entry and leaves this for later; no changelog asks for none in this session.";
 const HOW: &str =
     "yes opens it, no leaves it. title or body changes that text (title NEW WORDS), draft or ready how it is opened.";
 
@@ -43,7 +45,9 @@ pub(super) async fn run(
     let writer =
         Writer { gateway: p.agent.gateway.clone(), model: p.agent.model.clone(), window: p.agent.window.clone() };
     ui.say(&ui.dim("Reading the branch and asking its remote; the model writes the text. Ctrl+C stops it."));
-    let made = keys.while_working(prepared(place.clone(), asked, writer), working.again()).await;
+    let made = keys
+        .while_working(prepared(place.clone(), asked, writer, crate::commit::entry_wanted(&p.session)), working.again())
+        .await;
     let mut proposal = match made {
         Some(Ok(p)) => p,
         Some(Err(no)) => return ui.say(&ui.yellow(&no.said())),
@@ -52,8 +56,17 @@ pub(super) async fn run(
             return ui.say(&ui.yellow(&No::Stopped.said()));
         }
     };
-    if !ask(ui, keys.keys, &mut proposal).await {
-        return ui.say("Not opened: nothing was sent.");
+    let (offered, answer) = (proposal.entry.is_some(), ask(ui, keys.keys, &mut proposal).await);
+    if offered && (proposal.entry.is_none() || answer == Answer::No) {
+        crate::commit::want_entry(&p.session, false);
+    }
+    match answer {
+        Answer::Yes => {}
+        Answer::No => return ui.say("Not opened: nothing was sent."),
+        Answer::Entry => {
+            let said = tokio::task::spawn_blocking(move || place.add_entry(&proposal)).await;
+            return ui.say(&format!("{} Nothing was sent.", said.unwrap_or_default()));
+        }
     }
     ui.say(&ui.dim("Sending the branch, then opening it. Ctrl+C stops it."));
     let mut opening = tokio::task::spawn_blocking(move || place.open(&proposal));
@@ -73,13 +86,14 @@ pub(super) async fn run(
 }
 
 /// All that comes before the question.
-async fn prepared(place: Place, asked: Asked, writer: Writer) -> Result<Proposal, No> {
+async fn prepared(place: Place, asked: Asked, writer: Writer, entry: bool) -> Result<Proposal, No> {
     let ready = asked.ready;
     let read = tokio::task::spawn_blocking(move || match place.facts(&asked)? {
         Found::Open(said) => Err(No::Said(said)),
         Found::Ready(f) => place.material(&f).map(|m| (*f, m)),
     });
-    let (facts, material) = read.await.map_err(|e| No::Said(format!("It ended unexpectedly: {e}")))??;
+    let (facts, mut material) = read.await.map_err(|e| No::Said(format!("It ended unexpectedly: {e}")))??;
+    material.changelog = material.changelog.filter(|_| entry);
     Ok(compose(Some(writer), facts, &material, ready).await)
 }
 
@@ -91,12 +105,19 @@ enum Said {
     Title(String),
     Body(String),
     Draft(bool),
+    /// The changelog's entry: written there, or left out.
+    Entry(bool),
     /// None of them: how to answer is said again.
     Other,
 }
 
 fn read(line: &str) -> Said {
     let line = line.trim();
+    match line.to_lowercase().as_str() {
+        "changelog" => return Said::Entry(true),
+        "no changelog" => return Said::Entry(false),
+        _ => {}
+    }
     let (word, rest) = line.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())).unwrap_or((line, ""));
     match (word.to_lowercase().as_str(), rest.is_empty()) {
         // The whole word: a `y` may be meant for a permission question that came between (a background sub-agent's).
@@ -110,21 +131,37 @@ fn read(line: &str) -> Said {
     }
 }
 
-/// Puts the question until it is answered: true for yes.
-async fn ask(ui: Ui, keys: &mut mpsc::UnboundedReceiver<Event>, p: &mut Proposal) -> bool {
+/// How the question was answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Yes,
+    No,
+    /// The changelog's entry is to be written, and nothing sent.
+    Entry,
+}
+
+/// Puts the question until it is answered.
+async fn ask(ui: Ui, keys: &mut mpsc::UnboundedReceiver<Event>, p: &mut Proposal) -> Answer {
     ui::out("\x07");
     loop {
-        ui.say(&format!("{}\n{}", p.words(), ui.dim(HOW)));
+        let how = format!("{HOW}{}", if p.entry.is_some() { HOW_ENTRY } else { "" });
+        ui.say(&format!("{}\n{}", p.words(), ui.dim(&how)));
         let said = loop {
             match line(keys, "").await.as_deref().map(read) {
-                None => return false,
-                Some(Said::Other) => ui.say(&ui.dim(HOW)),
+                None => return Answer::No,
+                Some(Said::Other) => ui.say(&ui.dim(&how)),
                 Some(s) => break s,
             }
         };
         let changed = match said {
-            Said::Yes => return true,
-            Said::No | Said::Other => return false,
+            Said::Yes => return Answer::Yes,
+            Said::No | Said::Other => return Answer::No,
+            Said::Entry(true) if p.entry.is_some() => return Answer::Entry,
+            Said::Entry(true) => Err("There is no entry for a changelog here.".into()),
+            Said::Entry(false) => {
+                p.entry = None;
+                Ok(())
+            }
             Said::Draft(on) => {
                 p.draft = on;
                 Ok(())
@@ -216,7 +253,7 @@ mod tests {
                 typed(&tx, " too");
             }
         }
-        assert!(ask(capture.ui, &mut keys, &mut p).await);
+        assert_eq!(ask(capture.ui, &mut keys, &mut p).await, Answer::Yes);
         assert_eq!((p.text.title.as_str(), p.text.body.as_str(), p.draft), ("fix: mine too", "Said so.", false));
         let shown = capture.lines().join("\n");
         assert!(shown.contains("Open this draft pull request?") && shown.contains("Title: fix: mine too"), "{shown}");
@@ -232,7 +269,7 @@ mod tests {
                 1 => typed(&tx, "no"),
                 _ => drop(tx),
             }
-            assert!(!ask(capture.ui, &mut keys, &mut Proposal::sample()).await, "{how}");
+            assert_eq!(ask(capture.ui, &mut keys, &mut Proposal::sample()).await, Answer::No, "{how}");
         }
         // While a title is changed, it leaves the title as it was and the question open.
         let (capture, (tx, mut keys)) = (Ui::capture(), mpsc::unbounded_channel());
@@ -242,7 +279,24 @@ mod tests {
         ctrl_c(&tx);
         ctrl_c(&tx);
         typed(&tx, "yes");
-        assert!(ask(capture.ui, &mut keys, &mut p).await);
+        assert_eq!(ask(capture.ui, &mut keys, &mut p).await, Answer::Yes);
         assert_eq!(p.text.title, Proposal::sample().text.title);
+    }
+
+    #[tokio::test]
+    async fn the_changelogs_entry_is_written_or_left_out_by_its_own_word() {
+        let log = ca_agent::changelog::Log::of("CHANGELOG.md", "## Unreleased\n\n- A list.\n", &[]).expect("log");
+        let entry = ca_agent::changelog::Entry { section: String::new(), text: "A search.".into() };
+        let with = || Proposal { entry: Some((log.clone(), entry.clone())), ..Proposal::sample() };
+        let (capture, (tx, mut keys)) = (Ui::capture(), mpsc::unbounded_channel());
+        typed(&tx, "changelog");
+        assert_eq!(ask(capture.ui, &mut keys, &mut with()).await, Answer::Entry);
+        assert!(capture.lines().join("\n").contains("no changelog asks for none"));
+        let mut p = with();
+        typed(&tx, "no changelog");
+        typed(&tx, "changelog");
+        typed(&tx, "yes");
+        assert_eq!(ask(capture.ui, &mut keys, &mut p).await, Answer::Yes);
+        assert_eq!(p.entry, None);
     }
 }

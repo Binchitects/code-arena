@@ -78,7 +78,9 @@ fn kind_of(name: &str) -> &'static str {
         "read_file" | "list_dir" | "read_result" | "code_outline" | "session_read" | "skill" => "read",
         "write_file" | "edit_file" => "edit",
         "glob" | "grep" | "code_search" | "code_symbol" | "code_nav" | "search_sessions" | "session_search" => "search",
-        "run_shell" | "run_code" | "run_steps" | "git" | "command_output" | "stop_command" | "vm_run" => "execute",
+        "run_shell" | "run_code" | "run_steps" | "git" | "command_output" | "stop_command" | "vm_run" | "profile" => {
+            "execute"
+        }
         "web_fetch" => "fetch",
         "plan" | "backlog" => "think",
         _ => "other",

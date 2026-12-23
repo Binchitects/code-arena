@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
+use ca_agent::changelog::{Entry, Log};
 use ca_agent::pull_request::{Material, Text, tidy};
 use serde_json::{Value, json};
 
@@ -167,6 +168,8 @@ pub struct Proposal {
     pub text: Text,
     /// The model wrote it (else the commits' own words).
     pub written: bool,
+    /// An entry for the changelog, which has none for the branch, and the changelog as it was then.
+    pub entry: Option<(Log, Entry)>,
 }
 
 /// What [`Place::facts`] found.
@@ -637,7 +640,41 @@ impl Place {
             stat: diff(&["--stat=100", "--stat-count=60"])?,
             diff: diff(&[])?,
             template: self.template(&how, f)?,
+            changelog: self.changelog(&how, &since)?,
         })
+    }
+
+    /// The project's changelog, when the branch changes code and nothing in it, and it has no change of its own here.
+    fn changelog(&self, how: &How, since: &str) -> Result<Option<Log>, No> {
+        let Some(top) = self.ask(how, &["rev-parse", "--show-toplevel"])? else { return Ok(None) };
+        let tags = self.ask(how, &["tag", "--list"])?.unwrap_or_default();
+        let tags: Vec<String> = tags.lines().map(str::to_string).collect();
+        let Some(log) = Log::find(std::path::Path::new(top.trim()), &tags) else { return Ok(None) };
+        let files = self.ask(how, &["diff", "--name-only", "--no-renames", "-z", since])?.unwrap_or_default();
+        let files: Vec<&str> = files.split('\0').filter(|f| !f.is_empty()).collect();
+        let own = self.ask(how, &["status", "--porcelain=v1", "--", &format!(":(top,literal){}", log.path)])?;
+        let clean = own.unwrap_or_default().trim().is_empty();
+        Ok((clean && ca_agent::changelog::wants(&files, &log)).then_some(log))
+    }
+
+    /// The entry that was shown, written into the changelog and nothing else: a commit of it is the person's to ask
+    /// for. What to say of it.
+    pub fn add_entry(&self, p: &Proposal) -> String {
+        let Some((log, entry)) = &p.entry else {
+            return "There is no entry for a changelog here.".into();
+        };
+        let top = self.how().and_then(|how| self.ask(&how, &["rev-parse", "--show-toplevel"]));
+        match top {
+            Ok(Some(top)) => match crate::commit::write_entry(std::path::Path::new(top.trim()), log, entry) {
+                Ok(()) => format!(
+                    "The entry is in {} now, not committed. /commit makes a commit of it; then /pr asks again.",
+                    log.path
+                ),
+                Err(e) => e,
+            },
+            Ok(None) => "This folder is in no git repository.".into(),
+            Err(no) => no.said(),
+        }
     }
 
     /// The repository's template, as the base has it (the forge reads it there).
@@ -818,8 +855,8 @@ pub async fn compose(writer: Option<Writer>, facts: Facts, material: &Material, 
         Some(t) => (t, true),
         None => (ca_agent::pull_request::from_commits(material), false),
     };
-    let mut p =
-        Proposal { facts, draft: !ready, text: Text { title: String::new(), body: String::new() }, written: by_model };
+    let entry = material.changelog.clone().zip(text.entry.clone());
+    let mut p = Proposal { facts, draft: !ready, text: Text::default(), written: by_model, entry };
     if p.change(Some(&text.title), Some(&text.body)).is_err() {
         p.text.title = visible(&p.facts.local.branch);
     }
@@ -864,6 +901,15 @@ impl Proposal {
         ];
         for n in self.notes() {
             out.push(("Note", n));
+        }
+        if let Some((log, entry)) = &self.entry {
+            out.push((
+                "Changelog",
+                format!(
+                    "{} has no entry for this. One like its others: \"{}\" /pr changelog writes it there, for a commit of its own; /pr no changelog asks for none in this session.",
+                    log.path, entry.text
+                ),
+            ));
         }
         out
     }
@@ -976,8 +1022,8 @@ impl Proposal {
             sent: 2,
             new_branch: true,
         };
-        let text = Text { title: "feat: two".into(), body: "Two.".into() };
-        Proposal { facts, draft: true, text, written: true }
+        let text = Text { title: "feat: two".into(), body: "Two.".into(), entry: None };
+        Proposal { facts, draft: true, text, written: true, entry: None }
     }
 }
 

@@ -440,6 +440,18 @@ mod tests {
     }
 
     #[test]
+    fn the_codemod_skill_and_those_that_point_to_new_tools_are_sound() {
+        let d = tempfile::tempdir().expect("dir");
+        for (name, text) in crate::builtin_skills::ALL {
+            if ["codemod", "refactor", "performance-investigation"].contains(name) {
+                write(d.path(), &format!("skills/{name}/SKILL.md"), text);
+            }
+        }
+        let r = check(&src(d.path()), &[], &[]);
+        assert_eq!((what(&r), r.skills), (Vec::<String>::new(), 3));
+    }
+
+    #[test]
     fn what_the_loader_drops_without_a_word_is_said() {
         let d = tempfile::tempdir().expect("dir");
         write(d.path(), "skills/bare/SKILL.md", "---\nname: bare\n---\nBody.\n");

@@ -208,6 +208,7 @@ pub const HOMES: [(Home, &[View]); 3] = [
             View::Scm,
             View::Sessions,
             View::Run,
+            View::Tests,
             View::Extensions,
             View::Changes,
             View::Problems,

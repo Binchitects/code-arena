@@ -8,6 +8,7 @@ mod backup;
 mod bench;
 mod browser_open;
 mod catalogue;
+mod changelog_cli;
 mod chat;
 mod chat_backlog;
 mod checklist;
@@ -16,6 +17,7 @@ mod conflicts;
 mod core_intel;
 mod cost;
 mod desktop;
+mod docs_cli;
 mod edition;
 mod export;
 mod forge;
@@ -75,6 +77,7 @@ mod ide_skills;
 mod ide_snippets;
 mod ide_symbols;
 mod ide_tasks;
+mod ide_tests;
 mod ide_themes;
 mod ide_tools;
 mod ide_trust;
@@ -99,6 +102,7 @@ mod mcp_auth;
 mod mcp_serve;
 mod plugins;
 mod pr_watch;
+mod profile_cli;
 mod projects;
 mod pull_request;
 mod pull_review;
@@ -460,6 +464,42 @@ enum Command {
         /// How many symbols and files at most (20 when not given).
         #[arg(long)]
         limit: Option<usize>,
+    },
+    /// Docs that mention what the changes took away: the lines of Markdown pages and doc comments that name something
+    /// removed, renamed or given another signature, a flag or a settings key that went away. Exit code 1 when there
+    /// are any, 0 when there are none, 2 when the changes could not be read.
+    Docs {
+        /// The changes not committed yet, or since --base.
+        #[arg(long)]
+        changed: bool,
+        /// A branch, a tag or a commit: what changed since this one left it.
+        #[arg(long, value_name = "REF", requires = "changed")]
+        base: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The commits since a tag that the changelog has no entry for, with a draft of one for each, made of the commit's
+    /// own words. The file is changed only with --write.
+    Changelog {
+        #[arg(long, value_name = "TAG")]
+        since: String,
+        /// Puts the drafts in the changelog.
+        #[arg(long)]
+        write: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Where a command's time goes, by this project's functions, with a profiler that is installed (perf, py-spy or
+    /// cProfile, node --cpu-prof, go's pprof): code-arena profile -- COMMAND. Or which of two is faster: --compare A B.
+    Profile {
+        /// Two commands, each in quotes, timed against each other.
+        #[arg(long, num_args = 2, value_names = ["A", "B"])]
+        compare: Vec<String>,
+        /// How often each of the two is run (2 to 20).
+        #[arg(long, default_value_t = 5, requires = "compare")]
+        runs: usize,
+        #[arg(last = true)]
+        command: Vec<String>,
     },
     /// Your setup brought over from VS Code (Code, Code - OSS, VSCodium, Cursor) or ZCode on this computer: settings,
     /// theme, keybindings, snippets, prompt and instruction files, MCP servers and skills. Without --take it lists what
@@ -864,6 +904,15 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Index { rebuild }) => index_cli::index(&app, cli_common.cwd.as_deref(), rebuild),
         Some(Command::Search { words, limit }) => {
             index_cli::search(&app, cli_common.cwd.as_deref(), &words.join(" "), limit)
+        }
+        Some(Command::Docs { changed, base, json }) => {
+            docs_cli::command(cli_common.cwd.as_deref(), changed, base.as_deref(), json).await
+        }
+        Some(Command::Changelog { since, write, json }) => {
+            changelog_cli::command(cli_common.cwd.as_deref(), &since, write, json).await
+        }
+        Some(Command::Profile { compare, runs, command }) => {
+            profile_cli::command(&app.paths.data, cli_common.cwd.as_deref(), &compare, runs, &command).await
         }
         Some(Command::Import { sub: Some(ImportSub::Legacy { from: path, dry_run }), .. }) => {
             let store = session::open_store(&app)?;

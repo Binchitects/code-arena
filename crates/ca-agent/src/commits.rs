@@ -7,21 +7,28 @@ use ca_llm::{Finish, Gateway, Message, Request, Thinking, ToolDef};
 use ca_tools::commits::Hunk;
 use serde_json::{Value, json};
 
+use crate::changelog::{self, Entry, Log};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub message: String,
     pub hunks: Vec<String>,
 }
 
-fn tool() -> ToolDef {
-    ToolDef {
+/// `log`: the answer may hold an entry for the changelog too.
+fn tool(log: bool) -> ToolDef {
+    let mut t = ToolDef {
         name: "propose_commits".into(),
         description: "The commits these changes make, in order: each a message and the hunks (by id) it takes.".into(),
         parameters: json!({"type": "object", "properties": {"groups": {"type": "array", "items": {"type": "object", "properties": {
             "message": {"type": "string", "description": "The subject (under 72 characters, in the repository's style), a blank line, and a body saying why."},
             "hunks": {"type": "array", "items": {"type": "string"}, "description": "The ids of the hunks this commit takes."}
         }, "required": ["message", "hunks"]}}}, "required": ["groups"]}),
+    };
+    if log {
+        t.parameters["properties"]["changelog"] = changelog::property();
     }
+    t
 }
 
 /// The most an answer may be, in tokens, and what the first asking with thinking off may be: a base and a share for
@@ -29,6 +36,8 @@ fn tool() -> ToolDef {
 const MOST_TOKENS: u32 = 4000;
 const BASE_TOKENS: u32 = 800;
 const HUNK_TOKENS: u32 = 40;
+/// What an entry for the changelog adds to it.
+const ENTRY_TOKENS: u32 = 200;
 
 /// Every hunk in exactly one group, only hunks there are, each message with a subject under 72 characters.
 pub fn check(groups: &[Group], hunks: &[Hunk]) -> Result<(), String> {
@@ -82,19 +91,28 @@ fn groups_of(v: &Value) -> Vec<Group> {
         .unwrap_or_default()
 }
 
-/// The model's commits for `hunks`, checked; else (asked twice) one commit of them all.
-pub async fn propose(gateway: &Gateway, model: &str, hunks: &[Hunk], subjects: &[String], what: &str) -> Vec<Group> {
+/// The model's commits for `hunks`, checked; else (asked twice) one commit of them all. With `log`, the changelog the
+/// project keeps, one entry for it is asked for in the same request, and given when the model wrote one.
+pub async fn propose(
+    gateway: &Gateway,
+    model: &str,
+    hunks: &[Hunk],
+    subjects: &[String],
+    what: &str,
+    log: Option<&Log>,
+) -> (Vec<Group>, Option<Entry>) {
     let mut messages = vec![
         Message::system(
             "You group a change into commits, as a careful engineer would: one commit for each thing done (a fix, a feature, a refactoring, its tests with it), in an order that builds. Write each message in the repository's own style (its last subjects show it: Conventional Commits or not): a subject under 72 characters, a blank line, and a body that says why, not what the diff shows. Answer with one propose_commits call; every hunk goes in exactly one group.",
         ),
         Message::user(format!(
-            "{what}\n\nThe repository's last subjects:\n{}\n\nThe hunks:\n\n{}",
+            "{what}\n\nThe repository's last subjects:\n{}{}\n\nThe hunks:\n\n{}",
             if subjects.is_empty() {
                 "(none yet)".to_string()
             } else {
                 subjects.iter().map(|s| format!("- {s}")).collect::<Vec<_>>().join("\n")
             },
+            log.map(|l| format!("\n\n{}", l.ask())).unwrap_or_default(),
             ca_tools::commits::shown(hunks, 60_000)
         )),
     ];
@@ -109,17 +127,18 @@ pub async fn propose(gateway: &Gateway, model: &str, hunks: &[Hunk], subjects: &
         u32::try_from(hunks.len())
             .unwrap_or(u32::MAX)
             .saturating_mul(HUNK_TOKENS)
-            .saturating_add(BASE_TOKENS)
+            .saturating_add(BASE_TOKENS + if log.is_some() { ENTRY_TOKENS } else { 0 })
             .min(MOST_TOKENS)
     } else {
         MOST_TOKENS
     };
     let mut best: Option<String> = None;
+    let mut entry: Option<Entry> = None;
     let mut asked = 0;
     while asked < 2 {
         let ask = Request {
             messages: messages.clone(),
-            tools: vec![tool()],
+            tools: vec![tool(log.is_some())],
             thinking: thinking.clone(),
             max_tokens: Some(cap),
             ..first.clone()
@@ -144,8 +163,11 @@ pub async fn propose(gateway: &Gateway, model: &str, hunks: &[Hunk], subjects: &
         if let Some(g) = groups.first() {
             best.get_or_insert_with(|| g.message.clone());
         }
+        if log.is_some() {
+            entry = args.as_ref().and_then(changelog::entry_of).or(entry);
+        }
         match check(&groups, hunks) {
-            Ok(()) => return groups,
+            Ok(()) => return (groups, entry),
             Err(why) => {
                 messages.push(c.message.clone());
                 for t in &c.message.tool_calls {
@@ -160,7 +182,7 @@ pub async fn propose(gateway: &Gateway, model: &str, hunks: &[Hunk], subjects: &
     let message = best
         .filter(|m| m.lines().next().is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 72))
         .unwrap_or_else(|| "chore: the changes of a Code Arena session".into());
-    vec![Group { message, hunks: hunks.iter().map(|h| h.id.clone()).collect() }]
+    (vec![Group { message, hunks: hunks.iter().map(|h| h.id.clone()).collect() }], entry)
 }
 
 #[cfg(test)]
@@ -199,6 +221,17 @@ mod tests {
     /// What is proposed for `hunks` hunks when the model's answers are `answers` (the last one again after them),
     /// and the requests made. With `provider`, the model is one of a provider of OpenAI's kind.
     async fn proposed(answers: Vec<String>, hunks: usize, provider: bool) -> (Vec<Group>, Vec<Value>) {
+        let ((groups, entry), seen) = proposed_with(answers, hunks, provider, None).await;
+        assert_eq!(entry, None);
+        (groups, seen)
+    }
+
+    async fn proposed_with(
+        answers: Vec<String>,
+        hunks: usize,
+        provider: bool,
+        log: Option<&Log>,
+    ) -> ((Vec<Group>, Option<Entry>), Vec<Value>) {
         struct Script(Vec<String>, Arc<Mutex<Vec<Value>>>);
         impl wiremock::Respond for Script {
             fn respond(&self, r: &wiremock::Request) -> ResponseTemplate {
@@ -222,7 +255,7 @@ mod tests {
             model = "local:m";
         }
         let hs: Vec<Hunk> = (1..=hunks).map(|n| hunk(&format!("h{n}"))).collect();
-        let groups = propose(&gateway, model, &hs, &[], "Group them.").await;
+        let groups = propose(&gateway, model, &hs, &[], "Group them.", log).await;
         let seen = seen.lock().expect("seen").clone();
         (groups, seen)
     }
@@ -288,5 +321,22 @@ mod tests {
         let (_, seen) = proposed(vec![answer(TWO, "tool_calls")], 2, true).await;
         assert_eq!(seen[0]["max_tokens"], 4000);
         assert!(seen[0].get("chat_template_kwargs").is_none(), "{}", seen[0]);
+    }
+
+    #[tokio::test]
+    async fn a_changelogs_entry_is_asked_for_in_the_same_request_and_only_where_there_is_one() {
+        let log = Log::of("CHANGELOG.md", "## Unreleased\n\n### Added\n\n- A list.\n", &[]).expect("log");
+        let with = r#"{"groups":[{"message":"fix: a","hunks":["h1"]},{"message":"feat: b","hunks":["h2"]}],"changelog":{"section":"Added","entry":"- A search."}}"#;
+        let ((groups, entry), seen) = proposed_with(vec![answer(with, "tool_calls")], 2, false, Some(&log)).await;
+        assert_eq!((groups.len(), seen.len()), (2, 1));
+        assert_eq!(entry, Some(Entry { section: "Added".into(), text: "A search.".into() }));
+        assert_eq!(seen[0]["max_tokens"], 1080);
+        let asked = seen[0].to_string();
+        assert!(asked.contains("- A list.") && asked.contains("changelog"), "{asked}");
+        // None written: none offered. No changelog: nothing of it is asked, and one written all the same is not taken.
+        let ((_, entry), _) = proposed_with(vec![answer(TWO, "tool_calls")], 2, false, Some(&log)).await;
+        assert_eq!(entry, None);
+        let (_, seen) = proposed(vec![answer(with, "tool_calls")], 2, false).await;
+        assert!(!seen[0].to_string().contains("changelog"), "{}", seen[0]);
     }
 }
