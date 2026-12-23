@@ -261,7 +261,8 @@ fn price(v: &Value) -> Result<Price, String> {
 }
 
 /// Money spent since it was last taken.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Spent {
     pub money: Money,
     /// Some of it is Code Arena's own count: the provider said no tokens, or the request was cut short.
@@ -319,8 +320,14 @@ impl Purse {
     }
 }
 
-#[derive(Debug, Default)]
+/// Told of all the session spent each time that changes, with what the requests on their way are taken to cost.
+pub type Keeper = Arc<dyn Fn(&Spent, Money) + Send + Sync>;
+
+#[derive(Default)]
 struct State {
+    keeper: Option<Keeper>,
+    /// What the requests on their way are taken to cost, by their prompts alone; counted only for a keeper.
+    on_way: Money,
     prices: Prices,
     /// All the session spent since it was opened here.
     total: Spent,
@@ -336,6 +343,20 @@ struct State {
     unsaid: Vec<String>,
     /// The models the person was told are not used under the limit.
     told: BTreeSet<String>,
+}
+
+impl fmt::Debug for State {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("State").field("total", &self.total).field("run", &self.run).finish_non_exhaustive()
+    }
+}
+
+impl State {
+    fn keep(&self) {
+        if let Some(k) = &self.keeper {
+            k(&self.total, self.on_way);
+        }
+    }
 }
 
 /// What a session's requests cost and may cost, shared by its gateway's copies.
@@ -373,6 +394,21 @@ impl Meter {
     /// The most the run may spend.
     pub fn limit_run(&self, limit: Money) {
         self.state().run = Purse { limit: Some(limit), ..Purse::default() };
+    }
+
+    /// What the run had spent before this program took it up (an earlier start of it died): it counts toward the
+    /// run's limit and total, and is no turn's here. Said once, after [`Meter::limit_run`].
+    pub fn spent_before(&self, before: &Spent) {
+        let mut s = self.state();
+        s.run.spent = s.run.spent.plus(before.money);
+        s.run.approx |= before.approx;
+        s.total = std::mem::take(&mut s.total).and(before.clone());
+    }
+
+    /// Has `keeper` told of the money as it is spent, so that it outlives this program: with each request sent, for
+    /// what it is taken to cost, and with each answer, for what it did. It is called with the meter held.
+    pub fn keep_with(&self, keeper: Keeper) {
+        self.state().keeper = Some(keeper);
     }
 
     /// What the goal worked on has left to spend (none: no limit), as its turn begins.
@@ -467,6 +503,7 @@ impl Meter {
                 }
             }
         }
+        s.keep();
     }
 
     /// All the session spent since it was opened here.
@@ -481,7 +518,18 @@ impl Meter {
 
     /// A request about to be sent.
     pub(crate) fn open<'a>(&self, request: &'a Request) -> Open<'a> {
-        Open { meter: self.clone(), request, written: 0, said: 0, seen: (0, 0), counts: true, began: false }
+        // Counting a prompt reads it whole: done only where somebody keeps the count.
+        let kept = {
+            let s = self.state();
+            s.keeper.as_ref().and_then(|_| s.prices.of(&request.model))
+        };
+        let on_way = kept.map_or(Money::ZERO, |p| p.of(&Usage { prompt: prompt_tokens(request), ..Usage::default() }));
+        if !on_way.is_zero() {
+            let mut s = self.state();
+            s.on_way = s.on_way.plus(on_way);
+            s.keep();
+        }
+        Open { meter: self.clone(), request, written: 0, said: 0, seen: (0, 0), counts: true, began: false, on_way }
     }
 }
 
@@ -498,6 +546,8 @@ pub(crate) struct Open<'a> {
     counts: bool,
     /// The server had begun to answer when it broke off.
     began: bool,
+    /// What it is taken to cost while it is on its way.
+    on_way: Money,
 }
 
 impl Open<'_> {
@@ -522,6 +572,8 @@ impl Open<'_> {
 
     /// The answer came: counted by the provider's own count, and by an estimate for what it did not say.
     pub fn answered(&mut self, usage: &Usage, message: &Message, finish: Finish) {
+        // Still counted here, so that the charge below is what says both.
+        self.arrived();
         self.counts = false;
         let (mut used, mut approx) = (*usage, false);
         if used.prompt == 0 {
@@ -537,8 +589,24 @@ impl Open<'_> {
     }
 }
 
+impl Open<'_> {
+    /// It is on its way no longer: what it was taken to cost gives way to what it did.
+    fn arrived(&mut self) {
+        let on_way = std::mem::take(&mut self.on_way);
+        if !on_way.is_zero() {
+            let mut s = self.meter.state();
+            s.on_way = s.on_way.less(on_way);
+            // Said with the charge that follows, or here when none does.
+            if !self.counts {
+                s.keep();
+            }
+        }
+    }
+}
+
 impl Drop for Open<'_> {
     fn drop(&mut self) {
+        self.arrived();
         if self.counts {
             let used =
                 Usage { prompt: prompt_tokens(self.request), completion: tokens(self.written), ..Usage::default() };
@@ -617,6 +685,37 @@ mod tests {
         assert_eq!(m("0.0000001").words("$"), "under $0.000001");
         assert_eq!(Money::ZERO.words("$"), "$0.00");
         assert_eq!(m("12").words("\u{20ac}"), "\u{20ac}12.00");
+    }
+
+    #[test]
+    fn what_is_spent_is_told_as_it_is_and_a_run_taken_up_goes_on_counting() {
+        let meter = Meter::new(prices(json!({"models": {"m": {"input": 1000, "output": 1000}}})));
+        let told: Arc<Mutex<Vec<(Money, bool)>>> = Arc::default();
+        let to = told.clone();
+        meter.keep_with(Arc::new(move |spent, on_way| {
+            to.lock().expect("told").push((spent.money, on_way.is_zero()));
+        }));
+        let r = Request { model: "m".into(), messages: vec![Message::user("a word or two")], ..Default::default() };
+        let mut open = meter.open(&r);
+        assert_eq!(told.lock().expect("told").last(), Some(&(Money::ZERO, false)), "on its way");
+        let used = Usage { prompt: 1000, completion: 100, ..Usage::default() };
+        open.answered(&used, &Message::assistant("done"), Finish::Stop);
+        drop(open);
+        assert_eq!(told.lock().expect("told").last(), Some(&(m("1.1"), true)));
+        // One the server did not take leaves nothing on its way.
+        meter.open(&r).not_taken();
+        assert_eq!(told.lock().expect("told").last(), Some(&(m("1.1"), true)));
+
+        let kept: Spent = serde_json::from_str(&serde_json::to_string(&meter.total()).expect("kept")).expect("read");
+        assert_eq!(kept, meter.total());
+        let next = Meter::new(prices(json!({"models": {"m": {"input": 1000, "output": 1000}}})));
+        next.limit_run(m("2"));
+        next.spent_before(&kept);
+        assert!(!next.run_is_spent());
+        assert_eq!((next.total().money, next.take_turn().money), (m("1.1"), Money::ZERO));
+        next.open(&r).answered(&used, &Message::assistant("done"), Finish::Stop);
+        assert!(next.run_is_spent());
+        assert_eq!(next.total().money, m("2.2"));
     }
 
     #[test]
