@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::{Client, Forge, Refused, address, encoded, known, visible};
+use super::{Client, Forge, NOT_JSON, Refused, address, encoded, known, visible};
 
 /// How many issues are asked for at a time: each comes with its whole text, and what is read of a program's answer
 /// has an end.
@@ -83,19 +83,54 @@ impl Client {
         }
     }
 
-    /// The open issues with the label, those changed last first, a page of [`PAGE`] at a time (from 1); and whether
-    /// there may be more.
-    pub fn issues(&self, path: &str, label: &str, page: usize) -> Result<(Vec<Issue>, bool), Refused> {
-        let (at, label_at) = (self.of_repository(path), encoded(label));
+    /// So many of the open issues with the label as the forge lists them, those changed last first.
+    fn listed(&self, path: &str, label: &str, (many, page): (usize, usize)) -> Result<Vec<Value>, Refused> {
+        let (at, label) = (self.of_repository(path), encoded(label));
         let v = self.get(&match self.forge {
-            Forge::GitHub => format!(
-                "{at}/issues?state=open&labels={label_at}&sort=updated&direction=desc&per_page={PAGE}&page={page}"
-            ),
+            Forge::GitHub => {
+                format!("{at}/issues?state=open&labels={label}&sort=updated&direction=desc&per_page={many}&page={page}")
+            }
             Forge::GitLab => format!(
-                "{at}/issues?state=opened&labels={label_at}&order_by=updated_at&sort=desc&per_page={PAGE}&page={page}"
+                "{at}/issues?state=opened&labels={label}&order_by=updated_at&sort=desc&per_page={many}&page={page}"
             ),
         })?;
-        let all = v.as_array().ok_or_else(|| Refused::Said("the forge's answer has no list of issues in it".into()))?;
+        v.as_array().cloned().ok_or_else(|| Refused::Said("the forge's answer has no list of issues in it".into()))
+    }
+
+    /// The open issues with the label, those changed last first, a page of [`PAGE`] at a time (from 1); and whether
+    /// there may be more. A page too large to be read whole is read an issue at a time, and one too large alone is
+    /// passed over: a few long texts of strangers must not keep every other issue from being seen.
+    pub fn issues(&self, path: &str, label: &str, page: usize) -> Result<(Vec<Issue>, bool), Refused> {
+        let too_large = |e: &Refused| matches!(e, Refused::Said(why) if why.ends_with(NOT_JSON));
+        let (all, more) = match self.listed(path, label, (PAGE, page)) {
+            Ok(all) => {
+                let more = all.len() >= PAGE;
+                (all, more)
+            }
+            Err(e) if too_large(&e) => {
+                let (mut all, mut read, mut more) = (Vec::new(), false, true);
+                for one in (page - 1) * PAGE + 1..=page * PAGE {
+                    match self.listed(path, label, (1, one)) {
+                        Ok(list) => {
+                            read = true;
+                            more = !list.is_empty();
+                            all.extend(list);
+                        }
+                        Err(e) if too_large(&e) => {}
+                        Err(e) => return Err(e),
+                    }
+                    if !more {
+                        break;
+                    }
+                }
+                // Not one of them could be read: it is not their length.
+                if !read {
+                    return Err(e);
+                }
+                (all, more)
+            }
+            Err(e) => return Err(e),
+        };
         // What was asked for is looked at again: open, an issue (GitHub lists pull requests among them), with the label.
         let asked_for = |i: &&Value| {
             matches!(i["state"].as_str(), Some("open" | "opened"))
@@ -104,7 +139,7 @@ impl Client {
                     l.iter().filter_map(|l| l.as_str().or(l["name"].as_str())).any(|l| same(self.forge, l, label))
                 })
         };
-        Ok((all.iter().filter(asked_for).filter_map(|i| self.issue(i)).collect(), all.len() >= PAGE))
+        Ok((all.iter().filter(asked_for).filter_map(|i| self.issue(i)).collect(), more))
     }
 
     fn issue(&self, v: &Value) -> Option<Issue> {
@@ -229,6 +264,33 @@ mod tests {
         let (all, _) = client("glab", &glab).issues("g/s/r", "agent", 1).expect("listed");
         assert_eq!(all.iter().map(|i| (i.number, i.body.as_str())).collect::<Vec<_>>(), [(7, "D")]);
         assert!(glab.calls()[0].contains("projects/g%2Fs%2Fr/issues?"), "{:?}", glab.calls());
+    }
+
+    #[test]
+    fn a_page_too_large_to_be_read_is_read_an_issue_at_a_time() {
+        let gh = Fake::new("gh");
+        let one = |n: u64| {
+            json!([{"number": n, "state": "open", "title": "T", "labels": [{"name": "agent"}], "updated_at": "x"}])
+                .to_string()
+        };
+        // Named before the first, whose address is the beginning of its own.
+        gh.answers("&per_page=1&page=10", "[]")
+            .answers("&per_page=10&page=1", "[{\"number\": 1, \"body\": \"cut he")
+            .answers("&per_page=1&page=1", "[{\"number\": 1, \"body\": \"cut he")
+            .answers("&per_page=1&page=2", &one(2))
+            .answers("&per_page=1&page=3", "[]");
+        let (all, more) = client("gh", &gh).issues("o/r", "agent", 1).expect("listed");
+        assert_eq!((all.iter().map(|i| i.number).collect::<Vec<_>>(), more), (vec![2], false));
+        // A page's worth of them: there may be more after it, though one was passed over.
+        for n in 3..=10 {
+            gh.answers(&format!("&per_page=1&page={n}"), &one(n));
+        }
+        let (all, more) = client("gh", &gh).issues("o/r", "agent", 1).expect("listed");
+        assert_eq!((all.len(), more), (9, true));
+        // A program that never answers with a list is said, not taken for a repository without issues.
+        let broken = Fake::new("gh");
+        broken.answers("/issues?state=open", "<html>");
+        assert!(matches!(client("gh", &broken).issues("o/r", "agent", 1), Err(Refused::Said(s)) if s.contains("JSON")));
     }
 
     #[test]
