@@ -5,7 +5,7 @@ apt and dnf repositories.
 
 | Method | System | Install | Update | Remove |
 |---|---|---|---|---|
-| Install script | Linux, macOS | `curl -fsSL https://github.com/Binchitects/code-arena/releases/latest/download/install.sh \| sh` | `code-arena update` | `code-arena uninstall`, then delete `~/.code-arena` |
+| Install script | Linux, macOS | `curl -fsSL https://github.com/Binchitects/code-arena/releases/latest/download/install.sh \| sh` | `code-arena update` | `code-arena uninstall`, then delete `~/.code-arena` (and the link `~/.local/bin/code-arena`) |
 | Install script | Windows | `irm https://github.com/Binchitects/code-arena/releases/latest/download/install.ps1 \| iex` | `code-arena update` | `code-arena uninstall`, then delete `%LOCALAPPDATA%\Programs\code-arena` |
 | apt | Debian, Ubuntu (amd64, arm64) | see [apt](#apt-debian-ubuntu) | `sudo apt update && sudo apt install --only-upgrade code-arena` | `sudo apt remove code-arena` |
 | dnf | Fedora, RHEL family (x86_64, aarch64) | see [dnf](#dnf-fedora-rhel) | `sudo dnf upgrade code-arena` | `sudo dnf remove code-arena` |
@@ -41,6 +41,29 @@ sudo dnf install code-arena
 
 `repo_gpgcheck=1` checks the signature of the index, which holds each package's SHA-256. A version of your choice:
 `sudo dnf install code-arena-2.4.1` (`sudo dnf downgrade code-arena-2.4.1` to go back).
+
+## In the menus and file managers
+
+The app is in the applications (or Start) menu, `code-arena` is on PATH, and folders and files offer Code Arena. A
+folder is opened to work in; a file is opened in its folder.
+
+| Installed by | What it adds | Removed by |
+|---|---|---|
+| .deb, .rpm (apt, dnf) | For everyone: the menu entry, icons, "Open With" for folders and text files, an "Open in Code Arena" item in Dolphin and Nemo | removing the package |
+| install.ps1, Scoop, Chocolatey | Start menu and desktop shortcuts, Explorer's item on folders, folder backgrounds and files (by `code-arena install`) | `code-arena uninstall` (Scoop and Chocolatey run it) |
+| install.sh | Linux: the menu entry and file manager items; macOS: `Code Arena.app` in `~/Applications`; a link in `~/.local/bin` when that is on PATH | `code-arena uninstall`, then the link |
+| winget, Homebrew | PATH only: run `code-arena install` yourself | `code-arena uninstall`, before removing the package |
+
+`CODE_ARENA_NO_DESKTOP=1` keeps the install scripts out of the menus. What cannot be done:
+
+- GNOME Files, Caja and Thunar have no system-wide menu item without another package. The .deb and .rpm offer Code
+  Arena there under "Open With"; `code-arena install` adds the item for you alone.
+- macOS's Finder gets no right-click item: `Code Arena.app` is only for starting it.
+- On Windows 11 the Explorer item is under "Show more options".
+
+An entry of your own that `code-arena install` made for an older copy hides the newer one's. On Linux the window
+replaces it when it starts (with a package's entry there, it takes yours away), `code-arena doctor` names it, and
+`code-arena install` writes it again. Entries Code Arena did not write are never touched.
 
 ## Not published yet
 

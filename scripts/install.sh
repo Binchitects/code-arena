@@ -22,7 +22,11 @@
 # --version) is refused: CODE_ARENA_VERSION names it to install it anyway.
 #
 # The archive's files (code-arena, code-arena-ide, Code Arena.app on macOS, README.txt, LICENSE) go together into
-# CODE_ARENA_INSTALL_DIR (default ~/.code-arena/bin); other files there are left as they are. On Linux the build
+# CODE_ARENA_INSTALL_DIR (default ~/.code-arena/bin); other files there are left as they are. When ~/.local/bin is on
+# PATH, a link there runs code-arena by name (not with CODE_ARENA_NO_MODIFY_PATH=1). Then the program's own install
+# adds it to the applications menu and file managers (on macOS, Code Arena.app), not with CODE_ARENA_NO_DESKTOP=1.
+#
+# On Linux the build
 # that opens its own window needs glibc 2.35 or later: on musl or an older glibc the -static build is taken, whose
 # IDE runs in a browser. CODE_ARENA_STATIC=1 takes the -static build anyway, CODE_ARENA_STATIC=0 never.
 #
@@ -384,20 +388,52 @@ main() {
     esac
   fi
   run=code-arena
+  # On PATH by a link in ~/.local/bin, when that is on PATH and nothing else there has the name.
+  linked=""
+  link=$HOME/.local/bin/code-arena
+  if [ "${CODE_ARENA_NO_MODIFY_PATH:-}" != 1 ]; then
+    case ":${PATH:-}:" in
+      *":$dest:"*) ;;
+      *":$HOME/.local/bin:"*)
+        if { [ ! -e "$link" ] && [ ! -L "$link" ]; } || [ "$(readlink "$link" 2>/dev/null)" = "$dest/code-arena" ]; then
+          mkdir -p "$HOME/.local/bin" && ln -sfn "$dest/code-arena" "$link" && linked=yes
+        fi
+        ;;
+    esac
+  fi
   case ":${PATH:-}:" in
     *":$dest:"*) ;;
     *)
+      if [ -n "$linked" ]; then
+        say "$link now runs it: code-arena works by name."
+      else
       run="\"$dest/code-arena\""
       say ""
       say "$dest is not on your PATH. To run code-arena by name, add this line to your shell's profile"
       say "(~/.profile, ~/.bashrc or ~/.zshrc) and open a new terminal:"
       say "  export PATH=\"$dest:\$PATH\""
+      fi
       ;;
   esac
+  # The applications menu's entry and the file managers' items (on macOS, Code Arena.app), by the program's own
+  # install. Not for the -static build, which has no window.
+  desktop=""
+  if [ "${CODE_ARENA_NO_DESKTOP:-}" != 1 ] && [ -x "$dest/code-arena-ide" ]; then
+    say ""
+    if "$dest/code-arena" install </dev/null; then
+      desktop=yes
+    else
+      say "The desktop's entries could not be added: run $run install."
+    fi
+  fi
   say ""
   say "Next, sign in to your Arena (your API key is under Your account, API key):"
   say "  $run login --url https://YOUR-ARENA"
-  say "Then $run doctor checks it, and $run install adds Code Arena to your desktop."
+  if [ -n "$desktop" ]; then
+    say "Then $run doctor checks it. $run uninstall takes the desktop's entries away."
+  else
+    say "Then $run doctor checks it, and $run install adds Code Arena to your desktop."
+  fi
 }
 
 main "$@"

@@ -22,6 +22,7 @@ Tags:
   - cli
   - coding
   - ide
+InstallationNotes: winget puts code-arena on PATH. For the Start menu entry and Explorer's Open in Code Arena on folders and files, run code-arena install (and code-arena uninstall before winget uninstall).
 ReleaseNotesUrl: https://github.com/Binchitects/code-arena/releases/tag/v@VERSION@
 ManifestType: defaultLocale
 ManifestVersion: 1.10.0

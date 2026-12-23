@@ -222,6 +222,17 @@ for how in default ar; do
     check "  ($how, $arch) changelog.Debian.gz is gzip and names the version" sh -c "gzip -dc '$x/usr/share/doc/code-arena/changelog.Debian.gz' | grep -q '^code-arena ($V) stable'"
     check "  ($how, $arch) the man page is gzip troff" sh -c "gzip -dc '$x/usr/share/man/man1/code-arena.1.gz' | grep -q '^.TH CODE-ARENA 1'"
     check "  ($how, $arch) installed-by says apt" sh -c "[ \"\$(cat '$x/usr/share/code-arena/installed-by')\" = apt ]"
+    check "  ($how, $arch) the menu's entry opens folders and text files with /usr/bin/code-arena-ide" sh -c "
+      e='$x/usr/share/applications/code-arena.desktop' && grep -qx 'Exec=/usr/bin/code-arena-ide %F' \$e &&
+      grep -q '^MimeType=inode/directory;text/plain;' \$e && [ -x '$x/usr/bin/code-arena-ide' ]"
+    check "  ($how, $arch) Dolphin's and Nemo's items on folders and files" sh -c "
+      grep -q '^MimeType=inode/directory;all/allfiles;' '$x/usr/share/kio/servicemenus/code-arena.desktop' &&
+      grep -qx 'Exec=/usr/bin/code-arena-ide %f' '$x/usr/share/kio/servicemenus/code-arena.desktop' &&
+      grep -qx 'Extensions=any;' '$x/usr/share/nemo/actions/code-arena.nemo_action'"
+    check "  ($how, $arch) the icons are in hicolor" sh -c "
+      cmp -s '$x/usr/share/icons/hicolor/48x48/apps/code-arena.png' '$root/assets/icon/code-arena-48.png' &&
+      cmp -s '$x/usr/share/icons/hicolor/256x256/apps/code-arena.png' '$root/assets/icon/code-arena-256.png' &&
+      cmp -s '$x/usr/share/icons/hicolor/scalable/apps/code-arena.svg' '$root/assets/icon/code-arena.svg'"
     if has dpkg-deb && [ "$how" = ar ]; then
       check "  (ar, $arch) dpkg-deb reads what ar and tar made" sh -c "dpkg-deb -I '$deb' >/dev/null && dpkg-deb -c '$deb' >/dev/null"
     fi
@@ -318,6 +329,26 @@ spec=$out/rpm/code-arena.spec
 check "the spec: no %build, a prebuilt install, installed-by dnf, both sources" sh -c "
   ! grep -q '^%build' '$spec' && grep -q '^%install' '$spec' && grep -q 'echo dnf' '$spec' &&
   grep -q 'Source0:.*linux-x64\.tar' '$spec' && grep -q 'Source1:.*linux-arm64\.tar' '$spec' && grep -q '^Version: *$V' '$spec'"
+check "the spec packages the menu's entry, the file managers' items and the icons" sh -c "
+  grep -q '^Source2:.*desktop\.tar' '$spec' && grep -q 'SOURCE2' '$spec' &&
+  grep -q '^%{_datadir}/applications/code-arena.desktop' '$spec' &&
+  grep -q '^%{_datadir}/kio/servicemenus/code-arena.desktop' '$spec' &&
+  grep -q '^%{_datadir}/nemo/actions/code-arena.nemo_action' '$spec' &&
+  [ \$(grep -c '^%{_datadir}/icons/hicolor/' '$spec') = 3 ]"
+# ---- Windows and macOS: the program's own install, run by each way in that can run a command ----
+check "scoop runs install after installing and uninstall before removing" python3 -I -c '
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["post_install"] == "& \"$dir\\code-arena.exe\" install", s["post_install"]
+assert s["pre_uninstall"] == "& \"$dir\\code-arena.exe\" uninstall", s["pre_uninstall"]
+' "$out/scoop/code-arena.json"
+check "chocolatey does the same" sh -c "grep -q 'exe.FullName install' '$out/chocolatey/tools/chocolateyinstall.ps1' && grep -q 'exe.FullName uninstall' '$out/chocolatey/tools/chocolateyuninstall.ps1'"
+check "winget, which runs nothing, says to run install" has_text "$out/winget/Binchitects.CodeArena.locale.en-US.yaml" "InstallationNotes: winget puts code-arena on PATH."
+check "Homebrew, which may not write in the home, says to run install and uninstall" sh -c "grep -q 'code-arena install' '$out/homebrew/code-arena.rb' && grep -q 'code-arena uninstall' '$out/homebrew/code-arena.rb'"
+check "install.ps1 and install.sh run install, unless CODE_ARENA_NO_DESKTOP" sh -c "
+  grep -q \"'code-arena.exe') install\" '$here/install.ps1' && grep -q CODE_ARENA_NO_DESKTOP '$here/install.ps1' &&
+  grep -q 'code-arena\" install' '$here/install.sh' && grep -q CODE_ARENA_NO_DESKTOP '$here/install.sh'"
+
 check "the dnf repo file has gpgcheck" has_text "$out/rpm/code-arena.repo" "gpgcheck=1"
 
 # ---- 5. the release job and the docs ----

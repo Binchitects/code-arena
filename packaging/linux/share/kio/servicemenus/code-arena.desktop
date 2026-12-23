@@ -1,0 +1,11 @@
+[Desktop Entry]
+# Code Arena's package made this; removing it takes it away.
+Type=Service
+MimeType=inode/directory;all/allfiles;
+Actions=openInCodeArena;
+X-KDE-Priority=TopLevel
+
+[Desktop Action openInCodeArena]
+Name=Open in Code Arena
+Icon=code-arena
+Exec=/usr/bin/code-arena-ide %f

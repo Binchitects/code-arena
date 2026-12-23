@@ -798,6 +798,9 @@ impl Ui {
                 if !self.loaded.get_untracked() {
                     self.restore(&m["view_state"], send);
                     self.loaded.set(true);
+                    if let Some(path) = crate::start_file() {
+                        self.open(&path, send);
+                    }
                 }
                 send(json!({"type": "themes"}));
                 send(json!({"type": "ls", "path": ""}));

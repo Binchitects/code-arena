@@ -29,7 +29,7 @@ fn main() -> ExitCode {
     let program = me.with_file_name(if cfg!(windows) { "code-arena.exe" } else { "code-arena" });
     let mut cmd = Command::new(&program);
     cmd.arg("ide")
-        .args(ide_args(std::env::args_os().skip(1).collect(), |a| Path::new(a).is_dir()))
+        .args(ide_args(std::env::args_os().skip(1).collect(), |a| Path::new(a).is_dir(), |a| Path::new(a).is_file()))
         .stdin(Stdio::null())
         .stderr(Stdio::piped());
     #[cfg(windows)]
@@ -77,13 +77,25 @@ fn main() -> ExitCode {
     ExitCode::from(code.unwrap_or(1).clamp(1, 255) as u8)
 }
 
-/// What `code-arena ide` is given: what this was, but a folder given alone (a desktop's "Open With" on it) is the
-/// folder to work in (`-C FOLDER`).
-fn ide_args(args: Vec<OsString>, is_dir: impl Fn(&OsString) -> bool) -> Vec<OsString> {
-    match args.as_slice() {
-        [one] if !one.to_string_lossy().starts_with('-') && is_dir(one) => vec!["-C".into(), one.clone()],
-        _ => args,
+/// What `code-arena ide` is given: what this was, but paths given alone (a desktop's "Open With" or a file
+/// manager's item) say where to work: the first folder (`-C FOLDER`), else the first file's folder with the file
+/// opened (`-C FOLDER --open FILE`).
+fn ide_args(
+    args: Vec<OsString>,
+    is_dir: impl Fn(&OsString) -> bool,
+    is_file: impl Fn(&OsString) -> bool,
+) -> Vec<OsString> {
+    let paths =
+        !args.is_empty() && args.iter().all(|a| !a.to_string_lossy().starts_with('-') && (is_dir(a) || is_file(a)));
+    if !paths {
+        return args;
     }
+    if let Some(dir) = args.iter().find(|a| is_dir(a)) {
+        return vec!["-C".into(), dir.clone()];
+    }
+    let file = args[0].clone();
+    let folder = Path::new(&file).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    vec!["-C".into(), folder.into(), "--open".into(), file]
 }
 
 /// A line kept at the end of `tail`, the oldest let go past [`TAIL`]; blank lines are not kept.
@@ -211,12 +223,17 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_given_alone_is_the_one_to_work_in() {
+    fn paths_given_alone_say_where_to_work() {
         let dir = |a: &OsString| a == "/work";
+        let file = |a: &OsString| a == "/w/file.txt" || a == "here.rs";
         let args = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
-        assert_eq!(ide_args(args(&["/work"]), dir), args(&["-C", "/work"]));
-        assert_eq!(ide_args(args(&["/file.txt"]), dir), args(&["/file.txt"]));
-        assert_eq!(ide_args(args(&["-C", "/work"]), dir), args(&["-C", "/work"]));
-        assert_eq!(ide_args(args(&[]), dir), args(&[]));
+        let given = |v: &[&str]| ide_args(args(v), dir, file);
+        assert_eq!(given(&["/work"]), args(&["-C", "/work"]));
+        assert_eq!(given(&["/w/file.txt"]), args(&["-C", "/w", "--open", "/w/file.txt"]));
+        assert_eq!(given(&["here.rs"]), args(&["-C", ".", "--open", "here.rs"]));
+        assert_eq!(given(&["/w/file.txt", "/work"]), args(&["-C", "/work"]));
+        assert_eq!(given(&["/nothing"]), args(&["/nothing"]));
+        assert_eq!(given(&["-C", "/work"]), args(&["-C", "/work"]));
+        assert_eq!(given(&[]), args(&[]));
     }
 }
