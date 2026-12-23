@@ -1,5 +1,5 @@
 # Code Arena's formula for the tap Binchitects/homebrew-tap (Formula/code-arena.rb). Made by
-# scripts/package-manifests.sh from packaging/homebrew/. Linux takes the static build, which runs on any glibc or musl.
+# scripts/package-manifests.sh from packaging/homebrew/. Linux takes the build with the window (glibc 2.35 or later).
 class CodeArenaAT230 < Formula
   desc "Farzan Arena's coding agent, for the terminal and an IDE"
   homepage "https://github.com/Binchitects/code-arena"
@@ -19,12 +19,12 @@ class CodeArenaAT230 < Formula
 
   on_linux do
     on_arm do
-      url "https://github.com/Binchitects/code-arena/releases/download/v2.3.0/code-arena-2.3.0-linux-arm64-static.tar.gz"
-      sha256 "ec5aaf792ef658fa4e91be9606c5757b0fc4a12965818b736a3ba7bbfe365a76"
+      url "https://github.com/Binchitects/code-arena/releases/download/v2.3.0/code-arena-2.3.0-linux-arm64.tar.gz"
+      sha256 "ebe351b44538c8cc3fe3a59836eea1b4b214ddbc9aeabd97999ea2e33402f247"
     end
     on_intel do
-      url "https://github.com/Binchitects/code-arena/releases/download/v2.3.0/code-arena-2.3.0-linux-x64-static.tar.gz"
-      sha256 "650dc2627864293e83ab0305adc6c73ac9ec7452d973f7953930677eacb59354"
+      url "https://github.com/Binchitects/code-arena/releases/download/v2.3.0/code-arena-2.3.0-linux-x64.tar.gz"
+      sha256 "2f4a6f122662c8b7b6181094132135c694d1e758a7e2d82201359d62989437ae"
     end
   end
 
