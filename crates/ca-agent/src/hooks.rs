@@ -115,6 +115,34 @@ pub struct Hooks {
     pub project_vars: Vec<String>,
 }
 
+impl Hooks {
+    /// A file a hook that guards names, there in the hooks' folder and not in `copy` of it, where the hooks are to run:
+    /// a guard whose script is missing fails, and most failures let the call pass.
+    pub(crate) fn guard_missing_in(&self, copy: &Path) -> Option<String> {
+        let ends = |c: char| c.is_whitespace() || "'\"`;&|()<>=,".contains(c);
+        let named = |h: &Hook, text: &str| {
+            text.split(ends).find_map(|word| {
+                let vars = self.project_vars.iter().map(String::as_str).chain(["CODE_ARENA_PROJECT_DIR"]);
+                let folder = vars
+                    .flat_map(|v| [format!("${{{v}}}"), format!("${v}"), format!("%{v}%")])
+                    .find_map(|v| word.strip_prefix(v.as_str()));
+                let rel = folder.unwrap_or(word).trim_start_matches("./");
+                let rel = if folder.is_some() { rel.trim_start_matches(['/', '\\']) } else { rel };
+                let gone = !rel.is_empty()
+                    && Path::new(rel).is_relative()
+                    && h.unrunnable.is_none()
+                    && self.cwd.join(rel).is_file()
+                    && !copy.join(rel).exists();
+                gone.then(|| rel.to_string())
+            })
+        };
+        self.list
+            .iter()
+            .filter(|h| GUARDS.contains(&h.event.as_str()))
+            .find_map(|h| std::iter::once(&h.program).chain(h.args.iter().flatten()).find_map(|t| named(h, t)))
+    }
+}
+
 /// The hooks a settings object declares (`{"hooks": {...}}` or the hooks map itself), with where they came from; what
 /// does not read as a hook is said.
 pub fn parse(v: &Value, from: &str) -> (Vec<Hook>, Vec<String>) {

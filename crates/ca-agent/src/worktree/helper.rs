@@ -150,6 +150,12 @@ impl Own {
         let cwd = top.join(home.strip_prefix(root).unwrap_or(Path::new("")));
         let opened = std::fs::create_dir_all(&cwd).and_then(|()| Workspace::open(&cwd, &[]));
         let ws = opened.map_err(|e| format!("its worktree could not be opened: {e}"))?;
+        let hooks_in = moved_path(&sub.hooks.cwd, root, top);
+        if let Some(script) = sub.hooks.guard_missing_in(&hooks_in) {
+            return Err(format!(
+                "a hook that guards its calls runs {script}, which git ignores, so it would not be there"
+            ));
+        }
         let mut at_home = crew.ctx.clone();
         at_home.plan = sub.ctx.plan.clone();
         // A command in the background would outlive the worktree, so it has no place for them; what asks about one goes.
@@ -173,7 +179,7 @@ impl Own {
         let more = ws.allowed().len() < crew.ctx.workspace.allowed().len();
         ctx.workspace = Arc::new(ws);
         let mut hooks = (*sub.hooks).clone();
-        hooks.cwd = moved_path(&hooks.cwd, root, top);
+        hooks.cwd = hooks_in;
         sub.hooks = Arc::new(hooks);
         for text in [&mut sub.system, &mut *prompt] {
             *text = moved(text, &crate::code_mode::plain(root.clone()), top);
@@ -189,12 +195,14 @@ impl Own {
     /// What was changed put back into the folder, under its lock.
     pub async fn put_back(self, crew: &Crew, owner: &Owner, stop: &Stop) -> Ended {
         let alone = tokio::select! {
+            // A stop asked for already holds, though the folder is free too.
+            biased;
+            _ = stop.wait() => return self.not_put_back("it was stopped before its change was put back").await,
             l = folder_lock(self.root.clone()).lock_owned() => l,
-            _ = stop.wait() => return self.kept("it was stopped before its change was put back"),
         };
         // In plan mode nothing is changed, whatever was allowed before.
         if crew.policy.mode() == Mode::Plan {
-            return self.kept("the mode changed to plan while it worked");
+            return self.not_put_back("the mode changed to plan while it worked").await;
         }
         let (checkpoints, owner) = (crew.ctx.checkpoints.clone(), owner.clone());
         let Own { tree, root, _place } = self;
@@ -205,18 +213,19 @@ impl Own {
             tree.put_back(&checkpoints, &owner)
         });
         match back.await {
-            Ok(Back::Nothing) => {
-                Ended { said: "(It changed no file in its worktree.)".into(), kept: false, wrote: vec![] }
-            }
+            Ok(Back::Nothing) => nothing(),
             Ok(Back::Done(put)) => done(&put, &root),
             Ok(Back::Kept { why, said }) => not_back(&why, &said),
             Err(_) => not_back(&["the run is ending".into()], &format!("Its worktree is {}.", top.display())),
         }
     }
 
-    fn kept(self, why: &str) -> Ended {
-        let said = self.tree.keep(why);
-        not_back(&[why.to_string()], &said)
+    /// Its change may not go into the folder: one that changed nothing is done all the same.
+    async fn not_put_back(self, why: &'static str) -> Ended {
+        match self.leave(why).await {
+            Some(said) => not_back(&[why.to_string()], &said),
+            None => nothing(),
+        }
     }
 
     /// For a sub-agent that did not finish: its worktree goes when nothing was changed in it, else what is said of it.
@@ -281,6 +290,10 @@ fn done(put: &Put, root: &Path) -> Ended {
     said.push(')');
     let wrote = put.files.iter().filter(|f| !put.deleted.contains(f)).map(|f| root.join(f)).collect();
     Ended { said, kept: false, wrote }
+}
+
+fn nothing() -> Ended {
+    Ended { said: "(It changed no file in its worktree.)".into(), kept: false, wrote: vec![] }
 }
 
 fn not_back(why: &[String], said: &str) -> Ended {

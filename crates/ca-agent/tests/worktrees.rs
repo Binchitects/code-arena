@@ -58,6 +58,26 @@ impl Tool for Meet {
     }
 }
 
+/// The session's mode is plan once it was called.
+struct ToPlan(Arc<ca_agent::LiveMode>);
+
+#[async_trait::async_trait]
+impl Tool for ToPlan {
+    fn def(&self) -> ToolDef {
+        ToolDef { name: "to_plan".into(), description: String::new(), parameters: json!({"type": "object"}) }
+    }
+    fn kind(&self) -> Kind {
+        Kind::Read
+    }
+    fn subject(&self, _: &Value) -> String {
+        String::new()
+    }
+    async fn run(&self, _: Value, _: &Context) -> Output {
+        self.0.set(Mode::Plan);
+        Output::ok("plan")
+    }
+}
+
 struct Case {
     _dir: tempfile::TempDir,
     root: PathBuf,
@@ -284,6 +304,31 @@ async fn a_rule_by_path_holds_in_the_worktree() {
 }
 
 #[tokio::test]
+async fn a_guard_whose_script_git_ignores_is_not_got_round_by_a_worktree() {
+    for command in ["git hash-object guard.txt", "git hash-object \"$CODE_ARENA_PROJECT_DIR/guard.txt\""] {
+        // The second is a shell's of other systems: here only what is made of it is looked at.
+        let answers = vec![call(1, "read_file", json!({"path": "a.txt"})), say("Read it.")];
+        let mut c = case(Mode::AutoEdit, true, vec![("JOB", answers)]).await;
+        std::fs::write(c.root.join(".git/info/exclude"), "guard.txt\n").expect("write");
+        std::fs::write(c.root.join("guard.txt"), "a script\n").expect("write");
+        let declared = json!({"PreToolUse": [{"hooks": [{"type": "command", "command": command}]}]});
+        let (list, said) = ca_agent::hooks::parse(&declared, "yours");
+        assert!(said.is_empty(), "{said:?}");
+        c.crew.hooks = Arc::new(ca_agent::hooks::Hooks { list, cwd: c.root.clone(), ..Default::default() });
+        let o = c.task("JOB").await;
+        assert!(
+            !o.is_error && o.text.contains("(No worktree: a hook that guards its calls runs guard.txt"),
+            "{}",
+            o.text
+        );
+        // One that is in the copy guards there.
+        std::fs::write(c.root.join(".git/info/exclude"), "").expect("write");
+        let o = c.task("JOB").await;
+        assert!(o.text.contains("It changed no file in its worktree"), "{}", o.text);
+    }
+}
+
+#[tokio::test]
 async fn one_that_fails_after_a_change_keeps_its_worktree_and_one_that_changed_nothing_leaves_none() {
     let c = case(Mode::AutoEdit, true, vec![("JOB-ONE", vec![edit(1, "1\n2", "one\n2")]), ("JOB-TWO", vec![])]).await;
     let o = c.task("JOB-ONE").await;
@@ -311,6 +356,18 @@ async fn a_mode_changed_to_plan_while_it_worked_puts_nothing_back() {
     });
     assert!(o.is_error && o.text.contains("the mode changed to plan"), "{}", o.text);
     assert_eq!((c.trees(), c.has("a.txt")), (1, Some(lines("1", "8"))));
+}
+
+#[tokio::test]
+async fn one_that_changed_nothing_ends_well_and_leaves_none_though_the_mode_is_plan_by_then() {
+    let mut c = case(Mode::AutoEdit, true, vec![("JOB", vec![call(1, "to_plan", json!({})), say("Looked.")])]).await;
+    let live = ca_agent::LiveMode::new(Mode::AutoEdit);
+    c.crew.policy.follow(live.clone());
+    c.crew.tools.push(Arc::new(ToPlan(live.clone())));
+    let o = c.task("JOB").await;
+    assert_eq!(live.get(), Mode::Plan);
+    assert!(!o.is_error && o.text.contains("It changed no file in its worktree"), "{}", o.text);
+    assert_eq!(c.trees(), 0);
 }
 
 #[tokio::test]

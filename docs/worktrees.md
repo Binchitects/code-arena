@@ -29,7 +29,7 @@ folder. In the copy, git is at your last commit and your changes show as not com
 staged).
 
 Files git ignores are **not** there: built files, installed packages, a `.env` that is ignored. A build there starts from
-nothing, and tests that need installed packages may fail. The folders added with `--add-dir` are not there either.
+nothing, and tests that need installed packages may fail. Other git repositories inside the folder are not there. The folders added with `--add-dir` are not there either.
 
 Your index, stash, branches and hooks are not touched. While it works, git lists the copy in `git worktree list`.
 
@@ -72,6 +72,7 @@ The sub-agent then works in the folder itself, alone, as without `isolation`, an
 
 - the folder is not in a git repository, or the repository has no commit yet;
 - the repository has submodules checked out, or only a part of it is checked out (a sparse checkout);
+- a hook that guards calls (`PreToolUse`) runs a script that git ignores, which would not be there to guard;
 - it has more than 100,000 files or 4 GB of files to copy;
 - the disk does not have room for the copy and 25% more, and 512 MB beside that.
 
@@ -85,8 +86,8 @@ work as in the folder. Commands run in the same sandbox, but in place of the fol
 folder they may write only in `.git`, whose settings and hooks stay read-only. **Where there is no sandbox** (Windows, or
 `tools.sandbox` off) nothing keeps a command from writing in your folder by its whole path.
 
-Hooks run in the copy, and the variables that name the project's folder name the copy. A hook's script that git ignores
-is not there, so such a hook fails.
+Hooks run in the copy, and the variables that name the project's folder name the copy. A script that git ignores is not
+there: a hook that guards calls keeps the sub-agent out of a worktree then, and any other such hook fails.
 
 The memory, the backlog, the browser's and the virtual machines' files stay those of the session. Commands in the
 background are not offered, and there are no notes from language servers after an edit. An MCP server works where it
