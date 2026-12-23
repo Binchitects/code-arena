@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.8.0 (2026-12-23)
+
+- The extension is at Code Arena 2.8.0: text left unsent in the view is kept and given back.
+
 ## 2.7.0 (2026-12-23)
 
 - Rewinding works after a restart, answers can say what they cost, and secrets in what tools give are hidden; see the
