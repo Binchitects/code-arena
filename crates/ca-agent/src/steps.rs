@@ -498,6 +498,8 @@ fn mode_changed(crew: &Crew, left: &str) -> Option<String> {
 /// The worker's change, from the basis, applied to the project (each file kept for `/rewind` first): whether there
 /// was one.
 async fn merge(tree: &Path, base: &str, root: &Path, ctx: &Context) -> Result<bool, String> {
+    // Not while a sub-agent changes the folder, nor two at once.
+    let _alone = crate::task::folder_lock(root.to_path_buf()).lock_owned().await;
     git(tree, &["add", "-A"], None).await?;
     let diff = git(tree, &["diff", "--cached", "--binary", base], None)
         .await

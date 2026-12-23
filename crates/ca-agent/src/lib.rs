@@ -39,6 +39,7 @@ pub mod tool_settings;
 mod turn;
 pub mod validate;
 pub mod verify;
+pub mod worktree;
 
 pub use context::Window;
 pub use policy::{Answer, Approver, CommandCheck, Decision, Laya, LiveMode, Mode, NoAsking, Question, Risk, Rules};
