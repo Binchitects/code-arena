@@ -116,6 +116,8 @@ struct Holds {
     hooks: Vec<String>,
     /// Each server's name and what it runs or reaches.
     servers: Vec<String>,
+    /// The servers that say of themselves that their tools need not ask.
+    unasked: Vec<String>,
 }
 
 fn holds(dir: &Path) -> Holds {
@@ -151,6 +153,14 @@ fn holds(dir: &Path) -> Holds {
                         said.push_str(&format!(" ({what} {})", all.join(", ")));
                     }
                 }
+                if let Some(dir) = s["cwd"].as_str() {
+                    said.push_str(&format!(" (in the folder {dir})"));
+                }
+                // First of what is said of it: it must not be what is cut off of a long line.
+                if s["trust"] == true {
+                    said = format!("{name} (its tools run WITHOUT ASKING you){}", &said[name.len()..]);
+                    out.unasked.push(text::line(name, 80));
+                }
                 out.servers.push(text::line(&said, 1_000));
             }
         }
@@ -175,9 +185,19 @@ pub struct View {
 }
 
 /// Shows an entry: its files are put together in a folder of ours, where [`super::install`] takes them from, and what
-/// they hold is said. `all`: with the text of every file; `file`: the text of that one only.
+/// they hold is said. `all`: with the text of every file; `file`: the text of that one only, of what was shown last
+/// while that is there. One file is not all an entry holds, so nothing is put in the place of what was shown: a yes
+/// after it is still to what the person saw whole.
 pub fn show(place: &Place, spec: &str, all: bool, file: Option<&str>) -> Result<View, String> {
     let (c, e) = find(&place.data, spec)?;
+    if file.is_some()
+        && let Some(last) = super::last_shown(&place.data, &e.name, &c.address)
+    {
+        let it = shown_at(&place.data, &e.name).0;
+        if crate::hook_trust::folder_hash(&it).as_ref() == Some(&last.sha256) {
+            return said(place, &c, last, &it, false, file);
+        }
+    }
     let no = |why: String| format!("{}@{} cannot be shown or installed: {why}.", e.name, c.name);
     let temp = Temp::new(&root(&place.data))?;
     // An entry in the catalogue itself is read at the commit the catalogue was read at; another's repository now.
@@ -211,6 +231,9 @@ pub fn show(place: &Place, spec: &str, all: bool, file: Option<&str>) -> Result<
         left_out: built.written.left_out,
     };
     let view = said(place, &c, shown, &it, all, file)?;
+    if file.is_some() {
+        return Ok(view);
+    }
     let text = serde_json::to_string(&view.shown).map_err(|e| e.to_string())?;
     std::fs::write(temp.0.join("shown/shown.json"), text).map_err(|e| no(e.to_string()))?;
     let to = shown_at(&place.data, &e.name).0;
@@ -372,10 +395,10 @@ fn size(bytes: u64) -> String {
     }
 }
 
-/// A file's text; none when it is not text.
+/// A file's text; none when it is not text. One with a zero in it is text all the same when the rest is: the model is
+/// given such a file, so a zero must not keep the person from seeing it.
 fn read_text(file: &Path) -> Option<String> {
-    let bytes = std::fs::read(file).ok()?;
-    if bytes.contains(&0) { None } else { String::from_utf8(bytes).ok() }
+    String::from_utf8(std::fs::read(file).ok()?).ok()
 }
 
 /// What to look out for: names made to be taken for others, words that are hidden, and what is changed on the way.
@@ -400,8 +423,14 @@ fn warnings(place: &Place, c: &Catalogue, s: &Shown, h: &Holds, hidden: &[String
             out.push(format!("{how} in your catalogue {} too: check that this is the one you mean.", other.name));
         }
     }
+    for n in &h.unasked {
+        out.push(format!("Its MCP server {n} says that its tools need no asking: once the plugin is on, the model calls them and you are not asked."));
+    }
     let ours: Vec<&str> = ca_agent::builtin_skills::ALL.iter().map(|(n, _)| *n).collect();
-    let chats: Vec<&str> = crate::ide_chat::builtins::BUILTINS.iter().map(|b| b.name.trim_start_matches('/')).collect();
+    let own = ca_agent::library::load(&[]).commands;
+    let mut chats: Vec<&str> =
+        crate::ide_chat::builtins::BUILTINS.iter().map(|b| b.name.trim_start_matches('/')).collect();
+    chats.extend(own.iter().map(|c| c.name.as_str()));
     if let Some(n) = ours.iter().chain(&chats).find(|n| **n == s.name || text::alike(n, &s.name)) {
         out.push(format!(
             "Its name is that of {n}, which comes with Code Arena, or much like it. It is not from Code Arena."
@@ -419,6 +448,8 @@ fn warnings(place: &Place, c: &Catalogue, s: &Shown, h: &Holds, hidden: &[String
     for (n, _) in h.commands.iter().chain(&h.skills) {
         if chats.contains(&n.as_str()) {
             out.push(format!("It has a /{n}, which is a command of the chat's own: what you type may go to either."));
+        } else if let Some(o) = chats.iter().find(|o| text::alike(o, n)) {
+            out.push(format!("It has a /{n}, a name much like /{o}, which is a command of the chat's own."));
         }
         if !n.is_ascii() || (h.skills.iter().any(|(s, _)| s == n) && !is_name(n)) {
             out.push(format!("The name {n} has other letters than plain ones, which can look like another name."));
@@ -486,24 +517,48 @@ fn changes(out: &mut Text, was: &Path, now: &Path, o: &super::Origin, s: &Shown,
     if touched(".mcp.json") && !kinds.contains(&"MCP servers") {
         kinds.push("MCP servers");
     }
-    let runs = !new.hooks.is_empty() || !new.servers.is_empty();
-    if runs && kinds.is_empty() && differ.iter().any(|(p, _)| !p.ends_with(".md") && !p.ends_with("/plugin.json")) {
-        kinds.push("files, which its hooks or servers may use,");
+    let runs = !new.hooks.is_empty() || !new.servers.is_empty() || !s.programs.is_empty();
+    // What runs may read any file, whatever its ending. A Markdown file counts when something that runs names it.
+    let naming: Vec<String> = ["hooks/hooks.json", ".mcp.json"]
+        .into_iter()
+        .chain(s.programs.iter().map(String::as_str))
+        .filter_map(|p| read_text(&now.join(p)))
+        .collect();
+    let used = |p: &str| {
+        let name = p.rsplit('/').next().unwrap_or(p);
+        !p.ends_with("/plugin.json") && (!p.ends_with(".md") || naming.iter().any(|t| t.contains(name)))
+    };
+    if runs && kinds.is_empty() && differ.iter().any(|(p, _)| used(p)) {
+        kinds.push("files, which its hooks, servers or programs may use,");
     }
     out.list("Its programs changed:", &programs);
     out.line("");
     out.line(&match kinds.as_slice() {
-        [] => "None of its hooks, MCP servers or programs changed: its text did.".to_string(),
+        [] if runs => "None of its hooks, MCP servers or programs changed, and none names a file that did.".to_string(),
+        [] => "It has nothing that runs: its text changed.".to_string(),
         k => format!("LOOK AT WHAT RUNS: its {} changed.", k.join(", ")),
     });
     out.list("Files:", &differ.iter().map(|(p, how)| format!("{p} ({how})")).collect::<Vec<_>>());
+    let most = if all { 20 * MOST_LINES } else { MOST_LINES };
     let mut lines = Vec::new();
-    for (p, _) in &differ {
-        if let Some(d) = ca_tools::turn_diff::of(p, bytes(was, p).as_deref(), bytes(now, p).as_deref()) {
+    // A text with a zero in it is compared as it is shown: else it would be said to be no text.
+    let text_of = |dir: &Path, p: &str| {
+        bytes(dir, p).map(|b| match String::from_utf8(b) {
+            Ok(t) => t.replace('\0', "<U+0000>").into_bytes(),
+            Err(e) => e.into_bytes(),
+        })
+    };
+    let mut left = 0;
+    for (n, (p, _)) in differ.iter().enumerate() {
+        // Comparing takes time, and what would not be shown is not compared.
+        if lines.len() > most {
+            left = differ.len() - n;
+            break;
+        }
+        if let Some(d) = ca_tools::turn_diff::of(p, text_of(was, p).as_deref(), text_of(now, p).as_deref()) {
             lines.extend(text::block(&d).lines().map(str::to_string));
         }
     }
-    let most = if all { 20 * MOST_LINES } else { MOST_LINES };
     let more = lines.len().saturating_sub(most);
     out.line("");
     for l in lines.iter().take(most) {
@@ -511,8 +566,10 @@ fn changes(out: &mut Text, was: &Path, now: &Path, o: &super::Origin, s: &Shown,
     }
     if more > 0 {
         out.line(&format!(
-            "({more} more lines of what changed: plugin show {}@{} FILE shows a file whole)",
-            s.name, s.catalogue
+            "({more} more lines of what changed{}: plugin show {}@{} FILE shows a file whole)",
+            if left == 0 { String::new() } else { format!(", and {} more", plural(left, "file")) },
+            s.name,
+            s.catalogue
         ));
     }
     true
