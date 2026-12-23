@@ -122,7 +122,12 @@ pub fn tip(s: &Session) -> String {
     if s.current {
         parts.push("open here".into());
     } else if let Some(face) = &s.open {
-        parts.push(if face.is_empty() { "open in another program".into() } else { format!("open in a {face}") });
+        parts.push(match face.as_str() {
+            "" => "open in another program".into(),
+            "run" => "a run at work".into(),
+            "editor" => "open in an editor".into(),
+            face => format!("open in a {face}"),
+        });
     }
     if !s.cost.is_empty() {
         parts.push(s.cost.clone());
@@ -331,8 +336,9 @@ fn session_row(ui: Ui, send: Send, s: Session) -> impl IntoView {
             let s = s.min_width(0.0).flex_grow(1.0_f32).text_ellipsis();
             if current { s.font_bold() } else { s }
         }),
-        label(move || folder.clone())
-            .style(move |s| s.font_size(11.0).max_width(120.0).min_width(0.0).text_ellipsis().color(t.get().desc)),
+        label(move || folder.clone()).style(move |s| {
+            s.font_size(11.0).max_width(120.0).flex_shrink(0.0_f32).text_ellipsis().color(t.get().desc)
+        }),
         quiet(cost),
         quiet(age),
     ))
@@ -423,6 +429,8 @@ mod tests {
         let (Row::Session(a), Row::Session(b)) = (&rows[0], &rows[1]) else { panic!("sessions") };
         assert_eq!(tip(a), "Fix the cart · Waiting for you · /w/shop · open in a terminal · $0.30 · a");
         assert_eq!(tip(b), "New Session · Interrupted · /w/site · open here · b");
+        let run = Session { open: Some("run".into()), ..a.clone() };
+        assert!(tip(&run).contains(" · a run at work · "));
         let done = Session { state: "idle".into(), ..a.clone() };
         assert_ne!(rows[0].key(), Row::Session(done).key());
         assert_eq!((name_of("/w/shop/"), name_of("C:\\w\\shop"), name_of("shop")), ("shop", "shop", "shop"));
