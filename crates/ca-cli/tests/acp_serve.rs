@@ -306,6 +306,17 @@ async fn another_version_is_answered_with_ours_and_what_cannot_be_read_ends_noth
         let v = c.ask(method, params);
         assert_eq!(code(&v), -32602, "{method}: {v}");
     }
+    // A prompt sent right behind a load that fails finds no session either, whenever it is read.
+    let load = c.send("session/load", json!({"cwd": at.root, "sessionId": "gone", "mcpServers": []}));
+    let prompt = c.prompt("gone", "hi");
+    let (mut loaded, mut prompted) = (None, None);
+    while loaded.is_none() || prompted.is_none() {
+        let v = c.until("both answers", |v| v.get("method").is_none() && (v["id"] == load || v["id"] == prompt));
+        if v["id"] == load { loaded = Some(v) } else { prompted = Some(v) }
+    }
+    for v in [loaded, prompted].into_iter().flatten() {
+        assert_eq!(code(&v), -32602, "{v}");
+    }
     // It still works.
     let s = c.new_session(&at.root);
     let empty = c.ask("session/prompt", json!({"sessionId": s, "prompt": []}));

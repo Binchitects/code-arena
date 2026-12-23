@@ -188,7 +188,7 @@ impl Server {
             },
             "session/prompt" | "session/set_mode" | "session/close" => {
                 let Some(s) = self.session(&params) else {
-                    return reply.error(wire::INVALID_PARAMS, "No session of that sessionId is open here.");
+                    return reply.error(wire::INVALID_PARAMS, NOT_OPEN);
                 };
                 match method {
                     "session/prompt" => {
@@ -282,6 +282,13 @@ impl Server {
     }
 }
 
+const NOT_OPEN: &str = "No session of that sessionId is open here.";
+
+/// The session is reached no more.
+fn let_out(open: &Open, reach: &Reach) {
+    held(open).retain(|_, r| !Arc::ptr_eq(&r.stop, &reach.stop));
+}
+
 /// The answer to `initialize`: the version this agent speaks, whatever the client's is (one that does not speak it
 /// ends the connection, as the protocol has it), and only what works.
 fn hello() -> Value {
@@ -354,11 +361,15 @@ async fn serve(start: Start, mut told: mpsc::UnboundedReceiver<Told>, mut stop: 
         }
         s.end().await;
     }
-    held(&open).retain(|_, r| !Arc::ptr_eq(&r.stop, &reach.stop));
-    // A prompt the end overtook, on a slow computer above all, was stopped and did not fail.
+    let_out(&open, &reach);
+    // A prompt the end overtook, on a slow computer above all, was stopped and did not fail. One sent to a session
+    // that could not be made ready was sent to none.
+    let stopped_it = *stop.borrow() != Stop::No;
     while let Ok(t) = told.try_recv() {
-        if let Told::Prompt { reply, .. } = t {
-            reply.ok(json!({"stopReason": "cancelled"}));
+        match t {
+            Told::Prompt { reply, .. } if stopped_it => reply.ok(json!({"stopReason": "cancelled"})),
+            Told::Prompt { reply, .. } | Told::Mode { reply, .. } => reply.error(wire::INVALID_PARAMS, NOT_OPEN),
+            Told::Cancel => {}
         }
     }
     // Before the close is looked for: one asked for from here on finds nobody listening, and is answered at once.
@@ -391,6 +402,7 @@ async fn ready(start: Start, stop: &mut watch::Receiver<Stop>, reply: Reply) -> 
         // Known by its whole id, before anything is started for it.
         let known = session::open_store(&app).and_then(|s| Ok(s.summary(id)?.id == *id));
         if !matches!(known, Ok(true)) {
+            let_out(&open, &reach);
             reply.error(wire::INVALID_PARAMS, &format!("There is no session {id} on this computer."));
             return None;
         }
@@ -412,6 +424,7 @@ async fn ready(start: Start, stop: &mut watch::Receiver<Stop>, reply: Reply) -> 
             }
             let why = crate::format_error(&e);
             eprintln!("{why}");
+            let_out(&open, &reach);
             if app.edition() == ca_settings::Edition::None {
                 reply.error(wire::AUTH_REQUIRED, SIGN_IN);
             } else {
@@ -439,13 +452,14 @@ async fn ready(start: Start, stop: &mut watch::Receiver<Stop>, reply: Reply) -> 
             .map_err(|_| anyhow::anyhow!("the session's store"))
             .and_then(|store| says::again(&to, &store, &p.session, &p.agent.ctx.workspace));
         if let Err(e) = again {
+            let_out(&open, &reach);
             reply.error(wire::INTERNAL, &crate::format_error(&e));
             return None;
         }
     } else {
         answer["sessionId"] = json!(p.session);
         // Reached by its id before the editor knows it.
-        held(&open).insert(p.session.clone(), reach);
+        held(&open).insert(p.session.clone(), reach.clone());
     }
     reply.ok(answer);
     let s = Session {
