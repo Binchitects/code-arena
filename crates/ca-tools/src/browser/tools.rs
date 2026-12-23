@@ -568,6 +568,8 @@ async fn listening(url: &str, ctx: &Context) -> Result<(), String> {
             );
             if ctx.sandbox.as_ref().is_some_and(|s| !s.network) {
                 why.push_str(" The commands' sandbox has no network here (tools.sandboxNetwork is off): a server a command starts cannot be reached from the browser.");
+            } else if ctx.sandbox.as_ref().is_some_and(|s| s.hosts.is_some()) {
+                why.push_str(" The commands' sandbox has a network of its own here (tools.sandboxHosts is set): a server a command starts cannot be reached from the browser.");
             }
             return Err(why);
         }

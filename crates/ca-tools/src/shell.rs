@@ -174,20 +174,28 @@ impl Tool for RunShell {
         }
     }
     async fn run(&self, args: Value, ctx: &Context) -> Output {
-        let command = match arg_str(&args, "command") {
+        let watch = crate::hosts::Watch::of(ctx);
+        watch.said(self.start(&args, ctx).await)
+    }
+}
+
+impl RunShell {
+    /// The command run, to its end or as a job.
+    async fn start(&self, args: &Value, ctx: &Context) -> Output {
+        let command = match arg_str(args, "command") {
             Ok(c) => c.to_string(),
             Err(o) => return o,
         };
-        let background = arg_bool(&args, "background");
-        if (background || arg_bool(&args, "no_time_limit")) && ctx.as_root {
+        let background = arg_bool(args, "background");
+        if (background || arg_bool(args, "no_time_limit")) && ctx.as_root {
             return Output::error(
                 "A command that runs as root runs here only with a time limit (at most 600 s), not in the background or with no time limit: run it so, or ask the person to run it themselves.",
             );
         }
-        if background || arg_bool(&args, "no_time_limit") {
+        if background || arg_bool(args, "no_time_limit") {
             return start_job(&command, background, ctx).await;
         }
-        let limit = arg_u64(&args, "timeout")
+        let limit = arg_u64(args, "timeout")
             .map(|s| Duration::from_secs(s.clamp(1, MOST_SECONDS)))
             .unwrap_or(ctx.shell_timeout);
         if ctx.as_root {
@@ -410,11 +418,18 @@ impl Tool for CommandOutput {
         } else {
             format!("ended, exit code {}", i.exit.map(|c| c.to_string()).unwrap_or_else(|| "none (stopped)".into()))
         };
-        Output::ok(format!(
+        let mut text = format!(
             "{JOB}{id} ({}): {state}.\n{}",
             i.command,
             cut_middle(jobs.output(id, 30_000).unwrap_or_default().trim_end(), SHOWN)
-        ))
+        );
+        // The hosts refused since it began: of other commands' too, where some ran beside it.
+        let hosts = ctx.sandbox.as_deref().and_then(|s| s.hosts.as_deref());
+        if let Some(note) = hosts.and_then(|h| h.note(&h.since_ms(i.started_ms))) {
+            text.push('\n');
+            text.push_str(&note);
+        }
+        Output::ok(text)
     }
 }
 
@@ -721,6 +736,7 @@ mod tests {
             ctx.sandbox = Some(std::sync::Arc::new(crate::sandbox::Sandbox {
                 kind,
                 network: false,
+                hosts: None,
                 writable: vec![work],
                 hidden: vec![],
             }));

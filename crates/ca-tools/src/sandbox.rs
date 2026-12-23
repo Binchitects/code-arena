@@ -17,6 +17,8 @@ pub enum Kind {
 pub struct Sandbox {
     pub kind: Kind,
     pub network: bool,
+    /// The only hosts its commands reach, where the network is not shut altogether; `None`: any.
+    pub hosts: Option<std::sync::Arc<crate::hosts::Hosts>>,
     pub writable: Vec<PathBuf>,
     pub hidden: Vec<PathBuf>,
 }
@@ -178,7 +180,7 @@ impl Sandbox {
         // A folder the tools may use is never hidden, even one inside a hidden one.
         hidden
             .retain(|h| !allowed.iter().any(|a| std::fs::canonicalize(a).unwrap_or_else(|_| a.clone()).starts_with(h)));
-        Sandbox { kind, network, writable, hidden }
+        Sandbox { kind, network, hosts: None, writable, hidden }
     }
 
     /// This sandbox with one more folder its commands may write in (a step's worktree), where it really is. Unlike a
@@ -190,6 +192,19 @@ impl Sandbox {
             s.writable.push(d);
         }
         s
+    }
+
+    /// This sandbox with a network of these hosts alone.
+    pub fn reaching(self, hosts: std::sync::Arc<crate::hosts::Hosts>) -> Sandbox {
+        Sandbox { hosts: Some(hosts), ..self }
+    }
+
+    /// Of the sockets bound at a path (`bound`, where each really is), those a command would still see over the
+    /// `/run` and `/tmp` of its own: not what is hidden, and of those two only what is in a folder it may write.
+    fn seen_sockets(&self, bound: Vec<PathBuf>) -> Vec<PathBuf> {
+        let own = |p: &Path| ["/run", "/tmp", "/dev", "/proc"].iter().any(|d| p.starts_with(d));
+        let given = |p: &Path| self.writable.iter().any(|w| p.starts_with(w));
+        bound.into_iter().filter(|p| !self.hidden.iter().any(|h| p.starts_with(h)) && (!own(p) || given(p))).collect()
     }
 
     /// `program args…` as the sandbox runs it, in `cwd`.
@@ -206,12 +221,17 @@ impl Sandbox {
         cwd: &Path,
         readable: &[PathBuf],
     ) -> (String, Vec<String>) {
+        // With the network shut there is nobody to ask for a host.
+        let hosts = self.hosts.as_deref().filter(|_| self.network);
         match &self.kind {
             Kind::Bubblewrap(bwrap) => {
                 let mut a: Vec<String> = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
                     .iter()
                     .map(|s| s.to_string())
                     .collect();
+                if let Some(h) = hosts {
+                    a.extend(h.before());
+                }
                 for r in readable {
                     let r = std::fs::canonicalize(r).unwrap_or_else(|_| r.clone());
                     if r.starts_with("/tmp") && r.exists() && !self.writable.iter().any(|w| r.starts_with(w)) {
@@ -237,7 +257,11 @@ impl Sandbox {
                         a.extend(["--ro-bind".into(), "/dev/null".into(), p]);
                     }
                 }
-                if !self.network {
+                if let Some(h) = hosts {
+                    let folders: Vec<&PathBuf> = self.writable.iter().collect();
+                    a.extend(h.after(&self.seen_sockets(bound_sockets(&folders))));
+                }
+                if !self.network || hosts.is_some() {
                     a.push("--unshare-net".into());
                 }
                 a.extend(NAMESPACES.iter().map(|n| n.to_string()));
@@ -250,14 +274,26 @@ impl Sandbox {
                     "--chdir".into(),
                     cwd.display().to_string(),
                     "--".into(),
-                    program.into(),
                 ]);
+                if let Some(h) = hosts {
+                    a.extend(h.first());
+                }
+                a.push(program.into());
                 a.extend(args.iter().cloned());
-                (bwrap.display().to_string(), a)
+                match hosts {
+                    Some(h) => h.filtered(bwrap, a),
+                    None => (bwrap.display().to_string(), a),
+                }
             }
             Kind::SandboxExec => {
-                let mut a = vec!["-p".to_string(), self.profile(), program.to_string()];
-                a.extend(args.iter().cloned());
+                let mut a = vec!["-p".to_string(), self.profile()];
+                match hosts {
+                    Some(h) => a.extend(h.with_variables(program, args)),
+                    None => {
+                        a.push(program.to_string());
+                        a.extend(args.iter().cloned());
+                    }
+                }
                 ("/usr/bin/sandbox-exec".into(), a)
             }
         }
@@ -279,6 +315,8 @@ impl Sandbox {
         }
         if !self.network {
             s.push_str("(deny network*)\n(allow network* (local unix))\n");
+        } else if let Some(h) = &self.hosts {
+            s.push_str(&h.rules());
         }
         s
     }
@@ -315,11 +353,11 @@ impl Sandbox {
             Kind::Bubblewrap(p) => format!("Commands run in bubblewrap ({}).", p.display()),
             Kind::SandboxExec => "Commands run in macOS's sandbox (sandbox-exec).".into(),
         }];
-        out.push(if self.network {
-            "They may reach the network.".into()
-        } else {
-            "They cannot reach the network.".into()
-        });
+        match &self.hosts {
+            _ if !self.network => out.push("They cannot reach the network.".into()),
+            Some(h) => out.extend(h.describe()),
+            None => out.push("They may reach the network.".into()),
+        }
         out.push("They may write in:".into());
         out.extend(self.writable.iter().filter(|w| w.exists()).map(|w| format!("  {}", w.display())));
         out.push("  a /tmp of their own".into());
@@ -332,7 +370,7 @@ impl Sandbox {
 /// The person's runtime folder: `XDG_RUNTIME_DIR` (`given`), else, on Linux, where systemd makes it (`/run/user/UID`
 /// under `base`), for when Code Arena was started without the variable (from cron or `su`): its sockets are there all
 /// the same.
-fn runtime_folder(given: Option<&Path>, base: &Path) -> Option<PathBuf> {
+pub(crate) fn runtime_folder(given: Option<&Path>, base: &Path) -> Option<PathBuf> {
     if let Some(g) = given {
         return Some(g.to_path_buf());
     }
@@ -853,6 +891,7 @@ mod tests {
         let s = Sandbox {
             kind: Kind::Bubblewrap("/usr/bin/bwrap".into()),
             network: false,
+            hosts: None,
             writable: vec![],
             hidden: vec![],
         };
@@ -950,6 +989,7 @@ mod tests {
         let s = Sandbox {
             kind,
             network: true,
+            hosts: None,
             writable: vec![work.clone()],
             hidden: vec![std::fs::canonicalize(&secret).expect("canon")],
         };
@@ -1036,6 +1076,7 @@ mod tests {
         let s = Sandbox {
             kind: Kind::Bubblewrap("/usr/bin/bwrap".into()),
             network: true,
+            hosts: None,
             writable: vec![work.clone()],
             hidden: vec![],
         };
@@ -1054,7 +1095,13 @@ mod tests {
         std::fs::write(work.join(".git/config"), "").expect("write");
         // Where it really is, as the rules name it (on macOS the temporary folder is under /private).
         let work = std::fs::canonicalize(&work).expect("canon");
-        let s = Sandbox { kind: Kind::SandboxExec, network: true, writable: vec![work.clone()], hidden: vec![] };
+        let s = Sandbox {
+            kind: Kind::SandboxExec,
+            network: true,
+            hosts: None,
+            writable: vec![work.clone()],
+            hidden: vec![],
+        };
         let profile = s.profile();
         let allowed = profile.find(&format!("(allow file-write* (subpath \"{}\"))", work.display())).expect("allowed");
         for g in [".git/config", ".git/hooks"] {
@@ -1205,6 +1252,7 @@ mod tests {
         let s = Sandbox {
             kind: Kind::SandboxExec,
             network: false,
+            hosts: None,
             writable: vec![PathBuf::from("/work")],
             hidden: vec![held.clone(), PathBuf::from("/secret")],
         };
