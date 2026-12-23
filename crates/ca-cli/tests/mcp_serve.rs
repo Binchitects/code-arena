@@ -375,6 +375,27 @@ fn it_does_not_start_without_a_folder() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("-C FOLDER"));
 }
 
+#[test]
+fn a_tracker_is_written_to_the_settings_as_any_server_and_the_rest_stays() {
+    let at = place(json!({}));
+    let file = at.home.path().join("config").join("settings.json");
+    std::fs::write(&file, "{\n  // mine\n  \"mcpServers\": {\"own\": {\"command\": \"x\"}}\n}\n").expect("write");
+    let add = |args: &[&str]| program(&at).args(["mcp", "add"]).args(args).output().expect("runs");
+    let out = add(&["linear"]);
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success() && said.contains("code-arena mcp login linear"), "{said}");
+    assert!(add(&["jira", "--name", "issues"]).status.success());
+    let text = std::fs::read_to_string(&file).expect("read");
+    for part in ["// mine", "\"own\"", "https://mcp.linear.app/mcp", "\"issues\"", "https://mcp.atlassian.com/v2/mcp"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!add(&["jira", "--name", "own"]).status.success());
+    // A file that cannot be read whole is left alone.
+    std::fs::write(&file, "{ oops").expect("write");
+    assert!(!add(&["jira"]).status.success());
+    assert_eq!(std::fs::read_to_string(&file).expect("read"), "{ oops");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_looser_mode_the_managed_settings_hold_does_not_loosen_what_the_caller_was_told() {
     let at = place(json!({}));

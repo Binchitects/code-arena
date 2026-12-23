@@ -20,6 +20,15 @@ const WAIT: Duration = Duration::from_secs(600);
 
 #[derive(Subcommand)]
 pub enum McpCommand {
+    /// Write an issue tracker's own hosted MCP server to mcpServers in your settings (see docs/trackers.md); then sign
+    /// in with login.
+    Add {
+        #[arg(value_enum)]
+        tracker: crate::trackers::Tracker,
+        /// Its name in mcpServers, when it is not to be the tracker's.
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// This program as an MCP server over stdin and stdout, for another agent to give tasks to: they work in the folder
     /// of -C and nowhere else, in plan mode unless you give --mode (see docs/mcp-serve.md). Give both before or after
     /// `mcp serve`: a caller can change neither.
@@ -118,6 +127,7 @@ fn told(name: &str, kept: Option<&str>) -> String {
 pub async fn command(app: &App, c: McpCommand) -> anyhow::Result<i32> {
     let name = match &c {
         McpCommand::Login { name, .. } | McpCommand::Logout { name } => name.clone(),
+        McpCommand::Add { tracker, name } => return crate::trackers::add(app, *tracker, name.as_deref()),
         // `main` starts it: it needs the options of every session.
         McpCommand::Serve => bail!("code-arena mcp serve -C FOLDER"),
     };

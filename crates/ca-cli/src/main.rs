@@ -105,6 +105,7 @@ mod session_tools;
 mod share;
 mod stats;
 mod statusline;
+mod trackers;
 mod ui;
 mod undo_store;
 mod web_fetch;
@@ -339,7 +340,7 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Your MCP servers: login NAME (in your browser; kept in the system's
+    /// Your MCP servers: add jira or add linear (their makers' own), login NAME (in your browser; kept in the system's
     /// keyring), logout NAME; and serve, this program as an MCP server for another agent.
     #[command(subcommand)]
     Mcp(mcp_auth::command::McpCommand),
