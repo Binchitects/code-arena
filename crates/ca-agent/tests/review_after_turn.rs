@@ -146,6 +146,27 @@ async fn the_reviews_requests_count_against_the_runs_limit() {
 }
 
 #[tokio::test]
+async fn a_review_that_takes_the_last_of_the_money_leaves_a_turn_that_completed_and_says_what_was_not_checked() {
+    use ca_llm::money::{Money, Prices};
+    let d = tempfile::tempdir().expect("temp");
+    let (server, seen) = models(&[
+        ("m", vec![write(1, "a.rs", "x\n"), Ok(say("Done.")), Ok(say("never asked"))]),
+        ("wise", vec![found(&["Panics"]), found(&["Panics"])]),
+    ])
+    .await;
+    let mut a = reviewed(&server, d.path(), true);
+    let prices = json!({"models": {"m": {"input": 0, "output": 0}, "wise": {"input": 1000, "output": 1000}}});
+    a.gateway.meter.set_prices(Prices::parse(&prices).0);
+    a.gateway.meter.limit_run(Money::parse("0.01").expect("an amount"));
+    let mut said = Notices::default();
+    let out = a.turn("write it", &mut said).await.expect("turn");
+    assert_eq!(asked(&seen), ["m", "m", "wise"]);
+    assert_eq!(out.cost_limit, None, "the work was done before the money was: {:?}", said.0);
+    assert!(said.has("The review found 1 thing:") && !said.has("handed back"), "{:?}", said.0);
+    assert!(said.has("were not checked a second time: the run's cost limit"), "{:?}", said.0);
+}
+
+#[tokio::test]
 async fn a_stop_during_the_review_ends_it_and_keeps_what_the_turn_did() {
     let d = tempfile::tempdir().expect("temp");
     let (server, seen) = models(&[

@@ -20,7 +20,7 @@ use ca_tools::Kind;
 
 use crate::policy::{Decision, Mode};
 use crate::review::{self as engine, Review};
-use crate::reviewer::{self, Hear};
+use crate::reviewer::{self, Hear, Heard};
 use crate::task::Crew;
 use crate::{Agent, Events, TurnOutcome};
 
@@ -97,7 +97,15 @@ impl Agent {
         static NUMBER: AtomicU64 = AtomicU64::new(1);
         // Apart from the numbers of the reviews the person asks for.
         let run = (1 << 32) + NUMBER.fetch_add(1, Ordering::Relaxed);
-        let hear: Hear = Arc::new(|_| {});
+        let unchecked: Arc<Mutex<Option<String>>> = Arc::default();
+        let told = unchecked.clone();
+        let hear: Hear = Arc::new(move |heard| {
+            if let Heard::Unchecked(why) = heard
+                && let Ok(mut t) = told.lock()
+            {
+                *t = Some(reviewer::unchecked(&why));
+            }
+        });
         let ended = {
             let work = tokio::time::timeout(
                 engine::LIMIT,
@@ -119,7 +127,9 @@ impl Agent {
             }
         };
         let took = spent();
-        let done_with = over(took);
+        // Past a limit in money nothing more is asked, so the findings could not be answered: they are shown alone, and
+        // the turn ends as the completed one it is.
+        let done_with = over(took) || self.gateway.meter.is_spent().is_some();
         out.usage.add(took.usage);
         out.steps += took.requests;
         let review = match ended {
@@ -132,6 +142,9 @@ impl Agent {
         if review.findings.is_empty() {
             events.notice("The review found nothing to fix.");
             return None;
+        }
+        if let Some(said) = unchecked.lock().ok().and_then(|mut t| t.take()) {
+            events.notice(&said);
         }
         // Calls that wait for the person are theirs to answer first.
         let hand = critic.hand_back && !asks && !done_with && self.refused.is_empty();
