@@ -57,6 +57,20 @@ What it does not cover:
 - Only the keys above can be locked. Hooks, other settings and the person's own files are not managed by it.
 - It does not stop other programs on the computer, and the sandbox's own limits (see the sandbox notes) stay.
 
+## A trusted folder
+
+Some programs run a folder's own code just by reading it: language servers, a project's own tools. They start only once
+you trust the folder, which the window asks (a folder in a trusted one is trusted too). Since 2.9 that answer also counts
+in the terminal's chat, `-p` and an editor over ACP. In a trusted folder these start there, unasked:
+
+- a language server that is installed, at the first edit or question about its language, in the sandbox without the
+  network ([code-questions.md](code-questions.md); `tools.languageServers` off keeps them from it);
+- node with the project's own `typescript` package, to read a TypeScript file after an edit, in the sandbox of the
+  agent's commands.
+
+In a folder that is not trusted neither starts, and an edit is checked by the parsers installed on the computer. The
+terminal has no command to trust a folder yet. Tasks, debug sessions and test runs of the window hold to the same answer.
+
 ## Command rules
 
 `permissions.deny` with a rule on `run_shell` (`run_shell(rm *)`) refuses a command in every mode. The rule is

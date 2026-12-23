@@ -9,7 +9,8 @@ and start. Each page says what it covers and, where it matters, what it has not 
 |---|---|
 | [browser.md](browser.md) | The browser the agent opens, drives, reads and measures, and the Browser view |
 | [web-fetch.md](web-fetch.md) | The `web_fetch` tool: what it reads, which addresses it refuses, how it asks |
-| [code-questions.md](code-questions.md) | The `code_nav` tool: definitions, references, types and problems from the language servers, or from the code index |
+| [code-questions.md](code-questions.md) | The `code_nav` and `code_change` tools: definitions, references and problems, renames and quick fixes from the language servers or the code index, and what is told after an edit |
+| [agent-debugger.md](agent-debugger.md) | `debug_test`: a helper that answers a question with a debugger. Off by default |
 | [mentions.md](mentions.md) | What an `@` in a message sends (files, pictures, symbols, pages), and pictures without Arena |
 | [run-code-safe-mode.md](run-code-safe-mode.md) | What a safe `run_code` run may and may not do, per system, with its limits |
 | [acp.md](acp.md) | `code-arena acp`: Code Arena in an editor that speaks the Agent Client Protocol |
