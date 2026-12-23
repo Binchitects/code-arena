@@ -7,14 +7,15 @@
 //! - The address works as a password. It is a [`Secret`] here, no error has it (what the HTTP client says is put in words
 //!   of our own, [`refused_by`]), and the settings reach no face or list with it (`notify.push` is an object, which
 //!   those leave out).
-//! - It is sent from a thread of its own, waits a few seconds at most and is tried once: a server that is away costs
-//!   the turn nothing.
+//! - It is sent from a thread of its own and waits a few seconds at most: a server that is away costs the turn
+//!   nothing. A push that did not get through for that reason is kept and sent again ([`kept`]).
 //! - One event is one notice, and an hour has a most of them (`notify.perHour`), counted in one file for every Code
 //!   Arena of this computer ([`limit`]).
 //!
 //! When to tell is [`teller`]'s: after how long, and whether the person seems away.
 
 pub mod command;
+pub mod kept;
 mod limit;
 pub mod teller;
 #[cfg(test)]
@@ -172,22 +173,29 @@ impl Push {
         Some(private_words(&self.host, why))
     }
 
+    #[cfg(test)]
+    async fn post(&self, text: &str, what: What, keyring: &FindToken) -> Result<u16, String> {
+        self.attempt(text, what, keyring).await.map_err(|(why, _)| why)
+    }
+
     /// One notice posted: the status the server answered with, or why it was not taken. Waits [`PUSH_WAIT`] at most and
     /// follows no redirect.
-    async fn post(&self, text: &str, what: What, keyring: &FindToken) -> Result<u16, String> {
+    /// With why it was not taken: whether the same may get through later (no network, a server away or busy).
+    async fn attempt(&self, text: &str, what: What, keyring: &FindToken) -> Result<u16, (String, bool)> {
         if let Some(why) = self.refused() {
-            return Err(why);
+            return Err((why, false));
         }
-        let token =
-            match &self.token {
-                Token::None => None,
-                Token::Given(t) => Some(t.clone()),
-                Token::Keyring => Some(keyring(self.host.clone()).await.ok_or(
-                    "the keyring gave no token for this server: code-arena notify token keeps one".to_string(),
-                )?),
-            };
+        let token = match &self.token {
+            Token::None => None,
+            Token::Given(t) => Some(t.clone()),
+            Token::Keyring => Some(keyring(self.host.clone()).await.ok_or((
+                "the keyring gave no token for this server: code-arena notify token keeps one".to_string(),
+                false,
+            ))?),
+        };
         // The resolver keeps only the addresses a push may go to, so a name that leads into the network is refused too.
-        let client = ca_net::fetch::plain_client(!self.private).map_err(|_| "no connection could be set up")?;
+        let client = ca_net::fetch::plain_client(!self.private)
+            .map_err(|_| ("no connection could be set up".to_string(), false))?;
         let mut r = client
             .post(self.address.expose())
             .header("Title", ca_core::PRODUCT)
@@ -199,18 +207,17 @@ impl Push {
         }
         let answer = tokio::time::timeout(PUSH_WAIT, r.send())
             .await
-            .map_err(|_| format!("{} did not answer within {} seconds", self.host, PUSH_WAIT.as_secs()))?
-            .map_err(|e| refused_by(&self.host, e))?;
+            .map_err(|_| (format!("{} did not answer within {} seconds", self.host, PUSH_WAIT.as_secs()), true))?
+            .map_err(|e| (refused_by(&self.host, e), true))?;
         let status = answer.status();
-        match status.as_u16() {
-            s if status.is_success() => Ok(s),
-            s @ (401 | 403) => Err(format!("{} answered {s}: it wants a token, or another one", self.host)),
-            s @ 429 => Err(format!("{} answered {s}: too many notices for it", self.host)),
-            s if status.is_redirection() => {
-                Err(format!("{} answered {s}, a redirect, which is not followed", self.host))
-            }
-            s => Err(format!("{} answered {s}", self.host)),
-        }
+        let why = match status.as_u16() {
+            s if status.is_success() => return Ok(s),
+            s @ (401 | 403) => format!("{} answered {s}: it wants a token, or another one", self.host),
+            s @ 429 => format!("{} answered {s}: too many notices for it", self.host),
+            s if status.is_redirection() => format!("{} answered {s}, a redirect, which is not followed", self.host),
+            s => format!("{} answered {s}", self.host),
+        };
+        Err((why, matches!(status.as_u16(), 408 | 429 | 500..=599)))
     }
 }
 
@@ -329,6 +336,12 @@ impl Sender {
         if let Ok(Some(p)) = &push {
             crate::log::hide(p.address.expose());
         }
+        // What an outage left unsent goes now, beside the run.
+        if let Ok(Some(p)) = &push
+            && !kept::all(config).is_empty()
+        {
+            kept::retry(config.to_path_buf(), p.clone(), keyring(), Duration::ZERO);
+        }
         Some(Sender {
             config: config.to_path_buf(),
             folder: folder_name(folder),
@@ -370,9 +383,17 @@ impl Sender {
             let result = match &self.push {
                 Ok(None) => return,
                 Err(why) => Err(why.clone()),
-                Ok(Some(p)) => {
-                    p.post(&text, what, &self.keyring).await.map(|status| format!("{} took it ({status})", p.host))
-                }
+                Ok(Some(p)) => match p.attempt(&text, what, &self.keyring).await {
+                    Ok(status) => Ok(format!("{} took it ({status})", p.host)),
+                    Err((why, later)) => {
+                        if later && what != What::Test {
+                            kept::keep(&self.config, &text, what, limit::now());
+                            let (config, keyring) = (self.config.clone(), self.keyring.clone());
+                            kept::retry(config, p.clone(), keyring, Duration::from_secs(30));
+                        }
+                        Err(why)
+                    }
+                },
             };
             said.push(Said { way: "Push", result });
         });
@@ -392,6 +413,16 @@ pub fn secrets(settings: &Settings) -> Vec<String> {
         Token::None | Token::Keyring => None,
     };
     std::iter::once(p.address.expose().to_string()).chain(token).collect()
+}
+
+/// The pushes an outage left unsent, sent now (`schedule due`); waits for it.
+pub fn send_kept(settings: &Settings, config: &Path) {
+    let Ok(Some(push)) = Push::of(&settings.persons(&schema::NOTIFY_PUSH), ca_settings::env::named) else { return };
+    if !crate::bench::on() && !kept::all(config).is_empty() {
+        let config = config.to_path_buf();
+        // A thread of its own: the caller may be a runtime's.
+        let _ = std::thread::spawn(move || kept::flush_now(&config, &push, &keyring())).join();
+    }
 }
 
 /// How one way of telling went.
