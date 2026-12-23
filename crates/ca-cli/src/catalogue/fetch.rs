@@ -23,6 +23,9 @@ const MOST_REPO: u64 = 200 * 1024 * 1024;
 const MOST_ENTRY: u64 = 20 * 1024 * 1024;
 const MOST_FILE: u64 = 4 * 1024 * 1024;
 const MOST_FILES: usize = 2_000;
+/// The most of all files read at once for a catalogue's list: a small repository can name one large file a thousand
+/// times.
+const MOST_READ: u64 = 64 * 1024 * 1024;
 /// The most of git's list of files that is read: more than an entry of [`MOST_FILES`] needs.
 const MOST_LIST: usize = 4 * 1024 * 1024;
 
@@ -42,6 +45,7 @@ impl Temp {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let at = beside.join(format!(".new-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&at);
+        sweep(beside);
         std::fs::create_dir_all(&at).map_err(|e| format!("{}: {e}", at.display()))?;
         Ok(Temp(at))
     }
@@ -50,6 +54,16 @@ impl Temp {
 impl Drop for Temp {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Folders of ours that a Code Arena which was ended in the middle left behind. A day old: no work takes that long.
+fn sweep(beside: &Path) {
+    for e in std::fs::read_dir(beside).into_iter().flatten().flatten() {
+        let old = || e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if e.file_name().to_string_lossy().starts_with(".new-") && old().is_some_and(|t| t.as_secs() > 86_400) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
     }
 }
 
@@ -90,6 +104,13 @@ pub fn git_address(address: &str) -> Result<String, String> {
         };
     }
     let Ok(url) = url::Url::parse(address) else { return no("does not read as one") };
+    // What git and this would read as two hosts: a `\\` is a `/` to one and a letter to the other, and what is written
+    // as `%2D` is read here as it stands and by git as `-`.
+    let place = address.split_once("://").map_or("", |(_, rest)| rest);
+    let place = place.split('/').next().unwrap_or("");
+    if address.contains('\\') || place.is_empty() || place.contains('%') {
+        return no("does not say plainly which host it is of");
+    }
     if !matches!(url.scheme(), "https" | "http" | "ssh") {
         return no("is reached another way than https, http or ssh (give a folder of this computer by its path)");
     }
@@ -224,6 +245,9 @@ fn git(ways: &str, home: &Path) -> Command {
         "fetch.unpackLimit=1",
         "fetch.writeCommitGraph=false",
         "credential.interactive=false",
+        // Its own end to a server that says nothing more: this may have been ended, and is not there to stop it.
+        "http.lowSpeedLimit=1",
+        "http.lowSpeedTime=120",
         "core.longpaths=true",
     ]) {
         c.arg("-c").arg(s);
@@ -277,6 +301,19 @@ fn size_of(dir: &Path) -> u64 {
     walkdir::WalkDir::new(dir).into_iter().flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()
 }
 
+/// Has git reach a repository over ssh as the person set it up, asking nothing.
+fn over_ssh(c: &mut Command, home: &Path) {
+    let own = std::env::var("GIT_SSH_COMMAND").ok().or_else(|| {
+        let mut ask = git("", home);
+        ask.args(["config", "--global", "--get", "core.sshCommand"]);
+        ran(ask, NEAR, &Stop::default()).ok()
+    });
+    let program = std::env::var_os("GIT_SSH").is_some_and(|p| !p.is_empty());
+    if let Some(ssh) = crate::pull_request::ssh(own.as_deref(), program) {
+        c.env("GIT_SSH_COMMAND", ssh);
+    }
+}
+
 /// Fetches one commit of a repository into a new one of ours at `repo`.
 fn fetch(repo: &Path, address: &str, want: &Want, most: u64) -> Result<Tree, String> {
     let home = repo.parent().unwrap_or(repo);
@@ -288,15 +325,7 @@ fn fetch(repo: &Path, address: &str, want: &Want, most: u64) -> Result<Tree, Str
 
     let mut c = git(if remote { "https:http:ssh" } else { "file" }, home);
     if remote && !address.starts_with("http") {
-        let own = std::env::var("GIT_SSH_COMMAND").ok().or_else(|| {
-            let mut ask = git("", home);
-            ask.args(["config", "--global", "--get", "core.sshCommand"]);
-            ran(ask, NEAR, &stop).ok()
-        });
-        let program = std::env::var_os("GIT_SSH").is_some_and(|p| !p.is_empty());
-        if let Some(ssh) = crate::pull_request::ssh(own.as_deref(), program) {
-            c.env("GIT_SSH_COMMAND", ssh);
-        }
+        over_ssh(&mut c, home);
     }
     c.arg("--git-dir").arg(repo).args(["fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules", "--"]);
     c.arg(address).arg(format!("+{}:{AT}", want.name()));
@@ -337,8 +366,8 @@ fn fetch(repo: &Path, address: &str, want: &Want, most: u64) -> Result<Tree, Str
 /// The commit a repository has under a name now, with nothing fetched.
 pub fn newest(address: &str, want: &Want, home: &Path) -> Result<String, String> {
     let mut c = git("https:http:ssh", home);
-    if let Some(ssh) = crate::pull_request::ssh(std::env::var("GIT_SSH_COMMAND").ok().as_deref(), false) {
-        c.env("GIT_SSH_COMMAND", ssh);
+    if !address.starts_with("http") {
+        over_ssh(&mut c, home);
     }
     c.args(["ls-remote", "--quiet", "--", address, want.name()]);
     if let Want::Named(n) = want {
@@ -346,9 +375,19 @@ pub fn newest(address: &str, want: &Want, home: &Path) -> Result<String, String>
         c.arg(format!("{n}^{{}}"));
     }
     let said = ran(c, NEAR, &Stop::default())?;
-    let lines: Vec<(&str, &str)> = said.lines().filter_map(|l| l.split_once('\t')).collect();
-    let found = lines.iter().find(|(_, n)| n.ends_with("^{}")).or(lines.first()).map(|(id, _)| id.to_string());
-    found.filter(|c| is_commit(c)).ok_or_else(|| format!("it has no {} any more", want.name()))
+    named_in(&said, want).ok_or_else(|| format!("it has no {} any more", want.name()))
+}
+
+/// The commit of a name in what `ls-remote` lists. That lists every name that ends in it too (`team/main` for `main`),
+/// so it is looked for as a fetch of it would: as it stands, then as a tag, then as a branch.
+fn named_in(said: &str, want: &Want) -> Option<String> {
+    let of = |name: String| said.lines().filter_map(|l| l.split_once('\t')).find(|(_, n)| *n == name).map(|(id, _)| id);
+    let n = want.name();
+    ["", "refs/", "refs/tags/", "refs/heads/"]
+        .iter()
+        .find_map(|at| of(format!("{at}{n}^{{}}")).or_else(|| of(format!("{at}{n}"))))
+        .filter(|c| is_commit(c))
+        .map(str::to_string)
 }
 
 /// Whether a folder is the top of a git repository: one with files, or a bare one.
@@ -382,8 +421,26 @@ impl Tree {
 
     /// Files by their paths, each `None` when it is not there, is not a file or is longer than `most`.
     pub fn read(&self, paths: &[String], most: u64) -> Result<Vec<Option<Vec<u8>>>, String> {
+        self.read_within(paths, most, MOST_READ)
+    }
+
+    /// The same, with the most all of them together may be.
+    fn read_within(&self, paths: &[String], most: u64, whole: u64) -> Result<Vec<Option<Vec<u8>>>, String> {
+        let mut all = 0u64;
+        let mut room = |n: u64| {
+            all = all.saturating_add(n);
+            if all > whole { Err(format!("what it lists is larger than {} MB", whole / 1024 / 1024)) } else { Ok(()) }
+        };
         match self {
-            Tree::Folder(root) => Ok(paths.iter().map(|p| read_file(root, p, most)).collect()),
+            Tree::Folder(root) => {
+                let mut out = Vec::with_capacity(paths.len());
+                for p in paths {
+                    let bytes = read_file(root, p, most);
+                    room(bytes.as_ref().map_or(0, |b| b.len() as u64))?;
+                    out.push(bytes);
+                }
+                Ok(out)
+            }
             Tree::Git { repo, commit } => {
                 if paths.is_empty() {
                     return Ok(Vec::new());
@@ -391,14 +448,18 @@ impl Tree {
                 let asked: String = paths.iter().map(|p| format!("{commit}:{p}\n")).collect();
                 let said = cat(repo, "--batch-check", asked)?;
                 let said = String::from_utf8_lossy(&said);
-                let ids: Vec<Option<&str>> = said
-                    .lines()
-                    .map(|l| {
-                        let w: Vec<&str> = l.split(' ').collect();
-                        matches!(w.as_slice(), [id, "blob", n] if is_commit(id) && n.parse::<u64>().is_ok_and(|n| n <= most))
-                            .then(|| w[0])
-                    })
-                    .collect();
+                let mut ids: Vec<Option<&str>> = Vec::with_capacity(paths.len());
+                for l in said.lines() {
+                    let w: Vec<&str> = l.split(' ').collect();
+                    let one = match w.as_slice() {
+                        [id, "blob", n] if is_commit(id) => {
+                            n.parse::<u64>().ok().filter(|n| *n <= most).map(|n| (*id, n))
+                        }
+                        _ => None,
+                    };
+                    room(one.map_or(0, |(_, n)| n))?;
+                    ids.push(one.map(|(id, _)| id));
+                }
                 if ids.len() != paths.len() {
                     return Err("git did not answer for every file".into());
                 }
@@ -682,6 +743,10 @@ mod tests {
             "https://ex\u{430}mple.com/a",
             "https://example.com/a b",
             "https://example.com/a\u{202e}",
+            // Read as example.com here, and as evil.example by what git reaches it with.
+            "https://example.com\\@evil.example/a",
+            "https:///example.com/a",
+            "ssh://%2DoProxyCommand=x@example.com/a",
             "/etc",
         ] {
             assert!(git_address(bad).is_err(), "{bad:?}");
@@ -765,6 +830,53 @@ mod tests {
             old.read(&["kit/data.bin".into()], 1000).expect("read")[0].as_deref(),
             Some(&[0u8, 255, 10, 13, 10][..])
         );
+    }
+
+    #[test]
+    fn a_name_is_looked_for_as_itself_and_not_as_the_end_of_another() {
+        let id = |c: &str| c.repeat(40);
+        let said = format!(
+            "{}\trefs/heads/a/main\n{}\trefs/heads/main\n{}\trefs/tags/v1\n{}\trefs/tags/v1^{{}}\n{}\trefs/remotes/x/HEAD\n",
+            id("a"),
+            id("b"),
+            id("c"),
+            id("d"),
+            id("e")
+        );
+        let of = |n: &str| named_in(&said, &Want::Named(n.into()));
+        assert_eq!(of("main"), Some(id("b")));
+        assert_eq!(of("v1"), Some(id("d")), "a tag's commit, not the tag");
+        assert_eq!((of("in"), named_in(&said, &Want::Head)), (None, None));
+        assert_eq!(named_in(&format!("{}\tHEAD\n", id("f")), &Want::Head), Some(id("f")));
+    }
+
+    #[test]
+    fn one_file_named_many_times_does_not_fill_the_memory() {
+        let d = tempfile::tempdir().expect("temp");
+        let src = repository(d.path(), "src");
+        std::fs::write(src.join("a"), vec![b'x'; 1000]).expect("w");
+        commit(&src, "one");
+        let git = open(&src.to_string_lossy(), &Want::Head, &d.path().join("ours.git")).expect("fetched");
+        for tree in [git, Tree::Folder(src)] {
+            let asked = vec!["a".to_string(); 5];
+            assert_eq!(tree.read_within(&asked, 1000, 5000).expect("fits").iter().flatten().count(), 5);
+            assert!(tree.read_within(&asked, 1000, 4999).is_err_and(|e| e.contains("larger")));
+        }
+    }
+
+    #[test]
+    fn what_an_ended_one_left_behind_goes_and_what_is_at_work_stays() {
+        let d = tempfile::tempdir().expect("temp");
+        let (old, new, other) = (d.path().join(".new-1-0"), d.path().join(".new-2-0"), d.path().join("kit"));
+        for p in [&old, &new, &other] {
+            std::fs::create_dir(p).expect("dir");
+        }
+        // Only where a folder's time can be set as a file's: elsewhere it is seen that nothing else goes.
+        let past = std::time::SystemTime::now() - Duration::from_secs(200_000);
+        let set = [&old, &other].iter().all(|p| std::fs::File::open(p).and_then(|f| f.set_modified(past)).is_ok());
+        let _temp = Temp::new(d.path()).expect("made");
+        assert!(new.is_dir() && other.is_dir());
+        assert!(!set || !old.exists());
     }
 
     #[test]

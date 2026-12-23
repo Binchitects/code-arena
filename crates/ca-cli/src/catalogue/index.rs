@@ -20,6 +20,8 @@ use super::{fetch, text};
 /// The most of an index file that is read, and the most entries of one catalogue.
 pub const MOST_BYTES: u64 = 2 * 1024 * 1024;
 pub const MOST_ENTRIES: usize = 2_000;
+/// The most that is kept of what was left out: the first ones say what is wrong.
+const MOST_LEFT: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -80,13 +82,20 @@ impl Index {
     /// computers.
     pub fn put(&mut self, e: Entry) {
         if self.entries.iter().any(|o| o.name.eq_ignore_ascii_case(&e.name)) {
-            self.left_out.push(format!("{}: listed twice, the first is taken", e.name));
+            self.leave(format!("{}: listed twice, the first is taken", e.name));
         } else if self.entries.len() >= MOST_ENTRIES {
-            if self.entries.len() == MOST_ENTRIES && !self.left_out.iter().any(|l| l.starts_with("the rest")) {
+            if !self.left_out.iter().any(|l| l.starts_with("the rest")) {
                 self.left_out.push(format!("the rest: a catalogue lists at most {MOST_ENTRIES}"));
             }
         } else {
             self.entries.push(e);
+        }
+    }
+
+    /// Says of one that it is left out.
+    pub fn leave(&mut self, why: String) {
+        if self.left_out.len() < MOST_LEFT {
+            self.left_out.push(why);
         }
     }
 }
@@ -115,7 +124,7 @@ pub fn parse(bytes: &[u8]) -> Result<Index, String> {
             if !is_name(name) {
                 let said =
                     if name.is_empty() { format!("number {} of its {key}", n + 1) } else { text::line(name, 64) };
-                index.left_out.push(format!("{said}: not a name (letters, digits, - and _, at most 64)"));
+                index.leave(format!("{said}: not a name (letters, digits, - and _, at most 64)"));
                 continue;
             }
             match source(item, name, kind, base) {
@@ -126,7 +135,7 @@ pub fn parse(bytes: &[u8]) -> Result<Index, String> {
                     version: word(&item["version"], 40),
                     ..at
                 }),
-                Err(why) => index.left_out.push(format!("{name}: {why}")),
+                Err(why) => index.leave(format!("{name}: {why}")),
             }
         }
     }
@@ -240,6 +249,15 @@ mod tests {
         assert_eq!((i.entries[4].kind, i.entries[4].path.as_str()), (Kind::Skill, "skills/tidy"));
         assert_eq!(i.left_out.len(), 10, "{:?}", i.left_out);
         assert!(parse(b"{}").is_err() && parse(b"nothing").is_err());
+    }
+
+    #[test]
+    fn a_list_with_no_end_of_what_does_not_fit_is_not_kept_whole() {
+        let mut all = vec![serde_json::json!({}); 5_000];
+        all.extend((0..MOST_ENTRIES + 10).map(|n| serde_json::json!({"name": format!("a{n}")})));
+        let i = parse(serde_json::json!({"plugins": all}).to_string().as_bytes()).expect("read");
+        assert_eq!((i.entries.len(), i.left_out.len()), (MOST_ENTRIES, MOST_LEFT + 1));
+        assert!(i.left_out[MOST_LEFT].starts_with("the rest"));
     }
 
     #[test]

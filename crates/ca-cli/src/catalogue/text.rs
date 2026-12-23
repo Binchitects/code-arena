@@ -17,7 +17,9 @@ pub fn hides(c: char, before: Option<char>) -> bool {
         | '\u{61c}'
         | '\u{115f}'
         | '\u{1160}'
-        | '\u{180e}'
+        | '\u{17b4}'
+        | '\u{17b5}'
+        | '\u{180b}'..='\u{180f}'
         | '\u{200b}'
         | '\u{200e}'
         | '\u{200f}'
@@ -27,6 +29,7 @@ pub fn hides(c: char, before: Option<char>) -> bool {
         | '\u{feff}'
         | '\u{ffa0}'
         | '\u{fff9}'..='\u{fffb}'
+        | '\u{1d173}'..='\u{1d17a}'
         | '\u{e0000}'..='\u{e0fff}' => true,
         c => c.is_control(),
     }
@@ -129,6 +132,7 @@ mod tests {
         let fine = "\u{645}\u{6cc}\u{200c}\u{634}\u{648}\u{62f} \u{1f468}\u{200d}\u{1f4bb} \u{2714}\u{fe0f} 1\u{fe0f}";
         assert_eq!(block(fine), fine);
         assert_eq!(block("ab\u{200d}c"), "ab<U+200D>c");
+        assert_eq!(block("a\0b\u{1d173}"), "a<U+0000>b<U+1D173>");
         // Letters of the tags' block say something only a program reads; so does a row of the marks that pick a look.
         assert!(block("x\u{e0041}").contains("<U+E0041>"));
         assert_eq!(hidden("\u{2714}\u{fe0f}\u{fe01}\u{fe02}").len(), 2);
