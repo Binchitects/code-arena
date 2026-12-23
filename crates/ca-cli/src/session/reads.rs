@@ -19,18 +19,26 @@ const TOOLS: &[&str] = &["read_file", "list_dir", "glob", "grep"];
 /// in a pipeline, and the files `holds_secrets` knows, which no rule of the person's opens here.
 struct Shy(Arc<dyn Tool>);
 
+/// Whether a path is, by its words, in git's own folder or one that may hold a secret.
+fn shy_of(path: &str) -> bool {
+    path.split(['/', '\\']).any(|part| part.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git"))
+        || ca_tools::text::holds_secrets(path)
+}
+
 /// Whether a path, as it is written or as it leads, is one it does not open.
 fn kept_back(ctx: &Context, path: &str) -> bool {
-    let within = |p: &str| {
-        p.split(['/', '\\']).any(|part| part.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git"))
-            || ca_tools::text::holds_secrets(p)
-    };
     let root = ctx.workspace.root();
-    within(path)
+    shy_of(path)
         || ctx.workspace.resolve(path).is_ok_and(|real| {
             // Below the project only: the project itself may lie in a folder of such a name.
-            within(&real.strip_prefix(root).unwrap_or(&real).to_string_lossy())
+            shy_of(&real.strip_prefix(root).unwrap_or(&real).to_string_lossy())
         })
+}
+
+/// Whether a file of instructions really is one of the project's, and none that is kept back.
+fn within_it(ws: &Workspace, path: &std::path::Path) -> bool {
+    std::fs::canonicalize(path)
+        .is_ok_and(|real| real.strip_prefix(ws.root()).is_ok_and(|below| !shy_of(&below.to_string_lossy())))
 }
 
 #[async_trait::async_trait]
@@ -97,7 +105,9 @@ pub async fn crew(app: &mut App, o: &Opts) -> anyhow::Result<Crew> {
     let thinking =
         Thinking::parse(&o.thinking.clone().or_else(|| app.settings.string(&schema::THINKING)).unwrap_or_default());
     let (shell, _) = ca_tools::shell_for(None);
-    let read = instructions::read_all(&[], ws.root(), ws.cwd(), &app.agents(), window.size);
+    let mut read = instructions::read_all(&[], ws.root(), ws.cwd(), &app.agents(), window.size);
+    // A link of that name could lead to a sign-in: it is held to what the tools are.
+    read.retain(|i| within_it(&ws, &i.path));
     let env = Environment {
         os: std::env::consts::OS.into(),
         shell,
