@@ -59,8 +59,14 @@ pub(crate) fn shared(path: &Path) -> Option<File> {
 /// The store's files to oneself, while the answer is held: `None` when a program has the store open.
 pub fn alone(path: &Path) -> Option<File> {
     let f = lock_file(path)?;
-    f.try_lock().ok()?;
-    Some(f)
+    // A program just started holds its parent's locks until it has become itself, so one refusal is not an answer.
+    for _ in 0..20 {
+        if f.try_lock().is_ok() {
+            return Some(f);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    None
 }
 
 /// Whether the error says the file itself is damaged.

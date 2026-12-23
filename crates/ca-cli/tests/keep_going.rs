@@ -640,10 +640,18 @@ async fn a_run_whose_parent_died_works_on_alone_and_is_not_doubled() {
         assert!(Instant::now() < by, "process {child} did not hear the stop");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let out = Going(Some(p.command().args(["schedule", "due"]).spawn().expect("starts"))).end();
-    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    // The record goes once the run's process is gone too, which on Windows may be a moment after its last word.
+    let by = Instant::now() + LONG;
+    loop {
+        let out = Going(Some(p.command().args(["schedule", "due"]).spawn().expect("starts"))).end();
+        assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+        if p.records().is_empty() {
+            break;
+        }
+        assert!(Instant::now() < by, "the record stays: {:?}", p.records());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     assert_eq!(p.asked().await.len(), 1, "a run that was stopped is not started again");
-    assert!(p.records().is_empty());
 }
 
 /// Its parent gone, a run that ends well leaves nothing behind, and is not said to be started again.
@@ -746,7 +754,9 @@ mod signals {
             assert_eq!(out.status.code(), Some(code), "{sig} {group}: {}", said(&out));
             assert!(!runs(child), "{sig} {group}: the run works on");
             assert_eq!(p.asked().await.len(), 1);
-            assert!(p.records().is_empty(), "{sig} {group}");
+            // Off Linux a TERM cannot be told from the machine going down: the run is kept.
+            let kept = sig == Signal::SIGTERM && !cfg!(target_os = "linux");
+            assert_eq!(p.records().is_empty(), !kept, "{sig} {group}");
         }
     }
 
@@ -760,7 +770,8 @@ mod signals {
         let out = run.end();
         assert_eq!(out.status.code(), Some(143), "{}", said(&out));
         assert_eq!(p.asked().await.len(), 1);
-        assert!(p.records().is_empty());
+        // Off Linux a TERM cannot be told from the machine going down: the run is kept.
+        assert_eq!(p.records().is_empty(), cfg!(target_os = "linux"));
     }
 
     /// The machine goes down: its service manager says so, and ends both with a TERM. The run is found afterwards.
