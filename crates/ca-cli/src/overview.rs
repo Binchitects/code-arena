@@ -34,6 +34,8 @@ pub mod face {
     /// The native window on another computer, over ssh.
     pub const REMOTE: &str = "remote window";
     pub const BROWSER: &str = "browser";
+    /// A task another agent gave (`code-arena mcp serve`).
+    pub const SERVED: &str = "served task";
     /// An editor's extension, or one that starts the agent itself.
     pub const EDITOR: &str = "editor";
 }
@@ -370,6 +372,7 @@ pub fn may_open(r: &Row) -> Result<(), String> {
     if let Some(o) = &r.open {
         let by = match o.face.as_deref() {
             Some(face::RUN) => "It is a run at work: it can be opened once the run has ended".to_string(),
+            Some(face::SERVED) => "It is a task another agent gave: it can be opened once that has ended".into(),
             Some(face::TERMINAL) => "It is open in a terminal: close it there first".into(),
             Some(face::BROWSER) => "It is open in a browser's page: close it there first".into(),
             Some(face::EDITOR) => "It is open in an editor: close it there first".into(),

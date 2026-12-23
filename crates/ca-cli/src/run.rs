@@ -311,6 +311,8 @@ pub fn stop_signals() -> std::io::Result<tokio::sync::mpsc::UnboundedReceiver<i3
 /// for a few seconds at most.
 pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let began = std::time::Instant::now();
+    // Here, so that each start of a run that is kept going says it too.
+    ca_session::live::set_face(crate::overview::face::RUN);
     let kept = args.kept.clone();
     let folder = args.cwd.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_default();
     let folder = std::fs::canonicalize(&folder).unwrap_or(folder);

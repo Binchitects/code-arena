@@ -35,7 +35,8 @@ the calls that were not run; and as data `status` (`completed`, `needs_decision`
 and `not_run`. A caller that sends a progress token is told which tool runs, and that the task goes on.
 
 - **Each call is a new conversation.** It knows nothing of the one before. It is kept as any session of yours is:
-  `code-arena --resume ID` takes it up in the terminal.
+  `code-arena --resume ID` takes it up in the terminal. While it is worked on, `code-arena sessions` lists it as working, or
+  as waiting while a form of its waits for an answer. A task cut off by a crash is not started again by itself.
 - **A cancel ends the work**, with the commands it started. So does the other agent's end. A call that was cancelled is
   not answered, as the protocol has it.
 - **At once**: four tasks in plan mode, one in every other mode, since two would write over each other's work. One more

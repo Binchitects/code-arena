@@ -125,6 +125,7 @@ pub fn tip(s: &Session) -> String {
         parts.push(match face.as_str() {
             "" => "open in another program".into(),
             "run" => "a run at work".into(),
+            "served task" => "a task another agent gave".into(),
             "editor" => "open in an editor".into(),
             face => format!("open in a {face}"),
         });

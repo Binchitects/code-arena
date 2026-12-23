@@ -22,13 +22,21 @@ one worked in stays as it is.
 | interrupted | its last turn never ended: the program was closed, killed or crashed during it |
 | idle | none of these; `idle, open` in the terminal's list when a program has it open |
 
+A run with `--keep-going` ([long-tasks.md](long-tasks.md)) whose program died is `working` in the pause before it is
+started again too, and `interrupted` only once nobody is left to start it: after a restart of the machine until the timer
+takes it up. A task that another agent gave ([mcp-serve.md](mcp-serve.md)) stands as any other session; one that was cut
+off is `interrupted`, and nothing takes it up but you. Sub-agents, those in worktrees too, are part of their session's work
+and have no line of their own.
+
 A session is not opened in a second place while a program has it open, since both would write it: the list says where it
 is open instead. `--open` prints the command that takes the session up when there is no screen to open a window on (over
 ssh, on a server), or when Code Arena was built without its window.
 
 The cost is what the session's turns cost by the prices you wrote ([costs.md](costs.md)): `about` when some of it is an
 estimate, a `+` after it when some turns' cost is not known. It is added up from a session's next turn on, so an older
-session has none until you go on with it. Money spent on turns you went back over with `/rewind` stays in it.
+session has none until you go on with it. Money spent on turns you went back over with `/rewind` stays in it. What a
+turn had cost when its program was killed is not known and not in it, but for a run with `--keep-going`, whose cost is
+that of all its starts once it has gone on.
 
 The page in a browser and the editor extension show the states in the list they had, which is their own folder's sessions.
 They are not told of other folders'. Sessions of another computer (an SSH host) are listed by the window that is on it.
@@ -36,7 +44,8 @@ They are not told of other folders'. Sessions of another computer (an SSH host) 
 ## How a session's state is known
 
 A running program says it itself. Each has one small file in `live/` beside the session store (`sessions.db` in the data
-folder), which only you can read: its process, what it is worked with (`terminal`, `window`, `browser`, `editor`, `run`),
+folder), which only you can read: its process, what it is worked with (`terminal`, `window`, `browser`, `editor`, `run`,
+`served task`),
 the ids of its sessions and what each does. No title and no text of a session is in it. The file is written when a state
 changes and every 15 seconds, and goes when the program ends.
 

@@ -2,6 +2,7 @@
 //! show one, or whose person does not answer in time, leaves the question unanswered: the call is then refused with
 //! words, and no later question of that task is waited for.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -21,13 +22,19 @@ pub struct Asks {
     /// Whether the client shows forms at all.
     shows: bool,
     wait: Duration,
+    /// The task's session, once it is made: the list of all sessions says that it waits.
+    session: OnceLock<String>,
     /// Held while one waits: sub-agents that work together ask one after another.
     one: tokio::sync::Mutex<()>,
 }
 
 impl Asks {
     pub fn new(out: Out, shows: bool) -> Asks {
-        Asks { out, here: AtomicBool::new(shows), shows, wait: WAIT, one: Default::default() }
+        Asks { out, here: AtomicBool::new(shows), shows, wait: WAIT, session: OnceLock::new(), one: Default::default() }
+    }
+
+    pub fn are_of(&self, session: &str) {
+        let _ = self.session.set(session.to_string());
     }
 
     /// The form's answer: `None` when nobody can be asked or nobody answered in time.
@@ -36,6 +43,7 @@ impl Asks {
         if !self.here.load(Ordering::SeqCst) {
             return None;
         }
+        let _waits = self.session.get().map(|s| ca_session::live::asks_in(s));
         // The kind of form is left out: it is the only one an older client knows, and the default of the others.
         let schema = json!({"type": "object", "properties": properties, "required": required});
         let asked = json!({"message": message, "requestedSchema": schema});

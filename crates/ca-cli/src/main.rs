@@ -863,7 +863,6 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 if keep_going {
                     return keep_going::start(&app, args).await;
                 }
-                ca_session::live::set_face(overview::face::RUN);
                 run::run_once(&mut app, args).await
             }
             None => {

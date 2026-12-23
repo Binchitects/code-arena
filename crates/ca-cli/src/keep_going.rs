@@ -219,6 +219,27 @@ fn forget(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The run's session as the list of all sessions shows it from its first death on: a run at work, which it is still
+/// between two starts and until a start has the session open itself. Not one that was interrupted.
+struct Shown(String);
+
+impl Shown {
+    fn of(app: &App, record: &Record) -> Option<Shown> {
+        let session = record.carried.session.clone()?;
+        let store = crate::session::open_store(app).ok()?.file()?;
+        ca_session::live::set_face(crate::overview::face::RUN);
+        ca_session::live::open(&ca_session::live::folder(&store), &session);
+        ca_session::live::working(&session, true);
+        Some(Shown(session))
+    }
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        ca_session::live::close(&self.0);
+    }
+}
+
 /// What is said of the run by its parent: on stderr, and as a notice line where the output is lines of events.
 fn say(app: &App, record: &Record, text: &str) {
     app.ui.say(&app.ui.yellow(text));
@@ -243,6 +264,7 @@ async fn supervise(
     let mut died = found.then(Instant::now);
     // How long it had worked when its last start ended, as far as this process saw it.
     let mut worked = 0;
+    let mut shown: Option<Shown> = None;
     let done = loop {
         // A start whose parent died works on: it is waited for, never doubled.
         let free = asks
@@ -278,6 +300,7 @@ async fn supervise(
             if record.starts > AGAIN {
                 break Done::GivenUp(how);
             }
+            shown = shown.or_else(|| Shown::of(app, &record));
             let wait = pause(record.starts);
             let again = record.starts;
             let session = record.carried.session.clone().map(|s| format!(" (session {s})")).unwrap_or_default();
@@ -352,6 +375,7 @@ async fn supervise(
         died = Some(Instant::now());
         worked = before + began.elapsed().as_millis() as u64;
     };
+    drop(shown);
     // The machine goes down: what it takes with it is left to be found when it is up again.
     let code = match done {
         Done::Stopped(sig) => 128 + sig,

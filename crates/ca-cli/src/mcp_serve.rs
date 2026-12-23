@@ -61,6 +61,7 @@ pub async fn run(app: &App, opts: Opts) -> anyhow::Result<i32> {
     let (opts, mode) = settled(opts)?;
     let work = Work { app: app.clone(), opts, mode, nested: app.settings.env().get(MCP_SERVED).is_some() };
     SERVING.store(true, Ordering::Relaxed);
+    ca_session::live::set_face(crate::overview::face::SERVED);
     let (input, output) = crate::remote_face::take_stdio()?;
     let mut signals = crate::run::stop_signals().ok();
     let (tx, mut lines) = mpsc::unbounded_channel();
@@ -386,7 +387,7 @@ async fn work_on(
     let made = tokio::select! {
         biased;
         () = ends(&mut stop) => return ending.none(),
-        made = session::prepare(&mut app, &opts, asks, Resume::New) => made,
+        made = session::prepare(&mut app, &opts, asks.clone(), Resume::New) => made,
     };
     for line in said.lines() {
         eprintln!("{line}");
@@ -402,6 +403,7 @@ async fn work_on(
             return ending.ok(failed(&why));
         }
     };
+    asks.are_of(&p.session);
     hold(&mut p, work.mode);
     let began = Instant::now();
     let (tx, mut calls) = mpsc::unbounded_channel();

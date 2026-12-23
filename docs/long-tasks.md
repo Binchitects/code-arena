@@ -156,7 +156,8 @@ closes its servers, is over too: its parent says the result. A `kill -9` of the 
 **Limits count over all starts:** the steps of `--max-turns`, the seconds of `--max-seconds` (with the pauses, and up to the
 last 5 seconds written down when the machine went down), and the money of `--max-cost`. A request that was on its way
 when the program died is taken to have cost what it might have, since the provider may bill it. A goal's own budget goes on counting too, and the
-goal is not set anew. The call of `--allow-once` is allowed once over all starts.
+goal is not set anew. The call of `--allow-once` is allowed once over all starts. What
+sub-agents spend counts, those in worktrees too. You are told of the run once ([notices.md](notices.md)), at its end.
 
 **After a restart of the machine** the run is taken up only where you set the system's timer with
 `code-arena schedule install`: `code-arena schedule due`, which it calls, finds the run and gives it a parent again. The time the
@@ -164,7 +165,7 @@ machine was off counts toward no limit. The output of such a run goes to `kept-r
 environment of the timer, not of your terminal: a key given only as a variable there is not known (as for schedules). The mode is the one the run was started in,
 `CODE_ARENA_MODE` included. Without a timer
 nothing starts it; its session is there for `--resume` or for Continue in the chat.
-`code-arena schedule list` shows the runs that are kept going, and `code-arena schedule stop ID` stops one, or keeps a
+In `code-arena sessions` such a run is at work, also in the pause before a start. `code-arena schedule list` shows the runs that are kept going, and `code-arena schedule stop ID` stops one, or keeps a
 dead one from being started again.
 
 **Never two at once.** The run holds a lock while it lives, whatever became of its parent, and nothing starts it while the lock is
