@@ -35,12 +35,24 @@ pub fn last_turn_was(store: &Store, session: &str) -> bool {
     request.and_then(|seq| ended_of(store, session, seq)).as_deref() == Some("interrupted")
 }
 
-/// Whether another Code Arena that runs now holds the session, as far as this system can tell: its turn is at work
-/// there, and is not this process's to call ended.
+/// Whether another Code Arena that runs now holds the session: its turn is at work there, and is not this process's to
+/// call ended.
 pub fn held_elsewhere(store: &Store, session: &str) -> bool {
     let Ok(Some(held)) = store.held(session) else { return false };
-    held != super::holder()
-        && serde_json::from_str::<crate::schedules::Proc>(&held).is_ok_and(|p| p.alive() == Some(true))
+    if held == super::holder() {
+        return false;
+    }
+    let Ok(by) = serde_json::from_str::<crate::schedules::Proc>(&held) else { return false };
+    match by.alive() {
+        Some(false) => false,
+        Some(true) if by.start.is_some() => true,
+        // Where nothing tells the process from a later one given its id, or processes are not looked at: its record
+        // among the running ones, whose lock no other holds.
+        _ => store.file().is_some_and(|f| {
+            let open = ca_session::live::read(&ca_session::live::folder(&f));
+            open.iter().any(|l| l.session == session && l.pid == by.pid)
+        }),
+    }
 }
 
 /// The calls of the model's last answer that gave no result, each as its tool and what it was about, in their order.
@@ -201,5 +213,8 @@ mod tests {
         // A process id no system gives.
         store.hold(&id, Some(r#"{"pid": 4294967294, "start": 1}"#)).expect("held");
         assert!(!held_elsewhere(&store, &id));
+        // One that runs, given the id of the process that held it: this system did not say when that one started.
+        store.hold(&id, Some(&json!({"pid": std::process::id(), "start": null}).to_string())).expect("held");
+        assert!(!held_elsewhere(&store, &id), "no record says that it has the session");
     }
 }

@@ -160,6 +160,45 @@ async fn a_run_works_until_it_ends_and_one_that_is_killed_was_interrupted() {
     }
 }
 
+/// The page of a folder, started with `args`, and its address.
+fn served(home: &Path, gw: &MockServer, folder: &Path, args: &[&str]) -> (Kill, String) {
+    let mut child = program(home, &gw.uri())
+        .args(["ide", "--no-open"])
+        .args(args)
+        .arg("-C")
+        .arg(folder)
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("runs");
+    let stderr = child.stderr.take().expect("stderr");
+    let ide = Kill(child);
+    let url = std::io::BufReader::new(stderr)
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|l| l.split("The IDE: ").nth(1).map(str::to_string))
+        .expect("the address");
+    (ide, url)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_at_work_in_one_program_is_not_called_ended_by_another_that_opens_its_session() {
+    let (home, folder, gw) = (home(), tempfile::tempdir().expect("folder"), model().await);
+    let mut run = program(home.path(), &gw.uri());
+    run.args(["-p", "wait long", "-C"]).arg(folder.path()).stdout(Stdio::null()).stderr(Stdio::null());
+    let _run = Kill(run.spawn().expect("runs"));
+    let id = until_it_is(home.path(), "working")["id"].as_str().expect("id").to_string();
+    let ended = || {
+        let store = ca_session::Store::open(&home.path().join("data").join("sessions.db")).expect("store");
+        let all = store.page(&id, 9, None).expect("page").messages;
+        let seq = all.first().expect("the request").seq;
+        store.details(&id, seq).expect("details").remove(&seq).expect("kept")["ended"].clone()
+    };
+    assert_eq!(ended(), "running");
+    let (_ide, _) = served(home.path(), &gw, folder.path(), &["--resume", &id]);
+    assert_eq!(ended(), "running", "it works on in the other");
+}
+
 async fn page(url: &str) -> Page {
     let (base, key) = url.split_once("/?k=").expect("key in it");
     let host = base.trim_start_matches("http://");
@@ -195,20 +234,7 @@ async fn a_session_that_asks_waits_for_the_person_and_a_page_sees_its_folders_al
     let other = tempfile::tempdir().expect("other");
     let out = program(home.path(), &gw.uri()).args(["-p", "elsewhere", "-C"]).arg(other.path()).output().expect("runs");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let mut child = program(home.path(), &gw.uri())
-        .args(["ide", "--no-open", "-C"])
-        .arg(folder.path())
-        .stderr(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .expect("runs");
-    let stderr = child.stderr.take().expect("stderr");
-    let mut ide = Kill(child);
-    let url = std::io::BufReader::new(stderr)
-        .lines()
-        .map_while(Result::ok)
-        .find_map(|l| l.split("The IDE: ").nth(1).map(str::to_string))
-        .expect("the address");
+    let (mut ide, url) = served(home.path(), &gw, folder.path(), &[]);
     let mut page = page(&url).await;
     say(&mut page, json!({"type": "send", "text": "ask me"})).await;
     let question = until(&mut page, |v| v["type"] == "question").await;
