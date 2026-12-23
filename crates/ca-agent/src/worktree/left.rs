@@ -48,7 +48,11 @@ fn all_in(under: &Path) -> Vec<(PathBuf, Info, bool)> {
             info.tree.file_name()?;
             let same = |a: &Path| std::fs::canonicalize(a).ok();
             info.tree.parent().and_then(same).filter(|p| same(&own).is_some_and(|o| o == *p))?;
-            let alive = std::fs::File::open(own.join(ALIVE)).is_ok_and(|f| f.try_lock().is_err());
+            let alive = std::fs::File::open(own.join(ALIVE)).is_ok_and(|f| match f.try_lock() {
+                // Given up again, not only closed (see `Tree::let_go`): another look would take this one for work.
+                Ok(()) => f.unlock().is_err(),
+                Err(_) => true,
+            });
             Some((own, info, alive))
         })
         .collect()

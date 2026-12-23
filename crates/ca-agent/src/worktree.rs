@@ -341,7 +341,7 @@ impl Tree {
         self.ended = true;
         self.info.kept = Some(why.to_string());
         let _ = self.info.write(&self.own);
-        self.alive = None;
+        self.let_go();
         format!("Its worktree is kept: {}.", self.info.tree.display())
     }
 
@@ -364,9 +364,17 @@ impl Tree {
         }
     }
 
+    /// Nobody works in it any more. The lock is given up, not only closed: a program started at this moment has the
+    /// file open too, and would hold it until it runs.
+    fn let_go(&mut self) {
+        if let Some(alive) = self.alive.take() {
+            let _ = alive.unlock();
+        }
+    }
+
     fn remove(&mut self) {
         self.ended = true;
-        self.alive = None;
+        self.let_go();
         clear(&self.own, &self.info);
     }
 }

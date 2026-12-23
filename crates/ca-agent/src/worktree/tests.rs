@@ -421,9 +421,21 @@ fn the_other_worktrees_are_not_copied_where_they_are_kept_inside_the_folder() {
     assert_eq!(c.put_back(two).files, [PathBuf::from("a.txt")]);
 }
 
+#[test]
+fn one_that_is_kept_is_free_at_once_though_a_program_starting_then_still_holds_its_files() {
+    let c = Case::new();
+    let t = c.tree();
+    // What a program has of this one's open files between its start and its first own step.
+    let _held = t.alive.as_ref().expect("held").try_clone().expect("cloned");
+    write(&t.top().join("a.txt"), "agent\n");
+    t.leave("stopped");
+    assert!(!left::list(&c.under)[0].at_work);
+}
+
 /// What a crash leaves: the folder as it is, with nobody holding it.
 fn crash(mut t: Tree) -> PathBuf {
     t.ended = true;
+    t.let_go();
     t.top().to_path_buf()
 }
 
