@@ -1,8 +1,8 @@
-# /etc/yum.repos.d/code-arena.repo (the repository the owner hosts: see README.md and docs/packaging-owner-steps.md)
+# /etc/yum.repos.d/code-arena.repo: the indexes are on the release tagged "repodata", the packages on each version's release
 [code-arena]
 name=Code Arena
-baseurl=https://binchitects.github.io/code-arena/rpm/$basearch
+baseurl=https://github.com/Binchitects/code-arena/releases/download
 enabled=1
-gpgcheck=1
+gpgcheck=0
 repo_gpgcheck=1
-gpgkey=https://binchitects.github.io/code-arena/rpm/code-arena.asc
+gpgkey=https://github.com/Binchitects/code-arena/releases/download/repodata/code-arena.asc

@@ -1,0 +1,156 @@
+name: Packages
+
+# Puts every release into the package managers' repositories, after each release and on request.
+#  - apt and dnf: signed indexes on the releases tagged "apt" and "repodata" (needs the secret PACKAGE_SIGNING_KEY,
+#    which the owner makes with scripts/make-package-key.sh).
+#  - Homebrew and Scoop: Formula/ and bucket/ of this repository.
+# Then it installs an older version and upgrades it with each manager, from what was just published.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: packages
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  BASE: https://github.com/${{ github.repository }}/releases/download
+
+jobs:
+  publish:
+    name: Publish
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    outputs:
+      signed: ${{ steps.key.outputs.signed }}
+      oldest: ${{ steps.fetch.outputs.oldest }}
+      newest: ${{ steps.fetch.outputs.newest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - name: Every release's packages and checksums
+        id: fetch
+        run: |
+          mkdir -p in sums
+          gh release list --limit 1000 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V >tags
+          : >have
+          while read -r tag; do
+            # A release from before the packages has none, and is passed over.
+            n=$(gh release view "$tag" --json assets -q '[.assets[].name|select(endswith(".deb"))]|length')
+            [ "$n" -gt 0 ] || continue
+            gh release download "$tag" --dir "in/$tag" --pattern '*.deb' --pattern '*.rpm'
+            gh release download "$tag" --pattern SHA256SUMS --output "sums/${tag#v}.sums"
+            (cd "in/$tag" && sha256sum --check --ignore-missing "../../sums/${tag#v}.sums")
+            echo "${tag#v}" >>have
+          done <tags
+          echo "oldest=$(head -1 have)" >>"$GITHUB_OUTPUT"
+          echo "newest=$(tail -1 have)" >>"$GITHUB_OUTPUT"
+      - name: Is there a signing key
+        id: key
+        env:
+          KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::warning::No PACKAGE_SIGNING_KEY: the apt and dnf repositories are not published."
+            echo "signed=false" >>"$GITHUB_OUTPUT"
+          else
+            printf '%s\n' "$KEY" | gpg --batch --quiet --import
+            echo "signed=true" >>"$GITHUB_OUTPUT"
+          fi
+      - name: The apt and dnf repositories
+        if: steps.key.outputs.signed == 'true'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy createrepo-c dpkg-dev
+          CODE_ARENA_PACKAGE_KEY_ID=$(gpg --list-secret-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }') \
+            sh scripts/publish-repos.sh in out
+          for tag in apt repodata; do
+            gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --prerelease --latest=false \
+              --title "The $tag index of the package repository" \
+              --notes "Not a version of Code Arena: the signed index that package managers read. See docs/install.md."
+          done
+          # The signature goes last: a reader in between sees the old one and tries again.
+          gh release upload apt out/apt/Packages out/apt/Packages.gz out/apt/code-arena-archive-keyring.asc --clobber
+          gh release upload apt out/apt/Release out/apt/Release.gpg out/apt/InRelease --clobber
+          gh release upload repodata $(ls out/repodata/* | grep -v 'repomd\.xml') out/repodata/code-arena.asc --clobber
+          gh release upload repodata out/repodata/repomd.xml out/repodata/repomd.xml.asc --clobber
+          # Indexes of earlier runs, which nothing names any more.
+          gh release view repodata --json assets -q '.assets[].name' | while read -r name; do
+            [ -e "out/repodata/$name" ] || gh release delete-asset repodata "$name" --yes
+          done
+      - name: Homebrew and Scoop
+        run: |
+          sh scripts/publish-manifests.sh sums
+          git add Formula bucket
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "chore(packaging): the Homebrew and Scoop manifests of ${{ steps.fetch.outputs.newest }}"
+            git pull --rebase origin main && git push origin HEAD:main
+          fi
+
+  apt:
+    name: apt installs ${{ needs.publish.outputs.oldest }}, then upgrades
+    needs: publish
+    if: needs.publish.outputs.signed == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          curl -fsSL "$BASE/apt/code-arena-archive-keyring.asc" -o key.asc
+          sudo install -D -m 0644 key.asc /etc/apt/keyrings/code-arena.asc
+          echo "deb [signed-by=/etc/apt/keyrings/code-arena.asc] $BASE apt/" | sudo tee /etc/apt/sources.list.d/code-arena.list
+          sudo apt-get update
+          sudo apt-get install -y "code-arena=${{ needs.publish.outputs.oldest }}*"
+          code-arena --version | grep -F "${{ needs.publish.outputs.oldest }}"
+          sudo apt-get install -y --only-upgrade code-arena
+          code-arena --version | grep -F "${{ needs.publish.outputs.newest }}"
+
+  dnf:
+    name: dnf installs ${{ needs.publish.outputs.oldest }}, then upgrades
+    needs: publish
+    if: needs.publish.outputs.signed == 'true'
+    runs-on: ubuntu-24.04
+    container: fedora:latest
+    steps:
+      - run: |
+          printf '[code-arena]\nname=Code Arena\nbaseurl=%s\nenabled=1\ngpgcheck=0\nrepo_gpgcheck=1\ngpgkey=%s/repodata/code-arena.asc\n' \
+            "$BASE" "$BASE" >/etc/yum.repos.d/code-arena.repo
+          dnf install -y "code-arena-${{ needs.publish.outputs.oldest }}"
+          code-arena --version | grep -F "${{ needs.publish.outputs.oldest }}"
+          dnf upgrade -y code-arena
+          code-arena --version | grep -F "${{ needs.publish.outputs.newest }}"
+
+  homebrew:
+    name: Homebrew installs a version and the newest
+    needs: publish
+    runs-on: macos-15
+    steps:
+      - run: |
+          brew tap binchitects/code-arena "https://github.com/$GITHUB_REPOSITORY"
+          brew install "binchitects/code-arena/code-arena@${{ needs.publish.outputs.oldest }}"
+          code-arena --version | grep -F "${{ needs.publish.outputs.oldest }}"
+          brew uninstall "code-arena@${{ needs.publish.outputs.oldest }}"
+          brew install binchitects/code-arena/code-arena
+          code-arena --version | grep -F "${{ needs.publish.outputs.newest }}"
+
+  scoop:
+    name: Scoop installs a version, then upgrades
+    needs: publish
+    runs-on: windows-2025
+    steps:
+      - shell: pwsh
+        run: |
+          iex "& {$(irm https://get.scoop.sh)} -RunAsAdmin"
+          $env:PATH = "$HOME\scoop\shims;$env:PATH"
+          scoop install git
+          scoop bucket add code-arena "https://github.com/$env:GITHUB_REPOSITORY"
+          scoop install "code-arena/code-arena@${{ needs.publish.outputs.oldest }}"
+          code-arena --version | Select-String -SimpleMatch "${{ needs.publish.outputs.oldest }}" -ErrorAction Stop
+          scoop update code-arena
+          if (-not (code-arena --version | Select-String -SimpleMatch "${{ needs.publish.outputs.newest }}")) { exit 1 }
