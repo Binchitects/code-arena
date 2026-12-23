@@ -57,6 +57,9 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/pull_request.rs", "std::env::var_os(\"PATH\")"),
     ("ca-cli/src/pull_request.rs", "std::env::var(\"GIT_SSH_COMMAND\")"),
     ("ca-cli/src/pull_request.rs", "std::env::var_os(\"GIT_SSH\")"),
+    // A catalogue over ssh is fetched through that same ssh of theirs.
+    ("ca-cli/src/catalogue/fetch.rs", "std::env::var(\"GIT_SSH_COMMAND\")"),
+    ("ca-cli/src/catalogue/fetch.rs", "std::env::var_os(\"GIT_SSH\")"),
     // A test's own: the stand-in for that program goes before the system's.
     ("ca-cli/tests/pull_request.rs", "std::env::var_os(\"PATH\")"),
     ("ca-cli/tests/pull_review.rs", "std::env::var_os(\"PATH\")"),
