@@ -329,6 +329,35 @@ async fn a_form_that_nobody_waits_for_any_more_is_taken_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_task_is_in_the_list_of_sessions_and_one_cut_off_is_not_taken_up_by_itself() {
+    let at = place(json!({}));
+    let gw = model(writes()).await;
+    let listed = || {
+        let out = program(&at).args(["sessions", "--json"]).output().expect("runs");
+        let v: Value = serde_json::from_slice(&out.stdout).expect("json");
+        assert_eq!(v["sessions"].as_array().map(Vec::len), Some(1), "{v}");
+        v["sessions"][0].clone()
+    };
+    let mut c = Client::begun(&at, &gw.uri(), &["--mode", "ask"], json!({"elicitation": {}}));
+    c.begin("write made.txt");
+    c.form();
+    let one = listed();
+    let open = json!({"pid": c.child.id(), "face": "served task"});
+    assert_eq!((&one["state"], &one["open"]), (&json!("waiting"), &open), "{one}");
+    // Killed, as a machine that goes down does: the timer takes up runs with --keep-going, and no task of another's.
+    c.child.kill().expect("killed");
+    c.child.wait().expect("ended");
+    assert_eq!(listed()["state"], "interrupted");
+    let before = sent(&gw).await;
+    let mut due = program(&at);
+    due.env("ARENA_MODEL", "qwen").env("ARENA_PROJECT", "p-test").env("ARENA_URL", "https://arena.example");
+    due.env("ARENA_API_KEY", "sk-test-only").env("ARENA_GATEWAY_URL", gw.uri());
+    let due = due.args(["schedule", "due"]).output().expect("runs");
+    assert!(due.status.success(), "{}", String::from_utf8_lossy(&due.stderr));
+    assert_eq!((sent(&gw).await, &listed()["state"]), (before, &json!("interrupted")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_task_ends_with_an_error_when_the_model_stays_away_past_the_outages_wait() {
     let at = place(json!({"agent.persistence": true, "agent.outageWait": 1}));
     let gw = MockServer::start().await;

@@ -439,6 +439,126 @@ async fn a_goal_is_gone_on_with_and_counts_what_the_start_that_died_used() {
     assert!(asked[2].contains("was cut off") && asked[2].contains("make done.txt"), "{}", asked[2]);
 }
 
+/// What `code-arena sessions` says of the only session.
+fn listed(p: &Place) -> Value {
+    let out = p.command().args(["sessions", "--json"]).output().expect("runs");
+    let v = result(&out);
+    assert_eq!(v["sessions"].as_array().map(Vec::len), Some(1), "{v}");
+    v["sessions"][0].clone()
+}
+
+#[tokio::test]
+async fn the_list_of_sessions_shows_a_run_at_work_between_its_starts_and_as_interrupted_once_nobody_starts_it() {
+    let p = Place::new(vec![HANGS.into()]).await;
+    // The pause lasts as long as the test does.
+    let mut c = p.run(&[]);
+    c.env("CODE_ARENA_KEEP_GOING_PAUSE_MS", "600000");
+    let run = Going(Some(c.spawn().expect("starts")));
+    p.until_asked(1).await;
+    let child = p.child(1);
+    let one = listed(&p);
+    assert_eq!((&one["state"], &one["open"]), (&json!("working"), &json!({"pid": child, "face": "run"})), "{one}");
+    kill(child);
+    let by = Instant::now() + LONG;
+    while listed(&p)["open"] != json!({"pid": run.pid(), "face": "run"}) {
+        assert!(Instant::now() < by, "{}", listed(&p));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(listed(&p)["state"], "working");
+    run.killed();
+    let one = listed(&p);
+    assert_eq!((&one["state"], &one["open"]), (&json!("interrupted"), &Value::Null), "{one}");
+}
+
+#[tokio::test]
+async fn a_sessions_cost_is_that_of_all_the_runs_starts() {
+    let p = Place::new(vec![writes("w1", "a.txt"), HANGS.into(), writes("w2", "b.txt"), says("Done.")]).await;
+    let run = p.start(&[]);
+    p.until_asked(2).await;
+    kill(p.child(1));
+    let out = run.end();
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let (v, one) = (result(&out), listed(&p));
+    assert_eq!(one["state"], "idle");
+    let (said, kept) = (v["cost"].as_f64().expect("cost"), one["cost"]["by"][0]["amount"].as_f64().expect("cost"));
+    // Three answers at 1.1, and what the request that hung may have cost.
+    assert!(said > 3.3 && (said - kept).abs() < 1e-6, "{v} {one}");
+    assert_eq!((&one["cost"]["approx"], &one["cost"]["partial"]), (&json!(true), &json!(false)), "{one}");
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let o = Command::new("git").args(args).current_dir(dir).output().expect("git");
+    assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+}
+
+/// The run dies while a sub-agent works in a worktree: what is in it is not in the folder, which the start after it is
+/// told once, with where it is; and what the sub-agent spent counts toward the run's limit.
+#[tokio::test]
+async fn a_worktree_left_by_the_start_that_died_is_found_by_the_next_and_its_money_counts() {
+    let task = json!({"description": "JOB-ONE", "prompt": "Write two.txt", "isolation": "worktree"});
+    let p = Place::new(vec![
+        calls("t1", "task", task),
+        writes("w1", "two.txt"),
+        HANGS.into(),
+        writes("w2", "after.txt"),
+        says("(past the limit)"),
+    ])
+    .await;
+    git(p.folder.path(), &["init", "-q"]);
+    std::fs::write(p.folder.path().join("README.md"), "Files.\n").expect("write");
+    git(p.folder.path(), &["add", "."]);
+    let me = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
+    git(p.folder.path(), &[&me[..], &["commit", "-qm", "start"]].concat());
+    let run = p.start(&["--max-cost", "60"]);
+    p.until_asked(3).await;
+    kill(p.child(1));
+    p.until_asked(5).await;
+    let out = run.end();
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let v = result(&out);
+    assert!(v["cost"].as_f64().is_some_and(|c| c > 4.4), "{v}");
+    let asked = p.asked().await;
+    let told = &asked[3];
+    assert!(told.contains("may have taken effect") && told.contains("- task JOB-ONE"), "{told}");
+    assert!(told.contains("worktree was left with changes"), "{told}");
+    assert!(told.contains("Its changes are not in the folder"), "{told}");
+    assert!(!p.folder.path().join("two.txt").exists() && p.folder.path().join("after.txt").exists());
+    let shown = said(&p.command().arg("worktrees").output().expect("runs"));
+    assert!(shown.contains("JOB-ONE") && shown.contains("two.txt"), "{shown}");
+    let tree = Path::new(shown.trim_start().lines().next().expect("its place"));
+    assert!(tree.join("two.txt").exists(), "{shown}");
+}
+
+/// Each start fails before it has its session, which its parent takes for one that may do better. Of all that the
+/// person hears once.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_that_comes_to_nothing_is_told_of_once_and_not_for_each_of_its_starts() {
+    let p = Place::new(vec![HANGS.into()]).await;
+    let push = MockServer::start().await;
+    Mock::given(path("/topic")).respond_with(ResponseTemplate::new(200)).mount(&push).await;
+    let settings = json!({"notify.afterSeconds": 0,
+        "notify.push": {"url": format!("{}/topic", push.uri()), "privateHost": "127.0.0.1"}});
+    std::fs::write(p.home.path().join("config").join("settings.json"), settings.to_string()).expect("settings");
+    let folder = tempfile::tempdir().expect("folder");
+    let run = Going(Some(
+        p.command()
+            .args(["-p", "go", "--output", "json", "--keep-going", "-C"])
+            .arg(folder.path())
+            .spawn()
+            .expect("starts"),
+    ));
+    p.until_asked(1).await;
+    let child = p.child(1);
+    folder.close().expect("removed");
+    kill(child);
+    let out = run.end();
+    assert_eq!((out.status.code(), &result(&out)["exit_reason"]), (Some(1), &json!("crashed")), "{}", said(&out));
+    assert!(said(&out).contains("could not go on yet"), "{}", said(&out));
+    let told = push.received_requests().await.expect("kept");
+    assert_eq!(told.len(), 1, "{}", said(&out));
+}
+
 /// Both at once, as a machine that goes down takes them: the parent first, so that it starts nothing.
 async fn machine_down(p: &Place, run: Going) {
     let child = p.child(1);
