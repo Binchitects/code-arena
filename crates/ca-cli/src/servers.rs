@@ -808,7 +808,7 @@ impl Tool for McpTool {
                 return;
             }
             last = Some(now);
-            (show.0)(id, r.progress, r.total, &r.message);
+            (show.0)(id, r.progress, r.total, &ctx.secrets.hide(r.message.clone()));
         };
         // Given from what was kept: nothing is sent before the server has said what it has now.
         if let Err(why) = self.server.connected().await {

@@ -2957,6 +2957,7 @@ impl Agent {
                 for ((idx, m, t), (o, took, changed)) in ready.into_iter().zip(results) {
                     let subject = t.subject(&m.args);
                     let said = Call { id: &calls[idx].id, name: &m.name, subject: &subject, arguments: &m.args };
+                    let o = self.hide_secrets(&said, o, events);
                     events.tool_end(&said, &o, took);
                     ran.push(crate::keep_plan::Ran {
                         call: calls[idx].id.clone(),
@@ -3009,7 +3010,10 @@ impl Agent {
                     let subject = tool.subject(&m.args);
                     let said = Call { id: &call.id, name: &m.name, subject: &subject, arguments: &m.args };
                     // A safe run with no sandbox to contain it is refused before anyone is asked.
-                    let allowed = match crate::code_mode::cannot_run(&m.name, &m.args) {
+                    // So is a change that would write a hidden secret's marker.
+                    let cannot = crate::code_mode::cannot_run(&m.name, &m.args)
+                        .or_else(|| crate::redact::refused(tool.as_ref(), &m.name, &m.args, &self.ctx));
+                    let allowed = match cannot {
                         Some(why) => Err(why),
                         None => self.allow(kind, &said, pre.permission.as_deref(), events).await,
                     };
@@ -3033,6 +3037,7 @@ impl Agent {
                             } else {
                                 tool.run(m.args.clone(), &ctx).await
                             };
+                            let o = self.hide_secrets(&said, o, events);
                             events.tool_end(&said, &o, began.elapsed());
                             let changed = self.ctx.plan.changes() != changes;
                             let made = if kind == Kind::Read {
@@ -3298,6 +3303,7 @@ impl Agent {
         let mut words: String =
             said.block.iter().map(|why| format!("\n(A hook of the person's says: {why})")).collect();
         words.extend(said.context.iter().map(|c| format!("\n(A hook of the person's adds: {c})")));
+        words = self.ctx.secrets.hide(words);
         let n = words.chars().count();
         let most = self.ctx.result_chars;
         let room = match self.aside {

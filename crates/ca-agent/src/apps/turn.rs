@@ -137,7 +137,7 @@ impl crate::Agent {
                         continue;
                     }
                     let Some(tool) = tools.get(&id) else { continue };
-                    let o = Output { text, is_error, wrote: wrote.clone(), whole: None };
+                    let o = Output { text: self.ctx.secrets.hide(text), is_error, wrote: wrote.clone(), whole: None };
                     events.tool_end(&call_of(tool), &o, std::time::Duration::ZERO);
                     for w in wrote {
                         if !out.wrote.contains(&w) {

@@ -21,6 +21,7 @@ pub mod persist;
 pub mod pictures;
 pub mod policy;
 pub mod pull_request;
+mod redact;
 pub mod repeats;
 pub mod review;
 pub mod reviewer;

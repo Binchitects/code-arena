@@ -643,11 +643,17 @@ pub struct Bounded {
     kept: usize,
     most: usize,
     more: usize,
+    /// Its secrets are hidden: one that the bound cuts too, whose end the whole result no longer shows.
+    hides: bool,
 }
 
 impl Bounded {
     pub fn new(most: usize) -> Bounded {
-        Bounded { text: String::new(), kept: 0, most, more: 0 }
+        Bounded { text: String::new(), kept: 0, most, more: 0, hides: false }
+    }
+
+    pub fn hiding(self, hides: bool) -> Bounded {
+        Bounded { hides, ..self }
     }
 
     pub fn push(&mut self, s: &str) {
@@ -664,7 +670,10 @@ impl Bounded {
     }
 
     pub fn text(&self) -> String {
-        let t = self.text.trim_end().to_string();
+        let mut t = self.text.trim_end().to_string();
+        if self.hides && self.more > 0 {
+            t = ca_tools::secrets::hide_cut(&t).into_owned();
+        }
         if self.more > 0 { format!("{t}\n… ({} more characters, cut)", self.more) } else { t }
     }
 }
@@ -2123,7 +2132,7 @@ impl Agent {
         }
         let secs = args["timeout_seconds"].as_u64().unwrap_or(120).clamp(1, 600);
         let mut until = Instant::now() + Duration::from_secs(secs);
-        let mut out = Bounded::new(MOST_CHARS);
+        let mut out = Bounded::new(MOST_CHARS).hiding(self.ctx.secrets.on());
         let mut calls: Vec<String> = Vec::new();
         let mut wrote = Vec::new();
         let ran = loop {
@@ -2267,6 +2276,9 @@ impl Agent {
         let subject = tool.subject(&args);
         let said = Call { id: call_id, name, subject: &subject, arguments: &args };
         let kind = tool.kind();
+        if let Some(why) = crate::redact::refused(tool.as_ref(), name, &args, &self.ctx) {
+            return refused(why);
+        }
         if let Err(why) = self.allow(kind, &said, pre.permission.as_deref(), events).await {
             return refused(why);
         }
@@ -2275,7 +2287,8 @@ impl Agent {
         let mut ctx = for_code(&self.ctx, call_id);
         ctx.allowed_as = Some(kind);
         ctx.as_root = crate::policy::elevated(name, &subject);
-        let mut o = tool.run(args.clone(), &ctx).await;
+        let o = tool.run(args.clone(), &ctx).await;
+        let mut o = self.hide_secrets(&said, o, events);
         let words = self.post_tool(name, &args, &o, events).await;
         o.text.push_str(&words);
         for w in &o.wrote {
