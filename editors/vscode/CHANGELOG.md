@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.0 (2026-12-23)
+
+- Answers are laid out as Markdown, the agent's questions are a card with options, and pictures can be pasted, dropped
+  or chosen, also without an Arena server; see the program's changelog.
+
 ## 2.3.0 (2026-12-22)
 
 - The page follows VS Code 1.151's look (rounded chat box with a round send button, toolbar-like footer, widget menus), and the skill, memory, backlog and plan-file work of the program; see the program's changelog.
