@@ -42,8 +42,18 @@ PROGRAM_VARIABLE = "CODE_ARENA_PROGRAM"
 #: How much of the standard error is kept, for the words of an error.
 _MOST_STDERR = 64 * 1024
 
+#: The signals that ask a program to stop or end it, by number: HUP, INT, KILL and TERM. Another one is a crash.
+_STOPS = (1, 2, 9, 15)
+
+#: How Windows ends a program at Ctrl+C or Ctrl+Break before it listens for them.
+_WINDOWS_STOPPED = 0xC000013A
+
 #: How long the last lines are waited for once the program itself has ended.
 _AFTER_END = 2.0
+
+
+#: How long a run that has said its result is given to end by itself, where the block is left.
+_TIDIES = 15.0
 
 
 class CodeArenaError(Exception):
@@ -170,7 +180,7 @@ def find_program(
     env = os.environ if env is None else env
     named = os.fspath(program) if program is not None else env.get(PROGRAM_VARIABLE) or None
     if named is not None:
-        if sys.platform == "win32" and named.lower().endswith((".bat", ".cmd")):
+        if sys.platform == "win32" and named.lower().rstrip(" .").endswith((".bat", ".cmd")):
             raise NotFound(f"{named} is a batch file, which a shell would run: name code-arena.exe itself")
         if not os.path.isfile(named):
             raise NotFound(f"there is no program at {named}")
@@ -207,7 +217,8 @@ def _arguments(
             args.append(f"--{name}={value}")
 
     add("cd", None if folder is None else os.fspath(folder))
-    for d in add_dirs:
+    # One folder given alone is that folder, and not one for each of its letters (of which the first is the root).
+    for d in [add_dirs] if isinstance(add_dirs, (str, os.PathLike)) else add_dirs:
         add("add-dir", os.fspath(d))
     add("mode", mode)
     add("model", model)
@@ -224,6 +235,15 @@ def _arguments(
     add("max-seconds", max_seconds)
     add("max-cost", max_cost)
     return args
+
+
+def _object(line: bytes) -> Optional[Dict[str, Any]]:
+    """A line as its object, or None for what is not one."""
+    try:
+        v = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    return v if isinstance(v, dict) else None
 
 
 def _event(line: Mapping[str, Any]) -> Optional[Event]:
@@ -259,7 +279,7 @@ class Run:
     ends it. As a context manager it is stopped when the block is left before the run ended.
     """
 
-    def __init__(self, process: "subprocess.Popen[bytes]", prompt: str) -> None:
+    def __init__(self, process: "subprocess.Popen[bytes]", prompt: bytes) -> None:
         self._process = process
         # Without a bound: a program that waited for its lines to be read could not hear that it is to stop.
         self._lines: "queue.SimpleQueue[Optional[bytes]]" = queue.SimpleQueue()
@@ -293,16 +313,19 @@ class Run:
         with self._stderr_lock:
             return b"".join(self._stderr).decode("utf-8", "replace")
 
-    def _write(self, prompt: str) -> None:
+    def _write(self, prompt: bytes) -> None:
         try:
             with self._process.stdin as to:  # type: ignore[union-attr]
-                to.write(prompt.encode("utf-8"))
+                to.write(prompt)
         except (OSError, ValueError):
             pass  # It ended before it read its prompt: its exit code and its words say why.
 
     def _read(self) -> None:
         try:
             for line in self._process.stdout:  # type: ignore[union-attr]
+                # Known as soon as it is said, also where nobody reads the events: the next run goes on in it.
+                if self._session is None and (v := _object(line)) and v.get("type") == "start":
+                    self._session, self._model = str(v.get("session") or "") or None, str(v.get("model") or "") or None
                 self._lines.put(line)
         except (OSError, ValueError):
             pass
@@ -341,11 +364,8 @@ class Run:
             if line is None:
                 self._over = True
                 break
-            try:
-                v = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(v, dict):
+            v = _object(line)
+            if v is None:
                 continue
             if v.get("type") == "result":
                 # The last line, always.
@@ -354,15 +374,13 @@ class Run:
             event = _event(v)
             if event is None:
                 continue
-            if isinstance(event, Start):
-                self._session, self._model = event.session or None, event.model or None
-                if event.format is not None and event.format > FORMAT:
-                    self.stop()
-                    self._close()
-                    raise UnknownFormat(
-                        f"this Code Arena writes format {event.format} and this file reads {FORMAT}: take the "
-                        "code_arena.py of its version. The run was stopped"
-                    )
+            if isinstance(event, Start) and event.format is not None and event.format > FORMAT:
+                self.stop()
+                self._close()
+                raise UnknownFormat(
+                    f"this Code Arena writes format {event.format} and this file reads {FORMAT}: take the "
+                    "code_arena.py of its version. The run was stopped"
+                )
             return event
         return None
 
@@ -386,8 +404,8 @@ class Run:
         Asked, it ends the command it runs too. On Windows that needs a console: without one it is ended at once, and
         a command it was running may go on.
         """
-        self._asked.set()
         if self._process.poll() is None:
+            self._asked.set()
             try:
                 if sys.platform == "win32":
                     self._process.send_signal(signal.CTRL_BREAK_EVENT)
@@ -412,7 +430,8 @@ class Run:
     def _ended(self, code: int) -> End:
         r = self._result
         if r is None:
-            stopped = self._asked.is_set() or code < 0 or code > 128
+            by = -code if code < 0 else code - 128
+            stopped = self._asked.is_set() or by in _STOPS or code == _WINDOWS_STOPPED
             words = "The run was stopped." if stopped else self.stderr.strip() or f"code-arena ended with {code}"
             return End("stopped" if stopped else "error", words, code, self._session, self._model)
 
@@ -452,6 +471,12 @@ class Run:
 
     def __exit__(self, *_: object) -> None:
         if self._end is None:
+            if self._result is not None:
+                # It has said how it ended and only tidies up: asked to stop now, it would exit as one that was stopped.
+                try:
+                    self._process.wait(timeout=_TIDIES)
+                except subprocess.TimeoutExpired:
+                    pass
             self.stop()
             self._close()
 
@@ -488,7 +513,8 @@ def start(
         )
     except OSError as e:
         raise CodeArenaError(f"{path} did not start: {e}") from e
-    return Run(process, prompt)
+    # Half of a character that is two in UTF-16 has no UTF-8: what is around it is sent all the same.
+    return Run(process, prompt.encode("utf-8", "replace"))
 
 
 class Session:
@@ -513,5 +539,8 @@ class Session:
         """The next run. Options given here hold for it alone."""
         if self._last is not None and self._last._process.poll() is None:
             raise CodeArenaError("the session's last run has not ended: wait for it, or stop it")
+        if self._last is not None and self._last.session is None:
+            # It ended just now, or nobody read it: what it said of its session may still be on its way.
+            self._last._threads[1].join(timeout=_AFTER_END)
         self._last = start(prompt, **{**self._options, "resume": self.id, **options})
         return self._last

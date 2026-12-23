@@ -33,11 +33,11 @@ def main():
         say(type="start", format=2 if part == "later" else 1, session=session, model="qwen", edition="standalone")
     if part == "later":
         time.sleep(60)
-    if part in ("slow", "stubborn"):
+    if part in ("slow", "lingers", "stubborn"):
         if part == "stubborn":
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
         else:
-            signal.signal(signal.SIGTERM, lambda *_: os._exit(143))
+            signal.signal(signal.SIGTERM, lambda *_: (time.sleep(0.5 if part == "lingers" else 0), os._exit(143)))
         say(type="text", text="working")
         time.sleep(60)
     if part == "late":
@@ -49,6 +49,10 @@ def main():
             model="qwen", needs_decision=[{"tool": "run_shell", "subject": "make all\nmake test", "title": "Run it?"}],
             usage={}, duration_ms=5, steps=1, tool_calls=0)
         return 3
+    if part == "crashes":
+        sys.stderr.write("thread 'main' has overflowed its stack\n")
+        sys.stderr.flush()
+        os.kill(os.getpid(), signal.SIGABRT)
     if part == "outlived" and os.fork() == 0:
         # A program that the run left behind, with the run's output still open.
         time.sleep(30)
@@ -68,6 +72,8 @@ def main():
     say(type="result", result="It says sal\u00e2m.", is_error=False, exit_reason="completed", session=session,
         model="qwen", needs_decision=[], usage={"input_tokens": 9, "cached_tokens": 0, "output_tokens": 3},
         duration_ms=12, steps=2, tool_calls=1, unfinished=None, cost=0.5, currency="$", given=given)
+    if part == "tidies":
+        time.sleep(1)
     return 0
 
 

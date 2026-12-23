@@ -117,6 +117,32 @@ class Runs(unittest.TestCase):
             next(iter(run))
         self.assertIsNotNone(run._process.poll())
 
+    def test_a_run_that_said_its_result_is_not_stopped_when_the_block_is_left(self):
+        with self.start("tidies") as run:
+            for _ in run:
+                pass
+        self.assertEqual((run.wait().exit_reason, run.wait().code), ("completed", 0))
+
+    def test_a_run_that_failed_by_itself_is_not_said_to_be_stopped(self):
+        with self.start("wrong") as run:
+            run._process.wait()
+        self.assertEqual((run.wait().exit_reason, run.wait().code), ("error", 2))
+        end = self.start("crashes").wait()
+        self.assertEqual((end.exit_reason, end.code), ("error", -6))
+        self.assertIn("overflowed its stack", end.result)
+
+    def test_a_session_goes_on_though_nobody_read_the_run_before(self):
+        talk = Session(program=self.program, env={"STAND_IN": "answers"})
+        talk.start("one")._process.wait()
+        self.assertIn("--resume=s-1", talk.start("two").wait().raw["given"]["args"])
+
+    def test_one_folder_given_alone_is_that_folder(self):
+        args = self.start(add_dirs="/work/shop").wait().raw["given"]["args"]
+        self.assertEqual([a for a in args if a.startswith("--add-dir")], ["--add-dir=/work/shop"])
+
+    def test_a_prompt_with_half_a_character_is_sent_with_the_rest_of_it(self):
+        self.assertEqual(self.start(prompt="a \ud83d b").wait().raw["given"]["prompt"], "a ? b")
+
     def test_what_ends_it_early_is_said(self):
         end = self.start("late").wait()
         self.assertEqual((end.exit_reason, end.code, end.session), ("max_seconds", 4, "s-1"))
