@@ -192,7 +192,7 @@ async fn a_question_is_asked_of_every_face_told_to_one_that_comes_and_the_first_
 
     // The second answers first: both are told, and the first's late answer changes nothing.
     // The person takes a moment, far longer than the call's own work (each result is flushed to the disk).
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     say(
         &mut two,
         json!({"type": "question_answer", "id": q["id"], "answers": [{"picked": ["Postgres"], "text": "14 or later"}]}),
@@ -205,7 +205,8 @@ async fn a_question_is_asked_of_every_face_told_to_one_that_comes_and_the_first_
     let rest = until(&mut one, is("turn_end")).await;
     assert_eq!(rest.iter().filter(|v| v["type"] == "question_closed").collect::<Vec<_>>(), [&closed]);
     let end = rest.last().expect("end");
-    assert!(end["usage"]["wait_ms"].as_u64() > end["usage"]["tools_ms"].as_u64(), "the wait is the person's: {end}");
+    let (wait, tools) = (end["usage"]["wait_ms"].as_u64(), end["usage"]["tools_ms"].as_u64());
+    assert!(wait >= Some(3000) && wait > tools, "the wait is the person's: {end}");
     assert_eq!(told(&seen), "The person answered.\nQ: Which store?\nA: Postgres; in their own words: 14 or later");
 
     // Skipped.
