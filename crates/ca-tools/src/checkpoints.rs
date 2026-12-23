@@ -34,6 +34,8 @@ pub struct Checkpoints {
     order: Mutex<()>,
     inner: Mutex<Inner>,
     keep: OnceLock<Keeper>,
+    /// The folders the files are in, to tell a link put on a file's way since (see [`stay_in`](Self::stay_in)).
+    within: OnceLock<ca_workspace::Workspace>,
 }
 
 struct Keeper(Arc<dyn Keep>);
@@ -129,7 +131,9 @@ impl Checkpoints {
     /// called is read; its content when it is put back.
     pub fn keep_in(&self, keep: Arc<dyn Keep>) {
         let Ok(_order) = self.order.lock() else { return };
-        let loaded = keep.load().unwrap_or_default();
+        // What the store has is not known: nothing is written to it either, since this run's copies, counted from the
+        // start again, would be taken for the earliest. They are in memory only.
+        let Some(loaded) = keep.load() else { return };
         if self.keep.set(Keeper(keep)).is_err() {
             return;
         }
@@ -162,6 +166,42 @@ impl Checkpoints {
         }
     }
 
+    /// The files are this workspace's. A file goes back only to where it was: when a folder on its way is a link now (a
+    /// command may have put it there), what is written would land somewhere else, outside the workspace too.
+    pub fn stay_in(&self, workspace: &ca_workspace::Workspace) {
+        let _ = self.within.set(workspace.clone());
+    }
+
+    /// Whether a folder on the way to the file, below the workspace's, is a link.
+    fn through_a_link(&self, path: &Path) -> bool {
+        let Some(ws) = self.within.get() else { return false };
+        let mut tops = ws.allowed();
+        tops.push(ws.root().to_path_buf());
+        // Those folders' own links are resolved already.
+        let top = tops.into_iter().filter(|t| path.starts_with(t)).min_by_key(|t| t.components().count());
+        top.is_some_and(|top| {
+            path.ancestors()
+                .skip(1)
+                .take_while(|p| *p != top)
+                .any(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
+        })
+    }
+
+    /// The path a file is known by: where it is, its links followed, so that a link found there later is a change since.
+    fn place(&self, path: &Path) -> PathBuf {
+        let link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+        if link {
+            return std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        }
+        if self.through_a_link(path)
+            && let (Some(dir), Some(name)) = (path.parent(), path.file_name())
+            && let Ok(dir) = std::fs::canonicalize(dir)
+        {
+            return dir.join(name);
+        }
+        path.to_path_buf()
+    }
+
     fn save(&self, changes: &[Change<'_>]) {
         if let Some(k) = self.keep.get().filter(|_| !changes.is_empty()) {
             k.0.save(changes);
@@ -187,7 +227,8 @@ impl Checkpoints {
     /// once for work no turn owns. [`wrote`](Self::wrote) follows it once the tool has written.
     pub fn before_write(&self, path: &Path, owner: &crate::Owner) {
         let Ok(_order) = self.order.lock() else { return };
-        let before = match std::fs::read(path) {
+        let path = &*self.place(path);
+        let before = match read_file(path) {
             Ok(b) => Was::Here(Arc::new(b)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Was::NotThere,
             // There and not read: never taken for a file that was not there, which a rewind takes away.
@@ -220,7 +261,8 @@ impl Checkpoints {
     /// agent left, and a file that holds something else later was changed by someone else.
     pub fn wrote(&self, path: &Path) {
         let Ok(_order) = self.order.lock() else { return };
-        let now = match std::fs::read(path) {
+        let path = &*self.place(path);
+        let now = match read_file(path) {
             Ok(b) => Was::Here(Arc::new(b)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Was::NotThere,
             Err(_) => return,
@@ -234,6 +276,14 @@ impl Checkpoints {
             g.left.insert(path.to_path_buf(), stamp);
         }
         self.save(&[left(path, &now)]);
+    }
+
+    /// Whether the file holds what the agent left in it: what a hook then makes of it is the agent's work still, which
+    /// [`wrote`](Self::wrote) says; one that someone changed meanwhile is not.
+    pub fn as_left(&self, path: &Path) -> bool {
+        let path = self.place(path);
+        let left = self.inner.lock().ok().and_then(|g| g.left.get(&path).copied());
+        left.is_some_and(|l| holds(&path, l) == Some(true))
     }
 
     /// A step of the plan began: what its writes change is kept from now, for [`undo_step`](Self::undo_step).
@@ -405,7 +455,7 @@ impl Checkpoints {
                 let lost = self.lost(&r.was);
                 Would {
                     removed: matches!(r.was, Was::NotThere),
-                    changed: lost.is_none() && r.changed(),
+                    changed: lost.is_none() && (r.changed() || self.through_a_link(&r.path)),
                     lost,
                     path: r.path,
                 }
@@ -503,6 +553,15 @@ impl Checkpoints {
         let mut r = Restored::default();
         let mut now = Vec::new();
         for f in reached {
+            if self.lost(&f.was).is_none() && self.through_a_link(&f.path) {
+                if changed == Changed::Keep {
+                    r.kept.push(f.path.clone());
+                } else {
+                    let why = "a folder on its way is a link now, so it would be written somewhere else";
+                    r.failed.push((f.path.clone(), why.to_string()));
+                }
+                continue;
+            }
             if already(f) {
                 now.push((f.path.as_path(), f.was.clone()));
                 continue;
@@ -658,9 +717,18 @@ fn stamp_of(was: &Was) -> Option<Option<Stamp>> {
     }
 }
 
-/// Whether the file holds what the stamp says now; `None` when it cannot be read.
+/// A file's bytes. Only a file is read: a pipe put in its place would be waited for without end.
+fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("it is not a file"));
+    }
+    std::fs::read(path)
+}
+
+/// Whether the file holds what the stamp says now; `None` when it cannot be read. A link in its place is not the file,
+/// whatever it leads to.
 fn holds(path: &Path, stamp: Option<Stamp>) -> Option<bool> {
-    let meta = match std::fs::metadata(path) {
+    let meta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(stamp.is_none()),
         Err(_) => return None,

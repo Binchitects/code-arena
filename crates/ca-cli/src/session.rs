@@ -2441,6 +2441,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
             }
         }));
         // What each file held before a turn wrote it: with the session, so that /rewind is there after a restart.
+        agent.ctx.checkpoints.stay_in(&agent.ctx.workspace);
         crate::undo_store::keep(&agent.ctx.checkpoints, &store, &session);
         let cp = agent.ctx.checkpoints.clone();
         agent.ctx.plan.on_begin(Arc::new(move |n| cp.begin_step(n)));

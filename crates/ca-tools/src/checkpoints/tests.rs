@@ -445,3 +445,90 @@ fn a_file_that_could_not_be_put_back_can_be_asked_for_again() {
     assert_eq!(c.rewind(0).put_back.len(), 1);
     assert_eq!(text(&a), "start");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_put_in_a_files_place_or_on_its_way_never_leads_a_rewind_to_another_file() {
+    let d = tempfile::tempdir().expect("temp");
+    let top = d.path().canonicalize().expect("real");
+    let (w, away) = (top.join("w"), top.join("away"));
+    for p in [&w, &w.join("sub"), &away] {
+        std::fs::create_dir(p).expect("dir");
+    }
+    let (a, b, theirs) = (w.join("a.txt"), w.join("sub/b.txt"), away.join("b.txt"));
+    for p in [&a, &b, &theirs] {
+        std::fs::write(p, "before").expect("w");
+    }
+    let shelf = Arc::new(Shelf::default());
+    let c = run(&shelf);
+    c.stay_in(&ca_workspace::Workspace::open(&w, &[]).expect("workspace"));
+    c.begin(0);
+    writes(&c, &a, &at(0), "agent");
+    writes(&c, &b, &at(0), "agent");
+    // A command puts links there, to files outside that hold what the agent left.
+    std::fs::write(&theirs, "agent").expect("w");
+    std::fs::remove_file(&a).expect("rm");
+    std::fs::rename(w.join("sub"), w.join("old")).expect("moved");
+    std::os::unix::fs::symlink(&theirs, &a).expect("link");
+    std::os::unix::fs::symlink(&away, w.join("sub")).expect("link");
+    assert!(c.would(0).iter().all(|w| w.changed), "{:?}", c.would(0));
+    assert_eq!(c.rewind_with(0, Changed::Keep).kept.len(), 2);
+    let r = c.rewind_with(0, Changed::PutBack);
+    assert_eq!((r.put_back, r.failed.len()), (vec![a.clone()], 1), "the one behind a link is told");
+    assert_eq!((text(&theirs), text(&a)), ("agent".into(), "before".into()), "nothing outside is written");
+    assert!(std::fs::symlink_metadata(&a).expect("meta").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_written_through_the_persons_own_link_goes_back_where_it_is() {
+    let d = tempfile::tempdir().expect("temp");
+    let top = d.path().canonicalize().expect("real");
+    let (w, notes) = (top.join("w"), top.join("notes"));
+    std::fs::create_dir(&w).expect("dir");
+    std::fs::create_dir(&notes).expect("dir");
+    std::fs::write(notes.join("n.md"), "before").expect("w");
+    std::os::unix::fs::symlink(&notes, w.join("notes")).expect("link");
+    std::os::unix::fs::symlink(notes.join("n.md"), w.join("n.md")).expect("link");
+    let c = Checkpoints::default();
+    c.stay_in(&ca_workspace::Workspace::open(&w, &[]).expect("workspace"));
+    for linked in [w.join("notes/n.md"), w.join("n.md")] {
+        c.begin(0);
+        writes(&c, &linked, &at(0), "agent");
+        assert!(c.as_left(&linked));
+        let r = c.rewind_with(0, Changed::Keep);
+        assert_eq!((r.put_back.len(), text(&linked)), (1, "before".into()), "{r:?}");
+    }
+    assert!(std::fs::symlink_metadata(w.join("n.md")).expect("meta").file_type().is_symlink());
+}
+
+#[test]
+fn a_store_that_could_not_be_read_is_not_written_over() {
+    /// One whose copies cannot be read now, as when another program holds the store.
+    #[derive(Default)]
+    struct Busy(Shelf);
+    impl Keep for Busy {
+        fn load(&self) -> Option<Loaded> {
+            None
+        }
+        fn save(&self, changes: &[Change<'_>]) {
+            self.0.save(changes);
+        }
+        fn read(&self, name: &str) -> Option<Vec<u8>> {
+            self.0.read(name)
+        }
+        fn there(&self, name: &str, len: u64) -> bool {
+            self.0.there(name, len)
+        }
+    }
+    let d = tempfile::tempdir().expect("temp");
+    let a = d.path().join("a.txt");
+    std::fs::write(&a, "one").expect("w");
+    let busy = Arc::new(Busy::default());
+    let c = Checkpoints::default();
+    c.keep_in(busy.clone());
+    c.begin(0);
+    writes(&c, &a, &at(0), "two");
+    assert_eq!(busy.0.kept.lock().expect("kept").clone(), Loaded::default());
+    assert_eq!((c.rewind_with(0, Changed::Keep).put_back.len(), text(&a)), (1, "one".into()), "this run's go back");
+}

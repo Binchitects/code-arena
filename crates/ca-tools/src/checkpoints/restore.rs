@@ -8,11 +8,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// Writes `bytes` as the whole of `path`. Where a file cannot be moved into its place and stay what it was (it has
-/// another owner or another name, its folder takes no new file, it is held open), it is written in place.
+/// another owner or another name, its folder takes no new file, it is held open), it is written in place. A link in its
+/// place was put there since (files are known by where they are, their links followed): the file takes its place, and
+/// what the link leads to is never written. What is neither a file nor a link (a folder, a pipe) is left.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    // A link stays one: what it leads to is written.
     let real = match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => return std::fs::write(path, bytes),
+        Ok(m) if m.file_type().is_symlink() => {
+            let temp = beside(path, bytes, None)
+                .ok_or_else(|| std::io::Error::other("a link is in its place, and no file can be made beside it"))?;
+            return std::fs::rename(&temp, path).inspect_err(|_| {
+                let _ = std::fs::remove_file(&temp);
+            });
+        }
+        Ok(m) if !m.is_file() => return Err(std::io::Error::other("what is there now is not a file")),
         Ok(m) => Some(m),
         Err(_) => None,
     };
@@ -21,7 +29,7 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     {
         std::fs::create_dir_all(dir)?;
     }
-    if real.as_ref().is_some_and(|m| m.permissions().readonly() || !m.is_file() || other_names(m)) {
+    if real.as_ref().is_some_and(|m| m.permissions().readonly() || other_names(m)) {
         return std::fs::write(path, bytes);
     }
     match beside(path, bytes, real.as_ref()) {
@@ -112,7 +120,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_program_stays_one_and_a_link_and_a_second_name_keep_leading_to_the_file() {
+    fn a_program_stays_one_a_second_name_keeps_leading_to_the_file_and_a_link_is_replaced_not_followed() {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().expect("temp");
         let run = d.path().join("run.sh");
@@ -121,13 +129,14 @@ mod tests {
         write_whole(&run, b"two").expect("put back");
         assert_eq!(std::fs::metadata(&run).expect("meta").permissions().mode() & 0o777, 0o750);
         let (link, second) = (d.path().join("link"), d.path().join("second"));
-        std::os::unix::fs::symlink(&run, &link).expect("link");
-        write_whole(&link, b"three").expect("put back");
-        assert!(std::fs::symlink_metadata(&link).expect("meta").file_type().is_symlink());
         std::fs::hard_link(&run, &second).expect("second name");
         write_whole(&run, b"four").expect("put back");
         assert_eq!(std::fs::read(&second).expect("r"), b"four");
-        assert_eq!(std::fs::read(&link).expect("r"), b"four");
+        std::os::unix::fs::symlink(&run, &link).expect("link");
+        write_whole(&link, b"three").expect("put back");
+        assert!(std::fs::symlink_metadata(&link).expect("meta").is_file());
+        assert_eq!(std::fs::read(&run).expect("r"), b"four", "what it led to is not written");
+        assert!(write_whole(d.path(), b"five").is_err(), "a folder is left");
     }
 
     #[test]

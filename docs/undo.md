@@ -25,6 +25,9 @@ was changed since, by you or by a command, and you are told before it is written
   again**), they are left, and the chat says which.
 - `/plan undo N` leaves them and says so; `/plan undo N overwrite` puts them back too.
 
+A link put where the file was counts as such a change: `overwrite` puts the file in the link's place, and what the link
+leads to is never written. A file whose folder has become a link is not put back, and you are told.
+
 A change of yours that the agent wrote over later is told as well, when going back would go past it.
 
 ## After a restart
@@ -34,7 +37,8 @@ window or the page. They are in `undo/` beside `sessions.db` in the data folder,
 your account's other files, on Windows).
 
 - **Files that may hold secrets are never copied to the disk**: by name (`.env`, keys, key stores, sign-in files, names
-  with `secret` or `credential` in them) or because their text holds what looks like a key. Their copy is in memory only,
+  with `secret` or `credential` in them, what is in `.ssh` or `.aws`) or because their text holds what looks like a key,
+  an address with a password in it, or a value given to a name such as `password` or `token`. Their copy is in memory only,
   so they go back in the run that changed them and not after a restart. You are told which. Nor is their hash written
   down: one the agent made is taken for changed since after a restart, and left unless you say `overwrite`.
 - The same goes for a file over 32 MB, and for a new copy once a session keeps 256 MB.
@@ -42,7 +46,7 @@ your account's other files, on Windows).
   those of the sessions used longest ago. This is done at most once a day, in the background.
 - A fork takes the copies with it. When only the conversation is cut back, the copies of the questions cut belong to
   the question before them, since the files still hold what those answers wrote. A session deleted takes its copies with
-  it.
+  it: they cannot be reached from then on, and their files go with the next daily cleaning once they are a day old.
 - A full disk or a folder that cannot be written never stops the work: the copies are then in memory only.
 
 A file is put back whole or not at all: a crash in the middle leaves it as it was or as it should be, and the rewind can
