@@ -205,6 +205,40 @@ async fn a_path_outside_the_workspace_a_secret_and_a_call_that_names_nothing_are
     drop(d);
 }
 
+#[tokio::test]
+async fn what_a_checker_says_of_a_file_that_may_hold_secrets_is_not_passed_on() {
+    let (_d, mut ctx, root) = project();
+    std::fs::write(root.join(".env"), "KEY=hidden\n").expect("w");
+    let bad = Problem {
+        file: root.join(".env"),
+        line: 1,
+        col: 5,
+        severity: Severity::Error,
+        message: "unknown word 'hidden'".into(),
+    };
+    let nav = Told { symbol: Err(String::new()), problems: Ok(said(vec![bad])), asked: Mutex::default() };
+    ctx.navigator = Some(Arc::new(nav));
+    let o = run(&ctx, json!({"action": "problems"})).await;
+    assert!(o.text.contains(".env\n  1:5 error: ") && !o.text.contains("hidden"), "{}", o.text);
+}
+
+#[tokio::test]
+async fn what_a_server_says_twice_is_counted_once_and_a_long_line_is_not_cut_in_silence() {
+    let (_d, mut ctx, root) = project();
+    let place = |col| Place { file: root.join("use.py"), line: 2, col };
+    ctx.navigator = Some(told(Ok(said(Found::Places(vec![place(5), place(9), place(5)])))));
+    let o = run(&ctx, json!({"action": "references", "symbol": "Car"})).await;
+    assert!(o.text.contains("2 references") && o.text.matches("c = Car()").count() == 2, "{}", o.text);
+    // A type may be one line of any length. A place past every line is only named.
+    ctx.result_chars = 6_000;
+    ctx.navigator = Some(told(Ok(said(Found::Words("x".repeat(2_500))))));
+    let o = run(&ctx, json!({"action": "hover", "symbol": "Car"})).await;
+    assert!(o.text.contains("(500 more characters left out)"), "{}", o.text);
+    let far = Place { file: root.join("use.py"), line: usize::MAX, col: usize::MAX };
+    ctx.navigator = Some(told(Ok(said(Found::Places(vec![far])))));
+    assert!(run(&ctx, json!({"action": "definition", "symbol": "Car"})).await.text.contains("1 definition"));
+}
+
 /// What the tool costs once it is loaded: it is not in the first request.
 #[test]
 fn its_definition_stays_small() {

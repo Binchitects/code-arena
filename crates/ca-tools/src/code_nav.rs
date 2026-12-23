@@ -29,7 +29,7 @@ pub enum About {
 }
 
 /// A place in a file, its line and column from 1.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Place {
     /// The whole path, or the address of a page that is no file.
     pub file: PathBuf,
@@ -44,7 +44,7 @@ pub enum Severity {
 }
 
 /// Something wrong in a file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Problem {
     pub file: PathBuf,
     pub line: usize,
@@ -211,13 +211,19 @@ impl Rows {
     }
 }
 
+/// What a server says twice is one: it is counted and shown once.
+fn once<T: Ord>(mut all: Vec<T>) -> Vec<T> {
+    all.sort();
+    all.dedup();
+    all
+}
+
 /// The places by file, each with its line of code: the file asked about first, then code before tests.
 fn listed(ctx: &Context, mut places: Vec<Place>, first: Option<&Path>, what: &str) -> String {
     places.sort_by(|a, b| {
         let rank = |p: &Place| (first != Some(p.file.as_path()), is_test(&p.file.to_string_lossy().replace('\\', "/")));
         rank(a).cmp(&rank(b)).then_with(|| a.file.cmp(&b.file)).then(a.line.cmp(&b.line)).then(a.col.cmp(&b.col))
     });
-    places.dedup();
     let mut rows = Rows::new(room(ctx));
     for (i, of) in places.chunk_by(|a, b| a.file == b.file).enumerate() {
         let (name, open) = shown(ctx, &of[0].file);
@@ -239,13 +245,17 @@ fn wrong(ctx: &Context, mut all: Vec<Problem>) -> String {
     all.sort_by(|a, b| {
         a.severity.cmp(&b.severity).then_with(|| a.file.cmp(&b.file)).then(a.line.cmp(&b.line)).then(a.col.cmp(&b.col))
     });
-    all.dedup();
     let mut rows = Rows::new(room(ctx));
     for of in all.chunk_by(|a, b| a.file == b.file && a.severity == b.severity) {
         let word = if of[0].severity == Severity::Error { "error" } else { "warning" };
+        let (name, real) = shown(ctx, &of[0].file);
         rows.file(
-            &shown(ctx, &of[0].file).0,
-            of.iter().map(|p| format!("{}:{} {word}: {}", p.line, p.col, short(&p.message))),
+            &name,
+            of.iter().map(|p| {
+                // A checker's message may quote the line it is about.
+                let message = if real.is_some() { short(&p.message) } else { "(read_file asks for this file)".into() };
+                format!("{}:{} {word}: {message}", p.line, p.col)
+            }),
         );
     }
     rows.end("problem")
@@ -255,11 +265,16 @@ fn wrong(ctx: &Context, mut all: Vec<Problem>) -> String {
 fn cut(ctx: &Context, text: &str) -> String {
     let (mut out, mut used, all) = (Vec::new(), 0, text.lines().count());
     for line in text.lines() {
-        used += line.chars().count() + 1;
+        let long = line.chars().count();
+        used += long + 1;
         if used > room(ctx) && !out.is_empty() {
             break;
         }
-        out.push(line.chars().take(room(ctx)).collect::<String>());
+        let mut given: String = line.chars().take(room(ctx)).collect();
+        if long > room(ctx) {
+            given.push_str(&format!("… ({} left out)", count(long - room(ctx), "more character")));
+        }
+        out.push(given);
     }
     if out.len() < all {
         out.push(format!("… {} left out.", count(all - out.len(), "more line")));
@@ -365,7 +380,7 @@ async fn problems(ctx: &Context, file: Option<&Path>) -> Output {
     };
     match said {
         Ok(mut said) => {
-            let all = std::mem::take(&mut said.got);
+            let all = once(std::mem::take(&mut said.got));
             let n = |s| all.iter().filter(|p| p.severity == s).count();
             let head = if all.is_empty() {
                 format!("{} finds no errors or warnings in {of}.", said.server)
@@ -426,7 +441,7 @@ async fn ask(ctx: &Context, about: About, symbol: &str, file: Option<PathBuf>, l
         Found::Words(w) if !w.trim().is_empty() => format!("{asked}:\n{}", cut(ctx, w)),
         Found::Places(p) if !p.is_empty() => {
             let (ctx, places, what) =
-                (ctx.clone(), p.clone(), if about == About::References { "reference" } else { "definition" });
+                (ctx.clone(), once(p.clone()), if about == About::References { "reference" } else { "definition" });
             let n = count(places.len(), what);
             let rows = tokio::task::spawn_blocking(move || listed(&ctx, places, Some(&at), what)).await;
             format!("{asked}: {n}.{}", rows.unwrap_or_default())
