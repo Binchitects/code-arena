@@ -52,7 +52,9 @@ impl Agent {
         let ask = if asks { hosts.askable(&refused, turn) } else { vec![] };
         for host in ask.iter().take(MOST) {
             let withdrawn = OnceLock::new();
-            let title = "Let commands reach this host for the rest of this session? One that just ran was refused it.";
+            // The terminal shows what comes after the question alone.
+            let title =
+                "Let commands reach this host? A command was refused it; a yes holds for the rest of this session.";
             let arguments = json!({});
             let q = Question {
                 tool: NAME,
