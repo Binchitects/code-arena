@@ -3,6 +3,7 @@
 
 pub mod compat;
 pub mod desktop;
+pub mod hosts;
 pub mod job;
 pub mod net;
 pub mod paths;
