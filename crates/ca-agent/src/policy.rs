@@ -1408,6 +1408,8 @@ pub struct Policy {
     only_tools: Option<Arc<Vec<String>>>,
     /// Calls that run only on the person's yes for now ([`Policy::only_asked`]), and why.
     only_asked: Option<Arc<(Vec<Rule>, &'static str)>>,
+    /// Calls that do not run at all for now ([`Policy::not_for_now`]), and why.
+    not_now: Option<Arc<(Vec<Rule>, &'static str)>>,
 }
 
 impl Policy {
@@ -1427,6 +1429,7 @@ impl Policy {
             safe_contained: cfg!(target_os = "linux"),
             only_tools: None,
             only_asked: None,
+            not_now: None,
         }
     }
 
@@ -1436,9 +1439,15 @@ impl Policy {
         self.only_asked = Some(Arc::new((rules.iter().filter_map(|r| Rule::parse(r)).collect(), why)));
     }
 
-    /// No call is held so any more.
+    /// From now on the calls these rules name (as deny rules do) are refused in every mode, also where the person would
+    /// be asked: what is theirs to do in what goes on.
+    pub fn not_for_now(&mut self, rules: &[&str], why: &'static str) {
+        self.not_now = Some(Arc::new((rules.iter().filter_map(|r| Rule::parse(r)).collect(), why)));
+    }
+
+    /// No call is held so any more, neither by [`Policy::only_asked`] nor by [`Policy::not_for_now`].
     pub fn asked_as_ever(&mut self) {
-        self.only_asked = None;
+        (self.only_asked, self.not_now) = (None, None);
     }
 
     /// Why a call that would run unasked may not ([`Policy::only_asked`]).
@@ -1599,6 +1608,11 @@ impl Policy {
             ));
         }
         let reach = OnceCell::new();
+        if let Some((rules, why)) = self.not_now.as_deref()
+            && rules.iter().any(|r| r.matches(tool, subject, &reach))
+        {
+            return Decision::Refuse(why.to_string());
+        }
         if let Some(r) = self.rules.deny.iter().find(|r| r.matches(tool, subject, &reach)) {
             let shown = match &r.pattern {
                 Some(p) => format!("{}({p})", r.tool),
@@ -2733,6 +2747,22 @@ mod tests {
         assert!(wildcard("*", ""));
         assert!(wildcard("a*b*c", "aXbYc"));
         assert!(!wildcard("a*b", "ac"));
+    }
+
+    #[test]
+    fn what_is_the_persons_to_do_is_refused_in_every_mode_and_by_every_pass_until_it_is_over() {
+        let mut p = Policy::new(Mode::Yolo, Rules::from_setting(&json!({"allow": ["run_shell(git *)"]})));
+        p.not_for_now(&["run_shell(git add)", "run_shell(git add *)", "run_shell(git -* add *)"], "theirs");
+        let refused = Decision::Refuse("theirs".to_string());
+        for mode in [Mode::Yolo, Mode::Ask] {
+            p.set_mode(mode);
+            for c in ["git add .", "make && git -C sub add a", "sh -c 'git add a'"] {
+                assert_eq!(p.decide("run_shell", Kind::Shell, c), refused, "{mode:?} {c}");
+            }
+            assert_eq!(p.decide("run_shell", Kind::Shell, "git diff"), Decision::Run);
+        }
+        p.asked_as_ever();
+        assert_eq!(p.decide("run_shell", Kind::Shell, "git add ."), Decision::Run);
     }
 
     #[test]
