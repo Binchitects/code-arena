@@ -47,11 +47,12 @@ On GitHub one review with its comments on the lines. On GitLab, which has no suc
 up and a thread for each line. At most 40 comments stand on lines, the worst first; the rest, and what is on no line that
 the diff shows, is in the review's own words.
 
-A second run changes the review you put up before, and does not add another: its words are written anew, a comment whose
-finding is on the same line is changed or left as it is, new findings are added, and a comment whose finding was not found
-again says so. No comment is taken away, as somebody may have answered it. A review is known again by a mark that is not
-shown and by its author: another person's is never touched. On GitHub a finding that is new in a second run is a comment
-of its own beside the review.
+A second run changes the review you put up before, and does not add another: its words are written anew, a comment
+whose finding is on the same line is changed or left as it is, new findings are added, and a comment whose finding was
+not found again says so. One whose line has changed since is left as it is: the forge shows it as outdated, and a
+finding that is still there gets a new comment where it is now. No comment is taken away, as somebody may have
+answered it. A review is known again by a mark that is not shown and by its author: another person's is never touched.
+On GitHub a finding that is new in a second run is a comment of its own beside the review.
 
 Before anything goes up the request is read once more. When it has other commits by then, or is no longer open, nothing is
 put up: run it again.
@@ -65,6 +66,7 @@ put up: run it again.
 | 2 | The command was given wrongly |
 | 4 | It took longer than 20 minutes |
 | 6 | Reviewed and printed, but held back with `--post`: it holds what looks like a secret, or the request is another than the one that was read |
+| 128 + N | It was stopped by the signal N (130 for Ctrl+C); nothing is printed. A review that was being put up may be there in part: run it again and it is changed |
 
 To fail a build on what was found, look at `verdict` in the JSON: `changes` when something must be fixed.
 
@@ -91,7 +93,7 @@ To fail a build on what was found, look at `verdict` in the JSON: `changes` when
 - `end_line` and `replacement` are left out where there are none. `in_diff` says whether the line is one the diff shows.
 - `unread` says in words what of the request was not read: files the forge gives no lines of, and the end of a very large
   request (over 3,000 files or 4 MB of changes). The reviewer itself is given at most 120,000 characters of a diff, and
-  less in a small window; past that it is told that the diff was cut.
+  less in a small window; past that the diff is cut, and `unread` and the review that goes up say so.
 - `posted` is null without `--post` or when nothing went up; `not_posted` then says why it was held back.
 - After an error the object is `{"error": "…", "exit_reason": "error", "duration_ms": …}`, with `max_seconds` for the
   20 minutes. When only putting it up failed, `error` stands beside all of the above.

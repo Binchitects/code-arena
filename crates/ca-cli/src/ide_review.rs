@@ -322,6 +322,7 @@ async fn review(
             }
         }
         Heard::Step(text) => told(&o, &kk, run, text),
+        Heard::Given { .. } => {}
     });
     let ended = crate::review_run::review(dir, base, &crew, run, &hear, || lock(&k).stop_asked).await;
     let mut st = lock(&k);

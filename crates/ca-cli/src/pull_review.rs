@@ -15,6 +15,7 @@ mod secrets;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
@@ -114,8 +115,11 @@ pub async fn command(app: &mut App, args: Args) -> anyhow::Result<i32> {
         }
         () = late => {
             stop.ask();
-            let _ = tokio::time::timeout(Duration::from_secs(2), &mut working).await;
-            Err(anyhow::Error::new(Late))
+            // One that was made, and was only being put up, is not lost with that.
+            match tokio::time::timeout(Duration::from_secs(2), &mut working).await {
+                Ok(Ok(done)) => Ok(done),
+                _ => Err(anyhow::Error::new(Late)),
+            }
         }
     };
     let ms = began.elapsed().as_millis() as u64;
@@ -195,11 +199,15 @@ async fn run(app: &mut App, args: Args, stop: &Stop) -> anyhow::Result<Done> {
         pull.title,
         files(diff.files.len())
     )));
-    let hear: Hear = Arc::new(move |heard| {
-        if let Heard::Step(text) = heard {
+    let cut = Arc::new(AtomicBool::new(false));
+    let told = cut.clone();
+    let hear: Hear = Arc::new(move |heard| match heard {
+        Heard::Step(text) => {
             let line: String = visible(text.lines().next().unwrap_or_default()).chars().take(120).collect();
             ui.say(&ui.dim(&format!("  ↳ {line}")));
         }
+        Heard::Given { whole } => told.store(!whole, Ordering::Relaxed),
+        Heard::Began(_) => {}
     });
     let scope = format!("a {} into {}", forge.forge.request(), pull.base);
     let given = given(&pull, &diff);
@@ -207,7 +215,7 @@ async fn run(app: &mut App, args: Args, stop: &Stop) -> anyhow::Result<Done> {
     let known = secrets::Known::here(app);
     let (review, held) = tidied(read, &diff.files, &known);
     let (comments, on) = comments(&review, &diff.files);
-    let unread = unread(&diff);
+    let unread = unread(&diff, cut.load(Ordering::Relaxed));
     let mut done = Done {
         in_diff: on.iter().map(|o| o.in_diff).collect(),
         files: diff.files.len(),
@@ -357,8 +365,8 @@ fn given(pull: &Pull, diff: &Diff) -> String {
     out
 }
 
-/// What was not read of the request, in words.
-fn unread(diff: &Diff) -> String {
+/// What was not read of the request, in words. `cut`: the reviewer was not given all that was read of the forge.
+fn unread(diff: &Diff, cut: bool) -> String {
     let without = diff.files.iter().filter(|f| f.hunks.is_empty() && f.was.is_none()).count() + diff.unread;
     let mut said = Vec::new();
     if without > 0 {
@@ -369,6 +377,11 @@ fn unread(diff: &Diff) -> String {
     }
     if diff.more {
         said.push("The request is larger than what is read of one: its last files were not read.".to_string());
+    }
+    if cut {
+        said.push(
+            "The reviewer had no room for all of the changes: the last of them were not given to it.".to_string(),
+        );
     }
     said.join(" ")
 }

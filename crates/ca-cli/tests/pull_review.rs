@@ -174,11 +174,12 @@ async fn it_is_read_and_printed_and_nothing_is_written_anywhere() {
 #[tokio::test(flavor = "multi_thread")]
 async fn with_post_it_goes_up_once_as_plain_words_and_the_next_one_changes_it() {
     let w = World::github(found()).await;
-    let (code, out, err) = w.run(&["--post", "--json"]).await;
+    let (code, out, err) = w.run(&["--model", "qwen", "--post", "--json"]).await;
     assert_eq!(code, 0, "{out}\n{err}");
     let v: Value = serde_json::from_str(&out).expect("one object");
     assert_eq!((&v["posted"]["comments"], &v["posted"]["updated"]), (&json!(1), &json!(false)), "{v}");
     assert_eq!((&v["request"]["commit"], &v["findings"][1]["in_diff"]), (&json!(SHA), &json!(false)));
+    assert_eq!(v["unread"], Value::Null);
     let sent = w.forge.sent();
     assert_eq!(sent.len(), 1, "{sent:?}");
     let (body, line) =
@@ -294,4 +295,43 @@ async fn what_goes_wrong_is_an_error_in_the_same_shape_and_asks_no_model() {
     assert!(code == 1 && err.contains("no remote nowhere"), "{err}");
     assert_eq!(w.run(&["--no-such-word"]).await.0, 2);
     assert!(w.asked().await.is_empty() && w.forge.sent().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_in_the_folder_gives_the_reviewer_nothing_from_outside_it_or_of_gits_own() {
+    let w = World::github(found()).await;
+    std::fs::write(w.dir.path().join("elsewhere"), "OUTSIDE-WORDS").expect("file");
+    std::fs::create_dir(w.work().join("sub")).expect("folder");
+    let link = |to: &str| {
+        let at = w.work().join("ARENA.md");
+        std::fs::remove_file(&at).expect("gone");
+        std::os::unix::fs::symlink(to, &at).expect("link");
+    };
+    for (to, no) in [("../elsewhere", "OUTSIDE-WORDS"), (".git/config", "https://github.com/o/r.git")] {
+        link(to);
+        assert_eq!(w.run(&[]).await.0, 0);
+        let asked = w.asked().await;
+        let system = asked.last().expect("asked")["messages"][0]["content"].as_str().expect("system").to_string();
+        assert!(!system.contains(no) && !system.contains("FOLDERS-RULES"), "{to}: {system}");
+    }
+    // One that leads to a file of the folder's is as good as the file.
+    std::fs::write(w.work().join("RULES.md"), "LINKED-RULES").expect("file");
+    link("RULES.md");
+    assert_eq!(w.run(&[]).await.0, 0);
+    let asked = w.asked().await;
+    assert!(asked.last().expect("asked")["messages"][0].to_string().contains("LINKED-RULES"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_diff_the_reviewer_had_no_room_for_is_said_to_be_read_in_part() {
+    let w = World::github(found()).await;
+    let lines = "+a line of a large change, which goes on for a while\n".repeat(6_000);
+    let patch = format!("@@ -0,0 +1,6000 @@\n{}", lines.trim_end());
+    w.forge.on("/pulls/7/files", &json!([{"filename": "a.rs", "status": "added", "patch": patch}]));
+    let (code, out, err) = w.run(&["--post", "--json"]).await;
+    assert_eq!(code, 0, "{out}\n{err}");
+    let v: Value = serde_json::from_str(&out).expect("one object");
+    assert!(v["unread"].as_str().is_some_and(|u| u.contains("no room")), "{}", v["unread"]);
+    let sent = w.forge.sent();
+    assert!(sent[0].1["body"].as_str().is_some_and(|b| b.contains("no room")), "who reads the review is told too");
 }
