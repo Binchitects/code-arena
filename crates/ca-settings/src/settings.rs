@@ -236,6 +236,12 @@ impl Settings {
             return None;
         }
         if let Some(why) = s.refuses(&value) {
+            if s.key == schema::SANDBOX_HOSTS.key {
+                // Its default is no limit at all, which is the last thing meant by who wrote one ("github.com" with no
+                // list round it): like an entry that does not read, it lets nothing through.
+                self.say(file, layer, key, format!("{why} Until it is, commands reach no host."));
+                return Some(Value::from(vec![ca_core::hosts::NONE]));
+            }
             self.say(file, layer, key, format!("{why} Its default holds."));
             return None;
         }
@@ -600,6 +606,16 @@ mod tests {
         assert_eq!(read(person, r#"{"tools.sandboxHosts": []}"#), ["*.example.com", "a.test"]);
         assert_eq!(read("{}", r#"{"tools.sandboxHosts": ["a.test"]}"#), ["a.test"]);
         assert!(read("{}", "{}").is_empty());
+    }
+
+    #[test]
+    fn hosts_that_are_no_list_shut_the_network_and_do_not_open_it() {
+        for wrong in [r#""github.com""#, r#"["github.com", 5]"#, "true"] {
+            let (_d, u, p) = files(&format!(r#"{{"tools.sandboxHosts": {wrong}}}"#), "{}");
+            let s = Settings::load(&u, Some(&p), Env::default());
+            assert_eq!(s.strings(&crate::schema::SANDBOX_HOSTS), ["none"], "{wrong}");
+            assert!(s.problems.iter().any(|p| p.key == "tools.sandboxHosts" && p.message.contains("no host")));
+        }
     }
 
     #[test]
