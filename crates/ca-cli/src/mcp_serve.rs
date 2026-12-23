@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::bail;
 use ca_agent::{Call, Events, Mode, Refused};
+use ca_settings::env::MCP_SERVED;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
@@ -41,20 +42,18 @@ const STILL: Duration = Duration::from_secs(15);
 const END_WAIT: Duration = Duration::from_secs(10);
 const STACK: usize = 8 * 1024 * 1024;
 
-/// Set for the MCP servers a served task starts: one that is this program again serves nothing, or an agent whose
-/// settings name this server would call itself without end.
-const SERVED: &str = "CODE_ARENA_MCP_SERVED";
 static SERVING: AtomicBool = AtomicBool::new(false);
 
-/// What a server started as a program is given in its environment while this process serves tasks.
+/// What a server started as a program is given in its environment while this process serves tasks: one that is this
+/// program again serves nothing, or an agent whose settings name this server would call itself without end.
 pub fn mark() -> Option<(String, Option<String>)> {
-    SERVING.load(Ordering::Relaxed).then(|| (SERVED.to_string(), Some("1".to_string())))
+    SERVING.load(Ordering::Relaxed).then(|| (MCP_SERVED.to_string(), Some("1".to_string())))
 }
 
 /// `code-arena mcp serve`, on the process's own input and output.
 pub async fn run(app: &App, opts: Opts) -> anyhow::Result<i32> {
     let (opts, mode) = settled(opts)?;
-    let work = Work { app: app.clone(), opts, mode, nested: std::env::var_os(SERVED).is_some() };
+    let work = Work { app: app.clone(), opts, mode, nested: app.settings.env().get(MCP_SERVED).is_some() };
     SERVING.store(true, Ordering::Relaxed);
     let (input, output) = crate::remote_face::take_stdio()?;
     let mut signals = crate::run::stop_signals().ok();
