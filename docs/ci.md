@@ -66,6 +66,8 @@ jobs:
 
 - **Forks.** The action passes over a request from a fork, whatever starts the workflow, and ends with 0. Do not use
   `pull_request_target` to get round this.
+- **The checkout is this repository's own.** The request is looked for where the remote `origin` leads, so the step fails
+  in a checkout of another repository. In a repository that is itself a fork, its own requests are reviewed.
 - **The prompt is yours.** Put no title, description, branch name or comment into it: a stranger can write those. The
   action hands every value on through the environment, never as a part of a script.
 - **What it prints** cannot be a command to the runner. The log of a public repository can be read by everybody, and an

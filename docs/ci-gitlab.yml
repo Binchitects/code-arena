@@ -18,6 +18,6 @@ code-arena-review:
     - curl -fsSL --proto '=https' -o /tmp/install.sh "https://github.com/Binchitects/code-arena/releases/download/v$CODE_ARENA_VERSION/install.sh"
     # The installer has no use for the keys.
     - env -u ARENA_API_KEY -u GITLAB_TOKEN sh /tmp/install.sh
-    - /tmp/code-arena/bin/code-arena review --pr "$CI_MERGE_REQUEST_IID" --post
+    - /tmp/code-arena/bin/code-arena review --pr "$CI_MERGE_REQUEST_IID" --remote origin --post
     # Or a prompt, in plan mode with tools that only read:
     # - echo "List the TODO comments that are done." | /tmp/code-arena/bin/code-arena -p - --mode plan --only-tools read_file,list_dir,glob,grep

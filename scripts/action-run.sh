@@ -54,6 +54,15 @@ if [ -n "$pr" ]; then
   from=$(gh api --method GET "repos/$RUN_REPOSITORY/pulls/$pr" --jq '.head.repo.full_name // ""') \
     || fail "pull request $pr could not be read."
   [ "$from" = "$RUN_REPOSITORY" ] || pass_over "Pull request $pr comes from a fork."
+  # The program finds the request by the folder's remote: it has to be the repository that was just asked about, or
+  # another one's request of the same number would be read.
+  origin=$(git config --get remote.origin.url | tr '[:upper:]' '[:lower:]') || origin=
+  origin=${origin%/}
+  origin=${origin%.git}
+  case $origin in
+    *[/:]"$(printf '%s' "$RUN_REPOSITORY" | tr '[:upper:]' '[:lower:]')") ;;
+    *) fail "this folder is no checkout of $RUN_REPOSITORY with the remote origin: actions/checkout makes one." ;;
+  esac
 fi
 
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/code-arena-action.XXXXXX")
@@ -85,6 +94,10 @@ export CODE_ARENA_HOME
 # can guess, is said again.
 if [ -n "${GITHUB_ACTIONS:-}" ]; then
   quiet=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  if [ "${#quiet}" -ne 32 ]; then
+    quiet=
+    fail "no random word could be made."
+  fi
   printf '::stop-commands::%s\n' "$quiet"
 fi
 
@@ -93,8 +106,12 @@ set --
 code=0
 if [ -n "$pr" ]; then
   [ "${RUN_POST:-}" != true ] || set -- "$@" --post
-  "$work/bin/code-arena" review --pr "$pr" "$@" </dev/null || code=$?
+  # The remote is named: left out, a repository that is itself a fork would have the request of the one it came from
+  # read, which nobody looked at above.
+  "$work/bin/code-arena" review --pr "$pr" --remote origin "$@" </dev/null || code=$?
 else
+  # Nothing here asks the forge.
+  unset GH_TOKEN
   # The prompt goes in by the standard input: it cannot be taken for an option there. The tools it may use are
   # named besides the mode, so that no rule or file of the repository gives it more.
   printf '%s\n' "$prompt" | "$work/bin/code-arena" -p - --mode plan \
