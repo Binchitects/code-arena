@@ -189,7 +189,8 @@ pub fn parse(diff: &str) -> Vec<Hunk> {
             continue;
         }
         let mut cur = String::new();
-        for line in rest.lines() {
+        // Each line with its own end: a file whose lines end in CR LF takes no patch without the CR.
+        for line in rest.split_inclusive('\n') {
             if line.starts_with("@@ ") && !cur.is_empty() {
                 n += 1;
                 out.push(Hunk {
@@ -201,7 +202,6 @@ pub fn parse(diff: &str) -> Vec<Hunk> {
                 });
             }
             cur.push_str(line);
-            cur.push('\n');
         }
         if !cur.is_empty() {
             n += 1;
@@ -221,8 +221,11 @@ pub fn parse(diff: &str) -> Vec<Hunk> {
 pub fn shown(hunks: &[Hunk], most_chars: usize) -> String {
     let mut out = String::new();
     for h in hunks {
-        let body =
-            if h.whole_file { "(the whole file: a new, deleted or binary file)\n".to_string() } else { h.body.clone() };
+        let body = if h.whole_file {
+            "(the whole file: a new, deleted or binary file)\n".to_string()
+        } else {
+            h.body.replace("\r\n", "\n")
+        };
         let body: String = if body.len() > 4000 {
             format!(
                 "{}…(cut)\n",
@@ -331,6 +334,32 @@ mod tests {
         // All of it went in, nothing else.
         assert!(changed(&top).await.expect("status").is_empty());
         assert_eq!(subjects(&top, 5).await, vec!["feat: thirty-eight", "feat: two", "start"]);
+    }
+
+    /// Lines that end in CR LF, as many a file written on Windows is committed.
+    #[tokio::test]
+    async fn a_file_whose_lines_end_in_cr_lf_is_committed_as_it_is() {
+        let d = tempfile::tempdir().expect("temp");
+        let r = d.path();
+        sh(r, &["init", "-q"]);
+        for (k, v) in [("user.email", "t@example.com"), ("user.name", "T"), ("core.autocrlf", "false")] {
+            sh(r, &["config", k, v]);
+        }
+        let lines: String = (1..=9).map(|i| format!("line {i}\r\n")).collect();
+        std::fs::write(r.join("a.txt"), &lines).expect("w");
+        sh(r, &["add", "."]);
+        sh(r, &["commit", "-qm", "start"]);
+        let edited = lines.replace("line 5\r\n", "line five\r\n");
+        std::fs::write(r.join("a.txt"), &edited).expect("w");
+        std::fs::write(r.join("new.txt"), "fresh\r\n").expect("w");
+        let top = top(r).await.expect("top");
+        let hs = hunks(&top, None).await.expect("hunks");
+        assert!(!shown(&hs, 10_000).contains('\r'), "the model reads them without");
+        commit(&top, &hs.iter().collect::<Vec<_>>(), "fix: five", "s1").await.expect("commit");
+        for (file, held) in [("HEAD:a.txt", edited.as_str()), ("HEAD:new.txt", "fresh\r\n")] {
+            assert_eq!(git(&top, &["show", file], None).await.expect("show"), held);
+        }
+        assert_eq!(changed(&top).await.expect("status"), Vec::<String>::new());
     }
 
     /// On Windows git prints `C:/work`, and the workspace's files are at `\\?\C:\work`.
