@@ -36,6 +36,16 @@ fn persons(settings: &Settings) -> Vec<String> {
     all.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect()
 }
 
+/// The person's list as it counts for a session that runs with `was`: with their file gone or not read (a comma too many,
+/// saved while they edit it), they took nothing back.
+fn said_now(now: &Settings, was: Option<Rules>) -> Vec<String> {
+    let said = persons(now);
+    match was {
+        Some(was) if said.is_empty() && !now.has(ca_settings::Layer::User) => was.persons,
+        _ => said,
+    }
+}
+
 /// What is said, and whether it stops the session, where a list is set and there is no sandbox to hold commands to it
 /// (`why`); `None` with no list. The person's own list stops it, since they would take it for kept; one that only a
 /// project asks for does not, nor does any on Windows, where the setting has no effect and says so.
@@ -103,7 +113,7 @@ pub fn hold(p: &mut Prepared, now: &Settings, was: Option<Reach>) -> bool {
     // With no network at all there is nothing to hold.
     let Some(s) = p.agent.ctx.sandbox.as_deref().filter(|s| s.network) else { return false };
     // As the sandbox was just made from it: with the project's file read, which `now` may be without (`whole`).
-    let (next, held) = old.next(s.hosts.as_ref().and_then(|h| h.current()), &persons(now));
+    let (next, held) = old.next(s.hosts.as_ref().and_then(|h| h.current()), &said_now(now, old.current()));
     let hosts = next.map(|r| {
         old.set(r);
         old
@@ -133,6 +143,16 @@ mod tests {
         assert!(stops != cfg!(windows) && said.contains("bubblewrap is not installed"), "{said}");
         let (stops, said) = without(&settings("{}", list), "bubblewrap is not installed").expect("said");
         assert!(!stops && said.contains("Commands run as you"), "{said}");
+    }
+
+    #[test]
+    fn a_settings_file_that_no_longer_reads_does_not_take_the_persons_list_away() {
+        let list = r#"{"tools.sandboxHosts": ["example.com"]}"#;
+        let was = || Some(rules(&settings(list, "{}")).expect("a list").0);
+        assert_eq!(said_now(&settings(r#"{"tools.sandboxHosts": ["example.com" "#, "{}"), was()), ["example.com"]);
+        // Taken away by the person, in a file that reads: gone.
+        assert!(said_now(&settings("{}", "{}"), was()).is_empty());
+        assert_eq!(said_now(&settings(r#"{"tools.sandboxHosts": ["b.test"]}"#, "{}"), was()), ["b.test"]);
     }
 
     #[test]

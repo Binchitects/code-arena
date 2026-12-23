@@ -816,8 +816,8 @@ fn sandbox_changed(p: &mut Prepared, app: &App, before: &ca_settings::Settings) 
         set_sandbox(p, s);
         if hold_network(p, now, was) {
             said.push(
-                "A project's settings let the sandbox reach more of the network: that holds from the next session, and \
-                 until then its commands cannot."
+                "The settings now let the sandbox reach more of the network, but not by your own word (a project's file \
+                 does, or yours no longer reads): that holds from the next session, and until then its commands cannot."
                     .into(),
             );
         }
