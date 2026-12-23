@@ -201,8 +201,12 @@ pub fn plain_client(filtered: bool) -> Result<reqwest::Client, crate::NetError> 
 }
 
 /// The same with no filter, for an address of the person's own, and with the CA they trust besides the system's.
-pub fn plain_client_with(ca: Option<&Path>) -> Result<reqwest::Client, crate::NetError> {
-    let b = crate::builder(ca)?.cookie_store(false).redirect(reqwest::redirect::Policy::none());
+/// `direct`: past any proxy, for an address on this machine, which a proxy does not reach.
+pub fn plain_client_with(ca: Option<&Path>, direct: bool) -> Result<reqwest::Client, crate::NetError> {
+    let mut b = crate::builder(ca)?.cookie_store(false).redirect(reqwest::redirect::Policy::none());
+    if direct {
+        b = b.no_proxy();
+    }
     b.build().map_err(|e| crate::NetError::Other(e.to_string()))
 }
 

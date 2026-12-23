@@ -376,6 +376,37 @@ async fn a_run_killed_after_its_work_is_not_started_again_and_its_result_is_said
 }
 
 /// The timer has none of the terminal's variables: a mode given by one must not become the settings' wider one.
+/// The run's own process takes the turns, not the parent that waits for it; and it learns from its record alone that it
+/// is a benchmark, whose numbers go nowhere.
+#[tokio::test]
+async fn a_kept_runs_numbers_reach_the_persons_collector_once_and_a_benchmarks_do_not() {
+    for benchmark in [false, true] {
+        let p = Place::new(vec![says("Done.")]).await;
+        let collector = MockServer::start().await;
+        Mock::given(path("/v1/metrics")).respond_with(ResponseTemplate::new(200)).mount(&collector).await;
+        let set = json!({"telemetry.otlp": {"url": collector.uri()}});
+        std::fs::write(p.home.path().join("config").join("settings.json"), set.to_string()).expect("settings");
+        let mut run = p.run(if benchmark { &["--benchmark"] } else { &[] });
+        run.env("CODE_ARENA_TELEMETRY_LAST_MS", "60000").env_remove("CODE_ARENA_BENCHMARK");
+        let out = Going(Some(run.spawn().expect("starts"))).end();
+        assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+        let sent = collector.received_requests().await.expect("kept");
+        if benchmark {
+            assert!(sent.is_empty(), "a benchmark sends nothing");
+            continue;
+        }
+        let body: Value = serde_json::from_slice(&sent.last().expect("sent").body).expect("JSON");
+        let turns = &body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0];
+        assert_eq!(turns["name"], "code_arena.turns", "{body}");
+        assert_eq!(turns["sum"]["dataPoints"][0]["asInt"], "1", "{body}");
+        let whose = |r: &Request| {
+            let b: Value = serde_json::from_slice(&r.body).expect("JSON");
+            b["resourceMetrics"][0]["resource"]["attributes"][2]["value"]["stringValue"].clone()
+        };
+        assert!(sent.iter().all(|r| whose(r) == whose(&sent[0])), "one process sends");
+    }
+}
+
 #[tokio::test]
 async fn the_mode_of_the_terminal_holds_for_a_start_the_timer_makes() {
     let p = Place::new(vec![HANGS.into(), writes("w1", "a.txt"), says("I could not.")]).await;

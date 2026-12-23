@@ -60,6 +60,15 @@ Sections used:
   and sub-agents included. In the window, trusting a plugin applies only to the files as they were listed.
 - In the terminal chat, `/review security` now means the review above. For a branch of that name, write
   `/review refs/heads/security`.
+- **A review of each pull request in your pipeline.** `action.yml` is a GitHub action and `docs/ci-gitlab.yml` a GitLab
+  job to copy: a review of each request, printed or put up, or the answer to a prompt of yours. Both use tools that only
+  read. Requests from forks are passed over, as the run holds a key. You name the release to run and the action's commit.
+  They were tested with stand-ins, not on a real forge. See docs/ci.md.
+- **Numbers about your turns to a collector of your own**, with `telemetry.otlp` in your own settings: OpenTelemetry
+  metrics over HTTP with JSON. It is off, and nothing is sent, until you name an address there. A project, a variable or
+  an administrator cannot turn it on, and an administrator can hold it off. What goes out is turns, their time and
+  tokens, and tool calls, with the model's and the tool's name; never prompts, answers, code, commands, paths or keys.
+  It was tested with a stand-in for a collector. docs/telemetry.md lists all that is sent.
 - `code-arena backup` takes the list of your catalogues with it. A restore on the same computer keeps note of the issues
   that started a run since the backup, so that none starts a second one.
 

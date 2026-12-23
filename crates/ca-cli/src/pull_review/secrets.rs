@@ -122,7 +122,7 @@ impl Known {
         Known { whole, bare: all }
     }
 
-    /// Those of the person's connection and of their notices, and what the environment calls by such a name.
+    /// Those of the person's connection, of their notices and of their collector, and what the environment calls by such a name.
     pub fn here(app: &crate::app::App) -> Known {
         let c = &app.connection;
         let keys = c.api_key.iter().chain(c.providers.values().filter_map(|p| p.api_key.as_ref()));
@@ -131,7 +131,8 @@ impl Known {
             .filter(|(n, v)| is_secret(n, v))
             .map(|(_, v)| v);
         let notices = crate::push::secrets(&app.settings);
-        Known::of(keys.map(|k| k.expose().to_string()).chain(env).chain(notices))
+        let numbers = crate::telemetry::secrets(&app.settings);
+        Known::of(keys.map(|k| k.expose().to_string()).chain(env).chain(notices).chain(numbers))
     }
 
     /// What `text` holds that must not be shown, said without it.

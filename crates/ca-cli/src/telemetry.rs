@@ -38,6 +38,8 @@ const MOST_SERIES: usize = 500;
 struct To {
     url: Secret,
     headers: Vec<(String, Secret)>,
+    /// It is on this machine: no proxy is asked, which would be shown the headers in the clear.
+    here: bool,
 }
 
 impl To {
@@ -76,7 +78,7 @@ impl To {
                 "telemetry.otlp's url is http, which shows its headers to everyone on the way: use https".into()
             );
         }
-        Ok(Some(To { url: Secret::new(url.to_string()), headers }))
+        Ok(Some(To { url: Secret::new(url.to_string()), headers, here }))
     }
 }
 
@@ -86,6 +88,14 @@ fn wished(settings: &Settings) -> Value {
         return Value::Null;
     }
     settings.written(Layer::User, OTLP.key).cloned().unwrap_or_default()
+}
+
+/// What the headers hold that works as a password, for who looks for such in a text.
+pub fn secrets(settings: &Settings) -> Vec<String> {
+    let Ok(Some(to)) = To::of(&wished(settings), ca_settings::env::named) else { return vec![] };
+    // The key alone too, where a word such as Bearer stands before it.
+    let both = |h: &str| [Some(h.to_string()), h.split_whitespace().last().map(str::to_string)];
+    to.headers.iter().flat_map(|(_, h)| both(h.expose())).flatten().collect()
 }
 
 /// What is counted, by its name in the export and its unit.
@@ -269,6 +279,10 @@ pub fn start(settings: &Settings, ca: Option<&std::path::Path>) -> Result<(), St
 
 impl Exporter {
     fn add(&self, add: impl FnOnce(&mut Counts)) {
+        // A kept run learns only after `start` that it is a benchmark.
+        if crate::bench::on() {
+            return;
+        }
         if let Ok(mut c) = self.counts.lock() {
             add(&mut c);
         }
@@ -298,6 +312,12 @@ pub fn turn_ended(session: &str, request: i64, usage: &Value, ended: Option<&str
     e.add(|c| c.turn(usage, outcome));
 }
 
+/// [`LAST_WAIT`]. The variable is for the tests, which a busy machine must not fail.
+fn last_wait() -> Duration {
+    let set = std::env::var("CODE_ARENA_TELEMETRY_LAST_MS").ok().and_then(|v| v.parse().ok());
+    set.map_or(LAST_WAIT, Duration::from_millis)
+}
+
 /// The process ends: numbers not sent yet go out, for a second at most.
 pub fn finish() {
     let Some(e) = EXPORTER.get() else { return };
@@ -308,14 +328,14 @@ pub fn finish() {
     }
     let (tx, rx) = channel();
     if e.to.send(Told::Last(tx)).is_ok() {
-        let _ = rx.recv_timeout(LAST_WAIT);
+        let _ = rx.recv_timeout(last_wait());
     }
 }
 
 /// The thread's life: told of new numbers, it gathers for a while and sends the sums as they then are.
 fn send_all(e: &Exporter, told: &Receiver<Told>, to: &To, ca: Option<&std::path::Path>) -> Option<()> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-    let client = ca_net::fetch::plain_client_with(ca).ok()?;
+    let client = ca_net::fetch::plain_client_with(ca, to.here).ok()?;
     let nanos = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
     let (instance, began) = (instance(), nanos());
     let mut not_before = Instant::now();
@@ -430,6 +450,19 @@ mod tests {
             std::fs::write(&user, own).expect("write");
             assert_eq!(wished(&Settings::load(&user, None, held())), Value::Null, "{own}");
         }
+    }
+
+    #[test]
+    fn a_headers_key_is_known_as_a_secret_alone_too_and_an_address_with_none_gives_none() {
+        let dir = tempfile::tempdir().expect("dir");
+        let user = dir.path().join("user.json");
+        let with = |v: Value| {
+            std::fs::write(&user, json!({"telemetry.otlp": v}).to_string()).expect("write");
+            secrets(&Settings::load(&user, None, ca_settings::Env::from_pairs([])))
+        };
+        let url = "http://localhost:4318";
+        assert_eq!(with(json!({"url": url, "headers": {"Authorization": "Bearer k-1"}})), ["Bearer k-1", "k-1"]);
+        assert!(with(json!({"url": url})).is_empty());
     }
 
     #[test]

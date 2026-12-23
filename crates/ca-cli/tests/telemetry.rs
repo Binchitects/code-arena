@@ -43,6 +43,10 @@ async fn collector() -> MockServer {
 
 /// One `-p` run in a folder of its own, with these settings of the person's and of the project's.
 fn run(gateway: &str, mine: &Value, projects: &Value) -> Output {
+    run_with(gateway, mine, projects, &[])
+}
+
+fn run_with(gateway: &str, mine: &Value, projects: &Value, env: &[(&str, &str)]) -> Output {
     let home = tempfile::tempdir().expect("home");
     let config = home.path().join("config");
     std::fs::create_dir_all(&config).expect("config");
@@ -62,6 +66,7 @@ fn run(gateway: &str, mine: &Value, projects: &Value) -> Output {
         .env("ARENA_API_KEY", "sk-canary")
         .env("ARENA_PROJECT", "canary-project");
     c.env("ARENA_GATEWAY_URL", gateway).env("ARENA_MODEL", "qwen");
+    c.env("CODE_ARENA_TELEMETRY_LAST_MS", "60000").envs(env.iter().copied());
     c.args(["-p", "canary-prompt", "-C"]).arg(folder.path()).output().expect("runs")
 }
 
@@ -97,6 +102,24 @@ async fn a_runs_numbers_reach_the_persons_collector_and_nothing_that_was_said_do
     };
     assert_eq!((sum("code_arena.turns", "ok"), sum("code_arena.tool.calls", "read_file")), (1, 1));
     assert_eq!((sum("code_arena.tokens", "input"), sum("code_arena.tokens", "output")), (200, 14));
+}
+
+/// A header's key to a collector on this machine may go over http, so no proxy may be asked for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_collector_on_this_machine_is_reached_past_a_proxy() {
+    let (gw, to, proxy) = (model().await, collector().await, MockServer::start().await);
+    // By its name: NO_PROXY of these runs has localhost in it, and here it must not.
+    let url = to.uri().replace("127.0.0.1", "localhost");
+    let set = json!({"telemetry.otlp": {"url": url, "headers": {"x-key": "k-1"}}});
+    let through = proxy.uri();
+    ended_well(&run_with(
+        &gw.uri(),
+        &set,
+        &json!({}),
+        &[("HTTP_PROXY", &through), ("http_proxy", &through), ("NO_PROXY", "127.0.0.1"), ("no_proxy", "127.0.0.1")],
+    ));
+    assert!(proxy.received_requests().await.unwrap_or_default().is_empty(), "the proxy was shown it");
+    assert!(!to.received_requests().await.unwrap_or_default().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

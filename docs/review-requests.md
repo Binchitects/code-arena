@@ -34,7 +34,7 @@ The model is the session's, or the one the `review` kind of `agent.routes` names
   reads `[secret hidden: GitHub token]` and the like ([trust.md](trust.md#secrets-in-what-tools-give)), and can say that
   one is committed without repeating it. `tools.hideSecrets` turns this off.
 - **What it says is looked through for secrets**: the shapes of known tokens and keys, and the keys and tokens this
-  very run was given (the address your notices go to is one), also when they are spread out, turned round or encoded. A finding that holds one is shown without
+  very run was given (the address your notices go to and the headers of your collector are among them), also when they are spread out, turned round or encoded. A finding that holds one is shown without
   its words, and then nothing is put up. This is a last look and cannot know every secret.
 - **What goes up is plain words.** A name after `@` tells nobody, a line that begins with `/` is no command, there are no
   pictures, links or hidden HTML, and code that could be read as an order is left out. A change is shown as code to

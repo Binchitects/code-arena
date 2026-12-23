@@ -14,7 +14,7 @@ organization's managed settings cannot turn it on; the last can hold it off, by 
 | Key | What it is |
 |---|---|
 | `url` | The collector's address for OTLP over HTTP. `/v1/metrics` is added when it is not there. It may name a variable, `"${NAME}"` |
-| `headers` | What the collector asks for, such as a key. Name a variable, `"${NAME}"`, to keep it out of the file. With headers the address has to be https, or on this machine |
+| `headers` | What the collector asks for, such as a key. Name a variable, `"${NAME}"`, to keep it out of the file. With headers the address has to be https, or on this machine; one on this machine is reached past any proxy |
 
 ## What is sent
 
