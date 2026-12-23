@@ -31,26 +31,36 @@ pub fn command(app: &App, args: &[String]) -> anyhow::Result<i32> {
     }
 }
 
+/// A model's words or a file's name on one line, with nothing in it that steers a terminal.
+fn plain(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
 fn shown(all: &[Left]) -> String {
     if all.is_empty() {
         return "No sub-agent's worktree is here.\n".into();
     }
     let mut out = String::new();
     for l in all {
-        out.push_str(&format!("{}\n  of {}: {}\n", l.tree.display(), l.root.display(), l.what));
+        out.push_str(&format!(
+            "{}\n  of {}: {}\n",
+            plain(&l.tree.display().to_string()),
+            plain(&l.root.display().to_string()),
+            plain(&l.what)
+        ));
         if l.at_work {
             out.push_str("  A sub-agent works in it now.\n");
             continue;
         }
         if let Some(why) = &l.kept {
-            out.push_str(&format!("  Kept: {why}.\n"));
+            out.push_str(&format!("  Kept: {}.\n", plain(why)));
         }
         out.push_str(&match &l.holds {
             Holds::Nothing => "  Nothing in it is missing in the folder: it can go.\n".to_string(),
             Holds::Ignored => "  It holds only files git ignores.\n".into(),
-            Holds::Unknown(why) => format!("  What it holds could not be told: {why}.\n"),
+            Holds::Unknown(why) => format!("  What it holds could not be told: {}.\n", plain(why)),
             Holds::Files(f) => {
-                let names: Vec<String> = f.iter().take(NAMED).map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+                let names: Vec<String> = f.iter().take(NAMED).map(|p| plain(&ca_agent::worktree::shown(p))).collect();
                 let more = if f.len() > NAMED { format!(" and {} more", f.len() - NAMED) } else { String::new() };
                 format!("  Not in the folder as they are here: {}{more}\n", names.join(", "))
             }
@@ -75,11 +85,15 @@ mod tests {
             at_work: false,
             holds: Holds::Files((0..12).map(|n| format!("f{n}").into()).collect()),
         };
-        let text = shown(&[one.clone(), Left { at_work: true, ..one }]);
+        let text = shown(&[one.clone(), Left { at_work: true, ..one.clone() }]);
         assert!(
             text.contains("/c/wt-1/proj\n  of /home/me/proj: Rename the parser\n  Kept: a.rs was changed"),
             "{text}"
         );
+        // What a model or a file's name says is shown on its line, and steers no terminal.
+        let sly = Left { what: "a\u{1b}[2J\nb".into(), holds: Holds::Files(vec!["x\u{1b}]0;t\u{7}".into()]), ..one };
+        let sly = shown(&[sly]);
+        assert!(sly.contains(": a [2J b\n") && !sly.contains(['\u{1b}', '\u{7}']), "{sly:?}");
         assert!(text.contains("f9 and 2 more") && text.contains("A sub-agent works in it now."), "{text}");
     }
 }
