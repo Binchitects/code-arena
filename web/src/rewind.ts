@@ -46,8 +46,10 @@ export function previewLines(p: Preview | undefined): string[] {
   const lines: string[] = [];
   if (!p.checkpoint) lines.push("The code cannot be put back: its files are not kept.");
   else if (!p.files.length && !p.lost.length) lines.push("No file would change.");
-  const back = p.files.filter((f) => !f.removed).map((f) => f.path);
-  const removed = p.files.filter((f) => f.removed).map((f) => f.path);
+  // One changed since stays as it is, and is said below only: named here too, it would seem to be put back.
+  const reached = p.files.filter((f) => !p.changed.includes(f.path));
+  const back = reached.filter((f) => !f.removed).map((f) => f.path);
+  const removed = reached.filter((f) => f.removed).map((f) => f.path);
   if (back.length) lines.push(`Put back: ${names(back)}.`);
   if (removed.length) lines.push(`Removed (a turn made them): ${names(removed)}.`);
   if (p.lost.length) lines.push(`Not kept (it may hold secrets, or is too big), so not put back: ${names(p.lost)}.`);

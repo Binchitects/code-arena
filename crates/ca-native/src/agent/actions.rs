@@ -141,15 +141,19 @@ pub fn preview_detail(m: &Value) -> String {
     } else if files.is_empty() {
         lines.push("No file would change.".into());
     } else {
-        let one = |f: &Value| {
+        let one = |f: &&Value| {
             let what = if f["removed"] == true { "removed" } else { "put back" };
             format!("{} ({what})", f["path"].as_str().unwrap_or(""))
         };
-        let n = files.len();
-        let names: Vec<String> = files.iter().take(8).map(one).collect();
-        let more = if n > 8 { format!(" and {} more", n - 8) } else { String::new() };
-        let s = if n == 1 { "" } else { "s" };
-        lines.push(format!("{n} file{s} would change: {}{more}.", names.join(", ")));
+        // One changed since stays as it is, and is said below only: named here too, it would seem to be put back.
+        let reached: Vec<&Value> = files.iter().filter(|f| f["changed"] != true).collect();
+        let n = reached.len();
+        if n > 0 {
+            let names: Vec<String> = reached.iter().take(8).map(one).collect();
+            let more = if n > 8 { format!(" and {} more", n - 8) } else { String::new() };
+            let s = if n == 1 { "" } else { "s" };
+            lines.push(format!("{n} file{s} would change: {}{more}.", names.join(", ")));
+        }
         let theirs: Vec<&str> =
             files.iter().filter(|f| f["changed"] == true).filter_map(|f| f["path"].as_str()).collect();
         if !theirs.is_empty() {
@@ -701,6 +705,7 @@ mod tests {
         let m =
             json!({"messages": 4, "checkpoint": true, "files": [{"path": "a.rs", "removed": false, "changed": true}]});
         assert!(changed_since(&m) && preview_detail(&m).contains("by you or a command: a.rs."));
+        assert!(!preview_detail(&m).contains("would change"), "one that stays is not said to be put back too");
         let d = preview_detail(&json!({"messages": 1, "checkpoint": false, "files": [], "lost": ["big.bin"]}));
         assert!(d.contains("1 message goes") && d.contains("cannot be put back") && d.contains("big.bin"), "{d}");
         assert!(

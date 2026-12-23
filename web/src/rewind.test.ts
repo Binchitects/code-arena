@@ -7,15 +7,16 @@ test("the card says what goes back, what is not kept, and which files were chang
     type: "rewind_preview",
     key: "k",
     checkpoint: true,
-    files: [{ path: "a.rs", removed: false, changed: true }, { path: "new.rs", removed: true }],
+    files: [{ path: "a.rs", removed: false, changed: true }, { path: "b.rs", removed: false }, { path: "new.rs", removed: true }],
     lost: [".env"],
   });
   assert.equal(p.key, "k");
   assert.deepEqual(p.changed, ["a.rs"]);
   const said = previewLines(p).join("\n");
-  for (const s of ["Put back: a.rs.", "Removed (a turn made them): new.rs.", "not put back: .env.", "What commands changed is not put back.", "left as they are: a.rs."]) {
+  for (const s of ["Put back: b.rs.", "Removed (a turn made them): new.rs.", "not put back: .env.", "What commands changed is not put back.", "left as they are: a.rs."]) {
     assert.ok(said.includes(s), `${s} in ${said}`);
   }
+  assert.equal(said.split("a.rs").length, 2, `a file that stays is not said to be put back too: ${said}`);
 });
 
 test("a question nothing is kept for says so, an unanswered or odd preview does no harm", () => {
