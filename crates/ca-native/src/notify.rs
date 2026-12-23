@@ -64,6 +64,8 @@ pub struct Notice {
 
 /// Where the ids of virtual machines' sign-ins begin among the waiting bubbles' (far past any call's).
 const VM_LOGIN: u64 = 1 << 48;
+/// Where those of a watch's question before a push begin (`/pr watch`), which waits on beside the turns.
+const WATCH: u64 = 1 << 49;
 
 /// What a message from the session tells the person, when it tells them anything: a call to allow, the turn ended
 /// (a turn the person stopped tells them nothing).
@@ -90,6 +92,11 @@ pub fn said(m: &Value) -> Option<(What, String, String)> {
             What::Waiting { call: VM_LOGIN + m["id"].as_u64().unwrap_or(0) },
             format!("Waiting for you: sign in to {}", s("vm")),
             format!("The agent's tools need the guest's user and password ({}).", s("hypervisor")),
+        )),
+        "pr_watch" if m["state"] == "question" => Some((
+            What::Asks { id: WATCH + m["id"].as_u64().unwrap_or(0) },
+            "Waiting for you: a fix is to be pushed".into(),
+            m["proposal"]["asks"].as_str().unwrap_or("Push the fix?").to_string(),
         )),
         "turn_end" if m["ok"] == true => Some((
             What::Ready,
@@ -547,10 +554,21 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         "state" => send(json!({"type": "in_front", "front": ui.state::<Notices>().at_it.get_untracked()})),
         "answered" | "question_closed" => answered(ui, m["id"].as_u64().unwrap_or(0)),
         "vm_login_done" => answered(ui, VM_LOGIN + m["id"].as_u64().unwrap_or(0)),
+        // The question was answered, here or on another face, or the watch has ended. It may ask again.
+        "pr_watch" if m["state"] != "question" => {
+            let gone = Some(WATCH + m["id"].as_u64().unwrap_or(0));
+            let s = ui.state::<Notices>();
+            if s.list.with_untracked(|l| l.iter().any(|n| n.what.waits() == gone)) {
+                s.list.update(|l| l.retain(|n| n.what.waits() != gone));
+            }
+        }
         "turn_end" => {
-            // The calls not answered are no longer asked (the thread says so): their bubbles go.
-            let waiting: Vec<u64> =
-                ui.state::<Notices>().list.with_untracked(|l| l.iter().filter_map(|n| n.what.waits()).collect());
+            // The calls not answered are no longer asked (the thread says so): their bubbles go. A watch's question
+            // is no turn's.
+            let waiting: Vec<u64> = ui
+                .state::<Notices>()
+                .list
+                .with_untracked(|l| l.iter().filter_map(|n| n.what.waits()).filter(|n| *n < WATCH).collect());
             for call in waiting {
                 answered(ui, call);
             }
@@ -651,6 +669,24 @@ mod tests {
         assert_eq!(bubbles(ui).len(), 1);
         take(ui, &json!({"type": "turn_end", "ok": true}), &send);
         assert_eq!(bubbles(ui).iter().map(|n| n.what.clone()).collect::<Vec<_>>(), [What::Ready]);
+    }
+
+    #[test]
+    fn a_watchs_question_has_a_bubble_that_outlives_turns_and_goes_once_it_is_answered() {
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        layout_hidden(ui);
+        let asks = json!({"type": "pr_watch", "id": 1, "state": "question", "proposal": {"asks": "Push the fix?"}});
+        take(ui, &asks, &send);
+        take(ui, &json!({"type": "turn_end", "ok": false, "stopped": true}), &send);
+        assert_eq!(bubbles(ui).iter().map(|n| n.detail.as_str()).collect::<Vec<_>>(), ["Push the fix?"]);
+        for state in ["pushing", "ended"] {
+            take(ui, &json!({"type": "pr_watch", "id": 1, "state": state}), &send);
+            assert!(bubbles(ui).is_empty(), "{state}");
+            // The next fix of the same watch is asked about as well.
+            take(ui, &asks, &send);
+            assert_eq!(bubbles(ui).len(), 1);
+        }
     }
 
     #[test]
