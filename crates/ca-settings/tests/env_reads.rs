@@ -62,6 +62,10 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/tests/pull_review.rs", "std::env::var_os(\"PATH\")"),
     // Which of a review's words are a secret this process was given: compared with, never kept or said.
     ("ca-cli/src/pull_review/secrets.rs", "std::env::vars_os()"),
+    // Tests only: how long a run that died waits before it is started again, which they do not wait for.
+    ("ca-cli/src/keep_going.rs", "std::env::var(\"CODE_ARENA_KEEP_GOING_PAUSE_MS\")"),
+    // A test's own: the stand-in for the service manager goes before the system's.
+    ("ca-cli/tests/keep_going.rs", "std::env::var(\"PATH\")"),
     // A schedule's idle condition asks the login manager about the session the person is in.
     ("ca-cli/src/schedules/conditions.rs", "std::env::var_os(\"XDG_SESSION_ID\")"),
     // A test's own: it runs itself as the program that starts a browser, told the folder to start it in.

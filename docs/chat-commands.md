@@ -11,6 +11,13 @@ changed and the skills in use are kept as always. It works in the terminal, the 
 
 A `PreCompact` hook is given `trigger` (`manual` or `auto`) and `custom_instructions` (those words, or empty).
 
+## `/continue`
+
+Goes on with a turn that was cut off because Code Arena ended during it (it was closed, killed, or the machine went
+down). When such a session is opened again the chat says so, and nothing runs until you ask: `/continue` here, Continue
+in the window and on the page (Not now sets the offer aside). The model is told which calls gave no result, so that it looks what they
+did before it makes them again. A command or a skill of yours named `continue` is used in place of this one.
+
 ## `/review [BASE]`
 
 A sub-agent that only reads looks through the changes not committed yet, or through this branch over `BASE`

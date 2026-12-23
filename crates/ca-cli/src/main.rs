@@ -27,6 +27,7 @@ mod ide_banners;
 mod ide_browser;
 mod ide_chat;
 mod ide_complete;
+mod ide_continue;
 mod ide_dap;
 mod ide_diffs;
 mod ide_editor;
@@ -83,6 +84,7 @@ mod plan_file;
 // What a native launch claims is not built into an IDE served only to a browser.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 mod instance;
+mod keep_going;
 mod log;
 mod loops;
 mod mcp_auth;
@@ -162,6 +164,18 @@ struct Cli {
     /// "max_cost" in the result.
     #[arg(long = "max-cost", value_name = "N", requires = "print", value_parser = |s: &str| cost::amount(s, "--max-cost"))]
     max_cost: Option<ca_llm::money::Money>,
+    /// With -p: when the run's program dies (killed, crashed), it is started again from its session, at most 3 times
+    /// with longer and longer pauses, and the model is told which call gave no result. After a restart of the machine,
+    /// too, where `code-arena schedule install` set the system's timer. A run that ends by itself, reaches a limit or
+    /// is stopped is never started again, and its limits count over all starts.
+    #[arg(long = "keep-going", requires = "print")]
+    keep_going: bool,
+    /// What --keep-going starts: one start of the run whose record is in that folder.
+    #[arg(long = "kept-run", hide = true, requires = "print", value_name = "DIR", conflicts_with_all = ["keep_going", "take_up"])]
+    kept_run: Option<PathBuf>,
+    /// What `schedule due` starts: the parent of the run whose record is in that folder.
+    #[arg(long = "take-up", hide = true, requires = "print", value_name = "DIR", conflicts_with = "keep_going")]
+    take_up: Option<PathBuf>,
     /// With -p: benchmark mode. No web tools, no memory, no Arena sync, no update check; CODE_ARENA_SEED and
     /// CODE_ARENA_TEMPERATURE go to the model where its provider takes them (CODE_ARENA_BENCHMARK=1 does the same).
     #[arg(long, requires = "print")]
@@ -303,7 +317,8 @@ enum Command {
     },
     /// Prompts Code Arena runs on its own, on a schedule: add NAME (--every 2h [--at 09:00] | --cron "0 9 * * 1-5") [--mode M] PROMPT…, list,
     /// run NAME, stop NAME (its run, whichever process runs it), on NAME, off NAME, logs NAME [RUN] (a run's output),
-    /// remove NAME, due (what a timer of the system's calls), install, uninstall.
+    /// remove NAME, due (what a timer of the system's calls), install, uninstall. The runs of -p --keep-going are listed
+    /// with them, and stopped by their id; due takes up those that died with the machine.
     Schedule {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -599,6 +614,13 @@ fn end_on_hang_up() {
 async fn go(cli: Cli) -> anyhow::Result<i32> {
     let mut app = app::App::load(None)?;
     bench::set(cli.benchmark);
+    if let Some(dir) = cli.kept_run.as_deref().filter(|_| cli.command.is_none()) {
+        return keep_going::child(&mut app, dir).await;
+    }
+    if let Some(dir) = cli.take_up.as_deref().filter(|_| cli.command.is_none()) {
+        return keep_going::take_up(&app, dir).await;
+    }
+    let keep_going = cli.keep_going;
     let cli_common = Common {
         print: cli.print,
         prompt: cli.prompt,
@@ -638,7 +660,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Schedule { args }) => {
             let cwd = std::env::current_dir()?;
             // A timer of the system's goes in the system's own home, whatever CODE_ARENA_HOME says.
-            schedules::command(&app.paths.config, dirs::home_dir().as_deref(), &cwd, &args)
+            schedules::command((&app.paths.config, &app.paths.data), dirs::home_dir().as_deref(), &cwd, &args)
         }
         Some(Command::Ide { browser, port, no_open, connect, ssh, stdio, folders, client }) => {
             let (opts, resume) = (cli_opts(&cli_common), resume_of(&cli_common));
@@ -808,29 +830,30 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 let output = run_output(cli_common.output);
                 let resume = resume_of(&cli_common);
                 let o = cli_opts(&cli_common);
+                let args = run::RunArgs {
+                    prompt,
+                    cwd: o.cwd,
+                    add_dirs: o.add_dirs,
+                    mode: o.mode,
+                    model: o.model,
+                    thinking: o.thinking,
+                    output,
+                    resume,
+                    carry_plan: cli_common.carry_plan,
+                    goal: cli_common.goal.clone(),
+                    allow_once: cli_common.allow_once.clone(),
+                    only_tools: cli_common.only_tools.clone(),
+                    max_turns: cli_common.max_turns,
+                    max_seconds: cli_common.max_seconds,
+                    notice: !cli_common.no_notice,
+                    max_cost: cli_common.max_cost,
+                    kept: None,
+                };
+                if keep_going {
+                    return keep_going::start(&app, args).await;
+                }
                 ca_session::live::set_face(overview::face::RUN);
-                run::run_once(
-                    &mut app,
-                    run::RunArgs {
-                        prompt,
-                        cwd: o.cwd,
-                        add_dirs: o.add_dirs,
-                        mode: o.mode,
-                        model: o.model,
-                        thinking: o.thinking,
-                        output,
-                        resume,
-                        carry_plan: cli_common.carry_plan,
-                        goal: cli_common.goal.clone(),
-                        allow_once: cli_common.allow_once.clone(),
-                        only_tools: cli_common.only_tools.clone(),
-                        max_turns: cli_common.max_turns,
-                        max_seconds: cli_common.max_seconds,
-                        notice: !cli_common.no_notice,
-                        max_cost: cli_common.max_cost,
-                    },
-                )
-                .await
+                run::run_once(&mut app, args).await
             }
             None => {
                 let first = cli_common.prompt.clone();

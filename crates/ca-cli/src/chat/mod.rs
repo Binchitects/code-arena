@@ -384,6 +384,7 @@ fn help() -> &'static str {
 /compact [WORDS]      summarize the older part of the conversation now, with WORDS kept in mind\n\
 /btw QUESTION         ask on the side: answered from the conversation, not kept in it\n\
 /recap                a few lines on where this session stands, not kept in the conversation\n\
+/continue             go on with a turn that was cut off because Code Arena closed during it\n\
 /clear                a new session (the last stays saved)\n\
 /resume [id]          the folder's sessions, or switch to one\n\
 /output-style [NAME]  how the agent talks: default, explanatory, learning, or one of yours\n\
@@ -1419,7 +1420,12 @@ fn choose_session(app: &App, opts: &Opts) -> anyhow::Result<Resume> {
 
 /// A plan an earlier session of this folder left unfinished, offered while this session has none of its own: at the
 /// start, and in the session `/new`, `/fork` or `/resume` moves to (the one left is no longer held here).
+///
+/// And the session's own last turn, when Code Arena ended during it: gone on with only when the person says so.
 fn offer_plan_left(p: &Prepared, ui: Ui) {
+    if p.resumed.is_some() && p.store.lock().is_ok_and(|s| session::cut_off::last_turn_was(&s, &p.session)) {
+        ui.say(&ui.yellow(session::cut_off::OFFER));
+    }
     if let Some(left) = session::plan_left(p) {
         ui.say(&ui.yellow(&session::plan_left_line(&left)));
     }
@@ -1524,6 +1530,12 @@ pub(crate) async fn command(
                 Err(_) => "The session's store is busy: try again.".to_string(),
             };
             ui.say(&said);
+        }
+        // A command or a skill of that name, the person's or the project's, was there first.
+        "/continue" if ca_agent::library::load(&p.sources).slash("/continue").is_none() => {
+            if let Err(why) = session::cut_off::go_on(p) {
+                ui.say(&ui.dim(why));
+            }
         }
         "/clear" => {
             let opts = Opts {

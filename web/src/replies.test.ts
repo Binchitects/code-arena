@@ -20,5 +20,5 @@ test("a plan carried on is said; one refused says why", () => {
 });
 
 test("the replies the page answers are those of the requests it sends", () => {
-  assert.deepEqual([...PLAN_REPLIES], ["plan_resume", "plan_left_dismiss"]);
+  assert.deepEqual([...PLAN_REPLIES], ["plan_resume", "plan_left_dismiss", "turn_continue"]);
 });

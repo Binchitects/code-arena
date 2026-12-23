@@ -62,6 +62,7 @@ pub const BUILTINS: &[Builtin] = &[
     b("/compact", "Summarize the older part of the conversation now; words after it are kept in mind"),
     b("/btw", "Ask a question on the side: answered from the conversation, not kept in it"),
     b("/recap", "A few lines on where this session stands, not kept in the conversation"),
+    b("/continue", "Go on with a turn that was cut off because Code Arena closed during it"),
     b("/clear", "Start a new session (the last stays saved)"),
     b("/new", "Start a new session (the last stays saved)"),
     b("/resume", "Show the folder's sessions, or switch to one"),

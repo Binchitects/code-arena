@@ -1,0 +1,191 @@
+//! A turn Code Arena ended during (it was closed, killed, or the machine went down): whether the session's last turn
+//! is one, and what the model is told when it is gone on with. A run that is kept going (`keep_going`) goes on by
+//! itself; in a conversation the person is offered it (`/continue`, the window's and the page's Continue), and
+//! nothing goes on unasked.
+
+use std::sync::Arc;
+
+use ca_agent::Agent;
+use ca_llm::{Message, Role};
+use ca_session::Store;
+use ca_tools::Tool;
+
+use super::Prepared;
+
+/// The most calls the model is reminded of by name, and how much of each: a small window has room for them.
+const NAMED: usize = 6;
+const NAMED_CHARS: usize = 160;
+
+/// The offer, as the terminal says it.
+pub const OFFER: &str = "The last turn was cut off: Code Arena closed before it ended. /continue goes on with it; nothing runs until you say so.";
+
+/// Said when there is no such turn.
+pub const NONE: &str = "Nothing to go on with: the last turn was not cut off.";
+
+/// How the request at `seq` is kept to have ended ("ok", "running", "interrupted" ...; none: not said).
+pub fn ended_of(store: &Store, session: &str, seq: i64) -> Option<String> {
+    let details = store.details(session, seq).ok()?.remove(&seq)?;
+    details["ended"].as_str().map(str::to_string)
+}
+
+/// Whether the session's last turn is one Code Arena ended during. It reads that turn: asked when a session is taken
+/// up, not while a turn runs.
+pub fn last_turn_was(store: &Store, session: &str) -> bool {
+    let Ok(page) = store.page(session, 1, None) else { return false };
+    let request = page.messages.first().filter(|m| m.message.role == Role::User).map(|m| m.seq);
+    request.and_then(|seq| ended_of(store, session, seq)).as_deref() == Some("interrupted")
+}
+
+/// Whether another Code Arena that runs now holds the session, as far as this system can tell: its turn is at work
+/// there, and is not this process's to call ended.
+pub fn held_elsewhere(store: &Store, session: &str) -> bool {
+    let Ok(Some(held)) = store.held(session) else { return false };
+    held != super::holder()
+        && serde_json::from_str::<crate::schedules::Proc>(&held).is_ok_and(|p| p.alive() == Some(true))
+}
+
+/// The calls of the model's last answer that gave no result, each as its tool and what it was about, in their order.
+fn unanswered<'a>(history: &[Message], tools: impl Iterator<Item = &'a Arc<dyn Tool>> + Clone) -> Vec<String> {
+    let Some(at) = history.iter().rposition(|m| m.role == Role::Assistant) else { return vec![] };
+    let answered = |id: &str| {
+        history[at + 1..].iter().any(|m| {
+            m.role == Role::Tool && m.tool_call_id.as_deref() == Some(id) && !m.content.starts_with(ca_agent::NOT_ENDED)
+        })
+    };
+    history[at]
+        .tool_calls
+        .iter()
+        .filter(|c| !answered(&c.id))
+        .map(|c| {
+            let tool = tools.clone().find(|t| t.def().name == c.name);
+            let args = serde_json::from_str::<serde_json::Value>(&c.arguments).ok();
+            let subject = tool.zip(args).map(|(t, a)| t.subject(&a)).unwrap_or_default();
+            let line = subject.lines().next().unwrap_or("");
+            let mut shown: String = line.chars().take(NAMED_CHARS).collect();
+            if shown.len() < subject.len() {
+                shown.push('\u{2026}');
+            }
+            format!("{} {shown}", c.name).trim_end().to_string()
+        })
+        .collect()
+}
+
+/// What the model is told as the turn is gone on with: that it was cut off, and which calls gave no result, which it
+/// is to look at before it makes one of them again.
+pub fn words(agent: &Agent) -> String {
+    said(&unanswered(&agent.history, agent.tools.iter().chain(&agent.deferred)))
+}
+
+fn said(calls: &[String]) -> String {
+    let mut s = String::from("(Code Arena: the turn before this was cut off: the program ended while it ran. ");
+    if calls.is_empty() {
+        s.push_str("Every call it made has its result above.");
+    } else {
+        s.push_str("These calls gave no result. Each may have taken effect, in part too, or may run on still:");
+        for c in calls.iter().take(NAMED) {
+            s.push_str("\n- ");
+            s.push_str(c);
+        }
+        if calls.len() > NAMED {
+            s.push_str(&format!("\n- and {} more", calls.len() - NAMED));
+        }
+        s.push_str(
+            "\nLook what each of them did (the files, git status, whatever it changes) before you make it again.",
+        );
+    }
+    s.push_str(
+        " Commands that ran in the background are not followed any more. Go on with the task from where it stands.)",
+    );
+    s
+}
+
+/// `/continue` and the faces' Continue: the turn cut off is gone on with as the session's next. Refused when the last
+/// turn was not cut off.
+pub fn go_on(p: &mut Prepared) -> Result<(), &'static str> {
+    if !p.store.lock().is_ok_and(|s| last_turn_was(&s, &p.session)) {
+        return Err(NONE);
+    }
+    let note = words(&p.agent);
+    // A goal worked on goes on by its own words, which its turns are told from.
+    p.said_next = Some(match p.goals.get().prompt() {
+        Some(goal) => format!("{goal}\n\n{note}"),
+        None => note,
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn asks(calls: &[(&str, &str, serde_json::Value)]) -> Message {
+        let mut m = Message::assistant("");
+        m.tool_calls = calls
+            .iter()
+            .map(|(id, name, args)| ca_llm::ToolCall {
+                id: id.to_string(),
+                name: name.to_string(),
+                arguments: args.to_string(),
+            })
+            .collect();
+        m
+    }
+
+    #[test]
+    fn the_calls_that_gave_no_result_are_named_and_those_that_did_are_not() {
+        let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(ca_tools::RunShell)];
+        let calls = asks(&[
+            ("a", "run_shell", json!({"command": "cargo test"})),
+            ("b", "run_shell", json!({"command": "cargo publish\necho done"})),
+            ("c", "gone_tool", json!({})),
+        ]);
+        let mut history = vec![Message::user("go"), calls, Message::tool("a", "ok")];
+        assert_eq!(unanswered(&history, tools.iter()), ["run_shell cargo publish\u{2026}", "gone_tool"]);
+        // One closed when the session was taken up before is without a result still, until the model answers.
+        history.push(Message::tool("b", ca_agent::NOT_ENDED));
+        history.push(Message::user("(Code Arena: go on)"));
+        assert_eq!(unanswered(&history, tools.iter()).len(), 2);
+        history.push(Message::assistant("I look."));
+        assert_eq!(unanswered(&history, tools.iter()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_note_says_that_a_call_may_have_taken_effect_and_stays_short() {
+        let many: Vec<String> = (0..40).map(|n| format!("run_shell {n} {}", "x".repeat(150))).collect();
+        let s = said(&many);
+        assert!(s.contains("may have taken effect") && s.contains("and 34 more") && s.contains("before you"), "{s}");
+        assert!(s.len() < 1800, "{}", s.len());
+        assert!(super::super::is_note(&s), "it is no question of the person's");
+        assert!(said(&[]).contains("has its result above"));
+    }
+
+    #[test]
+    fn a_session_is_offered_only_while_its_last_turn_is_the_one_cut_off() {
+        let store = Store::in_memory().expect("store");
+        let id = store.create("/w", "m", "ask").expect("session");
+        assert!(!last_turn_was(&store, &id), "an empty one");
+        let seq = store.append(&id, &Message::user("go"), true).expect("kept");
+        super::super::mark_turn(&store, &id, seq, &json!(super::super::OPEN));
+        store.append(&id, &Message::assistant("I look."), false).expect("kept");
+        assert!(!last_turn_was(&store, &id), "it runs");
+        super::super::end_turn(&store, &id, super::super::Ended::Interrupted);
+        assert!(last_turn_was(&store, &id));
+        let next = store.append(&id, &Message::user("go on"), true).expect("kept");
+        super::super::mark_turn(&store, &id, next, &json!(super::super::OPEN));
+        super::super::end_turn(&store, &id, super::super::Ended::Stopped);
+        assert!(!last_turn_was(&store, &id), "the person stopped the one after it");
+    }
+
+    #[test]
+    fn a_session_this_process_holds_is_not_held_elsewhere_and_one_whose_holder_ended_is_not_held() {
+        let store = Store::in_memory().expect("store");
+        let id = store.create("/w", "m", "ask").expect("session");
+        assert!(!held_elsewhere(&store, &id));
+        store.hold(&id, Some(&super::super::holder())).expect("held");
+        assert!(!held_elsewhere(&store, &id));
+        // A process id no system gives.
+        store.hold(&id, Some(r#"{"pid": 4294967294, "start": 1}"#)).expect("held");
+        assert!(!held_elsewhere(&store, &id));
+    }
+}

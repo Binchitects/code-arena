@@ -5,7 +5,7 @@
 export type Said = { kind: "notice" | "error"; text: string };
 
 /** The replies of plan requests this page sends (Carry on with the plan, Not now). */
-export const PLAN_REPLIES = ["plan_resume", "plan_left_dismiss"] as const;
+export const PLAN_REPLIES = ["plan_resume", "plan_left_dismiss", "turn_continue"] as const;
 
 /** A plan request's reply, `{text}` or `{error}`, as a line of the thread; none when it says neither. */
 export function planReply(m: { text?: unknown; error?: unknown }): Said | undefined {

@@ -28,6 +28,7 @@ pub mod calls;
 pub mod checklist_bar;
 pub mod compaction;
 pub mod composer;
+pub mod continue_bar;
 pub mod diffs;
 pub mod goal_bar;
 pub mod goal_form;

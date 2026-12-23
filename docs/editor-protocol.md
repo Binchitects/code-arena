@@ -253,6 +253,9 @@ The page (`web/src`, in the browser and inside the extension's webview) handles 
   extension the native views are revealed, by the host command names `showSessions` and `showProjects`). A line with a
   `key` is opened only by the page that sent the command: the page gives every `/command` it sends a `key` of its own,
   so another face does not open it twice. An `open` the page does not know is said in the thread.
+- `tasks{interrupted: true}` (left out otherwise): the session's last turn was cut off because Code Arena ended during
+  it. `turn_continue` goes on with it, between turns; it is answered by the turn that begins, or by
+  `turn_continue{error}`. `turn_continue_dismiss` sets the offer aside while the session is open here. Nothing goes on unasked.
 - `library{key?}` fills the `/` menu: the chat's own commands, then commands, then skills, each name once.
 - `older{before_turn}`: sent with the `first_turn` the page holds when the person scrolls to the top or presses Show
   earlier messages; the reply is taken only if its `before_turn` is still the page's first turn. `state{earlier,

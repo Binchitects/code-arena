@@ -1147,23 +1147,21 @@ pub struct Claim {
     _held: std::fs::File,
 }
 
-/// The lock's file, and how it is opened.
-fn lock_open(config: &Path, name: &str) -> anyhow::Result<(PathBuf, std::fs::OpenOptions)> {
-    let path = lock_file(config, name);
-    std::fs::create_dir_all(path.parent().unwrap_or(config))?;
-    let mut open = std::fs::OpenOptions::new();
-    open.read(true).write(true).create(true).truncate(false);
-    Ok((path, open))
-}
-
 /// The schedule's lock, when no other process holds it.
 pub fn claim(config: &Path, name: &str) -> anyhow::Result<Option<Claim>> {
-    #[cfg_attr(unix, allow(unused_mut))]
-    let (path, mut open) = lock_open(config, name)?;
+    let path = lock_file(config, name);
+    std::fs::create_dir_all(path.parent().unwrap_or(config))?;
+    claim_file(&path)
+}
+
+/// The lock that file is, when no other process holds it (`keep_going` has locks of its own). Its folder is there.
+pub fn claim_file(path: &Path) -> anyhow::Result<Option<Claim>> {
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     {
         use nix::fcntl::{Flock, FlockArg};
-        let f = open.open(&path).with_context(|| format!("{}", path.display()))?;
+        let f = open.open(path).with_context(|| format!("{}", path.display()))?;
         match Flock::lock(f, FlockArg::LockExclusiveNonblock) {
             Ok(held) => Ok(Some(Claim { _held: held })),
             Err((_, nix::errno::Errno::EWOULDBLOCK)) => Ok(None),
@@ -1175,7 +1173,7 @@ pub fn claim(config: &Path, name: &str) -> anyhow::Result<Option<Claim>> {
         // Opened shared with nobody: while it is open, another process's open of it fails (a sharing violation).
         use std::os::windows::fs::OpenOptionsExt;
         const SHARING_VIOLATION: i32 = 32;
-        match open.share_mode(0).open(&path) {
+        match open.share_mode(0).open(path) {
             Ok(held) => Ok(Some(Claim { _held: held })),
             Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => Ok(None),
             Err(e) => Err(anyhow::Error::from(e).context(format!("the lock {}", path.display()))),
@@ -1500,7 +1498,7 @@ fn end_group(pid: u32, sig: i32) {
 }
 
 /// A process of its own group (on Windows, a new console process group): stopping a run reaches what it started.
-fn own_group(cmd: &mut std::process::Command) {
+pub(crate) fn own_group(cmd: &mut std::process::Command) {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(cmd, 0);
     #[cfg(windows)]
@@ -2047,19 +2045,29 @@ fn told_all(
 }
 
 /// `code-arena schedule …`.
-pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) -> anyhow::Result<i32> {
+/// `data`: the data folder, where the runs that are kept going have their records (`keep_going`).
+pub fn command(
+    (config, data): (&Path, &Path),
+    home: Option<&Path>,
+    cwd: &Path,
+    args: &[String],
+) -> anyhow::Result<i32> {
     use std::io::Write as _;
     let exe = std::env::current_exe().context("this program's own path")?;
-    let usage = "code-arena schedule add NAME (--every 2h [--at 09:00] | --cron \"0 9 * * 1-5\" | --template T) [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] [--only-if COMMAND] [--only-if-changes] [--between 09:00-17:00] [--window \"mon-fri 09:00-17:00\"]… [--holiday 2026-12-25]… [--power ac|battery] [--idle 10m] [--if-unmet skip|wait] [--tools read_file,grep,…] [--retries N] [--retry-delay 5m] [--timeout 30m] [--overlap skip|queue] [--catch-up once|skip] [--dry-first] [--on TRIGGER]… [--then WHEN:ACTION[:ARG]]… PROMPT…; --when \"every weekday at 9\" instead of --every/--cron; triggers are files:GLOB, git:commit, git:tag, after:NAME, ci:FILE, signal; actions are success|failure|always:run:NAME, prompt:TEXT, write:FILE, notify, webhook:URL, pr[:TITLE], chat; trigger NAME; history NAME [--json]; when WORDS…; templates; confirm NAME; list; run NAME; stop NAME; on NAME; off NAME; logs NAME [RUN]; remove NAME; due; install; uninstall";
+    let usage = "code-arena schedule add NAME (--every 2h [--at 09:00] | --cron \"0 9 * * 1-5\" | --template T) [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] [--only-if COMMAND] [--only-if-changes] [--between 09:00-17:00] [--window \"mon-fri 09:00-17:00\"]… [--holiday 2026-12-25]… [--power ac|battery] [--idle 10m] [--if-unmet skip|wait] [--tools read_file,grep,…] [--retries N] [--retry-delay 5m] [--timeout 30m] [--overlap skip|queue] [--catch-up once|skip] [--dry-first] [--on TRIGGER]… [--then WHEN:ACTION[:ARG]]… PROMPT…; --when \"every weekday at 9\" instead of --every/--cron; triggers are files:GLOB, git:commit, git:tag, after:NAME, ci:FILE, signal; actions are success|failure|always:run:NAME, prompt:TEXT, write:FILE, notify, webhook:URL, pr[:TITLE], chat; trigger NAME; history NAME [--json]; when WORDS…; templates; confirm NAME; list; run NAME; stop NAME (or the id of a run kept going, as list shows it); on NAME; off NAME; logs NAME [RUN]; remove NAME; due; install; uninstall";
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         [] | ["list"] => {
             let all = load(config)?;
-            if all.is_empty() {
+            let kept = crate::keep_going::all(data);
+            if all.is_empty() && kept.is_empty() {
                 println!("No schedules yet. {usage}");
             }
             for s in all {
                 println!("{}", s.line());
+            }
+            for k in &kept {
+                println!("{}", crate::keep_going::line(k));
             }
             Ok(0)
         }
@@ -2282,7 +2290,7 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
             signal(config, name)?;
             // Not left to the next look of a timer: a `due` of its own starts the run now, apart from this command.
             let mut cmd = std::process::Command::new(&exe);
-            cmd.args(["schedule", "due"])
+            cmd.args(["schedule", "due", ONLY_SCHEDULES])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
@@ -2377,6 +2385,11 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
                 _ => 1,
             })
         }
+        ["stop", id] if load(config)?.iter().all(|s| s.name != *id) && crate::keep_going::is_id(id) => {
+            let said = crate::keep_going::stop(data, id).ok_or_else(|| anyhow::anyhow!("no run {id} is kept going"))?;
+            println!("{said}");
+            Ok(0)
+        }
         ["stop", name] => {
             let r = stop(config, name, None, STOP_WAIT)?;
             if r.outcome == Outcome::Running {
@@ -2386,31 +2399,28 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
             println!("{name}: {} (its output: {})", r.words(now()), r.log.display());
             Ok(0)
         }
-        ["due"] => {
+        ["due", rest @ ..] if rest.is_empty() || rest == [ONLY_SCHEDULES] => {
             listen().context("listening for Ctrl+C")?;
-            sweep(config);
-            let t = now();
-            let mut ran = 0;
-            for (s, how) in load(config)?.into_iter().filter_map(|s| look(config, &s, t).map(|w| (s, w))) {
-                // Asked to stop: none of the others begins.
-                if asked().is_some() {
+            let mut going: Vec<(String, std::process::Child)> = Vec::new();
+            loop {
+                // The runs that died with their parent (the machine went down): each is given one, beside the schedules.
+                if rest.is_empty() {
+                    going.extend(take_up_dead(data, &exe));
+                }
+                let looked = due(config, &exe);
+                if going.is_empty() {
+                    looked?;
                     break;
                 }
-                match run(config, &exe, &s.name, how, || {}) {
-                    Ok(Some(_)) => ran += 1,
-                    // Not run because a condition did not hold, or its time passed: said.
-                    Ok(None) => {
-                        if let Some(k) = skip_read(config, &s.name).filter(|k| k.at >= t) {
-                            println!("{}: not run: {}.", s.name, k.why);
-                        } else if let Some(k) = wait_read(config, &s.name).filter(|k| k.at >= t) {
-                            println!("{}: waiting: {}.", s.name, k.why);
-                        }
-                    }
-                    Err(e) => eprintln!("{}: {e:#}", s.name),
+                if let Err(e) = looked {
+                    eprintln!("{e:#}");
                 }
-            }
-            if ran > 0 {
-                let _ = writeln!(std::io::stdout(), "{ran} schedule(s) ran.");
+                // The system's timer calls this again once it has ended, not before. So while a run it took up goes
+                // on, which may be for days, it looks at the schedules itself, as often as the timer would.
+                wait_for(data, &mut going, DUE_EVERY);
+                if going.is_empty() {
+                    break;
+                }
             }
             Ok(asked().map_or(0, |sig| 128 + sig))
         }
@@ -2421,6 +2431,88 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
             Ok(2)
         }
     }
+}
+
+/// With `due`: the schedules alone. What a trigger starts is no timer of the person's, so it takes up no run that died.
+const ONLY_SCHEDULES: &str = "--only-schedules";
+
+/// How often the system's timer calls `schedule due`.
+const DUE_EVERY: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The runs that are kept going and died with their parent, each given one of its own: their ids, and those parents.
+fn take_up_dead(data: &Path, exe: &Path) -> Vec<(String, std::process::Child)> {
+    let mut going = Vec::new();
+    for g in crate::keep_going::dead(data) {
+        if asked().is_some() {
+            break;
+        }
+        match crate::keep_going::give_parent(&g, exe) {
+            Ok(child) => {
+                // Asked to stop, this process passes it on; on Windows that would end the parent before it could say
+                // that the run was stopped, so it is asked in its own way there (`wait_for`).
+                if !cfg!(windows) {
+                    follow(child.id());
+                }
+                let log = crate::keep_going::log_file(&g);
+                println!("{}: it died, and is taken up again (its output: {}).", g.record.id, log.display());
+                going.push((g.record.id, child));
+            }
+            Err(e) => eprintln!("{}: {e:#}", g.record.id),
+        }
+    }
+    going
+}
+
+/// Waits until the runs taken up have ended, `most` at most: those that go on are left in `going`.
+fn wait_for(data: &Path, going: &mut Vec<(String, std::process::Child)>, most: std::time::Duration) {
+    let by = std::time::Instant::now() + most;
+    let mut told = false;
+    while !going.is_empty() && std::time::Instant::now() < by {
+        if cfg!(windows) && !told && asked().is_some() {
+            told = true;
+            for (id, _) in going.iter() {
+                let _ = crate::keep_going::stop(data, id);
+            }
+        }
+        going.retain_mut(|(_, c)| {
+            let runs = matches!(c.try_wait(), Ok(None));
+            if !runs {
+                unfollow(c.id());
+            }
+            runs
+        });
+        std::thread::sleep(CLAIM_EVERY);
+    }
+}
+
+/// The schedules that are due now, run one after the other.
+fn due(config: &Path, exe: &Path) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    sweep(config);
+    let t = now();
+    let mut ran = 0;
+    for (s, how) in load(config)?.into_iter().filter_map(|s| look(config, &s, t).map(|w| (s, w))) {
+        // Asked to stop: none of the others begins.
+        if asked().is_some() {
+            break;
+        }
+        match run(config, exe, &s.name, how, || {}) {
+            Ok(Some(_)) => ran += 1,
+            // Not run because a condition did not hold, or its time passed: said.
+            Ok(None) => {
+                if let Some(k) = skip_read(config, &s.name).filter(|k| k.at >= t) {
+                    println!("{}: not run: {}.", s.name, k.why);
+                } else if let Some(k) = wait_read(config, &s.name).filter(|k| k.at >= t) {
+                    println!("{}: waiting: {}.", s.name, k.why);
+                }
+            }
+            Err(e) => eprintln!("{}: {e:#}", s.name),
+        }
+    }
+    if ran > 0 {
+        let _ = writeln!(std::io::stdout(), "{ran} schedule(s) ran.");
+    }
+    Ok(())
 }
 
 /// A timer of the system's that runs `code-arena schedule due` every 5 minutes. On Linux and macOS its files are

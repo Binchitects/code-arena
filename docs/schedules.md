@@ -171,7 +171,8 @@ folder has none.
 
 While the IDE is open it looks at the schedules a second past each minute, so a run starts on its minute. With the IDE
 closed the system's timer (`schedule install`) looks every 5 minutes, so a run may start up to 5 minutes late; a
-trigger likewise. The IDE, the web page and the VS Code view show the same form: list, create, edit, the next five
+trigger likewise. The same look takes up the runs of `-p --keep-going` that died with the machine
+([long-tasks.md](long-tasks.md)); `schedule list` shows them and `schedule stop ID` stops one. The IDE takes up none. The IDE, the web page and the VS Code view show the same form: list, create, edit, the next five
 times, Run now, Pause, History, conditions, triggers and actions, and the plain-words helper.
 
 ## The file
