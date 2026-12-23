@@ -3342,6 +3342,39 @@ mod tests {
         assert_eq!(run(c, &exe, "n", When::Resume(cut.id), || panic!("twice")).expect("looked"), None);
     }
 
+    /// Cut off before it said its session: what it was given is in no session, only beside its record.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_cut_off_before_its_session_is_taken_up_with_what_it_was_given() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let c = config.path();
+        kept(c, folder.path(), 86_400, 7200);
+        let (exe, said) = (folder.path().join("code-arena"), folder.path().join("asked"));
+        let acts = |then: &str| {
+            let script = format!("#!/bin/sh\n{{ echo \"$@\"; cat; }} > '{}'\n{then}\n", said.display());
+            std::fs::write(&exe, script).expect("write");
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        };
+        acts("kill -9 $$");
+        let alert = folder.path().join("alert.txt");
+        std::fs::write(&alert, "the disk is full").expect("write");
+        let given = given::data(&alert.to_string_lossy()).expect("read");
+        let r = run(c, &exe, "n", When::Data(given), || {}).expect("run").expect("ran");
+        assert!(r.cut && r.session.is_none(), "{r:?}");
+        let dir = runs_folder(c, "n");
+        assert!(given::kept(&dir, &r.id).expect("read").is_some());
+        let again = look(c, &load(c).expect("load")[0], now()).expect("to be taken up");
+        assert_eq!(again, When::Resume(r.id.clone()));
+        std::fs::remove_file(&said).expect("the first one's");
+        acts("exit 0");
+        let r = run(c, &exe, "n", again, || {}).expect("run").expect("taken up");
+        let asked = std::fs::read_to_string(&said).expect("asked");
+        assert!(asked.contains("-p -") && asked.contains("the disk is full"), "{asked}");
+        assert!(!asked.contains("--resume"), "{asked}");
+        assert_eq!((r.outcome, given::kept(&dir, &r.id).expect("read")), (Outcome::Ok, None), "kept no longer");
+    }
+
     #[test]
     fn a_run_that_waits_whose_session_does_not_start_again_waits_still() {
         let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));

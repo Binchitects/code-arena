@@ -15,6 +15,61 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :sparkles: New features & Enhancements
+
+- **Plugins and skills from a catalogue.** Add a git repository or a folder with `code-arena plugin catalogue add`, with
+  `/plugin` in a chat, or in the Catalogues section of the window's Extensions view. Search it, read all that an entry
+  holds, and install exactly what you were shown, at that commit. The list starts empty, and nothing is fetched until you
+  ask. See docs/catalogue.md.
+- Before you install, you see the hooks, servers, programs and every file, with warnings for hidden characters, names
+  that look like others, and servers whose tools would run without asking you. A newly installed plugin is off until you
+  turn it on. An update shows what changed, what runs first; for a plugin that is on, your yes to it trusts exactly what
+  was shown. The browser and VS Code page has no Catalogues section: `/plugin` works in its chat.
+- **A schedule can start from an issue** with a label you name (`--on issue:LABEL`), read through your own `gh` or
+  `glab`. Only a label put on by somebody who may write to the repository counts, and only from when the schedule got
+  that trigger. Each issue starts one run, and 4 an hour at most (`--issues-per-hour` changes it). Nothing is written to
+  the forge unless an action of the schedule says so. It was tested with stand-ins for `gh` and `glab`, not on a real
+  repository.
+- `code-arena schedule run NAME --data FILE` (or `-` for its input) gives a run a text from a script. Such a text, and an
+  issue's, is marked as data from outside and cut to a quarter of the model's window, and no command or @file in it is
+  followed. A run that is cut off is taken up with what it was given.
+- **`/resolve [PATH]`** in the chat, and Resolve with Agent in the window's Source Control, above a conflict and in the
+  merge editor: the agent resolves the conflicts of a merge, rebase, cherry-pick or revert and runs the tests. You stage
+  and finish: meanwhile git commands that stage, commit, continue or abort are refused in every mode, also when the turn
+  was cut off and you go on with it. Binary and deleted files are left to you and named, and a marker left behind is said.
+- **Two small clients, for TypeScript and Python,** are in `sdk/`. They start a run, read its events, go on with a
+  session, stop a run and say how it ended. They are in no package registry: copy the file into your project. They have
+  not been tested on Windows.
+- The lines of `-p --output stream-json` are written down in docs/stream-json.md, and the `start` line has a format
+  number (1).
+- **A review for security faults alone:** `/review security [BASE]` in the terminal chat, `code-arena review --security
+  [--base BRANCH]`, `code-arena review --pr N --security`, and "Look for" in the window's Review view. Each finding says
+  how it could be used, where the reviewer said so, and how sure the reviewer is. It is a language model's review and not
+  a scan: it can miss a fault and be wrong about one. It cannot be put up on a pull request (`--post`).
+- **Commands can be held to a list of hosts** with `tools.sandboxHosts`, for example `["github.com", "*.npmjs.org"]`, on
+  Linux and macOS as part of the sandbox. Everything else is refused by name, and in a chat you are asked once per host; a
+  yes holds for that session. Private and local addresses are refused unless you list them. A project can only shorten
+  your list, and an administrator can lock it. Off by default. The macOS part has not been tried on a Mac yet. It has no
+  effect on Windows. With a list set, ssh, plain DNS and programs that ignore the proxy variables have no network.
+  docs/trust.md says what the list does not cover.
+- With a list of hosts set, a session does not start where no sandbox can hold commands to it. A value that is not a list
+  lets no host through.
+- When the files of a plugin from a catalogue are not the ones you trusted, nothing of it is used, its skills, commands
+  and sub-agents included. In the window, trusting a plugin applies only to the files as they were listed.
+- In the terminal chat, `/review security` now means the review above. For a branch of that name, write
+  `/review refs/heads/security`.
+- `code-arena backup` takes the list of your catalogues with it. A restore on the same computer keeps note of the issues
+  that started a run since the backup, so that none starts a second one.
+
+### :bug: Bugs fixed
+
+- A review of your changes shows a new symbolic link as where it leads, and no longer reads the file behind it.
+- A review of your changes names files the same way whatever `diff.noprefix` or `diff.mnemonicPrefix` say in your git
+  settings.
+- Safe runs of `run_code` no longer see local sockets that were renamed after they were made.
+
 ## v2.8.0 (2026-12-23)
 
 ### :rocket: Epics and highlights
