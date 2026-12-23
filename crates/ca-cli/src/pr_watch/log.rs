@@ -44,17 +44,23 @@ static QUIET: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\b(?:0|no) (?:error
 
 static NUMBERS: LazyLock<Regex> = LazyLock::new(|| regex(r"[0-9a-fA-F]*[0-9][0-9a-fA-F]*"));
 
-/// A log's lines as a person reads them.
+/// A log's lines as a person reads them, and as the model may: what looks like a secret is hidden in them, whatever
+/// `tools.hideSecrets` says, since nothing of a log is ever written back.
 pub fn lines(raw: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+    let mut read = String::new();
     for line in raw.lines() {
         // A line written over itself (a progress bar) is what was written last.
         let line = line.trim_end_matches('\r');
         let bare = ROUND.replace_all(line, "");
         let last = bare.rsplit('\r').find(|part| !part.trim().is_empty()).unwrap_or("");
         // Two marks that some take for the end of a line, which would begin one without its `| `.
-        let line = visible(last).replace(['\u{2028}', '\u{2029}'], " ");
-        let line = line.trim_end();
+        read.push_str(visible(last).replace(['\u{2028}', '\u{2029}'], " ").trim_end());
+        read.push('\n');
+    }
+    // Once the colours and times are off, which part a key's lines, and before a line is cut within a token.
+    let read = ca_tools::secrets::hide(&read);
+    let mut out: Vec<String> = Vec::new();
+    for line in read.lines() {
         // One empty line stands for several.
         if line.is_empty() && out.last().is_none_or(|l| l.is_empty()) {
             continue;
@@ -141,6 +147,29 @@ pub fn tell(lines: &[String], into: &mut impl Hasher) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_secret_in_a_log_is_hidden_also_where_each_line_has_its_time_and_where_a_long_line_is_cut() {
+        let at = |line: &str| format!("2026-01-02T03:04:05.1234567Z {line}\n");
+        let token = format!("{}{}", "ghp", "_Zk3Qp9Xw7Rt5Bv1Nm8Lc4Hs6Jd2Fg0YaTuE");
+        let body = "MIIEpAIBAAKCAQEA7bq9ZxT3vK1mWn5Rj8Yd2Lh6Pf4Gs0Ua";
+        let raw = [
+            at(&format!("\u{1b}[36mtoken\u{1b}[0m \u{1b}[31m{token}\u{1b}[0m used")),
+            // Its first part alone would be within what is kept of the line.
+            at(&format!("{} {token}", "word ".repeat(56).trim_end())),
+            at(&format!("-----BEGIN RSA {} KEY-----", "PRIVATE")),
+            at(body),
+            at(body),
+            at(&format!("-----END RSA {} KEY-----", "PRIVATE")),
+            at("error: it failed"),
+        ]
+        .concat();
+        let read = lines(&raw);
+        let all = read.join("\n");
+        assert!(!all.contains("Zk3Qp9") && !all.contains("MIIEpAIB"), "{all}");
+        assert!(read.contains(&"token [secret hidden: GitHub token] used".to_string()), "{all}");
+        assert!(all.contains("[secret hidden: private key]") && all.ends_with("\nerror: it failed"), "{all}");
+    }
 
     #[test]
     fn a_line_loses_what_the_forge_put_round_it() {
