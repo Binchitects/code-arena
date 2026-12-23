@@ -671,6 +671,27 @@ async fn the_webs_news_comes_from_the_stream_for_this_chat_only() {
     assert!(rx.try_recv().is_err());
 }
 
+#[tokio::test]
+async fn news_that_comes_as_a_turn_ends_is_told_once_it_has_ended() {
+    let (server, _) = arena().await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let (_id, sync) = sent_session(&server, &store).await;
+    let one = "data: {\"type\":\"chat\",\"id\":\"chat-1\",\"what\":\"messages\"}\n\n";
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/watch"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(one.repeat(2), "text/event-stream"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    sync.holding.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    sync.listen(tx);
+    assert!(tokio::time::timeout(Duration::from_millis(500), rx.recv()).await.is_err(), "not during the turn");
+    sync.holding.store(false, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("news came").expect("open");
+    assert!(rx.try_recv().is_err(), "told once");
+}
+
 /// Arena's append, answered only when the test says: a send still on its way.
 struct Slow(Arc<tokio::sync::Notify>, Arc<Mutex<Vec<Value>>>);
 

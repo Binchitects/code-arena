@@ -3,7 +3,7 @@
 //! which costs Arena nothing when nothing moved.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::ChatSync;
@@ -31,6 +31,7 @@ impl ChatSync {
     }
 
     async fn watch_loop(self: Arc<Self>, news: News) {
+        let owed = Arc::new(AtomicBool::new(false));
         loop {
             if news.is_closed() {
                 return;
@@ -42,8 +43,8 @@ impl ChatSync {
                         match tokio::time::timeout(QUIET, w.next()).await {
                             Ok(Some(Some(e))) if e.kind == "chat" => {
                                 let ours = self.chat_id();
-                                if ours.is_some() && e.id == ours && !self.holding.load(Ordering::Relaxed) {
-                                    let _ = news.send(());
+                                if ours.is_some() && e.id == ours {
+                                    self.tell(&news, &owed);
                                 }
                             }
                             // "watching", or a heartbeat.
@@ -72,6 +73,26 @@ impl ChatSync {
                 }
             }
         }
+    }
+
+    /// Tells of news: at once, or when it comes during a turn, once that turn is over. (The turn takes in what came
+    /// while it worked, but not what comes as it ends, and the stream says each thing once.)
+    fn tell(self: &Arc<Self>, news: &News, owed: &Arc<AtomicBool>) {
+        if !self.holding.load(Ordering::SeqCst) {
+            let _ = news.send(());
+            return;
+        }
+        if owed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (me, news, owed) = (Arc::clone(self), news.clone(), Arc::clone(owed));
+        tokio::spawn(async move {
+            while me.holding.load(Ordering::SeqCst) && !news.is_closed() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            owed.store(false, Ordering::SeqCst);
+            let _ = news.send(());
+        });
     }
 
     /// Whether the web chat moved since the session last had it (asked with the stamp).
