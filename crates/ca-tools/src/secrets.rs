@@ -98,6 +98,11 @@ impl Secrets {
         }
     }
 
+    /// As [`Self::hide`], for changes that are to be read by their lines' numbers.
+    pub fn hide_in_diff(&self, diff: &str) -> String {
+        if self.on() { hide_in_diff(diff) } else { diff.to_string() }
+    }
+
     /// Whether the person is to be told that this file holds a secret: once for each file.
     pub fn tell_of(&self, file: &str) -> bool {
         self.told.lock().is_ok_and(|mut t| t.insert(file.to_string()))
@@ -119,6 +124,44 @@ pub fn hide(text: &str) -> Cow<'_, str> {
 pub fn hide_cut(text: &str) -> Cow<'_, str> {
     let hits = scan(text.as_bytes(), 0, End::Cut).hits;
     if hits.is_empty() { Cow::Borrowed(text) } else { Cow::Owned(replaced(text, &hits)) }
+}
+
+/// As [`hide`], for a diff, or files' changes each under a `=== ` line. Each file's part is read for itself: a key whose
+/// end its lines do not show takes no other file's heading with it. And every line keeps its place, so that a hunk's
+/// numbers still count its lines: one that went with a key is its sign and `…`, and a hunk's own line stays.
+pub fn hide_in_diff(diff: &str) -> String {
+    let heads = |line: &str| line.starts_with("diff --git ") || line.starts_with("=== ");
+    let mut out = String::with_capacity(diff.len());
+    let mut file = |part: &str| {
+        let mut at = 0;
+        for h in scan(part.as_bytes(), 0, End::Whole).hits {
+            out.push_str(part.get(at..h.start).unwrap_or_default());
+            out.push_str(&marker(h.kind));
+            for line in part.get(h.start..h.end).unwrap_or_default().split('\n').skip(1) {
+                out.push('\n');
+                if line.starts_with("@@ ") {
+                    // What follows its numbers is a line of the file.
+                    let end = line[2..].find("@@").map_or(line.len(), |i| i + 4);
+                    out.push_str(&line[..end]);
+                } else {
+                    out.extend(line.chars().next().filter(|c| matches!(c, '+' | '-' | ' ')));
+                    out.push('…');
+                }
+            }
+            at = h.end;
+        }
+        out.push_str(part.get(at..).unwrap_or_default());
+    };
+    let (mut from, mut at) = (0, 0);
+    for line in diff.split_inclusive('\n') {
+        if at > from && heads(line) {
+            file(&diff[from..at]);
+            from = at;
+        }
+        at += line.len();
+    }
+    file(&diff[from..]);
+    out
 }
 
 /// The kind of the first secret in `text`, or none.

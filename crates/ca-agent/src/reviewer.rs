@@ -67,7 +67,7 @@ pub async fn passes_over(
     stopped: impl Fn() -> bool,
 ) -> Result<Review, String> {
     // As a command's output is, before they are cut and marked: a change may bring a key, or take one away.
-    let diff = crew.ctx.secrets.hide(of.diff.to_string());
+    let diff = crew.ctx.secrets.hide_in_diff(of.diff);
     let of = engine::Changes { diff: &diff, ..of };
     let ask = |most| {
         hear(Heard::Given { whole: !engine::cut_diff(of.diff, most).1 });

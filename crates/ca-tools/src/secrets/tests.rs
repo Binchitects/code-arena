@@ -443,3 +443,26 @@ fn a_file_in_another_encoding_that_holds_the_markers_words_keeps_them() {
     let args = serde_json::json!({"path": "w.txt", "content": words});
     assert_eq!(edit_refused("write_file", &args, &ctx), None);
 }
+
+#[test]
+fn a_key_in_a_diff_leaves_every_line_its_number_and_the_next_file_its_heading() {
+    let k = key(3, 5);
+    let added: String = k.iter().map(|l| format!("+{l}\n")).collect();
+    let whole = format!("diff --git a/k.pem b/k.pem\n@@ -0,0 +1,7 @@\n{added}+let x = 1;\n");
+    let hid = hide_in_diff(&whole);
+    assert_eq!(hid.lines().count(), whole.lines().count(), "{hid}");
+    assert!(hid.contains("+[secret hidden: private key]\n+…\n") && hid.ends_with("\n+…\n+let x = 1;\n"), "{hid}");
+    assert!(k.iter().all(|l| !hid.contains(l.as_str())));
+    // A key the hunk shows only the start of, and a long path right after it that could pass for a line of it.
+    let path = format!("src/main/java/{}/Foo", made(30, ANY, 9));
+    for head in [format!("diff --git a/{path} b/{path}"), format!("=== {path} (added)")] {
+        let cut: String = k[..3].iter().map(|l| format!("+{l}\n")).collect();
+        let hid = hide_in_diff(&format!("diff --git a/k.pem b/k.pem\n@@ -0,0 +1,3 @@\n{cut}{head}\n+y\n"));
+        assert!(hid.contains(&format!("\n{head}\n+y\n")) && !hid.contains(&k[1]) && !hid.contains(&k[2]), "{hid}");
+    }
+    // Within one key a hunk's line stays, without the line of the file git writes after its numbers.
+    let two = format!("+{}\n+{}\n@@ -9,2 +9,2 @@ {}\n+{}\n+{}\n", k[0], k[1], k[2], k[3], k[5]);
+    let hid = hide_in_diff(&two);
+    assert_eq!(hid, "+[secret hidden: private key]\n+…\n@@ -9,2 +9,2 @@\n+…\n+…\n");
+    assert_eq!(hide_in_diff("no secret\n=== a\n"), "no secret\n=== a\n");
+}
