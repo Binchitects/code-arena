@@ -69,6 +69,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/pull_review/secrets.rs", "std::env::vars_os()"),
     // Tests only: how long a run that died waits before it is started again, which they do not wait for.
     ("ca-cli/src/keep_going.rs", "std::env::var(\"CODE_ARENA_KEEP_GOING_PAUSE_MS\")"),
+    // Tests only: how long the end of the program waits for the last numbers, on a machine that is busy.
+    ("ca-cli/src/telemetry.rs", "std::env::var(\"CODE_ARENA_TELEMETRY_LAST_MS\")"),
     // A test's own: the stand-in for the service manager goes before the system's.
     ("ca-cli/tests/keep_going.rs", "std::env::var(\"PATH\")"),
     // A schedule's idle condition asks the login manager about the session the person is in.
