@@ -526,10 +526,15 @@ async fn until(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
 
 /// The same, for what a watch comes to while it goes on: when it ends instead, its last words are the failure.
 async fn until_watch(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
+    let seen = std::cell::RefCell::new(Vec::new());
     until(page, |v| {
         let ended = v["type"] == "pr_watch" && v["state"] == "ended";
-        assert!(!ended, "the watch ended: {v:#}");
-        is(v)
+        assert!(!ended, "the watch ended: {v:#}\nafter {:#?}", seen.borrow());
+        let found = is(v);
+        if !found {
+            seen.borrow_mut().push(v.clone());
+        }
+        found
     })
     .await
 }
