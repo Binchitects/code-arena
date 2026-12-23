@@ -161,6 +161,9 @@ fn write_copy(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     if std::fs::metadata(&to).is_ok_and(|m| m.len() == bytes.len() as u64)
         && std::fs::read(&to).is_ok_and(|was| was == bytes)
     {
+        // It may be one an older version did not flush.
+        std::fs::OpenOptions::new().write(true).open(&to)?.sync_all()?;
+        ca_core::durable::sync_dir(dir);
         return Ok(());
     }
     private_folder(dir)?;
@@ -173,7 +176,12 @@ fn write_copy(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         open.mode(0o600);
     }
-    let made = open.open(&temp).and_then(|mut f| f.write_all(bytes)).and_then(|()| std::fs::rename(&temp, &to));
+    // On the disk, its folder too, before the row that names it: it is what a rewind has once the file is written.
+    let made = open
+        .open(&temp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&temp, &to))
+        .map(|()| ca_core::durable::sync_dir(dir));
     if made.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
