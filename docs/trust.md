@@ -218,6 +218,8 @@ What it does not cover:
 - What does not come through a tool's result: your own messages and the files you attach to them, what the model itself
   writes, and the command lines and arguments of its calls. A file read with `read_file` stays in the session as it was
   read, and a program that `run_code` runs can read any file its sandbox lets it.
+- The changes read to write a commit's message or a pull request's text for you: they are given to the model as git
+  shows them. (The changes given to a review are looked through.)
 - Another program you use as the agent has read its own tools' output before it is shown here: only what is shown is hidden.
 - A result recorded before this was there stays as it is in its session.
 - It is no boundary. A program that means to send a secret out does so past it; the sandbox and the network setting are
