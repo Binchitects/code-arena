@@ -156,9 +156,11 @@ schedule says so (`--then success:pr`).
   `schedules/NAME/issues` before the run begins, so a run cut off by a power failure is not made again. To have an
   issue looked at again, run the schedule with its text (`--data`). A schedule removed and added again under its name
   still knows them.
-- **From now on.** A label that was put on before the schedule was added starts nothing.
+- **From now on.** A label that was put on before the schedule was added, or before a change gave it that label to start
+  from, starts nothing.
 - **How many.** One issue at a look, and at most 4 an hour; `--issues-per-hour N` (1 to 60) says otherwise. The others
-  wait. The forge is asked every four minutes at most, and less often while it does not answer.
+  wait. The forge is asked every four minutes at most, and less often while it does not answer. An issue too long to be
+  read (about 1 MB, which only GitLab takes) is passed over.
 - **Conditions.** Where the schedule's conditions (hours, changes, command) do not hold, the issue waits: it is looked at
   again, and `schedule due` says why.
 - **What the run reads.** Your prompt, then the issue's title and text, as text from outside: between marker lines, told

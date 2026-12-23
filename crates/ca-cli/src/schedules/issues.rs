@@ -24,9 +24,9 @@ use serde_json::Value;
 use super::given::Given;
 use super::triggers::Trigger;
 use super::{Overlap, Schedule, Skip};
-use crate::forge::Client;
 use crate::forge::issues::{Issue, here};
 use crate::forge::run::Stop;
+use crate::forge::{Client, Refused};
 
 /// How many issues start a run in an hour, when the person does not say; and the most they may say.
 pub const HOURLY: u32 = 4;
@@ -140,6 +140,28 @@ pub fn follows(s: &Schedule) -> bool {
     s.ext.triggers.iter().any(|t| t.trim_start().starts_with("issue:"))
 }
 
+/// Notes, on what a schedule is to become, from when each of its labels counts: one it did not follow before a change
+/// counts from the change on. Else every issue that ever got it since the schedule was added would start a run.
+pub fn since(ext: &mut super::Ext, was: Option<&Schedule>) {
+    let of = |ext: &super::Ext| -> Vec<String> {
+        let all = super::triggers::parsed(&ext.triggers).into_iter();
+        all.filter_map(|t| if let Trigger::Issue(l) = t { Some(l) } else { None }).collect()
+    };
+    let new = of(ext);
+    ext.issues_since = match was {
+        // All of them count from when it was added.
+        None => BTreeMap::new(),
+        Some(was) => {
+            let had = of(&was.ext);
+            let from = |l: String| {
+                let at = if had.contains(&l) { was.ext.issues_since.get(&l).copied() } else { Some(super::now()) };
+                at.map(|at| (l, at))
+            };
+            new.into_iter().filter_map(from).collect()
+        }
+    };
+}
+
 /// Why a label cannot be one.
 pub fn label(text: &str) -> Result<String, String> {
     let l = text.trim();
@@ -178,6 +200,11 @@ fn write(config: &Path, name: &str, which: &str, v: &impl Serialize) -> anyhow::
     to.sync_all()?;
     drop(to);
     std::fs::rename(&tmp, &f)?;
+    // Its new name too: after a power failure the old list would start its issues again. Windows opens no folder so.
+    #[cfg(unix)]
+    if let Some(folder) = f.parent() {
+        std::fs::File::open(folder)?.sync_all()?;
+    }
     Ok(())
 }
 
@@ -264,45 +291,75 @@ fn asked(
     let ((forge, host), path) = here(&s.folder, &reach.forges)?;
     let (stop, _held) = stoppable();
     let client = Client::find((forge, host.clone()), &reach.path, config, &stop)?;
-    let said = |e: crate::forge::Refused| format!("the issues of {path} could not be read: {e}");
-    let (began, mut checks, mut may) = (Instant::now(), 0, BTreeMap::new());
+    let said = |e: Refused| format!("the issues of {path} could not be read: {e}");
+    let (began, mut checks) = (Instant::now(), 0);
+    let mut may: BTreeMap<String, Result<bool, String>> = BTreeMap::new();
+    // Why the first issue the forge did not answer about starts nothing: the others are looked at all the same, so that
+    // one of them does not hold up the rest for ever.
+    let mut untold: Option<String> = None;
+    let over = |untold: Option<String>| untold.map_or(Ok(None), Err);
+    // No other question would be answered either.
+    let ends = |e: &Refused| matches!(e, Refused::Stopped | Refused::NotSignedIn(_));
     for label in labels(s) {
+        let from = s.ext.issues_since.get(&label).copied().unwrap_or(0).max(s.added);
         for page in 1..=PAGES {
             if began.elapsed() > LONGEST_LOOK {
-                return Ok(None);
+                return over(untold);
             }
             let (mut listed, more) = client.issues(&path, &label, page).map_err(said)?;
             listed.sort_by_key(|i| i.number);
             for issue in listed {
-                let key = format!("{host}/{path}#{}", issue.number);
+                // A remote written in other letters is the same repository.
+                let key = format!("{host}/{path}#{}", issue.number).to_lowercase();
                 // With its label: another label on it may count.
                 let passed = format!("{key} {label}");
                 if done.issues.contains_key(&key) || l.passed.get(&passed) == Some(&issue.updated) {
                     continue;
                 }
                 if checks == CHECKS || began.elapsed() > LONGEST_LOOK {
-                    return Ok(None);
+                    return over(untold);
                 }
                 checks += 1;
-                let by = client.labelled(&path, issue.number, &label).map_err(|e| {
-                    format!("who put the label on #{} could not be told, so it starts nothing: {e}", issue.number)
-                })?;
+                let by = match client.labelled(&path, issue.number, &label) {
+                    Ok(by) => by,
+                    Err(e) => {
+                        let why = format!(
+                            "who put the label on #{} could not be told, so it starts nothing: {e}",
+                            issue.number
+                        );
+                        if ends(&e) {
+                            return Err(why);
+                        }
+                        untold.get_or_insert(why);
+                        continue;
+                    }
+                };
                 let why = match &by {
                     None => Some("it is not known who put the label on".to_string()),
                     // One that was there before the schedule was made starts nothing, as with every other trigger.
-                    Some(by) if by.at < s.added - SLACK => None,
+                    Some(by) if by.at < from - SLACK => None,
                     Some(by) => {
-                        let may = match may.get(&by.name) {
-                            Some(m) => *m,
-                            None => {
-                                let m = client.may_write(&path, by).map_err(|e| {
-                                    format!(
+                        if !may.contains_key(&by.name) {
+                            let m = match client.may_write(&path, by) {
+                                Ok(m) => Ok(m),
+                                Err(e) => {
+                                    let why = format!(
                                         "whether {}, who put the label on #{}, may write to {path} could not be told, so it starts nothing: {e}",
                                         by.name, issue.number
-                                    )
-                                })?;
-                                may.insert(by.name.clone(), m);
-                                m
+                                    );
+                                    if ends(&e) {
+                                        return Err(why);
+                                    }
+                                    Err(why)
+                                }
+                            };
+                            may.insert(by.name.clone(), m);
+                        }
+                        let may = match &may[&by.name] {
+                            Ok(m) => *m,
+                            Err(why) => {
+                                untold.get_or_insert_with(|| why.clone());
+                                continue;
                             }
                         };
                         if may {
@@ -324,7 +381,7 @@ fn asked(
             }
         }
     }
-    Ok(None)
+    over(untold)
 }
 
 /// The run of an issue begins, under the schedule's lock: it is written down as started, so that it never starts again.
@@ -506,6 +563,48 @@ mod tests {
             }
         }
         assert!((4..=8).contains(&asked.len()), "{asked:?}");
+    }
+
+    #[test]
+    fn an_issue_the_forge_does_not_answer_about_holds_up_no_other() {
+        let w = world();
+        w.issues(&[(1, "somebody", LATER), (2, "owner", LATER), (3, "owner", LATER)]);
+        w.gh.fails("/collaborators/somebody/", "gh: Server Error (HTTP 500)");
+        w.gh.fails("/issues/2/events", "gh: Server Error (HTTP 500)");
+        assert_eq!(w.met(T + 700).map(|f| f.issue.number), Some(3));
+    }
+
+    #[test]
+    fn a_label_a_schedule_gets_by_a_change_counts_from_the_change_on() {
+        let mut w = world();
+        let long_ago = super::super::now() - 900_000;
+        (w.s.added, w.s.ext.triggers) = (long_ago, vec!["signal".into()]);
+        let at = |t: i64| chrono::DateTime::from_timestamp(t, 0).expect("a time").to_rfc3339();
+        let change = |was: &Schedule, triggers: &[&str]| {
+            let new = super::super::New {
+                name: "n".into(),
+                prompt: was.prompt.clone(),
+                folder: was.folder.clone(),
+                every: 0,
+                at: None,
+                cron: None,
+                mode: String::new(),
+                model: None,
+                ext: Some(super::super::Ext {
+                    triggers: triggers.iter().map(|t| t.to_string()).collect(),
+                    ..was.ext.clone()
+                }),
+            };
+            super::super::checked(std::slice::from_ref(was), new, true).expect("changed")
+        };
+        w.s = change(&w.s, &["signal", "issue:agent"]);
+        // Changed again since, in something else: from when it counts stays.
+        let since = w.s.ext.issues_since.clone();
+        w.s = change(&w.s, &["issue:agent"]);
+        assert_eq!((w.s.added, &w.s.ext.issues_since), (long_ago, &since));
+        let now = super::super::now();
+        w.issues(&[(1, "owner", &at(long_ago + 5000)), (2, "owner", &at(now + 60))]);
+        assert_eq!(w.met(now + 100).map(|f| f.issue.number), Some(2), "the old one starts nothing");
     }
 
     #[test]

@@ -203,6 +203,9 @@ pub struct Ext {
     /// How many issues start a run in an hour at most (the trigger `issue:LABEL`; 0: [`issues::HOURLY`]).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub issues_per_hour: u32,
+    /// From when a label counts that a change of the schedule gave it ([`issues::since`]).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub issues_since: std::collections::BTreeMap<String, i64>,
     /// Read from a file written with `off: true` for programs from before 2.0: whether it is really off.
     #[serde(default, skip_serializing)]
     pub paused: Option<bool>,
@@ -1041,13 +1044,14 @@ pub fn checked(all: &[Schedule], n: New, editing: bool) -> anyhow::Result<Schedu
         _ => {}
     }
     // A new one has what it was given; a change that gives none keeps what it has (its confirmation too).
-    let ext = match (n.ext, was) {
+    let mut ext = match (n.ext, was) {
         (Some(e), Some(w)) => Ext { confirmed: e.confirmed || (w.ext.confirmed && e.dry_first), ..e },
         (Some(e), None) => e,
         (None, Some(w)) => w.ext.clone(),
         (None, None) => Ext::default(),
     };
     ext.checked()?;
+    issues::since(&mut ext, was);
     follows_itself(all, name, &ext)?;
     Ok(Schedule {
         name: name.to_string(),
