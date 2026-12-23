@@ -117,6 +117,16 @@ pub struct Prepared {
     pub project: crate::projects::Choice,
 }
 
+/// An unanswered listing (no network, the gateway down) takes the list kept from the last answered one, with its
+/// window sizes; an answered one stands, empty too. Whether the kept one was taken.
+fn use_kept_list(listed: &mut Vec<ca_llm::ModelInfo>, answered: bool, kept: Vec<ca_llm::ModelInfo>) -> bool {
+    let take = !answered && !kept.is_empty();
+    if take {
+        *listed = kept;
+    }
+    take
+}
+
 /// Said when Arena's admins turn the person's own providers off.
 pub const NO_PROVIDERS: &str = "Arena's admins do not let Code Arena use other providers (Admin → Settings → Code Arena): only Arena's models are offered.";
 
@@ -1610,6 +1620,11 @@ impl Drop for Hold {
     }
 }
 
+/// Whether this process holds the session.
+pub fn held_here(session: &str) -> bool {
+    HOLDS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(s, _)| s == session)
+}
+
 /// The process is about to end by a signal, where nothing is dropped: it lets go of every session it holds (a store
 /// in use elsewhere at that moment is passed over).
 pub fn let_go_all() {
@@ -2212,11 +2227,17 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
                     }
                 });
             }
+            let listed = told.listed.is_some();
             let mut now = told.fresh();
             // Arena not answering, its kept word on the person's providers holds, and its levels of thinking.
             now.providers = now.providers.or(kept.providers);
             now.thinking = now.thinking.or(kept.thinking);
             now.compact_at = kept.compact_at;
+            if use_kept_list(&mut now.listed, listed, kept.listed) {
+                ui.say(&ui.yellow(
+                    "The models could not be listed now: the list kept from the last time it was answered is used.",
+                ));
+            }
             now
         }
     };
@@ -2705,6 +2726,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     };
     // With Farzan: the session's project, else Arena's models held until one is picked.
     crate::projects::start(&mut prepared, app);
+    crate::chat_backlog::start(&prepared, app);
     // Each tool's own settings (Configure Tools): off, how it asks, what the model is told of it.
     crate::ide_tools::settings::first(&mut prepared, &app.paths, &ws_root);
     fit_tool_set(&mut prepared.agent, &mut prepared.held);

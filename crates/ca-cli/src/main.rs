@@ -7,6 +7,7 @@ mod automation;
 mod bench;
 mod browser_open;
 mod chat;
+mod chat_backlog;
 mod checklist;
 mod commit;
 mod cost;
