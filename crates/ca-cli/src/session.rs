@@ -3208,6 +3208,24 @@ mod tests {
         assert_eq!(names(&agent.tools), before);
     }
 
+    /// What a schedule's run was given is known for a stranger's text when its session is taken up again.
+    #[test]
+    fn a_session_whose_run_was_given_something_holds_text_from_outside_when_it_is_read_again() {
+        let dir = tempfile::tempdir().expect("temp");
+        let alert = dir.path().join("alert.txt");
+        std::fs::write(&alert, "the disk is full").expect("write");
+        let given = crate::schedules::given::data(&alert.to_string_lossy()).expect("read").after("Look at this.");
+        for (asked, outside) in [("Look at this.", false), (given.as_str(), true)] {
+            let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+            let id = store.lock().expect("store").create("/f", "m", "ask").expect("a session");
+            store.lock().expect("store").append(&id, &ca_llm::Message::user(asked), true).expect("kept");
+            let window = ca_agent::Window::new(Some(16_384), None, Some(80), 25);
+            let mut agent = kept_agent("http://127.0.0.1:9", &store, &id, dir.path(), window);
+            read_again(&mut agent, &store.lock().expect("store"), &id).expect("read");
+            assert_eq!(agent.policy.has_outside_text(), outside, "{asked}");
+        }
+    }
+
     /// A rewind, or the web's messages coming in, reads the history again from the store, which keeps no notes.
     #[test]
     fn a_history_read_again_keeps_the_opening_notes_once() {

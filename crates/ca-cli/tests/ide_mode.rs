@@ -246,12 +246,16 @@ async fn a_look_kept_before_the_modes_is_coding_and_a_broken_or_huge_one_is_move
         say(&mut page, json!({"type": "keep_view_state", "state": {"draft": "x"}})).await;
         state(&mut page).await;
         let dir = home.path().join("data").join("ide");
-        let files: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .expect("kept")
-            .map_while(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == "json"))
-            .collect();
+        let kept = || -> Vec<PathBuf> {
+            let all = std::fs::read_dir(&dir).into_iter().flatten().map_while(Result::ok);
+            all.map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect()
+        };
+        // A folder listed while a file in it is replaced may show neither the old one nor the new.
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while kept().is_empty() && std::time::Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let files = kept();
         assert_eq!(files.len(), 1, "{files:?}");
         files[0].clone()
     };
