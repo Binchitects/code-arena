@@ -172,6 +172,8 @@ const NETWORK: &[&str] = &[
     "glab",
     "hub",
     "tea",
+    // Its `review --post` writes on a forge, and any run of it asks a model.
+    "code-arena",
     "svn",
     "aws",
     "gcloud",

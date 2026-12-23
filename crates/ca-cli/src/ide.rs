@@ -786,6 +786,8 @@ fn question_details(v: &mut Value, first: bool, details: Option<&Value>) {
     }
     if note {
         v["note"] = json!(true);
+        let shown = crate::pr_watch::shown(v["text"].as_str().unwrap_or("")).into_owned();
+        v["text"] = json!(shown);
     } else if !first {
         v["taken_in"] = json!(true);
     }
@@ -2158,6 +2160,7 @@ async fn turn(
     };
     if note {
         user["note"] = json!(true);
+        user["text"] = json!(crate::pr_watch::shown(&sent.shown));
     }
     if q.is_none() {
         user["within"] = json!(asked);

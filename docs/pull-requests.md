@@ -72,8 +72,9 @@ an open chat: the terminal, the window, the page and the editor extension.
    as long as it says. An outage is said once and waited out, up to six hours. The checks of one commit are followed for
    a day.
 2. When a check has failed, the agent gets the end of its log and the lines round its errors as the session's next
-   message, up to three logs in about an eighth of the model's window. A log is written by others: it is marked as data,
-   and the memory keeps nothing of that turn by itself. What you write goes first, and so does a goal that is worked on.
+   message, up to three logs in about an eighth of the model's window. A log is written by others: it is marked as
+   [text from outside](trust.md#text-from-outside), so an older "always" may ask once more after it, and the memory keeps
+   nothing of that turn by itself. What you write goes first, and so does a goal that is worked on.
 3. The agent fixes it and runs what shows it is fixed, in the session's mode, so it asks for what it always asks for. Its
    changes are committed on this computer, without those in files that held uncommitted changes of yours. As with
    `/commit`, what you had staged is not staged any more afterwards; nothing of it is lost from the files.
@@ -90,7 +91,7 @@ failure gets the same fix again, on `/pr no`, and on `/pr stop`. Ctrl+C or Stop 
 changed or committed stays on this computer. It is not kept: closing the chat or opening another session ends it.
 
 It never answers a comment. While the fix is made, the agent's own `git push`, and commenting on, changing or merging
-a pull request through `gh` or `glab` (their `api` command too), are refused where they would run unasked. That reads
+a pull request through `gh` or `glab` (their `api` command too) or `code-arena review --post`, are refused where they would run unasked. That reads
 the commands as the other rules do; it is no wall against a script that pushes.
 
 Where nobody can answer (`-p`, a schedule) nothing is waited for: it says that it needs an open chat and ends with exit
