@@ -714,6 +714,7 @@ pub fn safe_code(agent: &mut Agent, app: &App) {
         (u64::try_from(s.integer(set)).unwrap_or(1).max(1).saturating_mul(unit)).min(most)
     };
     let mib = 1024 * 1024;
+    agent.ctx.secrets.set(s.bool(&schema::HIDE_SECRETS));
     agent.safe_code.default.store(s.bool(&schema::CODE_SAFE), std::sync::atomic::Ordering::Relaxed);
     let limits = ca_pty::contain::Limits {
         memory: at_most(&schema::CODE_MEMORY_MB, mib, d.memory),

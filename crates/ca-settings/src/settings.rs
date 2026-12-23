@@ -542,6 +542,16 @@ mod tests {
     }
 
     #[test]
+    fn a_project_cannot_have_secrets_shown_and_the_person_can() {
+        let (_d, u, p) = files("{}", r#"{"tools.hideSecrets": false}"#);
+        let s = Settings::load(&u, Some(&p), Env::default());
+        assert!(s.bool(&schema::HIDE_SECRETS), "it is on, and a project's file does not turn it off");
+        assert!(s.problems.iter().any(|p| p.key == "tools.hideSecrets"), "{:?}", s.problems);
+        let (_d, u, p) = files(r#"{"tools.hideSecrets": false}"#, "{}");
+        assert!(!Settings::load(&u, Some(&p), Env::default()).bool(&schema::HIDE_SECRETS));
+    }
+
+    #[test]
     fn a_project_only_denies() {
         let (_d, u, p) = files(
             r#"{"permissions": {"allow": ["run_shell(npm test*)"], "deny": []}}"#,
