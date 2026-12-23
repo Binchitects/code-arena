@@ -13,6 +13,7 @@
 //! The file is read once (the first time the folder's look is asked for) and held here: `state` reads it from
 //! memory, and every keep is written through, off the driver's loop ([`write_kept`]).
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -201,7 +202,21 @@ fn write_soon(kept: &Kept, file: &Path, text: String, why: &'static str) {
 /// cut mid-write leaves the one before. The temporary file is this process's own: two IDEs under one data folder never
 /// write the same one.
 pub fn replace(file: &Path, text: &str) -> Result<(), String> {
-    ca_core::durable::write_private(file, text.as_bytes()).map_err(|e| e.to_string())
+    let dir = file.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = file.with_extension(format!("json.{}.tmp", std::process::id()));
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(text.as_bytes())?;
+        // A pipe in its place (a test's slow disk) holds nothing to flush.
+        if f.metadata()?.is_file() {
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp, file)
+    });
+    written.map(|()| ca_core::durable::sync_dir(dir)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
 }
 
 /// The folder's look in hand, read from its file the first time (or when the folder is another). `f` is given the

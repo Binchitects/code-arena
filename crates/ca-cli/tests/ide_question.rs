@@ -191,6 +191,8 @@ async fn a_question_is_asked_of_every_face_told_to_one_that_comes_and_the_first_
     assert!(shown.iter().any(|v| v["type"] == "state" && v["running"] == true));
 
     // The second answers first: both are told, and the first's late answer changes nothing.
+    // The person takes a moment, far longer than the call's own work (each result is flushed to the disk).
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     say(
         &mut two,
         json!({"type": "question_answer", "id": q["id"], "answers": [{"picked": ["Postgres"], "text": "14 or later"}]}),
