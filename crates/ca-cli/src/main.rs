@@ -26,6 +26,7 @@ mod ide_automation;
 mod ide_backlog;
 mod ide_banners;
 mod ide_browser;
+mod ide_catalogue;
 mod ide_chat;
 mod ide_complete;
 mod ide_dap;

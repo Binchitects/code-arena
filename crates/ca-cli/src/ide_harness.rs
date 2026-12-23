@@ -21,7 +21,8 @@
 //!   (only then do its MCP servers start); `project`: enabled by the project alone; `servers`: `[{name, run}]`, what
 //!   each would run (`plugins::listed`). A plugin in force also says `trust` (`"trusted"`, `"never"` or `"changed"`:
 //!   whether its folder is as the person trusted it, which its hooks and servers need to run) and `hash` (the
-//!   SHA-256 of its whole folder now, the one trusting it keeps); `plugin_set{on: true}` trusts it as it is.
+//!   SHA-256 of its whole folder now, the one trusting it keeps); `plugin_set{on: true}` trusts it as it is. One from a
+//!   catalogue says `from: {catalogue, address, commit}` and `newer` (`ide_catalogue`).
 //! - `plugin_set{name, on}`, `plugin_install{source}` (a folder or a git URL), `plugin_remove{name}` [T]: a
 //!   `notice`, then `plugins` again. The work runs off the driver's loop (a clone may take a while).
 //! - `output_styles{key?}` [T]: `output_styles{items: [{name, description, from}], current}`.
@@ -306,7 +307,7 @@ fn yours(user: &Path) -> Vec<String> {
 }
 
 /// The `plugins` reply, read from the plugins' folders and the settings files now.
-fn plugins_reply(sh: &Shared) -> Value {
+pub(crate) fn plugins_reply(sh: &Shared) -> Value {
     let (user, project) = files(&sh.paths, sh.workspace.root());
     let now = sh.settings.again(&user, Some(&project)).strings(&ca_settings::schema::PLUGINS);
     let items = crate::plugins::listed(&sh.paths.data, &now, &yours(&user), &persons_agents(sh));
