@@ -648,6 +648,9 @@ impl Agent {
             None if self.by_itself => "",
             None => text,
         };
+        if !from.is_empty() {
+            self.policy.person_is_here();
+        }
         // Skills the person typed `/NAME` for that run in a sub-agent: the turn begins with those calls. Where it
         // cannot make them (an app's turn, a run whose tools or rules leave the skill tool out) their instructions
         // are in the message, put there before its `@files` are looked for, and kept as any skill's are.
@@ -3103,6 +3106,11 @@ impl Agent {
         };
         let laya_asks = decision == Decision::Run && risk.is_some_and(|r| r.asks());
         let decision = policy::weigh(decision, risk.as_ref());
+        // An "always" from before text of strangers came in asks once more, for what could carry something out.
+        let again = decision == Decision::Run
+            && permission != Some("allow")
+            && self.policy.asks_again(said.name, kind, said.subject);
+        let decision = if again { Decision::Ask } else { decision };
         match decision {
             Decision::Run => Ok(()),
             Decision::Refuse(why) => Err(why),
@@ -3120,6 +3128,8 @@ impl Agent {
                     format!("Run this command as root?{outside}")
                 } else if root {
                     format!("Allow {} to run this as root?", said.name)
+                } else if again {
+                    format!("{} {}", policy::title(said.name, kind), policy::outside::WHY)
                 } else {
                     policy::title(said.name, kind)
                 };
@@ -3140,7 +3150,7 @@ impl Agent {
                     Decision::Refuse(why) => Some(why),
                     _ => None,
                 };
-                let answer = Self::ask_while(
+                let asking = Self::ask_while(
                     &self.policy,
                     self.hooks.clone(),
                     self.approver.clone(),
@@ -3148,8 +3158,12 @@ impl Agent {
                     &withdrawn,
                     changes,
                     refuses,
-                )
-                .await?;
+                );
+                let answer = self.policy.within(again, policy::outside::WAIT, &withdrawn, asking).await?;
+                // Nobody can be asked in this run: what was said "always" to holds, as before.
+                if answer.is_none() && again {
+                    return Ok(());
+                }
                 if answer.is_none() {
                     self.note_refused(said.name, said.subject, &title);
                 }
@@ -3289,7 +3303,7 @@ impl Agent {
             .run(
                 "PostToolUse",
                 name,
-                serde_json::json!({"tool_name": name, "tool_input": args, "tool_response": {"output": o.text, "is_error": o.is_error}}),
+                serde_json::json!({"tool_name": name, "tool_input": args, "tool_response": {"output": ca_tools::untrusted::bare(&o.text), "is_error": o.is_error}}),
             )
             .await;
         for n in &said.notes {
@@ -3566,6 +3580,9 @@ impl Agent {
     /// whole, and the view is of the whole, with the lines it leaves out that look like errors. The size is the
     /// tool's own: a hook's `words`, then `note`, follow what it gives.
     fn push_result(&mut self, call: &ToolCall, o: Output, words: &str, note: Option<String>) {
+        if ca_tools::untrusted::is_marked(&o.text) {
+            self.policy.outside_text();
+        }
         let most = self.ctx.result_chars;
         let full = o.whole.as_deref().unwrap_or(&o.text);
         let over = full.chars().count() > most;

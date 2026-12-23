@@ -52,6 +52,11 @@ impl Reach {
         self.too_deep
     }
 
+    /// Each command, as it is written and as the program it comes to.
+    pub(super) fn commands(&self) -> &[String] {
+        &self.commands
+    }
+
     /// Whether a deny rule's pattern names one of the commands. The program is compared in lower case too, as some
     /// systems and shells find it in any case.
     pub(super) fn refused_by(&self, pattern: &str) -> bool {
@@ -719,7 +724,7 @@ const RUN_BY_SUBCOMMAND: &[(&str, &[&str])] = &[
 
 /// Programs that only read, whatever options they are given: with an option first, "always" is for it still. Any
 /// other's first option says nothing of what follows (`git -C a …`, `python -m …`, `make -C a …`).
-const ONLY_READ: &[&str] = &[
+pub(super) const ONLY_READ: &[&str] = &[
     "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "du", "df", "ps", "pwd", "echo", "stat", "uname",
     "which", "diff",
 ];

@@ -2,12 +2,12 @@
 //! "always" to in this session.
 
 use std::cell::OnceCell;
-use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 
 use ca_tools::Kind;
 use serde_json::Value;
 
+pub(crate) mod outside;
 mod reach;
 mod words;
 
@@ -1370,7 +1370,7 @@ pub struct Policy {
     pub rules: Rules,
     /// What was said "always" to, one set for the session: its copies (the crew, each sub-agent at work, a loop's
     /// run) share it, so what is said in one holds in all at once. The mode and `contained` stay each copy's own.
-    always: Arc<RwLock<HashSet<String>>>,
+    always: Arc<RwLock<outside::Always>>,
     pub laya: Option<Laya>,
     /// How each tool's calls ask, as the person set it in Configure Tools: "ask" asks every call in every mode,
     /// "allow" runs a call that changes something unasked (Laya still makes a risky command ask).
@@ -1536,6 +1536,11 @@ impl Policy {
     }
 
     pub fn decide(&self, tool: &str, kind: Kind, subject: &str) -> Decision {
+        self.decide_with(tool, kind, subject, true)
+    }
+
+    /// [`Policy::decide`], or what it would say had the person said no "always" (`always`: false).
+    fn decide_with(&self, tool: &str, kind: Kind, subject: &str, always: bool) -> Decision {
         // Before every rule, mode and "always": a tool outside the run's tool list is never called.
         if let Some(list) = &self.only_tools
             && !tool_listed(list, tool)
@@ -1587,16 +1592,15 @@ impl Policy {
         if self.secret_read(tool, subject) && mode != Mode::Yolo {
             let said = self.approvals.get(tool) == Some(&crate::tool_settings::Approval::Allow)
                 || self.rules.allow.iter().any(|r| r.matches_all(tool, subject))
-                || self
-                    .always_key(tool, kind, subject)
-                    .is_some_and(|k| self.always.read().is_ok_and(|a| a.contains(&k)));
+                || self.always_key(tool, kind, subject).is_some_and(|k| self.always.read().is_ok_and(|a| a.holds(&k)));
             return if said { Decision::Run } else { Decision::Ask };
         }
         if kind == Kind::Read || mode == Mode::Yolo {
             return Decision::Run;
         }
         if self.rules.allow.iter().any(|r| r.matches_all(tool, subject))
-            || self.always_key(tool, kind, subject).is_some_and(|k| self.always.read().is_ok_and(|a| a.contains(&k)))
+            || (always
+                && self.always_key(tool, kind, subject).is_some_and(|k| self.always.read().is_ok_and(|a| a.holds(&k))))
         {
             return Decision::Run;
         }
@@ -1614,7 +1618,7 @@ impl Policy {
         if let Some(k) = self.always_key(tool, kind, subject)
             && let Ok(mut a) = self.always.write()
         {
-            a.insert(k);
+            a.say(k);
         }
     }
 
