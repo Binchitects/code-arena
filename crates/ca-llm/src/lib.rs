@@ -5,6 +5,7 @@ mod gateway;
 mod known;
 pub mod limits;
 pub mod metrics;
+pub mod money;
 pub mod overflow;
 pub mod pictures;
 pub mod providers;
