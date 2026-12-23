@@ -248,16 +248,19 @@ pub(crate) async fn finish(
         // stdout and stderr together, in the order they come (as a terminal shows them, near enough). Kept outside
         // the time limit's future, so a command stopped at its limit still gives what it wrote.
         let mut captured = Captured::default();
+        // Its secrets are hidden before any of it is kept or cut, each pipe's by itself: one that comes in two pieces
+        // is one, whatever the other pipe says between them.
+        let (mut hide_a, mut hide_b) = (ctx.secrets.stream(), ctx.secrets.stream());
         let read_all = async {
             let (mut a, mut b) = (vec![0u8; 8192], vec![0u8; 8192]);
             let (mut a_open, mut b_open) = (out.is_some(), err.is_some());
             while a_open || b_open {
                 tokio::select! {
                     n = async { match out.as_mut() { Some(o) => o.read(&mut a).await, None => Ok(0) } }, if a_open => {
-                        match n { Ok(0) | Err(_) => a_open = false, Ok(n) => captured.push(&a[..n]) }
+                        match n { Ok(0) | Err(_) => a_open = false, Ok(n) => captured.push(&hide_a.push(&a[..n])) }
                     }
                     n = async { match err.as_mut() { Some(e) => e.read(&mut b).await, None => Ok(0) } }, if b_open => {
-                        match n { Ok(0) | Err(_) => b_open = false, Ok(n) => captured.push(&b[..n]) }
+                        match n { Ok(0) | Err(_) => b_open = false, Ok(n) => captured.push(&hide_b.push(&b[..n])) }
                     }
                 }
             }
@@ -277,6 +280,8 @@ pub(crate) async fn finish(
                 (None, true)
             }
         };
+        captured.push(&hide_a.finish(timed_out));
+        captured.push(&hide_b.finish(timed_out));
         let mut text = captured.text();
         // What was fed in never reaches the model, whatever the command made of it (a line break past it aside).
         if let Some(fed) = feed.map(String::from_utf8_lossy) {
@@ -350,6 +355,7 @@ async fn start_job(command: &str, background: bool, ctx: &Context) -> Output {
     let (shell, mut flags) = shell_for(ctx.shell.as_deref());
     flags.push(command.to_string());
     let (program, args) = ctx.command(&shell, &flags);
+    jobs.hide_with(&ctx.secrets);
     let id = match jobs.start(command, &program, &args, ctx.workspace.cwd(), HIDDEN_VARS, background, &ctx.owner) {
         Ok(id) => id,
         Err(e) => return Output::error(format!("{shell} could not start: {e}")),
@@ -726,5 +732,39 @@ mod tests {
     fn signals_are_named() {
         assert_eq!(signal_words(137), Some("killed (SIGKILL), often for running out of memory"));
         assert_eq!(signal_words(1), None);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod secret_tests {
+    use super::*;
+
+    const TOKEN: [&str; 2] = ["ghp_R7tQ2mZx", "9KpL4vNc8WsB1dYf6HgJ3uTa5EoI"];
+
+    #[tokio::test]
+    async fn a_secret_in_a_commands_output_is_hidden_in_what_is_shown_and_in_what_is_kept_whole() {
+        let (_d, ctx) = crate::testing::context();
+        let [a, b] = TOKEN;
+        // Past what is shown and past what is kept: the token lies where the start ends, in both.
+        for fill in [SHOWN / 2 - 40, HEAD_BYTES - 14] {
+            let script = format!(
+                "head -c {fill} /dev/zero | tr '\\0' '.'; echo ' {a}''{b}'; head -c 600000 /dev/zero | tr '\\0' '.'"
+            );
+            let o = RunShell.run(json!({"command": script}), &ctx).await;
+            let whole = o.whole.expect("kept whole");
+            assert!(!o.text.contains(&a[4..]) && !o.text.contains(b));
+            assert!(whole.contains("[secret ") && !whole.contains(&a[4..]) && !whole.contains(b));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_stopped_within_a_secret_shows_nothing_of_it() {
+        let (_d, ctx) = crate::testing::context();
+        let [a, _] = TOKEN;
+        let o = RunShell.run(json!({"command": format!("printf 'x {a}'; sleep 30"), "timeout": 1}), &ctx).await;
+        assert!(o.text.contains("x [secret hidden: GitHub token]") && !o.text.contains(a), "{}", o.text);
+        ctx.secrets.set(false);
+        let o = RunShell.run(json!({"command": format!("printf 'x {a}'")}), &ctx).await;
+        assert!(o.text.contains(a), "{}", o.text);
     }
 }

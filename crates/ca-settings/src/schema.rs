@@ -761,6 +761,16 @@ pub static SANDBOX_WRITABLE: Setting = Setting {
     section: "Sandbox",
 };
 
+pub static HIDE_SECRETS: Setting = Setting {
+    key: "tools.hideSecrets",
+    kind: Kind::Bool,
+    default: "true",
+    description: "Private keys and tokens of a known shape in what commands, searches, servers, web pages and run_code give are replaced by a short marker before the model reads it or the session keeps it. A file read with read_file is never altered: you are told when it holds one.",
+    scope: Scope::User,
+    env: None,
+    section: "Tools",
+};
+
 pub static CODE_SAFE: Setting = Setting {
     key: "tools.codeSafe",
     kind: Kind::Bool,
@@ -986,6 +996,7 @@ pub static ALL: &[&Setting] = &[
     &SANDBOX,
     &SANDBOX_NETWORK,
     &SANDBOX_WRITABLE,
+    &HIDE_SECRETS,
     &CODE_SAFE,
     &CODE_MEMORY_MB,
     &CODE_CPU_SECONDS,

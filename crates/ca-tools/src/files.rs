@@ -46,6 +46,15 @@ fn read_text(path: &Path, shown: &str) -> Result<(String, Encoding), Output> {
         .map_err(|_| Output::error(format!("{shown} is not text (binary, or not UTF-8, UTF-16 or UTF-32)")))
 }
 
+/// What a text file holds now; none for one that is not there, is no regular file (a pipe would never end) or is too
+/// big to load.
+pub(crate) fn text_now(path: &Path) -> Option<String> {
+    if too_big_to_load(path, "").is_some() {
+        return None;
+    }
+    read_text(path, "").ok().map(|(t, _)| t)
+}
+
 /// Windows' sharing and lock violations (ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION): another program (an editor,
 /// a build, a virus scan, the indexer) holds the file open without sharing it.
 pub(crate) fn held_open(e: &std::io::Error) -> bool {
@@ -474,6 +483,9 @@ impl Tool for WriteFile {
             (Ok(p), Ok(c)) => (p.to_string(), c.to_string()),
             (Err(o), _) | (_, Err(o)) => return o,
         };
+        if let Some(why) = crate::secrets::edit_refused("write_file", &args, ctx) {
+            return Output::error(why);
+        }
         let real = match ctx.workspace.resolve(&shown) {
             Ok(p) => p,
             Err(e) => return Output::error(e.to_string()),
@@ -664,6 +676,9 @@ impl Tool for EditFile {
             Ok(p) => p,
             Err(o) => return o,
         };
+        if let Some(why) = crate::secrets::edit_refused("edit_file", &args, ctx) {
+            return Output::error(why);
+        }
         let all = arg_bool(&args, "replace_all");
         if all && listed {
             return Output::error("replace_all goes with old_string, not with edits");

@@ -319,6 +319,7 @@ fn worker_ctx(session: &Context, tree: &Path) -> std::io::Result<Context> {
     ctx.root_password = session.root_password.clone();
     // Its worktree is another folder: the backlog stays the session's.
     ctx.backlog = session.backlog.clone();
+    ctx.secrets = session.secrets.clone();
     Ok(ctx)
 }
 
