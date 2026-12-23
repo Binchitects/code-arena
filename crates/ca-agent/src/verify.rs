@@ -309,7 +309,11 @@ pub struct Failed {
 /// The lines of an output that name what failed; its last few where none does.
 pub fn failing_lines(output: &str) -> Vec<String> {
     let lines = || output.lines().skip(1);
-    let found = ca_tools::text::command_error_lines(lines(), FAILING_LINES, FAILING_CHARS);
+    let found: Vec<String> = ca_tools::text::command_error_lines(lines(), 1, FAILING_CHARS)
+        .iter()
+        .take(FAILING_LINES)
+        .map(|l| ca_tools::text::without_number(l).to_string())
+        .collect();
     if !found.is_empty() {
         return found;
     }
@@ -492,7 +496,7 @@ impl Tracker {
     pub fn still_fails(&mut self) -> Option<String> {
         let f = self.failed.as_ref().filter(|_| !self.said && !self.written.is_empty())?;
         self.said = true;
-        let first = f.lines.first().map(|l| format!(": {}", ca_tools::text::without_number(l))).unwrap_or_default();
+        let first = f.lines.first().map(|l| format!(": {}", l.trim())).unwrap_or_default();
         Some(if self.edited_since {
             format!("`{}` failed and was not run again after the last change{first}", f.command)
         } else {
@@ -644,6 +648,8 @@ mod tests {
         assert_eq!(note(&mut t), None);
         assert_eq!(t.still_fails().as_deref(), Some("The turn ends with `cargo test` failing: test a ... FAILED"));
         assert_eq!(t.still_fails(), None, "said once");
+        let many = format!("Exit code 1\n{}", "test a ... FAILED\n".repeat(20));
+        assert_eq!(failing_lines(&many), vec!["test a ... FAILED"; FAILING_LINES], "without their numbers");
         // Passed since: nothing to say.
         let mut t = after(&[wrote(&["/p/a.rs"]), bad.clone(), wrote(&["/p/a.rs"]), sh("cargo test", 0)]);
         assert_eq!((note(&mut t), t.still_fails()), (None, None));

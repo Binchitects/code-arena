@@ -247,6 +247,13 @@ fn last_note(req: &serde_json::Value) -> String {
     req["messages"].as_array().expect("m").last().expect("last")["content"].as_str().unwrap_or_default().to_string()
 }
 
+/// What the last call before a request gave.
+fn last_result(req: &serde_json::Value) -> String {
+    let all = req["messages"].as_array().expect("m");
+    let last = all.iter().rev().find(|m| m["role"] == "tool").expect("a result");
+    last["content"].as_str().unwrap_or_default().to_string()
+}
+
 fn write_as(n: usize, op: &str) -> String {
     call(n, "write_file", json!({"path": "calc.py", "content": format!("def add(a, b):\n    return a {op} b\n")}))
 }
@@ -314,9 +321,10 @@ async fn a_fix_is_shown_by_the_steps_own_command_before_and_after_it() {
     assert_eq!(out.steps, 9);
     let reqs = main_requests(&seen);
     const ASKS: &str = "check whether the test itself is wrong";
-    assert!(!last_note(&reqs[3]).contains(ASKS), "nothing was changed yet: {}", last_note(&reqs[3]));
-    assert!(last_note(&reqs[5]).contains(ASKS), "{}", last_note(&reqs[5]));
-    assert!(!last_note(&reqs[7]).contains("Code Arena"), "{}", last_note(&reqs[7]));
+    let gave = |n: usize| last_result(&reqs[n]);
+    assert!(gave(3).contains("FAILED") && !gave(3).contains(ASKS), "nothing was changed yet: {}", gave(3));
+    assert!(gave(5).contains(ASKS), "{}", gave(5));
+    assert!(gave(7).contains("ok") && !gave(7).contains("Code Arena"), "{}", gave(7));
     let shown = "Step 1 of the plan, reproduce: ./gradlew test (failed before, passes now).";
     assert!(told.0.iter().any(|t| t == shown), "{:?}", told.0);
 }

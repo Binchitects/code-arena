@@ -243,7 +243,7 @@ fn reports_pass(line: &str) -> bool {
 /// A line of [`command_error_lines`] without its number, for a sentence.
 pub fn without_number(line: &str) -> &str {
     match line.split_once(": ") {
-        Some((n, rest)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => rest.trim(),
+        Some((n, rest)) if n.trim_start().parse::<usize>().is_ok() => rest.trim(),
         _ => line.trim(),
     }
 }
