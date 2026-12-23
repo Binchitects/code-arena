@@ -306,7 +306,7 @@ impl Texts<'_> {
                 self.reads.also_showed(self.real, self.tag, vec![(f, t)]);
             }
             place = At { from: f, to: t, insert: at.insert };
-        } else if self.since.is_none() && was.first().is_some() && self.now_at((1, 1)) != Some((1, 1)) {
+        } else if self.since.is_none() && !was.is_empty() && self.now_at((1, 1)) != Some((1, 1)) {
             let show = Some(Show { lines: (1, 1), first: None });
             return Err(Refusal { why: format!("{which}the start of {shown} changed since tag {tag}"), show });
         }
