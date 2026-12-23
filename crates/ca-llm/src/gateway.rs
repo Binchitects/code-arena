@@ -665,7 +665,8 @@ impl Gateway {
         chain.retain(|m| {
             let priced = self.meter.has_price(m);
             if !priced && let Some(said) = self.meter.passed_over(m) {
-                sink.notice(&said);
+                // A request on the side shows nothing: it is said once its turn is kept.
+                if sink.keeps() { sink.notice(&said) } else { self.meter.say_later(said) }
             }
             priced
         });
@@ -1082,6 +1083,7 @@ impl Gateway {
                     break;
                 }
                 Some(Err(e)) => {
+                    open.broke_off();
                     return Err(Attempt::retry(format!("the stream broke before it began ({})", ca_net::explain(&e))));
                 }
             };
@@ -1091,9 +1093,10 @@ impl Gateway {
                     Some(a) => answer.take_anthropic(a, &data, sink),
                     None => answer.take(&data, sink),
                 };
-                open.written = answer.text.len()
-                    + answer.reasoning.len()
+                // A stream of the other kind keeps its calls apart until it ends.
+                let calls = anth.as_ref().map_or(0, AnthropicStream::written)
                     + answer.calls.iter().map(|c| c.arguments.len()).sum::<usize>();
+                open.wrote(&answer.text, &answer.reasoning, calls);
                 if answer.reasoning.len() > thought_before {
                     let now = std::time::Instant::now();
                     think = Some((think.map_or(now, |(s, _)| s), now));
@@ -1107,7 +1110,12 @@ impl Gateway {
                     // An overload or a server's failure said in the stream, or an event garbled, before any of the
                     // answer: tried again as a failed request is. After some of it, it ends the request as a failure
                     // that time may cure ([`LlmError::Away`]): a run that goes on asks again.
-                    Err(LlmError::Away(m)) if !shown => return Err(Attempt::retry(m)),
+                    Err(LlmError::Away(m)) if !shown => {
+                        if open.written > 0 {
+                            open.broke_off();
+                        }
+                        return Err(Attempt::retry(m));
+                    }
                     Err(e) => return Err(Attempt::Fail(e)),
                 }
                 // Anthropic's tool call counts for the time alone: a stream broken inside one is still tried again.
@@ -3398,6 +3406,61 @@ mod tests {
         assert!(matches!(&e, LlmError::Unpriced(m) if m == "routed"), "{e}");
         let alone = Request { model: "alone".into(), ..Default::default() };
         assert!(matches!(g.complete(&alone, &mut Quiet).await, Err(LlmError::Unpriced(m)) if m == "alone"));
+    }
+
+    #[tokio::test]
+    async fn a_model_a_request_on_the_side_passes_over_for_its_price_is_kept_to_be_said() {
+        let server = MockServer::start().await;
+        answers(&server, "own", said("mine"), 2).await;
+        let g = limited(&server, &["own"]);
+        let ask = Request { model: "routed".into(), routed_from: Some("own".into()), ..Default::default() };
+        for _ in 0..2 {
+            g.complete(&ask, &mut Quiet).await.expect("its own");
+        }
+        let unsaid = g.meter.take_unsaid();
+        assert!(unsaid.len() == 1 && unsaid[0].starts_with("routed has no price"), "{unsaid:?}");
+        assert!(g.meter.take_unsaid().is_empty());
+    }
+
+    /// A server that takes each request, begins an event stream, sends `piece` and hangs up in the middle of it.
+    async fn breaks_after(piece: &'static str, times: usize) -> String {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bound");
+        let at = format!("http://{}", listener.local_addr().expect("address"));
+        tokio::spawn(async move {
+            for _ in 0..times {
+                let (mut s, _) = listener.accept().await.expect("asked");
+                let mut got = Vec::new();
+                let mut buf = [0u8; 4096];
+                // The whole request is read first: a socket closed with bytes unread would reset the answer too.
+                loop {
+                    let n = s.read(&mut buf).await.expect("read");
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got).to_ascii_lowercase();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                    let len = head.split("content-length: ").nth(1).and_then(|l| l.split("\r\n").next()?.parse().ok());
+                    if n == 0 || body.len() >= len.unwrap_or(0) {
+                        break;
+                    }
+                }
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 100000\r\n\r\n";
+                s.write_all(format!("{head}{piece}").as_bytes()).await.expect("sent");
+                s.shutdown().await.ok();
+            }
+        });
+        at
+    }
+
+    #[tokio::test]
+    async fn a_request_whose_stream_broke_before_it_was_shown_is_paid_for_at_each_try() {
+        let server = MockServer::start().await;
+        let mut g = limited(&server, &["m"]);
+        g.base = breaks_after(": ping\n\n", 20).await;
+        g.retries = 2;
+        let ask = Request { model: "m".into(), messages: vec![Message::user("x".repeat(3500))], ..Default::default() };
+        g.complete(&ask, &mut Quiet).await.expect_err("it never answers");
+        let total = g.meter.total();
+        assert_eq!((total.priced, total.approx, total.money.to_string().as_str()), (3, true, "0.003"));
     }
 
     #[tokio::test]

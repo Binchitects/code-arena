@@ -70,8 +70,9 @@ impl Money {
         self.to_string().parse().unwrap_or(0.0)
     }
 
+    /// Never more than an amount can be read as: what is kept must be read again, whatever a provider said it counted.
     pub fn plus(self, other: Money) -> Money {
-        Money(self.0.saturating_add(other.0))
+        Money(self.0.saturating_add(other.0).min(MOST))
     }
 
     pub fn less(self, other: Money) -> Money {
@@ -159,7 +160,8 @@ impl Price {
         Money(
             part(u.prompt - cached, self.input)
                 .saturating_add(part(cached, self.cached))
-                .saturating_add(part(u.completion, self.output)),
+                .saturating_add(part(u.completion, self.output))
+                .min(MOST),
         )
     }
 }
@@ -193,7 +195,9 @@ impl Prices {
                 ("models", Value::Object(models)) => {
                     for (name, v) in models {
                         match price(v) {
-                            _ if name.trim_end_matches('*').contains('*') || name.trim().is_empty() => {
+                            _ if name.trim().is_empty()
+                                || name.trim().strip_suffix('*').unwrap_or(name).contains('*') =>
+                            {
                                 wrong.push(format!(
                                     "models.prices.models: \"{name}\" is a model's name, with a * at its end alone"
                                 ))
@@ -275,6 +279,15 @@ impl Spent {
         self.priced += 1;
     }
 
+    /// What was spent after it, added.
+    pub fn and(mut self, later: Spent) -> Spent {
+        self.money = self.money.plus(later.money);
+        self.approx |= later.approx;
+        self.unpriced.extend(later.unpriced);
+        self.priced += later.priced;
+        self
+    }
+
     /// The amount, where every request's model had a price: a sum that leaves some out would say too little.
     pub fn known(&self) -> Option<Money> {
         (self.priced > 0 && self.unpriced.is_empty()).then_some(self.money)
@@ -317,6 +330,10 @@ struct State {
     run: Purse,
     /// The goal's: what its budget has left as its turn begins, and what was spent since that was last taken.
     goal: Purse,
+    /// No goal is worked on: what is asked is not a goal's.
+    goal_rests: bool,
+    /// What is still to be said of models passed over, where the request that did it shows nothing.
+    unsaid: Vec<String>,
     /// The models the person was told are not used under the limit.
     told: BTreeSet<String>,
 }
@@ -360,7 +377,17 @@ impl Meter {
 
     /// What the goal worked on has left to spend (none: no limit), as its turn begins.
     pub fn limit_goal(&self, left: Option<Money>) {
-        self.state().goal = Purse { limit: left, ..Purse::default() };
+        let mut s = self.state();
+        s.goal = Purse { limit: left, ..Purse::default() };
+        s.goal_rests = false;
+    }
+
+    /// No goal is worked on any more: nothing limits it, and what is asked until the next turn is not put on a goal
+    /// the person takes up again.
+    pub fn rest_goal(&self) {
+        let mut s = self.state();
+        s.goal = Purse::default();
+        s.goal_rests = true;
     }
 
     /// What was spent since the goal's was last taken, and whether some of it is an estimate; its limit holds on
@@ -409,6 +436,16 @@ impl Meter {
             .then(|| format!("{model} has no price in models.prices: it is not used while there is a cost limit."))
     }
 
+    /// Kept to be said once the person can read it: a request on the side shows nothing.
+    pub(crate) fn say_later(&self, said: String) {
+        self.state().unsaid.push(said);
+    }
+
+    /// What [`Meter::passed_over`] had to say and no request showed.
+    pub fn take_unsaid(&self) -> Vec<String> {
+        std::mem::take(&mut self.state().unsaid)
+    }
+
     fn charge(&self, model: &str, usage: &Usage, approx: bool) {
         let mut held = self.state();
         let s = &mut *held;
@@ -417,7 +454,7 @@ impl Meter {
                 let money = p.of(usage);
                 s.total.add(money, approx);
                 s.turn.add(money, approx);
-                for purse in [&mut s.run, &mut s.goal] {
+                for purse in [Some(&mut s.run), (!s.goal_rests).then_some(&mut s.goal)].into_iter().flatten() {
                     purse.spent = purse.spent.plus(money);
                     purse.approx |= approx;
                 }
@@ -444,7 +481,7 @@ impl Meter {
 
     /// A request about to be sent.
     pub(crate) fn open<'a>(&self, request: &'a Request) -> Open<'a> {
-        Open { meter: self.clone(), request, written: 0, counts: true }
+        Open { meter: self.clone(), request, written: 0, said: 0, seen: (0, 0), counts: true, began: false }
     }
 }
 
@@ -455,13 +492,32 @@ pub(crate) struct Open<'a> {
     request: &'a Request,
     /// The characters of the answer so far.
     pub written: usize,
+    /// The characters of its text and thinking so far, and how many bytes of each they were counted from.
+    said: usize,
+    seen: (usize, usize),
     counts: bool,
+    /// The server had begun to answer when it broke off.
+    began: bool,
 }
 
 impl Open<'_> {
-    /// The server did not take the request: nothing was asked.
+    /// The server did not take the request: nothing was asked. One it had begun to answer it did take.
     pub fn not_taken(&mut self) {
-        self.counts = false;
+        self.counts &= self.began;
+    }
+
+    /// The answer broke off after the server took the request, though nothing of it was shown.
+    pub fn broke_off(&mut self) {
+        self.began = true;
+    }
+
+    /// The answer so far. Only what is new is counted, so that a long answer costs no more with each piece; a call's
+    /// arguments are counted by their bytes.
+    pub fn wrote(&mut self, text: &str, thinking: &str, calls: usize) {
+        let new = |all: &str, seen: usize| all.get(seen..).map_or(0, |s| s.chars().count());
+        self.said += new(text, self.seen.0) + new(thinking, self.seen.1);
+        self.seen = (text.len(), thinking.len());
+        self.written = self.said + calls;
     }
 
     /// The answer came: counted by the provider's own count, and by an estimate for what it did not say.
@@ -585,12 +641,12 @@ mod tests {
         let (p, wrong) = Prices::parse(&json!({"currency": 5, "models": {
             "a": {"input": 1, "output": 2}, "b": {"input": 1}, "c": {"input": -1, "output": 1},
             "d": {"input": "1", "output": 1}, "e": {"input": 1, "output": 1, "ouput": 1}, "f*g": {"input": 1, "output": 1},
-            "g": {"input": 0.0000001, "output": 1}, "h": 3}, "more": 1}));
+            "g": {"input": 0.0000001, "output": 1}, "h": 3, "i**": {"input": 1, "output": 1}}, "more": 1}));
         assert!(p.of("a").is_some());
-        for bad in ["b", "c", "d", "e", "f*g", "fg", "g", "h"] {
+        for bad in ["b", "c", "d", "e", "f*g", "fg", "g", "h", "i*", "i"] {
             assert_eq!(p.of(bad), None, "{bad}");
         }
-        assert_eq!(wrong.len(), 9, "{wrong:#?}");
+        assert_eq!(wrong.len(), 10, "{wrong:#?}");
     }
 
     fn asked(model: &str) -> Request {
@@ -634,6 +690,49 @@ mod tests {
         let mut usage = json!({});
         spent.put(&mut usage, "$");
         assert_eq!((spent.known(), usage), (None, json!({})));
+    }
+
+    #[test]
+    fn an_answer_is_estimated_by_its_characters_and_one_that_broke_off_unseen_was_still_asked() {
+        let meter = Meter::new(prices(json!({"models": {"m": {"input": 0, "output": 1}}})));
+        let r = asked("m");
+        let mut open = meter.open(&r);
+        // Seventy characters of two bytes each, in two pieces, and a call's arguments.
+        let text = "\u{645}".repeat(70);
+        open.wrote(&text[..70], "", 0);
+        open.wrote(&text, "", 35);
+        drop(open);
+        assert_eq!(meter.take_turn().known(), Some(m("0.00003")));
+        let mut open = meter.open(&r);
+        open.broke_off();
+        open.not_taken();
+        drop(open);
+        assert_eq!(meter.take_turn().priced, 1);
+    }
+
+    #[test]
+    fn a_count_no_model_could_reach_is_still_an_amount_that_is_read_again() {
+        let meter = Meter::new(prices(json!({"models": {"m": {"input": 1000000, "output": 1000000}}})));
+        let lie = Usage { prompt: u64::MAX, completion: u64::MAX, ..Default::default() };
+        for _ in 0..3 {
+            meter.open(&asked("m")).answered(&lie, &Message::assistant("a"), Finish::Stop);
+        }
+        let kept = serde_json::to_string(&meter.take_goal().0).expect("kept");
+        assert_eq!(serde_json::from_str::<Money>(&kept).expect("read again").to_string(), "1000000000000");
+    }
+
+    #[test]
+    fn what_is_asked_while_no_goal_is_worked_on_is_not_a_goals() {
+        let meter = Meter::new(prices(json!({"models": {"m": {"input": 1, "output": 1}}})));
+        let said = Usage { prompt: 1000, ..Default::default() };
+        let ask = || meter.open(&asked("m")).answered(&said, &Message::assistant(""), Finish::Stop);
+        meter.limit_goal(Some(m("0.001")));
+        meter.rest_goal();
+        ask();
+        assert_eq!((meter.is_spent(), meter.take_goal().0), (None, Money::ZERO));
+        meter.limit_goal(None);
+        ask();
+        assert_eq!(meter.take_goal().0, m("0.001"));
     }
 
     #[test]

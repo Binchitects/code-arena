@@ -1769,8 +1769,16 @@ pub fn usage_kept(tokens: &ca_llm::Usage, took: std::time::Duration, model: &str
 /// What the turn just ended cost, put in what is kept of it where the person's prices say it. It holds all the session
 /// asked since the turn before was kept: the turn's own requests, its sub-agents' and those beside it.
 pub fn keep_cost(p: &Prepared, usage: &mut serde_json::Value) -> ca_llm::money::Spent {
-    let spent = p.agent.gateway.meter.take_turn();
-    spent.put(usage, &p.agent.gateway.meter.currency());
+    let meter = &p.agent.gateway.meter;
+    let spent = meter.take_turn();
+    spent.put(usage, &meter.currency());
+    // The models a request that shows nothing passed over for want of a price.
+    let unsaid = meter.take_unsaid();
+    if !unsaid.is_empty()
+        && let Ok(mut n) = p.notices.lock()
+    {
+        n.extend(unsaid.into_iter().map(|s| (true, s)));
+    }
     spent
 }
 

@@ -290,7 +290,7 @@ pub fn budget_turn(p: &mut Prepared) {
 /// A goal that ended or waits no longer limits what the session asks: the person's next message is not its work.
 fn lift(book: &GoalBook, meter: &ca_llm::money::Meter) {
     if !book.get().working() {
-        meter.limit_goal(None);
+        meter.rest_goal();
     }
 }
 
