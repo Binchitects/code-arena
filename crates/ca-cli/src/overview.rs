@@ -194,10 +194,7 @@ pub fn list(store: &Store, running: &Running, f: &Filter) -> ca_session::Result<
         if f.state.is_some_and(|w| w != row.state) {
             return Ok(true);
         }
-        if out.rows.len() == f.limit {
-            if row.open.is_some() {
-                out.rows.push(row);
-            }
+        if out.rows.len() >= f.limit && row.open.is_none() {
             out.more = true;
             return Ok(false);
         }
@@ -300,11 +297,11 @@ pub fn command(app: &crate::app::App, a: &Args) -> anyhow::Result<i32> {
         let row = running.row(&store, store.summary(id)?)?;
         may_open(&row).map_err(anyhow::Error::msg)?;
         if !cfg!(feature = "native") || !crate::browser_open::seen() {
-            println!("{}", resume_command(&row.session));
+            println!("{}", line(&resume_command(&row.session)));
             return Ok(0);
         }
         open_window(&row).map_err(anyhow::Error::msg)?;
-        println!("A window opens on it, in {}.", crate::ui::term(&shown(&row.session.folder)));
+        println!("A window opens on it, in {}.", line(&shown(&row.session.folder)));
         return Ok(0);
     }
     let cwd = a.cwd.clone().unwrap_or_else(|| PathBuf::from("."));
@@ -327,6 +324,12 @@ fn shown(folder: &str) -> String {
     if cfg!(windows) { path.replace('\\', "/") } else { path }
 }
 
+/// Text of a session's as a line of the terminal shows it: a title is what somebody wrote or pasted, and a folder's name
+/// may hold anything, so what a terminal would act on is left out, and a line's end is a space.
+fn line(text: &str) -> String {
+    crate::forge::visible(&text.replace(['\r', '\n', '\t'], " "))
+}
+
 /// The list for a terminal: a line for each, and how one is taken up.
 fn text_of(l: &List, now: i64) -> String {
     let Some(first) = l.rows.first() else { return "No sessions found.\n".into() };
@@ -337,9 +340,9 @@ fn text_of(l: &List, now: i64) -> String {
             Some(_) if r.state == State::Idle => "idle, open".to_string(),
             _ => r.state.words().to_string(),
         };
-        let title: String = s.title.chars().take(TITLE).collect();
+        let title: String = line(&s.title).chars().take(TITLE).collect();
         let cost = r.cost.as_ref().and_then(Cost::words).unwrap_or_else(|| "-".into());
-        lines.push([state, age(now, s.updated), cost, s.id.clone(), shown(&s.folder), title]);
+        lines.push([state, age(now, s.updated), line(&cost), line(&s.id), line(&shown(&s.folder)), title]);
     }
     let width = |i: usize| lines.iter().map(|l| l[i].chars().count()).max().unwrap_or(0);
     let widths: Vec<usize> = (0..5).map(width).collect();
@@ -358,7 +361,7 @@ fn text_of(l: &List, now: i64) -> String {
     }
     let command =
         if l.rows.len() == 1 { resume_command(&first.session) } else { "code-arena -C FOLDER --resume ID".to_string() };
-    out.push_str(&format!("Take one up in a terminal: {}\n", crate::ui::term(&command)));
+    out.push_str(&format!("Take one up in a terminal: {}\n", crate::ui::term(&line(&command))));
     out
 }
 
@@ -374,16 +377,21 @@ pub fn may_open(r: &Row) -> Result<(), String> {
             Some(face::WINDOW) => "It is open in another window: close it there first".into(),
             _ => "Another Code Arena has it open: close it there first".into(),
         };
-        return Err(format!("{by} (process {}, {}).", o.pid, shown(&r.session.folder)));
+        return Err(format!("{by} (process {}, {}).", o.pid, line(&shown(&r.session.folder))));
     }
     if !Path::new(&r.session.folder).is_dir() {
-        return Err(format!("Its folder is not there any more: {}.", shown(&r.session.folder)));
+        return Err(format!("Its folder is not there any more: {}.", line(&shown(&r.session.folder))));
     }
     Ok(())
 }
 
 /// A native window of its own opened on a session, which [`may_open`] allowed.
 pub fn open_window(r: &Row) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("This program's own path is not known: {e}"))?;
+    open_with(&exe, r)
+}
+
+fn open_with(exe: &Path, r: &Row) -> Result<(), String> {
     static ASKED: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
     {
         let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
@@ -393,10 +401,11 @@ pub fn open_window(r: &Row) -> Result<(), String> {
         }
         asked.push((r.session.id.clone(), Instant::now()));
     }
-    let exe = std::env::current_exe().map_err(|e| format!("This program's own path is not known: {e}"))?;
-    let mut child = window_command(&exe, &r.session)
-        .spawn()
-        .map_err(|e| format!("The window could not be opened: {e}. In a terminal: {}", resume_command(&r.session)))?;
+    let mut child = window_command(exe, &r.session).spawn().map_err(|e| {
+        // None is being opened: it may be asked for again at once.
+        ASKED.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != r.session.id);
+        format!("The window could not be opened: {e}. In a terminal: {}", line(&resume_command(&r.session)))
+    })?;
     // Waited for, so that it is not left behind as a process that ended.
     std::thread::spawn(move || child.wait());
     Ok(())
@@ -509,6 +518,42 @@ mod tests {
         let text = text_of(&l, now());
         assert!(text.contains("working") && text.contains("/work/Shop") && text.contains("--limit"), "{text}");
         assert_eq!(text_of(&List::default(), 0), "No sessions found.\n");
+    }
+
+    #[test]
+    fn more_is_said_only_when_the_limit_left_one_out() {
+        let s = Store::in_memory().expect("store");
+        let runs = asked(&s, "/w", "runs", Some("running"));
+        asked(&s, "/w", "newer", Some("ok"));
+        let running = Running::of(vec![live(&runs, live::State::Working, face::RUN)]);
+        let l = list(&s, &running, &Filter { limit: 1, ..Filter::default() }).expect("list");
+        assert_eq!((l.rows.len(), l.more), (2, false), "both are listed: {:?}", found(&l));
+    }
+
+    #[test]
+    fn a_title_or_a_folder_says_nothing_to_the_terminal_and_keeps_to_its_line() {
+        let s = Store::in_memory().expect("store");
+        asked(&s, "/w/a\u{1b}[2Jb\nworking", "\u{1b}]0;mine\u{7}Fix\r\u{202e}it\tnow", None);
+        let l = list(&s, &Running::default(), &Filter { limit: 9, ..Filter::default() }).expect("list");
+        let text = text_of(&l, now());
+        assert!(!text.contains(['\u{1b}', '\u{7}', '\r', '\u{202e}', '\t']), "{text:?}");
+        assert_eq!(text.lines().count(), 3, "{text:?}");
+        let e = may_open(&l.rows[0]).expect_err("no such folder");
+        assert!(!e.contains(['\u{1b}', '\n']), "{e:?}");
+        // A program is given them as they are.
+        assert_eq!(json_of(&l.rows[0], now())["folder"], "/w/a\u{1b}[2Jb\nworking");
+    }
+
+    #[test]
+    fn a_window_that_could_not_be_opened_may_be_asked_for_again_at_once() {
+        let s = Store::in_memory().expect("store");
+        let d = tempfile::tempdir().expect("temp");
+        let id = asked(&s, "/w", "t", None);
+        let row = Running::default().row(&s, s.summary(&id).expect("s")).expect("row");
+        for _ in 0..2 {
+            let e = open_with(&d.path().join("no-such-program"), &row).expect_err("nothing there");
+            assert!(e.starts_with("The window could not be opened"), "{e}");
+        }
     }
 
     #[test]
