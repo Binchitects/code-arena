@@ -2632,6 +2632,8 @@ fn wait_for(data: &Path, going: &mut Vec<(String, std::process::Child)>, most: s
 fn due(config: &Path, exe: &Path) -> anyhow::Result<()> {
     use std::io::Write as _;
     sweep(config);
+    let settings = ca_settings::Settings::load(&config.join("settings.json"), None, ca_settings::Env::from_process());
+    crate::push::send_kept(&settings, config);
     let t = now();
     let mut ran = 0;
     for (s, how) in load(config)?.into_iter().filter_map(|s| look(config, &s, t).map(|w| (s, w))) {

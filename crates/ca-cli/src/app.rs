@@ -93,6 +93,10 @@ impl App {
     pub fn gateway(&self) -> anyhow::Result<ca_llm::Gateway> {
         let mut g = self.arena_or_providers()?;
         g.usage_log = self.usage_log();
+        g.remember_reached(self.paths.data.join("reached-servers"));
+        g.set_stall(std::time::Duration::from_secs(
+            self.settings.integer(&ca_settings::schema::STALL_TIMEOUT).max(0) as u64
+        ));
         let wait = self.settings.integer(&ca_settings::schema::OUTAGE_WAIT).max(0) as u64;
         g.unattended_wait = std::time::Duration::from_secs(wait);
         match ca_llm::route::Router::parse(&self.settings.value(&ca_settings::schema::ROUTES)) {

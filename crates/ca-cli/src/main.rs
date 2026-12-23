@@ -8,6 +8,7 @@ mod backup;
 mod bench;
 mod browser_open;
 mod chat;
+mod chat_backlog;
 mod checklist;
 mod commit;
 mod core_intel;

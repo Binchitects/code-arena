@@ -205,6 +205,9 @@ pub struct Probe {
     pub others: Vec<String>,
 }
 
+/// The keep-alives a window's session link may miss: 60 s, as long as the window waits while a turn runs.
+const SESSION_MISSED: u32 = 12;
+
 impl Ssh {
     /// The system's ssh, or the program `CODE_ARENA_SSH` names.
     pub fn system(env: &ca_settings::Env) -> Ssh {
@@ -216,9 +219,14 @@ impl Ssh {
     /// (`ControlMaster`) the keep-alive is that connection's, not this: a window's link also notices a host that
     /// says nothing by itself (`remote_window`).
     fn base(&self) -> Command {
+        self.base_missing(3)
+    }
+
+    /// As [`Ssh::base`], the link ending after `missed` keep-alives of 5 s without an answer.
+    fn base_missing(&self, missed: u32) -> Command {
         let mut c = Command::new(&self.program);
         c.args(["-T", "-o", "BatchMode=yes", "-o", &format!("ConnectTimeout={CONNECT_TIMEOUT}")]);
-        c.args(["-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"]);
+        c.args(["-o", "ServerAliveInterval=5", "-o", &format!("ServerAliveCountMax={missed}")]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         c
     }
@@ -341,7 +349,8 @@ impl Ssh {
             line.push(' ');
             line.push_str(&quote(w));
         }
-        let mut c = self.base();
+        // A session's link is left to the window, which gives a running turn longer than 15 s (`remote_window`).
+        let mut c = self.base_missing(if folders_only { 3 } else { SESSION_MISSED });
         c.stdin(Stdio::piped());
         c.args(t.args()).arg(line);
         c

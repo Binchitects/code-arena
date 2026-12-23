@@ -170,6 +170,8 @@ pub struct Gateway {
     /// that does not resolve or a certificate not trusted there is an outage, waited for; elsewhere a wrong address
     /// or a missing --ca, which waiting does not cure.
     reached: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// Where `reached` is kept between processes (see [`Gateway::remember_reached`]).
+    reached_file: Option<std::sync::Arc<std::path::PathBuf>>,
 }
 
 impl std::fmt::Debug for Gateway {
@@ -209,7 +211,42 @@ impl Gateway {
             held: Default::default(),
             sampling: None,
             reached: Default::default(),
+            reached_file: None,
         })
+    }
+
+    /// The servers that answered are kept in `file` and known from it at the next start, so that after a reboot a
+    /// name that does not resolve yet, or a captive portal's certificate, at a server that answered before is waited
+    /// for as an outage. Only scheme, host and port are written.
+    pub fn remember_reached(&mut self, file: std::path::PathBuf) {
+        if let (Ok(text), Ok(mut r)) = (std::fs::read_to_string(&file), self.reached.lock()) {
+            r.extend(text.lines().filter(|l| !l.is_empty()).map(str::to_string));
+        }
+        self.reached_file = Some(std::sync::Arc::new(file));
+    }
+
+    /// `url`'s server answered; written down the first time.
+    fn note_reached(&self, url: &str) {
+        let Ok(mut r) = self.reached.lock() else { return };
+        if !r.insert(origin(url)) {
+            return;
+        }
+        let Some(file) = &self.reached_file else { return };
+        // With what another process wrote meanwhile. One that writes at the same moment may lose a line, which the
+        // next answer of that server after a start writes again.
+        if let Ok(text) = std::fs::read_to_string(file.as_path()) {
+            r.extend(text.lines().filter(|l| !l.is_empty()).map(str::to_string));
+        }
+        let text: String = r.iter().map(|o| format!("{o}\n")).collect();
+        let part = file.with_extension(format!("part{}", std::process::id()));
+        if std::fs::write(&part, text).is_ok() && std::fs::rename(&part, file.as_path()).is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+    }
+
+    /// How long the server may send nothing before a request is given up.
+    pub fn set_stall(&mut self, stall: Duration) {
+        self.stall = stall;
     }
 
     /// What Arena's chat config says of thinking: its presets are the levels its models that think offer, and its
@@ -1032,9 +1069,7 @@ impl Gateway {
             Ok(Err(e)) => return Err(Attempt::Fail(LlmError::Net(ca_net::explain(&e)))),
             Ok(Ok(r)) => r,
         };
-        if let Ok(mut r) = self.reached.lock() {
-            r.insert(origin(&url));
-        }
+        self.note_reached(&url);
         let status = res.status();
         if !status.is_success() {
             let after = retry_after(res.headers());
@@ -1071,6 +1106,11 @@ impl Gateway {
         let mut think: Option<(std::time::Instant, std::time::Instant)> = None;
         loop {
             let next = match tokio::time::timeout(self.stall, stream.next()).await {
+                // Silent after part of the answer was shown: as a stream that dropped, the part is kept.
+                Err(_) if shown && sink.keeps() => {
+                    answer.finish.get_or_insert(Finish::Dropped);
+                    break;
+                }
                 Err(_) => return Err(Attempt::Fail(LlmError::Stalled(self.stall.as_secs()))),
                 Ok(n) => n,
             };
@@ -1249,6 +1289,9 @@ struct Shown<'a> {
 }
 
 impl Sink for Shown<'_> {
+    fn keeps(&self) -> bool {
+        self.sink.keeps()
+    }
     fn text(&mut self, delta: &str) {
         self.any |= !delta.is_empty();
         self.sink.text(delta);
@@ -3637,8 +3680,9 @@ mod tests {
     async fn nothing_goes_to_another_model_once_some_of_an_answer_was_shown() {
         let (g, asked) = stalls_once().await;
         let mut sink = Collect::default();
-        let e = g.complete(&falling("a", "b"), &mut sink).await.expect_err("stalled");
-        assert!(matches!(e, LlmError::Stalled(_)), "{e:?}");
+        // What was shown is kept, as for a stream that dropped: the agent asks the model to carry on.
+        let c = g.complete(&falling("a", "b"), &mut sink).await.expect("kept");
+        assert_eq!((c.message.content.as_str(), c.finish), ("half", Finish::Dropped));
         assert_eq!(sink.text, "half");
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
@@ -3663,5 +3707,32 @@ mod tests {
         let g = gateway(&server);
         let req = Request { model: "m".into(), what: Some("turn"), ..Default::default() };
         assert_eq!(g.complete(&req, &mut Quiet).await.expect("plain").message.content, "plain");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_answered_before_a_restart_is_waited_for_when_its_name_does_not_resolve() {
+        let dir = tempfile::tempdir().expect("temp");
+        let file = dir.path().join("reached-servers");
+        // A request answered writes the server down.
+        let server = away(503, 1).await;
+        let (mut g, _) = unwaiting(&server.uri());
+        g.remember_reached(file.clone());
+        g.complete(&ask(), &mut Collect::default()).await.expect("answered");
+        let kept = std::fs::read_to_string(&file).expect("kept");
+        assert_eq!(kept.trim(), origin(&server.uri()));
+        // A new process that cannot resolve that name yet waits; without what was written it gives up.
+        let base = "http://gateway.invalid";
+        std::fs::write(&file, format!("{}\n", origin(base))).expect("written");
+        for known in [true, false] {
+            let (mut g, slept) = unwaiting(base);
+            g.outage_wait = Duration::from_secs(600);
+            if known {
+                g.remember_reached(file.clone());
+            }
+            let e = g.complete(&ask(), &mut Collect::default()).await.expect_err("never back");
+            assert_eq!(e.passes_with_time(), known, "{e:?}");
+            let total: Duration = slept.lock().expect("slept").iter().sum();
+            assert_eq!(total >= Duration::from_secs(600), known, "{total:?}");
+        }
     }
 }

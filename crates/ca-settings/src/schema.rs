@@ -691,6 +691,16 @@ pub static OUTAGE_WAIT: Setting = Setting {
     section: "Agent",
 };
 
+pub static STALL_TIMEOUT: Setting = Setting {
+    key: "agent.stallTimeout",
+    kind: Kind::Integer { min: 30, max: 86_400 },
+    default: "900",
+    description: "Seconds a model's server may send nothing, before its first byte or between two, until the request is given up (default 15 minutes). An answer part already shown is kept and the model asked to carry on; with nothing shown, a run that goes on asks again.",
+    scope: Scope::User,
+    env: None,
+    section: "Agent",
+};
+
 pub static PERSISTENCE: Setting = Setting {
     key: "agent.persistence",
     kind: Kind::Bool,
@@ -947,6 +957,7 @@ pub static ALL: &[&Setting] = &[
     &ROUTES,
     &PRICES,
     &OUTAGE_WAIT,
+    &STALL_TIMEOUT,
     &PERSISTENCE,
     &SHELL,
     &SHELL_TIMEOUT,

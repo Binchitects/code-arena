@@ -352,3 +352,27 @@ fn a_turn_that_its_cost_limit_cut_short_ended_with_work_left_and_is_no_fix_to_pu
     assert_eq!(What::of_turn(&o, &none), What::Unfinished);
     assert!(matches!(Ended::of(&o), Ended::Failed(why) if why.contains("cost limit")));
 }
+
+#[tokio::test]
+async fn a_push_the_server_could_not_take_is_kept_and_sent_late_and_an_old_one_is_dropped() {
+    let (s, push) = server(ResponseTemplate::new(503)).await;
+    let d = tempfile::tempdir().expect("dir");
+    let me = sender(d.path(), push.clone(), json!({"notify.afterSeconds": 0})).expect("a sender");
+    let said = me.tell(What::Failed, Duration::from_secs(60)).recv_timeout(LAST_WAIT).expect("said");
+    assert!(said[0].result.is_err(), "{said:?}");
+    let files = kept::all(d.path());
+    assert_eq!(files.len(), 1);
+    let file = std::fs::read_to_string(&files[0]).expect("kept");
+    assert!(file.contains("Failed: shop") && !file.contains(TOPIC), "{file}");
+    let p = read(push).expect("read").expect("an address");
+    // Still away: it stays.
+    assert_eq!(kept::flush(d.path(), &p, &no_keyring(), limit::now()).await, 1);
+    s.reset().await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)).mount(&s).await;
+    kept::keep(d.path(), "Done: old", What::Done, limit::now() - 25 * 3600);
+    assert_eq!(kept::flush(d.path(), &p, &no_keyring(), limit::now()).await, 0);
+    let got = s.received_requests().await.expect("kept");
+    let sent: Vec<String> = got.iter().map(|r| String::from_utf8_lossy(&r.body).into_owned()).collect();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].starts_with("Failed: shop") && sent[0].ends_with("(sent late)"), "{sent:?}");
+}

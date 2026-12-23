@@ -32,8 +32,8 @@
 //!   again for what the window shows, a search still unanswered too). A `save` written to a link that drops before the
 //!   host answered it is answered `saved{error}` at the drop, unless it was written before the host said `behind`
 //!   (which lets go of those: their answers may be among what it did not say).
-//! - A link may drop unheard: what is written to it then is lost until that is noticed, 15 s at most (the host's
-//!   driver says `alive` every 5 s, and a link the host says nothing on for 15 s is taken as dropped, whether ssh
+//! - A link may drop unheard: what is written to it then is lost until that is noticed, 15 s at most, 60 s while a turn runs (the host's
+//!   driver says `alive` every 5 s, and a link the host says nothing on for that long is taken as dropped, whether ssh
 //!   noticed or not: it does not when it shares a connection the person's own ssh made, `ControlMaster`). So a
 //!   `send` is kept until the host says it took it (its `user`, `queued`, `took` or `refused` with that key, or one
 //!   of a later `send`'s), one it queued behind a running turn until the turn reads it (`took_in`, or the `user` of
@@ -620,6 +620,8 @@ pub struct Link {
     /// `quit` was written to the link, and the host's `bye` heard on it.
     quit_written: AtomicBool,
     bye_heard: AtomicBool,
+    /// A turn runs on the host (its `turn_start`, `turn_end` and `state` say).
+    running: AtomicBool,
     quitting: AtomicBool,
     /// This computer's data folder: hot exit's lines kept for a host that did not answer (`remote-kept/`).
     data: PathBuf,
@@ -795,6 +797,7 @@ pub fn remote(
         queued: Mutex::default(),
         quit_written: AtomicBool::new(false),
         bye_heard: AtomicBool::new(false),
+        running: AtomicBool::new(false),
         quitting: AtomicBool::new(false),
         data: ctx.data.clone(),
         wake: Notify::new(),
@@ -1356,13 +1359,22 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
     let mut refused = None;
     let mut forged = false;
     let mut silent = false;
+    let mut gave = ctx.silent_most;
+    // What the new driver runs, its own lines say.
+    link.running.store(false, Ordering::Relaxed);
     loop {
         // A host that says nothing at all (not even its `alive`) for `silent_most` is taken as gone: ssh may not
         // notice (through a connection it shares with another, whose keep-alive is not this link's). A long line
         // is heard as it comes, byte by byte (waiting for a line is cut short safely: what came of it is kept).
-        let next = match tokio::time::timeout(ctx.silent_most.saturating_sub(said.quiet()), lines.next_line()).await {
+        let most = if link.running.load(Ordering::Relaxed) {
+            ctx.silent_most.saturating_mul(RUNNING_PATIENCE)
+        } else {
+            ctx.silent_most
+        };
+        let next = match tokio::time::timeout(most.saturating_sub(said.quiet()), lines.next_line()).await {
             Ok(next) => next,
-            Err(_) if said.quiet() >= ctx.silent_most => {
+            Err(_) if said.quiet() >= most => {
+                gave = most;
                 silent = true;
                 break;
             }
@@ -1396,7 +1408,7 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
     lock(&link.wire).writer = None;
     writer.abort();
     if silent {
-        crate::log::line(&format!("{} said nothing for {} s: the link is taken as gone", t.label(), quiet_s(ctx)));
+        crate::log::line(&format!("{} said nothing for {} s: the link is taken as gone", t.label(), quiet_s(gave)));
         let _ = child.start_kill();
     }
     // What the window sent that the host never said it took, or queued and never read (the next driver has no
@@ -1430,7 +1442,7 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
     }
     let short = since.elapsed() < ctx.short_link;
     if silent {
-        let e = format!("{} said nothing for {} s: the link to it is taken as dropped.", t.label(), quiet_s(ctx));
+        let e = format!("{} said nothing for {} s: the link to it is taken as dropped.", t.label(), quiet_s(gave));
         // A link that was up a while is made again at once, however many dropped so before it.
         return Err(if short { Down::Retry(e) } else { Down::Dropped(e) });
     }
@@ -1457,8 +1469,12 @@ const SHORT_LINK: Duration = Duration::from_secs(10);
 /// A link whose host says nothing for this long is taken as dropped: three of its driver's `alive` missed.
 const SILENT_MOST: Duration = Duration::from_secs(15);
 
-fn quiet_s(ctx: &Ctx) -> u64 {
-    ctx.silent_most.as_secs().max(1)
+/// While a turn runs on the host a silent link is given this many times as long (60 s): taking it as dropped ends the
+/// host's session and stops the turn, so a network that comes back within that is waited for.
+const RUNNING_PATIENCE: u32 = 4;
+
+fn quiet_s(most: Duration) -> u64 {
+    most.as_secs().max(1)
 }
 
 /// When the host last said anything on a link (a byte is enough).
@@ -1606,7 +1622,11 @@ pub async fn window(
 /// `status`'s too), the attach limit, the terminals that end. Read by their first bytes: the rest of the lines pass
 /// untouched.
 fn follow(link: &Link, line: &str) {
-    if begins_as(line, "state") || begins_as(line, "status") {
+    if begins_as(line, "turn_start") {
+        link.running.store(true, Ordering::Relaxed);
+    } else if begins_as(line, "turn_end") {
+        link.running.store(false, Ordering::Relaxed);
+    } else if begins_as(line, "state") || begins_as(line, "status") {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
         if v["type"] != "state" && v["type"] != "status" {
             return;
@@ -1621,6 +1641,9 @@ fn follow(link: &Link, line: &str) {
             link.most.store(most, Ordering::Relaxed);
         }
         waits(link, &v);
+        if let Some(running) = v["running"].as_bool() {
+            link.running.store(running, Ordering::Relaxed);
+        }
         if let (Some(f), Ok(mut k)) = (v["folder"].as_str(), link.folder.lock())
             && k.as_deref() != Some(f)
         {
@@ -1961,6 +1984,35 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(30), task).await.expect("the link ends").expect("task");
         // No key was sent: this host is not one the person named for it.
         assert!(!read(&h, "hellos").contains("arena"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silence_while_a_turn_runs_is_waited_through_and_one_at_rest_is_not() {
+        let v = ca_core::VERSION;
+        for running in [true, false] {
+            let h = host();
+            let turn = if running { r#"echo '{"type":"turn_start","at":1}'"# } else { ":" };
+            installed(
+                &h,
+                &format!(
+                    "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'code-arena {v}'; exit 0; }}\n\
+                     echo '{{\"type\":\"remote_hello\",\"protocol\":{PROTOCOL},\"version\":\"{v}\",\"home\":\"/h\"}}'\n\
+                     read -r hello || exit 0\n{turn}\nsleep 2\necho '{{\"type\":\"after_the_silence\"}}'\n\
+                     while read -r line; do case $line in *'\"type\":\"quit\"'*) exit 0 ;; esac; done\n"
+                ),
+            );
+            let mut ctx = Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]);
+            ctx.silent_most = Duration::from_secs(1);
+            let (to_ui, mut rx) = broadcast::channel::<String>(256);
+            let t = Target::parse("dev@box").expect("t");
+            let (send, _, task) =
+                remote(Arc::new(ctx), t, Some("/work".into()), None, Start::default(), to_ui, Guards::default());
+            let lost = link_is("lost");
+            let first = until(&mut rx, |m| lost(m) || m["type"] == "after_the_silence").await;
+            assert_eq!(first["type"] == "after_the_silence", running, "{first}");
+            send.send((0, json!({"type": "quit"}))).expect("quit");
+            tokio::time::timeout(Duration::from_secs(30), task).await.expect("the link ends").expect("task");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
