@@ -4,7 +4,8 @@
 //! as the session's do; it has no `task` of its own (no sub-agent of a sub-agent) and not the session's plan.
 //! One is built in, `explore`: read-only, with a short prompt of its own and a short report. A sub-agent that can
 //! change files works alone in its folder (the others wait), and every one is stopped at a step limit and made to
-//! report what it has.
+//! report what it has. One whose definition or call asks for a git worktree of its own works in that, at the same time
+//! as others, and what it changed is put back at its end ([`crate::worktree`]).
 //!
 //! While it works, the crew's `watch` (when there is one, and the turn said the call's id) is told how it goes, by
 //! [`SubEvent`]: `Started` once, a `Step` for each piece of its work (its thinking and words gathered, told at most
@@ -21,9 +22,10 @@ use ca_tools::{Context, Kind, Output, Tool};
 use serde_json::{Value, json};
 
 use crate::context::Window;
-use crate::library::Source;
+use crate::library::{Source, WORKTREE};
 use crate::policy::{Approver, Policy};
 use crate::second_model::{self, Helper};
+use crate::worktree::helper::{self as apart, Own};
 use crate::{Agent, Call, Events, Refused, TurnError, TurnOutcome};
 
 /// What a sub-agent starts from: the session as it is (kept up to date by the session: its model, its mode).
@@ -181,7 +183,7 @@ impl Stop {
     }
 
     /// Comes back once it is asked (at once when it was).
-    async fn wait(&self) {
+    pub(crate) async fn wait(&self) {
         if !self.asked() {
             self.notify.notified().await;
         }
@@ -229,6 +231,8 @@ struct Job<'a> {
     description: String,
     prompt: String,
     model: Option<String>,
+    /// The call asks for a worktree of its own; the definition may too.
+    own_worktree: bool,
     skill: Option<(&'a str, &'a [String])>,
     with: crate::turn::Attached,
 }
@@ -296,6 +300,7 @@ impl TaskTool {
             description,
             prompt,
             model: f.model.map(str::to_string),
+            own_worktree: false,
             skill: Some((f.skill, f.allowed)),
             with: f.with,
         };
@@ -510,6 +515,7 @@ fn built_in(name: &str, description: &str) -> crate::library::SubAgent {
         description: description.into(),
         tools: vec![],
         model: None,
+        own_worktree: false,
         instructions: String::new(),
         path: PathBuf::new(),
         source: BUILT_IN.into(),
@@ -538,7 +544,7 @@ fn explore_system(root: &std::path::Path) -> String {
 }
 
 /// One lock per folder, process-wide: the sub-agents that may change it work one at a time.
-fn folder_lock(root: PathBuf) -> Arc<tokio::sync::Mutex<()>> {
+pub(crate) fn folder_lock(root: PathBuf) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
     let mut all = LOCKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     all.entry(root).or_default().clone()
@@ -591,6 +597,19 @@ impl Tool for TaskTool {
         if !agents.iter().any(|a| a.starts_with("explore: ")) {
             agents.insert(0, format!("{EXPLORE}: {EXPLORE_DESCRIPTION}"));
         }
+        let mut parameters = json!({"type": "object", "properties": {
+            "description": {"type": "string", "description": "What it does, in a few words (shown to the person)."},
+            "prompt": {"type": "string", "description": "The task, whole: what to do, where, and what to report."},
+            "agent": {"type": "string", "description": "Which sub-agent (leave out for a general one)."}
+        }, "required": ["description", "prompt"]});
+        // Told where it can be had, and not to a small window, which has no room for several changes at once.
+        let offered = self.crew.lock().ok().is_none_or(|c| {
+            c.as_ref()
+                .is_none_or(|c| c.window.size >= crate::instructions::SMALL_WINDOW && c.ctx.workspace.in_repository())
+        });
+        if offered {
+            parameters["properties"]["isolation"] = json!({"type": "string", "enum": [WORKTREE], "description": "It edits a git copy, put back at the end: for several that change files at once."});
+        }
         ToolDef {
             name: "task".into(),
             description: format!(
@@ -601,11 +620,7 @@ impl Tool for TaskTool {
                     format!(" Agents (none: a general one): {}.", agents.join("; "))
                 }
             ),
-            parameters: json!({"type": "object", "properties": {
-                "description": {"type": "string", "description": "What it does, in a few words (shown to the person)."},
-                "prompt": {"type": "string", "description": "The task, whole: what to do, where, and what to report."},
-                "agent": {"type": "string", "description": "Which sub-agent (leave out for a general one)."}
-            }, "required": ["description", "prompt"]}),
+            parameters,
         }
     }
     fn kind(&self) -> Kind {
@@ -634,8 +649,10 @@ impl Tool for TaskTool {
             Err(o) => return o,
         };
         let name = def.as_ref().map(|d| d.name.clone()).unwrap_or_else(|| "sub-agent".into());
-        self.work(crew, Job { def, name, description, prompt, model: None, skill: None, with: Default::default() }, ctx)
-            .await
+        let own_worktree = args.get("isolation").and_then(Value::as_str) == Some(WORKTREE);
+        let job =
+            Job { def, name, description, prompt, model: None, own_worktree, skill: None, with: Default::default() };
+        self.work(crew, job, ctx).await
     }
 }
 
@@ -643,7 +660,7 @@ impl TaskTool {
     /// Runs one sub-agent to its report.
     async fn work(&self, crew: Crew, job: Job<'_>, ctx: &Context) -> Output {
         let answers = ctx_call(ctx);
-        let Job { def, name, description, prompt, model, skill, mut with } = job;
+        let Job { def, name, description, mut prompt, model, own_worktree, skill, mut with } = job;
         let (mut tools, mut deferred) = (sub_tools(&crew.tools, def.as_ref()), sub_tools(&crew.deferred, def.as_ref()));
         if let Some((skill, allowed)) = skill.filter(|(_, a)| !a.is_empty()) {
             (tools, deferred) = (narrowed(tools, skill, allowed), narrowed(deferred, skill, allowed));
@@ -656,6 +673,7 @@ impl TaskTool {
         }
         let explorer = def.as_ref().is_some_and(is_explore);
         let checker = def.as_ref().is_some_and(is_verify);
+        let own_worktree = own_worktree || def.as_ref().is_some_and(|d| d.own_worktree);
         let review = crew.gateway.agent.as_deref() == Some(crate::reviewer::AGENT);
         let model_of = |m: Option<String>| m.filter(|m| !m.is_empty() && m != "inherit");
         let named = model_of(model).or_else(|| model_of(def.as_ref().and_then(|d| d.model.clone())));
@@ -713,7 +731,7 @@ impl TaskTool {
         // Its own plan: never the session's.
         ctx.plan = Arc::new(ca_tools::plan::PlanBook::default());
         // Whose work it is: the calling turn's, or the work apart that started it (not the crew's, read before).
-        ctx.owner = owner;
+        ctx.owner = owner.clone();
         // The usage log's name for it: its sort, this process's mark and a number, never the name the person gave an
         // agent. A session resumed appends to the same log, so the number alone would name two sub-agents the same.
         let kind = gateway.agent.take().unwrap_or_else(|| {
@@ -818,26 +836,45 @@ impl TaskTool {
             tokens: 0,
             wrote: vec![],
         };
+        // A worktree of its own, where it was asked for and something may be changed: made before it takes a place.
+        let (mut own, mut no_worktree) = (None, None);
+        if own_worktree && edits && sub.policy.mode() != crate::policy::Mode::Plan {
+            let made = tokio::select! {
+                m = apart::begin(&crew, &description, &stop) => m,
+                _ = stop.wait() => return stopped(&name, &mut events, &mut ending),
+            };
+            match made.and_then(|o: Own| o.move_in(&mut sub, &mut prompt, &crew).map(|()| o)) {
+                Ok(o) => {
+                    events.notice(&format!("works in a worktree of its own: {}", o.top().display()));
+                    own = Some(o);
+                }
+                Err(why) => {
+                    events.notice(&format!("no worktree: {why}. It works in the folder, alone."));
+                    no_worktree = Some(why);
+                }
+            }
+        }
+        let alone_in_folder = edits && own.is_none();
         // Those that may change the folder go one at a time, and four at most run at once; a waiting one holds a
         // place only once it has the folder, and it may be stopped while it waits.
         let places = tokio::select! {
             got = async {
-                let alone = match edits {
+                let alone = match alone_in_folder {
                     true => Some(folder_lock(crew.ctx.workspace.root().to_path_buf()).lock_owned().await),
                     false => None,
                 };
                 (alone, self.at_once.clone().acquire_owned().await)
             } => got,
-            _ = stop.wait() => return stopped(&name, &mut events, &mut ending),
+            _ = stop.wait() => return given_up(own, stopped(&name, &mut events, &mut ending)).await,
         };
-        let (_alone, Ok(_slot)) = places else {
+        let (_alone, Ok(slot)) = places else {
             return Output::error("No sub-agent may start now.");
         };
         let mut result = tokio::select! {
             r = sub.turn(&prompt, &mut events) => r,
             _ = stop.wait() => {
                 crew.keep_refused(&sub.refused);
-                return stopped(&name, &mut events, &mut ending);
+                return given_up(own, stopped(&name, &mut events, &mut ending)).await;
             }
         };
         // Kept now: a second turn starts its list anew.
@@ -866,7 +903,7 @@ impl TaskTool {
                 r = sub.turn(&note, &mut events) => r,
                 _ = stop.wait() => {
                     crew.keep_refused(&sub.refused);
-                    return stopped(&name, &mut events, &mut ending);
+                    return given_up(own, stopped(&name, &mut events, &mut ending)).await;
                 }
             };
             crew.keep_turns_refused(&result, &sub);
@@ -880,7 +917,7 @@ impl TaskTool {
             limited = true;
             if !wrap_up(&mut sub, &mut result, &mut events, &stop).await {
                 crew.keep_refused(&sub.refused);
-                return stopped(&name, &mut events, &mut ending);
+                return given_up(own, stopped(&name, &mut events, &mut ending)).await;
             }
             crew.keep_turns_refused(&result, &sub);
         }
@@ -901,7 +938,7 @@ impl TaskTool {
                     r = sub.turn(&again, &mut events) => r,
                     _ = stop.wait() => {
                         crew.keep_refused(&sub.refused);
-                        return stopped(&name, &mut events, &mut ending);
+                        return given_up(own, stopped(&name, &mut events, &mut ending)).await;
                     }
                 };
                 crew.keep_turns_refused(&result, &sub);
@@ -913,7 +950,7 @@ impl TaskTool {
                     limited = true;
                     if !wrap_up(&mut sub, &mut result, &mut events, &stop).await {
                         crew.keep_refused(&sub.refused);
-                        return stopped(&name, &mut events, &mut ending);
+                        return given_up(own, stopped(&name, &mut events, &mut ending)).await;
                     }
                     crew.keep_turns_refused(&result, &sub);
                 }
@@ -924,7 +961,28 @@ impl TaskTool {
             result = Err(TurnError::Llm(ca_llm::LlmError::Cost(why.clone())));
         }
         events.flush();
+        // Its place is another's now: what is left waits for the folder, whose holder may wait for a place.
+        drop(slot);
+        let root = crew.ctx.workspace.root();
+        let mut back = None;
+        if result.is_ok()
+            && let Some(own) = own.take()
+        {
+            let top = own.top();
+            let ended = own.put_back(&crew, &owner, &stop).await;
+            if let Ok(out) = result.as_mut()
+                && !ended.kept
+            {
+                out.answer = apart::as_the_folders(&out.answer, &top, root);
+            }
+            events.notice(&ended.said);
+            back = Some(ended);
+        }
+        let not_back = back.as_ref().filter(|b| b.kept).map(|b| b.said.clone());
         match &result {
+            Ok(out) if not_back.is_some() => {
+                ending.end(End { status: "done", report: out.answer.trim().to_string(), error: not_back.clone() });
+            }
             Ok(out) => ending.end(End { status: "done", report: out.answer.trim().to_string(), error: None }),
             Err(e) => ending.end(End { status: "failed", report: String::new(), error: Some(e.to_string()) }),
         }
@@ -942,11 +1000,36 @@ impl TaskTool {
                     if out.answer.trim().is_empty() { "(it said nothing at the end)".to_string() } else { out.answer }
                 ));
                 o.wrote = out.wrote;
+                match back {
+                    // First, so that a report of work done is not taken for a change that is there.
+                    Some(b) if b.kept => {
+                        o.text = format!("{}\n\n{}", b.said, o.text);
+                        (o.is_error, o.wrote) = (true, vec![]);
+                    }
+                    Some(b) => {
+                        o.text = format!("{}\n\n{}", o.text, b.said);
+                        o.wrote = b.wrote;
+                    }
+                    None => {}
+                }
+                if let Some(why) = no_worktree {
+                    o.text.push_str(&format!("\n\n(No worktree: {why}. It worked in the folder itself, alone.)"));
+                }
                 o
             }
-            Err(e) => Output::error(format!("{name} could not finish: {e}")),
+            Err(e) => given_up(own, Output::error(format!("{name} could not finish: {e}"))).await,
         }
     }
+}
+
+/// What a sub-agent that did not finish leaves: a worktree with something changed in it is kept, and said.
+async fn given_up(own: Option<Own>, mut o: Output) -> Output {
+    if let Some(own) = own
+        && let Some(said) = own.leave("its sub-agent did not finish").await
+    {
+        o.text = format!("{} What it changed is not in the folder. {said}", o.text);
+    }
+    o
 }
 
 /// The last note a sub-agent that used its steps is given.
@@ -1185,6 +1268,7 @@ mod tests {
             description: String::new(),
             tools: vec!["read_file".into(), "browser_snapshot".into(), "run_code".into()],
             model: None,
+            own_worktree: false,
             instructions: String::new(),
             path: Default::default(),
             source: String::new(),
@@ -1201,6 +1285,7 @@ mod tests {
             description: String::new(),
             tools: vec![],
             model: None,
+            own_worktree: false,
             instructions: String::new(),
             path: Default::default(),
             source: BUILT_IN.into(),

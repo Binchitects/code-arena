@@ -50,6 +50,17 @@ impl Paths {
         self.data.join("logs")
     }
 
+    /// Where sub-agents' own git worktrees are made: a cache, and not in the data folder, which the commands that run
+    /// in a sandbox do not see. Under the one folder that holds both, when there is one.
+    pub fn worktrees_dir(&self) -> PathBuf {
+        if let Some(home) = self.config.parent()
+            && *self == Self::under(home)
+        {
+            return home.join("worktrees");
+        }
+        dirs::cache_dir().unwrap_or_else(|| self.data.clone()).join("code-arena").join("worktrees")
+    }
+
     /// What Code Arena learned of each Arena it talks to (its capabilities), by host.
     pub fn servers_dir(&self) -> PathBuf {
         self.data.join("servers")
@@ -84,6 +95,7 @@ mod tests {
         assert_eq!(p.config, PathBuf::from("/media/usb/ca/config"));
         assert_eq!(p.data, PathBuf::from("/media/usb/ca/data"));
         assert_eq!(p.credentials_file(), PathBuf::from("/media/usb/ca/config/credentials.json"));
+        assert_eq!(p.worktrees_dir(), PathBuf::from("/media/usb/ca/worktrees"));
     }
 
     #[test]
@@ -91,5 +103,6 @@ mod tests {
         let p = Paths::resolve(Some(PathBuf::new()), Some(PathBuf::from("/x/cfg")), None);
         assert_eq!(p.config, PathBuf::from("/x/cfg/code-arena"));
         assert!(p.data.ends_with("code-arena"));
+        assert!(!p.worktrees_dir().starts_with(&p.config) && p.worktrees_dir().ends_with("code-arena/worktrees"));
     }
 }

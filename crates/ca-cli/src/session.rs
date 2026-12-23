@@ -2519,6 +2519,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     if crate::bench::on() {
         crate::bench::note_sandbox(&app.settings.string(&schema::SANDBOX).unwrap_or_else(|| "auto".into()));
     }
+    agent.ctx.worktrees = Some(app.paths.worktrees_dir());
     // The code tools read the folder's kept index, the one the IDE's symbols come from.
     agent.ctx.index = Some(ca_tools::code_index::shared(agent.ctx.workspace.root(), Some(&app.paths.data)));
     // The folder's browser (another session in the folder has the same one), and its tools when one is installed.

@@ -192,6 +192,27 @@ impl Sandbox {
         s
     }
 
+    /// This sandbox for a copy of the folder `root` at `tree` (a sub-agent's worktree): what its commands could write in
+    /// the folder they write in the copy, and in the folder nothing but git's own part, where the copy's index is.
+    pub fn moved(&self, root: &Path, tree: &Path) -> Sandbox {
+        let mut s = self.clone();
+        let git = root.join(".git");
+        let git_too = git.is_dir() && s.writable.iter().any(|w| git.starts_with(w));
+        for w in &mut s.writable {
+            if let Ok(rel) = w.strip_prefix(root) {
+                *w = if rel.as_os_str().is_empty() { tree.to_path_buf() } else { tree.join(rel) };
+            }
+        }
+        if git_too {
+            s.writable.push(git);
+        }
+        // What is hidden in the folder came into the copy with the rest: hidden there too.
+        let too: Vec<PathBuf> =
+            s.hidden.iter().filter_map(|h| h.strip_prefix(root).ok()).map(|r| tree.join(r)).collect();
+        s.hidden.extend(too);
+        s
+    }
+
     /// `program args…` as the sandbox runs it, in `cwd`.
     pub fn wrap(&self, program: &str, args: &[String], cwd: &Path) -> (String, Vec<String>) {
         self.wrap_reading(program, args, cwd, &[])
@@ -294,7 +315,8 @@ impl Sandbox {
     fn git_settings(&self) -> Vec<PathBuf> {
         let mut out = Vec::new();
         for w in &self.writable {
-            let git = w.join(".git");
+            // git's own folder by itself, for a copy of the folder that holds it ([`Sandbox::moved`]).
+            let git = if w.ends_with(".git") { w.clone() } else { w.join(".git") };
             if !git.is_dir() {
                 continue;
             }
@@ -1213,6 +1235,29 @@ mod tests {
         assert_eq!(w.hidden, vec![held, PathBuf::from("/secret")], "what holds it is still hidden");
         assert_eq!(w.writing(&tree).writable.len(), 2, "added once");
         assert_eq!((w.kind, w.network), (s.kind, s.network));
+    }
+
+    #[test]
+    fn a_copy_of_the_folder_is_written_in_its_place_and_the_folders_git_settings_stay_read_only() {
+        let d = tempfile::tempdir().expect("temp");
+        let base = std::fs::canonicalize(d.path()).expect("canon");
+        let (root, tree) = (base.join("project"), base.join("copy"));
+        std::fs::create_dir_all(root.join(".git")).expect("mkdir");
+        std::fs::create_dir_all(root.join("web")).expect("mkdir");
+        std::fs::write(root.join(".git/config"), "").expect("write");
+        let other = base.join("other");
+        let of = |writable: Vec<PathBuf>| Sandbox { kind: Kind::SandboxExec, network: false, writable, hidden: vec![] };
+        let s = of(vec![root.clone(), other.clone()]).moved(&root, &tree);
+        assert_eq!(s.writable, vec![tree.clone(), other, root.join(".git")]);
+        assert_eq!(s.git_settings(), vec![root.join(".git/config"), root.join(".git/hooks")]);
+        // What is hidden in the folder is hidden in the copy, which holds it too.
+        let hiding = Sandbox { hidden: vec![root.join("own/config"), base.join("keys")], ..of(vec![root.clone()]) };
+        assert_eq!(
+            hiding.moved(&root, &tree).hidden,
+            vec![root.join("own/config"), base.join("keys"), tree.join("own/config")]
+        );
+        // Opened on a folder of the repository, its commands cannot write in `.git`: nor can they for the copy.
+        assert_eq!(of(vec![root.join("web")]).moved(&root, &tree).writable, vec![tree.join("web")]);
     }
 
     /// A step's worktree under `/tmp` is bound writable over the sandbox's own `/tmp`, and nothing after hides it.

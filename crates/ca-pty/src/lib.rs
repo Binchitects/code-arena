@@ -173,6 +173,46 @@ pub fn message_box(title: &str, text: &str) {
     eprintln!("{title}: {text}");
 }
 
+/// The bytes this process may still write on the disk `path` is on; none where the system does not say.
+pub fn free_room(path: &std::path::Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: statvfs is a plain structure, all zeroes a valid one; the name is NUL-ended and both live for the call.
+        #[allow(unsafe_code)]
+        let said = unsafe {
+            let mut said: libc::statvfs = std::mem::zeroed();
+            (libc::statvfs(name.as_ptr(), &mut said) == 0).then_some(said)
+        }?;
+        // Their types differ by system.
+        #[allow(clippy::unnecessary_cast)]
+        Some((said.f_bavail as u64).saturating_mul(said.f_frsize as u64))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0u64;
+        // SAFETY: the name is NUL-ended, and it and the number live for the call; the other two answers are not asked.
+        #[allow(unsafe_code)]
+        let said = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                name.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        (said != 0).then_some(free)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 impl Drop for Pty {
     fn drop(&mut self) {
         if self.ended().is_none() {

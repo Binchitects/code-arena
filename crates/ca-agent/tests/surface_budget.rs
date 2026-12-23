@@ -9,17 +9,19 @@ use ca_tools::Tool;
 
 // skill's grew with its `args` and `query` (392 B to the 488 B measured), on purpose.
 // task's grew with the built-in explore sub-agent it lists (+65 B over the 779 it was), on purpose.
+// It grew again with `isolation`, a sub-agent's own git worktree (886 B to the 991 B measured), on purpose; a small window
+// and a folder with no repository are not sent it.
 // run_code's grew with its safe mode (what a safe run may and may not do, its limits), on purpose.
 // ask_person is new (943 B measured, plus 5%; the total grew by the 943), on purpose: what a question holds is told to
 // the model in its schema. A small window is sent only its name.
 const BUDGETS: &[(&str, usize)] =
-    &[("skill", 488), ("task", 886), ("goal_check", 623), ("run_steps", 989), ("run_code", 2286), ("ask_person", 990)];
+    &[("skill", 488), ("task", 991), ("goal_check", 623), ("run_steps", 989), ("run_code", 2286), ("ask_person", 990)];
 
 const TOTAL: usize = 6_138;
 
-/// What the task tool was before it listed the explorer, and what that may add at most.
+/// What the task tool was before it listed the explorer, and what that and `isolation` may add at most.
 const TASK_BEFORE: usize = 779;
-const TASK_MAY_ADD: usize = 100;
+const TASK_MAY_ADD: usize = 212;
 
 fn resident() -> Vec<Arc<dyn Tool>> {
     vec![

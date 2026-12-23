@@ -304,10 +304,15 @@ pub struct SubAgent {
     /// The tools it may use, of those its task gives it (empty: as given).
     pub tools: Vec<String>,
     pub model: Option<String>,
+    /// It changes files in a git worktree of its own (`isolation: worktree`).
+    pub own_worktree: bool,
     pub instructions: String,
     pub path: PathBuf,
     pub source: String,
 }
+
+/// What `isolation` says for a git worktree of its own, in a sub-agent's front matter and in a `task` call.
+pub const WORKTREE: &str = "worktree";
 
 /// Everything found, by name, the best source first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -412,6 +417,7 @@ pub fn load(sources: &[Source]) -> Library {
                 description: fm.get("description").cloned().unwrap_or_default(),
                 tools,
                 model: fm.get("model").cloned().filter(|m| !m.is_empty() && m != "inherit"),
+                own_worktree: fm.get("isolation").is_some_and(|i| i.trim().eq_ignore_ascii_case(WORKTREE)),
                 instructions: body.trim().to_string(),
                 path,
                 source: src.label.clone(),

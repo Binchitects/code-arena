@@ -354,6 +354,15 @@ fn agents_of(src: &Source, r: &mut Report, tools: &[String]) {
                 what: "no instructions after the front matter".into(),
             });
         }
+        if let Some(i) = fm.get("isolation").filter(|i| !i.trim().eq_ignore_ascii_case(crate::library::WORKTREE)) {
+            r.findings.push(Finding {
+                level: Level::Warning,
+                path: file.clone(),
+                what: format!(
+                    "`isolation: {i}` does nothing: the one there is, is `worktree` (a git worktree of its own)"
+                ),
+            });
+        }
         let Some(listed) = fm.get("tools").filter(|_| !tools.is_empty()) else { continue };
         let listed: Vec<&str> = listed.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
         // An MCP server's tool is not known without asking the server.
