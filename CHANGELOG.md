@@ -15,6 +15,33 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :bug: Bugs fixed
+
+- **A deny rule on commands sees the program behind what starts it.** `run_shell(rm *)` did not refuse `env rm x`,
+  `timeout 5 rm x`, `find . -exec rm {} +` and many others. Now it looks past wrappers (`env`, `timeout`, `nohup`,
+  `xargs`, `sudo` and the like, one inside another), variables and redirects set before the program, loops and groups,
+  other ways to write the name (`r\m`, `"rm"`, `rm.exe`), and text given to a shell on the same line. docs/trust.md
+  says what it sees and what it does not; the sandbox stays the boundary.
+- Hostile nested input could end the program while a command was judged. It is refused with words now.
+- `PATH=/bin/rm ls` is no longer taken for `rm`.
+
+### :boom: Breaking changes & Deprecations
+
+- **"Always for this session" is narrower.** Where later words decide what is run, deleted or written (`rm`, `mv`, `cp`,
+  `curl`, `find`, `xargs`, `env`, `python -c`, `docker run`, `gh`, `git push`, `git checkout`, `git branch` and others
+  of their kind) it covers only exactly that command, and the question says so. You are asked more often for these;
+  `npm test`, `cargo build` and `git status` keep their first two words.
+- A command nested more than 8 levels deep, or behind more than 32 wrappers, is refused by any deny rule on `run_shell`
+  that has a pattern.
+
+### Not in this release
+
+- A name made only while the line runs (`$X y`, `eval "$(...)"`), aliases, scripts in files, and what `make` or
+  `npm run` start themselves are not seen by a deny rule.
+- The Windows-only readings were not run on a Windows machine by hand.
+
 ## v2.4.0 (2026-12-23)
 
 ### :rocket: Epics and highlights
