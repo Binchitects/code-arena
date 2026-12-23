@@ -16,6 +16,8 @@
         }
     },
     "bin": "code-arena.exe",
+    "post_install": "& \"$dir\\code-arena.exe\" install",
+    "pre_uninstall": "& \"$dir\\code-arena.exe\" uninstall",
     "checkver": {
         "github": "https://github.com/Binchitects/code-arena"
     },

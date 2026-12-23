@@ -1,3 +1,5 @@
 $ErrorActionPreference = 'Stop'
+$exe = Get-ChildItem -LiteralPath (Split-Path -Parent $MyInvocation.MyCommand.Definition) -Recurse -Filter 'code-arena.exe' | Select-Object -First 1
+if ($exe) { & $exe.FullName uninstall }
 # The unpacked files are in the package's tools folder, which Chocolatey removes with the package (and their shims).
 # Code Arena's own settings (%APPDATA%\code-arena) are the person's and stay.

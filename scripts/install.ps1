@@ -25,7 +25,9 @@
 # The archive's files (code-arena.exe, code-arena-ide.exe, README.txt, LICENSE) go together into
 # $env:CODE_ARENA_INSTALL_DIR (default %LOCALAPPDATA%\Programs\code-arena); other files there are left as they are.
 # A program there that is running is moved aside (code-arena.exe.old) and goes on running; the new one takes its
-# place. That folder is added to this user's PATH unless $env:CODE_ARENA_NO_MODIFY_PATH is 1.
+# place. That folder is added to this user's PATH unless $env:CODE_ARENA_NO_MODIFY_PATH is 1. Then the program's own
+# install adds the Start menu and desktop shortcuts and "Open in Code Arena" on folders and files in Explorer,
+# unless $env:CODE_ARENA_NO_DESKTOP is 1.
 # $env:CODE_ARENA_PLATFORM (win-x64 or win-arm64) names the build when the system's own is not the one wanted.
 #
 # The script is one function, called on its last line: a download of it that is cut short runs nothing.
@@ -368,10 +370,19 @@ function Install-CodeArena {
                 Write-Host "$dest is not on your PATH."
             }
         }
+        # The Start menu's and the desktop's shortcuts and Explorer's "Open in Code Arena", by the program's own install.
+        $desktop = $false
+        if ($onWindows -and "$env:CODE_ARENA_NO_DESKTOP" -ne '1' -and (Test-Path -LiteralPath (Join-Path $dest 'code-arena-ide.exe'))) {
+            try {
+                & (Join-Path $dest 'code-arena.exe') install
+                $desktop = $LASTEXITCODE -eq 0
+            } catch { }
+            if (-not $desktop) { Write-Host "The shortcuts and Explorer entries could not be added: run $run install." }
+        }
         Write-Host ''
         Write-Host 'Next, sign in to your Arena (your API key is under Your account, API key):'
         Write-Host "  $run login --url https://YOUR-ARENA"
-        Write-Host "Then $run doctor checks it, and $run install adds shortcuts and Open in Code Arena on folders."
+        Write-Host "Then $run doctor checks it. $run uninstall takes the shortcuts and Explorer entries away."
     } finally {
         if ($stage -and (Test-Path -LiteralPath $stage)) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue

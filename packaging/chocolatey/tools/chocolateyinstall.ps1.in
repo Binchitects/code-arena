@@ -23,3 +23,7 @@ $packageArgs = @{
 
 # Unpacked into tools\; Chocolatey shims the .exe files it finds there, so `code-arena` is on PATH.
 Install-ChocolateyZipPackage @packageArgs
+
+# The Start menu's and desktop's shortcuts and Explorer's "Open in Code Arena", by the program's own install.
+$exe = Get-ChildItem -LiteralPath $toolsDir -Recurse -Filter 'code-arena.exe' | Select-Object -First 1
+if ($exe) { & $exe.FullName install }

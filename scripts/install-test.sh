@@ -47,7 +47,7 @@ package() {
       for f in code-arena.exe code-arena-ide.exe README.txt LICENSE; do printf '%s\n' "$1" >"$p/$f"; done
       ;;
     *)
-      printf '#!/bin/sh\necho %s\n' "$1" >"$p/code-arena"
+      printf '#!/bin/sh\n[ "${1:-}" = install ] && echo ran-install\necho %s\n' "$1" >"$p/code-arena"
       for f in code-arena-ide README.txt LICENSE; do printf '%s\n' "$1" >"$p/$f"; done
       chmod 755 "$p/code-arena" "$p/code-arena-ide"
       case $2 in
@@ -215,6 +215,14 @@ cd "$work"
 check "installs into a relative CODE_ARENA_INSTALL_DIR" holds "$work/here/rel/README.txt" 1.6.0
 check "  and names it by its full path" has_text "$work/out" "export PATH=\"$work/here/rel:\$PATH\""
 has_text "$work/out" "export PATH=\"$work/here/rel:" || show_out
+
+dest=$work/menus
+run_sh lf Linux x86_64 CODE_ARENA_INSTALL_DIR="$dest" PATH="$work/fake:$work/home/.local/bin:$PATH"
+check "install.sh runs the program's own install" has_text "$work/out" ran-install
+check "  and links it into ~/.local/bin, which is on PATH" [ "$(readlink "$work/home/.local/bin/code-arena")" = "$dest/code-arena" ]
+run_sh lf Linux x86_64 CODE_ARENA_INSTALL_DIR="$work/menus-off" CODE_ARENA_NO_DESKTOP=1
+check "  but not with CODE_ARENA_NO_DESKTOP=1" sh -c "! grep -q ran-install '$work/out'"
+rm -rf "$work/home/.local"
 
 echo "install.sh and the release key"
 
