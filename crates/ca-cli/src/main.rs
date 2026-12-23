@@ -105,6 +105,7 @@ mod session_tools;
 mod share;
 mod stats;
 mod statusline;
+mod telemetry;
 mod trackers;
 mod ui;
 mod undo_store;
@@ -457,6 +458,7 @@ fn main() {
             }
         }
     });
+    telemetry::finish();
     // A browser the agent opened, and a stdio MCP server, is in a process group of its own: ended here, as exit drops
     // nothing.
     ca_tools::browser::kill_all();
@@ -578,6 +580,9 @@ fn end_on_hang_up() {
 async fn go(cli: Cli) -> anyhow::Result<i32> {
     let mut app = app::App::load(None)?;
     bench::set(cli.benchmark);
+    if let Err(why) = telemetry::start(&app.settings, app.ca()) {
+        app.ui.say(&app.ui.yellow(&format!("No numbers are exported: {why}.")));
+    }
     let cli_common = Common {
         print: cli.print,
         prompt: cli.prompt,

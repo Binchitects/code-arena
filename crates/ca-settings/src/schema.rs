@@ -904,6 +904,16 @@ pub static NOTIFY_PUSH: Setting = Setting {
     section: "Notices",
 };
 
+pub static OTLP: Setting = Setting {
+    key: "telemetry.otlp",
+    kind: Kind::Object,
+    default: "{}",
+    description: "A collector of your own that is sent numbers about your turns as OpenTelemetry metrics (OTLP over HTTP with JSON): {\"url\": \"http://localhost:4318\", \"headers\": {\"x-key\": \"${NAME}\"}}. Empty: nothing is sent. Turns, their time and tokens, tool calls and their time, with the model's and the tool's name; never a prompt, an answer, a command, a path, a folder's or an account's name, or an error's text. Read from your own settings file only, when Code Arena starts. See docs/telemetry.md.",
+    scope: Scope::User,
+    env: None,
+    section: "Numbers sent",
+};
+
 pub static NOTIFY_DESKTOP: Setting = Setting {
     key: "notify.desktop",
     kind: Kind::Bool,
@@ -1012,6 +1022,7 @@ pub static ALL: &[&Setting] = &[
     &NOTIFY_DESKTOP,
     &NOTIFY_AFTER,
     &NOTIFY_PER_HOUR,
+    &OTLP,
 ];
 
 /// A setting by its key: one of [`ALL`], or one of the IDE's own ([`crate::ide_schema::ALL`]).

@@ -31,6 +31,8 @@ said at the start and left out):
   stays the person's.
 - `tools.sandbox`, `tools.sandboxNetwork`, `tools.sandboxWritable`, `tools.codeSafe`: the sandbox's settings.
 - `tools.hideSecrets`: whether secrets in what tools give are hidden (below).
+- `telemetry.otlp`: the key being there at all (`{}`) keeps numbers from being sent to a collector
+  ([telemetry.md](telemetry.md)); an address in it is not used.
 - `mcp.allowedServers`: the names of the MCP servers that may start (the person's own, a plugin's, the Context7
   preset). The key being there is the list: `[]` allows none. Arena's and Core Intel's own tools are not in it.
 
@@ -295,6 +297,10 @@ extension are all on this machine.
 An export (`code-arena stats --json` or `--csv`) holds numbers, days, model names and a short mark of each project's
 folder. It holds no prompt, no answer, no file name and no path (a model served from a file is named by its file name
 only). What you do with the file is yours.
+
+The one exception is one you make yourself: `telemetry.otlp` in your own `settings.json` names a collector that is sent
+the turns' numbers with the models' and the tools' names. It is off until you write it, and a project cannot. What is
+sent, word for word, is in [telemetry.md](telemetry.md).
 
 The optional usage log (`CODE_ARENA_USAGE_LOG`) is a file on your machine that you name; Code Arena writes its lines there
 and sends it nowhere.

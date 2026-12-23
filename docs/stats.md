@@ -16,7 +16,7 @@ Where they are shown: under each answer (`qwen · 12 s · 41 tok/s · first toke
 --csv]` for the sessions kept on this machine.
 
 Privacy (see [trust.md](trust.md)): the numbers stay on this machine, in the session store. The program sends them to no
-server; only a page on another machine that you use the program through (Code Studio, an SSH host) is shown them, as it is the chat. An export
+server unless you name a collector of your own ([telemetry.md](telemetry.md)); only a page on another machine that you use the program through (Code Studio, an SSH host) is shown them, as it is the chat. An export
 (`--json`, `--csv`) holds numbers, days, model names and a short mark of each project's folder; it holds no prompt, no
 message and no path.
 

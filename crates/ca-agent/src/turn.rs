@@ -2973,6 +2973,7 @@ impl Agent {
                     let said = Call { id: &calls[idx].id, name: &m.name, subject: &subject, arguments: &m.args };
                     let o = self.hide_secrets(&said, o, events);
                     events.tool_end(&said, &o, took);
+                    crate::tool_watch::ended(&m.name, o.is_error, took);
                     ran.push(crate::keep_plan::Ran {
                         call: calls[idx].id.clone(),
                         ..crate::keep_plan::Ran::read(&m.name, &o, changed)
@@ -3053,6 +3054,7 @@ impl Agent {
                             };
                             let o = self.hide_secrets(&said, o, events);
                             events.tool_end(&said, &o, began.elapsed());
+                            crate::tool_watch::ended(&m.name, o.is_error, began.elapsed());
                             let changed = self.ctx.plan.changes() != changes;
                             let made = if kind == Kind::Read {
                                 crate::keep_plan::Ran::read(&m.name, &o, changed)

@@ -195,6 +195,12 @@ pub fn plain_client(filtered: bool) -> Result<reqwest::Client, crate::NetError> 
     b.build().map_err(|e| crate::NetError::Other(e.to_string()))
 }
 
+/// The same with no filter, for an address of the person's own, and with the CA they trust besides the system's.
+pub fn plain_client_with(ca: Option<&Path>) -> Result<reqwest::Client, crate::NetError> {
+    let b = crate::builder(ca)?.cookie_store(false).redirect(reqwest::redirect::Policy::none());
+    b.build().map_err(|e| crate::NetError::Other(e.to_string()))
+}
+
 /// A client for the model's fetches, and the guards around it.
 pub struct Fetcher {
     client: reqwest::Client,

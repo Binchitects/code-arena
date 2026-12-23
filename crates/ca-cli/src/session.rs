@@ -1777,6 +1777,11 @@ pub fn keep_usage(store: &Store, session: &str, request: Option<i64>, usage: &se
     ca_llm::metrics::take(session).put(&mut usage);
     let usage = &usage;
     let Some(request) = request else { return };
+    if crate::telemetry::on() {
+        let ended = store.details(session, request).ok().and_then(|mut d| d.remove(&request));
+        let ended = ended.as_ref().and_then(|d| d["ended"].as_str());
+        crate::telemetry::turn_ended(session, request, usage, ended);
+    }
     if store.set_usage(session, request, usage).unwrap_or(false) {
         return;
     }
