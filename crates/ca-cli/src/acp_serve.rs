@@ -630,6 +630,9 @@ impl Session {
             self.asks.waiting.clone(),
             self.p.agent.ctx.plan.clone(),
         );
+        // A `/resolve` begun in another face and cut off is held here too, where it is gone on with.
+        let conflicts = crate::conflicts::Desk::default();
+        conflicts.before(&mut self.p, &message).await;
         let live = self.p.agent.policy.live().cloned();
         let policy = self.p.agent.policy.clone();
         let started = Instant::now();
@@ -676,6 +679,9 @@ impl Session {
             says.stopped();
         }
         self.keep(&asked.words, &message, &turned, started.elapsed());
+        if let Some(said) = conflicts.after(&mut self.p).await {
+            self.to.notice(&said);
+        }
         self.say_waiting();
         let mode = self.p.agent.policy.mode();
         if mode != self.mode {
