@@ -81,3 +81,28 @@ esac"#,
     assert!(line("copilot ").contains("off (turn on"), "a project cannot turn an app on: {said}");
     assert!(line("claude-code ").contains("not found on PATH"), "{said}");
 }
+
+#[tokio::test]
+async fn doctor_says_where_core_intel_is_and_who_said_so() {
+    let server = wiremock::MockServer::start().await;
+    let at = format!("{}/argus/mcp", server.uri());
+    wiremock::Mock::given(wiremock::matchers::path("/api/info"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({"coreIntelUrl": at})))
+        .mount(&server)
+        .await;
+    let home = tempfile::tempdir().expect("home");
+    let project = tempfile::tempdir().expect("project");
+    let out = Command::new(env!("CARGO_BIN_EXE_code-arena"))
+        .env("CODE_ARENA_HOME", home.path())
+        .env("NO_COLOR", "1")
+        .env("ARENA_URL", server.uri())
+        .env_remove("ARENA_API_KEY")
+        .env_remove("ARENA_CORE_INTEL_URL")
+        .arg("--cd")
+        .arg(project.path())
+        .arg("doctor")
+        .output()
+        .expect("runs");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains(&format!("core      {at} (as Arena gives it)")), "{said}");
+}

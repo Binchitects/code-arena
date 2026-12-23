@@ -311,19 +311,83 @@ impl Connection {
         self.mcp_url.clone().or_else(|| self.url.as_ref().map(|u| format!("{u}/mcp")))
     }
 
-    /// Core Intel's tools: as given, else `https://core-intel.DOMAIN/mcp`; none for an Arena reached by an
-    /// address or as localhost.
-    pub fn core_intel_url(&self) -> Option<String> {
+    /// Where Core Intel's tools are, by what Arena published: the person's own address wins; else Arena's, when it
+    /// may have the key; else `https://core-intel.DOMAIN/mcp` (none for an Arena reached by an address or as
+    /// localhost). None either when Arena says Core Intel is off.
+    pub fn core_intel(&self, published: &Published) -> CoreIntel {
+        let found = |url, from| CoreIntel { url, from, ignored: None };
         if let Some(u) = &self.core_intel_url {
-            return Some(u.clone());
+            return found(Some(u.clone()), CoreIntelFrom::Person);
         }
-        let url = url::Url::parse(self.url.as_deref()?).ok()?;
-        let host = url.host_str()?;
-        if is_address(host) || host == "localhost" {
-            return None;
+        let Some(arena) = self.url.as_deref().and_then(|u| url::Url::parse(u).ok()) else {
+            return found(None, CoreIntelFrom::Guess);
+        };
+        let mut ignored = None;
+        match published {
+            Published::Unknown => {}
+            Published::Off => return found(None, CoreIntelFrom::Arena),
+            Published::Address(a) => match on_arenas_host(&arena, a) {
+                Ok(u) => return found(Some(u), CoreIntelFrom::Arena),
+                Err(shown) => ignored = Some(shown),
+            },
         }
-        Some(format!("{}://core-intel.{host}/mcp", url.scheme()))
+        let guess = arena
+            .host_str()
+            .filter(|h| !is_address(h) && *h != "localhost")
+            .map(|h| format!("{}://core-intel.{h}/mcp", arena.scheme()));
+        CoreIntel { url: guess, from: CoreIntelFrom::Guess, ignored }
     }
+}
+
+/// The published address, when the person's key may be sent to it: https (or the Arena's own scheme), on the Arena's
+/// host or a subdomain of it, with no user name in it. Else what to show of it.
+fn on_arenas_host(arena: &url::Url, published: &str) -> Result<String, String> {
+    let Ok(mut u) = url::Url::parse(published) else { return Err("something that is no address".into()) };
+    let (Some(host), Some(own)) = (u.host_str(), arena.host_str()) else {
+        return Err("an address with no host".into());
+    };
+    let theirs = host == own || (!is_address(own) && host.strip_suffix(own).is_some_and(|s| s.ends_with('.')));
+    let safe = (u.scheme() == "https" || (u.scheme() == "http" && arena.scheme() == "http"))
+        && u.username().is_empty()
+        && u.password().is_none();
+    if theirs && safe {
+        return Ok(u.to_string());
+    }
+    // Neither fails for an address with a host.
+    let _ = (u.set_username(""), u.set_password(None));
+    Err(u.to_string())
+}
+
+/// What Arena says of Core Intel's address (`GET /api/info`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Published {
+    /// Nothing: an Arena that does not name it, or none has answered.
+    #[default]
+    Unknown,
+    /// Core Intel is off (null).
+    Off,
+    Address(String),
+}
+
+/// Where the Core Intel address in use came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreIntelFrom {
+    /// `ARENA_CORE_INTEL_URL` or `credentials.json`.
+    Person,
+    /// What Arena published.
+    Arena,
+    /// `core-intel.` before the Arena's host.
+    Guess,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreIntel {
+    /// None: no server to connect to.
+    pub url: Option<String>,
+    pub from: CoreIntelFrom,
+    /// The published address that was not taken, as it can be shown.
+    pub ignored: Option<String>,
 }
 
 fn is_address(host: &str) -> bool {
@@ -482,12 +546,66 @@ mod tests {
         let c = Connection { url: Some("https://llm.example.com".into()), ..Default::default() };
         assert_eq!(c.gateway_url().as_deref(), Some("https://gateway.llm.example.com"));
         assert_eq!(c.mcp_url().as_deref(), Some("https://llm.example.com/mcp"));
-        assert_eq!(c.core_intel_url().as_deref(), Some("https://core-intel.llm.example.com/mcp"));
+        assert_eq!(c.core_intel(&Published::Unknown).url.as_deref(), Some("https://core-intel.llm.example.com/mcp"));
         let ip = Connection { url: Some("http://10.0.0.5".into()), ..Default::default() };
         assert_eq!(ip.gateway_url(), None);
-        assert_eq!(ip.core_intel_url(), None);
+        assert_eq!(ip.core_intel(&Published::Unknown).url, None);
         let given = Connection { gateway: Some("https://gw.example.com/v1/".into()), ..c };
         assert_eq!(given.gateway_url().as_deref(), Some("https://gw.example.com"));
+    }
+
+    fn arena(url: &str) -> Connection {
+        Connection { url: Some(url.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn core_intel_is_where_the_person_says_else_where_arena_says_else_guessed() {
+        use CoreIntelFrom::{Arena, Guess, Person};
+        let c = arena("https://llm.example.com");
+        let given = |u: &str| Published::Address(u.into());
+        let is = |c: &Connection, p: &Published| {
+            let f = c.core_intel(p);
+            (f.url, f.from, f.ignored)
+        };
+        let at = |u: &str| Some(u.to_string());
+        let argus = given("https://argus.llm.example.com/mcp");
+        assert_eq!(is(&c, &argus), (at("https://argus.llm.example.com/mcp"), Arena, None));
+        let same = given("https://llm.example.com:8443/core/mcp");
+        assert_eq!(is(&c, &same), (at("https://llm.example.com:8443/core/mcp"), Arena, None));
+        assert_eq!(is(&c, &Published::Unknown), (at("https://core-intel.llm.example.com/mcp"), Guess, None));
+        assert_eq!(is(&c, &Published::Off), (None, Arena, None));
+        let set = Connection { core_intel_url: at("http://elsewhere.test/mcp"), ..c };
+        for p in [argus, Published::Off, Published::Unknown] {
+            assert_eq!(is(&set, &p), (at("http://elsewhere.test/mcp"), Person, None));
+        }
+    }
+
+    #[test]
+    fn the_key_goes_to_no_published_address_but_arenas_own() {
+        let c = arena("https://llm.example.com");
+        for bad in [
+            "http://argus.llm.example.com/mcp",
+            "https://example.com/mcp",
+            "https://evilllm.example.com/mcp",
+            "https://llm.example.com.evil.test/mcp",
+            "https://llm.example.com@evil.test/mcp",
+            "https://evil.test\\@llm.example.com.evil.test/mcp",
+            "https://someone:secret@argus.llm.example.com/mcp",
+            "ftp://argus.llm.example.com/mcp",
+            "argus.llm.example.com/mcp",
+        ] {
+            let f = c.core_intel(&Published::Address(bad.into()));
+            assert_eq!(f.from, CoreIntelFrom::Guess, "{bad}");
+            assert_eq!(f.url.as_deref(), Some("https://core-intel.llm.example.com/mcp"), "{bad}");
+            assert!(f.ignored.is_some_and(|s| !s.contains("secret")), "{bad}");
+        }
+        // An Arena over http may name an http address, or a safer one; an address has no subdomains.
+        let ip = arena("http://10.0.0.5:8080");
+        for good in ["http://10.0.0.5:9000/mcp", "https://10.0.0.5/mcp"] {
+            assert_eq!(ip.core_intel(&Published::Address(good.into())).url.as_deref(), Some(good));
+        }
+        let other = ip.core_intel(&Published::Address("http://10.0.0.6/mcp".into()));
+        assert_eq!((other.url, other.ignored.is_some()), (None, true));
     }
 
     #[test]

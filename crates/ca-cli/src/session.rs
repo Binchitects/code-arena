@@ -2236,10 +2236,15 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // name of a tool of Code Arena's own is refused before it is started.
     let chat_scope = crate::servers::LateScope::default();
     let own_names = own_tool_names(app, ws.root(), &memory);
-    let (configured, server_notes) = crate::servers::configured(app, &own_names, chat_scope.clone());
-    let servers: crate::servers::Servers = Arc::new(configured);
-    let connecting = crate::servers::connect(&servers);
-    let (account, block) = tokio::join!(asked, remember);
+    // Core Intel's address is Arena's to say: asked first only when none is kept, and not for long.
+    let joining = async {
+        crate::core_intel::learn(app).await;
+        let (configured, notes) = crate::servers::configured(app, &own_names, chat_scope.clone());
+        let servers: crate::servers::Servers = Arc::new(configured);
+        let connecting = crate::servers::connect(&servers);
+        (servers, notes, connecting)
+    };
+    let (account, block, (servers, server_notes, connecting)) = tokio::join!(asked, remember, joining);
     if app.edition() == ca_settings::Edition::Managed
         && account.providers == Some(false)
         && gateway.providers().next().is_some()

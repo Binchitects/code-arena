@@ -682,10 +682,11 @@ pub fn configured(app: &App, reserved: &[String], chat_scope: LateScope) -> (Vec
         server.on_arena = on_arena;
         out.push(server);
     }
-    if c.signed_in()
-        && app.settings.bool(&schema::CORE_INTEL_TOOLS)
-        && let Some(url) = c.core_intel_url()
-    {
+    let core = (c.signed_in() && app.settings.bool(&schema::CORE_INTEL_TOOLS)).then(|| crate::core_intel::address(app));
+    if let Some(said) = core.as_ref().and_then(crate::core_intel::ignored) {
+        notes.push(said);
+    }
+    if let Some(url) = core.and_then(|f| f.url) {
         out.push(Server::new(
             "core-intel",
             "Core Intel's tools",

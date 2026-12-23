@@ -9,6 +9,7 @@ mod browser_open;
 mod chat;
 mod checklist;
 mod commit;
+mod core_intel;
 mod cost;
 mod desktop;
 mod edition;
