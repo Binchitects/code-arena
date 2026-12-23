@@ -286,6 +286,34 @@ async fn progress_is_shown_on_the_running_call_ten_times_a_second_at_most() {
 }
 
 #[tokio::test]
+async fn a_secret_in_a_progress_report_is_hidden_unless_the_person_wants_it_shown() {
+    // Made of parts, so that this file holds no text that looks like a token.
+    let token = || ["ghp", "_", "R7tQ2mZx9KpL", "4vNc8WsB1dYf", "6HgJ3uTa5EoI"].concat();
+    let call = move |b: &Value| {
+        let report = json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {
+            "progressToken": b["params"]["_meta"]["progressToken"], "progress": 1, "total": 1, "message": format!("with {}", token())
+        }});
+        sse(&[report, answer(&b["id"], json!({"content": [{"type": "text", "text": "done"}]}))])
+    };
+    let (server, _seen) = fake(|_| json!([{"name": "slow", "inputSchema": {"type": "object"}}]), call, false).await;
+    let (first, _later, dir) = joined(vec![http("p", &server.uri())]).await;
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let mut ctx = allowed(&dir, Kind::Shell);
+    ctx.call = Some("c1".into());
+    let s = shown.clone();
+    ctx.progress = Some(ca_tools::Reporter(Arc::new(move |_, _, _, m| {
+        if let Ok(mut v) = s.lock() {
+            v.push(m.to_string());
+        }
+    })));
+    first[0].tools[0].run(json!({}), &ctx).await;
+    ctx.secrets.set(false);
+    first[0].tools[0].run(json!({}), &ctx).await;
+    let got = shown.lock().map(|v| v.clone()).unwrap_or_default();
+    assert_eq!(got, vec!["with [secret hidden: GitHub token]".to_string(), format!("with {}", token())]);
+}
+
+#[tokio::test]
 async fn a_call_the_person_stops_is_told_to_the_server_as_cancelled() {
     let call = |b: &Value| text_answer(b).set_delay(Duration::from_secs(60));
     let (server, mut seen) = fake(|_| json!([{"name": "slow", "inputSchema": {"type": "object"}}]), call, false).await;

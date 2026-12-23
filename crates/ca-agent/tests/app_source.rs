@@ -50,6 +50,11 @@ while IFS= read -r line; do
       IFS= read -r answer
       printf '%s\n' "$answer" >> "$log"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+    *'"method":"session/prompt"'*'print the key'*)
+      up '{"sessionUpdate":"tool_call","toolCallId":"t2","title":"Print","kind":"execute","status":"pending","rawInput":{"command":"env"}}'
+      # In two parts, so that this file holds no text that looks like a token.
+      up "$(printf '{"sessionUpdate":"tool_call_update","toolCallId":"t2","status":"completed","content":[{"type":"content","content":{"type":"text","text":"K=%s%s"}}]}' ghp_R7tQ2mZx9KpL 4vNc8WsB1dYf6HgJ3uTa5EoI)"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
     *'"method":"session/prompt"'*)
       up '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Running the tests."}}'
       up '{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Run tests","kind":"execute","status":"pending","rawInput":{"command":"cargo test"}}'
@@ -180,6 +185,14 @@ async fn the_apps_command_asks_the_person_and_runs_once_they_say_yes() {
     let out = a.turn("again", &mut Seen::default()).await.expect("turn 2");
     assert_eq!(out.answer, "Running the tests. All passed.");
     assert_eq!(log(work.path()).matches("\"method\":\"initialize\"").count(), 1, "one app for the session");
+}
+
+#[tokio::test]
+async fn a_secret_in_what_the_apps_tool_gave_is_hidden_as_it_is_shown() {
+    let (mut a, _work, _bin, _kept) = agent_for(Mode::Yolo, Arc::new(ca_agent::NoAsking), Rules::default()).await;
+    let mut seen = Seen::default();
+    a.turn("print the key", &mut seen).await.expect("turn");
+    assert!(seen.0.contains(&"end run_shell K=[secret hidden: GitHub token]".to_string()), "{:?}", seen.0);
 }
 
 #[tokio::test]
