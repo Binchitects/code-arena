@@ -161,7 +161,40 @@ pub fn hide_in_diff(diff: &str) -> String {
         at += line.len();
     }
     file(&diff[from..]);
-    out
+    if out.contains("PRIVATE KEY-----") { without_key_ends(&out) } else { out }
+}
+
+/// A diff whose lines of context show the last lines of a private key and not its beginning, without them: what leads
+/// up to an `END PRIVATE KEY` line, for as long as it is a key's (its last line may be a short one).
+fn without_key_ends(diff: &str) -> String {
+    // A line's own words, after its number, where it has one, and its sign.
+    let lead = |line: &str| {
+        let n =
+            line.len() - line.trim_start_matches([' ', '\t']).trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let rest = &line[n..];
+        n + rest.len() - rest.strip_prefix(['+', '-']).unwrap_or(rest).trim_start_matches([' ', '\t']).len()
+    };
+    let is_key = |words: &str, last: bool| {
+        words.len() >= if last { 1 } else { 40 }
+            && words.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    };
+    let mut lines: Vec<std::borrow::Cow<'_, str>> = diff.split('\n').map(Into::into).collect();
+    for end in 0..lines.len() {
+        if !(lines[end].contains("-----END ") && lines[end].contains("PRIVATE KEY-----")) {
+            continue;
+        }
+        let of_key = |i: &usize| {
+            let line = lines[*i].trim_end();
+            is_key(&line[lead(line).min(line.len())..], *i + 1 == end)
+        };
+        let first = end - (0..end).rev().take_while(of_key).count();
+        for i in first..end {
+            let sign = lines[i][..lead(&lines[i])].to_string();
+            let words = if i == first { marker(PRIVATE_KEY) } else { "…".into() };
+            lines[i] = format!("{sign}{words}").into();
+        }
+    }
+    lines.join("\n")
 }
 
 /// The kind of the first secret in `text`, or none.

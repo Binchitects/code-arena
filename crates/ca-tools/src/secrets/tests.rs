@@ -466,3 +466,23 @@ fn a_key_in_a_diff_leaves_every_line_its_number_and_the_next_file_its_heading() 
     assert_eq!(hid, "+[secret hidden: private key]\n+…\n@@ -9,2 +9,2 @@\n+…\n+…\n");
     assert_eq!(hide_in_diff("no secret\n=== a\n"), "no secret\n=== a\n");
 }
+
+#[test]
+fn a_keys_last_lines_shown_beside_a_change_are_hidden_too() {
+    let k = key(4, 6);
+    let tail = |lead: &str| k[3..].iter().map(|l| format!("{lead}{l}\n")).collect::<String>();
+    // As git shows them, and with each line's number before it, as a request's changes are given.
+    for (lead, was, is) in [(" ", "-a=1\n", "+a=2\n"), ("   12  ", "      -a=1\n", "   16 +a=2\n")] {
+        let diff = format!("diff --git a/c b/c\n@@ -3,5 +3,5 @@\n{}{was}{is}", tail(lead));
+        let hid = hide_in_diff(&diff);
+        assert!(k[3..k.len() - 1].iter().all(|l| !hid.contains(l.as_str())), "{hid}");
+        assert!(hid.contains("[secret hidden: private key]") && hid.ends_with(&format!("{was}{is}")), "{hid}");
+        assert_eq!(hid.lines().count(), diff.lines().count(), "{hid}");
+        assert_eq!(hide_in_diff(&hid), hid, "hidden once is hidden");
+    }
+    // What stands before the end of a certificate, or a line of words before a key's end, is no key.
+    let cert = format!(" {}\n -----END CERTIFICATE-----\n", k[2]);
+    assert_eq!(hide_in_diff(&cert), cert);
+    let words = format!(" some words here\n {}\n", k[k.len() - 1]);
+    assert_eq!(hide_in_diff(&words), words);
+}
