@@ -874,7 +874,7 @@ impl Tool for EditFile {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: "edit_file".into(),
-            description: "Replaces text in a file: old_string must match once (or set replace_all); read_file's line numbers and small whitespace slips are forgiven. A line … stands for omitted lines. edits gives several {old_string, new_string}, matched against the file as it is, all applied or none. An empty old_string makes a new file.".into(),
+            description: "Replaces text in a file: old_string must match once (or set replace_all); line numbers and small whitespace slips are forgiven. A line … stands for omitted lines. edits gives several, matched against the file as it is, all applied or none. An empty old_string makes a new file.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {

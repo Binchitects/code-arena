@@ -3930,9 +3930,9 @@ mod tests {
             assert_eq!(t.def().parameters["properties"].get("tag").is_some(), a.ctx.line_edits);
             a.ctx.line_edits
         };
-        let order: Vec<String> = agent.tools.iter().map(|t| t.def().name).collect();
         let mut held = Held { edits: formats(json!({"tools.editFormatByModel": {"m2": "lines"}})), ..Held::default() };
         fit_tool_set(&mut agent, &mut held);
+        let order: Vec<String> = agent.tools.iter().map(|t| t.def().name).collect();
         assert!(!by_line(&agent));
         // What the person set of the tool stays with it.
         let at = agent.tools.iter().position(|t| t.def().name == "edit_file").expect("edit_file");
