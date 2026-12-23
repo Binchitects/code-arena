@@ -15,6 +15,88 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :rocket: Epics and highlights
+
+- **Long work survives a crash.** A run started with `--keep-going` is started again from its session when its program
+  dies, and a chat offers to go on with a turn that was cut off.
+- **All your sessions in one list,** whatever their folder: which work, which wait for you, which were interrupted.
+- **Sub-agents can change files at the same time,** each in a git worktree of its own.
+
+### :sparkles: New features & Enhancements
+
+- **`-p --keep-going`.** When the run's program dies (killed, crashed, out of memory), it is started again from its
+  session, at most three times, after 2, 15 and 60 seconds. The model is told which calls gave no result and that each
+  may have taken effect, and is asked to look before it repeats one. Limits in steps, time and money count over all
+  starts, what sub-agents spend included. A run that finished, failed, reached a limit, needs a decision or was stopped
+  is not started again. You are told of the run once, at its end. See docs/long-tasks.md.
+- Where `code-arena schedule install` set the system's timer, such a run is also taken up after a restart of the
+  machine, in the mode it was started in. `schedule list` shows these runs, and `schedule stop ID` stops one.
+- A run that dies again after its third restart ends with exit code 1 and `exit_reason` `crashed`.
+- **`/continue`** in the terminal, and Continue in the window and on the page, go on with a turn that was cut off
+  because Code Arena closed. Nothing goes on unasked.
+- **`code-arena sessions`**, and All Folders in the window's Sessions view, list the sessions of every folder as
+  working, waiting for you, idle or interrupted, with folder, title, age and cost where it is known, newest first and
+  with a filter. Opening one gives it a window of its own, or prints the command that takes it up where there is no
+  screen. A program that was killed is seen at once. `--json` is for scripts. The page and the editor extension show the
+  same states for their own folder's sessions. See docs/sessions.md.
+- **Worktrees for sub-agents.** Ask for one with `isolation: worktree` in a sub-agent's file, or let the model ask in
+  its `task` call; it is off otherwise. The copy starts from the folder as it is, uncommitted and new files included,
+  without the files git ignores. When the sub-agent ends, its changes are put back whole or not at all, and `/rewind`
+  takes them back (changed symbolic links excepted). If you changed the same file meanwhile, or two changes meet,
+  nothing is written and the worktree is kept, with a word on where it is. See docs/worktrees.md.
+- `code-arena worktrees` lists the kept ones and what each holds that the folder does not; `code-arena worktrees remove
+  PATH` removes one, and needs `--force` where something would be lost. One left by a crash is looked for when the work
+  goes on, and the agent is told where it is.
+- At most four worktrees are there at once, each of at most 100,000 files and 4 GB, and room on the disk is checked
+  first. Without a repository or a commit, with submodules checked out, a sparse checkout, or a guard hook whose script
+  git ignores, the sub-agent works alone in the folder as before and says why. `skills validate` warns about an
+  `isolation` value that does nothing.
+- **`code-arena mcp serve -C FOLDER`** lets another agent that speaks MCP give Code Arena tasks in one folder you name.
+  Tasks run in plan mode unless you start it with `--mode`, and the caller can change neither. Questions go to that
+  agent's person where its program can show a form; otherwise the call is not run and the result names it. A cancel ends
+  the work, and your earlier chats are not searched for it. The tasks are in the list of sessions, and one that was cut
+  off is not taken up by itself. See docs/mcp-serve.md.
+- **`code-arena mcp add jira`** and **`mcp add linear`** write the makers' own hosted MCP servers into your settings;
+  sign in with `code-arena mcp login`. See docs/trackers.md.
+
+### :bug: Bugs fixed
+
+- Opening a session that is at work in another Code Arena no longer marks its turn as interrupted.
+- A `-p --output json` run whose output nobody reads any more ends normally instead of crashing.
+- `git.autoCommit` and `/pr watch` also commit the files that a sub-agent or `run_steps` changed; they were left out.
+- A renamed file is committed as a rename by `/commit` and `git.autoCommit`; the removal of the old name stayed
+  uncommitted.
+- On the page, the answers to a plan that an earlier session left stay in sight in a narrow column.
+
+### :boom: Breaking changes & Deprecations
+
+- From the list of all sessions, one that a program has open is not opened in a second place; the list says where it is
+  open.
+- The page and the editor extension are not told of other folders' sessions.
+- `run_steps` waits for a sub-agent that is changing the folder before it puts a step's change in.
+- `mcp serve` does one task at a time in every mode but plan, where four may run. A call with anything besides the
+  task's words is refused.
+
+### Not in this release
+
+- On macOS and Windows a run ended by an orderly shutdown of the machine is not taken up afterwards. Runs of schedules
+  do not use `--keep-going`; they have retries of their own.
+- A session open in another window is not brought to the front. Sessions on an SSH host are listed only by the window on
+  that host. A session from an older version shows its cost only after its next priced turn, and what a chat's turn had
+  cost when its program was killed is not in it.
+- Worktrees for repositories with submodules or sparse checkouts, commands in the background in a worktree, and a view
+  of kept worktrees in the window. Without a sandbox (Windows, or `tools.sandbox` off) a command in a worktree can still
+  write in your folder by its whole path, and MCP servers act on the folder.
+- Going on with an earlier task through `mcp serve` (each call is a new conversation), and Jira on your own machines.
+- `mcp serve` was tested with a scripted client, not with a real agent. `mcp add jira` and `linear` were not tried with
+  a real account; whether Jira's server accepts this program's sign-in is not known.
+- Restarts were tested by killing the programs, not with a real restart of a machine or a real system timer. Worktrees
+  were not tried with a real model, with git LFS or with a repository near the size limits. The new bars and lists in
+  the window, the page and the editor extension were tested in code; only the list of all sessions was looked at on a
+  virtual screen, in an earlier state. None of this was tried by hand on macOS or Windows.
+
 ## v2.7.0 (2026-12-23)
 
 ### :rocket: Epics and highlights
