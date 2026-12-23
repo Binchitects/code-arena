@@ -127,20 +127,26 @@ async fn a_configuration_runs_between_its_tasks_and_an_attach_is_refused() {
     say(page, json!({"type": "run_start", "name": "App"})).await;
     let pre = until(page, |v| v["type"] == "task_ended").await;
     assert_eq!((pre["label"].as_str(), pre["code"].as_i64()), (Some("pre"), Some(0)));
-    let started = until(page, |v| v["type"] == "run_started").await;
+    // The program runs before its start is said, so what it prints may come first.
+    let mut printed: Vec<Value> = Vec::new();
+    let started = loop {
+        let m = until(page, |v| v["type"] == "term_out" || v["type"] == "run_started").await;
+        if m["type"] == "run_started" {
+            break m;
+        }
+        printed.push(m);
+    };
     assert_eq!(started["name"], "App");
     assert!(started["command"].as_str().is_some_and(|c| c.starts_with("/bin/sh -c ")), "{started}");
     let terminal = started["terminal"].as_u64().expect("its terminal");
-    let mut shown = String::new();
     let ended = loop {
         let m = until(page, |v| v["type"] == "term_out" || v["type"] == "run_ended").await;
         if m["type"] == "run_ended" {
             break m;
         }
-        if m["id"] == terminal {
-            shown.push_str(m["data"].as_str().unwrap_or(""));
-        }
+        printed.push(m);
     };
+    let shown: String = printed.iter().filter(|m| m["id"] == terminal).filter_map(|m| m["data"].as_str()).collect();
     assert!(shown.contains("built") && shown.contains("hi there none"), "{shown:?}");
     assert_eq!((ended["terminal"].as_u64(), ended["code"].as_i64()), (Some(terminal), Some(3)));
     let post = until(page, |v| v["type"] == "task_started").await;
