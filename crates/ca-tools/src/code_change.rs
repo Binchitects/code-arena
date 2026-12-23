@@ -746,6 +746,24 @@ async fn write(ctx: &Context, plan: &Plan) -> Result<(), String> {
     })
 }
 
+/// The files a call changed, as its result names them ([`carry_out`]): for the lists of files a summary of the session
+/// keeps, since the arguments do not name them. None of a call that changed nothing.
+pub fn files_in(args: &Value, result: &str) -> Vec<String> {
+    let mut lines = result.lines();
+    let head = lines.next().unwrap_or_default();
+    let mut out = Vec::new();
+    if head.starts_with("Moved ")
+        && let Some(to) = args["to"].as_str()
+    {
+        out.push(to.to_string());
+    }
+    if head.ends_with(" file.") || head.ends_with(" files.") {
+        let named = |l: &str| l.rsplit_once(": ").filter(|(_, n)| n.parse::<usize>().is_ok()).map(|(f, _)| f.to_string());
+        out.extend(lines.map_while(named));
+    }
+    out
+}
+
 /// The change made, and what is told of it.
 async fn carry_out(ctx: &Context, plan: Plan) -> Output {
     let whole: Vec<bool> = plan.files.iter().map(|f| ctx.reads.status(&f.real) == crate::stamps::Read::Whole).collect();

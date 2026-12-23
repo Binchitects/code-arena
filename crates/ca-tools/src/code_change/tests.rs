@@ -123,6 +123,9 @@ async fn a_rename_changes_every_file_keeps_its_line_endings_and_lists_what_is_le
     assert!(!left.contains("goat"), "{left}");
     assert_eq!(o.wrote, [root.join("car.py"), root.join("use.py")]);
     assert_eq!(server.wrote.lock().expect("wrote").len(), 2);
+    // A summary's list of changed files is made from this.
+    assert_eq!(files_in(&rename(), &o.text), ["car.py", "use.py"]);
+    assert!(files_in(&rename(), "Not done. car.py changed since. Nothing was changed.").is_empty());
 }
 
 #[tokio::test]
@@ -226,7 +229,8 @@ async fn a_file_moves_with_its_imports_and_without_a_server_only_when_confirmed(
     let imports = Edits { files: vec![(root.join("use.py"), vec![piece(0, 5, 8, "auto")])], moves: vec![] };
     ctx.navigator = Some(fake(Ok(said(imports))));
     let args = json!({"action": "rename_file", "path": "car.py", "to": "auto.py"});
-    let (files, o) = call(&CodeChange::default(), &ctx, args).await;
+    let (files, o) = call(&CodeChange::default(), &ctx, args.clone()).await;
+    assert_eq!(files_in(&args, &o.text), ["auto.py", "use.py"]);
     assert_eq!(files, ["use.py: 1 change", "car.py: moves to auto.py", "auto.py: new"]);
     assert!(o.text.starts_with("Moved car.py to auto.py (fake): 1 change in 1 file."), "{}", o.text);
     assert_eq!((text(&root, "auto.py").as_str(), root.join("car.py").exists()), (CAR, false));
