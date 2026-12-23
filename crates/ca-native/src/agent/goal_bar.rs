@@ -37,6 +37,8 @@ pub struct Goal {
     pub budget: (Option<u64>, Option<u64>, Option<u64>, bool),
     /// What it cost so far and what it may cost (each none: not known, no such limit), and the currency's label.
     pub cost: (Option<f64>, Option<f64>, String),
+    /// Some of what it cost is an estimate.
+    pub cost_approx: bool,
     /// How it is checked: kind ("command", "condition"), the words, and by whom ("person", "agent").
     pub check: Option<(String, String, String)>,
     pub passed: Option<bool>,
@@ -67,6 +69,7 @@ impl Goal {
                 b["cost"].as_f64(),
                 b["currency"].as_str().filter(|c| !c.is_empty()).unwrap_or("$").to_string(),
             ),
+            cost_approx: v["cost_approx"] == true,
             check: v["check"]["text"].as_str().map(|t| {
                 let s = |k: &str| v["check"][k].as_str().unwrap_or("").to_string();
                 (s("kind"), t.to_string(), s("by"))
@@ -105,10 +108,11 @@ impl Goal {
     pub fn usage(&self) -> String {
         let (spent, limit, currency) = &self.cost;
         let said = |c: f64| super::answer::cost(c, currency, false);
+        let so_far = |c: f64| super::answer::cost(c, currency, self.cost_approx);
         let money = match (spent, limit.filter(|_| !self.budget.3)) {
             (None, None) => return self.usage_without_cost(),
-            (Some(s), None) => said(*s),
-            (s, Some(l)) => format!("{} of {}", said(s.unwrap_or(0.0)), said(l)),
+            (Some(s), None) => so_far(*s),
+            (s, Some(l)) => format!("{} of {}", so_far(s.unwrap_or(0.0)), said(l)),
         };
         format!("{} · {money}", self.usage_without_cost())
     }
@@ -474,6 +478,9 @@ mod tests {
         money.cost = (Some(0.12), Some(0.2), "$".into());
         assert!(money.usage().ends_with(" tokens · $0.120 of $0.200"), "{}", money.usage());
         assert!((money.most() - 60.0).abs() < 1e-9);
+        money.cost_approx = true;
+        assert!(money.usage().ends_with(" tokens · ~$0.120 of $0.200"), "{}", money.usage());
+        money.cost_approx = false;
         money.cost = (Some(0.12), None, "EUR".into());
         assert!(money.usage().ends_with(" tokens · 0.120 EUR"), "{}", money.usage());
         let mut spent = g.clone();
