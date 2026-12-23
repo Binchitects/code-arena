@@ -150,7 +150,8 @@ mode that does it unasked. What is said of a restart goes to standard error, and
 `--output stream-json`; one result is printed at the end, for all starts together.
 
 **What is never started again:** a run that finished, failed with an error, reached a limit, needs a decision, or was
-stopped (Ctrl+C, a TERM, `code-arena schedule stop ID`). A `kill -9` of the run is a crash like any other.
+stopped (Ctrl+C, a TERM, `code-arena schedule stop ID`). One that dies after its work, while it sends its messages on and
+closes its servers, is over too: its parent says the result. A `kill -9` of the run is a crash like any other.
 
 **Limits count over all starts:** the steps of `--max-turns`, the seconds of `--max-seconds` (with the pauses, and up to the
 last 5 seconds written down when the machine went down), and the money of `--max-cost`. A request that was on its way
@@ -160,7 +161,8 @@ goal is not set anew. The call of `--allow-once` is allowed once over all starts
 **After a restart of the machine** the run is taken up only where you set the system's timer with
 `code-arena schedule install`: `code-arena schedule due`, which it calls, finds the run and gives it a parent again. The time the
 machine was off counts toward no limit. The output of such a run goes to `kept-runs/ID.log` in the data folder, since its terminal is gone. The timer's process has the
-environment of the timer, not of your terminal: a key given only as a variable there is not known (as for schedules). Without a timer
+environment of the timer, not of your terminal: a key given only as a variable there is not known (as for schedules). The mode is the one the run was started in,
+`CODE_ARENA_MODE` included. Without a timer
 nothing starts it; its session is there for `--resume` or for Continue in the chat.
 `code-arena schedule list` shows the runs that are kept going, and `code-arena schedule stop ID` stops one, or keeps a
 dead one from being started again.
