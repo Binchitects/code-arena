@@ -17,6 +17,7 @@ pub mod checks;
 pub mod draft;
 #[cfg(test)]
 pub mod fake;
+pub mod issues;
 pub mod pull;
 pub mod run;
 
