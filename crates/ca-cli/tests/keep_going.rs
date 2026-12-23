@@ -255,6 +255,30 @@ async fn the_model_is_told_which_call_gave_no_result() {
     assert!(answered["content"].to_string().contains("did not end"), "{answered}");
 }
 
+/// A window that closes, or a session that ends, is no stop of the person's: Ctrl+C is.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_window_that_closes_keeps_the_run_for_later_and_ctrl_c_ends_it() {
+    use nix::sys::signal::{Signal, kill};
+    let signal = |pid: u32, s: Signal| kill(nix::unistd::Pid::from_raw(pid as i32), s).expect("signalled");
+    for (sent, kept) in [(Signal::SIGHUP, true), (Signal::SIGINT, false)] {
+        let p = Place::new(vec![HANGS.into(), says("All done.")]).await;
+        let run = p.start(&[]);
+        p.until_asked(1).await;
+        // What a terminal sends reaches the run and its parent.
+        signal(p.child(1), sent);
+        signal(run.pid(), sent);
+        let out = run.end();
+        assert_eq!(out.status.code(), Some(128 + sent as i32), "{}", said(&out));
+        assert_eq!(p.records().len(), usize::from(kept), "{sent}: {}", said(&out));
+        if kept {
+            let taken = p.command().args(["-p", "-", "--take-up"]).arg(&p.records()[0]).output().expect("taken up");
+            assert_eq!(result(&taken)["result"], "All done.", "{}", said(&taken));
+            assert!(p.records().is_empty(), "{}", said(&taken));
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_run_is_started_again_three_times_and_then_given_up() {
     let hangs = vec![HANGS.to_string(); 4];

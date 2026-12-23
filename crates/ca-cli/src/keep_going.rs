@@ -55,7 +55,17 @@ const QUIT: i32 = 3;
 /// Whether an exit code is that of a request to stop which a machine that goes down makes too: a TERM, or the HUP of
 /// a terminal that is closed with everything else.
 fn as_the_machine_asks(code: i32) -> bool {
-    matches!(code - 128, TERM | 1)
+    matches!(code - 128, TERM | HUP)
+}
+
+const HUP: i32 = 1;
+
+/// Whether a run that ends with this code was interrupted rather than stopped by the person, so that its record stays
+/// and it is taken up again. A HUP is a window closed, a connection dropped or a session ended. A TERM is a person's
+/// stop only where it can be told from the machine's: on Linux, while the service manager does not say that it stops.
+/// Ctrl+C, Ctrl+\ and `schedule stop` are the person's stop everywhere.
+pub async fn only_interrupted(code: i32) -> bool {
+    as_the_machine_asks(code) && (code == 128 + HUP || !cfg!(target_os = "linux") || going_down().await)
 }
 
 /// The pause before start number `n + 1`, after `n` starts. The variable is for the tests, which do not wait.
@@ -143,17 +153,6 @@ struct Asks {
 
 impl Asks {
     fn listen(dir: &Path) -> Asks {
-        // On Windows a console closed ends its programs at once: the record goes first, so that a window the person
-        // closed starts nothing again (elsewhere a terminal closed is a HUP, heard with the others).
-        #[cfg(windows)]
-        if let Ok(mut closed) = tokio::signal::windows::ctrl_close() {
-            let file = dir.join("run.json");
-            tokio::spawn(async move {
-                if closed.recv().await.is_some() {
-                    let _ = std::fs::remove_file(file);
-                }
-            });
-        }
         Asks {
             signals: run::stop_signals().ok(),
             #[cfg(unix)]
@@ -200,13 +199,18 @@ impl Asks {
 }
 
 /// Whether the machine is going down, which ends every program with a TERM as a person who stops one does. Told on
-/// Linux, by its service manager; elsewhere not: a TERM there is a stop.
+/// Linux, by its service manager; elsewhere it cannot be told ([`only_interrupted`]).
 pub async fn going_down() -> bool {
     if !cfg!(target_os = "linux") {
         return false;
     }
+    // The person's own service manager stops as they log out, while the system runs on.
+    stopping(&["is-system-running"]).await || stopping(&["--user", "is-system-running"]).await
+}
+
+async fn stopping(args: &[&str]) -> bool {
     let mut asks = tokio::process::Command::new("systemctl");
-    asks.arg("is-system-running").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    asks.args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     asks.kill_on_drop(true);
     let said = tokio::time::timeout(Duration::from_secs(2), asks.output()).await;
     said.is_ok_and(|o| o.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "stopping"))
@@ -382,7 +386,7 @@ async fn supervise(
         Done::Ended(code) => code,
         _ => 0,
     };
-    if as_the_machine_asks(code) && !record::stop_file(dir).exists() && going_down().await {
+    if !record::stop_file(dir).exists() && only_interrupted(code).await {
         return Ok(code);
     }
     let code = close(app, dir, &record, done, took.elapsed(), &mut asks).await;
