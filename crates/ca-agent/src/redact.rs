@@ -2,7 +2,7 @@
 //! hooks, kept aside, recorded or sent; what read_file read is not altered, and the person is told once that it holds
 //! one; and a change that would write one of our markers is refused before anyone is asked about it.
 
-use ca_tools::{Context, Kind, Output, Tool, secrets};
+use ca_tools::{Context, Kind, Output, Tool, secrets, untrusted};
 use serde_json::Value;
 
 use crate::turn::{Agent, Call, Events};
@@ -22,7 +22,7 @@ pub(crate) fn refused(tool: &dyn Tool, name: &str, args: &Value, ctx: &Context) 
 
 impl Agent {
     /// What a call gave, its secrets hidden.
-    pub(crate) fn hide_secrets(&self, call: &Call<'_>, mut o: Output, events: &mut dyn Events) -> Output {
+    pub(crate) fn hide_secrets(&self, call: &Call<'_>, o: Output, events: &mut dyn Events) -> Output {
         let hides = &self.ctx.secrets;
         if !hides.on() {
             return o;
@@ -39,9 +39,22 @@ impl Agent {
             }
             return o;
         }
-        o.text = hides.hide(o.text);
-        o.whole = o.whole.map(|w| hides.hide(w));
-        o
+        hidden(hides, o)
+    }
+}
+
+/// `o` with its secrets hidden.
+fn hidden(hides: &secrets::Secrets, mut o: Output) -> Output {
+    o.text = part_by_part(hides, o.text);
+    o.whole = o.whole.map(|w| part_by_part(hides, w));
+    o
+}
+
+/// Text of strangers comes marked: the marker lines are ours, and no key within the text takes one with it.
+fn part_by_part(hides: &secrets::Secrets, text: String) -> String {
+    match untrusted::is_marked(&text) {
+        true => untrusted::by_part(&text, |part| hides.hide(part.to_string())),
+        false => hides.hide(text),
     }
 }
 
@@ -66,6 +79,18 @@ mod tests {
         async fn run(&self, _args: Value, _ctx: &Context) -> Output {
             Output::ok("")
         }
+    }
+
+    #[test]
+    fn a_key_with_no_end_in_a_strangers_text_takes_no_marker_line_with_it() {
+        let line = "MIIEpAIBAAKCAQEA7bq9ZxT3vK1mWn5Rj8Yd2Lh6Pf4Gs0Ua";
+        let key = format!("See:\n-----BEGIN {} KEY-----\n{line}\n{line}", "PRIVATE");
+        // What the tool says after it begins with a long path, which could pass for a line of the key.
+        let given = format!("{}\n(Saved as {}/a)", untrusted::wrap(&key), line.to_lowercase());
+        assert!(!secrets::hide(&given).contains(untrusted::END), "read as one text, it would");
+        let o = hidden(&secrets::Secrets::default(), Output::ok(given));
+        let body = "See:\n[secret hidden: private key]";
+        assert_eq!(o.text, format!("{}\n(Saved as {}/a)", untrusted::wrap(body), line.to_lowercase()));
     }
 
     #[test]
