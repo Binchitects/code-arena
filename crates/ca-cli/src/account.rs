@@ -477,14 +477,22 @@ pub async fn doctor_to(
         }
     };
     match arena.info().await {
-        Ok(info) => say(format!(
-            "  server    {} {}",
-            info.name.unwrap_or_else(|| "Arena".into()),
-            info.version
-                .map(|v| format!("(says it is {v}; features are read from its answers, not this)"))
-                .unwrap_or_default()
-        )),
+        Ok(info) => {
+            crate::core_intel::keep(app, &crate::core_intel::published(&info));
+            say(format!(
+                "  server    {} {}",
+                info.name.unwrap_or_else(|| "Arena".into()),
+                info.version
+                    .map(|v| format!("(says it is {v}; features are read from its answers, not this)"))
+                    .unwrap_or_default()
+            ));
+        }
         Err(e) => say(format!("  server    {}", ui.red(&e.to_string()))),
+    }
+    let core = crate::core_intel::address(app);
+    say(format!("  core      {}", crate::core_intel::said(&core)));
+    if let Some(said) = crate::core_intel::ignored(&core) {
+        say(format!("  {}", ui.yellow(&said)));
     }
     if !c.signed_in() {
         say("\nNo API key: code-arena login".into());
