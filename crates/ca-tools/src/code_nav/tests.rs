@@ -65,14 +65,10 @@ fn a_symbol_is_found_as_a_whole_word_nearest_to_the_line_in_utf_16_units() {
 }
 
 #[tokio::test]
-async fn a_terminal_has_the_index_alone_and_the_answer_says_so() {
+async fn without_servers_there_is_the_index_alone_and_the_answer_says_so() {
     let (_d, ctx, _) = project();
     let o = run(&ctx, json!({"action": "definition", "symbol": "Car.go"})).await;
-    assert!(
-        o.text.starts_with("From the code index, by name only (language servers answer only in Code Arena's window)"),
-        "{}",
-        o.text
-    );
+    assert!(o.text.starts_with("From the code index, by name only (no language server is used here)"), "{}", o.text);
     assert!(o.text.contains("car.py:3-4  method Car.go"), "{}", o.text);
     let o = run(&ctx, json!({"action": "references", "symbol": "Car"})).await;
     assert!(o.text.contains("3 lines with the name Car") && o.text.contains("in 2 files"), "{}", o.text);

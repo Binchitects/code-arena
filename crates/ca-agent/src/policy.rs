@@ -1348,7 +1348,9 @@ pub fn title(tool: &str, kind: Kind) -> String {
     match (tool, kind) {
         ("run_shell", _) => "Run this command?".into(),
         ("run_steps", _) => "Run these checks?".into(),
+        ("debug_test", _) => "Run this command under a debugger?".into(),
         ("stop_command", _) => "Stop this command?".into(),
+        ("code_change", _) => "Allow code_change to change these files?".into(),
         (_, Kind::Edit) => format!("Allow {tool} to change this file?"),
         _ => format!("Allow {tool} to run with these arguments?"),
     }

@@ -244,6 +244,10 @@ impl Tool for Configured {
         self.inner.run(self.args(args), ctx).await
     }
 
+    async fn touches(&self, args: &Value, ctx: &Context) -> Option<Vec<ca_tools::Touched>> {
+        self.inner.touches(&self.args(args.clone()), ctx).await
+    }
+
     fn group(&self) -> String {
         self.inner.group()
     }

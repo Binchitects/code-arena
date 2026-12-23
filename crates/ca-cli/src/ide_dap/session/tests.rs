@@ -241,7 +241,7 @@ fn a_session_relays_both_ways_and_ends_with_its_adapter() {
         stderr: None,
     };
     let sessions = Sessions::default();
-    let s = sessions.begin(launch(), conn, side, out).expect("ok");
+    let s = sessions.begin(launch(), conn, Some(side), out).expect("ok");
     s.window_said(Some("w"), request(1, "initialize"));
     feed.send(framed(json!({"seq": 1, "type": "event", "event": "initialized"}))).expect("ok");
     feed.send(framed(
@@ -282,7 +282,7 @@ fn a_program_that_ended_by_itself_has_its_adapter_let_go() {
         stderr: None,
     };
     let sessions = Sessions::default();
-    let s = sessions.begin(launch(), conn, side, out).expect("ok");
+    let s = sessions.begin(launch(), conn, Some(side), out).expect("ok");
     feed.send(framed(json!({"seq": 1, "type": "event", "event": "exited", "body": {"exitCode": 0}}))).expect("ok");
     feed.send(framed(json!({"seq": 2, "type": "event", "event": "terminated", "body": {}}))).expect("ok");
     let text = || String::from_utf8(written.lock().expect("ok").clone()).expect("ok");

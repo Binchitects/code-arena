@@ -36,7 +36,8 @@
 //! shutdown and exit; what is left of it two seconds later is killed.
 //!
 //! The agent's edits are checked by them: `diagnose` tells a server of a file the agent wrote and gives the errors
-//! it publishes for it in the result of the edit (`ca_tools::diagnostics::Diagnostics`, in the IDE's context only).
+//! it publishes for it in the result of the edit (`ca_tools::diagnostics::Diagnostics`).
+//! A session with no window starts servers of its own by the same rules (`agent_servers`).
 //!
 //! They answer its questions too: `agent` asks them where a symbol is defined, who uses it, what it is and what is wrong
 //! (`ca_tools::code_nav`), as requests of the driver's own that the window never sees; a window's request whose id
@@ -44,10 +45,10 @@
 //!
 //! One of the IDE's areas: `ide_ext` says how an area joins the driver.
 
-mod agent;
-mod catalog;
-mod diagnose;
-mod relay;
+pub(crate) mod agent;
+pub(crate) mod catalog;
+pub(crate) mod diagnose;
+pub(crate) mod relay;
 mod shown;
 mod uris;
 
@@ -122,8 +123,10 @@ impl Area for Here {
     /// What is wrong in a file the agent wrote is read from the servers the window runs, and its questions about code
     /// are asked of them, for the tools of the session and of its crew.
     async fn before_turn(ctx: &mut Ctx<'_>, _message: &str) {
-        let lsp: Arc<dyn ca_tools::diagnostics::Diagnostics> =
-            Arc::new(diagnose::Lsp::new(ctx.sh.kept.of::<Servers>(), ctx.sh.workspace.root().to_path_buf()));
+        let lsp: Arc<dyn ca_tools::diagnostics::Diagnostics> = Arc::new(
+            diagnose::Lsp::new(ctx.sh.kept.of::<Servers>(), ctx.sh.workspace.root().to_path_buf())
+                .trusting(crate::ide_trust::trusted(&ctx.sh.paths.data, ctx.sh.workspace.root())),
+        );
         let nav: Arc<dyn ca_tools::code_nav::Navigator> = Arc::new(agent::Nav::new(ctx.sh.kept.of::<Servers>()));
         ctx.p.agent.ctx.diagnostics = Some(lsp.clone());
         ctx.p.agent.ctx.navigator = Some(nav.clone());
@@ -193,7 +196,7 @@ fn own_on(s: &Settings, id: &str) -> bool {
 }
 
 /// The environment's names a server is given: none of the driver's keys.
-fn passed() -> Vec<(OsString, OsString)> {
+pub(crate) fn passed() -> Vec<(OsString, OsString)> {
     const MORE: &[&str] = &["GOBIN", "GOMODCACHE", "GOFLAGS", "PYTHONPATH", "JAVA_HOME", "NVM_DIR"];
     let mut env = ca_tools::formatters::passed_env(std::env::vars_os());
     env.extend(std::env::vars_os().filter(|(k, _)| k.to_str().is_some_and(|k| MORE.contains(&k))));
@@ -213,18 +216,26 @@ fn setup(sh: &Shared) -> Setup {
 }
 
 fn asked(sh: &Shared) -> Asked {
-    let settings = current(sh);
-    let setting = setting(&settings);
+    asked_of(&current(sh), &sh.paths, &sh.workspace)
+}
+
+/// What a start needs to know, for the window's servers and for a session's own (`agent_servers`).
+pub(crate) fn asked_of(settings: &Settings, paths: &ca_core::Paths, ws: &ca_workspace::Workspace) -> Asked {
+    let setting = setting(settings);
     Asked {
-        off: off(&settings, &setting),
+        off: off(settings, &setting),
         setting,
-        trusted: crate::ide_trust::trusted(&sh.paths.data, sh.workspace.root()),
-        sandbox: sandbox(sh, &settings),
+        trusted: crate::ide_trust::trusted(&paths.data, ws.root()),
+        sandbox: sandbox(settings, paths, ws),
     }
 }
 
 /// The sandbox the agent's commands run in, without the network.
-fn sandbox(sh: &Shared, settings: &Settings) -> Result<Option<ca_tools::sandbox::Sandbox>, String> {
+fn sandbox(
+    settings: &Settings,
+    paths: &ca_core::Paths,
+    ws: &ca_workspace::Workspace,
+) -> Result<Option<ca_tools::sandbox::Sandbox>, String> {
     let mode = settings.string(&schema::SANDBOX).unwrap_or_else(|| "auto".into());
     if mode == "off" {
         return Ok(None);
@@ -233,12 +244,12 @@ fn sandbox(sh: &Shared, settings: &Settings) -> Result<Option<ca_tools::sandbox:
         Ok(kind) => {
             let extra: Vec<PathBuf> =
                 settings.strings(&schema::SANDBOX_WRITABLE).into_iter().map(PathBuf::from).collect();
-            let own = [sh.paths.config.clone(), sh.paths.data.clone()];
+            let own = [paths.config.clone(), paths.data.clone()];
             let runtime = settings.env().get("XDG_RUNTIME_DIR").map(PathBuf::from);
             Ok(Some(ca_tools::sandbox::Sandbox::new(
                 kind,
                 false,
-                &sh.workspace.allowed(),
+                &ws.allowed(),
                 &extra,
                 dirs::home_dir().as_deref(),
                 &own,

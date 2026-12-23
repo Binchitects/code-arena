@@ -1,9 +1,10 @@
 //! `code_nav`: where a symbol is defined, every reference to it, what it is (hover), and what is wrong in a file or in
-//! the project, asked of the language servers that run for the window ([`Navigator`], given by the IDE).
+//! the project, asked of the language servers ([`Navigator`]): those that run for the window, given by the IDE, or the
+//! session's own elsewhere.
 //!
 //! It is listed for the model, not sent whole. A symbol is given by its name and a line near it, never a column: the
-//! nearest place where the name stands is the one asked about ([`locate`]). Where no server answers (a terminal's chat
-//! has none; one may still be starting, hang or end) the code index answers instead, by name only, and the result says
+//! nearest place where the name stands is the one asked about ([`locate`]). Where no server answers (none may
+//! be installed for the language; one may still be starting, hang or end) the code index answers instead, by name only, and the result says
 //! which of the two it is from and why. A result is cut to a share of the window, with the count of what was left out.
 //! The path it is given is resolved as `read_file`'s is, and a file that may hold secrets is left to `read_file`; a
 //! place the servers name outside the workspace is given without its code.
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use ca_llm::ToolDef;
 use serde_json::{Value, json};
 
+use crate::code_change::Changer;
 use crate::code_index::tools::{self as index, line_of};
 use crate::code_index::{Sym, is_test};
 use crate::text::holds_secrets;
@@ -73,7 +75,7 @@ pub struct Said<T> {
     pub got: T,
 }
 
-/// Who answers questions about code: the language servers of the window. Each answers within seconds, or says in a
+/// Who answers questions about code: the language servers of the window, or of the session. Each answers within seconds, or says in a
 /// few words why it does not ("no language server runs for rust files").
 #[async_trait::async_trait]
 pub trait Navigator: std::fmt::Debug + Send + Sync {
@@ -83,6 +85,10 @@ pub trait Navigator: std::fmt::Debug + Send + Sync {
     -> Result<Said<Found>, String>;
     /// The errors and warnings of a file, or of every file the servers have looked at.
     async fn problems(&self, file: Option<&Path>) -> Result<Said<Vec<Problem>>, String>;
+    /// Who works out changes to the code (`code_change`), where the servers can be asked for them.
+    fn changer(&self) -> Option<&dyn Changer> {
+        None
+    }
 }
 
 /// Where a name stands in a text.
@@ -95,12 +101,12 @@ pub struct Spot {
 }
 
 /// The last part of a qualified name: what stands in the code.
-fn last(symbol: &str) -> &str {
+pub(crate) fn last(symbol: &str) -> &str {
     symbol.trim().rsplit(['.', ':', '#', '>']).next().unwrap_or(symbol).trim_end_matches("()")
 }
 
 /// The place of a whole word on a line, in bytes.
-fn on_line(line: &str, word: &str) -> Option<usize> {
+pub(crate) fn on_line(line: &str, word: &str) -> Option<usize> {
     let part = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     line.match_indices(word).map(|(i, _)| i).find(|i| {
         let (before, after) = (line[..*i].chars().next_back(), line[i + word.len()..].chars().next());
@@ -132,7 +138,7 @@ const LINE_CHARS: usize = 160;
 const MOST_FILES: usize = 60;
 const BIGGEST: u64 = 2 * 1024 * 1024;
 
-fn short(s: &str) -> String {
+pub(crate) fn short(s: &str) -> String {
     let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if one.chars().count() <= LINE_CHARS {
         return one;
@@ -160,7 +166,7 @@ fn lines_of(file: &Path) -> Vec<String> {
     text.unwrap_or_default().lines().map(str::to_string).collect()
 }
 
-fn count(n: usize, one: &str) -> String {
+pub(crate) fn count(n: usize, one: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
 }
 
@@ -297,15 +303,15 @@ fn after<T>(said: &Said<T>) -> String {
 /// The agent's tool.
 pub struct CodeNav;
 
-/// What the person's window is without.
-const NO_WINDOW: &str = "language servers answer only in Code Arena's window";
+/// What is said where nobody can be asked (`tools.languageServers` off, a sub-agent's own copy of the folder).
+const NO_WINDOW: &str = "no language server is used here";
 
 #[async_trait::async_trait]
 impl Tool for CodeNav {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: NAME.into(),
-            description: "Asks the window's language servers about code: a symbol's definition, its references, its type and docs (hover), or the problems (errors, warnings) of a file, or of the project with no path. With no server it answers by name from the code index, and says so.".into(),
+            description: "Asks the language servers about code: a symbol's definition, its references, its type and docs (hover), or the problems (errors, warnings) of a file, or of the project with no path. With no server it answers by name from the code index, and says so.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -357,7 +363,7 @@ impl Tool for CodeNav {
 }
 
 /// The file a call names, by `read_file`'s rules; none where it names none.
-fn file_of(args: &Value, ctx: &Context) -> Result<Option<PathBuf>, Output> {
+pub(crate) fn file_of(args: &Value, ctx: &Context) -> Result<Option<PathBuf>, Output> {
     let given = args.get("path").and_then(Value::as_str).unwrap_or_default().trim();
     if given.is_empty() {
         return Ok(None);
@@ -398,7 +404,11 @@ async fn problems(ctx: &Context, file: Option<&Path>) -> Output {
 }
 
 /// The declarations of a name in the index with their files' whole paths, those of `file` first; or why not.
-async fn declared(ctx: &Context, symbol: &str, file: Option<&Path>) -> Result<Vec<(PathBuf, String, Sym)>, String> {
+pub(crate) async fn declared(
+    ctx: &Context,
+    symbol: &str,
+    file: Option<&Path>,
+) -> Result<Vec<(PathBuf, String, Sym)>, String> {
     let ix = index::index(ctx).await.map_err(|o| o.text)?;
     let mut found: Vec<(PathBuf, String, Sym)> = ix
         .with(|files| index::definitions(files, symbol))

@@ -3156,8 +3156,25 @@ impl Agent {
             .find(|t| t.def().name == said.name)
             .is_some_and(|t| t.group() != crate::code_mode::OWN);
         let root = policy::elevated_call(said.name, said.subject, said.arguments, server);
+        // A tool that works out which files it would change says them before anyone is asked: a rule that refuses one
+        // refuses the call, one that asks about one asks, and the question names them all.
+        let touched = match self.policy.decide(said.name, kind, said.subject) {
+            Decision::Refuse(_) => None,
+            _ => {
+                let tool = self.tools.iter().chain(self.deferred.iter()).find(|t| t.def().name == said.name).cloned();
+                match tool {
+                    Some(t) => t.touches(said.arguments, &self.ctx).await,
+                    None => None,
+                }
+            }
+        };
+        if touched.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(());
+        }
+        let one_asks = self.files_ruled(said.name, touched.as_deref().unwrap_or_default())?;
         // A hook's "allow" spares the question (not a mode's refusal); its "ask" asks whatever the mode.
         let decide = |policy: &Policy| match (policy.decide(said.name, kind, said.subject), permission) {
+            (Decision::Run, p) if one_asks && p != Some("allow") => Decision::Ask,
             (Decision::Run, _) if root => Decision::Ask,
             (Decision::Ask, Some("allow")) if !root => {
                 policy.unasked(said.name, said.subject).map_or(Decision::Run, Decision::Refuse)
@@ -3206,6 +3223,10 @@ impl Agent {
                     format!("{} {}", policy::title(said.name, kind), policy::outside::WHY)
                 } else {
                     policy::title(said.name, kind)
+                };
+                let title = match &touched {
+                    Some(files) => format!("{title} {}", self.files_named(files)),
+                    None => title,
                 };
                 let (timeless, background, _) = policy::waits(said.subject);
                 let withdrawn = std::sync::OnceLock::new();
@@ -3275,6 +3296,36 @@ impl Agent {
                 }
             }
         }
+    }
+
+    /// The files a call would change, each held to the rules of the tools that write files, as it is named in the
+    /// folder and by its whole path: `Err` where one is refused, true where one is to be asked about.
+    fn files_ruled(&self, name: &str, files: &[ca_tools::Touched]) -> Result<bool, String> {
+        let mut asks = false;
+        for f in files {
+            let shown = self.ctx.workspace.display(&f.path);
+            for tool in [name, "edit_file", "write_file"] {
+                for path in [shown.clone(), f.path.display().to_string()] {
+                    match self.policy.decide(tool, Kind::Edit, &path) {
+                        Decision::Refuse(why) => {
+                            return Err(format!("It would change {shown}, so nothing was changed: {why}"));
+                        }
+                        Decision::Ask if path == shown => asks = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(asks)
+    }
+
+    /// Those files, for the question about the call: every one, with what becomes of it.
+    fn files_named(&self, files: &[ca_tools::Touched]) -> String {
+        let seen = |s: &str| s.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).collect::<String>();
+        let row = |f: &ca_tools::Touched| format!("{} ({})", seen(&self.ctx.workspace.display(&f.path)), f.what);
+        let rows: Vec<String> = files.iter().map(row).collect();
+        let many = if files.len() == 1 { "1 file".to_string() } else { format!("{} files", files.len()) };
+        format!("It changes {many}:\n{}", rows.join(",\n"))
     }
 
     /// A call that could not ask, kept for the turn's outcome (a retried one once).
@@ -6788,6 +6839,76 @@ pub(crate) mod tests {
         async fn run(&self, _a: Value, _ctx: &Context) -> Output {
             Output::ok("ran")
         }
+    }
+
+    /// A tool that works out the files it would change (`code_change`).
+    struct Changes(Vec<&'static str>);
+    #[async_trait::async_trait]
+    impl Tool for Changes {
+        fn def(&self) -> ToolDef {
+            ToolDef { name: "code_change".into(), description: "c".into(), parameters: serde_json::json!({}) }
+        }
+        fn kind(&self) -> Kind {
+            Kind::Edit
+        }
+        fn subject(&self, _a: &Value) -> String {
+            "a → b".into()
+        }
+        async fn touches(&self, _a: &Value, ctx: &Context) -> Option<Vec<ca_tools::Touched>> {
+            let one = |f: &&str| ca_tools::Touched { path: ctx.workspace.root().join(f), what: "2 changes".into() };
+            Some(self.0.iter().map(one).collect())
+        }
+        async fn run(&self, _a: Value, _ctx: &Context) -> Output {
+            Output::ok("ran")
+        }
+    }
+
+    /// Keeps the questions asked, and says yes.
+    #[derive(Default)]
+    struct Heard(std::sync::Mutex<Vec<String>>);
+    #[async_trait::async_trait]
+    impl crate::policy::Approver for Heard {
+        async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
+            self.0.lock().expect("lock").push(q.title.to_string());
+            Some(Answer::Yes)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_change_of_several_files_is_asked_about_once_with_all_of_them_and_a_rule_on_one_holds_for_all() {
+        let args = serde_json::json!({});
+        let said = Call { id: "c1", name: "code_change", subject: "a → b", arguments: &args };
+        let run = async |mode, files: &[&'static str], rules: Value| {
+            let (_s, mut a, _d, _seen) = agent(vec![], mode).await;
+            let heard = Arc::new(Heard::default());
+            a.approver = heard.clone();
+            a.policy.rules = crate::policy::Rules::from_setting(&rules);
+            if rules["ask"] == true {
+                a.policy.approvals.insert("edit_file".into(), crate::tool_settings::Approval::Ask);
+            }
+            a.deferred.push(Arc::new(Changes(files.to_vec())));
+            let r = a.allow(Kind::Edit, &said, None, &mut Quiet).await;
+            let asked = heard.0.lock().expect("lock").clone();
+            (r, asked)
+        };
+        let none = serde_json::json!({});
+        let (r, asked) = run(Mode::Ask, &["src/a.rs", "b.rs"], none.clone()).await;
+        assert_eq!(r, Ok(()));
+        let title =
+            "Allow code_change to change these files? It changes 2 files:\nsrc/a.rs (2 changes),\nb.rs (2 changes)";
+        assert_eq!(asked, [title]);
+        // Nothing to change: nothing to ask.
+        assert_eq!(run(Mode::Ask, &[], none.clone()).await, (Ok(()), vec![]));
+        assert_eq!(run(Mode::AutoEdit, &["b.rs"], none.clone()).await, (Ok(()), vec![]));
+        for tool in ["code_change", "edit_file", "write_file"] {
+            let deny = serde_json::json!({"deny": [format!("{tool}(src/*)")]});
+            let (r, asked) = run(Mode::Yolo, &["b.rs", "src/a.rs"], deny).await;
+            assert!(r.expect_err(tool).starts_with("It would change src/a.rs, so nothing was changed"), "{tool}");
+            assert!(asked.is_empty());
+        }
+        // The person has edit_file ask whatever the mode: so does this.
+        assert_eq!(run(Mode::AutoEdit, &["b.rs"], serde_json::json!({"ask": true})).await.1.len(), 1);
+        assert!(run(Mode::Plan, &["b.rs"], none).await.0.is_err());
     }
 
     /// What a server's tool is given is read for a command run as root whether the tool was sent or only listed (a

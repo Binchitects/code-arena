@@ -299,18 +299,21 @@ mod diagnostics {
             json!({"range": {"start": {"line": 0, "character": 0}}, "message": "no severity"}),
         ];
         assert_eq!(
-            diagnose::lines("src/a.rs", &items).as_deref(),
+            diagnose::shown_lines("src/a.rs", &items).as_deref(),
             Some("src/a.rs:2:3 first spread over lines\nsrc/a.rs:5:9 second")
         );
-        assert_eq!(diagnose::lines("a.rs", &[]), None);
-        assert_eq!(diagnose::lines("a.rs", &[json!({"severity": 2, "message": "w"}), json!({"severity": 4})]), None);
+        assert_eq!(diagnose::shown_lines("a.rs", &[]), None);
+        assert_eq!(
+            diagnose::shown_lines("a.rs", &[json!({"severity": 2, "message": "w"}), json!({"severity": 4})]),
+            None
+        );
     }
 
     #[test]
     fn at_most_ten_lines_and_messages_cut_at_two_hundred_characters() {
         let long = "é".repeat(250);
         let many: Vec<Value> = (0..14).map(|i| error(13 - i, 0, &long)).collect();
-        let text = diagnose::lines("a.rs", &many).expect("lines");
+        let text = diagnose::shown_lines("a.rs", &many).expect("lines");
         let rows: Vec<&str> = text.lines().collect();
         assert_eq!(rows.len(), 10);
         assert_eq!(rows[0], format!("a.rs:1:1 {}", "é".repeat(200)));

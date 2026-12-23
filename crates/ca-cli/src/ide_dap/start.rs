@@ -113,7 +113,7 @@ pub async fn asked(sh: Shared, m: Value) {
             asked: m["asked"].clone(),
             root: sh.workspace.root().to_path_buf(),
         };
-        match sessions.begin(launch, conn, sh.side.clone(), sh.out.clone()) {
+        match sessions.begin(launch, conn, Some(sh.side.clone()), sh.out.clone()) {
             Ok(s) => reply(
                 "debug_started",
                 json!({
