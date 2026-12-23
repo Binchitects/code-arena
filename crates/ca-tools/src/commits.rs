@@ -97,9 +97,10 @@ pub async fn changed(top: &Path) -> Result<Vec<String>, String> {
         }
         let (code, path) = entry.split_at(3);
         out.push(path.to_string());
-        // A rename's source follows it.
+        // Where it came from follows it: a renamed file is gone from there, which is a change too.
         if code.starts_with('R') || code.starts_with('C') {
-            parts.next();
+            let from = parts.next();
+            out.extend(from.filter(|_| code.starts_with('R')).map(str::to_string));
         }
     }
     Ok(out)
@@ -138,10 +139,11 @@ pub async fn hunks(top: &Path, files: Option<&[String]>) -> Result<Vec<Hunk>, St
         args.extend(untracked.iter().map(String::as_str));
         git(top, &args, None).await?;
     }
-    let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--"];
+    // A renamed file as one that is gone and one that is new: a hunk names one file, and would leave the other out.
+    let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary", "HEAD", "--"];
     if git(top, &["rev-parse", "--verify", "-q", "HEAD"], None).await.is_err() {
         // No commit yet: against the empty tree.
-        args = vec!["diff", "--no-ext-diff", "--no-textconv", "--binary", "--cached", "--"];
+        args = vec!["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary", "--cached", "--"];
     }
     args.extend(list.iter().map(String::as_str));
     let diff = git(top, &args, None).await;
@@ -334,6 +336,35 @@ mod tests {
         // All of it went in, nothing else.
         assert!(changed(&top).await.expect("status").is_empty());
         assert_eq!(subjects(&top, 5).await, vec!["feat: thirty-eight", "feat: two", "start"]);
+    }
+
+    #[tokio::test]
+    async fn a_renamed_file_is_committed_under_both_names_whether_git_was_told_of_it_or_not() {
+        for told in [true, false] {
+            let d = tempfile::tempdir().expect("temp");
+            let r = d.path();
+            sh(r, &["init", "-q"]);
+            // The commit is made of the text as it is.
+            for (k, v) in [("user.email", "t@example.com"), ("user.name", "T"), ("core.autocrlf", "false")] {
+                sh(r, &["config", k, v]);
+            }
+            std::fs::write(r.join("a.txt"), "one\ntwo\nthree\n").expect("w");
+            sh(r, &["add", "."]);
+            sh(r, &["commit", "-qm", "start"]);
+            if told {
+                sh(r, &["mv", "a.txt", "b.txt"]);
+            } else {
+                std::fs::rename(r.join("a.txt"), r.join("b.txt")).expect("renamed");
+            }
+            let top = top(r).await.expect("top");
+            let mut now = changed(&top).await.expect("status");
+            now.sort();
+            assert_eq!(now, ["a.txt", "b.txt"], "{told}");
+            let hs = hunks(&top, Some(&now)).await.expect("hunks");
+            commit(&top, &hs.iter().collect::<Vec<_>>(), "refactor: rename", "s1").await.expect("commit");
+            assert_eq!(changed(&top).await.expect("status"), Vec::<String>::new(), "{told}");
+            assert_eq!(git(&top, &["ls-files"], None).await.expect("files").trim(), "b.txt");
+        }
     }
 
     /// Lines that end in CR LF, as many a file written on Windows is committed.
