@@ -645,11 +645,13 @@ pub struct Bounded {
     more: usize,
     /// Its secrets are hidden: one that the bound cuts too, whose end the whole result no longer shows.
     hides: bool,
+    /// The program was stopped: what it printed may end within a secret.
+    stopped: bool,
 }
 
 impl Bounded {
     pub fn new(most: usize) -> Bounded {
-        Bounded { text: String::new(), kept: 0, most, more: 0, hides: false }
+        Bounded { text: String::new(), kept: 0, most, more: 0, hides: false, stopped: false }
     }
 
     pub fn hiding(self, hides: bool) -> Bounded {
@@ -671,7 +673,7 @@ impl Bounded {
 
     pub fn text(&self) -> String {
         let mut t = self.text.trim_end().to_string();
-        if self.hides && self.more > 0 {
+        if self.hides && (self.more > 0 || self.stopped) {
             t = ca_tools::secrets::hide_cut(&t).into_owned();
         }
         if self.more > 0 { format!("{t}\n… ({} more characters, cut)", self.more) } else { t }
@@ -1542,6 +1544,7 @@ impl Kernel {
     async fn short(&mut self, why: Short, out: &mut Bounded, blank: bool) -> Step {
         self.stop();
         if let Short::TimedOut = why {
+            out.stopped = true;
             return Step::Done(Ran { output: out.text(), ended: true, timed_out: true, ..Ran::default() });
         }
         if blank {
@@ -2475,6 +2478,20 @@ mod tests {
         assert!(!callable(&RunCode::default()));
         assert!(!callable(&Fake { name: "command_output", group: OWN }));
         assert!(callable(&Fake { name: "read_file", group: OWN }));
+    }
+
+    #[test]
+    fn a_programs_output_that_its_bound_or_its_stop_ends_within_a_token_shows_none_of_it() {
+        let part = ["ghp", "_", "R7tQ2mZx9KpL"].concat();
+        let mut b = Bounded::new(1000).hiding(true);
+        b.push(&format!("t {part}"));
+        // Ended by itself, it is no token: too short for one.
+        assert_eq!(b.text(), format!("t {part}"));
+        b.stopped = true;
+        assert_eq!(b.text(), "t [secret hidden: GitHub token]");
+        let mut b = Bounded::new(18).hiding(true);
+        b.push(&format!("t {part}4vNc8WsB1dYf6HgJ3uTa5EoI"));
+        assert!(b.text().starts_with("t [secret hidden: GitHub token]\n"), "{}", b.text());
     }
 
     #[test]

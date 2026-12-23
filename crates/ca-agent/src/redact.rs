@@ -7,16 +7,15 @@ use serde_json::Value;
 
 use crate::turn::{Agent, Call, Events};
 
-/// The group of the tools that are Code Arena's own ([`Tool::group`]).
-const OWN: &str = "Code Arena's own";
-
 /// Why a call that changes something may not run: it holds a marker of ours where it would be written.
 pub(crate) fn refused(tool: &dyn Tool, name: &str, args: &Value, ctx: &Context) -> Option<String> {
     match name {
         "edit_file" | "write_file" => secrets::edit_refused(name, args, ctx),
-        // Any of its text may end in a file: a command's, a program's, a server's that changes something.
-        "run_shell" | crate::code_mode::RUN_CODE => secrets::marker_in_arguments(args),
-        _ if tool.kind() != Kind::Read && tool.group() != OWN => secrets::marker_in_arguments(args),
+        // Any of its text may end in a file: a command's (a virtual machine's too), a program's, a server's that
+        // changes something, a memory's or a skill's.
+        "run_shell" | "vm_run" | "vm_test" | crate::code_mode::RUN_CODE => secrets::marker_in_arguments(args),
+        _ if tool.kind() == Kind::Edit => secrets::marker_in_arguments(args),
+        _ if tool.kind() != Kind::Read && tool.group() != crate::code_mode::OWN => secrets::marker_in_arguments(args),
         _ => None,
     }
 }
@@ -43,5 +42,43 @@ impl Agent {
         o.text = hides.hide(o.text);
         o.whole = o.whole.map(|w| hides.hide(w));
         o
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct Own(&'static str, Kind);
+
+    #[async_trait::async_trait]
+    impl Tool for Own {
+        fn def(&self) -> ca_llm::ToolDef {
+            ca_llm::ToolDef { name: self.0.into(), description: "d".into(), parameters: json!({"type": "object"}) }
+        }
+        fn kind(&self) -> Kind {
+            self.1
+        }
+        fn subject(&self, _args: &Value) -> String {
+            String::new()
+        }
+        async fn run(&self, _args: Value, _ctx: &Context) -> Output {
+            Output::ok("")
+        }
+    }
+
+    #[test]
+    fn a_marker_is_kept_out_of_a_skill_a_memory_and_a_virtual_machine_and_not_out_of_a_search_or_a_task() {
+        let d = tempfile::tempdir().expect("temp");
+        let ws = ca_workspace::Workspace::open(d.path(), &[]).expect("workspace");
+        let ctx = Context::new(std::sync::Arc::new(ws), None, std::time::Duration::from_secs(5));
+        let args = json!({"text": "key=[secret hidden: API key]"});
+        let why = |name, kind| refused(&Own(name, kind), name, &args, &ctx);
+        for (name, kind) in [("skill_save", Kind::Edit), ("memory_edit", Kind::Edit), ("vm_run", Kind::Shell)] {
+            assert!(why(name, kind).is_some_and(|w| w.contains("hid a secret")), "{name}");
+        }
+        assert_eq!(why("grep", Kind::Read), None);
+        assert_eq!(why("task", Kind::Shell), None);
     }
 }
