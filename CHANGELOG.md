@@ -15,6 +15,64 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :rocket: Epics and highlights
+
+- **From your words to a pull request, with a second pair of eyes.** The agent opens the pull request after your yes, a
+  second model can plan, review or help, and what a turn changed can be reviewed as soon as it ends. Editors that speak
+  the Agent Client Protocol can use Code Arena as their agent.
+
+### :sparkles: New features & Enhancements
+
+- **Pull requests from the chat.** `/pr [BASE] [draft|ready] [--remote NAME]` sends your branch and opens a pull request
+  (on GitLab a merge request) through your own `gh` or `glab`. The model writes the title and the description from the
+  commits and the diff, you may change both, and neither the branch nor the request is sent before your yes, in every
+  mode. It works in the terminal, the window (Source Control, **Open Pull Request...**), the page and VS Code. A forge
+  of your own is named once in `git.forges`. See docs/pull-requests.md.
+- **Code Arena in editors that speak the Agent Client Protocol.** `code-arena acp` is the agent's side of it: new
+  sessions and earlier ones, questions before a call, modes, diffs, the plan, pictures, your commands and skills.
+  `code-arena acp --print-config` prints what the editor needs. docs/acp.md says what differs from the terminal.
+- **Sign in to your own MCP servers.** A server over HTTP that wants an OAuth sign-in says "needs sign-in" with the
+  command: `code-arena mcp login NAME` (and `mcp logout NAME`), or `/mcp login NAME` in the terminal chat. The sign-in
+  is kept in the system's keyring only; without one, only `/mcp login` works, for as long as the conversation. See
+  docs/mcp-sign-in.md.
+- **A second model for a part of the work.** `agent.routes` takes three more kinds: `review` (who reads a review),
+  `plan` (the steps in plan mode) and `subagent` (helpers whose definition names no model). When such a model cannot
+  answer, the session's takes over, and this is said.
+- **A review after each turn,** off until you turn it on. With `review.afterTurn` the reviewer reads what the turn's
+  file tools changed and shows you its findings. With `review.handBack` as well they go back to the agent once, to fix
+  what holds. Its tokens are the turn's, and Stop ends it. It works in `-p` runs too.
+
+### :bug: Bugs fixed
+
+- A sub-agent or skill whose own model was away waited up to an hour and then failed. The session's model does the work
+  now, also where the task is too long for the helper's window.
+- A model that takes no pictures, used for a part of the work, removed the pictures from the conversation for good. They
+  stay, and the session's model answers.
+- What an MCP server repeats of your header values or address when it refuses you no longer stands in the log, in `/mcp`
+  or in what the model reads (values of 8 characters or more).
+- A kind in `agent.routes` that this version does not know is passed over alone and said. It turned every route off.
+- A schedule's pull request action chooses `gh` or `glab` by the remote's host where it knows it, not by which one is
+  installed.
+
+### :boom: Breaking changes & Deprecations
+
+- If an older Code Arena reads the same `settings.json`, naming `review`, `plan` or `subagent` in `agent.routes` turns
+  all routes off in that older version.
+
+### Not in this release
+
+- `code-arena acp` was tested with a scripted client, not in a real editor nor against the protocol's published schema.
+  There the agent asks no questions with options, the MCP servers the editor names are not used, and the model is not
+  chosen in the editor.
+- `/pr` was tested with stand-ins for `gh` and `glab`, not against a real forge. Only GitHub and GitLab are supported.
+- The MCP sign-in was tested with mock servers, and not with the keyrings of macOS and Windows. A provider that takes a
+  redirect address with one fixed port only cannot be used. A sign-in is made in a terminal, not in the window, the page
+  or VS Code.
+- The review after a turn does not see files that only a shell command changed, and does not run where a provider's app
+  is the chat's source.
+
 ## v2.4.1 (2026-12-23)
 
 ### :bug: Bugs fixed
