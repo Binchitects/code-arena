@@ -364,7 +364,7 @@ fn plugin_work(sh: &Shared, m: &Value) -> Result<String, String> {
 async fn again(ctx: &mut Ctx<'_>) -> Result<(), String> {
     let (rules, thinking, team) = (ctx.p.agent.policy.rules.clone(), ctx.p.agent.thinking.clone(), ctx.p.team);
     let id = ctx.p.session.clone();
-    let was = ctx.p.agent.ctx.sandbox.as_deref().map(|s| s.network);
+    let was = crate::session_hosts::Reach::of(ctx.p);
     let stored = ctx.p.store.lock().ok().and_then(|s| s.summary(&id).ok()).is_some();
     crate::ide_sessions::switch_session(ctx, if stored { Resume::Id(id) } else { Resume::New }).await?;
     // Its rules are read anew from the settings as they are now, with what the person said in the session; a network

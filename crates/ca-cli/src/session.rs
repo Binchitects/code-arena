@@ -598,14 +598,19 @@ pub fn limit_tools(p: &mut Prepared, tools: Vec<String>) {
 }
 
 /// The sandbox the agent's commands run in, as the settings and this system allow (`None`: `tools.sandbox` is off).
-/// When there is none here: why, and whether that stops the session (`tools.sandbox` is on).
-fn sandbox(app: &App, ws: &Workspace) -> Result<Option<ca_tools::sandbox::Sandbox>, (bool, String)> {
+/// When there is none here: why, and whether that stops the session (`tools.sandbox` is on, or the person limits the
+/// hosts, which only a sandbox can). With it, what else to tell the person.
+#[allow(clippy::type_complexity)]
+fn sandbox(app: &App, ws: &Workspace) -> Result<(Option<ca_tools::sandbox::Sandbox>, Vec<String>), (bool, String)> {
     let mode = app.settings.string(&schema::SANDBOX).unwrap_or_else(|| "auto".into());
+    let whole = crate::session_hosts::whole(app, ws.root());
     if mode == "off" {
-        return Ok(None);
+        return crate::session_hosts::without(&whole, "tools.sandbox is off").map_or(Ok((None, vec![])), Err);
     }
     let kind = ca_tools::sandbox::find().map_err(|why| {
-        if mode == "on" {
+        if let Some(said) = crate::session_hosts::without(&whole, &why).filter(|_| mode != "on") {
+            said
+        } else if mode == "on" {
             (true, format!("tools.sandbox is on, but {why}"))
         } else {
             (false, format!("No sandbox: {why}. Commands run as you; the mode is what guards them."))
@@ -614,7 +619,7 @@ fn sandbox(app: &App, ws: &Workspace) -> Result<Option<ca_tools::sandbox::Sandbo
     let extra: Vec<PathBuf> = app.settings.strings(&schema::SANDBOX_WRITABLE).into_iter().map(PathBuf::from).collect();
     let own = app.private_paths();
     let runtime = app.settings.env().get("XDG_RUNTIME_DIR").map(PathBuf::from);
-    Ok(Some(ca_tools::sandbox::Sandbox::new(
+    let sandbox = ca_tools::sandbox::Sandbox::new(
         kind,
         app.settings.bool(&schema::SANDBOX_NETWORK),
         &ws.allowed(),
@@ -623,7 +628,8 @@ fn sandbox(app: &App, ws: &Workspace) -> Result<Option<ca_tools::sandbox::Sandbo
         dirs::home_dir().as_deref(),
         &own,
         runtime.as_deref(),
-    )))
+    );
+    crate::session_hosts::held_to(sandbox, &whole).map(|(s, said)| (Some(s), said))
 }
 
 /// The settings changed while the session runs (one kept from a face, or a settings file read again): the
@@ -792,28 +798,36 @@ fn denies_held(
 fn sandbox_changed(p: &mut Prepared, app: &App, before: &ca_settings::Settings) -> Option<String> {
     let now = &app.settings;
     let changed = |s: &ca_settings::schema::Setting| before.value(s) != now.value(s);
-    if [&schema::SANDBOX, &schema::SANDBOX_NETWORK, &schema::SANDBOX_WRITABLE].into_iter().any(changed) {
-        let was = p.agent.ctx.sandbox.as_deref().map(|s| s.network);
+    if [&schema::SANDBOX, &schema::SANDBOX_NETWORK, &schema::SANDBOX_HOSTS, &schema::SANDBOX_WRITABLE]
+        .into_iter()
+        .any(changed)
+    {
+        let was = crate::session_hosts::Reach::of(p);
+        let mut said = vec![];
         let s = match sandbox(app, &p.agent.ctx.workspace) {
-            Ok(s) => s.map(Arc::new),
+            Ok((s, told)) => {
+                said.extend(told);
+                s.map(Arc::new)
+            }
             // It stays as it was: commands do not start to run unguarded because a sandbox is asked for.
             Err((true, why)) => return Some(format!("{why}: commands run as they did.")),
             Err((false, _)) => None,
         };
         set_sandbox(p, s);
         if hold_network(p, now, was) {
-            return Some(
-                "A project's settings let the sandbox reach the network: that holds from the next session, and until \
-                 then its commands cannot."
+            said.push(
+                "A project's settings let the sandbox reach more of the network: that holds from the next session, and \
+                 until then its commands cannot."
                     .into(),
             );
         }
+        return (!said.is_empty()).then(|| said.join(" "));
     }
     None
 }
 
 /// The session's sandbox, and its crew's.
-fn set_sandbox(p: &mut Prepared, s: Option<Arc<ca_tools::sandbox::Sandbox>>) {
+pub(crate) fn set_sandbox(p: &mut Prepared, s: Option<Arc<ca_tools::sandbox::Sandbox>>) {
     p.agent.ctx.sandbox = s.clone();
     p.agent.policy.contain(s.as_deref());
     if let Ok(mut c) = p.crew.lock()
@@ -826,10 +840,12 @@ fn set_sandbox(p: &mut Prepared, s: Option<Arc<ca_tools::sandbox::Sandbox>>) {
 
 /// The session's sandbox, made again from the settings `now` (a setting changed, or the session prepared again),
 /// kept from the network when the one it ran with before had none (`was`) and only a project's file opens it
-/// ([`network_held`]). Whether it was kept so.
-pub fn hold_network(p: &mut Prepared, now: &ca_settings::Settings, was: Option<bool>) -> bool {
-    let Some(s) = p.agent.ctx.sandbox.as_deref().filter(|s| s.network && network_held(now, was)) else {
-        return false;
+/// ([`network_held`]); and held to the hosts it ran with, in the same way. Whether either was kept so.
+pub fn hold_network(p: &mut Prepared, now: &ca_settings::Settings, was: Option<crate::session_hosts::Reach>) -> bool {
+    let network = was.as_ref().map(|w| w.network);
+    let hosts = crate::session_hosts::hold(p, now, was);
+    let Some(s) = p.agent.ctx.sandbox.as_deref().filter(|s| s.network && network_held(now, network)) else {
+        return hosts;
     };
     let shut = ca_tools::sandbox::Sandbox { network: false, ..s.clone() };
     set_sandbox(p, Some(Arc::new(shut)));
@@ -2445,7 +2461,10 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     }
     // The sandbox, as the settings and this system allow.
     match sandbox(app, &agent.ctx.workspace) {
-        Ok(s) => {
+        Ok((s, said)) => {
+            for line in said {
+                ui.say(&ui.yellow(&line));
+            }
             agent.ctx.sandbox = s.map(Arc::new);
             // Code run with no network may be said "always" to (run_code).
             agent.policy.contain(agent.ctx.sandbox.as_deref());
