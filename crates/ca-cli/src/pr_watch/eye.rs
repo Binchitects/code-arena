@@ -83,6 +83,12 @@ fn minutes(d: Duration) -> String {
     }
 }
 
+/// How long a forge that asks to be left alone is: as long as it says and a little more, never not at all, and not
+/// longer than one that does not answer is waited for, whatever it says.
+pub fn pause(pace: &Pace, asks: Option<Duration>) -> Duration {
+    asks.map_or(pace.first * 4, |w| w.saturating_add(pace.first / 6)).clamp(pace.first, pace.away.max(pace.first))
+}
+
 fn names(checks: &[Check], state: State) -> String {
     let all: Vec<&str> = checks.iter().filter(|c| c.state == state).map(|c| c.name.as_str()).collect();
     listed(&all)
@@ -126,9 +132,7 @@ impl Eye {
                 return Next::Over("The forge does not have it any more, or your sign-in may not see it.".into());
             }
             Trouble::Busy(wait) => {
-                // As long as it says, a little more, and never at once.
-                let wait = wait.map_or(self.pace.first * 4, |w| w + self.pace.first / 6);
-                ("it asks to be left alone for a while (its rate limit)".to_string(), wait.max(self.pace.first))
+                ("it asks to be left alone for a while (its rate limit)".to_string(), pause(&self.pace, *wait))
             }
             Trouble::Away(said) => (said.clone(), Duration::ZERO),
         };
@@ -157,6 +161,8 @@ impl Eye {
         let back = self.away.take().map(|_| "The forge answers again.".to_string());
         if back.is_some() {
             self.wait = self.pace.first;
+            // While it was away nobody could see a check begin.
+            self.none = now;
         }
         if let Some(over) = target.over(seen.standing) {
             return Next::Over(over);

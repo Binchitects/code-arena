@@ -13,8 +13,8 @@ use serde_json::Value;
 use super::run::{self, Halt, Keep};
 use super::{Client, Forge, Refused, Repo, WAIT, is_commit, quiet, visible};
 
-/// The most pages of a hundred checks that are read.
-const PAGES: u64 = 5;
+/// The most pages of a hundred checks that are read: more than a commit has, as one that is left out could have failed.
+const PAGES: u64 = 30;
 
 /// The most that is read of an answer: a hundred checks may each hold pages of their own words.
 const ANSWER: usize = 16 << 20;
@@ -268,6 +268,7 @@ impl Client {
         match self.asked(at, Keep::Last(LOG)) {
             Ok(log) => Ok(Some(log).filter(|l| !l.trim().is_empty())),
             Err(Trouble::Missing) => Ok(None),
+            Err(Trouble::Busy(None)) => Err(Trouble::Busy(self.free_again())),
             Err(t) => Err(t),
         }
     }

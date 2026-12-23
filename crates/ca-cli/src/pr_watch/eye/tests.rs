@@ -122,6 +122,21 @@ fn an_outage_is_said_once_waited_for_longer_each_time_and_not_for_ever() {
 }
 
 #[test]
+fn the_time_the_forge_was_away_is_not_time_without_a_check() {
+    let (mut eye, t) = (Eye::new(Pace::default(), None), target());
+    wait(eye.look(SEC, &seen("a", ""), &t));
+    wait(eye.look(SEC * 31, &Err(Trouble::Busy(Some(MINUTE * 50))), &t));
+    wait(eye.look(MINUTE * 52, &seen("a", ""), &t));
+    assert!(over(eye.look(MINUTE * 62, &seen("a", ""), &t)).starts_with("No check has begun"));
+}
+
+#[test]
+fn a_forge_that_asks_for_a_pause_without_an_end_is_not_given_one() {
+    let (pace, long) = (Pace::default(), Duration::from_secs(u64::MAX));
+    assert_eq!((pause(&pace, Some(long)), pause(&pace, Some(Duration::ZERO))), (pace.away, pace.first));
+}
+
+#[test]
 fn a_limit_is_honoured_and_what_will_not_change_ends_it() {
     let (mut eye, t) = (Eye::new(Pace::default(), None), target());
     assert_eq!(wait(eye.look(SEC, &Err(Trouble::Busy(Some(MINUTE * 50))), &t)), MINUTE * 50 + SEC * 5);
