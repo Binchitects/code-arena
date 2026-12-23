@@ -134,7 +134,7 @@ fn change<T>(data: &Path, f: impl FnOnce(&mut State) -> Result<T, String>) -> Re
 fn save(data: &Path, now: &State) -> Result<(), String> {
     let file = root(data).join("catalogues.json");
     let text = serde_json::to_string_pretty(now).map_err(|e| e.to_string())?;
-    ca_memory::local::write_atomic(&file, &text).map_err(|e| format!("{}: {e}", file.display()))
+    ca_core::durable::write_private(&file, text.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// The catalogues added.

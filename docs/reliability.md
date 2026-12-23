@@ -89,7 +89,9 @@ Conversations are in the backup and may hold secrets. Sign-ins kept in the syste
 store another Code Arena has open (versions released before this one are not noticed: close them). Files it replaces are
 moved to `before-restore-DATE-TIME` in the same folder. Files the backup does not have stay. Where a key was left out,
 the one in the file being replaced is kept. A scheduled run that was running or was to be taken up when the backup
-was made is put back as interrupted, and is not run again.
+was made is put back as interrupted, and is not run again. The issues that started a run since the backup stay noted
+where the restore is made on the same computer; on another one, take the label off those that were done since.
+Catalogues are in the backup by their addresses: `code-arena plugin catalogue refresh` reads them again.
 
 ## What is kept when Code Arena ends
 
@@ -120,7 +122,8 @@ second after the last key, which keeps it for the session and puts it back in an
 
 A run is taken up once when the computer or the program ended while it ran: by `code-arena schedule due` (your system
 timer) or an open IDE. It goes on in its session where it had said one, in the mode, folder and tools it began with,
-and is told that its last calls may have taken effect. Its retries and `--then` actions follow as usual.
+and is told that its last calls may have taken effect. Where it had said no session yet, it begins again from its
+prompt, with the issue or the data it was given. Its retries and `--then` actions follow as usual.
 
 It is not taken up when you stopped it, when it is a dry run, when the schedule has `--catch-up skip` or is off, when
 it began more than 7 days ago, when you have gone on with its session, or when it was itself a take-up that was cut

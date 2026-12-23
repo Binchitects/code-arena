@@ -882,10 +882,12 @@ fn tell_plan_kept(agent: &mut Agent) {
 }
 
 /// What the markers around the text of strangers mean is told where such text can come in: a tool that brings it is
-/// here, or a server that is still to join (told from the start, so that its joining changes nothing).
+/// here, or a server that is still to join (told from the start, so that its joining changes nothing). And where some
+/// came with a message, whatever the tools are.
 fn tell_outside(p: &mut Prepared) {
     let here = p.agent.tools.iter().chain(&p.agent.deferred).any(|t| t.outside())
-        || p.servers.iter().any(crate::servers::Server::outside);
+        || p.servers.iter().any(crate::servers::Server::outside)
+        || p.agent.policy.has_outside_text();
     instructions::keep_outside_line(&mut p.agent.system, here);
 }
 
@@ -1368,6 +1370,10 @@ fn read_again(agent: &mut Agent, store: &Store, id: &str) -> anyhow::Result<()> 
     crate::undo_store::cut(&agent.ctx.checkpoints, store, id);
     agent.notes =
         history.iter().enumerate().map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART)).collect();
+    // What a schedule's run was given stands in its message, which nobody typed.
+    if history.iter().any(|m| m.role == ca_llm::Role::User && crate::schedules::given::is_given(&m.content)) {
+        agent.policy.outside_text();
+    }
     agent.history = history;
     // The plain summary was of the history just replaced.
     agent.plain_summary = None;

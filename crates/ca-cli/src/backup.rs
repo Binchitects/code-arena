@@ -31,6 +31,8 @@ const DATA: &[&str] = &[
     "workspaces",
     "recent-folders.json",
     "plugins",
+    // Which plugins are from a catalogue: those are held back whole until they are trusted.
+    "catalogues/catalogues.json",
     "trust.json",
     "trusted-hooks",
     "trusted-plugins",
@@ -354,7 +356,10 @@ pub fn restore(config: &Path, data: &Path, from: &Path) -> anyhow::Result<Done> 
                 done.without.push(name.clone());
             }
         }
-        let bytes = ended_run(&name, bytes);
+        let mut bytes = ended_run(&name, bytes);
+        if name.starts_with("config/schedules/") && name.ends_with("/issues") {
+            bytes = crate::schedules::issues::put_back(bytes, now.as_deref().map(str::as_bytes));
+        }
         keep(&root, &rest)?;
         ca_core::durable::write_private(&to, &bytes)?;
         done.files += 1;
