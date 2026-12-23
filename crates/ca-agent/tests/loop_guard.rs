@@ -109,17 +109,33 @@ async fn a_long_varied_turn_is_untouched() {
     }
 }
 
-/// A project that has tests (unittest-style), and one that has none.
+/// A program of a test's own. A process of its own writes it: one this program had open could be held by a process
+/// another test is starting, and running it then fails with "Text file busy".
+fn program(path: &std::path::Path, text: &str) {
+    if cfg!(windows) {
+        return std::fs::write(path, text).expect("write");
+    }
+    let ok = std::process::Command::new("sh")
+        .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", text])
+        .arg(path)
+        .status()
+        .expect("sh");
+    assert!(ok.success());
+}
+
+/// A project that has tests, and one that has none. The tests are run by a program of its own (a Gradle project's
+/// `gradlew`), so that nothing has to be installed: they fail as long as add() of calc.py takes away or multiplies.
 fn project(tests: bool) -> tempfile::TempDir {
     let d = tempfile::tempdir().expect("temp");
     std::fs::write(d.path().join("old.py"), "x = 1\n").expect("write");
     if tests {
-        std::fs::create_dir(d.path().join("tests")).expect("mkdir");
-        std::fs::write(
-            d.path().join("tests/test_old.py"),
-            "import unittest\n\nclass T(unittest.TestCase):\n    pass\n",
-        )
-        .expect("write");
+        for n in ["build.gradle", "gradlew.bat"] {
+            std::fs::write(d.path().join(n), "").expect("write");
+        }
+        program(
+            &d.path().join("gradlew"),
+            "#!/bin/sh\nif grep -q 'a [-*] b' calc.py; then echo 'CalcTest > adds() FAILED'; echo '    AssertionError: 3 expected'; exit 1; fi\necho ok\n",
+        );
     }
     d
 }
@@ -128,11 +144,11 @@ fn write_py(n: usize) -> String {
     call(n, "write_file", json!({"path": "calc.py", "content": format!("def add(a, b):\n    return a + b  # {n}\n")}))
 }
 
-fn unittest(n: usize) -> String {
-    call(n, "run_shell", json!({"command": "python3 -m unittest"}))
+fn test(n: usize) -> String {
+    call(n, "run_shell", json!({"command": "./gradlew test"}))
 }
 
-const NUDGE: &str = "(Code Arena: you changed 1 file and ran nothing after the last change. Run `python3 -m unittest` and say what it gave, or say why you did not.)";
+const NUDGE: &str = "(Code Arena: you changed 1 file and ran nothing after the last change. Run `./gradlew test` and say what it gave, or say why you did not.)";
 
 async fn turn_of(
     d: &tempfile::TempDir,
@@ -156,9 +172,9 @@ async fn turn_of(
 async fn code_written_and_not_run_is_sent_back_once_and_the_turn_ends_after_the_run() {
     let d = project(true);
     let (out, reqs) =
-        turn_of(&d, Mode::Yolo, vec![write_py(1), say("Done."), unittest(3), say("It ran: no tests in it.")]).await;
+        turn_of(&d, Mode::Yolo, vec![write_py(1), say("Done."), test(3), say("It ran: all pass.")]).await;
     assert_eq!(out.steps, 4);
-    assert!(out.answer.ends_with("It ran: no tests in it."), "{}", out.answer);
+    assert!(out.answer.ends_with("It ran: all pass."), "{}", out.answer);
     assert_eq!(reqs[2]["messages"].as_array().expect("m").last().expect("last")["content"], NUDGE);
     assert!(notes_in(&reqs[1], CHANGED).is_empty(), "not before the answer");
 }
@@ -166,7 +182,7 @@ async fn code_written_and_not_run_is_sent_back_once_and_the_turn_ends_after_the_
 #[tokio::test]
 async fn a_run_after_the_change_spares_the_turn() {
     let d = project(true);
-    let (out, reqs) = turn_of(&d, Mode::Yolo, vec![write_py(1), unittest(2), say("Done.")]).await;
+    let (out, reqs) = turn_of(&d, Mode::Yolo, vec![write_py(1), test(2), say("Done.")]).await;
     assert_eq!(out.steps, 3);
     assert!(reqs.iter().all(|r| notes_in(r, CHANGED).is_empty()));
 }
@@ -199,8 +215,9 @@ async fn the_nudge_is_sent_once_when_it_is_ignored() {
 async fn a_repo_with_no_test_marker_and_notes_written_after_the_run_never_send_it_back() {
     // R6-shaped: no test file or marker; the work is checked by a command of the task's own, then FINAL.txt written.
     let d = project(false);
+    let own = shell(2, "echo checked");
     let write_final = |n| call(n, "write_file", json!({"path": "FINAL.txt", "content": "done\n"}));
-    let (out, reqs) = turn_of(&d, Mode::Yolo, vec![write_py(1), unittest(2), write_final(3), say("Done.")]).await;
+    let (out, reqs) = turn_of(&d, Mode::Yolo, vec![write_py(1), own, write_final(3), say("Done.")]).await;
     assert_eq!(out.steps, 4);
     assert!(reqs.iter().all(|r| notes_in(r, CHANGED).is_empty()));
     // Code written and nothing run, with no command to run: no nudge either.
@@ -210,7 +227,7 @@ async fn a_repo_with_no_test_marker_and_notes_written_after_the_run_never_send_i
     assert!(reqs.iter().all(|r| notes_in(r, CHANGED).is_empty()));
     // With tests, a note or a data file written after the run is no change to check.
     let d = project(true);
-    let (out, _) = turn_of(&d, Mode::Yolo, vec![write_py(1), unittest(2), write_final(3), say("Done.")]).await;
+    let (out, _) = turn_of(&d, Mode::Yolo, vec![write_py(1), test(2), write_final(3), say("Done.")]).await;
     assert_eq!(out.steps, 4);
 }
 
@@ -218,7 +235,7 @@ async fn a_repo_with_no_test_marker_and_notes_written_after_the_run_never_send_i
 async fn code_written_after_a_run_in_a_project_with_tests_is_sent_back() {
     let d = project(true);
     let (out, reqs) =
-        turn_of(&d, Mode::Yolo, vec![write_py(1), unittest(2), write_py(3), say("Done."), unittest(5), say("Ran.")])
+        turn_of(&d, Mode::Yolo, vec![write_py(1), test(2), write_py(3), say("Done."), test(5), say("Ran.")])
             .await;
     assert_eq!(out.steps, 6);
     assert_eq!(reqs[4]["messages"].as_array().expect("m").last().expect("last")["content"], NUDGE);
@@ -232,22 +249,11 @@ fn last_note(req: &serde_json::Value) -> String {
     req["messages"].as_array().expect("m").last().expect("last")["content"].as_str().unwrap_or_default().to_string()
 }
 
-/// A test that passes as long as add() adds.
-fn with_a_test(d: &tempfile::TempDir) {
-    std::fs::create_dir_all(d.path().join("tests")).expect("mkdir");
-    std::fs::write(
-        d.path().join("test_calc.py"),
-        "import unittest\nfrom calc import add\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n",
-    )
-    .expect("write");
-}
-
 fn write_as(n: usize, op: &str) -> String {
-    // The length differs too: Python takes a file of the same second and size for the one it compiled.
     call(
         n,
         "write_file",
-        json!({"path": "calc.py", "content": format!("def add(a, b):\n    return a {op} b  # {}\n", "x".repeat(n))}),
+        json!({"path": "calc.py", "content": format!("def add(a, b):\n    return a {op} b\n")}),
     )
 }
 
@@ -255,23 +261,22 @@ fn write_as(n: usize, op: &str) -> String {
 async fn a_command_that_checks_nothing_does_not_spare_the_turn() {
     let d = project(true);
     let (out, reqs) =
-        turn_of(&d, Mode::Yolo, vec![write_py(1), shell(2, "echo done"), say("Done."), say("Not run, no Python.")])
+        turn_of(&d, Mode::Yolo, vec![write_py(1), shell(2, "echo done"), say("Done."), say("Not run.")])
             .await;
     assert_eq!(out.steps, 4);
     let n = last_note(&reqs[3]);
-    assert!(n.contains("nothing you ran after the last change checks it. Run `python3 -m unittest`"), "{n}");
+    assert!(n.contains("nothing you ran after the last change checks it. Run `./gradlew test`"), "{n}");
 }
 
 #[tokio::test]
 async fn a_check_that_failed_is_sent_back_once_and_what_was_written_since_it_passed_is_named() {
     let d = project(true);
-    with_a_test(&d);
     let answers = vec![
         write_as(1, "+"),
-        unittest(2),
+        test(2),
         write_as(3, "-"),
         write_as(4, "*"),
-        unittest(5),
+        test(5),
         say("Done."),
         say("It still fails: add multiplies."),
     ];
@@ -280,14 +285,55 @@ async fn a_check_that_failed_is_sent_back_once_and_what_was_written_since_it_pas
     let result = last_note(&reqs[5]);
     assert!(result.contains("it passed before; changed since: calc.py. restore_passing can put them back"), "{result}");
     let n = last_note(&reqs[6]);
-    assert!(n.contains("the last check, `python3 -m unittest`, failed") && n.contains("AssertionError"), "{n}");
+    assert!(n.contains("the last check, `./gradlew test`, failed") && n.contains("AssertionError"), "{n}");
 }
 
 #[tokio::test]
 async fn a_check_that_passes_adds_nothing_to_the_turn() {
     let d = project(true);
-    with_a_test(&d);
-    let (out, reqs) = turn_of(&d, Mode::Yolo, vec![write_as(1, "+"), unittest(2), say("Done.")]).await;
+    let (out, reqs) = turn_of(&d, Mode::Yolo, vec![write_as(1, "+"), test(2), say("Done.")]).await;
     assert_eq!(out.steps, 3);
     assert!(!last_note(&reqs[2]).contains("Code Arena"), "{}", last_note(&reqs[2]));
+}
+
+/// What the person is told while a turn runs.
+#[derive(Default)]
+struct Told(Vec<String>);
+
+impl ca_agent::Events for Told {
+    fn notice(&mut self, text: &str) {
+        self.0.push(text.to_string());
+    }
+}
+
+#[tokio::test]
+async fn a_fix_is_shown_by_the_steps_own_command_before_and_after_it() {
+    let d = project(true);
+    let plan = |n, step: serde_json::Value| call(n, "plan", json!({"title": "Mend add", "steps": [step]}));
+    let answers = vec![
+        write_as(1, "-"),
+        plan(2, json!({"title": "Mend it", "status": "doing", "reproduce": "./gradlew test"})),
+        test(3),
+        write_as(4, "*"),
+        test(5),
+        write_as(6, "+"),
+        test(7),
+        plan(8, json!({"number": 1, "status": "done"})),
+        say("Mended."),
+    ];
+    let (server, seen) = model(answers, "unused").await;
+    let mut tools = shell_tools();
+    tools.push(std::sync::Arc::new(ca_tools::plan::PlanTool));
+    let window = ca_agent::Window::new(Some(131_000), Some(8_000), Some(80), 25);
+    let mut a = agent(&server, d.path(), tools, window, Mode::Yolo, "sys");
+    let mut told = Told::default();
+    let out = a.turn("Mend add().", &mut told).await.expect("turn");
+    assert_eq!(out.steps, 9);
+    let reqs = main_requests(&seen);
+    const ASKS: &str = "check whether the test itself is wrong";
+    assert!(!last_note(&reqs[3]).contains(ASKS), "nothing was changed yet: {}", last_note(&reqs[3]));
+    assert!(last_note(&reqs[5]).contains(ASKS), "{}", last_note(&reqs[5]));
+    assert!(!last_note(&reqs[7]).contains("Code Arena"), "{}", last_note(&reqs[7]));
+    let shown = "Step 1 of the plan, reproduce: ./gradlew test (failed before, passes now).";
+    assert!(told.0.iter().any(|t| t == shown), "{:?}", told.0);
 }

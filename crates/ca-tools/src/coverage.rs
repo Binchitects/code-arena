@@ -358,6 +358,8 @@ pub struct Measure {
     pub command: String,
     /// The report, or the folder below which it is.
     pub report: PathBuf,
+    /// A command that makes the report of what was measured, run whether or not the tests passed.
+    pub then: Option<String>,
     /// A command that ends well only where the tool is installed.
     pub probe: Option<String>,
     /// How to get the tool.
@@ -373,7 +375,7 @@ pub fn measure(p: &Project, to: &Path) -> Result<Measure, String> {
     let file = |name: &str| to.join(name);
     let arg = |path: &Path| quoted(&path.to_string_lossy().replace('\\', "/"));
     let made = |command: String, report: PathBuf, probe: Option<&str>, get| {
-        Ok(Measure { command, report, probe: probe.map(str::to_string), get })
+        Ok(Measure { command, report, then: None, probe: probe.map(str::to_string), get })
     };
     match p.runner {
         Runner::Cargo => made(
@@ -390,15 +392,14 @@ pub fn measure(p: &Project, to: &Path) -> Result<Measure, String> {
         ),
         Runner::Unittest => {
             let data = arg(&file("coverage.data"));
-            made(
-                format!(
-                    "python3 -m coverage run --data-file={data} -m unittest && python3 -m coverage xml --data-file={data} -o {}",
-                    arg(&file("coverage.xml"))
-                ),
+            let m = made(
+                format!("python3 -m coverage run --data-file={data} -m unittest"),
                 file("coverage.xml"),
                 Some("python3 -m coverage --version"),
                 "python3 -m pip install coverage",
-            )
+            )?;
+            let xml = arg(&file("coverage.xml"));
+            Ok(Measure { then: Some(format!("python3 -m coverage xml --data-file={data} -o {xml}")), ..m })
         }
         Runner::Go => made(
             format!("go test -coverprofile={} ./...", arg(&file("cover.out"))),
@@ -595,6 +596,9 @@ mod tests {
             of(Runner::Pytest, "python3 -m pytest -q").is_ok_and(|c| c.contains("--cov-report=xml:/t/coverage.xml"))
         );
         assert!(of(Runner::Cargo, "cargo test").is_ok_and(|c| c.starts_with("cargo llvm-cov ")));
+        let m = measure(&p(Runner::Unittest, "python3 -m unittest"), to).expect("a tool");
+        assert!(m.command.ends_with("-m unittest"), "the tests' own exit code: {}", m.command);
+        assert!(m.then.is_some_and(|t| t.ends_with("-o /t/coverage.xml")));
         assert!(of(Runner::Maven, "mvn").is_err_and(|e| e.contains("--report")));
     }
 }

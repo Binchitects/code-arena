@@ -437,6 +437,20 @@ mod tests {
         assert!(n <= 500, "{n} bytes");
     }
 
+    /// A program of a test's own. A process of its own writes it: one this program had open could be held by a process
+    /// another test is starting, and running it then fails with "Text file busy".
+    fn program(path: &std::path::Path, text: &str) {
+        if cfg!(windows) {
+            return std::fs::write(path, text).expect("write");
+        }
+        let ok = std::process::Command::new("sh")
+            .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", text])
+            .arg(path)
+            .status()
+            .expect("sh");
+        assert!(ok.success());
+    }
+
     /// A Gradle project whose `gradlew` is a script of ours: every third run of the whole test class fails, and one test
     /// alone never does. Being the project's own program, it needs no change to the tests' PATH, and Git's shell runs
     /// it on Windows too.
@@ -448,13 +462,8 @@ mod tests {
         std::fs::write(root.join("CartTest.java"), "class CartTest {\n  @Test\n  void adds() {\n  }\n}\n")
             .expect("write");
         let script = "#!/bin/sh\ncase \"$*\" in *CartTest.adds*) echo ok; exit 0;; esac\nn=$(cat n 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > n\nif [ $((n % 3)) = 0 ]; then echo 'CartTest > adds() FAILED'; echo '    java.lang.AssertionError: late at CartTest.java:3'; exit 1; fi\necho ok\n";
-        std::fs::write(root.join("gradlew"), script).expect("write");
+        program(&root.join("gradlew"), script);
         std::fs::write(root.join("gradlew.bat"), "").expect("write");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(root.join("gradlew"), std::fs::Permissions::from_mode(0o755)).expect("mode");
-        }
         let data = tempfile::tempdir().expect("temp");
         let tool = FlakyTest { data: Some(data.path().to_path_buf()) };
         let o = tool.run(json!({"test": "CartTest::adds"}), &ctx).await;

@@ -211,6 +211,9 @@ async fn one(ctx: &Context, project: &Project) -> Result<(Report, bool), String>
     }
     let command = here(&how.command);
     let r = run(&command, ctx, LIMIT).await;
+    if let Some(then) = &how.then {
+        run(&here(then), ctx, LIMIT).await;
+    }
     let found = reports(&how.report);
     let mut report = Report::default();
     for f in &found {

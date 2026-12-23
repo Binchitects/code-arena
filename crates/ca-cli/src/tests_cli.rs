@@ -228,6 +228,20 @@ fn place(ctx: &Context, files: &ca_tools::code_index::tools::Files, dir: &str, f
 mod tests {
     use super::*;
 
+    /// A program of a test's own. A process of its own writes it: one this program had open could be held by a process
+    /// another test is starting, and running it then fails with "Text file busy".
+    fn program(path: &std::path::Path, text: &str) {
+        if cfg!(windows) {
+            return std::fs::write(path, text).expect("write");
+        }
+        let ok = std::process::Command::new("sh")
+            .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", text])
+            .arg(path)
+            .status()
+            .expect("sh");
+        assert!(ok.success());
+    }
+
     /// A Gradle project whose `gradlew` is a script of ours: `adds` passes, `takes` fails, and anything else is no test.
     fn folder() -> (tempfile::TempDir, Context) {
         let d = tempfile::tempdir().expect("temp");
@@ -238,8 +252,8 @@ mod tests {
         };
         write("app/build.gradle", "");
         write("app/gradlew.bat", "");
-        write(
-            "app/gradlew",
+        program(
+            &d.path().join("app/gradlew"),
             "#!/bin/sh\ncase \"$*\" in\n*CartTest.adds*) echo ok;;\n*CartTest.takes*) echo 'CartTest > takes() FAILED'; echo '    java.lang.AssertionError: one too many at CartTest.java:7'; exit 1;;\n*) echo 'could not compile'; exit 1;;\nesac\n",
         );
         write("app/src/Cart.java", "class Cart {\n  void put() {\n  }\n}\n");
@@ -247,12 +261,6 @@ mod tests {
             "app/src/CartTest.java",
             "class CartTest {\n  @Test\n  void adds() {\n  }\n  @Test\n  void takes() {\n    new Cart().put();\n  }\n  @Test\n  void breaks() {\n  }\n}\n",
         );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(d.path().join("app/gradlew"), std::fs::Permissions::from_mode(0o755))
-                .expect("mode");
-        }
         let ws = ca_workspace::Workspace::open(d.path(), &[]).expect("workspace");
         let mut ctx = Context::new(Arc::new(ws), None, Duration::from_secs(60));
         ctx.index = Some(Arc::new(ca_tools::code_index::CodeIndex::new(ctx.workspace.root(), None)));
