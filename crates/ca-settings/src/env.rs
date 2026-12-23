@@ -23,6 +23,9 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
     ("XDG_RUNTIME_DIR", "where the person's sockets are (Podman's, Docker's), kept out of the sandbox"),
     ("CODE_ARENA_SANDBOX_HIDE", "more folders the agent's commands cannot see (a list as PATH is written)"),
     ("NO_COLOR", "no colours in the terminal"),
+    ("TERM", "the terminal's kind, for the way it says a notice on the desktop (notify.desktop)"),
+    ("TERM_PROGRAM", "the terminal's name, for the same"),
+    ("TMUX", "set inside tmux, which passes no such notice on: the system's is used"),
     (
         "CODE_ARENA_MANAGED_SETTINGS",
         "a managed settings file, read only where the system's place (/etc/code-arena/managed-settings.json) has none",

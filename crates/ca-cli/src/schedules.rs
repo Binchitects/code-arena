@@ -1656,7 +1656,26 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
         }
     }
     prune(&dir);
+    // A program asked to stop ends now.
+    if let Some(r) = done.as_ref().filter(|r| !r.dry && asked().is_none()) {
+        tell(config, r, t);
+    }
     Ok(done)
+}
+
+/// A notice to the person of how a run ended (`push`), its tries together since `began`; none of one that was stopped.
+fn tell(config: &Path, r: &Run, began: i64) {
+    use crate::push::What;
+    let what = match r.outcome {
+        Outcome::Ok => What::Done,
+        Outcome::Failed { .. } | Outcome::Denied => What::Failed,
+        Outcome::Waiting => What::Waits,
+        _ => return,
+    };
+    let settings = ca_settings::Settings::load(&config.join("settings.json"), None, ca_settings::Env::from_process());
+    let sender = crate::push::Sender::of(&settings, config, r.folder.as_deref().unwrap_or(Path::new("")), false);
+    let took = std::time::Duration::from_secs((r.ended.unwrap_or_else(now) - began).max(0) as u64);
+    let _ = crate::push::tell_last(sender, Some(what), took);
 }
 
 /// One run of `s`, recorded: its record is written running and again when it ends. `try` is which try it is (1 is the
@@ -1847,6 +1866,8 @@ fn started(
     if !r.tools.is_empty() {
         cmd.arg("--only-tools").arg(r.tools.join(","));
     }
+    // What the run came to is told by the schedule, which knows its tries (`push`).
+    cmd.arg("--no-notice");
     // Its events come as lines, the first with its session; they are written to its log as words.
     cmd.arg("--output").arg("stream-json");
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(log.try_clone()?);

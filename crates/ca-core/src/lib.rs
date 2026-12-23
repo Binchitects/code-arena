@@ -2,6 +2,7 @@
 //! `Job` every kind of work is told to the faces as.
 
 pub mod compat;
+pub mod desktop;
 pub mod job;
 pub mod net;
 pub mod paths;

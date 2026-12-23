@@ -974,3 +974,94 @@ async fn the_new_options_are_checked_when_a_schedule_is_added_and_a_tool_list_is
     let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
     assert!(!list.contains("needs-newer") && !list.contains("newer Code Arena"), "{list}");
 }
+
+#[tokio::test]
+async fn a_run_and_a_schedules_run_are_each_pushed_once_when_a_notice_is_set() {
+    let (gateway, _) = gateway("Secret words.").await;
+    let push = MockServer::start().await;
+    Mock::given(path("/s3cret-topic")).respond_with(ResponseTemplate::new(200)).mount(&push).await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    std::fs::create_dir_all(config(home.path())).expect("config");
+    let settings = json!({"notify.afterSeconds": 0, "notify.push": {
+        "url": format!("{}/s3cret-topic", push.uri()), "privateHost": "127.0.0.1"}});
+    std::fs::write(config(home.path()).join("settings.json"), settings.to_string()).expect("settings");
+    let sent = async || {
+        let got = push.received_requests().await.expect("kept");
+        got.iter().map(|r| String::from_utf8_lossy(&r.body).into_owned()).collect::<Vec<_>>()
+    };
+    let name = folder.path().file_name().expect("name").to_string_lossy().into_owned();
+
+    // The program ends after its notice has gone, so what came is all there is.
+    ok(with_gateway(home.path(), &gateway.uri())
+        .args(["-p", "look around", "-C"])
+        .arg(folder.path())
+        .output()
+        .expect("runs"));
+    let one = sent().await;
+    assert!(one.len() == 1 && one[0].starts_with(&format!("Done: {name} (")), "{one:?}");
+
+    // The schedule tells of it, and the run it started does not tell too.
+    add(home.path(), folder.path(), "nightly", 0);
+    ok(with_gateway(home.path(), &gateway.uri()).args(["schedule", "run", "nightly"]).output().expect("runs"));
+    let two = sent().await;
+    assert!(two.len() == 2 && two[1].starts_with(&format!("Done: {name} (")), "{two:?}");
+
+    // The test command says what came of it, and not where it went.
+    let said = ok(code_arena(home.path()).args(["notify", "test"]).output().expect("runs"));
+    assert!(said.contains("Push: 127.0.0.1 took it (200).") && !said.contains("s3cret-topic"), "{said}");
+    push.reset().await;
+    let out = code_arena(home.path()).args(["notify", "test"]).output().expect("runs");
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(!out.status.success() && said.contains("404") && !said.contains("s3cret-topic"), "{said}");
+}
+
+#[tokio::test]
+async fn a_dead_push_server_leaves_a_runs_result_and_its_code_as_they_are() {
+    let (gateway, _) = gateway("All is well.").await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).expect("port").port();
+    std::fs::create_dir_all(config(home.path())).expect("config");
+    let settings = json!({"notify.afterSeconds": 0, "notify.push": {
+        "url": format!("http://127.0.0.1:{port}/s3cret-topic"), "privateHost": "127.0.0.1"}});
+    std::fs::write(config(home.path()).join("settings.json"), settings.to_string()).expect("settings");
+    let out = with_gateway(home.path(), &gateway.uri())
+        .args(["-p", "look around", "-C"])
+        .arg(folder.path())
+        .output()
+        .expect("runs");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(stderr.contains("A notice was not sent to you.") && !stderr.contains("s3cret-topic"), "{stderr}");
+    assert!(ok(out).contains("All is well."));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ctrl_c_ends_a_run_that_only_waits_for_its_notice_and_its_result_stands() {
+    use std::io::Read as _;
+    let (gateway, _) = gateway("All is well.").await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    // A server that takes the connection and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+    let port = silent.local_addr().expect("port").port();
+    std::fs::create_dir_all(config(home.path())).expect("config");
+    let settings = json!({"notify.afterSeconds": 0, "notify.push": {
+        "url": format!("http://127.0.0.1:{port}/s3cret-topic"), "privateHost": "127.0.0.1"}});
+    std::fs::write(config(home.path()).join("settings.json"), settings.to_string()).expect("settings");
+    let mut child = with_gateway(home.path(), &gateway.uri())
+        .args(["-p", "look around", "-C"])
+        .arg(folder.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("runs");
+    // The notice is on its way once the server has its connection: the run's own work is over.
+    let (_taken, _) = tokio::task::spawn_blocking(move || silent.accept()).await.expect("joined").expect("connection");
+    let pid = nix::unistd::Pid::from_raw(child.id() as i32);
+    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).expect("sent");
+    let status = child.wait().expect("ends");
+    let (mut out, mut err) = (String::new(), String::new());
+    child.stdout.take().expect("out").read_to_string(&mut out).expect("read");
+    child.stderr.take().expect("err").read_to_string(&mut err).expect("read");
+    assert!(status.success() && out.contains("All is well."), "{status}: {out}{err}");
+    assert!(!err.contains("A notice was not sent"), "it waited the notice out: {err}");
+}
