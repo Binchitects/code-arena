@@ -670,7 +670,9 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             }
         }
         // The agent wrote a file: an open one is read again now, not at the next look.
-        "tool_end" if m["ok"] == true && matches!(m["name"].as_str(), Some("edit_file" | "write_file" | "code_change")) => {
+        "tool_end"
+            if m["ok"] == true && matches!(m["name"].as_str(), Some("edit_file" | "write_file" | "code_change")) =>
+        {
             stat_open(ui)
         }
         _ => {}

@@ -2578,7 +2578,8 @@ mod tests {
         let again = "Run this command? You said \"always\" to this before text from outside came into the session.";
         assert!(why_asked(again).is_some_and(|w| w.starts_with("You said \"always\"") && w.ends_with("session.")));
         // Every file of a change is shown, whatever one is called.
-        let files = "Allow code_change to change these files? It changes 2 files:\na.rs (1 change),\nb? c.rs (1 change)";
+        let files =
+            "Allow code_change to change these files? It changes 2 files:\na.rs (1 change),\nb? c.rs (1 change)";
         assert_eq!(why_asked(files), files.split_once("? ").map(|(_, w)| w));
     }
 

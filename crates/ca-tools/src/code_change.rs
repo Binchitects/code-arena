@@ -758,7 +758,8 @@ pub fn files_in(args: &Value, result: &str) -> Vec<String> {
         out.push(to.to_string());
     }
     if head.ends_with(" file.") || head.ends_with(" files.") {
-        let named = |l: &str| l.rsplit_once(": ").filter(|(_, n)| n.parse::<usize>().is_ok()).map(|(f, _)| f.to_string());
+        let named =
+            |l: &str| l.rsplit_once(": ").filter(|(_, n)| n.parse::<usize>().is_ok()).map(|(f, _)| f.to_string());
         out.extend(lines.map_while(named));
     }
     out

@@ -1376,7 +1376,10 @@ mod tests {
     fn a_change_of_several_files_lists_each_of_them_as_its_result_names_them() {
         let mut call = calling("code_change", "a.rs");
         call.tool_calls[0].arguments = r#"{"action":"rename","symbol":"go","to":"run"}"#.into();
-        let result = Message::tool("c", "Renamed go to run (x): 3 changes in 2 files.\na.rs: 2\nb.rs: 1\n1 line still has the name go:\nREADME.md:1 go: 4");
+        let result = Message::tool(
+            "c",
+            "Renamed go to run (x): 3 changes in 2 files.\na.rs: 2\nb.rs: 1\n1 line still has the name go:\nREADME.md:1 go: 4",
+        );
         let lists = file_lists(&[call, result], None);
         assert!(lists.contains("a.rs\n") && lists.contains("b.rs\n") && lists.contains("<modified-files>"), "{lists}");
         assert!(!lists.contains("README"), "{lists}");
