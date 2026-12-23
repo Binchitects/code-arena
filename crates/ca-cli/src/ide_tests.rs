@@ -327,6 +327,10 @@ fn resulted(root: &Path, id: &str, ended: &Ended) -> Option<Value> {
 
 const STOPPED: &str = "Stopped.";
 
+/// No console window comes up over the IDE's own.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// How a command ended: what it printed, its exit code, or why it did not end by itself.
 #[derive(Debug, Default)]
 struct Ended {
@@ -350,11 +354,7 @@ async fn ran(place: &Place, args: &[OsString], longest: Duration, stop: &Notify)
     #[cfg(unix)]
     cmd.process_group(0);
     #[cfg(windows)]
-    {
-        // No console window comes up over the IDE's own.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return failed(format!("{} did not start: {e}", place.program.path.display())),
@@ -396,7 +396,9 @@ fn kill(pid: Option<u32>) {
     // Windows has no groups to signal: the program is still there, so what it started is found from it.
     #[cfg(windows)]
     if let Some(pid) = pid {
-        let _ = std::process::Command::new("taskkill")
+        let mut end = std::process::Command::new("taskkill");
+        std::os::windows::process::CommandExt::creation_flags(&mut end, CREATE_NO_WINDOW);
+        let _ = end
             .args(["/T", "/F", "/PID", &pid.to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
