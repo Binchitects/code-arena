@@ -767,6 +767,7 @@ macro_rules! listed {
             ide_folders,
             ide_format,
             ide_git,
+            ide_continue,
             ide_goal,
             ide_harness,
             ide_import,

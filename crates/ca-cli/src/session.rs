@@ -20,6 +20,7 @@ use serde_json::json;
 
 use crate::app::App;
 
+pub mod cut_off;
 pub mod reads;
 
 #[derive(Clone)]
@@ -41,8 +42,9 @@ pub struct Opts {
     pub kept_account: bool,
 }
 
-/// Which session to work in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Which session to work in. (A run that is kept going has it in its record.)
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Resume {
     New,
     /// This folder's last one (`--continue`).
@@ -2118,8 +2120,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     };
     let (session, history, resumed) = match (session, resumed) {
         (Some(id), Some(())) => {
-            // A turn still open is one Code Arena closed during: what its answer got to is kept, and how it ended.
-            if open_turn(&store, &id).is_some() {
+            // A turn still open is one Code Arena closed during: what its answer got to is kept, and how it ended. Not
+            // one that runs still, in another Code Arena that has the session open.
+            if open_turn(&store, &id).is_some() && !cut_off::held_elsewhere(&store, &id) {
                 if store.recover_draft(&id)?.is_some() {
                     ui.say(
                         &ui.yellow("The last answer was being written when Code Arena closed: what it got to is kept."),

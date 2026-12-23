@@ -28,7 +28,8 @@ pub const LIMIT: i32 = 4;
 /// it, and the result says why.
 pub const UNFINISHED: i32 = 5;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum OutputFormat {
     Text,
     Json,
@@ -38,6 +39,11 @@ pub enum OutputFormat {
 
 /// `--output stream-json`'s lines.
 struct Lines;
+
+/// A notice of the parent of a run that is kept going, among the run's own lines.
+pub fn notice_line(text: &str) {
+    line(json!({"type": "notice", "text": text}));
+}
 
 fn line(v: serde_json::Value) {
     use std::io::Write;
@@ -95,6 +101,8 @@ pub struct RunArgs {
     pub notice: bool,
     /// `--max-cost N`: the run ends once its requests have cost this much (see `crate::cost`).
     pub max_cost: Option<ca_llm::money::Money>,
+    /// A start of a run that is kept going (`--keep-going`): what it keeps for a start after it.
+    pub kept: Option<Arc<crate::keep_going::record::Kept>>,
 }
 
 /// What a run that cannot ask answers: no, but for the call the person allowed (`--allow-once`), the first time
@@ -103,6 +111,8 @@ pub struct RunArgs {
 struct AllowOnce {
     allowed: Option<(String, String)>,
     used: std::sync::atomic::AtomicBool,
+    /// Told before the call runs: it is allowed once over all starts of the run.
+    kept: Option<Arc<crate::keep_going::record::Kept>>,
 }
 
 impl AllowOnce {
@@ -117,7 +127,7 @@ impl AllowOnce {
                 _ => bail!("--allow-once 'TOOL SUBJECT': the call as the run's needs_decision names it"),
             },
         };
-        Ok(AllowOnce { allowed, used: Default::default() })
+        Ok(AllowOnce { allowed, used: Default::default(), kept: None })
     }
 
     /// What the person is told when the call they allowed was never asked about (the run took another way, or
@@ -138,7 +148,9 @@ impl Approver for AllowOnce {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
         let (tool, subject) = self.allowed.as_ref()?;
         let it = q.tool == tool && q.subject == subject;
-        (it && !self.used.swap(true, std::sync::atomic::Ordering::SeqCst)).then_some(Answer::Yes)
+        (it && !self.used.swap(true, std::sync::atomic::Ordering::SeqCst)
+            && self.kept.as_ref().is_none_or(|k| k.once_runs()))
+        .then_some(Answer::Yes)
     }
     fn has_a_person(&self) -> bool {
         false
@@ -261,7 +273,7 @@ impl Progress {
     }
 }
 
-fn read_prompt(prompt: &str) -> anyhow::Result<String> {
+pub fn read_prompt(prompt: &str) -> anyhow::Result<String> {
     if prompt != "-" {
         return Ok(prompt.to_string());
     }
@@ -299,12 +311,17 @@ pub fn stop_signals() -> std::io::Result<tokio::sync::mpsc::UnboundedReceiver<i3
 /// for a few seconds at most.
 pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let began = std::time::Instant::now();
+    let kept = args.kept.clone();
     let folder = args.cwd.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_default();
     let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
     let sender =
         args.notice.then(|| crate::push::Sender::of(&app.settings, &app.paths.config, &folder, false)).flatten();
     let ui = app.ui;
     let code = stoppable(app, args).await;
+    // Written down before the notice is sent, which takes seconds: the run is over, whatever becomes of the program.
+    if let Some(k) = &kept {
+        k.ended_with(&code).await;
+    }
     let what = code.as_ref().map_or(Some(crate::push::What::Failed), |c| crate::push::What::of_exit(*c));
     let took = began.elapsed();
     // Ctrl+C no longer ends the program by itself once a run listened for it.
@@ -337,9 +354,11 @@ async fn stoppable(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         }
     };
     let (output, limit) = (args.output, args.max_seconds);
+    // The starts before this one had their part of the time.
+    let left = limit.map(|s| args.kept.as_ref().map_or(std::time::Duration::from_secs(s), |k| k.time_left(s)));
     let late = async {
-        match limit {
-            Some(s) => tokio::time::sleep(std::time::Duration::from_secs(s)).await,
+        match left {
+            Some(left) => tokio::time::sleep(left).await,
             None => std::future::pending().await,
         }
     };
@@ -371,7 +390,8 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         bail!("the prompt is empty");
     }
     let goal = args.goal.as_deref().map(crate::goals::parse).transpose().map_err(anyhow::Error::msg)?;
-    let once = Arc::new(AllowOnce::new(args.allow_once.as_deref())?);
+    let kept_going = args.kept.clone();
+    let once = Arc::new(AllowOnce { kept: kept_going.clone(), ..AllowOnce::new(args.allow_once.as_deref())? });
     if once.allowed.is_some() && matches!(args.resume, Resume::New) {
         bail!("--allow-once lets a call of a run taken up again run: give --resume SESSION");
     }
@@ -394,6 +414,11 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
     };
     let resumed = !matches!(args.resume, Resume::New);
     let mut p = session::prepare(app, &opts, once.clone(), args.resume).await?;
+    if let Some(k) = &kept_going {
+        k.prepared(&p)?;
+    }
+    // An earlier start of this run died at the task: this one goes on with it, told what was cut off.
+    let goes_on = kept_going.as_ref().is_some_and(|k| k.goes_on());
     if let Some(tools) = args.only_tools.clone() {
         session::limit_tools(&mut p, tools);
     }
@@ -438,7 +463,8 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         return Ok(1);
     }
     // `-p "/NAME words"`: a command or a skill of the project's or yours.
-    let prompt = if prompt.trim_start().starts_with('/') {
+    // (Read once: a run that goes on asks for no skill a second time.)
+    let prompt = if prompt.trim_start().starts_with('/') && !goes_on {
         ca_agent::library::load(&p.sources)
             .slash_recorded(prompt.trim(), &p.skill_record, ca_agent::library::system_clock())
             .unwrap_or(prompt)
@@ -449,6 +475,7 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         Some(said) => format!("{said}\n\n{prompt}"),
         None => prompt,
     };
+    let prompt = if goes_on { session::cut_off::words(&p.agent) } else { prompt };
     // A session taken up again with its plan not done: the run begins with what is left of it, restated.
     let prompt = match resumed.then(|| resume_note(&p.agent.ctx.plan.get())).flatten() {
         Some(left) => format!("{prompt}\n\n{left}"),
@@ -467,6 +494,9 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         }
         meter.limit_run(limit);
     }
+    if let Some(k) = &kept_going {
+        k.meters(&meter);
+    }
     let mut progress = Progress::new(ui, args.output == OutputFormat::Text);
     progress.plan = vec![p.agent.ctx.plan.clone()];
     crate::ide_memory::apply(&p.memory, &app.settings, p.agent.window.size);
@@ -479,7 +509,28 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
     if p.agent.persist == Some(true) {
         p.goals.persist(Some(p.agent.gateway.retry_delay));
     }
-    if let Some(g) = goal {
+    // The goal of a run that goes on is the session's still: what its turn cut off had used is put on it, and it is
+    // gone on with, or it had ended by then and the run ends as it did.
+    let set_before = kept_going.as_ref().filter(|k| k.before().goal_set);
+    let mut goal_over = false;
+    if let Some(k) = set_before.filter(|_| goal.is_some()) {
+        let (b, money) = (k.before(), k.before().spent.money);
+        p.goals.change(|g| {
+            if let Some(c) = g.current.as_mut().filter(|c| c.status == ca_agent::goal::WORKING) {
+                c.steps += b.steps.saturating_sub(b.counted.steps) as u64;
+                c.tokens += b.tokens.saturating_sub(b.counted.tokens);
+                c.ms += b.ran_ms.saturating_sub(b.counted.ran_ms);
+                c.pay((money.less(b.counted.money), b.spent.approx));
+            }
+        });
+        k.between_turns(&p);
+        let theirs = p.goals.get().persons_words().unwrap_or_default();
+        p.agent.persons_part = Some(if goes_on { theirs } else { format!("{theirs}\n{prompt}") });
+        match p.goals.get().prompt() {
+            Some(first) => prompt = format!("{first}\n\n{prompt}"),
+            None => goal_over = true,
+        }
+    } else if let Some(g) = goal {
         let said = p.goals.change(|b| b.set(g)).map_err(anyhow::Error::msg)?;
         ui.say(&ui.dim(&said));
         if let Some(first) = p.goals.get().prompt() {
@@ -487,9 +538,19 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
             p.agent.persons_part = Some(format!("{}\n{prompt}", p.goals.get().persons_words().unwrap_or_default()));
             prompt = format!("{first}\n\n{prompt}");
         }
+        if let Some(k) = &kept_going {
+            k.goal_is_set();
+        }
     }
-    // The message as its turn sends it (a goal's check before the words): the prompt hooks see that, once.
-    session::begin_message_turn(&mut p, ui, &prompt).await;
+    // Code Arena's words, not the person's.
+    p.agent.by_itself = goes_on;
+    // The message as its turn sends it (a goal's check before the words): the prompt hooks see that, once. One that
+    // goes on with what was cut off is no message of the person's: they saw theirs.
+    if goes_on {
+        session::begin_turn(&mut p, ui, &prompt).await;
+    } else {
+        session::begin_message_turn(&mut p, ui, &prompt).await;
+    }
     let mut result;
     // Every turn's calls that could not ask (a goal run has several turns).
     let mut refused: Vec<ca_agent::Refused> = vec![];
@@ -506,22 +567,27 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
     let began = std::time::Instant::now();
     // A review after the turn ends in time for the run to end as done, a little before `--max-seconds` ends it.
     if let (Some(c), Some(s)) = (p.agent.critic.as_mut(), args.max_seconds) {
-        c.until = Some(entered + std::time::Duration::from_secs(s.saturating_sub(5)));
+        let before = std::time::Duration::from_millis(kept_going.as_ref().map_or(0, |k| k.before().ran_ms));
+        c.until = Some(entered + std::time::Duration::from_secs(s.saturating_sub(5)).saturating_sub(before));
     }
     loop {
+        if goal_over {
+            let said = p.goals.get().current.and_then(|g| g.outcome).unwrap_or_default();
+            result = Ok(ca_agent::TurnOutcome { answer: said, ..Default::default() });
+            break;
+        }
         let started = std::time::Instant::now();
         // A goal's turn takes no more steps than its budget left. Without --goal the run works on no goal, though the
         // session it takes up may have one worked on: its turn runs until it ends.
         if args.goal.is_some() {
             crate::goals::budget_turn(&mut p);
         } else {
-            p.agent.step_budget = args.max_turns;
+            p.agent.step_budget = kept_going.as_ref().map_or(args.max_turns, |k| k.turns_left());
         }
-        result = if args.output == OutputFormat::StreamJson {
-            p.agent.turn(&prompt, &mut Lines).await
-        } else {
-            p.agent.turn(&prompt, &mut progress).await
-        };
+        let mut lines = Lines;
+        let inner: &mut dyn Events = if args.output == OutputFormat::StreamJson { &mut lines } else { &mut progress };
+        let mut events = crate::keep_going::record::Counting { inner, kept: kept_going.as_deref(), used: 0 };
+        result = p.agent.turn(&prompt, &mut events).await;
         crate::session::keep_window(app, &p);
         if let Ok(o) = &result {
             steps += o.steps;
@@ -560,6 +626,9 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         let next =
             crate::goals::after_turn(&mut p, result.as_ref().ok(), started.elapsed(), &|s| ui.say(&ui.yellow(&s)))
                 .await;
+        if let Some(k) = &kept_going {
+            k.between_turns(&p);
+        }
         match next {
             // Past the run's own limit no other turn begins; past the goal's, the goal has ended.
             Some(n) if result.is_ok() && !meter.run_is_spent() => {
@@ -667,7 +736,10 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
                 Ok(o) => (o.answer, false, o.usage),
                 Err(e) => (e.to_string(), true, Default::default()),
             };
-            let ms = Some(began.elapsed().as_millis() as u64);
+            // Counted over all starts of a run that is kept going (its money is, in the meter).
+            let before = kept_going.as_ref().map(|k| k.before().clone()).unwrap_or_default();
+            let (steps, tool_calls) = (steps + before.steps, tool_calls + before.tool_calls);
+            let ms = Some(began.elapsed().as_millis() as u64 + before.ran_ms);
             print_result(
                 args.output,
                 &result,
@@ -767,7 +839,8 @@ fn print_result(
         "usage": {"input_tokens": usage.prompt, "cached_tokens": usage.cached, "output_tokens": usage.completion},
         // How long the run took (none: it failed before its session began).
         "duration_ms": ms,
-        // Why the run ended: completed, error, needs_decision, max_turns, max_seconds, max_cost or unfinished (exit 0, 1, 3, 4, 4, 4, 5).
+        // Why the run ended: completed, error, needs_decision, max_turns, max_seconds, max_cost or unfinished (exit 0, 1, 3, 4, 4, 4, 5);
+        // crashed (exit 1): a run that was kept going died each time (`keep_going`).
         "exit_reason": exit_reason,
         // Requests to the model and tool calls (none: it failed before its session began).
         "steps": counts.map(|c| c.0),
@@ -786,6 +859,20 @@ fn print_result(
         body["type"] = json!("result");
     }
     println!("{body}");
+}
+
+/// The result of a run that was kept going and could not say it itself (it died each time), as JSON: what its starts
+/// came to together.
+pub fn print_end(
+    output: OutputFormat,
+    said: &str,
+    session: Option<&str>,
+    carried: &crate::keep_going::record::Carried,
+    reason: &str,
+) {
+    let counts = Some((carried.steps, carried.tool_calls));
+    let ms = Some(carried.ran_ms);
+    print_result(output, said, true, session, None, Default::default(), ms, &[], reason, counts, None, None);
 }
 
 /// A run that failed before its session began (not signed in, a missing folder, a bad goal): with JSON output its
