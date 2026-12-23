@@ -2393,7 +2393,8 @@ async fn what_the_ide_is_asked_while_it_answers_is_answered_kept_for_the_turns_e
     let thinking = at(&after, &|v| v["type"] == "status" && v["thinking"] == "high" && v["mode"] == "auto-edit")
         .expect("then how much it thinks, in the mode chosen during the turn");
     let kept = at(&after, &|v| v["type"] == "setting_kept" && v["key"] == "workbench.colorTheme").expect("kept");
-    let theme = at(&after, &|v| v["type"] == "theme" && v["theme"] == "Light Modern").expect("theme");
+    // The settings file's change may be seen, and the theme said, before that too.
+    let theme = after.iter().rposition(|v| v["type"] == "theme" && v["theme"] == "Light Modern").expect("theme");
     let started = at(&after, &|v| v["type"] == "turn_start").expect("the command's turn");
     let asked = at(&after, &|v| v["type"] == "user").expect("the command as a question");
     assert_eq!(

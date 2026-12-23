@@ -520,6 +520,25 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_keeps_where_plugins_are_from_and_which_issues_started_a_run_since() {
+        let home = tempfile::tempdir().expect("dir");
+        let (config, data) = (home.path().join("config"), home.path().join("data"));
+        let (issues, from) = (config.join("schedules/n/issues"), data.join("catalogues/catalogues.json"));
+        put(issues.clone(), r#"{"issues": {"h/o/r#1": 10}, "started": [10]}"#);
+        put(from.clone(), r#"{"catalogues": []}"#);
+        put(data.join("catalogues/read/c/repo.git/HEAD"), "fetched again");
+        let zip = home.path().join("b.zip");
+        backup(&config, &data, &zip, false).expect("backup");
+        assert!(!all_of(&zip).contains("fetched again"));
+        put(issues.clone(), r#"{"issues": {"h/o/r#1": 10, "h/o/r#2": 20}, "started": [10, 20]}"#);
+        std::fs::remove_file(&from).expect("lost");
+        restore(&config, &data, &zip).expect("restore");
+        let v: Value = serde_json::from_str(&read(issues)).expect("json");
+        assert_eq!(v["issues"], json!({"h/o/r#1": 10, "h/o/r#2": 20}), "the second is not started again");
+        assert_eq!(read(from), r#"{"catalogues": []}"#);
+    }
+
+    #[test]
     fn a_name_that_leaves_the_folders_is_refused() {
         let (c, d) = (Path::new("/c"), Path::new("/d"));
         for name in ["data/../x", "config//etc/passwd", "other/x", "data/a/../../x"] {

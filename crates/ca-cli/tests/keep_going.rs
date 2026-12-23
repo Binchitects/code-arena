@@ -299,6 +299,27 @@ async fn a_run_is_started_again_three_times_and_then_given_up() {
     assert!(p.records().is_empty());
 }
 
+/// The lines of such a run, as docs/stream-json.md has them: a start's own line for each start, one result, and it last.
+#[tokio::test]
+async fn the_lines_of_a_run_that_was_started_again_have_one_result() {
+    let p = Place::new(vec![HANGS.into(), says("Done.")]).await;
+    let mut c = p.command();
+    c.args(["-p", "look around", "--mode", "yolo", "--output", "stream-json", "--keep-going", "-C"]);
+    c.arg(p.folder.path());
+    let run = Going(Some(c.spawn().expect("starts")));
+    p.until_asked(1).await;
+    kill(p.child(1));
+    let out = run.end();
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let text = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).expect("json")).collect();
+    let of = |kind: &str| lines.iter().filter(|v| v["type"] == kind).collect::<Vec<_>>();
+    let starts = of("start");
+    assert_eq!((starts.len(), &starts[0]["session"]), (2, &starts[1]["session"]), "{text}");
+    assert!(of("notice").iter().any(|v| v["text"].as_str().is_some_and(|t| t.contains("The run died"))), "{text}");
+    assert_eq!((of("result").len(), &lines.last().expect("lines")["result"]), (1, &json!("Done.")), "{text}");
+}
+
 #[tokio::test]
 async fn a_run_that_ends_by_itself_is_not_started_again() {
     // An error, a limit reached, and a plain end.

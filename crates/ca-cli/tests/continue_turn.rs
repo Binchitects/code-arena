@@ -23,7 +23,11 @@ impl Drop for Kill {
 /// What the session is asked while a pull request is watched and a check of it failed.
 const FIX: &str = "(Code Arena) A check of pull request 7 failed: \"test\". Fix it.";
 
-/// A model whose first answer never comes, and which then says the same each time. Told to fix a check, it pushes first.
+/// What the session is asked by `/resolve`.
+const RESOLVE: &str = "Resolve the conflicts of the merge in these files.\n- \"a.txt\": conflicts at line 1";
+
+/// A model whose first answer never comes, and which then says the same each time. Told to fix a check, it pushes first;
+/// told to resolve a conflict, it stages first.
 struct Model(AtomicUsize);
 
 impl Respond for Model {
@@ -32,8 +36,10 @@ impl Respond for Model {
         if n == 0 {
             return ResponseTemplate::new(200).set_delay(Duration::from_secs(600));
         }
-        let event = if n == 1 && String::from_utf8_lossy(&r.body).contains("(Code Arena) A check of") {
-            let push = json!({"command": "git push"}).to_string();
+        let body = String::from_utf8_lossy(&r.body);
+        let first = [("(Code Arena) A check of", "git push"), ("Resolve the conflicts of the", "git add a.txt")];
+        let event = if let Some((_, command)) = first.iter().find(|(asked, _)| n == 1 && body.contains(asked)) {
+            let push = json!({"command": command}).to_string();
             json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "p1", "function":
                 {"name": "run_shell", "arguments": push}}]}, "finish_reason": "tool_calls"}]})
         } else {
@@ -221,6 +227,55 @@ async fn a_fix_of_a_failed_check_that_is_gone_on_with_still_pushes_nothing_by_it
     }
     let told = p.asked().await[2].clone();
     assert!(told.contains("nothing is sent from here while a failed check is being fixed"), "{told}");
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let me = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
+    let o = Command::new("git").args(me).args(args).current_dir(dir).output().expect("git");
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// A merge in conflict over `a.txt`.
+fn in_conflict(dir: &Path) {
+    let commit = |text: &str| {
+        std::fs::write(dir.join("a.txt"), text).expect("write");
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-qm", text.trim()]);
+    };
+    git(dir, &["init", "-q", "-b", "main"]);
+    commit("base\n");
+    git(dir, &["checkout", "-qb", "feature"]);
+    commit("theirs\n");
+    git(dir, &["checkout", "-q", "main"]);
+    commit("ours\n");
+    git(dir, &["merge", "-q", "feature"]);
+    assert!(!git(dir, &["ls-files", "-u"]).is_empty(), "in conflict");
+}
+
+/// The person stages what `/resolve` had resolved, also in the turn that goes on with one a crash cut off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resolving_that_is_gone_on_with_still_stages_nothing_by_itself() {
+    // In the terminal's chat, and in the editors' driver.
+    for terminal in [true, false] {
+        let (p, session) = Place::cut_off(RESOLVE).await;
+        in_conflict(p.folder.path());
+        if terminal {
+            let mut chat = Chat::start(&p, &session);
+            chat.until("the offer", |s| s.contains("/continue goes on with it"));
+            chat.press(b"/mode yolo\r");
+            chat.press(b"/continue\r");
+            chat.until("how to finish", |s| s.contains("git merge --abort"));
+            chat.pty.stop();
+        } else {
+            let (_ide, mut say, rx) = driver(&p, &session, "yolo");
+            until(&rx, "offer", |v| v["type"] == "tasks" && v["interrupted"] == true);
+            writeln!(say, "{}", json!({"type": "turn_continue"})).expect("said");
+            until(&rx, "how to finish", |v| v["text"].as_str().is_some_and(|t| t.contains("git merge --abort")));
+        }
+        let told = p.asked().await[2].clone();
+        assert!(told.contains("the person stages and finishes what is in conflict"), "{told}");
+        assert!(!git(p.folder.path(), &["ls-files", "-u"]).is_empty(), "still to be staged");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
