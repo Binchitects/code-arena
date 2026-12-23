@@ -164,7 +164,9 @@ fn asked(args: &Value) -> Result<(Vec<Asked>, bool), String> {
         if at.is_none() && old.as_ref().is_none_or(|o| o.is_empty()) {
             return Err(format!("{which}give at (with first), or old_string"));
         }
-        Ok(Asked { n, at, first: text("first"), old, new, numbered: arg_bool(v, NUMBERED) })
+        // A line to put text after needs no beginning: an empty one was only filled in.
+        let first = text("first").filter(|f| !at.is_some_and(|a| a.insert) || !f.trim().is_empty());
+        Ok(Asked { n, at, first, old, new, numbered: arg_bool(v, NUMBERED) })
     };
     match args.get("edits").filter(|e| !e.is_null()) {
         None => Ok((vec![one(args, None)?], false)),
@@ -179,19 +181,25 @@ fn asked(args: &Value) -> Result<(Vec<Asked>, bool), String> {
     }
 }
 
-/// Where lines `a..=b` of `was` are in `now`, which someone else made of it: only where they and the line on each side
-/// lie in one unchanged run, and that text is there once.
-fn unmoved(was: &str, now: &str, (a, b): (usize, usize)) -> Option<(usize, usize)> {
+/// The runs of lines `now` has as `was` has them: where each begins in either (from 0), and its lines. Compared by the
+/// lines edits count by: a carriage return alone ends none.
+fn unchanged(was: &str, now: &str) -> Vec<(usize, usize, usize)> {
+    let (old, new): (Vec<&str>, Vec<&str>) = (was.split_inclusive('\n').collect(), now.split_inclusive('\n').collect());
+    let diff = similar::TextDiff::configure().timeout(COMPARED).diff_slices(&old, &new);
+    let same = diff.ops().iter().filter_map(|op| match *op {
+        similar::DiffOp::Equal { old_index, new_index, len } => Some((old_index, new_index, len)),
+        _ => None,
+    });
+    same.collect()
+}
+
+/// Where lines `a..=b` of `was` are in `now`, which someone else made of it (`runs`: see [`unchanged`]): only where they
+/// and the line on each side lie in one unchanged run, and that text is there once.
+fn unmoved(was: &str, now: &str, runs: &[(usize, usize, usize)], (a, b): (usize, usize)) -> Option<(usize, usize)> {
     let (old, new) = (edit::rows(was), edit::rows(now));
     let (first, last) = (a.saturating_sub(1).max(1), (b + 1).min(old.len()));
     let run = &was[old[first - 1].start..old[last - 1].next];
-    let diff = similar::TextDiff::configure().timeout(COMPARED).diff_lines(was, now);
-    let to = diff.ops().iter().find_map(|op| match *op {
-        similar::DiffOp::Equal { old_index, new_index, len } if old_index < first && last <= old_index + len => {
-            Some(new_index + first - old_index)
-        }
-        _ => None,
-    })?;
+    let to = runs.iter().find_map(|&(o, n, len)| (o < first && last <= o + len).then(|| n + first - o))?;
     // Counted by whole lines, one place over another included.
     let want: Vec<&str> = old[first - 1..last].iter().map(|r| r.body).collect();
     let once = new.windows(want.len()).filter(|w| w.iter().zip(&want).all(|(r, l)| r.body == *l)).count() == 1;
@@ -226,6 +234,8 @@ struct Texts<'a> {
     since: &'a Option<Vec<Vec<Splice>>>,
     /// The lines of the tagged text that hold a secret.
     secrets: Vec<(usize, usize)>,
+    /// What someone else left as it was, compared once for all edits of a call.
+    runs: std::cell::OnceCell<Vec<(usize, usize, usize)>>,
 }
 
 impl Texts<'_> {
@@ -233,7 +243,10 @@ impl Texts<'_> {
     fn now_at(&self, lines: (usize, usize)) -> Option<(usize, usize)> {
         match self.since {
             Some(edits) => edits.iter().try_fold(lines, |l, e| stamps::follow(l, e)),
-            None => unmoved(&self.tagged.text, self.now, lines),
+            None => {
+                let runs = self.runs.get_or_init(|| unchanged(&self.tagged.text, self.now));
+                unmoved(&self.tagged.text, self.now, runs, lines)
+            }
         }
     }
 
@@ -319,15 +332,15 @@ impl Texts<'_> {
         let brk = if crlf { "\r\n" } else { "\n" };
         let mut notes = Vec::new();
         let mut new = a.new.clone();
-        // Numbers pasted from a read, but not those of a file whose own lines begin so.
-        let own = at.lines().is_some_and(|(f, t)| {
-            (f..=t).any(|n| self.rows.get(n - 1).is_some_and(|r| edit::without_number(r.body).is_some()))
-        });
-        if !own && let Some(plain) = edit::strip_numbers(&new) {
+        // Numbers pasted from a read, but not those of a file whose own lines begin so, there or beside it. Taken off
+        // once: a call placed before has them off, and what begins so still is its text.
+        let own = (at.from.saturating_sub(1).max(1)..=at.to + 1)
+            .any(|n| self.rows.get(n - 1).is_some_and(|r| edit::without_number(r.body).is_some()));
+        if a.numbered {
+            notes.push("line-number prefixes in new_string");
+        } else if !own && let Some(plain) = edit::strip_numbers(&new) {
             notes.push("line-number prefixes in new_string");
             new = plain;
-        } else if a.numbered {
-            notes.push("line-number prefixes in new_string");
         }
         if crlf {
             new = text::to_crlf(&new);
@@ -348,7 +361,8 @@ impl Texts<'_> {
             Some((f, t)) => (self.rows[f - 1].start, self.rows[t - 1].next),
         };
         let old = self.now[start..end].to_string();
-        if at.insert && a.new.is_empty() {
+        // An empty line after an open last line is no text once it was placed: its line break is that line's.
+        if at.insert && a.new.is_empty() && !(open && a.old.is_some()) {
             return Err(format!("{which}nothing to insert: new_string is empty").into());
         }
         // Placed before (the call holds the text of its lines), or both given: they must be the same lines.
@@ -440,6 +454,7 @@ fn placed_in(
         tagged: &tagged,
         since: &since,
         secrets,
+        runs: std::cell::OnceCell::new(),
     };
     let crlf = text::uses_crlf(text);
     let as_file = |s: &str| if crlf { text::to_crlf(s) } else { s.to_string() };
@@ -517,6 +532,10 @@ fn refused(ctx: &Context, shown: &str, real: &Path, text: &str, tag: &str, r: Re
                 out.push_str(&format!("\nLine {n} begins with first."));
             }
         }
+    }
+    // Whoever asks, a program and a hook too: the nearest lines a missed old_string is told of may hold one.
+    if ctx.secrets.on() {
+        out = ctx.secrets.hide(out);
     }
     if ctx.reads.refused(real, &ctx.owner) >= REFUSALS {
         out.push_str("\nLine edits of this file were refused before in this turn: give old_string and new_string.");

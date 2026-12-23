@@ -465,3 +465,56 @@ fn the_line_form_costs_little_more_than_the_text_form() {
     assert_eq!(LineEdit.def().name, EditFile.def().name);
     assert!(lines <= text + 250, "{lines} B, {text} B in the text form");
 }
+
+#[tokio::test]
+async fn a_carriage_return_within_a_line_does_not_shift_the_lines_after_someone_elses_change() {
+    let (d, ctx) = lines_context();
+    let text = "a\rb\rc\rd\nline two\nline three\nline four\n";
+    let tag = file(&d, &ctx, text).await;
+    std::fs::write(d.path().join("a.rs"), format!("{text}more\n")).expect("write");
+    let o = edit(&ctx, &tag, json!([{"at": "3", "first": "line three", "new_string": "3"}])).await;
+    assert!(!o.is_error, "{}", o.text);
+    assert_eq!(now(&d), format!("{text}more\n").replace("line three", "3"));
+}
+
+#[tokio::test]
+async fn numbers_that_are_the_new_texts_own_are_kept_beside_such_lines_and_taken_off_once() {
+    let (d, ctx) = lines_context();
+    // At the start and after a heading, beside lines that begin with a number of their own.
+    let tag = file(&d, &ctx, "2\tplums\n").await;
+    let o = edit(&ctx, &tag, json!([{"at": "0+", "new_string": "1\tapples"}])).await;
+    assert!(!o.is_error, "{}", o.text);
+    assert_eq!(now(&d), "1\tapples\n2\tplums\n");
+    let tag = file(&d, &ctx, "id\tname\n2\tplums\n").await;
+    assert!(!edit(&ctx, &tag, json!([{"at": "1+", "new_string": "1\tapples"}])).await.is_error);
+    assert_eq!(now(&d), "id\tname\n1\tapples\n2\tplums\n");
+    // Pasted with a read's numbers, the text's own stay when the call is placed again and run.
+    let tag = file(&d, &ctx, "id\tname\nend\n").await;
+    let o = edit(&ctx, &tag, json!([{"at": "2", "first": "end", "new_string": "     2\t7\tpears"}])).await;
+    assert!(o.text.contains("ignoring line-number prefixes in new_string"), "{}", o.text);
+    assert_eq!(now(&d), "id\tname\n7\tpears\n");
+}
+
+#[tokio::test]
+async fn an_empty_line_goes_after_an_open_last_line_and_an_empty_first_is_none() {
+    let (d, ctx) = lines_context();
+    let tag = file(&d, &ctx, "line one\nline two").await;
+    let o = edit(&ctx, &tag, json!([{"at": "2+", "first": "", "new_string": "\n"}])).await;
+    assert!(!o.is_error, "{}", o.text);
+    assert_eq!(now(&d), "line one\nline two\n");
+    assert!(edit(&ctx, &tag_of(&o.text), json!([{"at": "2+", "new_string": ""}])).await.is_error);
+}
+
+#[tokio::test]
+async fn the_nearest_lines_of_a_missed_old_text_show_no_secret_to_whoever_asked() {
+    let (d, ctx) = lines_context();
+    let text = format!("line one\nlet the_key = \"{}\";\nlet the_other_value = 2;\n", token());
+    let tag = file(&d, &ctx, &text).await;
+    let edits = json!([
+        {"at": "1", "first": "line one", "new_string": "1"},
+        {"old_string": format!("let the_key = \"{}\";\nlet the_other_valye = 2;\n", token()), "new_string": "x\n"},
+    ]);
+    let o = edit(&ctx, &tag, edits).await;
+    assert!(o.is_error && o.text.contains("closest") && o.text.contains("[secret hidden"), "{}", o.text);
+    assert!(!o.text.contains(&token()), "{}", o.text);
+}

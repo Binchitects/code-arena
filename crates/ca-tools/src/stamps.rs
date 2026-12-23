@@ -129,6 +129,28 @@ fn carried(spans: &[(usize, usize)], edit: &[Splice]) -> Vec<(usize, usize)> {
     out
 }
 
+/// One more showing of a text: joined to what the same read showed of it already, so that a text that comes back again
+/// and again (an edit made and undone, one that changes nothing) does not gather them without end.
+fn add(shown: &mut Vec<Showing>, s: Showing) {
+    match shown.iter_mut().find(|k| (k.read, k.asked) == (s.read, s.asked)) {
+        Some(k) => k.spans = joined(k.spans.iter().chain(&s.spans).copied().collect()),
+        None => shown.push(s),
+    }
+}
+
+/// The spans in order, those that meet made one.
+fn joined(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    spans.sort_unstable();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in spans {
+        match out.last_mut() {
+            Some(m) if a <= m.1.saturating_add(1) => m.1 = m.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
 /// Lines `first..=last`, all of them in `spans` (apart or not, in any order).
 fn covered(spans: &[(usize, usize)], (first, last): (usize, usize)) -> bool {
     spans.iter().fold(vec![(first, last)], |left, s| left.into_iter().flat_map(|l| without(l, *s)).collect()).is_empty()
@@ -255,12 +277,10 @@ impl Texts {
     }
 }
 
-/// Whether lines `lines` of the file's text `text` were shown, by the reads of it that are kept.
-fn shown_all(texts: &Texts, path: &Path, text: &str, lines: (usize, usize)) -> bool {
-    texts.of.get(path).and_then(|l| l.iter().find(|t| *t.text == *text)).is_some_and(|t| {
-        let spans: Vec<(usize, usize)> = t.shown.iter().flat_map(|s| s.spans.iter().copied()).collect();
-        covered(&spans, lines)
-    })
+/// The lines of the file's text `text` that were shown, by the reads of it that are kept.
+fn shown_of(texts: &Texts, path: &Path, text: &str) -> Vec<(usize, usize)> {
+    let kept = texts.of.get(path).and_then(|l| l.iter().find(|t| *t.text == *text));
+    joined(kept.into_iter().flat_map(|t| &t.shown).flat_map(|s| s.spans.iter().copied()).collect())
 }
 
 /// A text an edit by line number refers to, and what of it the model was shown.
@@ -301,14 +321,7 @@ impl ReadStamps {
             return;
         }
         seen.spans.push((first, last));
-        seen.spans.sort_unstable();
-        let mut merged: Vec<(usize, usize)> = Vec::new();
-        for (a, b) in seen.spans.drain(..) {
-            match merged.last_mut() {
-                Some(m) if a <= m.1.saturating_add(1) => m.1 = m.1.max(b),
-                _ => merged.push((a, b)),
-            }
-        }
+        let merged = joined(std::mem::take(&mut seen.spans));
         seen.all = merged.first().is_some_and(|m| m.0 <= 1 && m.1 >= total);
         seen.spans = merged;
     }
@@ -394,22 +407,23 @@ impl ReadStamps {
         if let Some(b) = texts.of.get(path).and_then(|l| l.iter().find(|t| *t.text == *before)) {
             shown.extend(b.shown.iter().map(|s| Showing { spans: carried(&s.spans, edit), ..s.clone() }));
         }
+        // Looked up once: a replace_all may have thousands of places.
+        let known = shown_of(&texts, path, before);
         let mut shift = 0;
         let mut wrote = Vec::new();
         for s in edit {
-            let known = shown_all(&texts, path, before, (s.first, s.last));
             let first = s.first.saturating_add_signed(shift);
             let lines = (s.last + 1 - s.first).saturating_add_signed(s.delta);
-            if lines > 0 && (s.whole || known) {
+            if lines > 0 && (s.whole || covered(&known, (s.first, s.last))) {
                 wrote.push((first, first + lines - 1));
             }
             shift += s.delta;
         }
-        shown.push(Showing { read: 0, asked: (0, 0), spans: wrote });
+        shown.push(Showing { read: 0, asked: (0, 0), spans: joined(wrote) });
         let t = texts.keep(path, after)?;
         let tag = t.tag.clone();
         // A text the file had before: what was shown of it then stays shown.
-        t.shown.extend(shown);
+        shown.into_iter().for_each(|s| add(&mut t.shown, s));
         if before != after
             && let Some(b) = texts.of.get_mut(path).and_then(|l| l.iter_mut().find(|t| *t.text == *before))
         {
@@ -421,13 +435,13 @@ impl ReadStamps {
     /// An error put these lines of the tagged text before the model.
     pub fn also_showed(&self, path: &Path, tag: &str, spans: Vec<(usize, usize)>) {
         if let Some(t) = self.texts().of.get_mut(path).and_then(|l| l.iter_mut().find(|t| t.tag == tag)) {
-            t.shown.push(Showing { read: 0, asked: (0, 0), spans });
+            add(&mut t.shown, Showing { read: 0, asked: (0, 0), spans });
         }
     }
 
     /// Whether the model was shown lines `first..=last` of the file, whose text is `now`, and still has them.
     pub fn has_shown(&self, path: &Path, now: &str, lines: (usize, usize)) -> bool {
-        if shown_all(&self.texts(), path, now, lines) {
+        if covered(&shown_of(&self.texts(), path, now), lines) {
             return true;
         }
         let files = self.files();
@@ -554,6 +568,25 @@ mod tests {
         assert_eq!(follow((4, 4), &edit), Some((4, 4)));
         assert_eq!(follow((1, 2), &splices(text, &[(2, 2, "x\n")])), None, "a line was put between them");
         assert_eq!(carried(&[(1, 4)], &edit), [(2, 3), (4, 4)]);
+    }
+
+    #[test]
+    fn a_text_that_comes_back_gathers_no_showings() {
+        let (s, p) = (ReadStamps::default(), Path::new("/a.txt"));
+        let (one, two) = ("a\nb\nc\n", "a\nB\nc\n");
+        s.showed(p, one, (1, 3), &[]);
+        // An edit that changes nothing, and one made and undone, over and over.
+        for _ in 0..16 {
+            s.edited(p, one, one, &splices(one, &[(2, 4, "b\n")]));
+            s.edited(p, one, two, &splices(one, &[(2, 4, "B\n")]));
+            s.edited(p, two, one, &splices(two, &[(2, 4, "b\n")]));
+        }
+        let most = s.texts().of[p].iter().map(|t| t.shown.len()).max();
+        assert!(most.is_some_and(|n| n <= 2), "{most:?}");
+        assert!(s.has_shown(p, one, (1, 3)) && s.has_shown(p, two, (1, 3)));
+        // The read is known still by its lines, and forgotten as it was.
+        s.forget(p, (1, 3), &[]);
+        assert!(!s.has_shown(p, one, (1, 1)) && s.has_shown(p, one, (2, 2)), "what an edit wrote stays");
     }
 
     #[test]

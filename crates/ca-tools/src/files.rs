@@ -765,6 +765,25 @@ pub(crate) struct Before<'a> {
 /// What a write says when the file is no longer the one its edit was made for.
 const CHANGED_SINCE: &str = "it changed while the edit was made: nothing was written. read_file it again";
 
+/// Whether the file still holds the text its edit was made in, by what a read of it gave. One another program holds
+/// open (`held`) is that error, so that the write waits for it as any other does: nobody changed the file by that.
+fn still(read: std::io::Result<Vec<u8>>, text: &str, held: impl Fn(&std::io::Error) -> bool) -> std::io::Result<bool> {
+    match read {
+        Ok(b) => Ok(text::decode(&b).is_ok_and(|(now, _)| now == text)),
+        Err(e) if held(&e) => Err(e),
+        Err(_) => Ok(false),
+    }
+}
+
+/// A file's bytes, of a regular one the edit tools load.
+fn bytes_now(real: &Path) -> std::io::Result<Vec<u8>> {
+    let m = std::fs::metadata(real)?;
+    if !m.is_file() || m.len() > LOAD_MOST {
+        return Err(std::io::Error::other("not a file to edit"));
+    }
+    std::fs::read(real)
+}
+
 /// Writes an edited file, and says what was done. `only_as_read`: not written when the file is no longer as it was
 /// when the edit was made in its text.
 pub(crate) async fn write_edit(
@@ -781,7 +800,7 @@ pub(crate) async fn write_edit(
     let mut other = false;
     let written = write_held(
         || {
-            if only_as_read && text_now(real).as_deref() != Some(text) {
+            if only_as_read && !still(bytes_now(real), text, held_open)? {
                 other = true;
                 return Err(std::io::Error::other(CHANGED_SINCE));
             }
@@ -1608,6 +1627,18 @@ mod tests {
         assert!(!WriteFile.run(json!({"path": "fresh.txt", "content": "x"}), &ctx).await.is_error);
         // An append to a file not read does not make it read.
         assert!(WriteFile.run(json!({"path": "a.txt", "content": "all"}), &ctx).await.is_error);
+    }
+
+    #[test]
+    fn a_file_held_open_is_waited_for_and_not_taken_for_changed() {
+        let held = |e: &std::io::Error| e.kind() == std::io::ErrorKind::ResourceBusy;
+        let busy = || Err(std::io::Error::from(std::io::ErrorKind::ResourceBusy));
+        assert!(still(busy(), "a\n", held).is_err_and(|e| held(&e)), "the write is tried again");
+        assert!(!still(busy(), "a\n", |_| false).expect("told"));
+        assert!(still(Ok(b"a\n".to_vec()), "a\n", held).expect("told"));
+        assert!(!still(Ok(b"b\n".to_vec()), "a\n", held).expect("told"));
+        let (d, _ctx) = context();
+        assert!(!still(bytes_now(&d.path().join("gone")), "a\n", held).expect("told"));
     }
 
     #[tokio::test]
