@@ -34,9 +34,10 @@ to publish each is in [packaging-owner-steps.md](packaging-owner-steps.md).
 
 ## Which build a package holds
 
-The Linux packages (.deb, .rpm, and the recipes for Homebrew on Linux and Nix) hold the `-static` build, which runs on any Linux and serves the
-IDE to a browser; the AUR recipe holds the build whose IDE opens its own window (glibc 2.35 or later and a GPU
-driver). On macOS and Windows every method holds the build that opens its own window. `cargo install` builds from
+The Linux packages (apt, dnf, .deb, .rpm, Homebrew) hold the build whose IDE opens its own window (glibc 2.35 or later:
+Ubuntu 22.04, Debian 12, Fedora 36; a GPU driver). `code-arena ide --web` serves the IDE to a browser instead. For an
+older system or musl, the install script and the `-static` archives have a build without the window.
+On macOS and Windows every method holds the build that opens its own window. `cargo install` builds from
 source: the IDE's page is not in it unless `web/` is built first (`npm ci && npm run build` in `web/`), so `code-arena ide`
 without a built page opens the window only.
 

@@ -1,7 +1,7 @@
 #!/bin/sh
-# Makes code-arena_VERSION_amd64.deb and code-arena_VERSION_arm64.deb from the release's static Linux archives
-# (code-arena-VERSION-linux-x64-static.tar.gz, ...-linux-arm64-static.tar.gz): no compiling, no dependencies (the
-# program is static).
+# Makes code-arena_VERSION_amd64.deb and code-arena_VERSION_arm64.deb from the release's Linux archives that have the native window
+# (code-arena-VERSION-linux-x64.tar.gz, ...-linux-arm64.tar.gz): no compiling; glibc 2.35 or later, and the window's
+# libraries are recommended, which apt installs unless told not to.
 #
 #   scripts/build-deb.sh VERSION [DIST_DIR [OUT_DIR]]      DIST_DIR default dist, OUT_DIR default DIST_DIR
 #
@@ -116,7 +116,7 @@ code-arena \\- Farzan Arena's coding agent, for the terminal and an IDE
 \\fIPROMPT\\fR
 .SH DESCRIPTION
 Code Arena is Farzan Arena's coding agent: one program for the terminal and an IDE, working with every Farzan Arena
-server from 8.0 on. This package holds the static build, which runs on any Linux; \\fBcode-arena ide\\fR serves the IDE to a browser.
+server from 8.0 on. \\fBcode-arena ide\\fR opens its own window; \\fBcode-arena ide \\-\\-web\\fR serves the IDE to a browser.
 .SH COMMANDS
 Run \\fBcode-arena \\-\\-help\\fR for the commands and options, and \\fBcode-arena doctor\\fR to check the set-up.
 Sign in with \\fBcode-arena login \\-\\-url https://YOUR-ARENA\\fR.
@@ -149,13 +149,15 @@ Maintainer: $maintainer
 Installed-Size: $size
 Section: devel
 Priority: optional
+Depends: libc6 (>= 2.35), libgcc-s1
+Recommends: libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libgl1, libegl1, libvulkan1, libfontconfig1
 Homepage: https://github.com/Binchitects/code-arena
 Description: Farzan Arena's coding agent, for the terminal and an IDE
  Code Arena is Farzan Arena's coding agent, written in Rust: one program for the
  terminal and an IDE, working with every Farzan Arena server from 8.0 on.
  .
- This package holds the release's static build, which runs on any Linux and
- has no dependencies. Its IDE (code-arena ide) is served to a browser.
+ Its IDE (code-arena ide) opens a window of its own; code-arena ide --web serves
+ it to a browser instead.
 CONTROL
   (cd "$root" && find . -type f | sort | sed 's|^\./||' | while IFS= read -r f; do
     printf '%s  %s\n' "$(md5sum "$f" | cut -d' ' -f1)" "$f"
@@ -184,5 +186,5 @@ CONTROL
   printf 'build-deb: %s (%s)\n' "$deb" "$tool"
 }
 
-build_one linux-x64-static amd64
-build_one linux-arm64-static arm64
+build_one linux-x64 amd64
+build_one linux-arm64 arm64

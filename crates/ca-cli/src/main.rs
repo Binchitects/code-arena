@@ -326,10 +326,10 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// The IDE: a native window of its own; with --browser, served to a browser instead (on this machine only).
+    /// The IDE: a native window of its own; with --web, served to a browser instead (on this machine only).
     Ide {
         /// Serve the IDE to a browser instead of opening its native window.
-        #[arg(long)]
+        #[arg(long = "web", visible_alias = "browser")]
         browser: bool,
         /// With --browser: the port to listen on, on 127.0.0.1 (any free one when not given).
         #[arg(long)]
@@ -765,8 +765,11 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 return Ok(0);
             }
             #[cfg(not(feature = "native"))]
-            if !browser && !connect {
-                eprintln!("This Code Arena was built without its native window: the IDE is served to a browser.");
+            if !browser && port.is_none() && !no_open && !connect {
+                anyhow::bail!(
+                    "This Code Arena was built without its native window. Run `code-arena ide --web` for the IDE in a \
+                     browser, or install the package or archive that has the window."
+                );
             }
             let args = ide::IdeArgs {
                 opts,

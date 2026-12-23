@@ -70,6 +70,13 @@ Sections used:
   uncommitted.
 - On the page, the answers to a plan that an earlier session left stay in sight in a narrow column.
 
+### :package: Packages
+
+- The Linux packages (apt, dnf, .deb, .rpm, Homebrew) now hold the build with the native window, so `code-arena ide`
+  opens it. They need glibc 2.35 or later; older systems use the install script.
+- `code-arena ide --web` serves the IDE to a browser (`--browser` still works). A build without the window says so and
+  no longer opens a browser by itself.
+
 ### :boom: Breaking changes & Deprecations
 
 - From the list of all sessions, one that a program has open is not opened in a second place; the list says where it is
