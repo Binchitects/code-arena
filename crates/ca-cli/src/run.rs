@@ -27,6 +27,26 @@ pub const LIMIT: i32 = 4;
 /// the model repeating itself, a goal stuck): `exit_reason` "unfinished", or "blocked" where the model said what blocks
 /// it, and the result says why.
 pub const UNFINISHED: i32 = 5;
+/// The session could not be saved (a full disk, a store that takes no writes), so the turn stopped: `exit_reason`
+/// "unsaved". A run that is kept going waits instead, while the cause is one that may pass.
+pub const UNSAVED: i32 = 6;
+
+/// How often a run that is kept going looks whether its session can be saved again.
+const SAVE_LOOK: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What a run that waited for its session is asked to go on with.
+const GO_ON: &str = "(Code Arena: the session could not be saved, so the run stopped until it could. Go on with the task where it stood.)";
+
+/// Looks every `pause` until nothing is held unsaved. `false`: the cause will not pass.
+async fn saved_again(mut unsaved: impl FnMut() -> Option<ca_agent::Unsaved>, pause: std::time::Duration) -> bool {
+    loop {
+        match unsaved() {
+            None => return true,
+            Some(u) if !u.may_pass => return false,
+            Some(_) => tokio::time::sleep(pause).await,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -596,6 +616,23 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         let inner: &mut dyn Events = if args.output == OutputFormat::StreamJson { &mut lines } else { &mut progress };
         let mut events = crate::keep_going::record::Counting { inner, kept: kept_going.as_deref(), used: 0 };
         result = p.agent.turn(&prompt, &mut events).await;
+        // A run that is kept going waits for the store, then goes on with the task. Its limit in time and a request to
+        // stop end the wait as they end a turn.
+        if kept_going.is_some() && matches!(result, Err(ca_agent::TurnError::Unsaved(_))) {
+            events.notice(&format!(
+                "{} The run is kept going: it waits until the session can be saved.",
+                result.as_ref().err().map(ToString::to_string).unwrap_or_default()
+            ));
+            if saved_again(|| p.agent.unsaved(), SAVE_LOOK).await {
+                if let Ok(store) = p.store.lock() {
+                    crate::session::end_turn(&store, &p.session, crate::session::Ended::Interrupted);
+                }
+                prompt = GO_ON.to_string();
+                session::begin_turn(&mut p, ui, &prompt).await;
+                p.agent.by_itself = true;
+                continue;
+            }
+        }
         crate::session::keep_window(app, &p);
         if let Ok(o) = &result {
             steps += o.steps;
@@ -694,6 +731,7 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         }
     }
     let code = match &result {
+        Err(ca_agent::TurnError::Unsaved(_)) => UNSAVED,
         Err(_) => 1,
         Ok(_) if limited || cost_ended => LIMIT,
         Ok(_) if !refused.is_empty() => NEEDS_DECISION,
@@ -707,6 +745,7 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         LIMIT => "max_turns",
         UNFINISHED if blocked => "blocked",
         UNFINISHED => "unfinished",
+        UNSAVED => "unsaved",
         _ => "error",
     };
     // Counted over all starts of a run that is kept going (its money is, in the meter).
@@ -971,6 +1010,16 @@ pub fn took_words(ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_run_that_waits_goes_on_only_once_everything_is_saved() {
+        let full = || Some(ca_agent::Unsaved { why: "the disk is full".into(), may_pass: true });
+        let mut looks = vec![None, full(), full()];
+        assert!(saved_again(|| looks.pop().expect("a look too many"), std::time::Duration::ZERO).await);
+        assert!(looks.is_empty());
+        let gone = || Some(ca_agent::Unsaved { why: "no session".into(), may_pass: false });
+        assert!(!saved_again(gone, std::time::Duration::ZERO).await);
+    }
 
     fn asked<'a>(tool: &'a str, subject: &'a str, args: &'a serde_json::Value) -> Question<'a> {
         Question {

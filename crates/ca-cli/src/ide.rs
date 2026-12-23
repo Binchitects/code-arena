@@ -2539,7 +2539,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp");
         let store = Arc::new(Mutex::new(ca_session::Store::open(&dir.path().join("s.db")).expect("store")));
         let session = store.lock().expect("lock").create("/w", "qwen", "yolo").expect("session");
-        let mut r = crate::session::StoreRecorder { store: store.clone(), session: session.clone(), sync: None };
+        let mut r = crate::session::StoreRecorder {
+            store: store.clone(),
+            session: session.clone(),
+            sync: None,
+            unsaved: Default::default(),
+        };
         // A turn of three steps as the agent keeps it: each an answer with its call, then the call's result.
         r.record(&Message::user("longturn"), true);
         let step = |r: &mut crate::session::StoreRecorder, s: usize| {
@@ -2596,7 +2601,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp");
         let store = Arc::new(Mutex::new(ca_session::Store::open(&dir.path().join("s.db")).expect("store")));
         let session = store.lock().expect("lock").create("/w", "qwen", "ask").expect("session");
-        let mut r = crate::session::StoreRecorder { store: store.clone(), session: session.clone(), sync: None };
+        let mut r = crate::session::StoreRecorder {
+            store: store.clone(),
+            session: session.clone(),
+            sync: None,
+            unsaved: Default::default(),
+        };
         r.record(&Message::user("count"), true);
         let calls = [
             ("old", r#"{"code":"print(1)"}"#, "1\n[ok]"),
@@ -2702,7 +2712,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp");
         let store = Arc::new(Mutex::new(ca_session::Store::open(&dir.path().join("s.db")).expect("store")));
         let session = store.lock().expect("lock").create("/w", "qwen", "plan").expect("session");
-        let mut r = crate::session::StoreRecorder { store: store.clone(), session: session.clone(), sync: None };
+        let mut r = crate::session::StoreRecorder {
+            store: store.clone(),
+            session: session.clone(),
+            sync: None,
+            unsaved: Default::default(),
+        };
         r.record(&Message::user("go"), true);
         let calls = [
             ("plan-full", "run_code", r#"{"code":"print(1)","safe":false}"#, "plan mode: nothing is changed", "denied"),
@@ -2935,7 +2950,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp");
         let store = Arc::new(Mutex::new(ca_session::Store::open(&dir.path().join("s.db")).expect("store")));
         let session = store.lock().expect("lock").create("/w", "qwen", "ask").expect("session");
-        let mut r = crate::session::StoreRecorder { store: store.clone(), session: session.clone(), sync: None };
+        let mut r = crate::session::StoreRecorder {
+            store: store.clone(),
+            session: session.clone(),
+            sync: None,
+            unsaved: Default::default(),
+        };
         r.record(&Message::user("buy it"), true);
         let mut answer = Message::assistant("Clicking.");
         answer.tool_calls =
@@ -2973,7 +2993,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp");
         let store = Arc::new(Mutex::new(ca_session::Store::open(&dir.path().join("s.db")).expect("store")));
         let session = store.lock().expect("lock").create("/w", "qwen", "ask").expect("session");
-        let mut r = crate::session::StoreRecorder { store: store.clone(), session: session.clone(), sync: None };
+        let mut r = crate::session::StoreRecorder {
+            store: store.clone(),
+            session: session.clone(),
+            sync: None,
+            unsaved: Default::default(),
+        };
         r.record(&Message::user("write the notes"), true);
         let mut answer = Message::assistant("Writing.");
         answer.tool_calls = vec![ToolCall { id: "rc".into(), name: "run_code".into(), arguments: args.into() }];

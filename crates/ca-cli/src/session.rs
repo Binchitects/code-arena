@@ -1826,32 +1826,47 @@ pub struct StoreRecorder {
     pub session: String,
     /// Told of each message, to send it to Arena.
     pub sync: Option<Arc<ca_sync::ChatSync>>,
+    /// What the store would not take, in order.
+    pub unsaved: Unkept,
 }
+
+/// The messages a recorder holds because they could not be written, and why.
+#[derive(Default)]
+pub struct Unkept {
+    held: std::collections::VecDeque<(Message, bool)>,
+    why: Option<ca_agent::Unsaved>,
+    /// The turn was told of it, so it stopped: a request held is written as one whose turn failed.
+    told: bool,
+}
+
+/// The pauses between the tries of a write that may pass, in milliseconds.
+const SAVE_AGAIN: [u64; 2] = [50, 250];
 
 impl Recorder for StoreRecorder {
     fn record(&mut self, message: &Message, begins_turn: bool) -> Option<i64> {
-        let s = self.store.lock().ok()?;
-        match s.append(&self.session, message, begins_turn) {
-            Ok(seq) => {
-                // A request is open until its turn says how it ended (`end_turn`).
-                if begins_turn {
-                    mark_turn(&s, &self.session, seq, &json!(OPEN));
-                    ca_session::live::working(&self.session, true);
-                }
-                drop(s);
-                if let Some(sync) = &self.sync {
-                    sync.poke();
-                }
-                Some(seq)
-            }
-            Err(e) => {
-                eprintln!("The session could not be kept: {e}");
-                None
-            }
+        // What is held goes first: the session keeps its order.
+        if self.write_held()
+            && let Some(seq) = self.write_one(message, begins_turn)
+        {
+            return Some(seq);
         }
+        self.unsaved.held.push_back((message.clone(), begins_turn));
+        None
+    }
+
+    fn unsaved(&mut self) -> Option<ca_agent::Unsaved> {
+        if self.write_held() {
+            return None;
+        }
+        self.unsaved.told = true;
+        self.unsaved.why.clone()
     }
 
     fn compacted(&mut self, summary: &str, kept: usize) {
+        // Its place is counted from the messages the store has: with some held it would cover others.
+        if !self.write_held() {
+            return;
+        }
         let Ok(s) = self.store.lock() else { return };
         let total = s.summary(&self.session).map(|x| x.messages).unwrap_or(0);
         let through = total - kept as i64 - 1;
@@ -1989,6 +2004,57 @@ fn kept_app_sessions(store: &Store, session: &str) -> std::collections::HashMap<
 }
 
 impl StoreRecorder {
+    /// Writes what is held, oldest first. Whether nothing is left.
+    fn write_held(&mut self) -> bool {
+        while let Some((message, begins_turn)) = self.unsaved.held.front().cloned() {
+            if self.write_one(&message, begins_turn).is_none() {
+                return false;
+            }
+            self.unsaved.held.pop_front();
+        }
+        self.unsaved.why = None;
+        self.unsaved.told = false;
+        true
+    }
+
+    /// One message written, tried again where that may help; none, with why kept, when it could not be.
+    fn write_one(&mut self, message: &Message, begins_turn: bool) -> Option<i64> {
+        let why = match self.store.lock() {
+            Ok(s) => {
+                let mut pauses = SAVE_AGAIN.iter();
+                loop {
+                    match s.append(&self.session, message, begins_turn) {
+                        Ok(seq) => {
+                            // A request is open until its turn says how it ended (`end_turn`).
+                            if begins_turn {
+                                let ended = if self.unsaved.told { json!("failed") } else { json!(OPEN) };
+                                mark_turn(&s, &self.session, seq, &ended);
+                                if !self.unsaved.told {
+                                    ca_session::live::working(&self.session, true);
+                                }
+                            }
+                            drop(s);
+                            if let Some(sync) = &self.sync {
+                                sync.poke();
+                            }
+                            return Some(seq);
+                        }
+                        Err(e) => match pauses.next() {
+                            Some(&ms) if e.may_pass() => std::thread::sleep(std::time::Duration::from_millis(ms)),
+                            _ => break ca_agent::Unsaved { why: e.to_string(), may_pass: e.may_pass() },
+                        },
+                    }
+                }
+            }
+            Err(_) => ca_agent::Unsaved { why: "the session store is out of use".into(), may_pass: false },
+        };
+        if self.unsaved.why.is_none() {
+            eprintln!("The session could not be kept: {}", why.why);
+        }
+        self.unsaved.why = Some(why);
+        None
+    }
+
     fn draft_kept(&mut self, text: &str, reasoning: &str) {
         if let Ok(s) = self.store.lock() {
             let _ = s.draft(&self.session, text, reasoning);
@@ -2009,10 +2075,26 @@ impl ca_agent::Aside for StoreRecorder {
 }
 
 pub fn open_store(app: &App) -> anyhow::Result<Store> {
-    let store = Store::open(&app.paths.data.join("sessions.db")).context("the session store")?;
+    let file = app.paths.data.join("sessions.db");
+    let store = Store::open(&file).context("the session store")?;
+    care(&file);
     sweep_spills(app, &store);
     crate::undo_store::sweep(&app.paths.data);
     Ok(store)
+}
+
+/// The daily check and snapshot of the store, beside the run: it can take seconds, and a program that ends first leaves
+/// it to the next.
+fn care(file: &std::path::Path) {
+    static LOOKED: std::sync::Once = std::sync::Once::new();
+    let file = file.to_path_buf();
+    LOOKED.call_once(|| {
+        std::thread::spawn(move || {
+            if let Err(e) = ca_session::maintain(&file) {
+                crate::log::line(&format!("The session store's snapshot was not made: {e}"));
+            }
+        });
+    });
 }
 
 /// Results past 8 MB kept in files: the old ones are let go (`ca_session::SpillPolicy`), at most once a day.
@@ -2272,6 +2354,15 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let call_ids = store.call_ids(&session).unwrap_or_default();
     let store = Arc::new(Mutex::new(store));
     let notices: Notices = Arc::new(Mutex::new(Vec::new()));
+    // A salvage of the store is told to the person once, in whatever face opens a session first.
+    let file = app.paths.data.join("sessions.db");
+    if let Some(said) = ca_session::recovered(&file)
+        && let Ok(mut n) = notices.lock()
+    {
+        crate::log::line(&said);
+        n.push((true, said));
+        ca_session::heard(&file);
+    }
     if !crate::bench::on() {
         refresh_arena_skills(app, &notices);
     }
@@ -2383,12 +2474,22 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         },
         history,
         call_ids,
-        recorder: Some(Box::new(StoreRecorder { store: store.clone(), session: session.clone(), sync: sync.clone() })),
+        recorder: Some(Box::new(StoreRecorder {
+            store: store.clone(),
+            session: session.clone(),
+            sync: sync.clone(),
+            unsaved: Default::default(),
+        })),
         inbox: None,
         deferred: vec![],
         joins: None,
         window,
-        aside: Some(Box::new(StoreRecorder { store: store.clone(), session: session.clone(), sync: None })),
+        aside: Some(Box::new(StoreRecorder {
+            store: store.clone(),
+            session: session.clone(),
+            sync: None,
+            unsaved: Default::default(),
+        })),
         notes: vec![],
         opening: vec![],
         plain_summary: None,
@@ -2926,6 +3027,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_the_store_would_not_take_is_held_and_written_first_when_it_can_be() {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = Arc::new(Mutex::new(Store::open(&dir.path().join("sessions.db")).expect("store")));
+        let id = store.lock().expect("lock").create(&dir.path().to_string_lossy(), "m", "ask").expect("session");
+        let mut r =
+            StoreRecorder { store: store.clone(), session: id.clone(), sync: None, unsaved: Default::default() };
+        assert_eq!(r.record(&Message::user("first"), true), Some(0));
+        store.lock().expect("lock").set_full(true).expect("full");
+        let big = Message::assistant("x".repeat(200_000));
+        assert_eq!(r.record(&big, false), None);
+        let held = r.unsaved().expect("still held");
+        assert!(held.may_pass, "{held:?}");
+        assert_eq!(r.record(&Message::user("second"), true), None, "it waits its turn");
+        store.lock().expect("lock").set_full(false).expect("room");
+        assert_eq!(r.unsaved(), None);
+        let s = store.lock().expect("lock");
+        let page = s.page(&id, 10, None).expect("page");
+        let kept: Vec<&str> = page.messages.iter().map(|m| &m.message.content[..1]).collect();
+        assert_eq!(kept, ["f", "x", "s"]);
+        // The turn was stopped: its request is not left as one still worked on.
+        assert_eq!(s.details(&id, 2).expect("details")[&2]["ended"], "failed");
+    }
+
+    #[test]
     fn a_late_compaction_point_moves_only_the_windows_and_not_one_the_person_has_since_set() {
         let mut window = ca_agent::Window::new(Some(16_000), None, Some(70), 25);
         let late = |said: Option<i64>| LateCompact { said: Arc::new(Mutex::new(said)), began: Some(70) };
@@ -3043,7 +3168,8 @@ mod tests {
     fn an_apps_session_is_taken_up_only_by_its_own_chat_and_not_past_a_rewind() {
         let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
         let id = store.lock().expect("lock").create("/w", "copilot", "ask").expect("session");
-        let mut r = StoreRecorder { store: store.clone(), session: id.clone(), sync: None };
+        let mut r =
+            StoreRecorder { store: store.clone(), session: id.clone(), sync: None, unsaved: Default::default() };
         r.record(&Message::user("one"), true).expect("kept");
         r.app_session("copilot", "s1");
         r.record(&Message::assistant("done"), false).expect("kept");
@@ -3457,7 +3583,8 @@ mod tests {
     fn a_turns_time_is_kept_on_its_answer_or_beside_its_request_and_a_turn_that_kept_no_request_keeps_none() {
         let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
         let id = store.lock().expect("lock").create("/f", "qwen", "ask").expect("session");
-        let mut r = StoreRecorder { store: store.clone(), session: id.clone(), sync: None };
+        let mut r =
+            StoreRecorder { store: store.clone(), session: id.clone(), sync: None, unsaved: Default::default() };
         // A turn ends as its faces end it: how it ended, then what it used.
         let end = |ended: Ended<'_>, usage: serde_json::Value| {
             let s = store.lock().expect("lock");
@@ -3486,7 +3613,8 @@ mod tests {
     fn a_turn_is_open_from_its_request_until_it_ends_and_then_ends_only_once() {
         let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
         let id = store.lock().expect("lock").create("/f", "qwen", "ask").expect("session");
-        let mut r = StoreRecorder { store: store.clone(), session: id.clone(), sync: None };
+        let mut r =
+            StoreRecorder { store: store.clone(), session: id.clone(), sync: None, unsaved: Default::default() };
         let first = r.record(&Message::user("one"), true).expect("kept");
         r.record(&Message::assistant("half"), false);
         assert_eq!(ended(&store, &id, first)["ended"], "running");
@@ -3549,7 +3677,12 @@ mod tests {
             system: "sys".into(),
             history: vec![],
             call_ids: Default::default(),
-            recorder: Some(Box::new(StoreRecorder { store: store.clone(), session: id.to_string(), sync: None })),
+            recorder: Some(Box::new(StoreRecorder {
+                store: store.clone(),
+                session: id.to_string(),
+                sync: None,
+                unsaved: Default::default(),
+            })),
             inbox: None,
             window,
             aside: None,
@@ -4020,7 +4153,12 @@ mod tests {
             dir.path(),
             ca_agent::Window::new(Some(131_072), Some(256), Some(80), 25),
         );
-        agent.aside = Some(Box::new(StoreRecorder { store: store.clone(), session: id.clone(), sync: None }));
+        agent.aside = Some(Box::new(StoreRecorder {
+            store: store.clone(),
+            session: id.clone(),
+            sync: None,
+            unsaved: Default::default(),
+        }));
         agent.tools.push(Arc::new(BigOutput));
         // A window whose threshold is 5K tokens above what the tools and the instructions take: a result of 41 KB is
         // over a tenth of it, so it is kept aside, and the requests are past three fifths of where it compacts, so
