@@ -185,6 +185,7 @@ fn sample_run(id: &str, started: i64) -> Run {
         acted: vec![],
         tools: vec![],
         answer: None,
+        cut: false,
     }
 }
 
@@ -650,4 +651,16 @@ fn a_stop_finds_a_run_in_each_state_and_changes_only_one_that_runs() {
         assert_eq!(last(config.path(), "n").map(|r| r.outcome), Some(Outcome::Interrupted));
         let _ = std::fs::remove_file(runs_dir.join("20261201-100000.000.json"));
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_home_with_no_timer_is_said_to_take_nothing_up_after_a_restart() {
+    let home = tempfile::tempdir().expect("home");
+    let said = timer_words(Some(home.path())).expect("said");
+    assert!(said.starts_with("No system timer is installed") && said.contains("schedule install"), "{said}");
+    let wants = home.path().join(".config/systemd/user/timers.target.wants");
+    std::fs::create_dir_all(&wants).expect("dir");
+    std::fs::write(wants.join("code-arena-schedules.timer"), "").expect("enabled");
+    assert!(timer_words(Some(home.path())).is_none_or(|w| !w.starts_with("No system timer")));
 }

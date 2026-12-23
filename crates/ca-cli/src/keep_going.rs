@@ -72,6 +72,10 @@ pub async fn start(app: &App, mut args: RunArgs) -> anyhow::Result<i32> {
     let asked = record::Asked::of(args)?;
     let (dir, record) = Record::new(&app.paths.data, asked)?;
     let lock = record::run_lock(&dir)?.context("another process took the run's folder")?;
+    // Said before the work starts: whether anything would take it up after a restart of the computer.
+    if let Some(words) = crate::schedules::timer_words(app.home.as_deref()) {
+        say(app, &record, &words);
+    }
     let done = match record.write(&dir) {
         Ok(()) => supervise(app, &dir, record, lock, false).await,
         Err(e) => Err(e),
