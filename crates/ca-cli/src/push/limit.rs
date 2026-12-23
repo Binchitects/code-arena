@@ -11,6 +11,9 @@ pub const FILE: &str = "notices-sent";
 
 const HOUR: i64 = 3600;
 
+/// What of the file is read: more than the times of the most an hour may be set to have.
+const MOST_READ: u64 = 64 * 1024;
+
 /// Where the file cannot be written or locked: this process's own count.
 static HERE: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 
@@ -30,7 +33,7 @@ pub fn may_send(config: &Path, most: usize, now: i64) -> bool {
 /// The times of the last hour, and this one with them when there is room. A time ahead of now is a clock put back: it is
 /// dropped, or it would count for ever.
 fn take(times: &mut Vec<i64>, most: usize, now: i64) -> bool {
-    times.retain(|t| (0..HOUR).contains(&(now - t)));
+    times.retain(|t| (0..HOUR).contains(&now.saturating_sub(*t)));
     let may = times.len() < most;
     if may {
         times.push(now);
@@ -51,8 +54,11 @@ fn counted(config: &Path, most: usize, now: i64) -> Option<bool> {
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    let mut text = String::new();
-    file.read_to_string(&mut text).ok()?;
+    // A line that is no time (a write cut short, another's words) is dropped with the next write: it does not end the
+    // count for good. Every line of its own is a few bytes, so what is past the most there can be is not its own.
+    let mut text = Vec::new();
+    (&mut file).take(MOST_READ).read_to_end(&mut text).ok()?;
+    let text = String::from_utf8_lossy(&text);
     let mut times: Vec<i64> = text.lines().filter_map(|l| l.trim().parse().ok()).collect();
     let may = take(&mut times, most, now);
     let text: String = times.iter().map(|t| format!("{t}\n")).collect();
@@ -82,6 +88,16 @@ mod tests {
         let d = tempfile::tempdir().expect("dir");
         assert!(may_send(d.path(), 1, 1_000_000));
         assert!(may_send(d.path(), 1, 5000));
+    }
+
+    #[test]
+    fn a_file_that_holds_something_else_is_put_right_and_counts_on() {
+        let d = tempfile::tempdir().expect("dir");
+        std::fs::write(d.path().join(FILE), b"\xff\xfe\nwords\n-9223372036854775808\n9223372036854775807\n999\n")
+            .expect("write");
+        assert!(may_send(d.path(), 2, 1000), "one is of this hour");
+        assert_eq!(std::fs::read_to_string(d.path().join(FILE)).expect("file"), "999\n1000\n");
+        assert!(!may_send(d.path(), 2, 1001));
     }
 
     #[test]
