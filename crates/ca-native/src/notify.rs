@@ -562,6 +562,14 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 s.list.update(|l| l.retain(|n| n.what.waits() != gone));
             }
         }
+        // The turn that made the fix ended a moment ago: the question is told of in place of its end, not beside it.
+        "pr_watch" => {
+            let s = ui.state::<Notices>();
+            let ended = |n: &Notice| n.what == What::Ready && !s.kept.with_untracked(|k| k.contains(&n.id));
+            if s.list.with_untracked(|l| l.iter().any(ended)) {
+                s.list.update(|l| l.retain(|n| !ended(n)));
+            }
+        }
         "turn_end" => {
             // The calls not answered are no longer asked (the thread says so): their bubbles go. A watch's question
             // is no turn's.
@@ -687,6 +695,12 @@ mod tests {
             take(ui, &asks, &send);
             assert_eq!(bubbles(ui).len(), 1);
         }
+        // The end of the turn that made the fix has no bubble beside it.
+        take(ui, &json!({"type": "pr_watch", "id": 1, "state": "fixing"}), &send);
+        ui.state::<Notices>().list.update(|l| put(l, notice(99, What::Ready)));
+        assert_eq!(bubbles(ui).len(), 1);
+        take(ui, &asks, &send);
+        assert_eq!(bubbles(ui).iter().map(|n| n.detail.as_str()).collect::<Vec<_>>(), ["Push the fix?"]);
     }
 
     #[test]
