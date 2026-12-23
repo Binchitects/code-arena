@@ -17,7 +17,8 @@ use ca_tools::Tool;
 const BUDGETS: &[(&str, usize)] =
     &[("skill", 488), ("task", 991), ("goal_check", 623), ("run_steps", 989), ("run_code", 2286), ("ask_person", 990)];
 
-const TOTAL: usize = 6_138;
+// (Windows' `run_code` text is the longer one: its figure is the one that counts.)
+const TOTAL: usize = 6_213;
 
 /// What the task tool was before it listed the explorer, and what that and `isolation` may add at most.
 const TASK_BEFORE: usize = 779;

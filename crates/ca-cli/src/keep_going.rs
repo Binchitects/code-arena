@@ -569,11 +569,14 @@ pub fn all(data: &Path) -> Vec<Going> {
             Some(record) => {
                 let nobody = nobody_at(&dir);
                 // One that ended after its parent died, with nothing left to say: its record (the prompt is in it) goes.
-                if nobody.is_some() && record.clone().take_in(&dir).ended.is_some() && record.unsaid(&dir).is_none() {
+                let alive = nobody.is_none();
+                if !alive && record.clone().take_in(&dir).ended.is_some() && record.unsaid(&dir).is_none() {
+                    // Let go first: Windows removes no file that is held open.
+                    drop(nobody);
                     forget(&dir);
                     continue;
                 }
-                found.push(Going { record, dir, alive: nobody.is_none() });
+                found.push(Going { record, dir, alive });
             }
             // One just made has no record for a moment.
             None if e

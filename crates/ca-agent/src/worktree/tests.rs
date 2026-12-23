@@ -480,7 +480,9 @@ fn the_index_and_the_folder_of_a_worktree_are_enough_for_another_worktree() {
     // The folder may be a linked worktree itself.
     let c = Case::new();
     let linked = c.root.parent().expect("parent").join("linked");
-    sh(&c.root, &["worktree", "add", "-q", "--detach", &linked.to_string_lossy()]);
+    // As git takes a path: not Windows' verbatim form.
+    let plain = crate::code_mode::plain(linked.clone());
+    sh(&c.root, &["worktree", "add", "-q", "--detach", &plain.to_string_lossy()]);
     write(&linked.join("a.txt"), "there\n");
     let make = Tree::make(&linked, &c.under, "w", &Limits::default(), Arc::new(|_| {}), &|| false);
     let t = make.expect("a worktree");
