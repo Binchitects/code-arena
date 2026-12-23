@@ -42,9 +42,12 @@ pub async fn begin(ctx: &mut Ctx<'_>, path: &str) -> Option<String> {
     }
 }
 
-/// A turn begins with this message, as the model reads it.
-pub fn before(ctx: &mut Ctx<'_>, message: &str) {
+/// A turn begins with this message, as the model reads it; `again`: the person asked an earlier question again.
+pub async fn before(ctx: &mut Ctx<'_>, message: &str, again: bool) {
     let desk = desk(ctx.sh);
+    if again && crate::conflicts::is_asked(message) {
+        desk.again(ctx.p, message).await;
+    }
     desk.before(ctx.p, message);
 }
 

@@ -102,14 +102,14 @@ fn env(home: &Path, gateway: &MockServer) -> Vec<(String, String)> {
 }
 
 /// What the model was asked, that its commit was refused, and that the merge is as it was but for the file.
-fn held(folder: &Path, seen: &Arc<Mutex<Vec<Value>>>) {
+fn held(folder: &Path, seen: &Arc<Mutex<Vec<Value>>>, asked: usize) {
     let seen = seen.lock().expect("seen");
     let first = seen[0].to_string();
     assert!(first.contains("Resolve the conflicts of the merge in these files"), "{first}");
     assert!(first.contains("a.txt") && first.contains("conflicts at line 1"), "{first}");
     let last = seen.last().expect("asked").to_string();
     assert!(last.contains("the person stages and finishes what is in conflict"), "{last}");
-    assert_eq!(seen.len(), 4, "and nothing more was asked of it for a commit");
+    assert_eq!(seen.len(), asked, "and nothing more was asked of it for a commit");
     assert_eq!(std::fs::read_to_string(folder.join("a.txt")).expect("read"), "ours and theirs\n");
     assert_eq!(git(folder, &["log", "--format=%s", "-1"]).1, "ours");
     assert!(!git(folder, &["ls-files", "-u"]).1.is_empty(), "still to be staged");
@@ -142,7 +142,7 @@ async fn in_the_terminal_the_agent_edits_and_the_person_finishes() {
     }
     pty.stop();
     assert!(shown.contains("No conflict is marked any more in a.txt"), "{shown}");
-    held(folder.path(), &seen);
+    held(folder.path(), &seen, 4);
 }
 
 struct Kill(std::process::Child);
@@ -182,10 +182,13 @@ async fn in_the_ide_the_line_a_button_sends_does_the_same() {
     r.headers_mut().insert("origin", base.parse().expect("h"));
     let (mut page, _) = tokio_tungstenite::connect_async(r).await.expect("the page connects");
     let mut told = Vec::new();
-    for (line, wanted) in
-        [("/resolve no-such-folder", "Nothing is in conflict here."), ("/resolve a.txt", "git merge --abort")]
-    {
-        page.send(Message::text(json!({"type": "send", "text": line}).to_string())).await.expect("send");
+    for (sent, wanted) in [
+        (json!({"type": "send", "text": "/resolve no-such-folder"}), "Nothing is in conflict here."),
+        (json!({"type": "send", "text": "/resolve a.txt"}), "git merge --abort"),
+        // Asked again, the turn begins with the same words, and is held as the first was.
+        (json!({"type": "again", "q": 1}), "git merge --abort"),
+    ] {
+        page.send(Message::text(sent.to_string())).await.expect("send");
         loop {
             let m = tokio::time::timeout(Duration::from_secs(60), page.next()).await;
             let Message::Text(t) = m.expect("in time").expect("open").expect("ok") else { continue };
@@ -198,5 +201,5 @@ async fn in_the_ide_the_line_a_button_sends_does_the_same() {
     }
     let shown = told.iter().find(|m| m["type"] == "user").expect("the question is shown");
     assert_eq!(shown["text"], "/resolve a.txt", "as it was typed");
-    held(folder.path(), &seen);
+    held(folder.path(), &seen, 8);
 }

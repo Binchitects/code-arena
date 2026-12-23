@@ -72,8 +72,8 @@ files so that both hold, and runs the tests that cover them.
 
 - **You finish it.** The agent does not stage, commit, continue or abort. While its turn runs, the git commands that do
   are refused in every mode, also where a rule of yours allows them, and `git.autoCommit` leaves the turn alone. The
-  command is read by its words: a script that calls git itself is not seen, so the end of the turn also says when the
-  branch moved.
+  command is read by its words: a script that calls git itself is not seen, so the end of the turn also says when a file
+  was staged or the branch moved. The question asked again is held in the same way.
 - **What stays yours** is named before the turn: a binary file, one deleted on a side, a link, a submodule, one over 2 MB
   or outside the folder the agent works in, and one with no conflict marked in it.
 - **After the turn** each file is read again. One with a marker line left is said, with the line. That none is left does
