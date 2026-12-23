@@ -54,7 +54,10 @@ pub(crate) fn helper(crew: &Crew, kinds: &[&str]) -> Helper {
     let Some(mut route) = route else { return as_today(gateway) };
     let mut models: Vec<String> = route.model.take().or_else(|| Some(crew.model.clone())).into_iter().collect();
     models.append(&mut route.fallback);
-    models.retain(|m| *m == crew.model || !gateway.resting(m) && fits(crew, &window_of(&gateway, crew, m)));
+    // Nor is one with no price while there is a limit in money.
+    models.retain(|m| {
+        *m == crew.model || gateway.meter.may_use(m) && !gateway.resting(m) && fits(crew, &window_of(&gateway, crew, m))
+    });
     if models.is_empty() {
         return as_today(gateway);
     }

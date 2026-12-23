@@ -306,6 +306,8 @@ pub struct TurnOutcome {
     pub refused: Vec<Refused>,
     /// The turn ended because its goal's steps were used (`Agent::step_budget`), not on the model's answer.
     pub budget_spent: bool,
+    /// The turn ended because a limit in money was reached (the run's or its goal's), and which, in words.
+    pub cost_limit: Option<String>,
     /// The turn ended with work left that a run which persists ([`crate::persist`]) could not carry on, and why it
     /// stopped (what the model's answer was cut at, or the plan's steps left open): the run does not say it is done.
     pub unfinished: Option<String>,
@@ -834,6 +836,9 @@ impl Agent {
                 out.refused = std::mem::take(&mut self.refused);
                 return Ok(out);
             }
+            if let Some(why) = self.gateway.meter.is_spent() {
+                return Ok(self.ends_on_cost(why, out, events));
+            }
             self.take_joins(events);
             self.tell_mode();
             // What was sent while a forked skill of the message ran is read by the first request after it.
@@ -1048,6 +1053,8 @@ impl Agent {
                     Self::wait_unless_told(self.inbox.clone(), wait, out.steps > 0).await;
                     continue;
                 }
+                // Reached since the look before the request (its summary, a sub-agent at work): the turn ends as there.
+                Err(LlmError::Cost(why)) => return Ok(self.ends_on_cost(why, out, events)),
                 // The work was done when its review was handed back: a failure of what follows does not undo it, and is
                 // not waited out.
                 Err(e) if handed_back => {
