@@ -7,6 +7,7 @@ use std::sync::{Arc, RwLock};
 use ca_tools::Kind;
 use serde_json::Value;
 
+mod copy;
 pub(crate) mod outside;
 mod reach;
 mod words;
@@ -1408,6 +1409,8 @@ pub struct Policy {
     only_tools: Option<Arc<Vec<String>>>,
     /// Calls that run only on the person's yes for now ([`Policy::only_asked`]), and why.
     only_asked: Option<Arc<(Vec<Rule>, &'static str)>>,
+    /// Its calls are made in a copy of the folder ([`Policy::stands_for`]): the copy, and the folder.
+    copy_of: Option<Arc<copy::CopyOf>>,
 }
 
 impl Policy {
@@ -1427,6 +1430,7 @@ impl Policy {
             safe_contained: cfg!(target_os = "linux"),
             only_tools: None,
             only_asked: None,
+            copy_of: None,
         }
     }
 
@@ -1584,7 +1588,11 @@ impl Policy {
 
     /// [`Policy::decide`] for a call the person is being asked about, which does not run unasked.
     pub(crate) fn ruled(&self, tool: &str, kind: Kind, subject: &str) -> Decision {
-        self.decide_with(tool, kind, subject, true)
+        let written = self.decide_with(tool, kind, subject, true);
+        match self.copy_of.as_ref().and_then(|c| c.in_the_folder(subject)) {
+            Some(there) => copy::both(tool, written, self.decide_with(tool, kind, &there, true)),
+            None => written,
+        }
     }
 
     /// [`Policy::decide`], or what it would say had the person said no "always" (`always`: false).
