@@ -1,0 +1,39 @@
+{
+    "version": "2.6.0",
+    "description": "Farzan Arena's coding agent, for the terminal and an IDE.",
+    "homepage": "https://github.com/Binchitects/code-arena",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/Binchitects/code-arena/releases/download/v2.6.0/code-arena-2.6.0-win-x64.zip",
+            "hash": "63a3194aa697303a19804b2e00c2314c942f4f9dc9392af3f71f7dd31b1288a2",
+            "extract_dir": "code-arena-2.6.0-win-x64"
+        },
+        "arm64": {
+            "url": "https://github.com/Binchitects/code-arena/releases/download/v2.6.0/code-arena-2.6.0-win-arm64.zip",
+            "hash": "588411a24e074b42c062339e7fe5022445344e940a2f4af530ad436e7239ad8a",
+            "extract_dir": "code-arena-2.6.0-win-arm64"
+        }
+    },
+    "bin": "code-arena.exe",
+    "checkver": {
+        "github": "https://github.com/Binchitects/code-arena"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/Binchitects/code-arena/releases/download/v$version/code-arena-$version-win-x64.zip",
+                "extract_dir": "code-arena-$version-win-x64"
+            },
+            "arm64": {
+                "url": "https://github.com/Binchitects/code-arena/releases/download/v$version/code-arena-$version-win-arm64.zip",
+                "extract_dir": "code-arena-$version-win-arm64"
+            }
+        },
+        "hash": {
+            "url": "https://github.com/Binchitects/code-arena/releases/download/v$version/SHA256SUMS",
+            "regex": "$sha256\\s+$basename"
+        }
+    },
+    "notes": "Code Arena was installed by Scoop: update it with 'scoop update code-arena'. Sign in: code-arena login --url https://YOUR-ARENA"
+}
