@@ -26,6 +26,7 @@ use crate::pr_watch::{Desk, Ended, Face, TRIES, USAGE, Words};
 use crate::pull_request::Place;
 use crate::push::teller::Waiting;
 use crate::session::Prepared;
+use crate::session::left;
 
 /// This area in the driver.
 pub struct Here;
@@ -52,6 +53,7 @@ impl Area for Here {
                 }
             }
             "pr_watch_stop" => {
+                keep(sh, &[]);
                 if !desk(sh).stop() {
                     say(&sh.out, "No pull request is watched: /pr watch begins.");
                 }
@@ -154,6 +156,19 @@ impl Face for Faces {
     fn unasked(&self, since: Instant) {
         crate::ide_notify::unasked(&self.sh, since);
     }
+
+    fn over(&self) {
+        keep(&self.sh, &[]);
+    }
+}
+
+/// The watch of this session, kept until it ends by itself or is stopped, so that one the program ends with is
+/// offered again (`session::left`).
+fn keep(sh: &Shared, tries: &[u32]) {
+    if let Ok(s) = sh.store.lock() {
+        left::forget(&s, &sh.session, left::WATCH);
+        left::keep(&s, &sh.session, left::WATCH, tries);
+    }
 }
 
 fn begin(sh: &Shared, m: &Value) {
@@ -178,6 +193,7 @@ fn begin(sh: &Shared, m: &Value) {
         stop: Default::default(),
     };
     let face = Arc::new(Faces { out: sh.out.clone(), sh: sh.clone() });
+    keep(sh, &[tries]);
     desk(sh).start(place, &here(sh), tries, Pace::default(), face);
 }
 
@@ -195,6 +211,7 @@ pub fn takes_from(sh: &Shared, m: &Value, other: bool) -> bool {
     match kind(m) {
         "pr_stop" if m["watch"] == true => {
             // The rest of `/pr` is stopped too.
+            keep(sh, &[]);
             desk.stop();
             false
         }

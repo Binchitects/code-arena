@@ -1062,14 +1062,13 @@ fn caret(ui: Ui) -> Option<Caret> {
     Some(Caret { offset, rect: Rect::new(x, top, x + 1.0, bottom) })
 }
 
-/// What is typed is kept for the folder with the window's look, a moment after the last key (and after the turn
-/// when one runs), so that it is there again when the window is opened again. `later` is the window's timer.
+/// What is typed is kept for the folder with the window's look, a moment after the last key, while a turn runs too,
+/// so that it is there again when the window is opened again. `later` is the window's timer.
 fn keep_draft(ui: Ui, send: Send, later: impl Fn(Duration, Box<dyn FnOnce()>) + 'static) {
     let me = ui.state::<Composer>();
     create_effect(move |_| {
         let typed = ui.draft.get();
-        let running = ui.running.get();
-        if !ui.loaded.get() || running || me.kept.with_untracked(|k| *k == typed) {
+        if !ui.loaded.get() || me.kept.with_untracked(|k| *k == typed) {
             return;
         }
         let send = send.clone();
@@ -1077,7 +1076,7 @@ fn keep_draft(ui: Ui, send: Send, later: impl Fn(Duration, Box<dyn FnOnce()>) + 
             KEEP_AFTER,
             Box::new(move || {
                 let still = ui.draft.with_untracked(|d| *d == typed);
-                if still && !ui.running.get_untracked() && me.kept.with_untracked(|k| *k != typed) {
+                if still && me.kept.with_untracked(|k| *k != typed) {
                     me.kept.set(typed);
                     send(json!({"type": "keep_view_state", "state": ui.view_state()}));
                 }
@@ -1539,14 +1538,15 @@ mod tests {
         assert_eq!(kept().len(), 1);
         assert_eq!(kept()[0]["state"]["draft"], "half a thought, and more");
         assert!(kept()[0]["state"]["dock"].is_object(), "with the rest of the look");
-        // While a turn runs it waits for the turn's end; sent, the box is kept empty.
+        // While a turn runs it is kept too (a long ask written meanwhile); sent, the box is kept empty.
         ui.running.set(true);
+        ui.draft.set("and while it works".into());
+        ring();
+        assert_eq!((kept().len(), &kept()[1]["state"]["draft"]), (2, &json!("and while it works")));
         ui.draft.set(String::new());
         ring();
-        assert_eq!(kept().len(), 1);
+        assert_eq!((kept().len(), &kept()[2]["state"]["draft"]), (3, &json!("")));
         ui.running.set(false);
-        ring();
-        assert_eq!((kept().len(), &kept()[1]["state"]["draft"]), (2, &json!("")));
         // A later state (the session went back, another window asked) does not put an old draft over the box.
         ui.draft.set("new words".into());
         take(ui, &json!({"type": "state", "view_state": {"draft": "half a thought"}}), &send);

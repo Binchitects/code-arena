@@ -102,6 +102,8 @@ pub trait Face: Send + Sync {
     }
     /// The turn that began then led to no question after all: a person who is away is told that the run is over.
     fn unasked(&self, _since: Instant) {}
+    /// The watch ended by itself (not by the person's stop, nor by the session being left): nothing to offer again.
+    fn over(&self) {}
 }
 
 /// How the turn that was to fix it ended.
@@ -833,7 +835,7 @@ impl Desk {
             }
             st.id
         };
-        self.end(id, said);
+        self.close(id, said, false);
         true
     }
 
@@ -845,8 +847,13 @@ impl Desk {
         }
     }
 
-    /// Its last words, when it is still the one.
+    /// It ends by itself.
     fn end(&self, id: u64, said: &str) {
+        self.close(id, said, true);
+    }
+
+    /// Its last words, when it is still the one.
+    fn close(&self, id: u64, said: &str, by_itself: bool) {
         let mut st = self.held();
         if st.id != id || matches!(st.at, At::Idle) {
             return;
@@ -856,6 +863,9 @@ impl Desk {
         v["said"] = json!(said);
         let Some(on) = st.on.take() else { return };
         drop(st);
+        if by_itself {
+            on.face.over();
+        }
         on.face.shows(v);
         on.face.say(said);
         // Last: this may be said from within it.

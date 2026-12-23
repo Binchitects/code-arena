@@ -20,6 +20,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde_json::{Map, Value, json};
 
 use crate::ide_ext::{Sent, Shared, kind, send};
+use crate::session::left;
 
 /// One message waiting.
 #[derive(Debug, Clone, PartialEq)]
@@ -77,6 +78,11 @@ impl Queue {
         fields.remove("id");
         l.waiting.push(Waiting { id, shown: sent.shown.clone(), model: sent.model.clone(), later, fields });
         id
+    }
+
+    /// The words of all that waits, as the model is to read them.
+    fn words(&self) -> Vec<String> {
+        self.list().waiting.iter().map(|w| w.model.clone()).collect()
     }
 
     /// What still waits, as the faces are told it.
@@ -149,10 +155,20 @@ impl Queue {
     }
 }
 
+/// What waits is kept with the session, so that what the program ends before reading is offered again
+/// (`session::left`): the words only, not their pictures.
+fn keep(sh: &Shared) {
+    let words = sh.kept.of::<Queue>().words();
+    if let Ok(s) = sh.store.lock() {
+        left::keep_queued(&s, &sh.session, &words);
+    }
+}
+
 /// A message sent while a turn runs, waiting: numbered (its `queued` says the number) and, unless it waits for
 /// the turn's end, put in the inbox.
 pub fn wait(sh: &Shared, sent: &mut Sent, later: bool) {
     let id = sh.kept.of::<Queue>().wait(&sh.inbox, sent, later);
+    keep(sh);
     sent.fields.insert("id".into(), json!(id));
 }
 
@@ -165,20 +181,27 @@ pub fn turn_begins(sh: &Shared, q: usize) {
 pub fn read(sh: &Shared, notice: &str) -> Option<u64> {
     let model = notice.strip_prefix("› ")?.strip_suffix("(sent while it worked)")?.trim_end();
     let (w, q) = sh.kept.of::<Queue>().read(model)?;
+    keep(sh);
     send(&sh.out, json!({"type": "took_in", "id": w.id, "q": q, "text": w.shown}));
     Some(w.id)
 }
 
 /// The messages the turn did not read, now said again as a turn of their own: their numbers.
 pub fn unread(sh: &Shared) -> Vec<u64> {
-    sh.kept.of::<Queue>().unread()
+    let ids = sh.kept.of::<Queue>().unread();
+    keep(sh);
+    ids
 }
 
 /// A message that waited whole for the turn's end and is now sent: its words as they are now, or none when the
 /// person took it back. One that was not numbered here is sent as it is.
 pub fn due(sh: &Shared, m: &Value) -> Option<String> {
     match m["queued"].as_u64() {
-        Some(id) => sh.kept.of::<Queue>().due(id),
+        Some(id) => {
+            let words = sh.kept.of::<Queue>().due(id);
+            keep(sh);
+            words
+        }
         None => Some(m["text"].as_str().unwrap_or("").to_string()),
     }
 }
@@ -209,12 +232,14 @@ pub fn asked(sh: &Shared, m: &Value) -> bool {
         "queue_cancel" => queue.change(&sh.inbox, id, None),
         "queue_clear" => {
             queue.clear(&sh.inbox);
+            keep(sh);
             said(sh, None);
             return true;
         }
         _ => return false,
     };
     if changed {
+        keep(sh);
         said(sh, Some(id));
     } else {
         send(&sh.out, json!({"type": "queue_error", "id": m["id"]}));

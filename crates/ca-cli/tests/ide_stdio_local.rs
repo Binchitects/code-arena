@@ -371,3 +371,30 @@ async fn a_typed_skill_with_context_fork_begins_the_turn_with_its_sub_agent() {
     driver.say(json!({"type": "quit"}));
     driver.until(|v| v["type"] == "bye");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_typed_and_not_sent_is_given_back_to_the_next_driver_of_the_session() {
+    let gw = gateway().await;
+    let (home, folder) = home_and_folder();
+    let session = {
+        let mut driver = start(home.path(), folder.path(), &gw.uri(), &[]);
+        let state = driver.begun();
+        driver.say(json!({"type": "keep_draft", "text": "a long ask, half"}));
+        // Asked again, the state comes after the words are with the session.
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(std::time::Instant::now() < end, "the draft was never said: {}", driver.said());
+            driver.say(json!({"type": "state"}));
+            driver.until(|v| v["type"] == "tasks");
+            driver.say(json!({"type": "state"}));
+            if driver.until(|v| v["type"] == "draft" || v["type"] == "tasks")["type"] == "draft" {
+                break;
+            }
+        }
+        // Dropped: the process is killed, as by a machine that goes down.
+        state["session"].as_str().expect("its session").to_string()
+    };
+    let mut driver = start(home.path(), folder.path(), &gw.uri(), &["--resume", &session]);
+    driver.begun();
+    assert_eq!(driver.until(|v| v["type"] == "draft")["text"], "a long ask, half");
+}

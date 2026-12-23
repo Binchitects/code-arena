@@ -26,6 +26,7 @@ import {
   setLegacyChats,
   lastOfTurn,
   send,
+  listen,
   session,
   setCommandsOpen,
   setDetail,
@@ -54,6 +55,7 @@ import { PullRequestWatch } from "./pr-watch-view";
 import { QuestionItem } from "./question-view";
 import { PictureButton, PictureChips, SentFiles, attached, attaching, picturesInto, putBack, sendWithPictures } from "./attach-view";
 import { ModelMenu } from "./model-menu-view";
+import { draftKeeper } from "./draft.ts";
 import { LiveLine, MetricsButton, MetricsPanel } from "./metrics-view";
 import { metrics } from "./metrics";
 import { SchedulesButton } from "./schedules-view";
@@ -69,6 +71,15 @@ const MODES = ["ask", "auto-edit", "plan", "yolo"];
 
 /** What the box holds: Edit puts a question back in it. */
 const [draft, setDraft] = createSignal("");
+
+// Kept by the program for the session, and back in an empty box after a reload or a power cut.
+const drafts = draftKeeper((text) => send({ type: "keep_draft", text }));
+listen((m) => {
+  if (m.type !== "draft" || draft()) return;
+  drafts.restored(String(m.text));
+  setDraft(String(m.text));
+});
+createRoot(() => createEffect(() => drafts.changed(draft())));
 
 /** Now, moved on once a second while a turn runs (nothing ticks otherwise): what its time is counted to. */
 const [now, setNow] = createSignal(Date.now());

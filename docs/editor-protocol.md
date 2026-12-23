@@ -256,6 +256,9 @@ The page (`web/src`, in the browser and inside the extension's webview) handles 
 - `tasks{interrupted: true}` (left out otherwise): the session's last turn was cut off because Code Arena ended during
   it. `turn_continue` goes on with it, between turns; it is answered by the turn that begins, or by
   `turn_continue{error}`. `turn_continue_dismiss` sets the offer aside while the session is open here. Nothing goes on unasked.
+- `keep_draft{text}`: what is typed and not sent (empty: nothing), kept for the session; answered by nothing. After
+  `state`, a face that asked is sent `draft{text}` when there is one, and a `notice` for each thing left from before
+  Code Arena ended (queued messages, loops, a watch, background commands).
 - `library{key?}` fills the `/` menu: the chat's own commands, then commands, then skills, each name once.
 - `older{before_turn}`: sent with the `first_turn` the page holds when the person scrolls to the top or presses Show
   earlier messages; the reply is taken only if its `before_turn` is still the page's first turn. `state{earlier,

@@ -768,6 +768,7 @@ macro_rules! listed {
             ide_format,
             ide_git,
             ide_continue,
+            ide_left,
             ide_goal,
             ide_harness,
             ide_import,

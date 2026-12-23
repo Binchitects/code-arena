@@ -17,7 +17,7 @@ use ca_agent::task::Crew;
 use ca_tools::{Context, Output, Tool};
 
 use crate::schedules::{interval, interval_words};
-use crate::session::{Notices, Prepared};
+use crate::session::{Notices, Prepared, left};
 
 pub struct Loop {
     pub id: u32,
@@ -78,6 +78,14 @@ pub fn plan_refuses(session: Mode, edits: bool, what: &str) -> Result<(), String
 pub fn command(rest: &str, p: &mut Prepared, asking: Option<Asking>) -> String {
     let words: Vec<&str> = rest.split_whitespace().collect();
     match words.as_slice() {
+        // Those that ended with the session before (`session::left`).
+        ["again"] => again(p, asking),
+        ["forget"] => {
+            if let Ok(s) = p.store.lock() {
+                left::forget(&s, &p.session, left::LOOPS);
+            }
+            "Dropped.".into()
+        }
         [] => {
             if p.loops.is_empty() {
                 return "No loops. /loop 30m PROMPT runs PROMPT every 30 minutes while this session is open.".into();
@@ -148,13 +156,46 @@ pub fn add(p: &mut Prepared, secs: u64, prompt: String, edits: bool, asking: Opt
         asking,
     };
     p.loops.push(begin(s, id, secs, prompt, edits));
+    keep(p);
     Ok(id)
+}
+
+/// The loops of the session, kept with it, so that one the program ends with is offered again.
+fn keep(p: &Prepared) {
+    let all: Vec<left::Loop> =
+        p.loops.iter().map(|l| left::Loop { every: l.every, prompt: l.prompt.clone(), edits: l.edits }).collect();
+    if let Ok(s) = p.store.lock() {
+        left::keep(&s, &p.session, left::LOOPS, &all);
+    }
+}
+
+/// `/loop again`: the loops left are started. One the session's mode refuses now stays offered.
+fn again(p: &mut Prepared, asking: Option<Asking>) -> String {
+    let had: Vec<left::Loop> = p.store.lock().map(|s| left::left(&s, &p.session, left::LOOPS)).unwrap_or_default();
+    if had.is_empty() {
+        return "No loop is left from before.".into();
+    }
+    let (mut said, mut still) = (Vec::new(), Vec::new());
+    for l in had {
+        match add(p, l.every.max(60), l.prompt.clone(), l.edits, asking.clone()) {
+            Ok(id) => said.push(format!("Loop {id}: every {}: {}.", interval_words(l.every), l.prompt)),
+            Err(e) => {
+                said.push(e);
+                still.push(l);
+            }
+        }
+    }
+    if let Ok(s) = p.store.lock() {
+        left::keep(&s, &p.session, &format!("{}_left", left::LOOPS), &still);
+    }
+    said.join("\n")
 }
 
 /// Loop `id` stopped; false when there is none of that number.
 pub fn stop(p: &mut Prepared, id: u32) -> bool {
     let had = p.loops.len();
     p.loops.retain(|l| l.id != id);
+    keep(p);
     p.loops.len() != had
 }
 
