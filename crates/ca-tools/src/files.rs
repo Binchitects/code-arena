@@ -474,6 +474,9 @@ impl Tool for WriteFile {
             (Ok(p), Ok(c)) => (p.to_string(), c.to_string()),
             (Err(o), _) | (_, Err(o)) => return o,
         };
+        if let Some(why) = crate::secrets::edit_refused("write_file", &args, ctx) {
+            return Output::error(why);
+        }
         let real = match ctx.workspace.resolve(&shown) {
             Ok(p) => p,
             Err(e) => return Output::error(e.to_string()),
@@ -661,6 +664,9 @@ impl Tool for EditFile {
             Ok(p) => p,
             Err(o) => return o,
         };
+        if let Some(why) = crate::secrets::edit_refused("edit_file", &args, ctx) {
+            return Output::error(why);
+        }
         let all = arg_bool(&args, "replace_all");
         if all && listed {
             return Output::error("replace_all goes with old_string, not with edits");

@@ -18,6 +18,7 @@ pub mod root;
 pub mod rules;
 pub mod sandbox;
 mod search;
+pub mod secrets;
 mod shell;
 pub mod stamps;
 mod syntax;
@@ -175,6 +176,8 @@ pub struct Context {
     /// What reads a page the person names in a message (`@https://…`); `None` where the web is not read
     /// (`tools.webFetch` off, a benchmark's run).
     pub pages: Option<web::Reader>,
+    /// Whether secrets in what its calls give are hidden, and which files the person was told hold one.
+    pub secrets: Arc<secrets::Secrets>,
 }
 
 /// What shows a call's progress: given the call's id, so much done, of how much when known, and its words.
@@ -224,6 +227,7 @@ impl Context {
             reads: Arc::default(),
             rules: Arc::default(),
             pages: None,
+            secrets: Arc::default(),
         }
     }
 }

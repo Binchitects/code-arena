@@ -299,6 +299,7 @@ impl Grep {
                 let room = if mode == Shape::Lines { limit - shown_matches } else { usize::MAX };
                 let shown_path = hit.shown.clone();
                 let mut sink = Collect {
+                    secrets: &ctx2.secrets,
                     hit: &mut hit,
                     keep: mode == Shape::Lines,
                     gaps: context > 0,
@@ -431,6 +432,8 @@ impl Grep {
 }
 
 struct Collect<'a> {
+    /// Hides a line's secrets before it is cut or counted by its shape.
+    secrets: &'a crate::secrets::Secrets,
     hit: &'a mut Hit,
     /// Lines are kept (the files and count modes keep none).
     keep: bool,
@@ -458,6 +461,8 @@ impl Collect<'_> {
         let text = String::from_utf8_lossy(bytes);
         let text = text.trim_end_matches(['\n', '\r']);
         let text: String = if text.chars().count() > 300 {
+            // A little past what is shown, so that a token the cut goes through is still known for one.
+            let text = self.secrets.hide_cut(text.chars().take(300 + 4096).collect());
             text.chars().take(300).chain("…".chars()).collect()
         } else {
             text.to_string()
@@ -476,7 +481,7 @@ impl Sink for Collect<'_> {
         self.hit.count += 1;
         if let Some(k) = self.kinds.as_deref_mut() {
             let text = String::from_utf8_lossy(&m.bytes()[..m.bytes().len().min(4096)]);
-            let s = crate::outline::shape(&text);
+            let s = crate::outline::shape(&self.secrets.hide(text.into_owned()));
             if let Some(c) = k.counts.get_mut(&s) {
                 c.0 += 1;
             } else if k.counts.len() < MOST_SHAPES {
@@ -564,6 +569,21 @@ mod tests {
         assert_eq!(o.text, "a.txt\n 2: x = a.b");
         let o = Grep.run(json!({"pattern": "foo("}), &ctx).await;
         assert!(o.is_error && o.text.ends_with("(set literal: true to search the text as it is)"), "{}", o.text);
+    }
+
+    #[tokio::test]
+    async fn a_secret_where_a_long_line_is_cut_is_hidden_and_so_is_one_in_a_lines_shape() {
+        let (d, ctx) = crate::testing::context();
+        let token = ["ghp", "_", "R7tQ2mZx9KpL4vNc8WsB1dYf6HgJ3uTa5EoI"].concat();
+        let long = format!("find {} {token} {}\n", "a".repeat(275), "b".repeat(400));
+        std::fs::write(d.path().join("log.txt"), format!("{long}find {token}\n")).expect("write");
+        // A line that is not cut is hidden with the whole result, by the turn.
+        let o = Grep.run(json!({"pattern": "find a"}), &ctx).await;
+        assert!(o.text.contains("[secret hidden: Git") && !o.text.contains("ghp_"), "{}", o.text);
+        let o = Grep.run(json!({"pattern": "find ghp", "output": "shapes"}), &ctx).await;
+        assert!(o.text.contains("[secret hidden: GitHub token]") && !o.text.contains("ghp_"), "{}", o.text);
+        ctx.secrets.set(false);
+        assert!(Grep.run(json!({"pattern": "find"}), &ctx).await.text.contains(&token));
     }
 
     #[tokio::test]
