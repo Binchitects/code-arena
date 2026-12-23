@@ -297,9 +297,11 @@ async fn found_in(
     if let Some(b) = before
         && b.len() <= BIGGEST
     {
-        // Both looks share the limit; where the second did not fit, the problems are told all the same.
+        // Both looks share the limit. Where the second did not fit, whether the file was broken before is not known:
+        // nothing is said, as the edit may be blamed for what it did not do.
         let left = until.saturating_duration_since(tokio::time::Instant::now());
-        if !check(kind, b, programs, &place, left).await.is_empty() {
+        let was = check(kind, b, programs, &place, left).await;
+        if !was.is_empty() || tokio::time::Instant::now() >= until {
             return None;
         }
     }
@@ -408,6 +410,14 @@ mod tests {
         assert_eq!(said, None);
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         assert_eq!(problems_with(Path::new("a.js"), "a.js", "const a = ;", None, programs, LIMIT).await, None);
+        // The look at the text before did not fit: the edit is not blamed.
+        let late = d.path().join("late");
+        std::fs::write(&late, "#!/bin/sh\nif grep -q was; then sleep 30; fi\necho 'line 1: bad'\n").expect("write");
+        std::fs::set_permissions(&late, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let programs = Programs { python: leak(late.display().to_string()), ..programs };
+        let of = |before| problems_with(Path::new("a.py"), "a.py", "now", before, programs, LIMIT);
+        assert!(of(None).await.is_some());
+        assert_eq!(of(Some("was")).await, None);
     }
 
     #[test]

@@ -973,6 +973,7 @@ pub fn code_elevates(code: &str) -> bool {
 pub fn elevated(tool: &str, subject: &str) -> bool {
     match tool {
         "run_shell" => elevates(waits(subject).2),
+        crate::debugger::NAME => elevates(subject),
         // A goal's check: run by itself after every turn once written down, so asked about as it is written.
         "goal_check" => elevates(subject),
         crate::code_mode::RUN_CODE => code_elevates(crate::code_mode::code_of(subject)),
@@ -1627,12 +1628,17 @@ impl Policy {
             ));
         }
         let reach = OnceCell::new();
+        // A command run under the debugger is a command: what refuses it to the shell refuses it there.
+        let refuses = |r: &Rule| {
+            r.matches(tool, subject, &reach)
+                || (tool == crate::debugger::NAME && r.matches("run_shell", subject, &reach))
+        };
         if let Some((rules, why)) = self.not_now.as_deref()
-            && rules.iter().any(|r| r.matches(tool, subject, &reach))
+            && rules.iter().any(|r| refuses(r))
         {
             return Decision::Refuse(why.to_string());
         }
-        if let Some(r) = self.rules.deny.iter().find(|r| r.matches(tool, subject, &reach)) {
+        if let Some(r) = self.rules.deny.iter().find(|r| refuses(r)) {
             let shown = match &r.pattern {
                 Some(p) => format!("{}({p})", r.tool),
                 None => r.tool.clone(),
@@ -1739,6 +1745,8 @@ impl Policy {
     fn always_key(&self, tool: &str, kind: Kind, subject: &str) -> Option<String> {
         match (tool, kind) {
             ("stop_command", _) => None,
+            // The question is about this one command: an "always" for the tool would let any other run.
+            (crate::debugger::NAME, _) => None,
             // Root is asked about every time.
             _ if elevated(tool, subject) => None,
             // For this file alone.
@@ -1784,6 +1792,20 @@ fn first_words(subject: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_command_under_the_debugger_is_held_to_the_shells_rules_and_asked_about_each_time() {
+        let rules = Rules::from_setting(&json!({"deny": ["run_shell(./danger*)"]}));
+        let p = |mode| Policy::new(mode, rules.clone());
+        let ask = |p: &Policy, c: &str| p.decide("debug_test", Kind::Shell, c);
+        assert!(matches!(ask(&p(Mode::Yolo), "./danger --all"), Decision::Refuse(_)));
+        assert_eq!(ask(&p(Mode::Yolo), "pytest a.py"), Decision::Run);
+        assert_eq!(ask(&p(Mode::Yolo), "sudo ./x"), Decision::Ask, "as root it asks in every mode");
+        let one = p(Mode::Ask);
+        assert_eq!(one.always_text("debug_test", Kind::Shell, "pytest a.py"), None);
+        one.remember("debug_test", Kind::Shell, "pytest a.py");
+        assert_eq!(ask(&one, "./other"), Decision::Ask);
+    }
 
     #[test]
     fn a_file_that_may_hold_secrets_is_read_only_with_the_persons_word() {

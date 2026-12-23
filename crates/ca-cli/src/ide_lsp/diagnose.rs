@@ -31,6 +31,10 @@ const BEFORE: Duration = Duration::from_millis(700);
 /// again.
 const OTHERS: Duration = Duration::from_millis(400);
 
+/// How long a server that found nothing wrong in a text of before may take to say more: some publish what they find in
+/// two parts, an empty one first, and the second would be taken for what the edit did.
+const SETTLE: Duration = Duration::from_millis(300);
+
 /// The most lines given.
 const MOST_LINES: usize = 10;
 
@@ -75,13 +79,23 @@ async fn text_of(full: &Path) -> Option<String> {
     if !meta.is_file() || meta.len() > MOST_TEXT {
         return None;
     }
-    String::from_utf8(tokio::fs::read(full).await.ok()?).ok()
+    super::relay::text_from(tokio::fs::read(full).await.ok()?)
 }
 
 /// The errors (severity 1; one without a severity is none) among what a server published for a file.
 fn errors(file: &Path, items: &[Value]) -> Vec<Problem> {
     let told: Vec<Value> = items.iter().filter(|d| d["severity"].as_i64() == Some(1)).cloned().collect();
     super::agent::problems(file, &told).into_iter().filter(|p| p.severity == Severity::Error).collect()
+}
+
+/// What a server publishes for a text of before the edit, waited for until `until`.
+async fn before(watch: &Watch, key: &str, told: &Told, until: Instant) -> Option<Vec<Value>> {
+    let (seq, items) = watch.published(key, told, until).await?;
+    if !items.is_empty() {
+        return Some(items);
+    }
+    let more = watch.published(key, &Told { seq, ..*told }, until.min(Instant::now() + SETTLE)).await;
+    Some(more.map_or(items, |(_, more)| more))
 }
 
 /// Another file that is looked at with the one that was written.
@@ -110,7 +124,7 @@ impl Lsp {
             None => Some(vec![]),
             Some(b) if window || watch.has(&key, b) => watch.last_published(&key),
             Some(b) => match watch.tell(&key, &lang, b, None) {
-                Some(told) => watch.published(&key, &told, half).await.map(|(_, items)| items),
+                Some(told) => before(&watch, &key, &told, half).await,
                 None => watch.last_published(&key),
             },
         };
@@ -118,6 +132,10 @@ impl Lsp {
         let mark = watch.mark();
         let told = watch.agent_wrote(&key, &lang, &text)?;
         let (_, items) = watch.published(&key, &told, until).await?;
+        if was.is_none() && change.before.is_some() && !window && !watch.versioned(&key) {
+            // The text before was not answered for in time, and this does not say which of the two it is of.
+            return None;
+        }
         let now = Errors { now: errors(&full, &items), was: was.map(|w| errors(&full, &w)) };
         let last = until.min(Instant::now() + OTHERS);
         let anew = Told { seq: mark, version: None, fresh: true };
@@ -147,7 +165,7 @@ impl Lsp {
         let mut out = Vec::new();
         for (file, key, told) in asked {
             let was = match told {
-                Some(t) => watch.published(&key, &t, until).await.map(|(_, items)| items),
+                Some(t) => before(watch, &key, &t, until).await,
                 None => watch.last_published(&key),
             };
             let was = was.map(|w| errors(&file, &w));

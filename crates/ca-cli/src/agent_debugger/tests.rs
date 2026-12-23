@@ -159,7 +159,10 @@ async fn a_debugger_that_dies_or_refuses_says_so_and_nothing_is_left() {
     let (p, _) = w.start("one\ntwo\ndie\n", &[1]).await.expect("started");
     let end = p.go(Move::Continue).await.expect("ended");
     assert!(end.starts_with("The program ended") && end.contains("the debugger was cut short"), "{end}");
+    // The end of the process right after a call waits for the end of its program.
+    let ending = ENDING.lock().expect("lock").len();
     drop(p);
+    assert!(ENDING.lock().expect("lock").len() >= ending.min(1), "kept, to be waited for");
     w.all_gone().await;
     let ask = Ask { command: "python gone.py".into(), stop_at: vec![(w.root.join("a.py"), 1)], show: vec![] };
     let why = w.here.start(&ask, &w.ctx).await.map(|(_, s)| s).expect_err("refused");

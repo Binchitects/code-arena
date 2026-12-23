@@ -312,7 +312,7 @@ impl Drop for TakenBack<'_> {
 /// What a question's title says after its question: why it asks ("You said \"always\" to this before …"), or what to
 /// mind ("It runs outside the sandbox.").
 fn why_asked(title: &str) -> Option<&str> {
-    title.rsplit_once("? ").map(|(_, why)| why.trim()).filter(|why| !why.is_empty())
+    title.split_once("? ").map(|(_, why)| why.trim()).filter(|why| !why.is_empty())
 }
 
 /// A question's subject as the chat shows it. Whole up to 300 characters; past that each line is cut on its own at 300,
@@ -2577,6 +2577,9 @@ mod tests {
         assert_eq!(why_asked("Run this command?"), None);
         let again = "Run this command? You said \"always\" to this before text from outside came into the session.";
         assert!(why_asked(again).is_some_and(|w| w.starts_with("You said \"always\"") && w.ends_with("session.")));
+        // Every file of a change is shown, whatever one is called.
+        let files = "Allow code_change to change these files? It changes 2 files:\na.rs (1 change),\nb? c.rs (1 change)";
+        assert_eq!(why_asked(files), files.split_once("? ").map(|(_, w)| w));
     }
 
     #[tokio::test]

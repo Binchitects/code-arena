@@ -292,6 +292,12 @@ fn pieces_are_put_in_by_utf_16_units_and_overlapping_ones_are_refused() {
     assert!(replaced(t, &[piece(0, 2, 3, "")], None).is_err(), "between the halves of a character");
     assert!(replaced(t, &[piece(0, 0, 3, ""), piece(0, 1, 4, "")], None).expect_err("overlap").contains("overlap"));
     assert!(replaced(t, &[piece(9, 0, 0, "")], None).is_err());
+    // Off by one, as of a server that counts a mark at the file's start: the name is near, and is not cut.
+    assert!(replaced("go fast", &[piece(0, 1, 3, "run")], Some("go")).expect_err("cut").contains("another version"));
+    assert!(replaced("go fast", &[piece(0, 0, 1, "run")], Some("go")).is_err());
+    // A field written short is given its name before it, and one written long loses it.
+    assert_eq!(replaced("C { go }", &[piece(0, 4, 4, "run: ")], Some("go")).as_deref(), Ok("C { run: go }"));
+    assert_eq!(replaced("C { run: go }", &[piece(0, 4, 9, "")], Some("go")).as_deref(), Ok("C { go }"));
     assert_eq!(words_on("go(go, goat, ago) go", "go"), [0, 3, 18]);
     assert_eq!(words_on("égo go", "go"), [5]);
     assert!(is_name("naïve_2") && !is_name("2a") && !is_name("a b") && !is_name(""));

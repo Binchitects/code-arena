@@ -213,9 +213,18 @@ fn at(text: &str, (line, units): (usize, usize)) -> Option<usize> {
     Some(start + content.len())
 }
 
+/// Whether a character is part of a name.
+fn part(c: &char) -> bool {
+    c.is_alphanumeric() || *c == '_' || *c == '$'
+}
+
+/// Whether a place is within a name: one cut there is not the name that is being renamed.
+fn within_a_word(text: &str, at: usize) -> bool {
+    text[..at].chars().next_back().is_some_and(|c| part(&c)) && text[at..].chars().next().is_some_and(|c| part(&c))
+}
+
 /// The text around a range out to whole words.
 fn widened(text: &str, from: usize, to: usize) -> &str {
-    let part = |c: &char| c.is_alphanumeric() || *c == '_' || *c == '$';
     let from = from - text[..from].chars().rev().take_while(part).map(char::len_utf8).sum::<usize>();
     let to = to + text[to..].chars().take_while(part).map(char::len_utf8).sum::<usize>();
     &text[from..to]
@@ -231,7 +240,10 @@ fn replaced(text: &str, pieces: &[Piece], word: Option<&str>) -> Result<String, 
         if from > to {
             return Err("the server's edit ends before it begins".into());
         }
-        if word.is_some_and(|w| !widened(text, from, to).contains(w)) {
+        // A place that cuts a name is one of another text too: a server that counts from another start is off by a
+        // letter, and the name is still near.
+        let cuts = || within_a_word(text, from) || within_a_word(text, to);
+        if word.is_some_and(|w| !widened(text, from, to).contains(w) || cuts()) {
             return Err(other.into());
         }
         all.push((from, to, p.new.as_str()));

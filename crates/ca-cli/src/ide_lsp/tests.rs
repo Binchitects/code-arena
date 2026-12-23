@@ -277,6 +277,9 @@ mod diagnostics {
 
     use super::super::diagnose::{self, Lsp};
     use super::super::relay::Watch;
+    #[cfg(unix)]
+    use ca_tools::diagnostics::{Answer, Change};
+
     use super::super::uris::Uris;
     use super::*;
 
@@ -358,6 +361,44 @@ mod diagnostics {
         assert_eq!(other.after_write(&root.join("a.py")).await, None);
         assert!(t.elapsed() < Duration::from_millis(100));
         assert!(sent.try_recv().is_err(), "a server of another language is told nothing");
+    }
+
+    /// The errors of before and after an edit from "old" to "new", the server playing `after_open` once it is told of the
+    /// text before, and `after_change` once it is told of the text after.
+    #[cfg(unix)]
+    async fn an_edit(after_open: &[(Option<i64>, &[&str])], after_change: &[(Option<i64>, &[&str])]) -> Answer {
+        let d = tempfile::tempdir().expect("temp");
+        let root = std::fs::canonicalize(d.path()).expect("real");
+        let file = root.join("a.rs");
+        std::fs::write(&file, "new").expect("write");
+        let (servers, watch, sent) = fake(&root);
+        let lsp = Lsp::new(servers, root.clone()).waiting(Duration::from_secs(3));
+        let asked = tokio::spawn(async move { lsp.checked(&file, &Change { before: Some("old"), users: &[] }).await });
+        let uri = uri_of(&root, "a.rs");
+        for (method, said) in [("textDocument/didOpen", after_open), ("textDocument/didChange", after_change)] {
+            assert_eq!(got(&sent)["method"], method);
+            for (version, errors) in said {
+                let items = errors.iter().map(|e| error(0, 0, e)).collect();
+                watch.server_said(&publish(&uri, *version, items));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        asked.await.expect("joined")
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_is_said_of_the_text_before_is_not_taken_for_what_the_edit_did() {
+        // An empty list first, then what is wrong: both are of the text before.
+        let Answer::Checked { file, .. } = an_edit(&[(None, &[]), (None, &["old"])], &[(None, &["old"])]).await else {
+            panic!("no answer")
+        };
+        assert_eq!(file.was.expect("known")[0].message, "old");
+        // Nothing in time for the text before, then one that does not say of which it is: no answer.
+        assert_eq!(an_edit(&[], &[(None, &["old"])]).await, Answer::Silent);
+        // One that says it is of the new text is.
+        let Answer::Checked { file, .. } = an_edit(&[], &[(Some(2), &["new"])]).await else { panic!("no answer") };
+        assert_eq!((file.was, file.now[0].message.as_str()), (None, "new"));
     }
 
     // Not yet run on Windows: the fake server sees no didOpen there (open problem, docs/PROGRESS.md).

@@ -864,6 +864,8 @@ pub struct Watch {
     gone: AtomicBool,
     /// When it was started.
     pub born: Instant,
+    /// The same by the clock files are dated with.
+    born_at: std::time::SystemTime,
     state: Mutex<WatchState>,
     news: tokio::sync::Notify,
     /// The agent's requests of the server.
@@ -880,6 +882,8 @@ struct WatchState {
     /// The documents the driver opened, oldest first.
     owned: VecDeque<Owned>,
     published: HashMap<String, Published>,
+    /// The files the server was told changed on disk, as they were then.
+    looked: HashMap<String, Stamp>,
 }
 
 /// A document the window has open.
@@ -912,6 +916,16 @@ fn print_of(text: &str) -> u64 {
 
 /// A file's length and time of change: whether it is still as it was read.
 pub type Stamp = (u64, std::time::SystemTime);
+
+/// A file's bytes as the text a server is told: without the mark some files begin with, which is no part of the text
+/// (`ca_tools::text::decode` leaves it out too, so that places on the first line are the same for both).
+pub fn text_from(bytes: Vec<u8>) -> Option<String> {
+    let mut text = String::from_utf8(bytes).ok()?;
+    if text.starts_with('\u{feff}') {
+        text.drain(..'\u{feff}'.len_utf8());
+    }
+    Some(text)
+}
 
 /// What the server knows of a file it was told of: what is published after `seq`, of `version` or a later one, is of
 /// this text.
@@ -951,6 +965,7 @@ impl Watch {
             ready,
             gone: AtomicBool::new(false),
             born: Instant::now(),
+            born_at: std::time::SystemTime::now(),
             state: Mutex::default(),
             news: tokio::sync::Notify::new(),
         }
@@ -1072,7 +1087,37 @@ impl Watch {
             .filter_map(|(f, kind)| Some(json!({"uri": self.uris.server_uri(&self.key(f)?), "type": kind})))
             .collect();
         let params = json!({"changes": changes});
+        {
+            let mut st = self.state();
+            for (f, _) in files {
+                let Some(key) = self.key(f) else { continue };
+                match std::fs::metadata(f).ok().and_then(|m| Some((m.len(), m.modified().ok()?))) {
+                    Some(now) => st.looked.insert(key, now),
+                    None => st.looked.remove(&key),
+                };
+            }
+        }
         self.notify("workspace/didChangeWatchedFiles", params);
+    }
+
+    /// Of these files, those the server may know as they were and not as they are: it reads them from the disk itself,
+    /// and they changed since it was started and since it was last told of them.
+    pub fn stale(&self, files: &[PathBuf]) -> Vec<PathBuf> {
+        let old = |f: &&PathBuf| {
+            let Some(key) = self.key(f) else { return false };
+            let Some(now) = std::fs::metadata(f).ok().and_then(|m| Some((m.len(), m.modified().ok()?))) else {
+                return false;
+            };
+            let st = self.state();
+            let told = st.window.contains_key(&key) || st.owned.iter().any(|o| o.uri == key);
+            !told && now.1 > self.born_at && st.looked.get(&key) != Some(&now)
+        };
+        files.iter().filter(old).cloned().collect()
+    }
+
+    /// Whether what the server last published for a document says which version it is of.
+    pub fn versioned(&self, key: &str) -> bool {
+        self.state().published.get(key).is_some_and(|p| p.version.is_some())
     }
 
     /// A notification of the driver's own, after everything sent before it.

@@ -83,15 +83,16 @@ struct Chosen {
     settings: Map<String, Value>,
 }
 
-/// Every session's servers, for the end of the process.
-static ALL: Mutex<Vec<Weak<Own>>> = Mutex::new(Vec::new());
+/// Every session's servers, for the end of the process: those of a session that ended just now too, whose servers are
+/// still being stopped.
+static ALL: Mutex<Vec<Weak<Servers>>> = Mutex::new(Vec::new());
 
-/// Every server of every session stopped, and ended when this returns (3 seconds at most each session).
+/// Every server of every session stopped, and ended when this returns (4 seconds at most).
 pub fn kill_all() {
     let all: Vec<_> = ALL.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
-    for own in all.into_iter().filter_map(|w| w.upgrade()) {
-        own.servers.stop_all_ended("Code Arena is closing.");
-    }
+    let end = |s: Arc<Servers>| std::thread::spawn(move || s.stop_all_ended("Code Arena is closing."));
+    let ends: Vec<_> = all.into_iter().filter_map(|w| w.upgrade()).map(end).collect();
+    ends.into_iter().for_each(|t| drop(t.join()));
 }
 
 /// The memory free for a new program.
@@ -153,7 +154,7 @@ impl Own {
         });
         let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
         all.retain(|w| w.strong_count() > 0);
-        all.push(Arc::downgrade(&own));
+        all.push(Arc::downgrade(&own.servers));
         own
     }
 
@@ -219,6 +220,10 @@ impl Own {
         }
         {
             let mut chosen = self.chosen();
+            if chosen.contains_key(&id) {
+                // Asked for by two of its languages at once: the one that is starting serves both.
+                return Ok(());
+            }
             if chosen.len() >= MOST {
                 let data = |c: &Chosen| c.languages.iter().all(|l| DATA.contains(&l.as_str()));
                 let least = chosen.iter().find(|(_, c)| data(c)).map(|(id, _)| id.clone());

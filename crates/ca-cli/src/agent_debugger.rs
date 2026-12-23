@@ -43,12 +43,25 @@ const CLIENT: &str = "agent";
 /// Every program under the debugger, for the end of the process.
 static ALL: Mutex<Vec<Weak<Program>>> = Mutex::new(Vec::new());
 
+/// The ends under way: a call that is over does not wait for its program's, the end of the process does.
+static ENDING: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+
 /// Every program ended when this returns (some five seconds at most).
 pub fn kill_all() {
     let all: Vec<_> = ALL.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
     let ends: Vec<_> =
         all.into_iter().filter_map(|w| w.upgrade()).map(|p| std::thread::spawn(move || p.end_now())).collect();
-    ends.into_iter().for_each(|t| drop(t.join()));
+    let under_way = std::mem::take(&mut *ENDING.lock().unwrap_or_else(|e| e.into_inner()));
+    ends.into_iter().chain(under_way).for_each(|t| drop(t.join()));
+}
+
+/// [`end_all`] beside the caller, waited for by [`kill_all`].
+fn end_beside(p: &Program) {
+    let (sessions, id, pid) = (p.sessions.clone(), p.session.id.clone(), p.session.pid());
+    let below = p.below.clone();
+    let mut ending = ENDING.lock().unwrap_or_else(|e| e.into_inner());
+    ending.retain(|t| !t.is_finished());
+    ending.push(std::thread::spawn(move || end_all(&sessions, &id, pid, &below)));
 }
 
 /// The tool, where the setting asks for it and the window has room for its helper.
@@ -217,9 +230,7 @@ struct Program {
 
 impl Drop for Program {
     fn drop(&mut self) {
-        let (sessions, id, pid) = (self.sessions.clone(), self.session.id.clone(), self.session.pid());
-        let below = self.below.clone();
-        std::thread::spawn(move || end_all(&sessions, &id, pid, &below));
+        end_beside(self);
     }
 }
 
@@ -624,9 +635,7 @@ impl Debugging for Program {
     }
 
     fn end(&self) {
-        let (sessions, id, pid) = (self.sessions.clone(), self.session.id.clone(), self.session.pid());
-        let below = self.below.clone();
-        std::thread::spawn(move || end_all(&sessions, &id, pid, &below));
+        end_beside(self);
     }
 }
 

@@ -14,6 +14,7 @@ use crate::ide_lsp::relay::Asked;
 const SERVER: &str = r#"
 import json, os, sys, time
 how = open("how").read() if os.path.exists("how") else ""
+held = {f: open(f).read() for f in ("lib.x", "use.x") if os.path.exists(f)}
 open("started", "a").write("%d\n" % os.getpid())
 docs = {}
 def send(m):
@@ -52,11 +53,16 @@ while True:
         docs[d["uri"]] = (d["text"] if "text" in d else p["contentChanges"][0]["text"], d["version"])
         if "late" in how: time.sleep(4)
         for u in list(docs): look(u)
+    elif method == "workspace/didChangeWatchedFiles":
+        for c in p["changes"]:
+            f = c["uri"].rsplit("/", 1)[1]
+            if f in held: held[f] = open(f).read()
     elif method == "textDocument/didClose": docs.pop(p["textDocument"]["uri"], None)
     elif method == "textDocument/rename":
         uri = p["textDocument"]["uri"]; folder = uri.rsplit("/", 1)[0]; changes = []
         for f in ("lib.x", "use.x"):
-            text = open(f).read(); u = folder + "/" + f
+            # As it knows them: what it was told, else what it read at its start or when it was told to.
+            u = folder + "/" + f; text = docs[u][0] if u in docs else held[f]
             es = [{"range": rng(n, c, c + 3), "newText": p["newName"]} for n, c in places(text, "one")]
             changes.append({"textDocument": {"uri": u, "version": docs[u][1] if u in docs else None}, "edits": es})
         send({"id": m["id"], "result": {"documentChanges": changes}})
@@ -181,6 +187,76 @@ async fn a_rename_goes_through_the_server_to_the_files() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_rename_is_of_the_files_as_they_are_when_a_command_changed_them_and_makes_no_false_error() {
+    if !have_python() {
+        return;
+    }
+    let w = world("", true, &[], plenty);
+    std::fs::write(w.root.join("lib.x"), "\u{feff}one = def one\n").expect("write");
+    std::fs::write(w.root.join("use.x"), "one()\n").expect("write");
+    w.own.up(&w.root.join("lib.x")).await.expect("up");
+    // Later than the server's start on a disk that dates files coarsely too.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    std::fs::write(w.root.join("use.x"), "# a line more\none()\n").expect("write");
+    let tool = CodeChange::default();
+    let rename = async |from: &str, to: &str| {
+        let args = json!({"action": "rename", "symbol": from, "path": "lib.x", "line": 1, "to": to});
+        tool.touches(&args, &w.ctx).await.expect("files");
+        tool.run(args, &w.ctx).await
+    };
+    let o = rename("one", "oneself").await;
+    assert!(o.text.starts_with("Renamed one to oneself (fake): 2 changes in 2 files."), "{}", o.text);
+    let text = |f: &str| std::fs::read_to_string(w.root.join(f)).expect("read");
+    // The mark at the file's start moves no place on its line, and stays.
+    assert_eq!(text("lib.x"), "\u{feff}oneself = def one\n");
+    assert_eq!(text("use.x"), "# a line more\noneself()\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_open_in_the_server_is_told_again_once_a_change_wrote_it() {
+    if !have_python() {
+        return;
+    }
+    let w = world("", true, &[], plenty);
+    let (lib, user) = (w.root.join("lib.x"), w.root.join("use.x"));
+    std::fs::write(&lib, "def two\n").expect("write");
+    std::fs::write(&user, "one()\n").expect("write");
+    w.own.up(&lib).await.expect("up");
+    let look = async |f: &Path| w.own.checked(f, &Change { before: None, users: &[] }).await;
+    look(&lib).await;
+    std::fs::write(&lib, "def one\n").expect("write");
+    w.own.wrote(&[(lib.clone(), Wrote::Changed)]);
+    let Answer::Checked { file, .. } = look(&user).await else { panic!("no answer") };
+    assert!(file.now.is_empty(), "an error of the text lib.x had before: {file:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_languages_of_one_server_asked_about_at_once_start_it_once() {
+    if !have_python() {
+        return;
+    }
+    let mut w = world("", true, &[], plenty);
+    let command = json!(["python3", w.root.join("server.py").display().to_string()]);
+    let setting = json!({"fake": {"command": command, "languages": ["x", "y"]}});
+    let setup = Setup {
+        ask: Arc::new(move || Asked { setting: setting.clone(), off: vec![], trusted: true, sandbox: Ok(None) }),
+        ..w.own.setup.clone()
+    };
+    w.own = Own::new(setup, plenty);
+    // Both looked for before either is found.
+    for l in ["x", "y"] {
+        w.own.states().insert(l.into(), State::Starting);
+    }
+    w.own.start("x").expect("started");
+    w.own.start("y").expect("the same");
+    w.own.up(&w.root.join("a.x")).await.expect("up");
+    w.own.up(&w.root.join("a.y")).await.expect("up");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    w.own.up(&w.root.join("a.x")).await.expect("still up");
+    assert_eq!(started(&w.root).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_answer_too_late_and_a_server_that_ends_leave_the_edit_as_it_is() {
     if !have_python() {
         return;
@@ -248,6 +324,8 @@ async fn two_run_at_most_one_for_data_gives_way_and_all_end_with_the_session() {
     drop(ctx);
     let servers = own.servers.clone();
     drop(own);
+    // The end of the process right after still knows of them.
+    assert!(ALL.lock().expect("lock").iter().filter_map(Weak::upgrade).any(|s| Arc::ptr_eq(&s, &servers)));
     let until = Instant::now() + Duration::from_secs(10);
     while pids.iter().any(|p| alive(*p)) && Instant::now() < until {
         tokio::time::sleep(Duration::from_millis(20)).await;

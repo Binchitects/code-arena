@@ -277,7 +277,7 @@ async fn stamp(path: &Path) -> Option<Stamp> {
 }
 
 async fn read(path: &Path) -> Option<String> {
-    String::from_utf8(tokio::fs::read(path).await.ok()?).ok()
+    super::relay::text_from(tokio::fs::read(path).await.ok()?)
 }
 
 /// A file told to its server, with what is to be known of it.
@@ -430,6 +430,19 @@ impl At {
         }
     }
 
+    /// Files a change would edit that changed on disk since the server read them (a command, another program): it is told
+    /// of them, and the change is to be asked for again (true). Its places would be those of the older texts.
+    async fn looks_again(&self, files: impl Iterator<Item = &PathBuf>, until: Instant) -> bool {
+        let old = self.watch.stale(&files.cloned().collect::<Vec<_>>());
+        if old.is_empty() {
+            return false;
+        }
+        self.watch.files_changed(&old.into_iter().map(|f| (f, 2)).collect::<Vec<_>>());
+        tokio::time::sleep(AGAIN).await;
+        self.at_rest(until.min(Instant::now() + WAIT)).await;
+        true
+    }
+
     async fn change(&self, method: &str, params: &Value, until: Instant, wait: Duration) -> Result<Value, No> {
         loop {
             match self.watch.asking.ask(method, params, until).await {
@@ -530,7 +543,11 @@ impl Changer for Nav {
         if result.is_null() {
             return Err(No::Change(format!("{} cannot rename what stands at line {}", at.name, spot.line)));
         }
-        let edits = edits_of(&result, &at.watch).await.map_err(No::Change)?;
+        let mut edits = edits_of(&result, &at.watch).await.map_err(No::Change)?;
+        if at.looks_again(edits.files.iter().map(|(f, _)| f), until).await {
+            let result = at.change("textDocument/rename", &params, until, self.wait * 3).await?;
+            edits = edits_of(&result, &at.watch).await.map_err(No::Change)?;
+        }
         Ok(at.said(edits, Some(spot.line), None))
     }
 
@@ -548,13 +565,57 @@ impl Changer for Nav {
         let (old, new) = (at.watch.server_uri(&at.key), at.watch.server_uri(&new));
         let params = json!({"files": [{"oldUri": old, "newUri": new}]});
         let result = at.change("workspace/willRenameFiles", &params, until, self.wait * 3).await?;
-        let edits = edits_of(&result, &at.watch).await.map_err(No::Change)?;
+        let mut edits = edits_of(&result, &at.watch).await.map_err(No::Change)?;
+        if at.looks_again(edits.files.iter().map(|(f, _)| f), until).await {
+            let result = at.change("workspace/willRenameFiles", &params, until, self.wait * 3).await?;
+            edits = edits_of(&result, &at.watch).await.map_err(No::Change)?;
+        }
         Ok(at.said(edits, None, None))
     }
 
     async fn fixes(&self, file: &Path, line: usize) -> Result<Said<Vec<Fix>>, No> {
         let at = self.at(file).map_err(No::Server)?;
         let until = Instant::now() + self.wait * 3;
+        let mut fixes = self.fixes_of(&at, file, line, until).await?;
+        let files: Vec<PathBuf> =
+            fixes.iter().flat_map(|f| f.edits.iter()).flat_map(|e| e.files.iter().map(|(f, _)| f.clone())).collect();
+        if at.looks_again(files.iter(), until).await {
+            fixes = self.fixes_of(&at, file, line, until).await?;
+        }
+        Ok(at.said(fixes, Some(line), None))
+    }
+
+    fn wrote(&self, files: &[(PathBuf, Wrote)]) {
+        let of = |w: Wrote| match w {
+            Wrote::Made => 1,
+            Wrote::Changed => 2,
+            Wrote::Gone => 3,
+        };
+        let changes: Vec<(PathBuf, u8)> = files.iter().map(|(f, w)| (f.clone(), of(*w))).collect();
+        for watch in self.servers.watches().into_iter().filter(|w| w.ready()) {
+            for (f, w) in files {
+                let Some(key) = watch.key(f) else { continue };
+                match w {
+                    Wrote::Gone => watch.forget(&key),
+                    // One the driver has open there is known by the text it was told, not the disk's: without the new
+                    // one, the next look at another file would find errors that are not there.
+                    _ if watch.owned().iter().any(|(k, ..)| *k == key) => {
+                        let stamp = std::fs::metadata(f).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+                        if let Some(text) = std::fs::read(f).ok().and_then(super::relay::text_from) {
+                            watch.tell(&key, &language(f), &text, stamp);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            watch.files_changed(&changes);
+        }
+    }
+}
+
+impl Nav {
+    /// The fixes a server offers for a line of a file.
+    async fn fixes_of(&self, at: &At, file: &Path, line: usize, until: Instant) -> Result<Vec<Fix>, No> {
         let ready = at.as_on_disk(file, until).await?;
         let items = newest(&at.watch, &at.key, &ready.told, Instant::now() + self.wait).await;
         let n = line as u64 - 1;
@@ -602,24 +663,7 @@ impl Changer for Nav {
             };
             out.push(Fix { title: title.to_string(), preferred: a["isPreferred"] == true, edits });
         }
-        Ok(at.said(out, Some(line), None))
-    }
-
-    fn wrote(&self, files: &[(PathBuf, Wrote)]) {
-        let of = |w: Wrote| match w {
-            Wrote::Made => 1,
-            Wrote::Changed => 2,
-            Wrote::Gone => 3,
-        };
-        let changes: Vec<(PathBuf, u8)> = files.iter().map(|(f, w)| (f.clone(), of(*w))).collect();
-        for watch in self.servers.watches().into_iter().filter(|w| w.ready()) {
-            for (f, _) in files.iter().filter(|(_, w)| *w == Wrote::Gone) {
-                if let Some(key) = watch.key(f) {
-                    watch.forget(&key);
-                }
-            }
-            watch.files_changed(&changes);
-        }
+        Ok(out)
     }
 }
 

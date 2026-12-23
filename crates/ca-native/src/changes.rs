@@ -535,7 +535,9 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 refresh(ui, send);
             }
         }
-        Some("tool_end") if matches!(m["name"].as_str(), Some("write_file" | "edit_file")) => refresh(ui, send),
+        Some("tool_end") if matches!(m["name"].as_str(), Some("write_file" | "edit_file" | "code_change")) => {
+            refresh(ui, send)
+        }
         // A start, or another session: the changes are its own, and an answer a session before owed never comes.
         Some("state") => {
             let r = ui.state::<Review>();
@@ -630,6 +632,9 @@ mod tests {
         assert_eq!(badges::count(ui, View::Changes).get_untracked(), 1);
         take(ui, &json!({"type": "changes", "files": []}), &send);
         assert_eq!(said.borrow().len(), 2);
+        // A change of several files at once is one too.
+        take(ui, &json!({"type": "tool_end", "name": "code_change"}), &send);
+        assert_eq!(said.borrow().len(), 3);
         assert_eq!(badges::count(ui, View::Changes).get_untracked(), 0);
     }
 
