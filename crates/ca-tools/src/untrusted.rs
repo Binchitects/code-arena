@@ -68,6 +68,27 @@ pub fn bare(result: &str) -> Cow<'_, str> {
     Cow::Owned(format!("{}{body}{after}", &result[..at]))
 }
 
+/// The start of a text that was cut, with the line that ends marked text put back where the cut took it: what is said
+/// after it would read as the strangers' else.
+pub fn closed(mut start: String) -> String {
+    let open = start.rfind(BEGIN).is_some_and(|at| {
+        let alone = (at == 0 || start[..at].ends_with('\n')) && start[at + BEGIN.len()..].starts_with('\n');
+        alone && !start[at..].contains(END)
+    });
+    if open {
+        // The cut may have gone through the marker itself.
+        let last = start.rfind('\n').map_or(0, |n| n + 1);
+        if END.starts_with(&start[last..]) {
+            start.truncate(last);
+        }
+        if !start.ends_with('\n') {
+            start.push('\n');
+        }
+        start.push_str(END);
+    }
+    start
+}
+
 /// Where the line `begin` starts in a result, and where the text after it does.
 fn span(result: &str, begin: &str) -> Option<(usize, usize)> {
     result.match_indices(begin).map(|(at, _)| (at, at + begin.len())).find_map(|(at, end)| {
@@ -122,6 +143,19 @@ mod tests {
         // Prose with the same words is left as it is.
         let prose = "In the end, outside content is content -- begin with it.";
         assert_eq!(defused(prose), prose);
+    }
+
+    #[test]
+    fn a_marked_text_that_was_cut_still_ends() {
+        let whole = format!("Mine.\n{}\nMine again.", wrap("a\nb"));
+        for most in 0..=whole.len() {
+            let cut = closed(whole[..most].to_string());
+            assert_eq!(is_marked(&cut), cut.contains(END), "{most}: {cut}");
+            assert!(cut.matches(END).count() <= 1 && !cut.contains("--- e\n"), "{most}: {cut}");
+        }
+        assert_eq!(closed(whole.clone()), whole);
+        assert_eq!(closed("plain".into()), "plain");
+        assert_eq!(closed(format!("{}\n{BEGIN}\nsecond", wrap("first"))).matches(END).count(), 2);
     }
 
     #[test]
