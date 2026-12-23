@@ -456,6 +456,24 @@ pub struct Store {
 
 static TOKENS: AtomicU64 = AtomicU64::new(0);
 
+/// Tries at a file that is being taken away, ten milliseconds apart: two seconds at most.
+const GOING_TRIES: u32 = 200;
+
+/// A step on a file that another writer or reader may have open at that moment. Windows refuses it ("Access is
+/// denied") while a file just deleted is still open somewhere, and a moment later it goes well; so there, and only
+/// there (`going`), a refusal is tried again for a while. One that lasts is the folder's own, and is said.
+fn patiently<T>(going: bool, mut step: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 1..GOING_TRIES {
+        match step() {
+            Err(e) if going && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            done => return done,
+        }
+    }
+    step()
+}
+
 /// The lock held: released (if still ours) when dropped.
 struct Held {
     path: PathBuf,
@@ -492,7 +510,7 @@ impl Store {
     /// The list as the file holds it (an empty one where there is no file), with what is a week old and done dropped
     /// from what is returned; nothing is written. A file that is not a list, or is of a newer version, is refused.
     pub fn read(&self) -> Result<File, String> {
-        let mut f = match std::fs::read_to_string(self.path()) {
+        let mut f = match patiently(cfg!(windows), || std::fs::read_to_string(self.path())) {
             Ok(text) => {
                 let f: File = serde_json::from_str(&text).map_err(|e| {
                     format!("the backlog file {} is not read: {e} (it is left as it is)", self.path().display())
@@ -518,7 +536,8 @@ impl Store {
         let path = self.lock_path();
         let token = format!("{}-{}", std::process::id(), TOKENS.fetch_add(1, Ordering::Relaxed));
         for attempt in 0..self.tries {
-            let made = std::fs::OpenOptions::new().write(true).create_new(true).open(&path);
+            let made =
+                patiently(cfg!(windows), || std::fs::OpenOptions::new().write(true).create_new(true).open(&path));
             match made {
                 Ok(mut f) => {
                     use std::io::Write;
@@ -585,7 +604,7 @@ impl Store {
                 TOKENS.fetch_add(1, Ordering::Relaxed)
             ));
             std::fs::write(&tmp, text).map_err(|e| format!("the backlog is not written: {e}"))?;
-            if let Err(e) = std::fs::rename(&tmp, self.path()) {
+            if let Err(e) = patiently(cfg!(windows), || std::fs::rename(&tmp, self.path())) {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(format!("the backlog is not written: {e}"));
             }

@@ -211,6 +211,32 @@ fn two_writers_at_once_lose_nothing() {
     assert_eq!(f.next_id, 41);
 }
 
+/// Windows refuses a file just deleted that another process still has open; elsewhere a refusal is one that stays.
+#[test]
+fn a_file_that_is_going_away_is_tried_again_and_a_refusal_that_stays_is_said() {
+    use std::io::{Error, ErrorKind};
+    let mut asked = 0;
+    let mut third = || {
+        asked += 1;
+        if asked < 3 { Err(Error::from(ErrorKind::PermissionDenied)) } else { Ok(asked) }
+    };
+    assert_eq!(patiently(true, &mut third).expect("the third time"), 3);
+    let mut times = 0;
+    let mut refused = |kind: ErrorKind| {
+        times += 1;
+        Err::<(), _>(Error::from(kind))
+    };
+    assert_eq!(
+        patiently(false, || refused(ErrorKind::PermissionDenied)).expect_err("refused").kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        patiently(true, || refused(ErrorKind::AlreadyExists)).expect_err("there").kind(),
+        ErrorKind::AlreadyExists
+    );
+    assert_eq!(times, 2, "neither is tried again");
+}
+
 #[test]
 fn list_names_are_safe_file_names() {
     assert_eq!(list_id(Some("  work "), "abc"), "work");
