@@ -140,6 +140,7 @@ const cases = {
       assert.match(disk("note.txt"), /^one/, "nothing is changed before the answer");
       await run("openChat");
       await until("badge", async () => (await workbench()).eval(`!![...document.querySelectorAll(".activitybar .badge")].find((b) => b.offsetParent && b.textContent.trim() === "1")`));
+      await sleep(700); // the card has come in
       await picture("question");
       await press("Allow");
       await until("the change on the disk", () => /^uno/.test(disk("note.txt")));
@@ -221,7 +222,8 @@ const cases = {
       await until("the words", async () => /1 finding in the changes/.test(await screen()));
       await show(uri, 1);
       await vscode.commands.executeCommand("workbench.actions.view.problems");
-      await sleep(500);
+      await vscode.commands.executeCommand("notifications.clearAll");
+      await sleep(1200);
       await picture("review");
       const acts = (await vscode.commands.executeCommand("vscode.executeCodeActionProvider", uri, d.range)).filter((a) => a.command?.command.startsWith("codeArena."));
       assert.deepEqual(acts.map((a) => a.title), ["Fix with Code Arena", "Dismiss this finding"]);

@@ -2,7 +2,7 @@
 CARGO ?= cargo
 VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
-.PHONY: ci fmt lint test build dist dist-all clean web vsix
+.PHONY: ci fmt lint test build dist dist-all clean web vsix vscode-real
 
 ci: fmt lint test
 
@@ -45,6 +45,14 @@ dist-all: web
 # installed on the machine where the folder is. Not part of ci. Needs the page: web/node_modules (npm ci).
 vsix:
 	editors/vscode/scripts/build-vsix.sh
+
+# The packaged extension in the VS Code installed here, with no window on the screen, a stand-in model and all of its
+# folders in one new folder (editors/vscode/test/real/run.js). Linux; skipped with a word where there is no VS Code.
+# CLI names the program, built with `cargo build -p ca-cli`.
+CLI ?= target/debug/code-arena
+vscode-real:
+	PATH="$$PWD/web/node_modules/.bin:$$PATH" editors/vscode/scripts/build-vsix.sh --out target/vscode-real.vsix
+	node editors/vscode/test/real/run.js --vsix target/vscode-real.vsix --cli $(CLI) --pictures target/vscode-pictures
 
 clean:
 	$(CARGO) clean

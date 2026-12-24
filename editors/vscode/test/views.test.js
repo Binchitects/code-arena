@@ -45,7 +45,7 @@ test("state and status say the project rule; a driver that says nothing of it ne
   assert.equal(m.held, true);
   assert.equal(m.gateRefusal("send"), GATE_TEXT);
   assert.equal(m.gateRefusal("again"), GATE_TEXT);
-  for (const t of ["loop_add", "goal_resume", "goal_next", "goal_set", "plan_review"]) assert.equal(m.gateRefusal(t), GATE_TEXT, t);
+  for (const t of ["review_start", "loop_add", "goal_resume", "goal_next", "goal_set", "plan_review"]) assert.equal(m.gateRefusal(t), GATE_TEXT, t);
   assert.equal(m.gateRefusal("loop_stop"), null);
   assert.equal(m.gateRefusal("stop"), null, "only a request for an answer is held");
   assert.equal(m.gateRefusal("sessions"), null);
@@ -181,6 +181,33 @@ test("sessions: grouped by day, the current one marked, resume sends session_res
   assert.deepEqual(f.out.lines.filter((l) => /failed/.test(l)), [], "no view threw");
 });
 
+test("a session is forked from its row, the current one too", async () => {
+  const { f, sent } = await setup({ FAKE_PROJECT: "none" });
+  await until(() => f.contexts["codeArena.sessionsState"] === "ok");
+  const [today, before] = await f.kids("codeArena.sessions");
+  for (const [day, id] of [[today, "s1"], [before, "s2"]]) {
+    const n = sent("session_fork").length;
+    await f.cmds["codeArena.forkSession"]((await f.kids("codeArena.sessions", day))[0]);
+    await until(() => sent("session_fork").length === n + 1);
+    assert.equal(sent("session_fork")[n].id, id);
+  }
+  await f.cmds["codeArena.forkSession"](undefined);
+  await f.cmds["codeArena.forkSession"](today);
+  await sleep(50);
+  assert.equal(sent("session_fork").length, 2, "a day is no session");
+});
+
+test("with several folders open the chat says which one it works in", async () => {
+  const { f } = await setup({ FAKE_PROJECT: "none" });
+  assert.equal(f.view.description, undefined);
+  f.vs.workspace.workspaceFolders.push({ name: "other", uri: f.vs.Uri.file("/other") });
+  f.listeners.folders({});
+  assert.equal(f.view.description, f.vs.workspace.workspaceFolders[0].name);
+  f.vs.workspace.workspaceFolders.pop();
+  f.listeners.folders({});
+  assert.equal(f.view.description, undefined);
+});
+
 test("sessions: no rename and no delete command, because the driver has none; search goes through the driver", async () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
   assert.ok(!pkg.contributes.commands.some((c) => /rename|delete/i.test(c.command)));
@@ -206,7 +233,9 @@ test("a session is not taken up or started while an answer is being written, and
   await sleep(100);
   await f.cmds["codeArena.newSession"]();
   await f.cmds["codeArena.resumeSession"]("s2");
-  assert.equal(f.warnings.filter((w) => /is answering/.test(w)).length, 2);
+  await f.cmds["codeArena.forkSession"]("s2");
+  assert.equal(f.warnings.filter((w) => /is answering/.test(w)).length, 3);
+  assert.equal(sent("session_fork").length, 0);
   await sleep(50);
   assert.deepEqual([sent("session_new").length, sent("session_resume").length], [0, 0]);
   const asked = sent("sessions").length;

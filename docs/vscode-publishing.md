@@ -73,7 +73,8 @@ npx @vscode/vsce publish --packagePath code-arena-vscode-2.8.0.vsix
 ```
 
 The Marketplace refuses an SVG icon (the package uses `resources/icon.png`, 256 x 256, from `assets/icon/`) and
-a README with SVG images. Both are fine today.
+a README with SVG images. `vsix-check.sh` refuses the second, and a README picture that is not an https address: the
+pictures are read from `docs/pictures/` on `main`, so push them before you publish.
 
 ## Terms to read again at publish time
 
@@ -95,27 +96,43 @@ debug program and runs `editors/vscode/test/smoke.js` on it; nothing else here h
 not tried in a real VS Code on Windows (do that before you publish; see below). Still open: Authenticode signing of the
 program (the extension has none to sign).
 
-## Test in a real VS Code before publishing
+## Tested in the real editor by itself
 
-Nothing here has run in a real VS Code yet; only a fake of its API and the real program through the host core
-(`test/smoke.js`). Install Code Arena on the machine, install the `.vsix` (`code --install-extension file.vsix`) and check:
+`make vscode-real` (after `cargo build -p ca-cli`) installs the package in the VS Code of this machine and uses it with
+the real program and a stand-in model. It opens no window, and it touches nothing of yours: the editor's home, data,
+extensions and shared data are in one new folder that is removed afterwards. It runs on Linux and is skipped, with a
+word, where no VS Code is. It last ran on VS Code 1.151.1. CI does not run it. Its
+pictures are in `target/vscode-pictures`; the two in the README are from it (`docs/pictures/`).
 
-1. The Code Arena icon appears in the activity bar; opening it shows the chat page with no console errors (Help, Toggle Developer Tools) and the status is not "refused".
-2. With no folder open the chat says to open a folder; opening one starts the program (status bar item "Code Arena", log shows ready).
-3. A chat message gets an answer from a model that is set up in Code Arena; the answer streams and stops.
-4. Dark, light and high-contrast themes: the chat page reads correctly in each.
-5. Ask for an edit to a file: the change shows in the chat with an Open diff action, and it opens as a VS Code diff with the right before and after.
-6. Revert from the chat takes the change back, asks first, and the file on disk is as before; reverting a file edited since says so rather than overwriting.
-7. A file that is open and unsaved in the editor is named as such to the model (ask "what is in the file I have open?").
-8. Select text, run Add Selection to Chat (context menu and palette): it is inserted into the composer with file and lines; Add File to Chat does the same for the file.
-9. The context note: with a file and selection active, ask "what am I looking at?" and the answer matches; switch files and ask again.
-10. Problems: introduce an error in a file, ask about it; the model sees the message with the right line.
-11. Restart (command palette) restarts the program and the chat state returns; Show Log opens a log with no keys or chat text in it.
-12. Kill the `code-arena ide` process from a terminal: the status shows reconnecting and the program comes back within about 30 s; open a second window on the same session: the first shows the take-over words and does not restart by itself.
-13. MCP provider: turn `codeArena.registerMcpServers` on (VS Code 1.101 or later), accept the prompt, and see "Code Arena (Farzan)" servers in the MCP servers list with their tools; turn it off and they go. The key is not in settings.json, the log, or the user data folder (search it).
-14. Remote: connect to a folder over Remote SSH (Linux), over WSL and in a dev container with no Code Arena on the remote: the view says "not installed on the SSH host" (or "in WSL", "in the container"), **Open terminal** types the command in the remote's terminal and does not run it, and after installing there **Check again** starts the chat. Files edited are the remote's.
-15. A VS Code started from a desktop launcher (no shell `PATH`) with Code Arena in `~/.code-arena/bin` finds it. Install Code Arena 1.7.x (older than 1.8.0) and see the refusal with both versions and the update command. Uninstall and install again from the `.vsix`.
-16. On Windows: the missing-program view types the PowerShell command in a PowerShell terminal.
+It proves these:
+
+1. The package installs, activates, and registers every command it names.
+2. The chat page loads with no error in its console, and takes the colours of a dark, a light and a high contrast theme.
+3. A message is answered. A question shows as a badge, in the status bar and, with the chat hidden, as a message.
+4. In a folder inside a repository, a change opens as a diff of the right file with the right text on both sides, and
+   the last answer's edits open in one editor.
+5. Revert asks first, leaves a file with unsaved text alone, and otherwise puts the file back.
+6. A problem has both quick fixes; Fix changes the file after Allow; Explain asks for no change.
+7. Review Changes puts its finding on the right line of the Problems list, and Dismiss takes it out.
+8. Restart brings a working chat back.
+9. With no folder, and with a program that is not there, the view says so.
+
+## To do by hand before publishing
+
+Install the `.vsix` (`code --install-extension file.vsix`) and check what the test above does not:
+
+1. A chat message gets an answer from a real model that is set up in Code Arena; the answer streams and stops.
+2. Look at the chat in each theme: the test sees that the colours change, not that they read well.
+3. Add Selection to Chat and Add File to Chat, from the menus.
+4. With a file and a selection active, ask "what am I looking at?"; switch files and ask again.
+5. Introduce an error in a file whose language has an extension (TypeScript, Rust): the lightbulb has Fix and Explain.
+6. Show Log opens a log with no keys or chat text in it.
+7. Kill the `code-arena ide` process from a terminal: the status shows reconnecting and the program comes back within about 30 s; open a second window on the same session: the first shows the take-over words and does not restart by itself.
+8. MCP provider: turn `codeArena.registerMcpServers` on (VS Code 1.101 or later), accept the prompt, and see "Code Arena (Farzan)" servers in the MCP servers list with their tools; turn it off and they go. The key is not in settings.json, the log, or the user data folder (search it).
+9. Remote: connect to a folder over Remote SSH (Linux), over WSL and in a dev container with no Code Arena on the remote: the view says "not installed on the SSH host" (or "in WSL", "in the container"), **Open terminal** types the command in the remote's terminal and does not run it, and after installing there **Check again** starts the chat. Files edited are the remote's.
+10. A VS Code started from a desktop launcher (no shell `PATH`) with Code Arena in `~/.code-arena/bin` finds it. Install Code Arena 1.7.x (older than 1.8.0) and see the refusal with both versions and the update command. Uninstall and install again from the `.vsix`.
+11. On Windows and on macOS: the chat, a change with its diff and Revert, in a folder inside a repository. On Windows the missing-program view types the PowerShell command in a PowerShell terminal.
+12. On the oldest VS Code the package allows (1.96): the chat, and Show Last Answer's Edits.
 
 ## Known risks
 
@@ -125,4 +142,4 @@ Nothing here has run in a real VS Code yet; only a fake of its API and the real 
   as the fallback install path.
 - The extension and the program are no longer the same version by construction: the program must be 1.8.0 or newer
   (`MIN_DRIVER_VERSION`). Raise it when the extension starts to need a newer driver, and test that an older program is refused.
-- Not yet run in a real VS Code, on macOS, or against a real model from the extension (see the checklist).
+- Not yet run in a real VS Code on macOS or Windows, on a remote, on 1.96, or against a real model from the extension.
