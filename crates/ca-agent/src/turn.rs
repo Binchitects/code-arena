@@ -8436,7 +8436,10 @@ pub(crate) mod tests {
             () = person.asked.notified() => {}
         }
         live.set(Mode::Plan);
-        assert_eq!(asks.await, Err("the mode changed to plan".to_string()));
+        // The change alone ends the wait, with no answer from the person: where the mode is not watched this says so,
+        // and does not wait for an answer that never comes.
+        let ended = futures_util::FutureExt::now_or_never(&mut asks);
+        assert_eq!(ended, Some(Err("the mode changed to plan".to_string())));
         assert!(person.taken_back.lock().expect("lock").is_some(), "the faces take the question down");
     }
 }
