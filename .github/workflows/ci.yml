@@ -250,6 +250,32 @@ jobs:
           else
             echo "bubblewrap cannot make a sandbox on this runner: skipped"
           fi
+      # A Mac's sandbox attacked, and commands held to a list of hosts in it: neither was shown on a Mac yet, so this may
+      # fail, and its table (in the run's summary) is read before a release. Its variables are this step's alone: the
+      # workspace's tests above run without them.
+      - name: A Mac's sandbox attacked (may fail)
+        if: startsWith(matrix.name, 'osx-')
+        continue-on-error: true
+        timeout-minutes: 20
+        shell: bash
+        env:
+          MAC_PROOF: "1"
+          SAFE_TESTS_REQUIRED: "1"
+        run: |
+          began=$(date '+%Y-%m-%d %H:%M:%S')
+          said="$RUNNER_TEMP/mac-proof.txt"
+          failed=0
+          cargo test --locked -p ca-cli --test sandbox_hosts_macos -- --nocapture --test-threads=1 2>&1 | tee "$said" || failed=1
+          cargo test --locked -p ca-cli --test sandbox_hosts -- --test-threads=1 2>&1 | tee -a "$said" || failed=1
+          {
+            echo "## A Mac's sandbox (${{ matrix.name }})"
+            grep '^|' "$said" || echo "No table was printed: read the step's output."
+            echo
+            grep -E '^test .* (ok|FAILED|ignored)' "$said" | sed 's/^/- /' || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "== What the system says the sandbox refused"
+          log show --start "$began" --style compact --predicate 'sender == "Sandbox"' 2>/dev/null | tail -n 200 || true
+          exit $failed
 
   dependencies:
     name: Dependencies

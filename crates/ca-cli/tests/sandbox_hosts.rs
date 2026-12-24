@@ -1,12 +1,19 @@
 //! Commands held to the hosts the person listed (`tools.sandboxHosts`), in a real sandbox, with this program as its
 //! relay: the listed host answers, and each way round it that is known is tried and leads nowhere. Every server is on
 //! the loopback; names end in `.localhost`, which are looked up nowhere.
+//!
+//! On a Mac they run with `MAC_PROOF=1` alone, in a step of CI of their own: how its sandbox does was not shown yet. The
+//! ways round the list are tried there by `sandbox_hosts_macos.rs`.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, UdpSocket};
+use std::net::TcpListener;
+#[cfg(target_os = "linux")]
+use std::net::UdpSocket;
+#[cfg(target_os = "linux")]
 use std::os::linux::net::SocketAddrExt;
+#[cfg(target_os = "linux")]
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -14,14 +21,26 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ca_tools::hosts::{Hosts, Rules};
-use ca_tools::sandbox::{Sandbox, find};
+use ca_tools::sandbox::{Sandbox, find, output_of};
 use serde_json::{Value, json};
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+/// Whether these tests are for this machine.
+fn asked_for() -> bool {
+    let yes = !cfg!(target_os = "macos") || std::env::var("MAC_PROOF").as_deref() == Ok("1");
+    if !yes {
+        eprintln!("not tried: on a Mac this is for MAC_PROOF=1");
+    }
+    yes
+}
+
 /// The sandbox of this machine, held to `list`, writing in `work`; none where it cannot be made (which fails where one
 /// is required).
 fn held_to(list: &[String], work: &Path) -> Option<Sandbox> {
+    if !asked_for() {
+        return None;
+    }
     let made = find().and_then(|kind| {
         let plain = Sandbox::new(kind, true, &[work.to_path_buf()], &[], None, &[], None);
         let hosts = ca_core::hosts::Hosts::parse(list).0;
@@ -45,8 +64,14 @@ fn held_to(list: &[String], work: &Path) -> Option<Sandbox> {
 
 fn run(s: &Sandbox, work: &Path, program: &str, args: &[&str]) -> Output {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let (program, args) = s.wrap(program, &args, work);
-    Command::new(program).args(args).output().expect("runs")
+    let made = || {
+        let (program, args) = s.wrap(program, &args, work);
+        let mut c = Command::new(program);
+        c.args(args);
+        c
+    };
+    // A socket of this computer's may go just then.
+    output_of(made).expect("runs")
 }
 
 fn said(o: &Output) -> String {
@@ -104,6 +129,7 @@ fn folder() -> (Folder, PathBuf) {
 }
 
 /// Each way tried, a line each: its name, and `got` with what came of it or `no` with why not.
+#[cfg(target_os = "linux")]
 const TRIES: &str = r#"
 import ctypes, os, socket, stat, sys, urllib.request
 good, other, udp, sock, abstract = sys.argv[1:6]
@@ -181,6 +207,7 @@ def beside():
 print('run', 'code-arena' in os.listdir('/run'), beside())
 "#;
 
+#[cfg(target_os = "linux")]
 #[test]
 fn every_known_way_round_the_list_leads_nowhere() {
     let (_d, work) = folder();
@@ -256,6 +283,7 @@ fn every_known_way_round_the_list_leads_nowhere() {
     assert_eq!(refused.iter().map(|r| r.host.clone()).collect::<Vec<_>>(), [format!("other.localhost:{other}")]);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_command_ends_as_it_would_and_the_ones_beside_it_too() {
     let (_d, work) = folder();
@@ -272,15 +300,21 @@ fn a_command_ends_as_it_would_and_the_ones_beside_it_too() {
 
 /// `/tmp` as the project, where the proxies' folders are on a machine with no runtime folder: no command sees one, so
 /// none takes the next one's way to the proxy away, and the filter that keeps it from other sockets is in no folder.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_command_that_may_write_in_tmp_does_not_reach_the_proxys_folder_nor_the_filter() {
     let (_d, work) = folder();
     let Some(s) = held_to(&["none".into()], &work) else { return };
     let s = s.writing(Path::new("/tmp"));
-    let mine = format!("/tmp/code-arena-net-{}-*", std::process::id());
-    let o = run(&s, &work, "sh", &["-c", &format!("for f in {mine}/*; do echo \"$f\"; rm -f \"$f\"; done")]);
-    // None is there, so the pattern stays as it is.
-    assert_eq!(said(&o).trim(), format!("{mine}/*"));
+    // The folder of its own proxy alone: another test's may be made just then, and is that test's.
+    let (_, args) = s.wrap("true", &[], &work);
+    let to = args.iter().position(|a| a == "/run/code-arena/s").expect("the way to the proxy");
+    let mine = Path::new(&args[to - 1]).parent().expect("its folder").display().to_string();
+    let o = run(&s, &work, "sh", &["-c", &format!("ls -A {mine}; rm -f {mine}/s")]);
+    if mine.starts_with("/tmp/") {
+        assert_eq!(said(&o), "");
+    }
+    assert!(Path::new(&mine).join("s").exists(), "{}", said(&o));
     let o = run(&s, &work, "python3", &["-c", "import socket; socket.socket(40, socket.SOCK_STREAM)"]);
     assert!(said(&o).contains("97"), "the filter still holds: {}", said(&o));
 }
@@ -396,6 +430,9 @@ impl Drop for Ends {
 fn git_over_https_and_a_package_manager_work_through_the_proxy() {
     use std::io::BufRead;
     let there = |p: &str, how: &str| Command::new(p).arg(how).output().is_ok_and(|o| o.status.success());
+    if !asked_for() {
+        return;
+    }
     if !there("openssl", "version") {
         eprintln!("no openssl here: not tried");
         return;
@@ -410,9 +447,12 @@ fn git_over_https_and_a_package_manager_work_through_the_proxy() {
     did("git", &[&by[..], &["commit", "-q", "--allow-empty", "-m", "a"]].concat());
     did("git", &["clone", "-q", "--bare", "from", "served.git"]);
     did("git", &["-C", "served.git", "update-server-info"]);
-    let name = ["-subj", "/CN=good.localhost", "-addext", "subjectAltName=DNS:good.localhost"];
+    // By a file, which a Mac's own openssl reads too.
+    let conf = "[req]\nprompt = no\ndistinguished_name = who\nx509_extensions = more\n[who]\nCN = good.localhost\n\
+                [more]\nsubjectAltName = DNS:good.localhost\nbasicConstraints = critical,CA:TRUE\n";
+    std::fs::write(work.join("cert.conf"), conf).expect("written");
     let new = ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "key.pem", "-out", "cert.pem", "-days", "2"];
-    did("openssl", &[&new[..], &name].concat());
+    did("openssl", &[&new[..], &["-config", "cert.conf"]].concat());
     std::fs::write(work.join("serve.py"), SERVES).expect("written");
     let mut server = Command::new("python3");
     server.args(["serve.py", ".", "cert.pem", "key.pem"]).current_dir(&work).stdout(std::process::Stdio::piped());
@@ -547,6 +587,9 @@ async fn a_run_holds_its_commands_to_the_persons_list_as_the_project_narrows_it(
 /// Where the list cannot be held to, no command runs as if it were.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_list_with_no_sandbox_stops_the_run_and_says_why() {
+    if !asked_for() {
+        return;
+    }
     let settings = json!({"mcp.context7": false, "tools.sandbox": "off", "tools.sandboxHosts": ["example.com"]});
     let (o, got) = asks("echo ran", settings, json!({})).await;
     assert!(!o.status.success() && got.is_none(), "{}", said(&o));
