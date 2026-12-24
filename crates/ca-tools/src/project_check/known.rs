@@ -277,7 +277,7 @@ fn python(rest: &[String]) -> Known {
         return match module.as_str() {
             "unittest" | "py_compile" | "compileall" | "build" | "doctest" | "nose2" | "trial" => Known::Check,
             "pip" | "venv" | "http.server" | "json.tool" => Known::Other,
-            _ => match known(&words) {
+            _ => match kind(&words) {
                 Known::Other => Known::Program(module.replace('.', "/") + ".py"),
                 k => k,
             },
