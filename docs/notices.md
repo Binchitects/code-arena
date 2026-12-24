@@ -52,6 +52,9 @@ Ghostty, foot, rxvt-unicode) is asked to; in any other, and inside tmux or scree
 - Once an event. The question of [`/pr watch`](pull-requests.md#watching-its-checks) before a push is told of in place of
   the end of the turn that made the fix. That a watch ended (all checks passed, no fix left) is said in the chat only.
   Several questions waiting together are one; one left open does not keep a later run's from being told of. A sub-agent's end is none, and neither is a run you stopped.
+- While a session on an SSH host goes on without its window, whose connection dropped
+  ([reliability.md](reliability.md#remote-window-ssh)): nobody is at it then, so a question that waits and the end of the
+  run are told of. The push is the host's to send, by the `notify.push` of the host's settings.
 - `notify.perHour` (20) at most, all of this computer's Code Arenas together. The rest are left out. The times are counted in
   `notices-sent` beside your settings.
 

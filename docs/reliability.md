@@ -183,9 +183,40 @@ notices set, and at `schedule due`, marked "(sent late)". After a day it is drop
 
 ### Remote window (SSH)
 
-While a turn runs, a silent link is waited for 60 s before it is taken as dropped (15 s otherwise). A link that does
-drop still ends the session on the host and stops the turn; the session then offers Continue. Keeping the turn running
-on the host and attaching to it again is not done.
+When the connection of a window to its host drops, the session goes on there: its turn, the commands it runs, its
+background commands, a question that waits for you, and the terminals with their shells. The window connects again and
+takes it up where it is. Nothing is run a second time.
+
+- **How long.** `remote.keepAfterDrop` on the host, in minutes (60; at most 1440). After that the session ends as when
+  its window closes, and offers Continue. 0 ends it with its connection, as before 2.11. A session that only waits for
+  you or runs nothing ends by itself sooner: once neither a turn, a background command nor a task runs, after a few
+  seconds, or after 30 minutes when terminals are open. A question that nobody answers counts as a running turn.
+- **It costs meanwhile.** The model goes on working, and using tokens, with nobody at the window, for up to that time.
+- **The window** says that the task goes on there and for how long at most. Stop, pressed while the connection is down,
+  is sent once it is back, and ends the turn it was pressed in, never a later one. Closing the window then asks whether
+  the task is let go on or stopped. The Stop is brought to the host as soon as it answers, by a process that works on
+  after the window has gone, or at the next start of Code Arena here.
+- **Messages** the host had not read go back into the box. Those it had read are not sent again.
+- **On the host**, `code-arena sessions` lists such a session with `goes on by itself`, and
+  `code-arena sessions --stop ID` ends it.
+- A connection that says nothing is waited for 60 s while a turn runs before it is taken as dropped (15 s otherwise). The
+  host may think it open for many minutes more; the window's next one takes its place all the same.
+
+What it does not do:
+
+- Only the window whose connection dropped takes the session up as it is, for as long as it is open: the key for it is in
+  its memory alone. Opened from another window or another computer, the session is taken over: its turn stops and can be
+  continued.
+- Where the host's login service ends what a login started (`KillUserProcesses=yes` of systemd-logind, or a container
+  that ends with its connection), the session ends with the connection, as before.
+- A host that restarts, or a Code Arena on it that is killed, ends the turn: Continue is offered.
+- A Windows host ends the session with its connection, as before, and so does the editor extension's. The window may be on
+  any system.
+- An Arena key the window lent the host (`remote.sendKey`) stays in the memory of the host's process that much longer.
+
+`scripts/quality/ssh_drop.sh` checks this with a real ssh and sshd on one Linux machine: a connection cut during a
+command, one that is silent for 90 seconds, sshd's own process ended, and a window that closes. No connection between two
+computers was tried, and no login service that ends a login's processes.
 
 ## Not covered
 
