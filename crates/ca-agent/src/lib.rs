@@ -15,6 +15,7 @@ pub mod debugger;
 pub mod goal;
 pub mod hooks;
 mod hosts;
+pub mod inline_edit;
 pub mod instructions;
 pub mod keep_plan;
 pub mod library;

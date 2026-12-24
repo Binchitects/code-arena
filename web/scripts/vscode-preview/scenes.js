@@ -114,6 +114,12 @@
 
   const ASK = { type: "ask", id: 7, tool: "run_shell", title: "Run a command", subject: "cargo test --workspace", always: "Allows `cargo test` for the rest of this session.", timeless: false, background: false,
     risk: { destructive: 0.04, outside: 0.02, network: 0.01 }, arguments: { command: "cargo test --workspace", cwd: "/home/dev/shop-api" } };
+  const ASK_EDIT = { type: "ask", id: 9, tool: "edit_file", title: "Allow edit_file to change this file?", subject: "src/cart.rs", always: "Always for this session: no more questions about file edits.", timeless: false, background: false,
+    arguments: { path: "src/cart.rs", tag: "k7fd", edits: [{ at: "12-14", old_string: "…", new_string: "…" }, { at: "20+", old_string: "", new_string: "…" }] },
+    change: [
+      { path: "src/cart.rs", at: "12-14", added: 2, removed: 2, created: false, more: 0, lines: [[" ", 12, 12, "    pub fn total(&self) -> u64 {"], ["-", 13, 0, "        self.items.iter().sum()"], ["-", 14, 0, "    }"], ["+", 0, 13, "        self.items.iter().map(|i| u64::from(i.price) * u64::from(i.count)).sum()"], ["+", 0, 14, "    } // checked"]] },
+      { path: "src/cart.rs", at: "20+", added: 1, removed: 0, created: false, more: 3, lines: [["+", 0, 21, "    // an empty cart costs nothing"]] },
+    ] };
   const ASK_RISKY = { type: "ask", id: 8, tool: "run_shell", title: "Run a command", subject: "rm -rf target ../old-build", timeless: true, background: false,
     risk: { destructive: 0.96, outside: 0.93, network: 0.03 }, arguments: { command: "rm -rf target ../old-build" } };
 
@@ -137,6 +143,7 @@
       { type: "text", delta: "The checkout page reads `cart.total` directly, so it picks the fix up with no change. " },
       { type: "text", delta: "I am running its tests now to be sure" },
     ] },
+    edit: { lines: [state({ messages: messages.slice(0, 2), running: true }), { type: "tool_waiting", id: "w1", name: "edit_file", subject: "src/cart.rs", arguments: ASK_EDIT.arguments }, ASK_EDIT] },
     ask: { lines: [state({ messages: messages.slice(0, 2), running: true }), { type: "tool_waiting", id: "w1", name: "run_shell", subject: "cargo test --workspace", arguments: { command: "cargo test --workspace" } }, ASK] },
     risky: { lines: [state({ messages: messages.slice(0, 2), running: true }), { type: "tool_waiting", id: "w2", name: "run_shell", subject: "rm -rf target ../old-build", arguments: { command: "rm -rf target ../old-build" } }, ASK_RISKY] },
     plan: { lines: [state({ messages }), { type: "settings", values: { "codeArena.chat.toolCalls": "collapsed" } },

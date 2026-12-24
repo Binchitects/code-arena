@@ -64,6 +64,7 @@ mod import_view;
 mod inbox;
 mod indent;
 mod inline_complete;
+mod inline_edit;
 mod jobs;
 mod keymap;
 mod keys_hook;

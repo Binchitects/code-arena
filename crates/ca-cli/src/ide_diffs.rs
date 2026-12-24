@@ -11,7 +11,7 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ca_agent::Call;
 use ca_tools::Output;
@@ -30,7 +30,7 @@ const MOST_CHANGED: usize = 200;
 const MOST_BYTES: u64 = 2 * 1024 * 1024;
 
 /// How long a comparison may take before it settles for a coarser diff.
-const DEADLINE: Duration = Duration::from_millis(200);
+pub(crate) const DEADLINE: Duration = Duration::from_millis(200);
 
 /// The most edits whose text before is kept for an editor to show or take back, and the most bytes of it: past
 /// either the oldest are forgotten.
@@ -209,11 +209,35 @@ pub fn add_kept(
 /// lines with three around them, each `[op, old, new, text]` (op ' ', '-' or '+'; a line's number in the old and
 /// the new text, 0 when it is not in that one), and how many changed lines more are not listed.
 pub fn edit_diff(path: &str, before: Option<&str>, after: &str) -> Value {
+    let until = Instant::now() + DEADLINE;
+    let how = Listing { most: MOST_CHANGED, until, numbers: (Some(0), Some(0)), longest: usize::MAX };
+    listed_diff(path, before, after, how)
+}
+
+/// How a diff is listed.
+#[derive(Clone, Copy)]
+pub struct Listing {
+    /// The most changed lines listed.
+    pub most: usize,
+    /// Past it the comparison settles for a coarser diff.
+    pub until: Instant,
+    /// The lines before the first of the old and of the new text, where they are part of a file. None: nobody knows, and
+    /// its numbers are 0; with neither known, lines left out are a row of op '…'.
+    pub numbers: (Option<usize>, Option<usize>),
+    /// The most characters of a line; a longer one ends in how many more it has.
+    pub longest: usize,
+}
+
+/// [`edit_diff`], listed as `how` says.
+pub fn listed_diff(path: &str, before: Option<&str>, after: &str, how: Listing) -> Value {
     let old = before.unwrap_or("");
-    let diff = TextDiff::configure().timeout(DEADLINE).diff_lines(old, after);
+    let diff = TextDiff::configure().deadline(how.until).diff_lines(old, after);
     let (mut added, mut removed, mut listed, mut more) = (0usize, 0usize, 0usize, 0usize);
     let mut lines: Vec<Value> = Vec::new();
     for group in diff.grouped_ops(AROUND) {
+        if how.numbers == (None, None) && !lines.is_empty() && listed < how.most {
+            lines.push(json!(["…", 0, 0, ""]));
+        }
         for op in &group {
             for change in diff.iter_changes(op) {
                 let tag = change.tag();
@@ -222,7 +246,7 @@ pub fn edit_diff(path: &str, before: Option<&str>, after: &str) -> Value {
                     ChangeTag::Delete => removed += 1,
                     ChangeTag::Equal => {}
                 }
-                if listed >= MOST_CHANGED {
+                if listed >= how.most {
                     if tag != ChangeTag::Equal {
                         more += 1;
                     }
@@ -236,20 +260,33 @@ pub fn edit_diff(path: &str, before: Option<&str>, after: &str) -> Value {
                     ChangeTag::Delete => "-",
                     ChangeTag::Insert => "+",
                 };
-                let number = |i: Option<usize>| i.map(|i| i + 1).unwrap_or(0);
+                let number = |i: Option<usize>, from: Option<usize>| i.zip(from).map_or(0, |(i, from)| from + i + 1);
                 let text = change.value().trim_end_matches(['\n', '\r']);
-                lines.push(json!([op, number(change.old_index()), number(change.new_index()), text]));
+                lines.push(json!([
+                    op,
+                    number(change.old_index(), how.numbers.0),
+                    number(change.new_index(), how.numbers.1),
+                    shortened(text, how.longest)
+                ]));
             }
         }
     }
     // The lines after the last listed change that are only its context: not shown once the list is cut.
     if more > 0 {
-        while lines.last().is_some_and(|l| l[0] == " ") {
+        while lines.last().is_some_and(|l| l[0] == " " || l[0] == "…") {
             lines.pop();
         }
     }
     json!({"path": path, "added": added, "removed": removed, "created": before.is_none(), "lines": lines,
            "more": more})
+}
+
+/// A line's first `most` characters, and how many more it has.
+fn shortened(text: &str, most: usize) -> std::borrow::Cow<'_, str> {
+    match text.char_indices().nth(most) {
+        Some((at, _)) => format!("{} … {} more characters", &text[..at], text[at..].chars().count()).into(),
+        None => text.into(),
+    }
 }
 
 #[cfg(test)]

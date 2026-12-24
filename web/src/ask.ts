@@ -10,6 +10,15 @@ const RISKY = 0.6;
 /** Laya's reading of a command, each from 0 to 1. */
 export type Risk = { destructive: number; outside: number; network: number };
 
+/** A line of a change: '-' taken away, '+' put in, ' ' around them, '…' lines left out; its number in the old and in the
+ * new text (0: not in it, or not known). */
+export type ChangeLine = { op: string; old: number; new: number; text: string };
+
+/** One change of an edit that is asked about (`change`): what is said over its lines (the place where it is named by
+ * line, a new file, every place, what a text not compared with its file is), its lines, and how many changed lines more
+ * it has. */
+export type Change = { heads: string[]; lines: ChangeLine[]; more: number; numbered: boolean };
+
 /** A question as the session put it (`ask`). */
 export type Asked = {
   tool: string;
@@ -23,6 +32,8 @@ export type Asked = {
   background: boolean;
   /** What the call was asked with (none: not said). */
   arguments?: unknown;
+  /** What an edit would change (none: no edit, or a session that does not say it). */
+  change?: Change[];
 };
 
 /** A call's subject past how a command waits, which the question says on a line of its own. */
@@ -38,6 +49,44 @@ function riskOf(v: unknown): Risk | undefined {
   return { destructive: f("destructive"), outside: f("outside"), network: f("network") };
 }
 
+function changeOf(v: unknown): Change | undefined {
+  if (!v || typeof v !== "object" || !Array.isArray((v as Record<string, unknown>).lines)) return undefined;
+  const o = v as Record<string, unknown>;
+  const n = (x: unknown) => (typeof x === "number" ? x : 0);
+  const lines: ChangeLine[] = [];
+  let last = [0, 0];
+  for (const l of o.lines as unknown[]) {
+    if (!Array.isArray(l)) return undefined;
+    const row = { op: String(l[0]), old: n(l[1]), new: n(l[2]), text: String(l[3] ?? "") };
+    // Numbers that do not follow each other: lines are left out.
+    const jumps = (now: number, before: number) => now > 0 && before > 0 && now !== before + 1;
+    if (jumps(row.old, last[0]) || jumps(row.new, last[1])) lines.push({ op: "…", old: 0, new: 0, text: "" });
+    last = [row.old || last[0], row.new || last[1]];
+    lines.push(row);
+  }
+  const more = n(o.more);
+  const heads = [
+    typeof o.at === "string" ? `line ${o.at}` : "",
+    o.created === true ? "New file:" : "",
+    o.everywhere === true ? "In every place that has this text:" : "",
+    typeof o.note === "string" ? o.note : "",
+    lines.length || more ? "" : "No line changes.",
+  ].filter(Boolean);
+  return { heads, lines, more, numbered: lines.some((l) => l.old > 0 || l.new > 0) };
+}
+
+/** The changes of a question; none when one of them cannot be read (its arguments are shown then). */
+function changesOf(v: unknown): Change[] | undefined {
+  if (!Array.isArray(v) || !v.length) return undefined;
+  const all = v.map(changeOf);
+  return all.every((c) => c !== undefined) ? (all as Change[]) : undefined;
+}
+
+/** "… N more changed lines". */
+export function moreLines(n: number): string {
+  return `… ${n} more changed line${n === 1 ? "" : "s"}`;
+}
+
 /** The question of an `ask` message. */
 export function askOf(m: Record<string, unknown>): Asked {
   const s = (k: string) => (typeof m[k] === "string" ? (m[k] as string) : "");
@@ -50,6 +99,7 @@ export function askOf(m: Record<string, unknown>): Asked {
     timeless: m.timeless === true,
     background: m.background === true,
     arguments: m.arguments ?? undefined,
+    change: changesOf(m.change),
   };
 }
 
@@ -71,14 +121,17 @@ export function waits(a: Asked): string | undefined {
   return undefined;
 }
 
+/** The arguments of an edit that its changes show in their stead. */
+const IN_CHANGE = ["edits", "old_string", "new_string", "content", "tag", "read_tag", "first", "at", "numbered"];
+
 /** What the call was asked with that the question does not say already (its subject, how a command waits): an edit's
- * text, a command's other options. None when there is none. */
+ * text where its changes are not shown, a command's other options. None when there is none. */
 export function more(a: Asked): unknown {
   const v = a.arguments;
   if (v === undefined || v === null) return undefined;
   if (typeof v !== "object" || Array.isArray(v)) return v;
   const rest = Object.entries(v as Record<string, unknown>).filter(
-    ([k, x]) => x !== a.subject && k !== "no_time_limit" && k !== "background",
+    ([k, x]) => x !== a.subject && k !== "no_time_limit" && k !== "background" && !(a.change && IN_CHANGE.includes(k)),
   );
   return rest.length ? Object.fromEntries(rest) : undefined;
 }

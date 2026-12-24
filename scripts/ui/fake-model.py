@@ -304,6 +304,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         def call(name, args):
             ev({"tool_calls": [{"index": 0, "id": f"c{n[0]}", "function": {"name": name, "arguments": json.dumps(args)}}]}, "tool_calls")
 
+        if any(t["function"]["name"] == "replace_selection" for t in body.get("tools") or []):
+            # An edit in place (Ctrl+I): each line of the selection said to be changed, with a line put under the
+            # last; "long" puts sixty.
+            time.sleep(1.5)
+            asked, _, words = text.partition("</selection>")
+            chosen = asked.partition("<selection>\n")[2].splitlines()
+            more = 60 if "long" in words else 1
+            lines = [f"{l} // changed" for l in chosen] + [f"\t// new {i + 1}" for i in range(more)]
+            call("replace_selection", {"text": "\n".join(lines) + "\n"})
+            self.wfile.write(b"data: [DONE]\n\n")
+            return
         system = json.dumps(body["messages"][:1])
         lt = None
         if last["role"] == "user" and text.startswith("longturn"):
@@ -561,6 +572,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif "guest" in text:
             ev({"content": "I'll look in the guest."})
             call("vm_run", {"vm": "test-vm", "command": "uname -a"})
+        elif "long edit" in text:
+            # A file written whole, past the 200 changed lines a question lists.
+            ev({"content": "Writing the greetings."})
+            lines = [f'    println!("hello {n}, {"and " * (n % 40)}welcome");' for n in range(250)]
+            call("write_file", {"path": "src/main.rs", "content": "\n".join(["fn main() {", *lines, "}", ""])})
         elif "edit" in text:
             ev({"content": "Changing the greeting."})
             call("edit_file", {"path": "src/main.rs", "old_string": "\"hello\"", "new_string": "\"hello, world\""})

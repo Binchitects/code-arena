@@ -68,6 +68,10 @@ pub(crate) fn editor_key(ui: Ui, press: &KeyPress, mods: Modifiers) -> bool {
     if crate::complete::key(ui, key, mods) {
         return true;
     }
+    // An edit in place's Escape and Ctrl+Enter, while one is open (`inline_edit.rs`).
+    if crate::inline_edit::key(ui, key, mods) {
+        return true;
+    }
     // The parameter hints' Escape and, with more than one signature, Up and Down (`lsp/features.rs`).
     if crate::lsp::features::key(ui, key, mods) {
         return true;

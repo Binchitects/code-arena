@@ -113,8 +113,8 @@ are asked when it fails. In `settings.json`:
 ```
 
 The kinds are `turn`, `followup`, `wrapup`, `summary`, `second-reading`, `memory`, `commits` (which also writes the
-text of a pull request, for `/pr`), `review`, `plan` and `subagent`; `/route` shows and changes them for one session
-(`/route followup thinking=off`, `/route off`). On Arena's gateway `thinking: off` uses the same request shape as the 1.2 "skip thinking" path, so the server's prompt cache is expected to be kept (not measured
+text of a pull request, for `/pr`), `review`, `plan`, `inline` (an edit in place, Ctrl+I in the window) and `subagent`;
+`/route` shows and changes them for one session (`/route followup thinking=off`, `/route off`). On Arena's gateway `thinking: off` uses the same request shape as the 1.2 "skip thinking" path, so the server's prompt cache is expected to be kept (not measured
 live in 1.4.0). Any other level that differs from the session's changes what the model's template is told,
 so the server reads the whole prompt again. A sub-agent whose definition names a model keeps it over a `turn`,
 `followup`, `review` or `subagent` route. When that model cannot answer, the session's takes the work over, and this is

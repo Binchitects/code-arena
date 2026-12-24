@@ -1018,6 +1018,7 @@ mod tests {
             timeless: false,
             background: false,
             withdrawn: None,
+            workspace: None,
         }
     }
 

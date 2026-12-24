@@ -110,6 +110,10 @@ pub struct Job {
     /// it, while it waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments: Option<serde_json::Value>,
+    /// Of an edit it waits on, the first lines it would change as the terminal's question shows them (`line 12`, `-old`,
+    /// `+new`), with how many more there are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub change: Vec<String>,
 }
 
 impl Job {
@@ -128,6 +132,7 @@ impl Job {
             question: None,
             ask: None,
             arguments: None,
+            change: Vec::new(),
         }
     }
 

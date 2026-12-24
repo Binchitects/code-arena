@@ -175,6 +175,7 @@ pub const MODULES: &[Module] = &[
     module!(import_view),
     module!(indent),
     module!(inline_complete),
+    module!(inline_edit),
     module!(jobs),
     module!(keymap),
     module!(keymap::defaults),

@@ -180,6 +180,28 @@ a call: a client that does not know these lines passes over them and can still s
 
 There is no time limit, and the wait is counted in the turn's `wait_ms`, as a permission question's.
 
+## What an edit would change (`ask`)
+
+An `ask` for `edit_file` or `write_file` carries `change`, a list with one entry an edit, each
+`{path, added, removed, created, lines:[[op, old, new, text]], more}` as a call's end has it: `op` is `+`, `-`, a space
+for a line that stays, or `…` for lines left out; `old` and `new` are line numbers in the file, 0 where they are not
+known. An entry may have `at` (the place, where the edit names it by line), `everywhere` (every place with the old text
+is changed) and `note`, a sentence for the person where the text was not compared with the file. 200 changed lines are
+listed over all entries, each line cut at 2,000 characters, and `more` counts the changed lines left out. `change` is
+absent where the edit cannot be read: show the arguments then, as before.
+
+## Edit in place
+
+- `inline_edit{id, path, language, instruction, before, text, after}`, face to driver: the person's words about some
+  whole lines (`text`) of a file, with some of what is around them. `id` is a string of the face's own, unlike any other
+  face's.
+- `inline_edited{id, path, text, usage}` or `inline_edited{id, path, error}`, driver to every face: the text to put in
+  the place of `text`, or why there is none, in words for the person. A face passes over an `id` that is not its own.
+- `inline_edit_stop{id}`, face to driver: that request is ended and answered by nothing.
+
+It is answered while a turn runs too. The driver writes no file and nothing of it is in the conversation
+(`docs/edit-in-place.md`).
+
 ## A pull request opened from the chat (`/pr`)
 
 What it does and asks is in `docs/pull-requests.md`. One is worked on at a time, also while a turn runs.

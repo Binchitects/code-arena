@@ -4,7 +4,7 @@ import { For, Match, Show, Suspense, Switch, createEffect, createMemo, createRoo
 import { produce } from "solid-js/store";
 import { type Command, aloneCalls, commandWords, commands, groups, lineOf, liveLine, pinned, stateOf, summary, turnCalls, turnHidden, turnSteps } from "./calls";
 import { REASONS, footerLine, footerTip, rateRequest, runningWords } from "./answer";
-import { asks, choices, mark, more, riskLine, said, shownArguments, waits } from "./ask";
+import { type Change, asks, choices, mark, more, moreLines, riskLine, said, shownArguments, waits } from "./ask";
 import { percentShown, planShown } from "./shown";
 import { openAsks, showsRow } from "./thread";
 import { editorStatus } from "./editor-status";
@@ -280,6 +280,33 @@ function AskIcon(props: { name: "watch" | "shield" | "warning" }) {
   );
 }
 
+/** One change of an edit that is asked about: what is said of it, and its lines, "-" and red out, "+" and green in. */
+function DiffLines(props: { change: Change }) {
+  const op = (s: string) => ({ "-": "out", "+": "in", "…": "gap" })[s] ?? "";
+  return (
+    <>
+      <For each={props.change.heads}>{(h) => <span class="muted">{h}</span>}</For>
+      <Show when={props.change.lines.length || props.change.more}>
+        <div class="diff-lines" classList={{ numbered: props.change.numbered }}>
+          <For each={props.change.lines}>
+            {(l) => (
+              <div class={`diff-line ${op(l.op)}`}>
+                <Show when={props.change.numbered}>
+                  <span class="n">{l.old || ""}</span>
+                  <span class="n">{l.new || ""}</span>
+                </Show>
+                <span class="op">{l.op === "…" ? "⋮" : l.op}</span>
+                <span class="text">{l.text}</span>
+              </div>
+            )}
+          </For>
+          <Show when={props.change.more}>{(n) => <div class="diff-more">{moreLines(n())}</div>}</Show>
+        </div>
+      </Show>
+    </>
+  );
+}
+
 /** What the question asks about: its title, the subject, how a command waits, Laya's reading of it and what else the
  * call was asked with. */
 function AskAbout(props: { item: Extract<Item, { kind: "ask" }> }) {
@@ -323,6 +350,13 @@ function AskAbout(props: { item: Extract<Item, { kind: "ask" }> }) {
           </For>
           <Show when={shown().rest}>{(j) => <pre class="code">{j()}</pre>}</Show>
         </div>
+      </Show>
+      <Show when={props.item.change}>
+        {(all) => (
+          <div class="ask-args">
+            <For each={all()}>{(c) => <DiffLines change={c} />}</For>
+          </div>
+        )}
       </Show>
     </>
   );

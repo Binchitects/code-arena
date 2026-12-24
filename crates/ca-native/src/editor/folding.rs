@@ -553,6 +553,13 @@ fn change(ui: Ui, path: &str, f: impl FnOnce(&mut Vec<(usize, usize)>)) {
     }
 }
 
+/// The folds that hide a line from `a` to `b`, or begin on one, opened.
+pub(crate) fn open_lines(ui: Ui, path: &str, a: usize, b: usize) {
+    if folds(path).iter().any(|f| f.0 <= b && f.1 >= a) {
+        change(ui, path, |folds| folds.retain(|f| f.0 > b || f.1 < a));
+    }
+}
+
 /// A file's regions, found again when its text changed since.
 pub(crate) fn regions_of(path: &str, editor: &Editor) -> Rc<Vec<(usize, usize)>> {
     regions_in(path, &editor.doc().text())

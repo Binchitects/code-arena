@@ -13,7 +13,7 @@
 //! quiet row, as a step's line, with what it opens to under it.
 
 use floem::reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
-use floem::style::CursorStyle;
+use floem::style::{CursorStyle, TextOverflow};
 use floem::views::{Decorators, dyn_container, empty, h_stack, label, v_stack, v_stack_from_iter};
 use floem::{AnyView, IntoView};
 use serde_json::Value;
@@ -41,6 +41,11 @@ pub fn rows(d: &EditDiff) -> Vec<Row> {
     let mut out = Vec::with_capacity(d.lines.len() + 4);
     let mut last: Option<(usize, usize)> = None;
     for l in &d.lines {
+        // Lines left out where nobody knows their numbers.
+        if l.op == '…' {
+            out.push(Row::Gap);
+            continue;
+        }
         if let Some((old, new)) = last {
             let follows = (l.old == 0 || old == 0 || l.old == old + 1) && (l.new == 0 || new == 0 || l.new == new + 1);
             if !follows {
@@ -198,28 +203,34 @@ fn change(ui: Ui, send: Send, d: std::rc::Rc<EditDiff>) -> impl IntoView {
         .style(move |s| look::quiet_row(s, &t.get()).gap(6.0).width_full().min_width(0.0));
     let body = dyn_container(
         move || open.get(),
-        move |o| if o { lines(ui, send.clone(), &d).into_any() } else { empty().into_any() },
+        move |o| if o { lines(ui, send.clone(), &d, false).into_any() } else { empty().into_any() },
     )
     .style(|s| s.width_full().min_width(0.0));
     // No box: a quiet row, as a step's line, and its lines on the editor's background.
     v_stack((head, body)).style(|s| s.width_full().min_width(0.0).gap(look::GAP_SM))
 }
 
-/// A diff's lines: numbers in the old and the new text, its mark, and its text; red removed, green added.
-fn lines(ui: Ui, send: Send, d: &EditDiff) -> impl IntoView {
+/// A diff's lines: numbers in the old and the new text (no room for them where none is known), its mark, and its
+/// text; red removed, green added. With `whole` a long line goes on under itself, else it ends in "…".
+pub(super) fn lines(ui: Ui, send: Send, d: &EditDiff, whole: bool) -> impl IntoView + use<> {
     let t = ui.colors;
     let path = d.path.clone();
+    let how = Shown { whole, numbered: d.lines.iter().any(|l| l.old > 0 || l.new > 0) };
     let mut views: Vec<AnyView> = Vec::new();
-    for r in rows(d).into_iter().take(MOST_ROWS) {
+    let mut all = rows(d);
+    // Rows past the most drawn are counted with those the session did not list.
+    let past = all.split_off(all.len().min(MOST_ROWS));
+    let undrawn = past.iter().filter(|r| matches!(r, Row::Line(l) if l.op != ' ')).count();
+    for r in all {
         views.push(match r {
             Row::Gap => label(|| "\u{22ee}")
                 .style(move |s| s.padding_left(30.0).height(18.0).color(t.get().line_number).selectable(false))
                 .into_any(),
-            Row::Line(l) => line(ui, send.clone(), &path, l).into_any(),
+            Row::Line(l) => line(ui, send.clone(), &path, l, how).into_any(),
         });
     }
-    if d.more > 0 {
-        let more = more_line(d.more);
+    if d.more + undrawn > 0 {
+        let more = more_line(d.more + undrawn);
         views.push(label(move || more.clone()).style(move |s| s.padding(6.0).color(t.get().desc)).into_any());
     }
     v_stack_from_iter(views).style(move |s| {
@@ -234,12 +245,24 @@ fn lines(ui: Ui, send: Send, d: &EditDiff) -> impl IntoView {
     })
 }
 
+/// How a diff's lines are shown.
+#[derive(Clone, Copy)]
+struct Shown {
+    whole: bool,
+    numbered: bool,
+}
+
 /// One line of a diff.
-fn line(ui: Ui, send: Send, path: &str, l: DiffLine) -> impl IntoView {
+fn line(ui: Ui, send: Send, path: &str, l: DiffLine, how: Shown) -> impl IntoView {
     let t = ui.colors;
     let number = move |n: usize| {
         label(move || if n > 0 { n.to_string() } else { String::new() }).style(move |s| {
-            s.width(36.0).justify_end().padding_right(6.0).flex_shrink(0.0_f32).color(t.get().line_number)
+            s.width(36.0)
+                .justify_end()
+                .padding_right(6.0)
+                .flex_shrink(0.0_f32)
+                .color(t.get().line_number)
+                .apply_if(!how.numbered, |s| s.hide())
         })
     };
     let new = l.new;
@@ -261,7 +284,10 @@ fn line(ui: Ui, send: Send, path: &str, l: DiffLine) -> impl IntoView {
             })
             .style(move |s| s.selectable(false).apply_if(new > 0, |s| s.cursor(CursorStyle::Pointer))),
         label(move || mark).style(|s| s.width(14.0).flex_shrink(0.0_f32).selectable(false)),
-        label(move || text.clone()).style(|s| s.text_ellipsis().min_width(0.0).flex_shrink(1.0_f32)),
+        label(move || text.clone()).style(move |s| {
+            let s = s.min_width(0.0).flex_shrink(1.0_f32);
+            if how.whole { s.text_overflow(TextOverflow::Wrap) } else { s.text_ellipsis() }
+        }),
     ))
     .style(move |s| {
         let c = t.get();
@@ -270,7 +296,8 @@ fn line(ui: Ui, send: Send, path: &str, l: DiffLine) -> impl IntoView {
             '+' => c.diff_added,
             _ => floem::peniko::Color::TRANSPARENT,
         };
-        s.height(18.0).width_full().min_width(0.0).items_center().background(bg).color(c.editor_fg)
+        let s = s.width_full().min_width(0.0).background(bg).color(c.editor_fg);
+        if how.whole { s.min_height(18.0).line_height(1.5).items_start() } else { s.height(18.0).items_center() }
     })
 }
 

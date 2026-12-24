@@ -423,6 +423,7 @@ commands changed is not listed.",
             &[
                 "Choose the lines (or put the cursor on one) and press Ctrl+L: they go with your next message.",
                 "Or right-click them: **Explain this**, **Fix this** or **Complete this** asks at once.",
+                "Press Ctrl+I to have them changed where they stand: say what to do, then **Accept** or **Reject**.",
                 "On a line with a problem, the light bulb offers **Fix with Code Arena**.",
             ],
         ),
@@ -618,6 +619,7 @@ pub const KEYS: &[(&[&str], &str, &str)] = &[
     (&[crate::manage::SHOW_EXTENSIONS], "Ctrl+Shift+X", "Extensions (VS Code's themes, icons, snippets, languages)"),
     (&["workbench.action.splitEditor"], "Ctrl+\\, Ctrl+1…8", "Split the editor, focus an editor group"),
     (&[], "Ctrl+L", "In the editor: the lines chosen go with the next message"),
+    (&["codeArena.editInPlace"], "Ctrl+I", "In the editor: the lines chosen changed where they stand"),
     (
         &[],
         "↑ / ↓",

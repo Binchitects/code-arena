@@ -862,8 +862,10 @@ impl Gateway {
                     let mut wait = backoff(self.retry_delay, tries, after, clock_nanos());
                     // A request on the side (a summary, a second reading, a question) has its own way on when it fails: it
                     // is not waited for through a limit or a server error as the turn's own request is.
-                    let side =
-                        matches!(request.what, Some("summary" | "second-reading" | "side" | "commits" | "memory"));
+                    let side = matches!(
+                        request.what,
+                        Some("summary" | "second-reading" | "side" | "commits" | "memory" | "inline")
+                    );
                     // Where a person is there (a chat), a side request shows nothing while it waits: it keeps its short tries
                     // for every kind of outage and fails soon, as the run goes on without it.
                     let outage =
@@ -2525,7 +2527,7 @@ mod tests {
     #[tokio::test]
     async fn a_side_request_in_a_chat_fails_soon_on_any_outage_but_waits_where_nobody_watches() {
         for status in [502u16, 503, 504] {
-            for what in ["summary", "second-reading", "commits", "memory", "side"] {
+            for what in ["summary", "second-reading", "commits", "memory", "side", "inline"] {
                 // A chat: the gateway goes on, a person is there, and a quiet side request is not hung for an hour.
                 let server = away(status, 12).await;
                 let (mut g, slept) = unwaiting(&server.uri());

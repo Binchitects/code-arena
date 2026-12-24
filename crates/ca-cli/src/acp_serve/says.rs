@@ -9,19 +9,18 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ca_agent::{Answer, Approver, Call, Events, Question};
+use ca_tools::Output;
 use ca_tools::plan::{BLOCKED, DOING, DONE, Plan, PlanBook};
-use ca_tools::{Output, text::holds_secrets};
 use ca_workspace::Workspace;
 use serde_json::{Value, json};
 
 use super::prompt::cut;
 use super::wire::Out;
+use crate::ask_change::{self, file_text, secret};
 
 /// The most characters of a call's output, and of one of its arguments, that are said.
 const MOST_OUTPUT: usize = 20_000;
 const MOST_ARGUMENT: usize = 2_000;
-/// A file bigger than this has no diff.
-const MOST_DIFF: u64 = 2 * 1024 * 1024;
 
 /// The session on the wire: its id is known once it is made.
 #[derive(Clone)]
@@ -128,22 +127,6 @@ fn call_update(ws: &Workspace, id: &str, name: &str, subject: &str, arguments: &
         v["locations"] = json!([{"path": crate::ide_files::person_path(&p)}]);
     }
     v
-}
-
-/// Whether the file at `path`, where every link was followed, may hold secrets: what it has is then never read for a
-/// diff, which the editor would show and may keep with its thread.
-fn secret(path: &std::path::Path) -> bool {
-    holds_secrets(&path.to_string_lossy())
-}
-
-/// A file as text (`Some(None)`: there is none), when it is small enough to compare. Only a plain file is opened: a
-/// pipe would hold the turn until somebody wrote to it.
-fn file_text(path: &std::path::Path) -> Option<Option<String>> {
-    match std::fs::metadata(path) {
-        Ok(m) if !m.is_file() || m.len() > MOST_DIFF => None,
-        Ok(_) => String::from_utf8(std::fs::read(path).ok()?).ok().map(Some),
-        Err(_) => Some(None),
-    }
 }
 
 /// The call that is about to ask, as the turn says it just before its question: the question itself has no id.
@@ -303,27 +286,14 @@ fn answer_of(v: &Value, always: bool) -> Answer {
     }
 }
 
-/// What an edit would change, as its question shows it: its own words, compared with the file only where it writes
-/// the whole of it. A file that may hold secrets is not read for this.
+/// What an edit would change, as its question shows it ([`crate::ask_change`]). A file that cannot be compared has no
+/// diff: its new text is among the call's arguments.
 fn proposed(ws: &Workspace, q: &Question<'_>) -> Vec<Value> {
+    let ws = q.workspace.unwrap_or(ws);
     let Some(path) = place(ws, q.arguments) else { return vec![] };
-    let a = q.arguments;
-    let pair = |v: &Value| Some(diff_part(&path, Some(v["old_string"].as_str()?), v["new_string"].as_str()?));
-    match q.tool {
-        "write_file" => {
-            let Some(new) = a["content"].as_str() else { return vec![] };
-            // Text put after what the file has: only it is shown.
-            if a["append"] == true || holds_secrets(q.subject) || secret(&path) {
-                return vec![diff_part(&path, None, new)];
-            }
-            file_text(&path).map(|old| vec![diff_part(&path, old.as_deref(), new)]).unwrap_or_default()
-        }
-        "edit_file" => match a["edits"].as_array() {
-            Some(edits) => edits.iter().filter_map(pair).collect(),
-            None => pair(a).into_iter().collect(),
-        },
-        _ => vec![],
-    }
+    let changes = ask_change::changes(q, Some(ws)).unwrap_or_default();
+    let compared = changes.iter().filter(|c| c.apart != Some(ask_change::Apart::Unread));
+    compared.map(|c| diff_part(&path, c.old.as_deref(), c.new)).collect()
 }
 
 #[async_trait::async_trait]
@@ -353,7 +323,7 @@ impl Approver for Asks {
             "toolCallId": id, "title": title_of(q.tool, q.subject), "kind": kind_of(q.tool), "status": "pending",
             "content": content, "rawInput": q.arguments,
         });
-        if let Some(p) = place(ws, q.arguments) {
+        if let Some(p) = place(q.workspace.unwrap_or(ws), q.arguments) {
             call["locations"] = json!([{"path": crate::ide_files::person_path(&p)}]);
         }
         let asked = json!({"sessionId": session, "toolCall": call, "options": choices(q.always)});
@@ -470,6 +440,7 @@ mod tests {
                 timeless: false,
                 background: false,
                 withdrawn: None,
+                workspace: None,
             };
             proposed(&ws, &q).iter().map(|d| d["oldText"].clone()).collect::<Vec<_>>()
         };
@@ -550,6 +521,7 @@ mod tests {
             timeless: false,
             background: false,
             withdrawn: None,
+            workspace: None,
         };
         for (n, (option, answer)) in [("yes", Answer::Yes), ("no", Answer::No)].into_iter().enumerate() {
             let said = json!({"outcome": {"outcome": "selected", "optionId": option}});

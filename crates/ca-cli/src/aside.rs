@@ -178,7 +178,7 @@ impl Approver for Asks {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
         // What the chat says of it: the lines an edit changes, and why it is asked.
         let mut text = format!("Allow {}? {}", q.tool, chat::shown_subject(q.subject));
-        for l in chat::asked_change(q.tool, q.arguments) {
+        for l in chat::asked_change(q, 24) {
             text.push_str(&format!("\n  {l}"));
         }
         if let Some(r) = q.risk {

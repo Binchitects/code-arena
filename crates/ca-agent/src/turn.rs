@@ -3295,6 +3295,7 @@ impl Agent {
                     timeless,
                     background,
                     withdrawn: Some(&withdrawn),
+                    workspace: Some(&self.ctx.workspace),
                 };
                 let refuses = |p: &Policy| match p.ruled(said.name, kind, said.subject) {
                     Decision::Refuse(why) => Some(why),

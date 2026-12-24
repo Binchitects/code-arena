@@ -28,6 +28,7 @@ pub const KINDS: &[(&str, &str)] = &[
     ("second-reading", "the second reading of a plan"),
     ("memory", "the note kept in memory after a turn"),
     ("commits", "a commit message, and the text of a pull request"),
+    ("inline", "the lines chosen in an editor changed in place (Ctrl+I)"),
     ("review", "a review's reader and its checker, and the sub-agent that checks a result"),
     ("plan", "the session's own steps while the mode is plan"),
     ("subagent", "a helper whose definition names no model"),

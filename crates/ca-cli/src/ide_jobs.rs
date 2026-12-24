@@ -20,8 +20,8 @@
 //! - `job_answer{id, ask, answer: yes | no}` [T]: the question a job at work waits on answered (a background task's
 //!   or a loop's run's: nobody watches them, so a call that would ask waits on the job's row, and the job reads
 //!   `waiting` with its `question` (Laya's reading of a command on its second line), the call's `arguments` as the
-//!   turn's question shows them, and that question's number, `ask`, which the answer names: a late or repeated
-//!   answer never settles the question after it). Yes lets that one call run; no ends the job there, as failed,
+//!   turn's question shows them, of an edit its first lines as `change` (`line 12`, `-old`, `+new`), and that
+//!   question's number, `ask`, which the answer names: a late or repeated answer never settles the question after it). Yes lets that one call run; no ends the job there, as failed,
 //!   with the reason (no later call of it runs). There is no "always": an answer here never widens the mode.
 //!   Answered by `job_answer{id, text | error}`, then `jobs`, which is also sent as a job begins and ends waiting,
 //!   as a task ends and as a loop's run is counted, listed as the driver has the session then. Of the lists sent,
@@ -179,6 +179,7 @@ pub fn list(sh: &Shared) -> Vec<Job> {
         if let Some((ask, q)) = asks.question(&j.id) {
             (j.state, j.question, j.ask, j.arguments) =
                 (State::Waiting, Some(q.question), Some(ask), Some(q.arguments));
+            j.change = q.change;
         }
     }
     merged(all, recorded(&sh.paths.jobs_dir()))
@@ -257,6 +258,9 @@ impl Drop for Waiting<'_> {
     }
 }
 
+/// The most lines of an edit's change a job's row shows: its list is sent again with every change of a job.
+const SHOWN_CHANGE: usize = 12;
+
 /// A job's question as its row shows it: whole, since what is allowed is the call itself, not its first line; and
 /// Laya's reading on a line of its own, when there is one, as it may be why the call asks.
 fn shown_question(q: &Question<'_>) -> String {
@@ -273,6 +277,7 @@ impl Approver for JobAsker {
             job: self.job.clone(),
             question: shown_question(q),
             arguments: crate::ide::shown_arguments(q.arguments),
+            change: crate::chat::asked_change(q, SHOWN_CHANGE),
         };
         let (id, rx) = self.sh.kept.of::<crate::ide::Asks>().put(Some(asked));
         let waiting = Waiting { asker: self, id };
@@ -674,6 +679,7 @@ mod tests {
             timeless: false,
             background: false,
             withdrawn: None,
+            workspace: None,
         };
         assert_eq!(shown_question(&q), "Run this command? rm -rf build");
         q.risk = Some(ca_agent::Risk { destructive: 0.9, outside: 0.0, network: 0.1 });

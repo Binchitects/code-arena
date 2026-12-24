@@ -66,6 +66,7 @@ impl Agent {
                 timeless: false,
                 background: false,
                 withdrawn: Some(&withdrawn),
+                workspace: None,
             };
             let asking = Self::ask(self.hooks.clone(), self.approver.clone(), &q);
             tokio::pin!(asking);
