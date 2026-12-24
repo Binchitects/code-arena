@@ -106,6 +106,26 @@ export function removeMessage(picked: string | null, t: Task): Message {
   return { type: "backlog_remove", ...named(picked), id: t.id, updated: t.updated };
 }
 
+/** What is told of a card that was moved, once the list says it stands there: none while it does not. */
+export function movedLine(id: number, to: Status, tasks: Task[]): string {
+  const t = tasks.find((x) => x.id === id);
+  return t?.status === to ? `Task #${id} is in ${COLUMNS.find((c) => c.status === to)?.title}.` : "";
+}
+
+/** What a card's form says of a task. */
+export type Change = Partial<Record<"subject" | "description" | "owner", string>>;
+
+/** Whether the list has a task as its form was sent: what was typed is let go of only then, for a change may be refused. */
+export function isKept(id: number, change: Change, tasks: Task[]): boolean {
+  const t = tasks.find((x) => x.id === id);
+  return t !== undefined && Object.entries(change).every(([k, v]) => v.trim() === (t[k as keyof Change] ?? ""));
+}
+
+/** Whether the list has a task of the line typed. */
+export function isAdded(subject: string, tasks: Task[]): boolean {
+  return tasks.some((t) => t.subject === subject.trim());
+}
+
 /** What the board is of, in a line. */
 export function aboutLine(b: Board): string {
   const whose = b.own ? "This session's list, shared with its sub-agents" : `The list ${b.list}`;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { COLUMNS, aboutLine, addMessage, askMessage, beside, boardOf, inColumn, isShown, removeMessage, updateMessage, waitsFor } from "./backlog.ts";
+import { COLUMNS, aboutLine, addMessage, askMessage, beside, boardOf, inColumn, isAdded, isKept, isShown, movedLine, removeMessage, updateMessage, waitsFor } from "./backlog.ts";
 
 const said = {
   type: "backlog",
@@ -67,4 +67,20 @@ test("a card holds its hidden label, which would else make the whole page scroll
   const { readFileSync } = await import("node:fs");
   const css = readFileSync(new URL("./backlog.css", import.meta.url), "utf8");
   assert.match(css, /li\.bl-card \{ position: relative; \}/);
+  assert.match(css, /\.bl-root \{ position: relative; \}/, "and the panel the line that tells of a move");
+});
+
+test("a move is told where the card stands now, and one that was refused is not told as done", () => {
+  const tasks = boardOf(said).tasks;
+  assert.equal(movedLine(4, "in_progress", tasks), "Task #4 is in Doing.");
+  assert.equal(movedLine(3, "completed", tasks), "");
+  assert.equal(movedLine(9, "completed", tasks), "");
+});
+
+test("what was typed is let go of only when the list has it", () => {
+  const tasks = boardOf({ lists: [], tasks: [{ id: 1, subject: "a", status: "pending", owner: null, updated: 5, description: "why" }] }).tasks;
+  assert.ok(isKept(1, { subject: " a ", owner: "", description: "why" }, tasks));
+  assert.ok(!isKept(1, { subject: "b", owner: "" }, tasks), "refused, or said before it was done");
+  assert.ok(!isKept(2, { subject: "a" }, tasks), "gone meanwhile");
+  assert.ok(isAdded("a ", tasks) && !isAdded("b", tasks));
 });

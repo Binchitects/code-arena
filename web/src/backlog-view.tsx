@@ -4,7 +4,7 @@
 import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import "./backlog.css";
-import { type Board, COLUMNS, type Status, type Task, aboutLine, addMessage, askMessage, beside, boardOf, inColumn, isShown, removeMessage, updateMessage, waitsFor } from "./backlog";
+import { type Board, COLUMNS, type Change, type Status, type Task, aboutLine, addMessage, askMessage, beside, boardOf, inColumn, isAdded, isKept, isShown, movedLine, removeMessage, updateMessage, waitsFor } from "./backlog";
 import { Frame } from "./frame";
 import { listen, send } from "./stream";
 
@@ -20,20 +20,34 @@ export function BacklogPanel() {
   const [over, setOver] = createSignal<Status | null>(null);
   let root!: HTMLDivElement;
   /** The card to have the focus again once the list is said: it was moved with the keyboard, and is drawn anew. */
-  let moved: number | null = null;
+  let moved: { id: number; to: Status; updated: number | null } | null = null;
+  /** What a screen reader is told of a move: the card is drawn in another column, which is only seen. */
+  const [told, setTold] = createSignal("");
+  /** What was typed and sent, until the list has it: a change that was refused leaves it to be sent again. */
+  let added: string | null = null;
+  let saved: { id: number; change: Change } | null = null;
 
   const ask = () => send(askMessage(picked()));
-  const put = (m: Record<string, unknown> | null) => {
-    if (!m) return;
+  /** Whether it was sent. */
+  const put = (m: Record<string, unknown> | null): boolean => {
+    if (!m) return false;
     setSaid("");
-    if (!send(m)) setSaid("Not connected to Code Arena now: nothing was changed.");
+    if (send(m)) return true;
+    setSaid("Not connected to Code Arena now: nothing was changed.");
+    return false;
   };
   const move = (t: Task, to: Status | null) => {
     if (!to || !board.canChange) return;
-    moved = t.id;
-    put(updateMessage(picked(), t, { status: to }));
+    setTold("");
+    moved = put(updateMessage(picked(), t, { status: to })) ? { id: t.id, to, updated: t.updated } : null;
+  };
+  const save = (t: Task, change: Change) => {
+    const m = updateMessage(picked(), t, change);
+    if (!m) setOpened(null);
+    else if (put(m)) saved = { id: t.id, change };
   };
   const pick = (name: string) => {
+    added = saved = moved = null;
     setPicked(board.lists.find((l) => l.name === name)?.mine ? null : name);
     setOpened(null);
     setSaid("");
@@ -46,15 +60,32 @@ export function BacklogPanel() {
       if (m.type === "backlog") {
         const b = boardOf(m);
         if (!isShown(b, picked())) return;
+        if (saved && isKept(saved.id, saved.change, b.tasks)) {
+          if (opened() === saved.id) setOpened(null);
+          saved = null;
+        }
+        if (added !== null && isAdded(added, b.tasks)) added = null;
         setBoard(reconcile(b, { key: "id" }));
         setHeard(true);
-        if (moved !== null) {
-          const id = moved;
+        const line = moved ? movedLine(moved.id, moved.to, b.tasks) : "";
+        if (moved && line) {
+          const { id } = moved;
           moved = null;
+          setTold(line);
           queueMicrotask(() => root.querySelector<HTMLElement>(`[data-task="${id}"]`)?.focus());
+        } else if (moved && b.tasks.find((t) => t.id === moved?.id)?.updated !== moved.updated) {
+          // Changed by another, or gone: the move is over, and takes no focus later.
+          moved = null;
         }
       } else if (m.type === "backlog_add" || m.type === "backlog_update" || m.type === "backlog_remove") {
-        if (m.error && m.list === board.list) setSaid(String(m.error));
+        if (!m.error || m.list !== board.list) return;
+        setSaid(String(m.error));
+        if (m.type === "backlog_add") {
+          if (added !== null && !title()) setTitle(added);
+          added = null;
+        }
+        if (moved?.id === m.id) moved = null;
+        if (saved?.id === m.id) saved = null;
       } else if ((m.type === "tool_end" && m.name === "backlog") || m.type === "turn_end") {
         // The agent changed it, or its sub-agents did meanwhile.
         ask();
@@ -86,7 +117,8 @@ export function BacklogPanel() {
         </Show>
       }
     >
-      <div ref={root}>
+      <div ref={root} class="bl-root">
+        <p class="sr" aria-live="polite">{told()}</p>
         <Show when={said()}>
           <p class="problem" role="alert">{said()}</p>
         </Show>
@@ -100,9 +132,8 @@ export function BacklogPanel() {
               class="view-form row"
               onSubmit={(e) => {
                 e.preventDefault();
-                const m = addMessage(picked(), title());
-                if (m) {
-                  put(m);
+                if (put(addMessage(picked(), title()))) {
+                  added = title();
                   setTitle("");
                 }
               }}
@@ -150,10 +181,7 @@ export function BacklogPanel() {
                             open={opened() === t.id}
                             toggle={() => setOpened(opened() === t.id ? null : t.id)}
                             move={(to) => move(t, to)}
-                            save={(change) => {
-                              setOpened(null);
-                              put(updateMessage(picked(), t, change));
-                            }}
+                            save={(change) => save(t, change)}
                             remove={() => {
                               setOpened(null);
                               put(removeMessage(picked(), t));
@@ -184,7 +212,7 @@ type CardProps = {
   open: boolean;
   toggle: () => void;
   move: (to: Status | null) => void;
-  save: (change: { subject?: string; description?: string; owner?: string }) => void;
+  save: (change: Change) => void;
   remove: () => void;
   drag: (on: boolean) => void;
 };
