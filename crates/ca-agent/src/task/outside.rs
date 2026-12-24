@@ -44,13 +44,14 @@ struct Hold {
 }
 
 impl Hold {
-    async fn end(&mut self) {
+    /// Whether nothing of it runs any more.
+    async fn end(&mut self) -> bool {
         if let Some(s) = self.source.as_mut() {
             s.end().await;
         }
         self.source = None;
         // One that was still starting, too.
-        self.ready.launch.ended().await;
+        self.ready.launch.ended().await
     }
 }
 
@@ -379,7 +380,7 @@ pub(super) async fn work(tool: &TaskTool, crew: Crew, job: Job<'_>, app: &str, c
     };
 
     let mut strict = Strict::new(limit);
-    let mut report = String::new();
+    let (mut report, mut wrote) = (String::new(), Vec::new());
     let came = {
         let run = async {
             match strict.within(hold.ready.start(&cwd)).await {
@@ -395,7 +396,7 @@ pub(super) async fn work(tool: &TaskTool, crew: Crew, job: Job<'_>, app: &str, c
             }
             let heard =
                 sub.hear(source.as_mut(), &product, None, settings.mode, modes, Some(&mut strict), &mut events).await;
-            report = heard.1;
+            (wrote, report) = (heard.0.wrote, heard.1);
             match heard.2 {
                 Ok(_) => Came::Done,
                 Err(AppError::Refused(e) | AppError::Ended(e)) => Came::Failed(e),
@@ -419,7 +420,7 @@ pub(super) async fn work(tool: &TaskTool, crew: Crew, job: Job<'_>, app: &str, c
             _ = stop.wait() => {}
         }
     }
-    hold.end().await;
+    let ended_whole = hold.end().await;
     drop(slot);
     // Listed as they were asked: in its name.
     let refused = std::mem::take(&mut sub.refused).into_iter();
@@ -429,20 +430,25 @@ pub(super) async fn work(tool: &TaskTool, crew: Crew, job: Job<'_>, app: &str, c
 
     let top = hold.own.as_ref().map(Own::top).unwrap_or_default();
     let root = crew.ctx.workspace.root().to_path_buf();
-    let said = ca_tools::text::cut_middle(sub.ctx.secrets.hide(report).trim(), REPORT);
-    let mut notes = Vec::new();
+    let hide = |t: String| sub.ctx.secrets.hide(t);
+    let said = ca_tools::text::cut_middle(hide(report).trim(), REPORT);
+    // How many of each is told as ours; what they are is in the program's own words, and marked as those.
+    let (mut notes, mut named) = (String::new(), String::new());
     if !strict.unasked.is_empty() {
         let all: Vec<String> = strict.unasked.iter().map(|(_, w)| w.clone()).collect();
-        notes.push(format!("(It did {} without asking, by its own rules: {}.)", count(all.len()), listed(&all)));
+        notes.push_str(&format!("\n\n(It did {} without asking, by its own rules.)", count(all.len())));
+        named.push_str(&format!("\n\nDone without asking: {}", listed(&all)));
     }
     if !strict.outside.is_empty() {
         let all: Vec<String> = strict.outside.iter().map(|p| p.display().to_string()).collect();
-        notes.push(format!(
-            "(It says it changed files outside its worktree, which nothing here takes back: {}.)",
-            listed(&all)
+        notes.push_str(&format!(
+            "\n\n(It says it changed {} outside its worktree, which nothing here takes back.)",
+            files(all.len())
         ));
+        named.push_str(&format!("\n\nSaid to be changed outside the worktree: {}", listed(&all)));
     }
-    let notes = notes.iter().map(|n| format!("\n\n{n}")).collect::<String>();
+    let named = hide(named);
+    let marked = |t: &str| untrusted::wrap(format!("{t}{named}").trim());
 
     let why = match came {
         Came::Stopped => return give_up(hold, stopped(&name, &mut events, &mut ending)).await,
@@ -452,13 +458,13 @@ pub(super) async fn work(tool: &TaskTool, crew: Crew, job: Job<'_>, app: &str, c
         Came::Done => None,
     };
     if let Some(why) = why {
+        let why = hide(why);
         ending.end(End { status: "failed", report: String::new(), error: Some(why.clone()) });
-        let so_far = if said.is_empty() {
-            String::new()
-        } else {
-            format!("\n\nWhat it had said so far:\n{}", untrusted::wrap(&said))
-        };
-        return give_up(hold, Output::error(format!("{name} could not finish: {why}.{so_far}{notes}"))).await;
+        // Why it ended may be its own words, too.
+        let (ours, theirs) = if strict.late { (format!(": {why}"), String::new()) } else { (String::new(), why) };
+        let so_far = if said.is_empty() { String::new() } else { format!("\n\nWhat it had said so far:\n{said}") };
+        let told = marked(&format!("{theirs}{so_far}"));
+        return give_up(hold, Output::error(format!("{name} could not finish{ours}.{notes}\n\n{told}"))).await;
     }
 
     let mut hook = String::new();
@@ -477,12 +483,34 @@ pub(super) async fn work(tool: &TaskTool, crew: Crew, job: Job<'_>, app: &str, c
         ending.end(End { status: "done", report: said.clone(), error: None });
         let gone = if changed { "\n\n(Plan mode: what it changed in its copy was thrown away.)" } else { "" };
         let said = apart::as_the_folders(&said, &top, &root);
-        return Output::ok(format!("{head}{}{gone}{notes}{hook}", untrusted::wrap(&said)));
+        return Output::ok(format!("{head}{}{gone}{notes}{hook}", marked(&said)));
     }
     let (own, changed) = match own.changed_files().await {
         Ok(o) => o,
-        Err(why) => return Output::error(format!("{name}: what it changed could not be read: {why}")),
+        Err(why) => {
+            let why = format!("what it changed could not be read: {why}");
+            ending.end(End { status: "failed", report: said.clone(), error: Some(why.clone()) });
+            return Output::error(format!("{name}: {why}\n\n{head}{}{notes}{hook}", marked(&said)));
+        }
     };
+    // Files it says it wrote that are no change git sees: ignored ones, which stay behind.
+    let behind: Vec<String> = wrote
+        .iter()
+        .filter_map(|w| Some(real_in(&sub, &top.join(w))?.strip_prefix(&top).ok()?.to_path_buf()))
+        .filter(|w| !changed.contains(w) && top.join(w).is_file())
+        .map(|w| crate::worktree::shown(&w))
+        .collect();
+    let behind = if behind.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n(Left behind, since git ignores them or they are as they were: {}.)", listed(&behind))
+    };
+    if !ended_whole {
+        let ended = own.kept_back("something it started could not be ended and may still write there").await;
+        let why = Some(ended.said.clone());
+        ending.end(End { status: "failed", report: said.clone(), error: why });
+        return Output::error(format!("{}\n\n{head}{}{notes}{hook}", ended.said, marked(&said)));
+    }
     let may = tokio::select! {
         m = may_put_back(&crew, &mut sub, &strict, &top, &changed, &name) => m,
         _ = stop.wait() => Err("it was stopped before its change was put back".into()),
@@ -497,12 +525,21 @@ pub(super) async fn work(tool: &TaskTool, crew: Crew, job: Job<'_>, app: &str, c
     (crew.say)(format!("  ↳ {name} is done, by {product}"));
     if ended.kept {
         // First, so that a report of work done is not taken for a change that is there.
-        return Output::error(format!("{}\n\n{head}{}{notes}{hook}", ended.said, untrusted::wrap(&said)));
+        return Output::error(format!("{}\n\n{head}{}{notes}{hook}", ended.said, marked(&said)));
     }
     let said = apart::as_the_folders(&said, &top, &root);
-    let mut o = Output::ok(format!("{head}{}\n\n{}{notes}{hook}", untrusted::wrap(&said), ended.said));
+    let mut o = Output::ok(format!("{head}{}\n\n{}{behind}{notes}{hook}", marked(&said), ended.said));
     o.wrote = ended.wrote;
     o
+}
+
+/// Where a path of the worktree really is, when it is in it.
+fn real_in(sub: &Agent, p: &Path) -> Option<PathBuf> {
+    sub.ctx.workspace.resolve(&p.to_string_lossy()).ok()
+}
+
+fn files(n: usize) -> String {
+    if n == 1 { "1 file".into() } else { format!("{n} files") }
 }
 
 fn count(n: usize) -> String {

@@ -553,9 +553,9 @@ impl Peer {
     }
 }
 
-/// Waits until nothing of these process groups runs, [`END_WAIT`] at most. They were ended before; nothing is
-/// signalled here.
-pub(crate) async fn groups_ended(groups: &[u32]) {
+/// Waits until nothing of these process groups runs, [`END_WAIT`] at most: whether nothing does. They were ended
+/// before; nothing is signalled here.
+pub(crate) async fn groups_ended(groups: &[u32]) -> bool {
     #[cfg(unix)]
     {
         let gone = async {
@@ -563,10 +563,13 @@ pub(crate) async fn groups_ended(groups: &[u32]) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         };
-        let _ = tokio::time::timeout(END_WAIT, gone).await;
+        tokio::time::timeout(END_WAIT, gone).await.is_ok()
     }
     #[cfg(not(unix))]
-    let _ = groups;
+    {
+        let _ = groups;
+        true
+    }
 }
 
 /// Ends the process group of `pid` (Unix) and forgets its id, once: whoever comes first, the peer or the task that

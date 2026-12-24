@@ -125,10 +125,22 @@ pub fn kill_group(pid: u32) {
     }
 }
 
-/// Whether anything of a process group still runs (asked, nothing is signalled).
+/// Whether anything of a process group still runs (asked, nothing is signalled). One that ended and that nobody has
+/// taken note of yet (a container without an init) does not, where the system says so (Linux).
 #[cfg(unix)]
 pub fn group_runs(pid: u32) -> bool {
-    i32::try_from(pid).is_ok_and(|pid| nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), None).is_ok())
+    let there =
+        i32::try_from(pid).is_ok_and(|pid| nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), None).is_ok());
+    #[cfg(target_os = "linux")]
+    if there && let Ok(all) = std::fs::read_dir("/proc") {
+        // After the name, which may hold anything but ends at the last `)`: the state, the parent, the group.
+        return all.flatten().filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok()).any(|s| {
+            let mut f = s.rsplit(')').next().unwrap_or_default().split_whitespace();
+            let state = f.next();
+            f.nth(1).and_then(|g| g.parse().ok()) == Some(pid) && !matches!(state, Some("Z" | "X"))
+        });
+    }
+    there
 }
 
 /// Takes `f`'s exclusive lock without waiting: whether it was free. The lock is held while the file is open, and

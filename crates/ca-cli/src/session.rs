@@ -2116,6 +2116,16 @@ pub fn refresh_app_refusal(app: &App, p: &mut Prepared, providers: Option<bool>,
         p.sync.is_some(),
         linked,
     );
+    apps_to_crew(p);
+}
+
+/// What the session's apps may do now, for its sub-agents too, at once.
+pub fn apps_to_crew(p: &mut Prepared) {
+    if let Ok(mut c) = p.crew.lock()
+        && let Some(c) = c.as_mut()
+    {
+        c.apps = p.agent.apps.for_crew();
+    }
 }
 
 /// The last session of each app the chat kept, to go on with.

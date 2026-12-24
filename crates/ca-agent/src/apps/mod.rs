@@ -392,11 +392,11 @@ impl Launch {
         Launch { program, env, sandbox: None, groups: Default::default() }
     }
 
-    /// Comes back once nothing it started runs any more, a few seconds at most: each was ended already (Unix; on
-    /// Windows a Job Object ends them at once).
-    pub(crate) async fn ended(&self) {
+    /// Comes back once nothing it started runs any more, a few seconds at most: whether nothing does. Each was ended
+    /// already (Unix; on Windows a Job Object ends them at once).
+    pub(crate) async fn ended(&self) -> bool {
         let groups = self.groups.lock().map(|g| g.clone()).unwrap_or_default();
-        peer::groups_ended(&groups).await;
+        peer::groups_ended(&groups).await
     }
 
     /// The program and arguments that start it with `args` in `cwd`.

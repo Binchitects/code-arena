@@ -464,6 +464,7 @@ fn hold(p: &mut Prepared, mode: Mode) {
     p.agent.deferred.retain(theirs);
     // A provider's app that is the chat's source may have this server among its own.
     p.agent.apps.env = Some(app_env(ca_agent::apps::own_env()));
+    crate::session::apps_to_crew(p);
 }
 
 type Turned = Result<ca_agent::TurnOutcome, String>;

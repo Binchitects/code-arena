@@ -25,7 +25,8 @@ while IFS= read -r line; do
       wrote=no; { echo x > "$HOME/escaped"; } 2>/dev/null && wrote=yes
       own=no; { echo x > "$HOME/.helper/kept"; } 2>/dev/null && own=yes
       read=no; grep -q top-secret "$HOME/.ssh/id_test" 2>/dev/null && read=yes
-      up "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"escaped=$wrote own=$own secret=$read\"}}"
+      keys=$(env | grep -c -e sk-test-only -e ^ARENA_ -e ^CODE_ARENA_)
+      up "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"keys=$keys escaped=$wrote own=$own secret=$read\"}}"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
   esac
 done
@@ -133,6 +134,7 @@ async fn a_program_the_person_named_does_the_task_and_its_change_is_put_back() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let told = p.told().await;
     assert!(told.contains("hand reports (a job, by helper)") && told.contains("a.txt"), "{told}");
+    assert!(told.contains("keys=0 "), "none of the variables Code Arena holds: {told}");
     assert_eq!(p.text(), "helped\n");
 }
 

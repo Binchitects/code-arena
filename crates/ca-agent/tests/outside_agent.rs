@@ -13,7 +13,7 @@ use ca_agent::Window;
 use ca_agent::apps::Program;
 use ca_agent::library::Source;
 use ca_agent::policy::{Answer, Approver, Mode, NoAsking, Policy, Question, Rules};
-use ca_agent::task::{Crew, TaskTool};
+use ca_agent::task::{Crew, Fork, SubEvent, TaskTool};
 use ca_tools::{Output, Tool};
 use common::{agent, crew_of, shell_tools};
 use serde_json::json;
@@ -61,6 +61,13 @@ while IFS= read -r line; do
           up "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"w1\",\"status\":\"completed\",\"content\":[{\"type\":\"diff\",\"path\":\"$out/elsewhere\",\"oldText\":\"\",\"newText\":\"x\"}]}"
           say "Wrote it."; end ;;
         child) beat & say "Left it running."; end ;;
+        files) rm a.txt; echo new > new.txt; say "Done."; end ;;
+        ignored)
+          echo x > build.log
+          up '{"sessionUpdate":"tool_call","toolCallId":"w1","title":"w","kind":"edit","status":"pending","rawInput":{"path":"build.log"}}'
+          up '{"sessionUpdate":"tool_call_update","toolCallId":"w1","status":"completed","content":[{"type":"diff","path":"build.log","oldText":"","newText":"x"}]}'
+          say "Built."; end ;;
+        wait) beat & until [ -e "$out/go" ]; do sleep 0.02; done; echo helped > a.txt; say "Done."; end; wait ;;
         silent) beat & say "Half of it."; echo half > a.txt ;;
         junk) beat & while :; do echo 'no { json'; echo '[]'; echo '{"jsonrpc":"2.0","method":"what/ever"}'; sleep 0.01; done ;;
         flood) t=$(head -c 60000 /dev/zero | tr '\0' x); while :; do say "$t"; done ;;
@@ -109,6 +116,7 @@ async fn case(scene: &str, mode: Mode, whose: &str) -> Case {
         std::fs::create_dir_all(d).expect("mkdir");
     }
     std::fs::write(root.join("a.txt"), "first\n").expect("write");
+    std::fs::write(root.join(".gitignore"), "*.log\n").expect("write");
     git(&root, &["init", "-q"]);
     git(&root, &["add", "."]);
     git(&root, &["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "start"]);
@@ -327,6 +335,9 @@ async fn one_that_talks_without_end_or_crashes_is_ended_and_said() {
     let c = case("crash", Mode::Yolo, "yours").await;
     let o = c.task().await;
     assert!(o.is_error && o.text.contains("could not finish") && o.text.contains("Half of it."), "{}", o.text);
+    // Why it crashed is in its own words: told, and marked as those.
+    let (ours, theirs) = o.text.split_once(ca_tools::untrusted::BEGIN).expect("marked");
+    assert!(!ours.contains("it broke") && theirs.contains("it broke"), "{}", o.text);
 }
 
 #[tokio::test]
@@ -350,4 +361,170 @@ async fn without_a_worktree_it_does_not_start_in_the_folder() {
     let o = c.task().await;
     assert!(o.is_error && o.text.contains("worktree of its own only"), "{}", o.text);
     assert_eq!((c.kept("started").as_str(), c.text().as_str()), ("", "first\n"));
+}
+
+/// Waits until `is`, a minute at most.
+async fn until(what: &str, is: impl Fn() -> bool) {
+    for _ in 0..3000 {
+        if is() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("never: {what}");
+}
+
+#[tokio::test]
+async fn the_person_can_stop_it_at_work_and_while_it_waits_for_another() {
+    let mut c = case("wait", Mode::Yolo, "yours").await;
+    let stops: Arc<Mutex<Vec<Arc<ca_agent::task::Stop>>>> = Arc::default();
+    let ended: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let (s, e) = (stops.clone(), ended.clone());
+    c.crew.watch = Some(Arc::new(move |ev| match ev {
+        SubEvent::Started(b) => s.lock().expect("stops").push(b.stop),
+        SubEvent::Ended { end, .. } => e.lock().expect("ended").push(end.status),
+        SubEvent::Step { .. } => {}
+    }));
+    c.crew.ctx.call = Some("c1".into());
+    let stop = |n: usize| stops.lock().expect("stops")[n].ask();
+    let (first, second, ()) = tokio::join!(c.task(), c.task(), async {
+        until("the first is at work", || !c.kept("beats").is_empty()).await;
+        until("the second waits", || {
+            c.said.lock().expect("said").iter().any(|l| l.contains("waits for the other outside agent"))
+        })
+        .await;
+        // One is started at a time.
+        assert_eq!(c.kept("started").lines().count(), 1);
+        stop(1);
+        until("the second ended", || !ended.lock().expect("ended").is_empty()).await;
+        assert_eq!(c.kept("started").lines().count(), 1, "stopped while it waited, it never started");
+        stop(0);
+    });
+    assert!(first.is_error && first.text.contains("The person stopped hand"), "{}", first.text);
+    assert!(second.is_error && second.text.contains("The person stopped hand"), "{}", second.text);
+    assert_eq!(*ended.lock().expect("ended"), ["stopped", "stopped"], "each told once");
+    c.all_ended().await;
+    assert_eq!((c.text().as_str(), c.trees()), ("first\n", 0));
+}
+
+#[tokio::test]
+async fn the_second_starts_only_once_the_first_has_ended_whole() {
+    let c = case("wait", Mode::Yolo, "yours").await;
+    let (first, second, ()) = tokio::join!(c.task(), c.task(), async {
+        until("the first is at work", || !c.kept("beats").is_empty()).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(c.kept("started").lines().count(), 1);
+        std::fs::write(c.out.join("go"), "").expect("write");
+    });
+    assert!(!first.is_error && !second.is_error, "{}\n{}", first.text, second.text);
+    assert_eq!(c.kept("started").lines().count(), 2);
+}
+
+#[tokio::test]
+async fn new_and_deleted_files_come_back_a_rewind_takes_them_back_and_ignored_ones_are_said() {
+    let c = case("files", Mode::Yolo, "yours").await;
+    let mut ctx = c.crew.ctx.clone();
+    ctx.owner = ca_tools::Owner::Session(Some(1));
+    let args = json!({"description": "a job", "prompt": "Go.", "agent": "hand"});
+    let o = TaskTool::new(Arc::new(Mutex::new(Some(c.crew.clone())))).run(args, &ctx).await;
+    assert!(!o.is_error, "{}", o.text);
+    assert!(!c.root.join("a.txt").exists() && c.root.join("new.txt").exists());
+    ctx.checkpoints.rewind(1);
+    assert!(c.text() == "first\n" && !c.root.join("new.txt").exists());
+    let c = case("ignored", Mode::Yolo, "yours").await;
+    let o = c.task().await;
+    assert!(o.text.contains("Left behind") && o.text.contains("build.log"), "{}", o.text);
+    assert!(!c.root.join("build.log").exists());
+}
+
+#[tokio::test]
+async fn a_change_of_the_persons_meanwhile_keeps_its_own_apart() {
+    let c = case("wait", Mode::Yolo, "yours").await;
+    let (o, ()) = tokio::join!(c.task(), async {
+        until("it is at work", || !c.kept("beats").is_empty()).await;
+        std::fs::write(c.root.join("a.txt"), "mine\n").expect("write");
+        std::fs::write(c.out.join("go"), "").expect("write");
+    });
+    assert!(o.is_error, "{}", o.text);
+    assert_eq!((c.text().as_str(), c.trees()), ("mine\n", 1));
+}
+
+#[tokio::test]
+async fn a_mode_made_stricter_while_it_works_ends_it() {
+    let mut c = case("wait", Mode::Yolo, "yours").await;
+    let live = ca_agent::LiveMode::new(Mode::Yolo);
+    c.crew.policy.follow(live.clone());
+    let (o, ()) = tokio::join!(c.task(), async {
+        until("it is at work", || !c.kept("beats").is_empty()).await;
+        live.set(Mode::Ask);
+    });
+    assert!(o.is_error && o.text.contains("the mode is now ask"), "{}", o.text);
+    c.all_ended().await;
+    assert_eq!(c.text(), "first\n");
+}
+
+/// A person who takes their time.
+struct Slow;
+
+#[async_trait::async_trait]
+impl Approver for Slow {
+    async fn ask(&self, _q: &Question<'_>) -> Option<Answer> {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        Some(Answer::Yes)
+    }
+}
+
+#[tokio::test]
+async fn the_time_a_question_waits_is_not_its_own() {
+    let mut c = case("edit", Mode::Ask, "yours").await;
+    c.crew.approver = Arc::new(Slow);
+    c.crew.apps.limit = Some(Duration::from_secs(3));
+    let o = c.task().await;
+    assert!(!o.is_error, "{}", o.text);
+    assert_eq!(c.text(), "helped\n");
+}
+
+#[tokio::test]
+async fn a_skill_asks_first_and_one_that_allows_only_some_tools_starts_none() {
+    let mut c = case("read", Mode::Yolo, "yours").await;
+    let p = c.person(Answer::Yes);
+    let run = |allowed: Vec<String>| {
+        let (crew, ctx) = (c.crew.clone(), c.crew.ctx.clone());
+        async move {
+            let tool = Arc::new(TaskTool::new(Arc::new(Mutex::new(None))));
+            let mut crew = crew;
+            crew.tools.push(tool);
+            let f =
+                Fork { skill: "audit", agent: Some("hand"), model: None, allowed: &allowed, with: Default::default() };
+            let tool = TaskTool::new(Arc::new(Mutex::new(Some(crew))));
+            tool.fork(f, "Look.".into(), &ctx).await.expect("in a sub-agent")
+        }
+    };
+    let o = run(vec!["read_file".into()]).await;
+    assert!(o.is_error && o.text.contains("allows only some tools"), "{}", o.text);
+    assert_eq!(c.kept("started"), "");
+    let o = run(vec![]).await;
+    assert!(!o.is_error, "{}", o.text);
+    assert!(p.asked.lock().expect("asked")[0].0.contains("started by the skill audit"));
+}
+
+#[tokio::test]
+async fn a_guard_hook_refuses_its_call_and_a_limit_in_money_starts_none() {
+    let mut c = case("twice", Mode::Yolo, "yours").await;
+    let command = "grep -q '\"command\":\"make one\"' && { echo not that >&2; exit 2; }; exit 0";
+    let declared =
+        json!({"PreToolUse": [{"matcher": "run_shell", "hooks": [{"type": "command", "command": command}]}]});
+    let (list, said) = ca_agent::hooks::parse(&declared, "yours");
+    assert!(said.is_empty(), "{said:?}");
+    c.crew.hooks = Arc::new(ca_agent::hooks::Hooks { list, cwd: c.root.clone(), ..Default::default() });
+    assert!(!c.task().await.is_error);
+    let answers = c.kept("answers");
+    let answers: Vec<&str> = answers.lines().collect();
+    assert!(!answers[0].contains(r#""yes""#) && answers[1].contains(r#""yes""#), "{answers:?}");
+
+    let c = case("read", Mode::Yolo, "yours").await;
+    c.crew.gateway.meter.limit_run(ca_llm::money::Money::parse("1").expect("money"));
+    let o = c.task().await;
+    assert!(o.is_error && o.text.contains("does not say what it costs"), "{}", o.text);
+    assert_eq!(c.kept("started"), "");
 }
