@@ -15,7 +15,7 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## Unreleased
+## v2.9.0 (2026-12-24)
 
 ### :rocket: Epics and highlights
 
@@ -113,6 +113,7 @@ None of this has been measured with a live model yet, so no gain in results is c
   the terminal has no command for it yet. See docs/code-questions.md.
 - **New tool `code_change`**: renames a symbol in every file, moves a file with its imports, or applies a language server's
   quick fix. One question names every file, all files are written or none, and lines that still have the old name are listed.
+  Your rules and hooks that guard edits hold for each of its files.
 - New tool `debug_test`, off by default (`tools.debugger`): a helper answers a question about a Python program or a built one
   with debugpy or gdb. It costs more tokens and is not tested on local models. See docs/agent-debugger.md.
 - `code-arena doctor` names the language servers and debuggers it finds.
@@ -157,6 +158,7 @@ None of this has been measured with a live model yet, so no gain in results is c
   Without the folder, unittest found no test there.
 - A scheduled run that was cut off before anything was in its session begins again from its prompt, not from an empty
   session.
+- A file's name can no longer be shown as the reason why a question is asked.
 
 ## v2.8.0 (2026-12-23)
 

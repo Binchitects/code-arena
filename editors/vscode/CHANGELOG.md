@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.9.0 (2026-12-24)
+
+- `/resolve` in the chat has the agent resolve the conflicts of a merge, a turn's work counts as checked only by a check
+  that passed after the last change, and the agent can rename a symbol in every file at once; see the program's changelog.
+
 ## 2.8.0 (2026-12-23)
 
 - The extension is at Code Arena 2.8.0: text left unsent in the view is kept and given back.
