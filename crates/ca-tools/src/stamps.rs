@@ -602,8 +602,9 @@ mod tests {
         let (s, p) = (ReadStamps::default(), Path::new("/a.txt"));
         let (one, two) = ("a\nb\nc\n", "a\nB\nc\n");
         s.showed(p, one, (1, 3), &[]);
-        // An edit that changes nothing, and one made and undone, over and over.
-        for _ in 0..16 {
+        // An edit that changes nothing, and one made and undone, over and over. Not often: showings that did gather
+        // would double each time, and take all of the machine's memory.
+        for _ in 0..4 {
             s.edited(p, one, one, &splices(one, &[(2, 4, "b\n")]));
             s.edited(p, one, two, &splices(one, &[(2, 4, "B\n")]));
             s.edited(p, two, one, &splices(two, &[(2, 4, "b\n")]));
