@@ -6,7 +6,8 @@ name: Packages
 #  - Homebrew and Scoop: Formula/ and bucket/ of this repository.
 # Then it installs an older version and upgrades it with each manager, from what was just published.
 # A release that was not whole at first is public, and comes here, once its run has succeeded in a later attempt: told
-# by GitHub as the first is, or asked for by that run (release.yml, "after").
+# by GitHub as the first is, or asked for by that run (release.yml, "after"), and done once where it is both
+# (scripts/packages-due.sh).
 on:
   workflow_run:
     workflows: [Release]
@@ -25,9 +26,29 @@ env:
   BASE: https://github.com/${{ github.repository }}/releases/download
 
 jobs:
+  due:
+    name: Is it to be done here
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      due: ${{ steps.due.outputs.due }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - id: due
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sh scripts/packages-due.sh "$GITHUB_EVENT_NAME" ${{ github.event.workflow_run.id }} ${{ github.event.workflow_run.run_attempt }} >>"$GITHUB_OUTPUT"
+
   publish:
     name: Publish
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    needs: due
+    if: needs.due.outputs.due == 'true'
     runs-on: ubuntu-24.04
     outputs:
       signed: ${{ steps.key.outputs.signed }}
@@ -160,6 +181,8 @@ jobs:
           if [ -z "$old" ]; then echo "::notice::Only one version was ever in the tap: there is nothing to upgrade from."; exit 0; fi
           brew uninstall code-arena
           git -C "$tap" reset --hard "$commit"
+          # What was fetched too, as on that person's computer: brew update asks GitHub what is newer than this.
+          git -C "$tap" update-ref refs/remotes/origin/main "$commit"
           brew install binchitects/code-arena/code-arena
           code-arena --version | grep -F "$old"
           brew update

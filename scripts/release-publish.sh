@@ -22,7 +22,9 @@ names() { gh release view "$tag" --json assets -q '.assets[] | select(.state == 
 if stands=$(gh release view "$tag" --json isDraft,isPrerelease -q '"\(.isDraft) \(.isPrerelease)"' 2>&1); then
   case $stands in
     *"false false")
-      if names | sh "$here/release-complete.sh" "$version" - >/dev/null 2>&1; then
+      # Asked apart: a list that cannot be had ends this here, rather than put everything on a public release again.
+      have=$(names)
+      if printf '%s\n' "$have" | sh "$here/release-complete.sh" "$version" - >/dev/null 2>&1; then
         echo "$tag is public with all its files: nothing is changed."
         exit 0
       fi
@@ -45,7 +47,8 @@ lacks=$(sh "$here/release-complete.sh" "$version" "$dir") || {
   echo "$tag is not whole and was not made public."
   exit 1
 }
-lacks=$(names | sh "$here/release-complete.sh" "$version" -) || {
+have=$(names)
+lacks=$(printf '%s\n' "$have" | sh "$here/release-complete.sh" "$version" -) || {
   printf '%s\n' "$lacks" | sed 's/^/::error::on GitHub: /'
   echo "$tag is not whole on GitHub and was not made public."
   exit 1

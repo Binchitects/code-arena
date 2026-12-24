@@ -1,7 +1,8 @@
 name: Release retry
 
 # Runs a Release that failed again, its failed jobs alone: most of all one whose job got no machine. It is bounded:
-# scripts/release-retry.sh says how often and after how long. The release stays a draft meanwhile (release.yml).
+# scripts/release-retry.sh says how often and after how long, scripts/release-again.sh does it. The release stays a
+# draft meanwhile (release.yml).
 on:
   workflow_run:
     workflows: [Release]
@@ -40,28 +41,4 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: The jobs that failed, again
-        shell: bash
-        run: |
-          case "$RUN$ATTEMPT" in *[!0-9]*) echo "The run and the attempt are numbers."; exit 1 ;; esac
-          # Whether the attempt this is about is still the last one, and has ended badly.
-          stands() { gh api "repos/$GH_REPO/actions/runs/$RUN" -q '[.name, .run_attempt, .status, .conclusion] | @tsv'; }
-          failed() {
-            [ "$(stands)" = "$(printf 'Release\t%s\tcompleted\tfailure' "$ATTEMPT")" ] ||
-              [ "$(stands)" = "$(printf 'Release\t%s\tcompleted\ttimed_out' "$ATTEMPT")" ]
-          }
-          # Asked by the run's own last job, it has a moment to go still.
-          for _ in $(seq 30); do
-            case "$(stands)" in *"$(printf '\tcompleted\t')"*) break ;; esac
-            sleep 10
-          done
-          failed || { echo "Attempt $ATTEMPT of the run is not its last one, or did not fail: nothing to do."; exit 0; }
-          wait=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
-            -q '.jobs[] | [.conclusion // "", .runner_name // ""] | @tsv' | sh scripts/release-retry.sh "$ATTEMPT")
-          case "$wait" in
-            stop:*) echo "::warning::The release is not tried again (${wait#stop: }). It is a draft still: docs/releasing.md says what to do."; exit 0 ;;
-          esac
-          echo "Attempt $ATTEMPT failed: its failed jobs run again in $wait seconds."
-          sleep "$wait"
-          # The person may have run or cancelled it meanwhile.
-          failed || { echo "The run went on meanwhile: nothing to do."; exit 0; }
-          gh run rerun "$RUN" --failed
+        run: sh scripts/release-again.sh "$RUN" "$ATTEMPT"

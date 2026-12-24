@@ -246,11 +246,13 @@ jobs:
 
   # GitHub tells packages.yml and release-retry.yml of this run's end. It may not where the attempt was started by a
   # workflow (its token starts no workflows, but for the ones asked for by name), so from the second attempt on they are
-  # asked for by name here. Asked for twice, the second finds its work done.
+  # asked for by name here. Where GitHub tells of it too, the one that follows does nothing: scripts/packages-due.sh
+  # reads what the step "The package repositories" came to, and scripts/release-again.sh whether the attempt is the last.
   after:
     name: What follows a later attempt
     needs: [build, vsix, packages, release]
     if: ${{ !cancelled() && github.run_attempt > 1 }}
+    # The release stands without it. Where it fails, packages.yml does the work if GitHub tells it of this attempt.
     continue-on-error: true
     runs-on: ubuntu-24.04
     permissions:
@@ -261,7 +263,19 @@ jobs:
     steps:
       - name: The package repositories
         if: needs.release.result == 'success'
-        run: gh workflow run packages.yml
+        run: |
+          for wait in 10 30 60 0; do
+            gh workflow run packages.yml && exit 0
+            sleep "$wait"
+          done
+          echo "::error::The release is public, but its package repositories were not asked for: gh workflow run packages.yml"
+          exit 1
       - name: One more try
         if: needs.release.result != 'success'
-        run: gh workflow run release-retry.yml -f run="$GITHUB_RUN_ID" -f attempt="$GITHUB_RUN_ATTEMPT"
+        run: |
+          for wait in 10 30 60 0; do
+            gh workflow run release-retry.yml -f run="$GITHUB_RUN_ID" -f attempt="$GITHUB_RUN_ATTEMPT" && exit 0
+            sleep "$wait"
+          done
+          echo "::error::The release is not tried again by itself: gh run rerun $GITHUB_RUN_ID --failed"
+          exit 1

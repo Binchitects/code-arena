@@ -1,6 +1,7 @@
 #!/bin/sh
 # Tests what decides that a release is made public (scripts/release-complete.sh, scripts/release-publish.sh) and that
-# one which failed is tried again (scripts/release-retry.sh), with made-up releases and a stand-in for gh. Nothing is
+# one which failed is tried again (scripts/release-retry.sh, scripts/release-again.sh), and that the package
+# repositories follow it once (scripts/packages-due.sh), with made-up releases and a stand-in for gh. Nothing is
 # downloaded, and GitHub is not asked.
 #
 #   sh scripts/release-test.sh
@@ -92,7 +93,7 @@ cat >"$work/bin/gh" <<'GH'
 set -eu
 r=$GH_FAKE
 echo "$*" >>"$r.log"
-if [ "$1 $2" = "${GH_DOWN:-none}" ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi
+if [ "$1 $2" = "${GH_DOWN:-none}" ] || [ "$1 $2 $5" = "${GH_DOWN:-none}" ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi
 case "$1 $2" in
   "release view")
     [ -d "$r" ] || { echo "release not found" >&2; exit 1; }
@@ -168,6 +169,14 @@ unset GH_DOWN
 check "the next try makes it public" publish
 check "as the latest" test -e "$GH_FAKE/latest"
 
+# A public one whose files cannot be listed now is not taken for one that lacks them.
+: >"$GH_FAKE.log"
+GH_DOWN="release view assets"
+export GH_DOWN
+check "a public release whose files cannot be listed stops it" fails publish
+check "and nothing is put on it" fails grep -q "release upload" "$GH_FAKE.log"
+unset GH_DOWN
+
 # The owner gave people what there was, as a pre-release; the files came later, and that try ended after the upload.
 rm "$GH_FAKE/latest"
 echo true >"$GH_FAKE/pre"
@@ -187,6 +196,102 @@ check "one that GitHub ended while it waited is the same" is "$(again 1 'cancell
 check "a job that failed at its work is tried once more" is "$(again 1 "$work_failed")" 60
 check "and not twice" is "$(again 2 "$work_failed")" "stop: a job failed twice at its work"
 check "nothing failed, nothing is tried" is "$(again 1 'success\tx\nskipped\t\n')" "stop: no job failed"
+
+# A gh that knows one Release run: "stands" holds an answer a line, each given once and the last one from then on ("-":
+# no answer), "jobs" its jobs. The clock does not wait, and writes down how long it would have.
+mkdir -p "$work/bin2"
+cat >"$work/bin2/gh" <<'GH'
+#!/bin/sh
+set -eu
+r=$GH_RUN
+echo "$*" >>"$r/log"
+case "$1 $2" in
+  "api --paginate") if [ -e "$r/jobs-down" ]; then echo "HTTP 502" >&2; exit 1; fi; cat "$r/jobs" ;;
+  api\ *)
+    now=$(head -n 1 "$r/stands")
+    if [ "$(wc -l <"$r/stands")" -gt 1 ]; then sed 1d "$r/stands" >"$r/rest"; mv "$r/rest" "$r/stands"; fi
+    if [ "$now" = - ]; then echo "HTTP 502" >&2; exit 1; fi
+    printf '%s\n' "$now" ;;
+  "run rerun") if [ -e "$r/rerun-down" ]; then rm "$r/rerun-down"; echo "HTTP 502" >&2; exit 1; fi; : >"$r/again" ;;
+  *) echo "gh $*?" >&2; exit 9 ;;
+esac
+GH
+printf '#!/bin/sh\necho "$1" >>"$GH_RUN/slept"\n' >"$work/bin2/sleep"
+chmod 755 "$work/bin2/gh" "$work/bin2/sleep"
+GH_REPO=o/r
+export GH_REPO GH_RUN
+# A new run whose answers are these, and whose jobs are "$none"'s.
+run_with() {
+  n=$((n + 1))
+  GH_RUN=$work/run-$n
+  mkdir "$GH_RUN"
+  : >"$GH_RUN/log"
+  : >"$GH_RUN/slept"
+  printf -- "$1" >"$GH_RUN/stands"
+  printf "$none" >"$GH_RUN/jobs"
+}
+retry() { PATH="$work/bin2:$PATH" sh "$here/release-again.sh" 77 "$1" >"$work/out" 2>&1; }
+bad='Release\t1\tcompleted\tfailure\n'
+run_with "$bad"
+check "a run that failed is run again" retry 1
+check "its failed jobs alone" grep -qx "run rerun 77 --failed" "$GH_RUN/log"
+check "after its wait" grep -qx 600 "$GH_RUN/slept"
+run_with 'Release\t1\tin_progress\t\n'"$bad"
+check "one that is ending is waited for" retry 1
+check "and run again" test -e "$GH_RUN/again"
+for other in 'Release\t2\tqueued\t\n' 'Release\t2\tcompleted\tfailure\n' 'Release\t1\tcompleted\tcancelled\n' \
+  'Release\t1\tcompleted\tsuccess\n' 'CI\t1\tcompleted\tfailure\n'; do
+  run_with "$other"
+  check "nothing is done where it stands so: $other" retry 1
+  check "  and nothing is run" fails test -e "$GH_RUN/again"
+done
+run_with "$bad"'Release\t2\tin_progress\t\n'
+check "one the person ran during the wait is left to them" retry 1
+check "  and not run twice" fails test -e "$GH_RUN/again"
+run_with "$bad"'-\n-\n'"$bad"
+check "an answer that does not come after the wait is asked for again" retry 1
+check "  and the run is run again" test -e "$GH_RUN/again"
+run_with "-\n"
+check "a run nobody can tell of is no run that is well" fails retry 1
+check "  and how to go on is said" grep -q "::error::.*gh run rerun 77 --failed" "$work/out"
+run_with "$bad"
+: >"$GH_RUN/jobs-down"
+check "nor is one whose jobs cannot be listed" fails retry 1
+run_with "$bad"
+: >"$GH_RUN/rerun-down"
+check "a start that was refused is asked for again" retry 1
+check "  and taken" test -e "$GH_RUN/again"
+run_with "$bad$bad"'Release\t2\tqueued\t\n'
+: >"$GH_RUN/rerun-down"
+check "but not one that was taken without a word" retry 1
+check "  a second time" fails test -e "$GH_RUN/again"
+run_with 'Release\t4\tcompleted\tfailure\n'
+check "it ends at some time" retry 4
+check "  with a word" grep -q "::warning::The release is not tried again" "$work/out"
+check "  and no start" fails test -e "$GH_RUN/again"
+
+# ---- the package repositories follow once ----
+due() { PATH="$work/bin2:$PATH" sh "$here/packages-due.sh" "$@" 2>/dev/null; }
+run_with "$bad"
+check "asked for by name they are published" is "$(due workflow_dispatch)" due=true
+check "after a first attempt too" is "$(due workflow_run 77 1)" due=true
+check "neither has GitHub asked" fails test -s "$GH_RUN/log"
+echo success >"$GH_RUN/jobs"
+check "after a later attempt that asked for them by name they are not, a second time" is "$(due workflow_run 77 2)" due=false
+: >"$GH_RUN/jobs"
+check "where it asked for nothing, as a tag from before does, they are" is "$(due workflow_run 77 2)" due=true
+echo failure >"$GH_RUN/jobs"
+check "and where its asking failed" is "$(due workflow_run 77 2)" due=true
+: >"$GH_RUN/jobs-down"
+check "and where GitHub does not say" is "$(due workflow_run 77 2)" due=true
+# The step it looks for is the one that asks, and it asks from the attempt on that is looked at.
+flows=$root/.github/workflows
+step=$(sed -n 's/.*select(\.name == "\(.*\)") .*/\1/p' "$here/packages-due.sh")
+asks=$(sed -n "/^      - name: $step\$/,/^      - name:/p" "$flows/release.yml")
+check "release.yml has the step it looks for" test -n "$step$asks"
+check "which asks for packages.yml" sh -c 'case $1 in *"gh workflow run packages.yml"*) ;; *) exit 1 ;; esac' - "$asks"
+check "from the second attempt on" grep -qF 'github.run_attempt > 1 }}' "$flows/release.yml"
+check "and packages.yml begins with the question" grep -qF 'sh scripts/packages-due.sh' "$flows/packages.yml"
 
 [ "$failed" -eq 0 ] || { printf '%s checks failed\n' "$failed" >&2; exit 1; }
 echo "All checks passed."
