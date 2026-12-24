@@ -135,6 +135,12 @@ What it does not cover:
 A deny rule keeps a mistake from happening; it does not hold back a program that means to get past it. The boundary is
 the sandbox (`tools.sandbox`): what a command cannot reach or write there, it cannot whatever its line says.
 
+A rule on a file (`read_file`, `edit_file`, `write_file`, `notebook_edit`) is about the file, not about how a call writes
+its path. A deny rule `edit_file(secrets/*)` refuses `secrets/key` also as `./secrets/key`, `a/../secrets/key`, by its
+whole path and through a link that leads there. An allow rule with a pattern does not pass a path that goes up again
+after a folder's name (`lab/../other`), unless it also matches the file that path is. A link inside an allowed folder
+is still followed. The other tools' rules are compared with the words of the call.
+
 ## The hosts commands may reach
 
 `tools.sandboxHosts` lists the only hosts the agent's commands reach, on Linux and macOS, as part of the sandbox. Empty

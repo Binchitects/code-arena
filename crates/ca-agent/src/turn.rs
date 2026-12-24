@@ -7244,6 +7244,58 @@ pub(crate) mod tests {
         assert_eq!((seen.len(), &seen[0]["tool_name"]), (1, &"edit_file".into()));
     }
 
+    /// A rule about a file is about the file, however a call writes its path: with `./` before it, up and down again, or
+    /// through a link.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_rule_on_a_file_holds_for_the_file_however_its_path_is_written() {
+        let book = r#"{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 4}"#;
+        // What the model was told, and the files that have the new text.
+        let tried = async |mode: Mode, tool: &str, args: Value, rules: Value| {
+            let (_s, mut a, d, seen) = agent(vec![call(tool, &args.to_string()), say("Done.", "stop")], mode).await;
+            for dir in ["lab", "secret"] {
+                std::fs::create_dir_all(d.path().join(dir)).expect("dir");
+            }
+            std::fs::write(d.path().join("secret/k.txt"), "the key is 7\n").expect("write");
+            std::fs::write(d.path().join("other.ipynb"), book).expect("write");
+            std::os::unix::fs::symlink("../secret", d.path().join("lab/s")).expect("link");
+            a.deferred.push(Arc::new(ca_tools::notebook::NotebookEdit));
+            a.policy.rules = crate::policy::Rules::from_setting(&rules);
+            a.turn("do it", &mut Quiet).await.expect("turn");
+            let has = |f: &&str| std::fs::read_to_string(d.path().join(f)).is_ok_and(|t| t.contains("y = 3"));
+            let changed: Vec<&str> =
+                ["secret/x.txt", "lab/new.txt", "new.txt", "other.ipynb"].into_iter().filter(has).collect();
+            (last_result(&seen, 1), changed.join(" "))
+        };
+        let deny = || serde_json::json!({"deny": ["write_file(secret/*)", "read_file(secret/*)"]});
+        for path in ["secret/x.txt", "./secret/x.txt", "lab/../secret/x.txt", "lab/s/x.txt"] {
+            let write = serde_json::json!({"path": path, "content": "y = 3"});
+            let (told, changed) = tried(Mode::Yolo, "write_file", write, deny()).await;
+            assert!(told.contains("a kept rule refuses it (write_file(secret/*))"), "{path}: {told}");
+            assert_eq!(changed, "", "{path}");
+        }
+        for path in ["secret/k.txt", "./secret/k.txt", "lab/s/k.txt"] {
+            let (told, _) = tried(Mode::Yolo, "read_file", serde_json::json!({"path": path}), deny()).await;
+            assert!(
+                told.contains("a kept rule refuses it (read_file(secret/*))") && !told.contains("key is 7"),
+                "{told}"
+            );
+        }
+        // Nobody can be asked: an allow rule for a folder passes a file in it, and none that only begins like one.
+        let write = |path: &str| serde_json::json!({"path": path, "content": "y = 3"});
+        let lab = || serde_json::json!({"allow": ["write_file(lab/*)", "notebook_edit(lab/*)"]});
+        assert_eq!(tried(Mode::Ask, "write_file", write("lab/new.txt"), lab()).await.1, "lab/new.txt");
+        let (told, changed) = tried(Mode::Ask, "write_file", write("lab/../new.txt"), lab()).await;
+        assert!(told.contains("write_file asks in ask mode") && changed.is_empty(), "{told} {changed}");
+        let cell =
+            serde_json::json!({"path": "lab/../other.ipynb", "action": "insert", "source": "y = 3", "kind": "code"});
+        let (told, changed) = tried(Mode::Ask, "notebook_edit", cell, lab()).await;
+        assert!(told.contains("notebook_edit asks in ask mode") && changed.is_empty(), "{told} {changed}");
+        // A rule that names the file it is passes it.
+        let all = serde_json::json!({"allow": ["write_file(*.txt)"]});
+        assert_eq!(tried(Mode::Ask, "write_file", write("lab/../new.txt"), all).await.1, "new.txt");
+    }
+
     /// The faces are not told of a `load_tools` call; how long it ran is kept all the same.
     #[tokio::test]
     async fn the_time_of_a_load_tools_call_is_kept_for_the_sessions_own_turns() {

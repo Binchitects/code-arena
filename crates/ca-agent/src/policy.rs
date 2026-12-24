@@ -1397,6 +1397,20 @@ impl std::fmt::Debug for Laya {
     }
 }
 
+/// Whether a tool's subject is the path of the one file it reads or writes.
+fn names_a_file(tool: &str) -> bool {
+    matches!(tool, "read_file" | "write_file" | "edit_file" | ca_tools::notebook::NAME)
+}
+
+/// Whether a path goes up (`..`) after it named a folder: how it begins does not say where it leads.
+fn climbs_after_a_name(path: &str) -> bool {
+    let mut named = false;
+    path.split(['/', std::path::MAIN_SEPARATOR]).any(|part| {
+        named |= !matches!(part, "" | "." | "..");
+        named && part == ".."
+    })
+}
+
 /// Whether a tool is on a tool list: its name, or a prefix before a trailing `*`.
 pub fn tool_listed(list: &[String], tool: &str) -> bool {
     list.iter().any(|t| wildcard(t, tool))
@@ -1626,6 +1640,31 @@ impl Policy {
         ))
     }
 
+    /// The file a call names, as a rule may write it besides the way the call did: from the working folder, and whole,
+    /// with every `.`, `..` and link on the way followed. None for a tool that names no file, and where the path is
+    /// written so already. `./secrets/key` and a link into `secrets` are the file `edit_file(secrets/*)` is about.
+    fn file_as_it_is(&self, tool: &str, subject: &str) -> Vec<String> {
+        if !names_a_file(tool) {
+            return vec![];
+        }
+        let Some(files) = &self.files else { return vec![] };
+        let Ok(real) = files.resolve(subject) else { return vec![] };
+        let mut forms = vec![files.display(&real), real.display().to_string()];
+        forms.dedup();
+        forms.retain(|f| f != subject);
+        forms
+    }
+
+    /// Whether an allow rule passes a call. One with a pattern does not pass a path that goes up again after a name
+    /// (`lab/../other`) by how the path begins: only by the file it is.
+    fn rule_allows(&self, tool: &str, subject: &str, as_it_is: &[String]) -> bool {
+        let climbs = names_a_file(tool) && climbs_after_a_name(subject);
+        self.rules.allow.iter().any(|r| {
+            r.matches_all(tool, subject)
+                && (!climbs || r.pattern.is_none() || as_it_is.iter().any(|f| r.matches_all(tool, f)))
+        })
+    }
+
     pub fn decide(&self, tool: &str, kind: Kind, subject: &str) -> Decision {
         match self.ruled(tool, kind, subject) {
             Decision::Run => self.unasked(tool, subject).map_or(Decision::Run, Decision::Refuse),
@@ -1663,10 +1702,12 @@ impl Policy {
             ));
         }
         let reach = OnceCell::new();
+        let as_it_is = self.file_as_it_is(tool, subject);
         // A command run under the debugger, or a test run many times, is a command: what refuses it to the shell
-        // refuses it there.
+        // refuses it there. A file is refused by the path the call wrote and by the one it is.
         let refuses = |r: &&Rule| {
             r.matches(tool, subject, &reach)
+                || as_it_is.iter().any(|f| r.matches(tool, f, &reach))
                 || (runs_commands(tool) && !runs_its_subject(tool) && r.matches("run_shell", subject, &reach))
         };
         if let Some((rules, why)) = self.not_now.as_deref()
@@ -1726,14 +1767,14 @@ impl Policy {
         // session.
         if self.secret_read(tool, subject) && mode != Mode::Yolo {
             let said = self.approvals.get(tool) == Some(&crate::tool_settings::Approval::Allow)
-                || self.rules.allow.iter().any(|r| r.matches_all(tool, subject))
+                || self.rule_allows(tool, subject, &as_it_is)
                 || self.always_key(tool, kind, subject).is_some_and(|k| self.always.read().is_ok_and(|a| a.holds(&k)));
             return if said { Decision::Run } else { Decision::Ask };
         }
         if kind == Kind::Read || mode == Mode::Yolo {
             return Decision::Run;
         }
-        if self.rules.allow.iter().any(|r| r.matches_all(tool, subject))
+        if self.rule_allows(tool, subject, &as_it_is)
             || (always
                 && self.always_key(tool, kind, subject).is_some_and(|k| self.always.read().is_ok_and(|a| a.holds(&k))))
         {
@@ -2917,6 +2958,35 @@ mod tests {
         }
         p.asked_as_ever();
         assert_eq!(p.decide("run_shell", Kind::Shell, "git add ."), Decision::Run);
+    }
+
+    #[test]
+    fn a_path_that_goes_up_after_a_name_is_told_from_one_that_begins_above() {
+        for p in ["lab/../x", "./lab/../x", "lab/./../x", "/home/p/lab/../x", "../a/../b", "a/b/.."] {
+            assert!(climbs_after_a_name(p), "{p}");
+        }
+        for p in ["x", "./x", "lab/x", "../shared/x", "../../x", "/home/p/x", "lab/..x", "lab/x..", ""] {
+            assert!(!climbs_after_a_name(p), "{p}");
+        }
+        // With no folder to look in, a rule is held to the path as it is written, and one that climbs passes no pattern.
+        let p = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["write_file(lab/*)", "edit_file"]})));
+        assert_eq!(p.decide("write_file", Kind::Edit, "lab/a.txt"), Decision::Run);
+        assert_eq!(p.decide("write_file", Kind::Edit, "lab/../a.txt"), Decision::Ask);
+        assert_eq!(p.decide("edit_file", Kind::Edit, "lab/../a.txt"), Decision::Run, "a rule with no pattern");
+        // A deny rule holds for the file by its whole path too, and for no other file.
+        let d = tempfile::tempdir().expect("dir");
+        std::fs::create_dir_all(d.path().join("secret")).expect("dir");
+        let ws = Arc::new(ca_workspace::Workspace::open(d.path(), &[]).expect("workspace"));
+        let mut p = Policy::new(Mode::Yolo, Rules::from_setting(&json!({"deny": ["edit_file(secret/*)"]})));
+        p.look_in(ws.clone());
+        let whole = ws.root().join("secret/key").display().to_string();
+        for path in [whole.as_str(), "./secret/key", "secret/../secret/key"] {
+            assert!(matches!(p.decide("edit_file", Kind::Edit, path), Decision::Refuse(_)), "{path}");
+        }
+        for path in ["secrets/key", "./lab/secret/key", "secret"] {
+            assert_eq!(p.decide("edit_file", Kind::Edit, path), Decision::Run, "{path}");
+        }
+        assert_eq!(p.decide("write_file", Kind::Edit, "./secret/key"), Decision::Run, "a rule for another tool");
     }
 
     #[test]
