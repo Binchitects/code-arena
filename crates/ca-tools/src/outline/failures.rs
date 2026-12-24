@@ -88,8 +88,28 @@ pub fn plain(name: &str) -> &str {
     n.rsplit(" › ").next().and_then(|n| n.rsplit(" > ").next()).unwrap_or(n).trim_end_matches("()").trim()
 }
 
-/// Whether two names are one test's: one is the other's end, at a place where names are joined.
+/// A name without the values one run of a test was given: `test_y[1-2]`, `Adds(a: 1)`, `adds(int)[1]`.
+fn unvalued(name: &str) -> &str {
+    let name = name.trim();
+    let end = name.find(['[', '(']).filter(|i| {
+        let close = name.ends_with([']', ')']);
+        close && name[..*i].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+    });
+    end.map_or(name, |i| &name[..i])
+}
+
+/// Whether two names are one test's: one is the other's end, at a place where names are joined. A name with the
+/// values of one run is that of the test without them, never that of another run's.
 pub fn same(a: &str, b: &str) -> bool {
+    let (bare_a, bare_b) = (unvalued(a), unvalued(b));
+    match (bare_a == a.trim(), bare_b == b.trim()) {
+        (false, true) => same_as_said(a, b) || same_as_said(bare_a, b),
+        (true, false) => same_as_said(a, b) || same_as_said(a, bare_b),
+        _ => same_as_said(a, b),
+    }
+}
+
+fn same_as_said(a: &str, b: &str) -> bool {
     let whole = |n: &str| n.replace(" › ", "::").replace(" > ", "::").replace(['.', '#'], "::");
     let (a, b) = (a.trim().trim_end_matches("()"), b.trim().trim_end_matches("()"));
     let end = |long: &str, short: &str| long == short || long.strip_suffix(short).is_some_and(|p| p.ends_with("::"));
@@ -265,11 +285,15 @@ mod tests {
             ("test_y (tests.test_a.TestX.test_y)", "TestX::test_y"),
             ("cart › adds two", "adds two"),
             ("N.ATests.Adds", "ATests::Adds"),
+            ("tests/test_a.py::TestX::test_y[1-a.b]", "TestX::test_y"),
+            ("N.ATests.Adds(a: 1, b: 2)", "N::ATests::Adds"),
+            ("CartTest > adds(int)[1]", "CartTest::adds"),
         ] {
             assert!(same(a, b) && same(b, a), "{a} {b}");
         }
         assert!(!same("x::tests::adds", "tests::adds_more"));
         assert!(!same("tests::more_adds", "adds"));
+        assert!(!same("test_y[1]", "test_y[2]") && !same("test_y[1]", "test_z"));
         assert!(!same("A::adds", "B::adds"));
     }
 

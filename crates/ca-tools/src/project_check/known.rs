@@ -110,8 +110,22 @@ fn checks(name: &str) -> bool {
         || n.ends_with("tests")
 }
 
+/// Whether a command only says what there is, or how it is used: a test runner so asked runs no test.
+fn only_tells(words: &[String]) -> bool {
+    words.iter().skip(1).any(|w| {
+        matches!(w.as_str(), "--help" | "--version" | "--collect-only" | "--co" | "--list" | "--listTests" | "--list-tests")
+    }) || matches!(words, [p, v, rest @ ..] if program(p) == "go" && v == "test" && rest.iter().any(|w| w.starts_with("-list")))
+}
+
 /// What `words` (a command with nothing before it, see [`bare`]) is.
 pub fn known(words: &[String]) -> Known {
+    match kind(words) {
+        Known::Check if only_tells(words) => Known::Other,
+        k => k,
+    }
+}
+
+fn kind(words: &[String]) -> Known {
     let Some(first) = words.first() else { return Known::Other };
     let name = program(first);
     let rest = &words[1..];
@@ -240,7 +254,7 @@ pub fn known(words: &[String]) -> Known {
         | "bats" | "staticcheck" | "gotestsum" | "gcc" | "g++" | "cc" | "c++" | "clang" | "clang++" | "clang-tidy"
         | "cl" | "rustc" | "javac" | "kotlinc" | "swiftc" | "scalac" | "ghc" | "msbuild" | "xcodebuild"
         | "swiftlint" | "ktlint" | "hadolint" | "yamllint" | "actionlint" => {
-            check(!has("--version") && !has("-V") && !has("--help"))
+            check(!has("-V"))
         }
         _ if first.contains('/') || first.contains('\\') => script(first),
         _ => Known::Other,
@@ -363,6 +377,12 @@ mod tests {
             "python3 -m http.server",
             "make clean",
             "pytest --version",
+            "pytest --collect-only -q",
+            "python3 -m pytest --co",
+            "cargo test -- --list",
+            "cargo build --help",
+            "go test ./... -list .",
+            "npx jest --listTests",
             "dotnet restore",
             "go mod tidy",
             "sed -i s/a/b/ test_a.py",

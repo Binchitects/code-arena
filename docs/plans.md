@@ -41,7 +41,7 @@ updated: 2026-12-22T10:00:00Z
 - What the file does not hold stays with the plan, by step number: a step's symbols, its impact, how its check went.
 - How the command of `reproduce:` went is said with the step: `failed before, passes now`, `failed before, still fails`, or
   `never shown to fail`. "Before" is the first run that failed, and "now" the last run since the last change the
-  agent's own tools made to code. Another command there starts it again. A version before 2.9 does not know the line
+  agent's own tools made to code; a run that found no test shows nothing. Another command there starts it again. A version before 2.9 does not know the line
   and refuses a file that has it.
 - Blank lines and lines starting with `#` between steps are left out when it is read.
 

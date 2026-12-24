@@ -3713,7 +3713,7 @@ impl Agent {
         if let Some(command) = made.command.as_deref().filter(|_| made.name == "run_shell") {
             let shows: Vec<String> = plan.get().steps.iter().filter_map(|s| s.reproduce.clone()).collect();
             for c in shows {
-                let passed = match crate::verify::of_command(made, &c) {
+                let passed = match crate::verify::shows(made, &c) {
                     Judged::Passed => true,
                     Judged::Failed => false,
                     _ => continue,

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::code_index::affected::{command_of, file_command_of, find};
 use crate::code_index::fnv;
 use crate::outline::failures::{Failure, failures, none_ran, same};
-use crate::project_check::known::{Known, bare, known};
+use crate::project_check::known::{Known, bare, known, program};
 use crate::project_check::line::parts;
 use crate::{Context, EXIT_CODE, Kind, Output, RunShell, Tool, arg_str, arg_u64};
 
@@ -102,7 +102,11 @@ pub struct Target {
 
 /// Whether a text is one plain command that checks: no pipe, no second command, nothing a shell puts in.
 fn plain_check(text: &str) -> bool {
-    let one = |c: &[crate::project_check::line::Part]| c.len() == 1 && known(bare(&c[0].words)) == Known::Check;
+    // Never as another user: that is asked about each time, as run_shell's own.
+    let other = |w: &String| matches!(program(w).as_str(), "sudo" | "doas" | "su" | "pkexec" | "run0" | "runas");
+    let one = |c: &[crate::project_check::line::Part]| {
+        c.len() == 1 && known(bare(&c[0].words)) == Known::Check && !c[0].words.iter().any(other)
+    };
     !text.contains(['$', '`', '<', '>', '\n', ';', '|', '&', '(', ')', '%']) && one(&parts(text))
 }
 
@@ -125,6 +129,7 @@ pub fn target(text: &str, ctx: &Context) -> Result<Target, String> {
     if alone.is_none() && with_others.is_none() {
         return Err(format!("How one test of {file} is run is not known here: give the whole test command instead."));
     }
+    sayable(&file)?;
     sayable(&name)?;
     Ok(Target { id: format!("{file}::{name}"), name: Some(name), with_others, alone })
 }
@@ -135,10 +140,10 @@ pub fn from_of(ctx: &Context) -> String {
 }
 
 /// A name is given to a shell in quotes that a Unix one keeps whole. Windows' own shells read them otherwise, so a name
-/// that holds what they would act on is not given to one.
+/// (a test's, or its file's) that holds what they would act on is not given to one.
 pub fn sayable(name: &str) -> Result<(), String> {
     if cfg!(windows) && name.contains(['"', '$', '`', '%', '&', '|', '<', '>', '^']) {
-        return Err(format!("The test's name {name:?} cannot be given to a command safely on Windows."));
+        return Err(format!("The name {name:?} cannot be given to a command safely on Windows."));
     }
     Ok(())
 }
@@ -401,6 +406,8 @@ mod tests {
             "cargo test | sh",
             "rm -rf x",
             "make test > /etc/x",
+            "sudo make test",
+            "env A=1 sudo -n cargo test",
             "cargo test\nid",
         ] {
             assert!(!plain_check(c), "{c}");

@@ -1630,7 +1630,11 @@ impl Policy {
         {
             return Decision::Refuse(why.to_string());
         }
-        if let Some(r) = self.rules.deny.iter().find(|r| r.matches(tool, subject, &reach)) {
+        // A test run many times is a command: what refuses commands refuses it too.
+        let refuses = |r: &&Rule| {
+            r.matches(tool, subject, &reach) || (tool == "flaky_test" && r.matches("run_shell", subject, &reach))
+        };
+        if let Some(r) = self.rules.deny.iter().find(refuses) {
             let shown = match &r.pattern {
                 Some(p) => format!("{}({p})", r.tool),
                 None => r.tool.clone(),
@@ -1873,6 +1877,11 @@ mod tests {
         );
         let p = Policy::new(Mode::Yolo, rules.clone());
         assert!(matches!(p.decide("run_shell", Kind::Shell, "make && rm -rf build"), Decision::Refuse(_)));
+        // A test command run many times is held to what is refused of commands.
+        let mut held = p.clone();
+        held.rules.deny("run_shell(make *)");
+        assert!(matches!(held.decide("flaky_test", Kind::Shell, "make test"), Decision::Refuse(_)));
+        assert_eq!(held.decide("flaky_test", Kind::Shell, "cargo test"), Decision::Run);
         assert!(matches!(p.decide("read_file", Kind::Read, ".env.local"), Decision::Refuse(_)));
         let p = Policy::new(Mode::Ask, rules);
         assert_eq!(p.decide("run_shell", Kind::Shell, "npm test -- --watch=false"), Decision::Run);

@@ -50,6 +50,17 @@ fn never_ran(code: i64) -> bool {
     matches!(code, 126 | 127 | 9009)
 }
 
+/// The words of a shell's own before a command, after which its code is not simply the line's.
+const TURNS: &[&str] = &["!", "if", "elif", "then", "else", "while", "until", "do", "{"];
+
+/// `|| exit 1`: the line ends there, with a failure.
+fn gives_up(p: &Pipeline) -> bool {
+    let words = p.parts.first().map(|p| p.words.as_slice()).unwrap_or_default();
+    p.join == Join::Or
+        && p.parts.len() == 1
+        && matches!(words, [w, n] if w == "exit" && n.parse::<i64>().is_ok_and(|n| n != 0))
+}
+
 /// The words, operators and heredocs of a line.
 enum Token {
     Word(String),
@@ -288,9 +299,10 @@ pub fn judge(line: &str, code: Option<i64>, is: &dyn Fn(&Part) -> bool) -> Judge
     for (si, s) in all.iter().enumerate() {
         for (pi, p) in s.all.iter().enumerate() {
             for (ci, part) in p.parts.iter().enumerate() {
-                // `! cargo test`: a check whose code says the opposite.
-                let turned = part.words.first().is_some_and(|w| w == "!");
-                let bare = Part { words: part.words[usize::from(turned)..].to_vec(), ..part.clone() };
+                // `! cargo test`: a check whose code says the opposite; `if cargo test`: one the line goes on from.
+                let turns = part.words.iter().take_while(|w| TURNS.contains(&w.as_str())).count();
+                let turned = turns > 0;
+                let bare = Part { words: part.words[turns..].to_vec(), ..part.clone() };
                 let part = if turned { &bare } else { part };
                 // The line another shell runs is judged on its own, and stands here for what it gave.
                 let sub = inner(&part.words).map(|l| judge(&l, code, is));
@@ -300,10 +312,16 @@ pub fn judge(line: &str, code: Option<i64>, is: &dyn Fn(&Part) -> bool) -> Judge
                     _ => {}
                 }
                 any = true;
-                let after = &s.all[pi + 1..];
+                let mut after = &s.all[pi + 1..];
+                // `cargo test || exit 1`: the line goes no further with a failure.
+                let mut last = si == last_statement;
+                if let Some((end, before)) = after.split_last()
+                    && gives_up(end)
+                {
+                    (after, last) = (before, true);
+                }
                 let own =
                     !s.background && !turned && (ci + 1 == p.parts.len() || pipefail) && sub != Some(Judged::Unknown);
-                let last = si == last_statement;
                 good &= own && (last || stops) && p.join != Join::Or && after.iter().all(|a| a.join == Join::And);
                 // A failure is this one's own where nothing after it could give the code but on its success.
                 bad |= own && (last || stops) && after.iter().all(|a| a.join == Join::And);
@@ -338,6 +356,8 @@ mod tests {
             "cargo fmt --check && cargo test > out.txt 2>&1",
             "cargo test && echo ok",
             "set -e\ncargo test\necho ok",
+            "cargo test || exit 1",
+            "cargo test || exit 1; echo ok",
             "set -euo pipefail; cargo test | tail -5",
             "(cd web && npm test)",
             "bash -lc 'cd a && cargo test'",
@@ -366,7 +386,11 @@ mod tests {
             assert_eq!(of(l, 0), Judged::Unknown, "{l}");
             assert_eq!(of(l, 1), Judged::Unknown, "{l}");
         }
+        for l in ["if cargo test; then echo ok; fi", "for f in a b; do cargo test $f; done", "{ cargo test; }"] {
+            assert_eq!(of(l, 0), Judged::Unknown, "{l}");
+        }
         assert_eq!(of("cargo test || true", 0), Judged::Unknown);
+        assert_eq!(of("cargo test || exit 0", 0), Judged::Unknown);
         assert_eq!(of("ls || cargo test", 0), Judged::Unknown, "it may not have run");
         assert_eq!(of("ls || cargo test", 1), Judged::Failed);
         // One of two is hidden.

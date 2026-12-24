@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use ca_tools::code_index::affected::{Changed, Checks, checks};
+use ca_tools::outline::failures::none_ran;
 use ca_tools::project_check::known::{Known, bare, known, program};
 use ca_tools::project_check::line::{Judged, Part, judge, parts};
 use regex::Regex;
@@ -78,6 +79,20 @@ pub fn of_command(r: &Ran, what: &str) -> Judged {
         Ending::Code(code) => as_named(line, what, code).unwrap_or_else(|| judge(line, code, &|p| is_named(p, what))),
         _ => Judged::None,
     }
+}
+
+/// [`of_command`] for the command that shows a fault: a run that found no test to run shows nothing.
+pub fn shows(r: &Ran, what: &str) -> Judged {
+    match of_command(r, what) {
+        Judged::Passed if none_ran(&r.output) => Judged::Unknown,
+        how => how,
+    }
+}
+
+/// Whether a test runner that compiles is in the line: with no test in it, it was a build all the same.
+fn builds(line: &str) -> bool {
+    let all = ["cargo", "go", "dotnet", "mvn", "mvnw", "gradle", "gradlew"];
+    parts(line).iter().any(|p| bare(&p.words).first().is_some_and(|w| all.contains(&program(w).as_str())))
 }
 
 /// What the turn's end says of the faults the plan's steps show, one line for each that was not said before.
@@ -245,7 +260,10 @@ impl Own {
         let Some(what) = r.command.as_deref().filter(|_| r.ran) else { return Judged::None };
         match r.name.as_str() {
             "run_shell" => match ending(r) {
-                Ending::Code(c) => self.line(what, c),
+                Ending::Code(c) => match self.line(what, c) {
+                    Judged::Passed if none_ran(&r.output) && !builds(what) => Judged::None,
+                    how => how,
+                },
                 Ending::Running if self.line(what, Some(0)) != Judged::None => Judged::Unknown,
                 _ => Judged::None,
             },
@@ -635,6 +653,13 @@ mod tests {
             assert!(n.contains(&format!("whether `{c}` passed is not known")), "{n}");
         }
         assert!(note(&mut after(&[sh("cargo test", 0), wrote(&["/p/a.py"])])).is_some(), "changed after the run");
+        // No test in it: only a runner that compiles checked something.
+        let none = made("run_shell", "python3 -m unittest", "Exit code 0\nRan 0 tests in 0.000s\n\nOK\n");
+        assert!(note(&mut after(&[wrote(&["/p/a.py"]), none])).is_some());
+        let built = made("run_shell", "cargo test nope", "Exit code 0\nrunning 0 tests\n");
+        assert_eq!(shows(&built, "cargo test nope"), Judged::Unknown, "it shows no fault mended");
+        assert_eq!(shows(&sh("cargo test nope", 0), "cargo test nope"), Judged::Passed);
+        assert_eq!(note(&mut after(&[wrote(&["/p/a.rs"]), built])), None);
     }
 
     #[test]
