@@ -162,6 +162,9 @@ jobs:
         include:
           - { name: linux-x64, os: ubuntu-24.04 }
           - { name: linux-arm64, os: ubuntu-24.04-arm }
+          # What release.yml builds the Linux packages with the native window on: a test that cannot live there is
+          # seen here, and not first when a release is made.
+          - { name: oldest-linux-x64, os: ubuntu-22.04 }
           - { name: osx-arm64, os: macos-15 }
           - { name: osx-x64, os: macos-15-intel }
           - { name: win-x64, os: windows-2025 }
@@ -214,6 +217,10 @@ jobs:
         shell: bash
         run: echo "BROWSER_TESTS_REQUIRED=1" >> "$GITHUB_ENV"
       - run: cargo test --workspace --locked --no-fail-fast
+        if: "!startsWith(matrix.name, 'oldest-')"
+      - name: The tests on the oldest system, held to a share of the machine
+        if: startsWith(matrix.name, 'oldest-')
+        run: scripts/guarded.sh 45 cargo test --workspace --locked --no-fail-fast
       - name: The program runs
         shell: bash
         run: cargo run --locked -q -p ca-cli -- version

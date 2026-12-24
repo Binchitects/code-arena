@@ -60,8 +60,14 @@ jobs:
         with:
           key: release-${{ matrix.rid }}
       - name: Test
+        if: "!startsWith(matrix.rid, 'linux-')"
         run: cargo test --workspace --locked --no-fail-fast
         # CI is the gate; here a failing test is shown but the package is still built.
+        continue-on-error: true
+      # Held to a share of the machine: a runner the tests starve is lost, and the package with it.
+      - name: Test (Linux)
+        if: startsWith(matrix.rid, 'linux-')
+        run: scripts/guarded.sh 45 cargo test --workspace --locked --no-fail-fast
         continue-on-error: true
       - name: Build
         run: cargo build --release --locked -p ca-cli ${{ matrix.flags }} --target ${{ matrix.target }}
