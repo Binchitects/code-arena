@@ -71,9 +71,11 @@ impl Change {
             let at = v["at"].as_str().map(|at| format!("line {at}"));
             let made = diff.created.then(|| "New file:".to_string());
             let everywhere = (v["everywhere"] == true).then(|| "In every place that has this text:".to_string());
-            let note = v["note"].as_str().map(str::to_string);
+            // Of one of several files: its name, then why its lines are not shown.
+            let note = v["note"].as_str().into_iter().flat_map(str::lines).map(str::to_string);
             let same = (diff.lines.is_empty() && diff.more == 0).then(|| "No line changes.".to_string());
-            Some(Change { heads: [at, made, everywhere, note, same].into_iter().flatten().collect(), diff })
+            let before = [at, made, everywhere].into_iter().flatten();
+            Some(Change { heads: before.chain(note).chain(same).collect(), diff })
         };
         v.as_array().and_then(|l| l.iter().map(one).collect::<Option<Vec<_>>>()).unwrap_or_default()
     }
@@ -288,7 +290,8 @@ fn about(ui: Ui, send: &Send, asked: &Asked) -> Vec<AnyView> {
 /// How high one change's lines are at most, in pixels.
 const MOST_HIGH: f64 = 420.0;
 
-/// What an edit would change: each change's lines, red out and green in, under what is said of it.
+/// What an edit would change: each change's lines, red out and green in, under what is said of it. Several scroll as one,
+/// as there may be one for each of many files.
 fn changes(ui: Ui, send: &Send, all: &[Change]) -> AnyView {
     let t = ui.colors;
     let mut parts: Vec<AnyView> = Vec::new();
@@ -303,14 +306,13 @@ fn changes(ui: Ui, send: &Send, all: &[Change]) -> AnyView {
             );
         }
         if !change.diff.lines.is_empty() || change.diff.more > 0 {
-            // A long one scrolls: Allow and Deny stay near what is said of it.
-            let lines = super::diffs::lines(ui, send.clone(), &change.diff, true);
-            parts.push(scroll(lines).style(|s| s.max_height(MOST_HIGH).width_full().min_width(0.0)).into_any());
+            parts.push(super::diffs::lines(ui, send.clone(), &change.diff, true).into_any());
         }
     }
     let none = parts.is_empty();
-    v_stack_from_iter(parts)
-        .style(move |s| s.gap(6.0).width_full().min_width(0.0).apply_if(none, |s| s.hide()))
+    // Long ones scroll: Allow and Deny stay near what is said of them.
+    scroll(v_stack_from_iter(parts).style(|s| s.gap(6.0).width_full().min_width(0.0)))
+        .style(move |s| s.max_height(MOST_HIGH).width_full().min_width(0.0).apply_if(none, |s| s.hide()))
         .into_any()
 }
 

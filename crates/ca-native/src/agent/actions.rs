@@ -182,7 +182,7 @@ fn changed_since(m: &Value) -> bool {
 pub fn turn_changed_files(items: &[Item], id: u64) -> bool {
     let Some(at) = items.iter().position(|i| i.id == id) else { return false };
     items[at + 1..].iter().take_while(|i| !matches!(i.kind, Kind::User(_))).any(|i| match &i.kind {
-        Kind::Assistant(a) => a.tools.with_untracked(|t| t.iter().any(|t| t.ok && t.diff.is_some())),
+        Kind::Assistant(a) => a.tools.with_untracked(|t| t.iter().any(|t| t.ok && t.changed())),
         _ => false,
     })
 }

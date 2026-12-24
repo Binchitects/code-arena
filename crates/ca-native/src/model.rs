@@ -136,6 +136,10 @@ pub struct DiffLine {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EditDiff {
     pub path: String,
+    /// Where the file was, when the change moved it.
+    pub from: Option<String>,
+    /// Lines of it changed and are not said: it may hold secrets, or is too big.
+    pub named: bool,
     pub added: usize,
     pub removed: usize,
     pub created: bool,
@@ -144,10 +148,13 @@ pub struct EditDiff {
 }
 
 impl EditDiff {
-    /// As the session says it: `{path, added, removed, created, lines: [[op, old, new, text]], more}`.
+    /// As the session says it: `{path, added, removed, created, lines: [[op, old, new, text]], more}`, and of a file of a
+    /// change of several `from` and `named`.
     pub fn from_json(v: &Value) -> Option<EditDiff> {
         v.is_object().then(|| EditDiff {
             path: text_of(v, "path"),
+            from: v["from"].as_str().map(String::from),
+            named: v["named"] == true,
             added: v["added"].as_u64().unwrap_or(0) as usize,
             removed: v["removed"].as_u64().unwrap_or(0) as usize,
             created: v["created"] == true,
@@ -164,6 +171,26 @@ impl EditDiff {
                 .collect(),
             more: v["more"].as_u64().unwrap_or(0) as usize,
         })
+    }
+}
+
+/// What a change of several files (`code_change`) did in each, and how many files more it changed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Several {
+    pub files: Vec<Rc<EditDiff>>,
+    pub more: usize,
+}
+
+impl Several {
+    /// As the session says it: `diffs` and `more_files`.
+    fn from_json(v: &Value) -> Option<Several> {
+        let files: Vec<_> = v["diffs"].as_array()?.iter().filter_map(EditDiff::from_json).map(Rc::new).collect();
+        (!files.is_empty()).then(|| Several { files, more: v["more_files"].as_u64().unwrap_or(0) as usize })
+    }
+
+    /// The files whose lines are not counted.
+    pub fn uncounted(&self) -> usize {
+        self.more + self.files.iter().filter(|f| f.named).count()
     }
 }
 
@@ -196,6 +223,8 @@ pub struct Tool {
     pub cut: bool,
     /// What it changed in a file, when it is an edit.
     pub diff: Option<Rc<EditDiff>>,
+    /// What it changed in each of its files, when it is a change of several (`diff` is none then).
+    pub several: Option<Rc<Several>>,
     pub progress: Option<Progress>,
     /// When it began to run in this window (none: not running, or read back from the session).
     pub began: Option<std::time::Instant>,
@@ -219,6 +248,7 @@ impl Tool {
             ms: v["ms"].as_u64().unwrap_or(0),
             cut: v["cut"] == true,
             diff: EditDiff::from_json(&v["diff"]).map(Rc::new),
+            several: Several::from_json(v).map(Rc::new),
             progress: None,
             began: None,
             media: match v["media"].as_array() {
@@ -226,6 +256,16 @@ impl Tool {
                 None => crate::agent::media::found(v["text"].as_str().unwrap_or("")),
             },
         }
+    }
+
+    /// Whether it says what it changed.
+    pub fn changed(&self) -> bool {
+        self.diff.is_some() || self.several.is_some()
+    }
+
+    /// What it changed, a file each.
+    pub fn diffs(&self) -> impl Iterator<Item = &EditDiff> {
+        self.diff.iter().chain(self.several.iter().flat_map(|s| &s.files)).map(|d| &**d)
     }
 }
 
@@ -614,6 +654,17 @@ mod tests {
         assert_eq!((diff.added, diff.removed, diff.more, diff.lines.len()), (1, 1, 2, 3));
         assert_eq!(diff.lines[1], DiffLine { op: '+', old: 0, new: 3, text: "new".into() });
         assert_eq!(EditDiff::from_json(&json!(null)), None);
+        let row = |path: &str| json!({"path": path, "added": 1, "removed": 1, "lines": [["-", 1, 0, "a"]]});
+        let mut moved = row("b.rs");
+        moved["from"] = json!("a.rs");
+        let env = json!({"path": ".env", "named": true, "lines": [["…", 0, 0, ""]]});
+        let v = json!({"name": "code_change", "diffs": [moved, row("c.rs"), env], "more_files": 4});
+        let several = Tool::from_json(&v, true);
+        assert_eq!(several.diffs().map(|d| d.path.as_str()).collect::<Vec<_>>(), ["b.rs", "c.rs", ".env"]);
+        assert_eq!(several.diffs().next().and_then(|d| d.from.as_deref()), Some("a.rs"));
+        assert!(several.diff.is_none() && several.changed());
+        assert_eq!(several.several.map(|s| (s.more, s.uncounted())), Some((4, 5)));
+        assert!(!Tool::from_json(&json!({"diffs": []}), true).changed());
         assert_eq!(Usage::from_json(&json!(null)), None);
         let used = Usage::from_json(&json!({"prompt": 8600, "cached": 6278, "completion": 1200, "ms": 12000}));
         let want = Usage { prompt: 8600, cached: 6278, completion: 1200, ms: 12000, ..Usage::default() };

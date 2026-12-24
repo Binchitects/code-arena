@@ -773,8 +773,8 @@ fn card(
         },
     )
     .style(|s| s.width_full().min_width(0.0));
-    // An edit with its diff has the diff's path in place of the chip; an answer's one edit, the diff alone.
-    let chip_of = create_memo(move |_| me.with(|m| if m.ok && m.diff.is_some() { None } else { Chip::of(m) }));
+    // An edit with its diff, or its diffs, has their paths in place of the chip; an answer's one edit, the diff alone.
+    let chip_of = create_memo(move |_| me.with(|m| if m.ok && m.changed() { None } else { Chip::of(m) }));
     let lone = create_memo(move |_| tools.with(|ts| super::diffs::lone(ts)));
     let diff_send = send.clone();
     let media_send = send.clone();
