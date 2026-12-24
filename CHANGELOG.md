@@ -32,8 +32,8 @@ None of this has been measured with a live model yet, so no gain in results is c
 
 - **Questions before edits.** The question before `edit_file`, `write_file` and `notebook_edit` shows what would change:
   removed lines in red and new lines in green, with their line numbers where they are known, in the window, the browser's
-  page and the VS Code panel. Before, these showed the raw arguments, cut at 8,000 characters. Past 200 changed lines the
-  question says how many more there are. A file that may hold secrets is not read for this, and the question says so.
+  page and the VS Code panel. Before, these showed an edit's raw arguments, cut at 8,000 characters. Past 200 changed
+  lines the question says how many more there are. A file that may hold secrets is not read for this, and the question says so.
 - The terminal's question shows the changed lines for a file written whole too, and says when every place with a text is
   changed. When a background task or a loop waits to edit a file, its row in the window's Automation view shows the first
   12 changed lines.
