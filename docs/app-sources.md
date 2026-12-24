@@ -90,9 +90,17 @@ is not decided by Code Arena. What is lost on an app source: Code Arena's model 
 completion, compaction, goals and teams that need Code Arena's own tool loop, hooks that watch tool calls, and the
 pictures of a message (its words are given).
 
+A chat on an app keeps no checkpoint of what the app changes, so `/rewind` does not put those files back; git does. An
+app can also do one sub-agent's task in a worktree of its own, whose changes `/rewind` does take back:
+[outside-agents.md](outside-agents.md).
+
 ## The apps
 
+None is checked with the real app yet; `scripts/quality/outside_agent_check.sh` is what to run for it.
+
 ### GitHub Copilot CLI (`copilot`)
+
+VS Code puts a stand-in named `copilot` on PATH. It is not the app: `doctor` names it and it is not started.
 
 Spoken to over the Agent Client Protocol: `copilot --acp`. Initialize offers no file system and no terminal (the
 app runs its own tools and asks before what needs asking); any request for them is answered with an error. The

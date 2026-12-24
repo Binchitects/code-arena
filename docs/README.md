@@ -16,6 +16,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [run-code-safe-mode.md](run-code-safe-mode.md) | What a safe `run_code` run may and may not do, per system, with its limits |
 | [acp.md](acp.md) | `code-arena acp`: Code Arena in an editor that speaks the Agent Client Protocol |
 | [app-sources.md](app-sources.md) | Using the sign-in of a provider's own app as a chat's source |
+| [outside-agents.md](outside-agents.md) | A sub-agent's tasks done by another agent program: turning it on, what holds it and what does not, checking one |
 | [checks.md](checks.md) | What counts as a check at a turn's end, which tests a change reaches, coverage of the changed lines, flaky tests, the last passing state |
 | [undo.md](undo.md) | `/rewind`, `/plan undo` and **Agent changes**: what goes back, after a restart too, and what does not |
 | [reliability.md](reliability.md) | What survives a power cut, a kill, a full disk or an outage, backup and restore, and what does not |

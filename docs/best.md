@@ -66,4 +66,5 @@ Ctrl+C stops the try that is at work and throws all of them away; the folder sta
   the check then says nothing of the try.
 - In plan mode nothing can be tried, and it says so.
 - In the window's chat, the page and an editor (`code-arena acp`) the command answers with where to run it.
-- A model that is a provider's own app has its own tools and cannot be used for it.
+- A model that is a provider's own app has its own tools and cannot be used for it: it is refused before a worktree is
+  made. The same holds for `/upgrade`.

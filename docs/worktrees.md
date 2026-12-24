@@ -19,7 +19,8 @@ back into the folder when it ends. It is off unless it is asked for.
   once, each in a worktree"). A model with a window under 40,000 tokens is not told of it, but its sub-agents' files are
   followed.
 
-A sub-agent that only reads needs none and gets none, and so does one started in plan mode.
+A sub-agent that only reads needs none and gets none, and so does one started in plan mode. One done by another program
+(`app: NAME`) always works in one: [outside-agents.md](outside-agents.md).
 
 ## What it starts from
 
