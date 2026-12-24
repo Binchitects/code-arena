@@ -377,12 +377,24 @@ pub(crate) fn shown_subject(subject: &str) -> String {
 /// `most` of them when they are many, with how many more there are. None for any other call.
 pub(crate) fn asked_change(q: &Question<'_>, most: usize) -> Vec<String> {
     const LINE: usize = 160;
+    // No control character, of the file's or the call's, is the terminal's to act on. What turns the words around may
+    // be a text's own, so it stays in a line of the session's agent, never in what another program gave.
+    let turns = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let by_another = q.by().is_some();
+    let bad = |c: char| (c.is_control() && c != '\t') || (by_another && turns(c));
+    let shown = |text: &str| -> String {
+        let mut line: String = text.chars().take(LINE).map(|c| if bad(c) { '\u{FFFD}' } else { c }).collect();
+        if let Some(more) = text.chars().count().checked_sub(LINE).filter(|n| *n > 0) {
+            line.push_str(&format!(" … {more} more characters"));
+        }
+        line
+    };
     let mut lines = Vec::new();
     let mut more = 0;
     let mut put = |line: &dyn Fn() -> String| if lines.len() < most { lines.push(line()) } else { more += 1 };
     for change in crate::ask_change::changes(q, q.workspace).unwrap_or_default() {
         if let Some(at) = change.at {
-            put(&|| format!("line {at}"));
+            put(&|| format!("line {}", shown(at)));
         }
         if change.everywhere {
             put(&|| "In every place that has this text:".to_string());
@@ -398,16 +410,7 @@ pub(crate) fn asked_change(q: &Question<'_>, most: usize) -> Vec<String> {
                 similar::ChangeTag::Insert => '+',
                 similar::ChangeTag::Equal => continue,
             };
-            put(&|| {
-                let text = c.value().trim_end_matches(['\r', '\n']);
-                // A control character of the file's is not the terminal's to act on.
-                let mut line: String =
-                    text.chars().take(LINE).map(|c| if c.is_control() && c != '\t' { '\u{FFFD}' } else { c }).collect();
-                if let Some(more) = text.chars().count().checked_sub(LINE).filter(|n| *n > 0) {
-                    line.push_str(&format!(" … {more} more characters"));
-                }
-                format!("{sign}{line}")
-            });
+            put(&|| format!("{sign}{}", shown(c.value().trim_end_matches(['\r', '\n']))));
         }
     }
     if more > 0 {
@@ -2860,6 +2863,16 @@ mod tests {
             {"at": "9+", "old_string": "", "new_string": "nine\n"},
         ]});
         assert_eq!(asked_change(&about("edit_file", &two), 24), ["line 4-5", "-one one", "-two", "line 9+", "+nine"]);
+        // A place as a program gave it, which nobody checked against the file.
+        let place =
+            json!({"path": "a", "at": "1\u{1b}[2K\u{1b}[1A\u{202e}", "old_string": "a", "new_string": "\u{202e}b"});
+        let own = about("edit_file", &place);
+        assert_eq!(asked_change(&own, 24), ["line 1\u{FFFD}[2K\u{FFFD}[1A\u{202e}", "-a", "+\u{202e}b"]);
+        let title = format!("helper (agent hand){}Allow edit_file?", ca_agent::policy::ASKS);
+        let its = Question { title: &title, ..own };
+        assert_eq!(asked_change(&its, 24), ["line 1\u{FFFD}[2K\u{FFFD}[1A\u{FFFD}", "-a", "+\u{FFFD}b"]);
+        let long = json!({"path": "a", "at": "1".repeat(200), "old_string": "a", "new_string": "b"});
+        assert!(asked_change(&about("edit_file", &long), 24)[0].ends_with(" … 40 more characters"));
         let many = json!({"path": "a.rs", "old_string": "x\n".repeat(30), "new_string": "y".repeat(170)});
         let said = asked_change(&about("edit_file", &many), 24);
         assert_eq!((said.len(), said[24].as_str()), (25, "… and 7 more lines"));
