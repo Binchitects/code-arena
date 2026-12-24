@@ -380,9 +380,18 @@ async fn faults_asked_for_with_no_tool_for_them_are_said_to_be_none() {
     assert!(o.status.code() == Some(1) && !said(&o).contains("--mutants"), "{}", said(&o));
 }
 
+/// The person's check is one that ends only after any limit here, however fast the machine.
+fn slow_check(p: &Place) {
+    let kept = std::fs::read_to_string(p.home.path().join("config/settings.json")).expect("settings");
+    let mut settings: Value = serde_json::from_str(&kept).expect("json");
+    settings["verify.command"] = json!(if cfg!(windows) { "ping -n 60 127.0.0.1" } else { "sleep 60" });
+    write(p.home.path(), &[("config/settings.json", settings.to_string().as_str())]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn work_past_its_time_ends_at_the_limit_and_leaves_nothing() {
     let p = Place::new(&[("tests/add.rs", TEST)]).await;
+    slow_check(&p);
     let o = p.run(&["-p", "/best --all 4 make add add", "--max-seconds", "1", "--output", "json"]);
     let v: Value = serde_json::from_slice(&o.stdout).expect("json");
     assert_eq!((o.status.code(), v["exit_reason"].as_str()), (Some(4), Some("max_seconds")), "{v}");
@@ -393,11 +402,8 @@ async fn work_past_its_time_ends_at_the_limit_and_leaves_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn what_was_used_up_to_the_limit_is_in_the_result() {
     let p = Place::new(&[("tests/add.rs", TEST)]).await;
-    let kept = std::fs::read_to_string(p.home.path().join("config/settings.json")).expect("settings");
-    let mut settings: Value = serde_json::from_str(&kept).expect("json");
-    // A check that ends only after the limit, so that the first try has asked the model by then.
-    settings["verify.command"] = json!(if cfg!(windows) { "ping -n 60 127.0.0.1" } else { "sleep 60" });
-    write(p.home.path(), &[("config/settings.json", settings.to_string().as_str())]);
+    // The first try has asked the model by the time the check is waited for.
+    slow_check(&p);
     let o = p.run(&["-p", "/best --all 2 make add add", "--max-seconds", "15", "--output", "json"]);
     let v: Value = serde_json::from_slice(&o.stdout).expect("json");
     assert_eq!((o.status.code(), v["exit_reason"].as_str()), (Some(4), Some("max_seconds")), "{v}");

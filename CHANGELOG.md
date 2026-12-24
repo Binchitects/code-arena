@@ -261,6 +261,7 @@ None of this has been measured with a live model yet, so no gain in results is c
 - A file's name can no longer be shown as the reason why a question is asked.
 - On Windows, formatters, language servers and debuggers are found on `Path` and get the system's variables, whatever the
   case of their names. Without them, programs on `Path` were not found, and Node.js did not start.
+- `code-arena mcp serve` tells the caller of a task's last step also when the task ends in the same moment.
 
 ## v2.8.0 (2026-12-23)
 
