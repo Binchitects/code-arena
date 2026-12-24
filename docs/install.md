@@ -1,7 +1,7 @@
 # Installing Code Arena
 
 The ways to install it that work today, with the exact commands. Every release from 2.1.0 on stays installable from the
-apt and dnf repositories.
+apt and dnf repositories, from Homebrew and from Scoop.
 
 | Method | System | Install | Update | Remove |
 |---|---|---|---|---|
@@ -9,6 +9,8 @@ apt and dnf repositories.
 | Install script | Windows | `irm https://github.com/Binchitects/code-arena/releases/latest/download/install.ps1 \| iex` | `code-arena update` | `code-arena uninstall`, then delete `%LOCALAPPDATA%\Programs\code-arena` |
 | apt | Debian, Ubuntu (amd64, arm64) | see [apt](#apt-debian-ubuntu) | `sudo apt update && sudo apt install --only-upgrade code-arena` | `sudo apt remove code-arena` |
 | dnf | Fedora, RHEL family (x86_64, aarch64) | see [dnf](#dnf-fedora-rhel) | `sudo dnf upgrade code-arena` | `sudo dnf remove code-arena` |
+| Homebrew | macOS, Linux | see [Homebrew](#homebrew-macos-linux) | `brew update && brew upgrade code-arena` | `brew uninstall code-arena` |
+| Scoop | Windows | see [Scoop](#scoop-windows) | `scoop update; scoop update code-arena` | `scoop uninstall code-arena` |
 | .deb file | Debian, Ubuntu | `sudo apt install ./code-arena_VERSION_amd64.deb` (from the [releases page](https://github.com/Binchitects/code-arena/releases)) | install the newer file | `sudo apt remove code-arena` |
 | .rpm file | Fedora, RHEL, openSUSE | `sudo dnf install ./code-arena-VERSION-1.x86_64.rpm` (from the [releases page](https://github.com/Binchitects/code-arena/releases)) | install the newer file | `sudo dnf remove code-arena` |
 | cargo | any with Rust 1.89+ | `cargo install --git https://github.com/Binchitects/code-arena --locked ca-cli` | the same with `--force` | `cargo uninstall ca-cli` |
@@ -41,6 +43,31 @@ sudo dnf install code-arena
 
 `repo_gpgcheck=1` checks the signature of the index, which holds each package's SHA-256. A version of your choice:
 `sudo dnf install code-arena-2.4.1` (`sudo dnf downgrade code-arena-2.4.1` to go back).
+
+## Homebrew (macOS, Linux)
+
+This repository is the tap. Homebrew loads the formulas of other people's taps only once you have trusted the tap:
+
+```bash
+brew tap binchitects/code-arena https://github.com/Binchitects/code-arena &&
+brew trust binchitects/code-arena &&
+brew install binchitects/code-arena/code-arena
+```
+
+An older Homebrew has no `brew trust` and needs none: leave that line out. A version of your choice:
+`brew uninstall code-arena`, then `brew install binchitects/code-arena/code-arena@2.4.1`.
+
+## Scoop (Windows)
+
+This repository is the bucket:
+
+```powershell
+scoop bucket add code-arena https://github.com/Binchitects/code-arena
+scoop install code-arena/code-arena
+```
+
+A version of your choice: `scoop uninstall code-arena`, then `scoop install code-arena/code-arena@2.4.1`. Scoop leaves
+it at that version: to go on to the newest, uninstall it and install `code-arena/code-arena`.
 
 ## In the menus and file managers
 

@@ -133,6 +133,7 @@ jobs:
     steps:
       - run: |
           brew tap binchitects/code-arena "https://github.com/$GITHUB_REPOSITORY"
+          brew trust binchitects/code-arena # as docs/install.md says: a tap that is not trusted is not loaded
           brew install "binchitects/code-arena/code-arena@${{ needs.publish.outputs.oldest }}"
           code-arena --version | grep -F "${{ needs.publish.outputs.oldest }}"
           brew uninstall "code-arena@${{ needs.publish.outputs.oldest }}"
