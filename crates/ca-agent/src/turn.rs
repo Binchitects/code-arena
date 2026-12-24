@@ -17,6 +17,8 @@ const HOOK_WORDS: usize = 4_000;
 /// What is kept aside of a hook's longer words at most, in characters: their start and their end, as a command's
 /// output is kept (a hook's output has no bound of its own).
 const HOOK_KEPT: usize = 512 * 1024;
+/// How long the `PostToolUse` hooks written for `edit_file` and `write_file` have for all files of one change.
+const HOOKS_OF_FILES: std::time::Duration = std::time::Duration::from_secs(120);
 /// The most the plan's second reading may answer, in tokens: with thinking off (`Gateway::thinking_off_works`), and
 /// where the model may think, which counts against it.
 const READING_TOKENS: u32 = 800;
@@ -107,6 +109,75 @@ pub trait Events: Send {
     /// `steps` steps are kept as they were, so the compaction's mark goes before them (a session read back has it
     /// there).
     fn steps_compacted(&mut self, _summary: &str, _steps: usize) {}
+}
+
+/// The tool's name where its own call names the one file it changes: a hook that takes this name has seen the file with
+/// the call. The call of `code_change` names no file, so each of its files is shown to every hook for edits.
+fn names_its_file(tool: &str) -> Option<&str> {
+    (tool == ca_tools::notebook::NAME).then_some(tool)
+}
+
+/// The files that a change left, each with the tool whose `PostToolUse` hooks see it: `write_file` for one that only
+/// moved, as it is a new file there, `edit_file` for the rest. None for any other tool, whose own call says its file.
+fn files_after<'a>(name: &str, o: &'a Output) -> Vec<(&'a PathBuf, &'static str)> {
+    if o.is_error || !matches!(name, ca_tools::code_change::NAME | ca_tools::notebook::NAME) {
+        return vec![];
+    }
+    let moved = ca_tools::code_change::only_moved(&o.wrote);
+    let tool = |f: &PathBuf| if moved.contains(&f) { "write_file" } else { "edit_file" };
+    o.wrote.iter().filter(|f| f.is_file()).map(|f| (f, tool(f))).collect()
+}
+
+/// What the `PostToolUse` hooks of one call said, over all of its files: the same words are said once.
+#[derive(Default)]
+struct HookWords {
+    /// "says" or "adds", the words, and the files they are of (none: of the call).
+    words: Vec<(&'static str, String, Vec<String>)>,
+    notes: Vec<String>,
+    /// The time was up: the files the hooks did not get, of how many, and the seconds they had.
+    late: Option<(usize, usize, u64)>,
+}
+
+impl HookWords {
+    fn take(&mut self, said: crate::hooks::Said, file: Option<String>, events: &mut dyn Events) {
+        for n in said.notes {
+            if !self.notes.contains(&n) {
+                events.notice(&n);
+                self.notes.push(n);
+            }
+        }
+        for (how, text) in
+            said.block.map(|w| ("says", w)).into_iter().chain(said.context.into_iter().map(|c| ("adds", c)))
+        {
+            match self.words.iter_mut().find(|(h, t, _)| *h == how && *t == text) {
+                Some((.., files)) => files.extend(file.clone()),
+                None => self.words.push((how, text, file.clone().into_iter().collect())),
+            }
+        }
+    }
+
+    fn late_line(&self) -> String {
+        let Some((missed, all, secs)) = self.late else { return String::new() };
+        format!(
+            "(The person's hooks have {secs} s for all files of a change. That was over, and {missed} of its {all} files did not get them.)"
+        )
+    }
+
+    fn words(&self) -> String {
+        let mut out = String::new();
+        for (how, text, files) in &self.words {
+            let of = match files.as_slice() {
+                [] => String::new(),
+                [one] => format!(" of {one}"),
+                [one, more @ ..] => format!(" of {one} and {} more", more.len()),
+            };
+            out.push_str(&format!("\n(A hook of the person's {how}{of}: {text})"));
+        }
+        if self.late.is_some() {
+            out.push_str(&format!("\n{}", self.late_line()));
+        }
+        out
+    }
 }
 
 /// How often the answer being written is kept as a draft (the session's store; the web chat).
@@ -3238,7 +3309,7 @@ impl Agent {
         }
         let changes_files = touched.as_deref().unwrap_or_default();
         let mut one_asks = self.files_ruled(said.name, changes_files)?;
-        one_asks |= self.files_hooked(changes_files, events).await?;
+        one_asks |= self.files_hooked(said.name, changes_files, events).await?;
         if !changes_files.is_empty() && !crate::code_mode::within_a_program() {
             events.tool_files(said, changes_files);
         }
@@ -3392,13 +3463,30 @@ impl Agent {
     }
 
     /// The files a call would change, each shown to the hooks that guard edits, as the edit of it would be (the writing
-    /// of a new one, as `write_file`'s): `Err` where one is blocked, true where a hook has one asked about.
-    async fn files_hooked(&mut self, files: &[ca_tools::Touched], events: &mut dyn Events) -> Result<bool, String> {
+    /// of a new one, as `write_file`'s), each file once: `Err` where one is blocked, true where a hook has one asked about.
+    async fn files_hooked(
+        &mut self,
+        name: &str,
+        files: &[ca_tools::Touched],
+        events: &mut dyn Events,
+    ) -> Result<bool, String> {
+        let hooks = self.hooks.clone();
+        if !hooks.has("PreToolUse") {
+            return Ok(false);
+        }
         let mut asks = false;
-        for f in files {
+        for (i, f) in files.iter().enumerate() {
+            // Edited and moved, a file is named twice.
+            if files[..i].iter().any(|before| before.path == f.path) {
+                continue;
+            }
             let shown = self.ctx.workspace.display(&f.path);
             let tool = if f.path.exists() { "edit_file" } else { "write_file" };
-            let said = Self::pre_tool(&self.hooks.clone(), tool, &serde_json::json!({"path": shown}), events).await;
+            let payload = serde_json::json!({"tool_name": tool, "tool_input": {"path": shown}});
+            let said = hooks.run_except("PreToolUse", tool, payload, names_its_file(name)).await;
+            for n in &said.notes {
+                events.notice(n);
+            }
             // One that has the edit made in another file cannot be followed: the change is of all these files.
             let elsewhere = said.updated_input.is_some_and(|u| u["path"] != shown.as_str());
             if let Some(why) = said.block.or(elsewhere.then(|| "it would have another file written".to_string())) {
@@ -3513,7 +3601,22 @@ impl Agent {
     /// it, their start and their end with the lines between that look like errors, and all of them kept aside (past
     /// [`HOOK_KEPT`], their start and their end), by a handle named last (the line a condensed result keeps). Where
     /// nothing is kept aside (a sub-agent), they are cut at the result budget instead, since no handle reads the rest.
+    ///
+    /// After a change of several files, the hooks written for `edit_file` and `write_file` are run for each of them too
+    /// ([`files_after`]), and the words of all of them are cut as one.
     pub(crate) async fn post_tool(&mut self, name: &str, args: &Value, o: &Output, events: &mut dyn Events) -> String {
+        self.post_tool_within(name, args, o, events, HOOKS_OF_FILES).await
+    }
+
+    /// [`post_tool`](Self::post_tool), with the time the hooks have for all files of a change.
+    async fn post_tool_within(
+        &mut self,
+        name: &str,
+        args: &Value,
+        o: &Output,
+        events: &mut dyn Events,
+        most_time: std::time::Duration,
+    ) -> String {
         let hooks = self.hooks.clone();
         if !hooks.has("PostToolUse") {
             return String::new();
@@ -3521,6 +3624,8 @@ impl Agent {
         // The files that are as the agent left them now: one the person changed while the tool went on (a sub-agent's
         // work takes minutes) is theirs, whatever the hook does.
         let ours: Vec<&PathBuf> = o.wrote.iter().filter(|w| self.ctx.checkpoints.as_left(w)).collect();
+        let files = files_after(name, o);
+        let mut heard = HookWords::default();
         let said = hooks
             .run(
                 "PostToolUse",
@@ -3528,17 +3633,27 @@ impl Agent {
                 serde_json::json!({"tool_name": name, "tool_input": args, "tool_response": {"output": ca_tools::untrusted::bare(&o.text), "is_error": o.is_error}}),
             )
             .await;
-        for n in &said.notes {
-            events.notice(n);
+        heard.take(said, None, events);
+        let until = tokio::time::Instant::now() + most_time;
+        let first = ca_tools::untrusted::bare(&o.text).lines().next().unwrap_or_default().to_string();
+        for (i, (path, tool)) in files.iter().enumerate().filter(|(_, (path, _))| path.is_file()) {
+            let shown = self.ctx.workspace.display(path);
+            let payload = serde_json::json!({"tool_name": tool, "tool_input": {"path": shown}, "part_of": name,
+                "tool_response": {"output": first, "is_error": false}});
+            let run = hooks.run_except("PostToolUse", tool, payload, names_its_file(name));
+            let Ok(said) = tokio::time::timeout_at(until, run).await else {
+                let missed = files[i..].iter().filter(|(path, _)| path.is_file()).count();
+                heard.late = Some((missed, files.len(), most_time.as_secs()));
+                events.notice(&heard.late_line());
+                break;
+            };
+            heard.take(said, Some(shown), events);
         }
         // A hook may format the file just written: that is no change of someone else's for a rewind to keep.
         for w in ours {
             self.ctx.checkpoints.wrote(w);
         }
-        let mut words: String =
-            said.block.iter().map(|why| format!("\n(A hook of the person's says: {why})")).collect();
-        words.extend(said.context.iter().map(|c| format!("\n(A hook of the person's adds: {c})")));
-        words = self.ctx.secrets.hide(words);
+        let mut words = self.ctx.secrets.hide(heard.words());
         let n = words.chars().count();
         let most = self.ctx.result_chars;
         let room = match self.aside {
@@ -7107,6 +7222,165 @@ pub(crate) mod tests {
         assert_eq!(run("Edit", &says(r#"{"permissionDecision": "ask"}"#), &["b.rs"]).await, (Ok(()), 1));
         let other = says(r#"{"updatedInput": {"path": "c.rs"}}"#);
         assert!(run("Edit", &other, &["b.rs"]).await.0.expect_err("elsewhere").contains("another file"));
+        // A guard of every tool, and one that names the change itself too, sees each of its files all the same.
+        for matcher in ["", "Edit|code_change"] {
+            let (r, _) = run(matcher, &guard("b.rs"), &["new.rs", "b.rs"]).await;
+            assert!(r.is_err_and(|why| why.contains("change b.rs")), "{matcher:?}");
+        }
+    }
+
+    /// Hooks that keep what they are given in a file of this folder, a line each: the event, the matcher and the JSON.
+    #[cfg(unix)]
+    fn that_keep(matchers: &[&str], log: &std::path::Path, cwd: &std::path::Path) -> Arc<crate::hooks::Hooks> {
+        let one = |event: &str, m: &str| {
+            let log = log.display();
+            let does = format!("{{ printf '%s\\t' '{event} {m}'; cat; echo; }} >> '{log}'");
+            serde_json::json!({"matcher": m, "hooks": [{"command": does}]})
+        };
+        let all = |event: &str| matchers.iter().map(|m| one(event, m)).collect::<Vec<_>>();
+        let hooks = serde_json::json!({"PreToolUse": all("PreToolUse"), "PostToolUse": all("PostToolUse")});
+        let (list, problems) = crate::hooks::parse(&hooks, "p");
+        assert!(problems.is_empty(), "{problems:?}");
+        Arc::new(crate::hooks::Hooks { list, cwd: cwd.into(), ..Default::default() })
+    }
+
+    /// What the hooks of [`that_keep`] were given of one event and matcher: the tool, the file and whose part it is.
+    #[cfg(unix)]
+    fn kept_of(log: &std::path::Path, of: &str) -> Vec<String> {
+        let all = std::fs::read_to_string(log).unwrap_or_default();
+        let mine = all.lines().filter_map(|l| l.split_once('\t')).filter(|(k, _)| *k == of);
+        mine.map(|(_, v)| {
+            let v: Value = serde_json::from_str(v).expect("JSON");
+            let part = v["part_of"].as_str().map(|p| format!(" of {p}")).unwrap_or_default();
+            let path = v["tool_input"]["path"].as_str().unwrap_or("-").to_string();
+            format!("{} {path}{part}", v["tool_name"].as_str().unwrap_or("-"))
+        })
+        .collect()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_hooks_for_edits_see_each_file_of_a_change_once_before_it_and_after_it() {
+        let moves = r#"{"action": "rename_file", "path": "a.txt", "to": "b.txt", "confirm": true}"#;
+        let (_s, mut a, d, _seen) = agent(vec![call("code_change", moves), say("Moved.", "stop")], Mode::Yolo).await;
+        std::fs::write(d.path().join("a.txt"), "x").expect("write");
+        a.tools.push(Arc::new(ca_tools::code_change::CodeChange::default()));
+        let apart = tempfile::tempdir().expect("temp");
+        let log = apart.path().join("log");
+        a.hooks = that_keep(&["Edit", "write_file", "Edit|Write|code_change", ""], &log, d.path());
+        a.turn("move it", &mut Quiet).await.expect("turn");
+        let of = |what: &str| kept_of(&log, what);
+        // The file leaves one place, and is a new one at the other.
+        assert_eq!(of("PreToolUse Edit"), ["edit_file a.txt"]);
+        assert_eq!(of("PreToolUse write_file"), ["write_file b.txt"]);
+        let all = ["code_change a.txt", "edit_file a.txt", "write_file b.txt"];
+        assert_eq!(of("PreToolUse Edit|Write|code_change"), all);
+        assert_eq!(of("PreToolUse "), all);
+        assert_eq!(of("PostToolUse Edit"), [""; 0], "it only moved");
+        assert_eq!(of("PostToolUse write_file"), ["write_file b.txt of code_change"]);
+        let all = ["code_change a.txt", "write_file b.txt of code_change"];
+        assert_eq!(of("PostToolUse Edit|Write|code_change"), all);
+        assert_eq!(of("PostToolUse "), all);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hook_sees_the_edit_of_a_notebooks_cell_once_by_either_name() {
+        let cell = r#"{"path": "n.ipynb", "action": "insert", "source": "x = 1"}"#;
+        let answers = vec![call("notebook_edit", cell), say("Done.", "stop")];
+        let (_s, mut a, d, _seen) = agent(answers, Mode::Yolo).await;
+        let book = r#"{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}"#;
+        std::fs::write(d.path().join("n.ipynb"), book).expect("write");
+        a.tools.push(Arc::new(ca_tools::notebook::NotebookEdit));
+        let apart = tempfile::tempdir().expect("temp");
+        let log = apart.path().join("log");
+        let matchers = ["Edit", "notebook_edit", "edit_file", "edit_file|notebook_edit", ""];
+        a.hooks = that_keep(&matchers, &log, d.path());
+        a.turn("add it", &mut Quiet).await.expect("turn");
+        for m in matchers {
+            for event in ["PreToolUse", "PostToolUse"] {
+                let seen = kept_of(&log, &format!("{event} {m}"));
+                // One that knows edit_file alone is given the file as an edit of it.
+                let part = if event == "PostToolUse" { " of notebook_edit" } else { "" };
+                let one =
+                    if m == "edit_file" { format!("edit_file n.ipynb{part}") } else { "notebook_edit n.ipynb".into() };
+                assert_eq!(seen, [one], "{event} {m:?}");
+            }
+        }
+    }
+
+    /// An agent with one `PostToolUse` hook, and a change that wrote these files, kept for a rewind.
+    #[cfg(unix)]
+    async fn changed(files: usize, matcher: &str, does: &str) -> (MockServer, Agent, tempfile::TempDir, Output) {
+        let (s, mut a, d, _) = agent(vec![], Mode::AutoEdit).await;
+        let hook = serde_json::json!({"PostToolUse": [{"matcher": matcher, "hooks": [{"command": does}]}]});
+        let list = crate::hooks::parse(&hook, "p").0;
+        a.hooks = Arc::new(crate::hooks::Hooks { list, cwd: d.path().into(), ..Default::default() });
+        a.ctx.checkpoints.begin(0);
+        let mut o = Output::ok("Renamed a to b (fake): 9 changes in 9 files.\nf0.txt: 1");
+        for n in 0..files {
+            let f = d.path().join(format!("f{n}.txt"));
+            std::fs::write(&f, "before\n").expect("write");
+            a.ctx.checkpoints.before_write(&f, &ca_tools::Owner::Turn(0));
+            std::fs::write(&f, "agent\n").expect("write");
+            a.ctx.checkpoints.wrote(&f);
+            o.wrote.push(f);
+        }
+        (s, a, d, o)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_formatter_for_edits_formats_every_file_of_a_change_and_a_rewind_brings_them_all_back() {
+        // Its answer is a word about each file, after which a hook that blocks undoes nothing.
+        let does = r#"f=$(sed 's/.*"path":"\([^"]*\)".*/\1/'); echo formatted >> "$f"; echo "$f is long" >&2; exit 2"#;
+        let (_s, mut a, d, o) = changed(3, "Edit", does).await;
+        let words = a.post_tool("code_change", &serde_json::json!({}), &o, &mut Quiet).await;
+        for n in 0..3 {
+            let text = std::fs::read_to_string(d.path().join(format!("f{n}.txt"))).expect("read");
+            assert_eq!(text, "agent\nformatted\n");
+            assert!(words.contains(&format!("says of f{n}.txt: f{n}.txt is long")), "{words}");
+        }
+        // Nor does it run for a call that failed, or for another tool that wrote files.
+        let failed = Output { is_error: true, ..o.clone() };
+        assert_eq!(a.post_tool("code_change", &serde_json::json!({}), &failed, &mut Quiet).await, "");
+        assert_eq!(a.post_tool("task", &serde_json::json!({}), &o, &mut Quiet).await, "");
+        let r = a.ctx.checkpoints.rewind_with(0, ca_tools::checkpoints::Changed::Keep);
+        assert_eq!((r.put_back.len(), r.kept.len()), (3, 0), "what the hook made of them is the turn's own");
+        assert_eq!(std::fs::read_to_string(d.path().join("f2.txt")).expect("read"), "before\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_words_of_the_hooks_of_many_files_are_said_once_where_alike_and_cut_as_one() {
+        let (_s, mut a, _d, o) = changed(100, "edit_file", "echo 'Use tabs.' >&2; exit 2").await;
+        let words = a.post_tool("code_change", &serde_json::json!({}), &o, &mut Quiet).await;
+        assert_eq!(words, "\n(A hook of the person's says of f0.txt and 99 more: Use tabs.)");
+        // Each file's own words, 500 characters each: all of them have the room of one hook's.
+        let long = r#"sed 's/.*"path":"\([^"]*\)".*/\1/' >&2; printf '%0500d' 0 >&2; exit 2"#;
+        let (_s, mut a, _d, o) = changed(100, "edit_file", long).await;
+        a.ctx.result_chars = 8_000;
+        let words = a.post_tool("code_change", &serde_json::json!({}), &o, &mut Quiet).await;
+        assert!(words.contains("words are cut in the middle here"), "{words}");
+        assert!(words.chars().count() < 8_000 + 400, "{}", words.chars().count());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hook_that_does_not_end_is_left_at_the_limit_of_the_whole_change_and_the_files_it_missed_are_counted() {
+        struct Said(Vec<String>);
+        impl Events for Said {
+            fn notice(&mut self, text: &str) {
+                self.0.push(text.into());
+            }
+        }
+        let (_s, mut a, _d, o) = changed(3, "Edit", "exec sleep 100000").await;
+        let mut said = Said(vec![]);
+        let none = std::time::Duration::ZERO;
+        let words = a.post_tool_within("code_change", &serde_json::json!({}), &o, &mut said, none).await;
+        assert!(words.contains("and 3 of its 3 files did not get them"), "{words}");
+        assert_eq!(said.0.len(), 1);
+        assert!(said.0[0].contains("3 of its 3 files"), "{:?}", said.0);
     }
 
     #[tokio::test]

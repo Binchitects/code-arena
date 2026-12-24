@@ -72,8 +72,14 @@ a file that moved is one row with both names. An editor that speaks ACP is given
 not taken back alone: rewind to before the request to take all of it back.
 
 A `PreToolUse` hook written for `edit_file` or `write_file` is run for each file before anything is written, with the
-file's path and no text; one that blocks a file blocks the whole. A `PostToolUse` hook written for those does not see the
-change: one that formats files is to name `code_change` too, and is given its arguments and its result, not the files.
+file's path and no text; one that blocks a file blocks the whole. Once it is done, a `PostToolUse` hook written for them is
+run for each file that was written, as after an edit of it: `tool_name` is `edit_file` (`write_file` for a file that only
+moved, with its new path), `tool_input` has the file's `path`, `tool_response` the first line of the result, and `part_of`
+says `code_change`. So a formatter that is given edits formats every file, and `/rewind` takes that back too. A hook that takes
+every tool, or names `code_change` as well, is run once for the call and once for each file. The hooks have 120 seconds
+for all files of a change; after that the agent and you are told how many files did not get them. What they say is given
+to the agent once where it is the same, and cut as one. The same is true of `notebook_edit`, which names its one file
+itself: a hook sees that file once.
 
 A server renames code, not words. The lines that still have the old name (comments, strings, docs, settings, or another
 symbol of that name) are listed afterwards, 20 at most with the total.
