@@ -272,12 +272,15 @@ fn watch_disk(ui: Ui, send: Send) {
     });
 }
 
+/// Whether a tab shows a file that is read again when it changes on disk: a text's, a picture's, a notebook's.
+pub(crate) fn on_disk_too(t: &state::Tab) -> bool {
+    t.is_file() || t.kind == Some(media::KIND) || t.kind == Some(notebook::KIND)
+}
+
 /// What is watched on disk: the open files (a picture's tab too: it is drawn again when its file changes), and the
 /// Explorer's open folders, its top first.
 fn on_screen(ui: Ui) -> (Vec<String>, Vec<String>) {
-    let files: Vec<String> = ui
-        .tabs
-        .with(|t| t.iter().filter(|t| t.is_file() || t.kind == Some(media::KIND)).map(|t| t.file.clone()).collect());
+    let files: Vec<String> = ui.tabs.with(|t| t.iter().filter(|t| on_disk_too(t)).map(|t| t.file.clone()).collect());
     let mut folders: Vec<String> = ui.expanded.with(|e| e.iter().cloned().collect());
     folders.sort();
     folders.insert(0, String::new());

@@ -32,6 +32,26 @@ fn small(t: Theme, text: &'static str, on: impl Fn() + 'static) -> impl IntoView
     })
 }
 
+fn notebook(path: &str) -> bool {
+    super::kinds::split(path).is_some_and(|(kind, _)| kind == crate::notebook::KIND)
+}
+
+fn take_disk(ui: Ui, path: &str, send: &Send) {
+    if notebook(path) {
+        crate::notebook::take_disk(ui, send, path);
+    } else {
+        ui.take_disk(path, send);
+    }
+}
+
+fn overwrite(ui: Ui, path: &str, send: &Send) {
+    if notebook(path) {
+        crate::notebook::overwrite(ui, send, path);
+    } else {
+        crate::save::save(ui, path, send, crate::save::How::Overwrite);
+    }
+}
+
 /// The notice above the editor when the shown file changed on disk (or is gone from it) while it has changes not
 /// saved: Revert takes what is on disk, Overwrite saves the tab's text over it, the cross leaves things as they are.
 pub(super) fn disk_bar(ui: Ui) -> impl IntoView {
@@ -53,11 +73,9 @@ pub(super) fn disk_bar(ui: Ui) -> impl IntoView {
             }
         })
         .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0).text_ellipsis()),
-        small(t, "Revert", move || on_active(|ui, path, send| ui.take_disk(path, send)))
+        small(t, "Revert", move || on_active(take_disk))
             .style(move |s| s.apply_if(state() != Some(OnDisk::Changed), |s| s.hide())),
-        small(t, "Overwrite", move || {
-            on_active(|ui, path, send| crate::save::save(ui, path, send, crate::save::How::Overwrite))
-        }),
+        small(t, "Overwrite", move || on_active(overwrite)),
         action(t, "close", move || {
             if let Some(path) = ui.active.get_untracked() {
                 ui.forget_on_disk(&path);

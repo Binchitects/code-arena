@@ -348,7 +348,7 @@ fn put_back(ui: Ui, tab: &Tab, text: &str, send: &Send) {
 /// The open files asked how they are on disk now: those changed are read again or said to have changed.
 fn stat_open(ui: Ui) {
     let paths: Vec<String> =
-        ui.tabs.with_untracked(|t| t.iter().filter(|t| t.is_file()).map(|t| t.path.clone()).collect());
+        ui.tabs.with_untracked(|t| t.iter().filter(|t| crate::on_disk_too(t)).map(|t| t.file.clone()).collect());
     if !paths.is_empty() {
         tell(ui, |send| send(json!({"type": "stat", "paths": paths})));
     }
@@ -671,7 +671,8 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         }
         // The agent wrote a file: an open one is read again now, not at the next look.
         "tool_end"
-            if m["ok"] == true && matches!(m["name"].as_str(), Some("edit_file" | "write_file" | "code_change")) =>
+            if m["ok"] == true
+                && matches!(m["name"].as_str(), Some("edit_file" | "write_file" | "notebook_edit" | "code_change")) =>
         {
             stat_open(ui)
         }

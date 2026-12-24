@@ -507,7 +507,7 @@ pub fn summary(tools: &[Tool]) -> String {
     }
     let mut edited: Vec<&str> = tools
         .iter()
-        .filter(|t| t.name == "edit_file" || t.name == "write_file")
+        .filter(|t| matches!(t.name.as_str(), "edit_file" | "write_file" | "notebook_edit"))
         .map(|t| t.subject.rsplit('/').next().unwrap_or(&t.subject))
         .collect();
     edited.dedup();
@@ -537,6 +537,7 @@ pub fn summary(tools: &[Tool]) -> String {
         "profile",
         "edit_file",
         "write_file",
+        "notebook_edit",
         "code_change",
     ];
     let other = tools.iter().filter(|t| !known.contains(&t.name.as_str())).count();

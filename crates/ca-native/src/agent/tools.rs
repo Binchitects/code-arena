@@ -469,7 +469,9 @@ fn line(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
         facts.with(|(ks, fs)| {
             ks.iter()
                 .zip(fs)
-                .filter(|(_, f)| f.state == State::Done && matches!(f.name.as_str(), "edit_file" | "write_file"))
+                .filter(|(_, f)| {
+                    f.state == State::Done && matches!(f.name.as_str(), "edit_file" | "write_file" | "notebook_edit")
+                })
                 .map(|(k, _)| *k)
                 .collect::<Vec<_>>()
         })
