@@ -5,6 +5,8 @@ name: Packages
 #    which the owner makes with scripts/make-package-key.sh).
 #  - Homebrew and Scoop: Formula/ and bucket/ of this repository.
 # Then it installs an older version and upgrades it with each manager, from what was just published.
+# A release that was not whole at first is public, and comes here, once its run has succeeded in a later attempt: told
+# by GitHub as the first is, or asked for by that run (release.yml, "after").
 on:
   workflow_run:
     workflows: [Release]
@@ -127,20 +129,46 @@ jobs:
           code-arena --version | grep -F "${{ needs.publish.outputs.newest }}"
 
   homebrew:
-    name: Homebrew installs a version and the newest
+    name: Homebrew installs a version and the newest, and upgrades
     needs: publish
     runs-on: macos-15
     steps:
       - run: |
           brew tap binchitects/code-arena "https://github.com/$GITHUB_REPOSITORY"
+          brew trust binchitects/code-arena # as docs/install.md says: a tap that is not trusted is not loaded
           brew install "binchitects/code-arena/code-arena@${{ needs.publish.outputs.oldest }}"
           code-arena --version | grep -F "${{ needs.publish.outputs.oldest }}"
           brew uninstall "code-arena@${{ needs.publish.outputs.oldest }}"
           brew install binchitects/code-arena/code-arena
           code-arena --version | grep -F "${{ needs.publish.outputs.newest }}"
+      # The commands of docs/install.md, for somebody who installed the release before this one: the tap is put back to
+      # the last commit that had it, and `brew update` brings it forward again.
+      - name: brew upgrade
+        env:
+          NEWEST: ${{ needs.publish.outputs.newest }}
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          tap=$(brew --repository binchitects/code-arena)
+          if [ "$(git -C "$tap" rev-parse --is-shallow-repository)" = true ]; then git -C "$tap" fetch --unshallow; fi
+          version_at() { git -C "$tap" show "$1:Formula/code-arena.rb" 2>/dev/null | sed -n 's/^ *version "\(.*\)"/\1/p' | head -n 1; }
+          old=""
+          for commit in $(git -C "$tap" log --format=%H -- Formula/code-arena.rb); do
+            old=$(version_at "$commit")
+            if [ -n "$old" ] && [ "$old" != "$NEWEST" ]; then break; fi
+            old=""
+          done
+          if [ -z "$old" ]; then echo "::notice::Only one version was ever in the tap: there is nothing to upgrade from."; exit 0; fi
+          brew uninstall code-arena
+          git -C "$tap" reset --hard "$commit"
+          brew install binchitects/code-arena/code-arena
+          code-arena --version | grep -F "$old"
+          brew update
+          brew upgrade code-arena
+          code-arena --version | grep -F "$NEWEST"
+          brew test binchitects/code-arena/code-arena
 
   scoop:
-    name: Scoop installs a chosen version, then the newest
+    name: Scoop installs a chosen version, then the newest, and updates
     needs: publish
     runs-on: windows-2025
     steps:
@@ -156,3 +184,29 @@ jobs:
           scoop uninstall code-arena
           scoop install code-arena/code-arena
           if (-not (code-arena --version | Select-String -SimpleMatch "${{ needs.publish.outputs.newest }}")) { exit 1 }
+      # The commands of docs/install.md, for somebody who installed the release before this one: the bucket is put back
+      # to the last commit that had it, and `scoop update` brings it forward again.
+      - name: scoop update
+        shell: pwsh
+        env:
+          NEWEST: ${{ needs.publish.outputs.newest }}
+        run: |
+          $env:PATH = "$HOME\scoop\shims;$env:PATH"
+          $bucket = "$HOME\scoop\buckets\code-arena"
+          if ((git -C $bucket rev-parse --is-shallow-repository) -eq 'true') { git -C $bucket fetch --unshallow }
+          $old = $null
+          foreach ($commit in (git -C $bucket log --format=%H -- bucket/code-arena.json)) {
+            $text = git -C $bucket show "${commit}:bucket/code-arena.json" 2>$null | Out-String
+            if (-not $text.Trim()) { continue }
+            $version = ($text | ConvertFrom-Json).version
+            if ($version -ne $env:NEWEST) { $old = $version; break }
+          }
+          if (-not $old) { Write-Output "::notice::Only one version was ever in the bucket: there is nothing to update from."; exit 0 }
+          scoop uninstall code-arena
+          git -C $bucket reset --hard $commit
+          scoop install code-arena/code-arena
+          if (-not (code-arena --version | Select-String -SimpleMatch $old)) { Write-Output "::error::$old was not installed"; exit 1 }
+          scoop update
+          scoop update code-arena
+          if (-not (code-arena --version | Select-String -SimpleMatch $env:NEWEST)) { Write-Output "::error::scoop update did not bring $env:NEWEST"; exit 1 }
+          exit 0
