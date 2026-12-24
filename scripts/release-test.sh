@@ -292,6 +292,8 @@ check "release.yml has the step it looks for" test -n "$step$asks"
 check "which asks for packages.yml" sh -c 'case $1 in *"gh workflow run packages.yml"*) ;; *) exit 1 ;; esac' - "$asks"
 check "from the second attempt on" grep -qF 'github.run_attempt > 1 }}' "$flows/release.yml"
 check "and packages.yml begins with the question" grep -qF 'sh scripts/packages-due.sh' "$flows/packages.yml"
+check "in a line where it puts out none that was asked for by name" \
+  grep -qF "group: packages\${{ github.event.workflow_run.run_attempt > 1 && '-told' || '' }}" "$flows/packages.yml"
 
 [ "$failed" -eq 0 ] || { printf '%s checks failed\n' "$failed" >&2; exit 1; }
 echo "All checks passed."

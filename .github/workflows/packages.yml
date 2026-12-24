@@ -17,8 +17,10 @@ on:
 permissions:
   contents: write
 
+# One at a time. Of those that wait GitHub keeps the last alone, so the run told of a later attempt waits in a line of
+# its own: in the same one it would put out the run that attempt asked for by name, and then find nothing to do itself.
 concurrency:
-  group: packages
+  group: packages${{ github.event.workflow_run.run_attempt > 1 && '-told' || '' }}
   cancel-in-progress: false
 
 env:
@@ -50,6 +52,10 @@ jobs:
     needs: due
     if: needs.due.outputs.due == 'true'
     runs-on: ubuntu-24.04
+    # Between the two lines too.
+    concurrency:
+      group: packages-publish
+      cancel-in-progress: false
     outputs:
       signed: ${{ steps.key.outputs.signed }}
       oldest: ${{ steps.fetch.outputs.oldest }}
