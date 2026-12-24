@@ -113,7 +113,10 @@ fn checks(name: &str) -> bool {
 /// Whether a command only says what there is, or how it is used: a test runner so asked runs no test.
 fn only_tells(words: &[String]) -> bool {
     words.iter().skip(1).any(|w| {
-        matches!(w.as_str(), "--help" | "--version" | "--collect-only" | "--co" | "--list" | "--listTests" | "--list-tests")
+        matches!(
+            w.as_str(),
+            "--help" | "--version" | "--collect-only" | "--co" | "--list" | "--listTests" | "--list-tests"
+        )
     }) || matches!(words, [p, v, rest @ ..] if program(p) == "go" && v == "test" && rest.iter().any(|w| w.starts_with("-list")))
 }
 
@@ -253,9 +256,7 @@ fn kind(words: &[String]) -> Known {
         | "tap" | "karma" | "ctest" | "rspec" | "rubocop" | "phpunit" | "pest" | "phpstan" | "psalm" | "shellcheck"
         | "bats" | "staticcheck" | "gotestsum" | "gcc" | "g++" | "cc" | "c++" | "clang" | "clang++" | "clang-tidy"
         | "cl" | "rustc" | "javac" | "kotlinc" | "swiftc" | "scalac" | "ghc" | "msbuild" | "xcodebuild"
-        | "swiftlint" | "ktlint" | "hadolint" | "yamllint" | "actionlint" => {
-            check(!has("-V"))
-        }
+        | "swiftlint" | "ktlint" | "hadolint" | "yamllint" | "actionlint" => check(!has("-V")),
         _ if first.contains('/') || first.contains('\\') => script(first),
         _ => Known::Other,
     }
