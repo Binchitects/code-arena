@@ -211,21 +211,23 @@ impl Servers {
     }
 
     /// Stops every server and waits until each has ended (or been killed): the IDE ends, and a server, which leads a
-    /// group of its own, would outlive it. A server's stop takes `STOP_WAIT` at most, and they stop side by side.
+    /// group of its own, would outlive it. A server's stop takes `STOP_WAIT` and a second at most, one that answers
+    /// nothing is killed then, and they stop side by side.
     pub fn stop_all_ended(&self, why: &str) {
-        let until = Instant::now() + STOP_WAIT + Duration::from_secs(1);
+        let until = Instant::now() + STOP_WAIT + Duration::from_secs(2);
         for ended in self.stopping(why, None) {
             let _ = ended.recv_timeout(until.saturating_duration_since(Instant::now()));
         }
     }
 
-    /// What `stop_all` asks: each server's thread told to stop it, and what hears each one's end.
+    /// What `stop_all` asks: each server's thread told to stop it, and what hears each one's end. With none kept, one
+    /// that does not run yet is told too: its start may wait before this, and nobody would stop it later.
     fn stopping(&self, why: &str, keep: Option<&Path>) -> Vec<mpsc::Receiver<()>> {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut all = Vec::new();
         for (id, tx) in &inner.threads {
             let running = inner.info.get(id).and_then(|i| i.running.as_ref());
-            if running.is_some_and(|(_, root)| keep != Some(root.as_path())) {
+            if keep.is_none() || running.is_some_and(|(_, root)| keep != Some(root.as_path())) {
                 let (ended, heard) = mpsc::channel();
                 let _ = tx.send(Cmd::Stop { why: why.to_string(), reply: false, client: None, ended: Some(ended) });
                 all.push(heard);
@@ -861,6 +863,10 @@ pub struct Watch {
     to: mpsc::Sender<Option<Value>>,
     ready: Arc<AtomicBool>,
     gone: AtomicBool,
+    /// When it was started.
+    pub born: Instant,
+    /// The same by the clock files are dated with.
+    born_at: std::time::SystemTime,
     state: Mutex<WatchState>,
     news: tokio::sync::Notify,
     /// The agent's requests of the server.
@@ -877,6 +883,8 @@ struct WatchState {
     /// The documents the driver opened, oldest first.
     owned: VecDeque<Owned>,
     published: HashMap<String, Published>,
+    /// The files the server was told changed on disk, as they were then.
+    looked: HashMap<String, Stamp>,
 }
 
 /// A document the window has open.
@@ -898,10 +906,27 @@ struct Owned {
     since: u64,
     /// The file as it was when that was read, where it is known.
     stamp: Option<Stamp>,
+    /// Of the text last sent: whether the server has a given text.
+    print: u64,
+}
+
+/// A text's print, to tell it from another.
+fn print_of(text: &str) -> u64 {
+    ca_tools::code_index::fnv(text.as_bytes())
 }
 
 /// A file's length and time of change: whether it is still as it was read.
 pub type Stamp = (u64, std::time::SystemTime);
+
+/// A file's bytes as the text a server is told: without the mark some files begin with, which is no part of the text
+/// (`ca_tools::text::decode` leaves it out too, so that places on the first line are the same for both).
+pub fn text_from(bytes: Vec<u8>) -> Option<String> {
+    let mut text = String::from_utf8(bytes).ok()?;
+    if text.starts_with('\u{feff}') {
+        text.drain(..'\u{feff}'.len_utf8());
+    }
+    Some(text)
+}
 
 /// What the server knows of a file it was told of: what is published after `seq`, of `version` or a later one, is of
 /// this text.
@@ -940,6 +965,8 @@ impl Watch {
             to,
             ready,
             gone: AtomicBool::new(false),
+            born: Instant::now(),
+            born_at: std::time::SystemTime::now(),
             state: Mutex::default(),
             news: tokio::sync::Notify::new(),
         }
@@ -1027,21 +1054,76 @@ impl Watch {
         ));
     }
 
-    /// The server is told of a file the agent wrote, and the errors it publishes for it are waited for until
-    /// `limit`. A file the window has open is the window's own to tell (it reloads it and sends the change: the
-    /// driver sends the server the files changed on disk, as the window does for those it follows); any other is
-    /// opened or changed by the driver, with the whole text.
-    pub async fn errors(&self, full: &Path, language: &str, text: String, limit: Duration) -> Option<Vec<Value>> {
-        let key = self.key(full)?;
-        if !self.ready() {
-            return None;
-        }
+    /// The server is told of a file the agent wrote. A file the window has open is the window's own to tell (it
+    /// reloads it and sends the change: the driver sends the server the files changed on disk, as the window does for
+    /// those it follows); any other is opened or changed by the driver, with the whole text.
+    pub fn agent_wrote(&self, key: &str, language: &str, text: &str) -> Option<Told> {
         // The window may open the file between the two looks: it is the window's then.
-        let told = self
-            .window_wrote(&key)
-            .or_else(|| self.tell(&key, language, &text, None))
-            .or_else(|| self.window_wrote(&key))?;
-        self.published(&key, &told, tokio::time::Instant::now() + limit).await.map(|(_, items)| items)
+        self.window_wrote(key).or_else(|| self.tell(key, language, text, None)).or_else(|| self.window_wrote(key))
+    }
+
+    /// Whether the driver has this very text of a document in the server.
+    pub fn has(&self, key: &str, text: &str) -> bool {
+        self.state().owned.iter().any(|o| o.uri == key && o.print == print_of(text))
+    }
+
+    /// The version of a document the server was told last: the window's, or the driver's. None for one it reads from
+    /// the disk itself.
+    pub fn version(&self, key: &str) -> Option<i64> {
+        let st = self.state();
+        let window = st.window.get(key).map(|w| w.version);
+        window.or_else(|| st.owned.iter().find(|o| o.uri == key).map(|o| o.version))
+    }
+
+    /// Where the count of publications stands.
+    pub fn mark(&self) -> u64 {
+        self.state().seq
+    }
+
+    /// Files the agent changed, made or took away, for the server to look at again (`type` of the protocol: 1 made,
+    /// 2 changed, 3 gone).
+    pub fn files_changed(&self, files: &[(PathBuf, u8)]) {
+        let changes: Vec<Value> = files
+            .iter()
+            .filter_map(|(f, kind)| Some(json!({"uri": self.uris.server_uri(&self.key(f)?), "type": kind})))
+            .collect();
+        let params = json!({"changes": changes});
+        {
+            let mut st = self.state();
+            for (f, _) in files {
+                let Some(key) = self.key(f) else { continue };
+                match std::fs::metadata(f).ok().and_then(|m| Some((m.len(), m.modified().ok()?))) {
+                    Some(now) => st.looked.insert(key, now),
+                    None => st.looked.remove(&key),
+                };
+            }
+        }
+        self.notify("workspace/didChangeWatchedFiles", params);
+    }
+
+    /// Of these files, those the server may know as they were and not as they are: it reads them from the disk itself,
+    /// and they changed since it was started and since it was last told of them.
+    pub fn stale(&self, files: &[PathBuf]) -> Vec<PathBuf> {
+        let old = |f: &&PathBuf| {
+            let Some(key) = self.key(f) else { return false };
+            let Some(now) = std::fs::metadata(f).ok().and_then(|m| Some((m.len(), m.modified().ok()?))) else {
+                return false;
+            };
+            let st = self.state();
+            let told = st.window.contains_key(&key) || st.owned.iter().any(|o| o.uri == key);
+            !told && now.1 > self.born_at && st.looked.get(&key) != Some(&now)
+        };
+        files.iter().filter(old).cloned().collect()
+    }
+
+    /// Whether what the server last published for a document says which version it is of.
+    pub fn versioned(&self, key: &str) -> bool {
+        self.state().published.get(key).is_some_and(|p| p.version.is_some())
+    }
+
+    /// A notification of the driver's own, after everything sent before it.
+    pub fn notify(&self, method: &str, params: Value) {
+        let _ = self.to.send(Some(json!({"jsonrpc": "2.0", "method": method, "params": params})));
     }
 
     /// The file is open in the window and was written on disk: the server is told that it changed there. None for a
@@ -1075,6 +1157,7 @@ impl Watch {
             o.version += 1;
             o.since = seq;
             o.stamp = stamp;
+            o.print = print_of(text);
             let version = o.version;
             let params =
                 json!({"textDocument": {"uri": server_uri, "version": version}, "contentChanges": [{"text": text}]});
@@ -1085,7 +1168,7 @@ impl Watch {
         let _ = self
             .to
             .send(Some(json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": doc}})));
-        st.owned.push_back(Owned { uri: key.to_string(), version: 1, since: seq, stamp });
+        st.owned.push_back(Owned { uri: key.to_string(), version: 1, since: seq, stamp, print: print_of(text) });
         while st.owned.len() > OWNED_MOST {
             if let Some(old) = st.owned.pop_front() {
                 st.published.remove(&old.uri);

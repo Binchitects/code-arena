@@ -5,12 +5,14 @@ pub mod bigfile;
 pub mod browser;
 pub mod changes;
 pub mod checkpoints;
+pub mod code_change;
 pub mod code_index;
 pub mod code_nav;
 pub mod commits;
 pub mod coverage;
 pub mod diagnostics;
 mod edit;
+mod feedback;
 mod files;
 pub mod flaky;
 pub mod formatters;
@@ -176,9 +178,9 @@ pub struct Context {
     pub browser: Arc<browser::Browsers>,
     /// Who shows a running call's progress on it (an MCP server's reports); `None` where nobody shows it.
     pub progress: Option<Reporter>,
-    /// Who tells what is wrong in a file the agent wrote; `None` where nothing checks code (`-p`).
+    /// Who tells what is wrong in a file the agent wrote; `None` where nothing but a parser does.
     pub diagnostics: Option<Arc<dyn diagnostics::Diagnostics>>,
-    /// Who answers questions about code (the window's language servers); `None` where none run (a terminal, `-p`).
+    /// Who answers questions about code (the language servers); `None` where none are used (a sub-agent's own copy).
     pub navigator: Option<Arc<dyn code_nav::Navigator>>,
     /// What the session has read of each file: write_file replaces only a file read whole.
     pub reads: Arc<stamps::ReadStamps>,
@@ -253,6 +255,13 @@ impl Context {
     }
 }
 
+/// A file a call would change ([`Tool::touches`]): its whole path, and what becomes of it in a few words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Touched {
+    pub path: PathBuf,
+    pub what: String,
+}
+
 #[async_trait::async_trait]
 pub trait Tool: Send + Sync {
     fn def(&self) -> ToolDef;
@@ -260,6 +269,12 @@ pub trait Tool: Send + Sync {
     /// What a kept rule's pattern is matched against, and the question shows: a command, a path.
     fn subject(&self, args: &Value) -> String;
     async fn run(&self, args: Value, ctx: &Context) -> Output;
+    /// The files a call would change, worked out before anyone is asked, for a tool whose arguments do not name them
+    /// (`code_change`): each is held to the deny rules and named in the question, and [`run`](Self::run) then changes
+    /// those or none. Empty: the call changes nothing, and is not asked about. None: the subject says it all.
+    async fn touches(&self, _args: &Value, _ctx: &Context) -> Option<Vec<Touched>> {
+        None
+    }
     /// Its group, as `/tools` lists them and turns them off: Code Arena's own, or a server's.
     fn group(&self) -> String {
         "Code Arena's own".into()

@@ -331,6 +331,9 @@ impl Tool for Narrowed {
     async fn run(&self, args: Value, ctx: &Context) -> Output {
         self.tool.run(args, ctx).await
     }
+    async fn touches(&self, args: &Value, ctx: &Context) -> Option<Vec<ca_tools::Touched>> {
+        self.tool.touches(args, ctx).await
+    }
     fn group(&self) -> String {
         self.tool.group()
     }

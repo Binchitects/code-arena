@@ -2,6 +2,8 @@
 
 mod account;
 mod acp_serve;
+mod agent_debugger;
+mod agent_servers;
 mod app;
 mod automation;
 mod backup;
@@ -555,6 +557,8 @@ fn main() {
     ca_tools::browser::kill_all();
     ca_mcp::kill_all();
     ca_agent::apps::kill_all();
+    agent_servers::kill_all();
+    agent_debugger::kill_all();
     std::process::exit(code);
 }
 
@@ -662,6 +666,8 @@ fn end_on_hang_up() {
                 ca_tools::browser::kill_all();
                 ca_mcp::kill_all();
                 ca_agent::apps::kill_all();
+                agent_servers::kill_all();
+                agent_debugger::kill_all();
                 session::let_go_all();
                 std::process::exit(128 + kind.as_raw_value());
             }

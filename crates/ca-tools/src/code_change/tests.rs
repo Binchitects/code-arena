@@ -1,0 +1,311 @@
+use std::sync::Arc;
+
+use super::*;
+use crate::code_index::CodeIndex;
+use crate::code_nav::{About, Found, Navigator, Problem};
+use crate::testing::context;
+
+/// A server that offers the changes it was given, and keeps what it was told was written.
+#[derive(Debug)]
+struct Fake {
+    edits: Result<Said<Edits>, No>,
+    fixes: Vec<Fix>,
+    wrote: Mutex<Vec<(PathBuf, Wrote)>>,
+}
+
+#[async_trait::async_trait]
+impl Navigator for Fake {
+    fn serves(&self, _file: &Path) -> bool {
+        true
+    }
+    async fn symbol(&self, _: About, _: &Path, _: &str, _: Option<usize>) -> Result<Said<Found>, String> {
+        Err("not asked".into())
+    }
+    async fn problems(&self, _: Option<&Path>) -> Result<Said<Vec<Problem>>, String> {
+        Err("not asked".into())
+    }
+    fn changer(&self) -> Option<&dyn Changer> {
+        Some(self)
+    }
+}
+
+#[async_trait::async_trait]
+impl Changer for Fake {
+    async fn rename(&self, _: &Path, _: &str, _: Option<usize>, _: &str) -> Result<Said<Edits>, No> {
+        self.edits.clone()
+    }
+    async fn rename_file(&self, _: &Path, _: &Path) -> Result<Said<Edits>, No> {
+        self.edits.clone()
+    }
+    async fn fixes(&self, _: &Path, _: usize) -> Result<Said<Vec<Fix>>, No> {
+        Ok(said(self.fixes.clone()))
+    }
+    fn wrote(&self, files: &[(PathBuf, Wrote)]) {
+        self.wrote.lock().expect("wrote").extend_from_slice(files);
+    }
+}
+
+fn said<T>(got: T) -> Said<T> {
+    Said { server: "fake".into(), busy: None, line: None, note: None, got }
+}
+
+fn fake(edits: Result<Said<Edits>, No>) -> Arc<Fake> {
+    Arc::new(Fake { edits, fixes: vec![], wrote: Mutex::default() })
+}
+
+fn piece(line: usize, from: usize, to: usize, new: &str) -> Piece {
+    Piece { start: (line, from), end: (line, to), new: new.into() }
+}
+
+const CAR: &str = "class Car:\n    # go fast\n    def go(self):\n        return 'go'\n";
+const USE: &str = "from car import Car\r\nCar().go()\r\n";
+
+fn project() -> (tempfile::TempDir, Context, PathBuf) {
+    let (dir, mut ctx) = context();
+    std::fs::write(dir.path().join("car.py"), CAR).expect("w");
+    std::fs::write(dir.path().join("use.py"), USE).expect("w");
+    std::fs::write(dir.path().join("README.md"), "Call `go` to drive.\nLet it goat.\n").expect("w");
+    ctx.index = Some(Arc::new(CodeIndex::new(ctx.workspace.root(), None)));
+    let root = ctx.workspace.root().to_path_buf();
+    (dir, ctx, root)
+}
+
+fn renamed(root: &Path) -> Edits {
+    Edits {
+        files: vec![
+            (root.join("car.py"), vec![piece(2, 8, 10, "drive")]),
+            (root.join("use.py"), vec![piece(1, 6, 8, "drive")]),
+        ],
+        moves: vec![],
+    }
+}
+
+/// The call as the agent makes it: what it touches first, then the run.
+async fn call(tool: &CodeChange, ctx: &Context, args: Value) -> (Vec<String>, Output) {
+    let touched = tool.touches(&args, ctx).await.expect("worked out");
+    let files = touched.iter().map(|t| format!("{}: {}", ctx.workspace.display(&t.path), t.what)).collect();
+    (files, tool.run(args, ctx).await)
+}
+
+fn text(root: &Path, name: &str) -> String {
+    std::fs::read_to_string(root.join(name)).expect("read")
+}
+
+fn rename() -> Value {
+    json!({"action": "rename", "symbol": "Car.go", "to": "drive"})
+}
+
+#[test]
+fn the_definition_is_small() {
+    let bytes = serde_json::to_string(&CodeChange::default().def()).expect("json").len();
+    assert!(bytes < 700, "{bytes} B");
+}
+
+#[tokio::test]
+async fn a_rename_changes_every_file_keeps_its_line_endings_and_lists_what_is_left() {
+    let (_d, mut ctx, root) = project();
+    let server = fake(Ok(said(renamed(&root))));
+    ctx.navigator = Some(server.clone());
+    let (files, o) = call(&CodeChange::default(), &ctx, rename()).await;
+    assert_eq!(files, ["car.py: 1 change", "use.py: 1 change"]);
+    assert!(!o.is_error, "{}", o.text);
+    assert!(
+        o.text.starts_with("Renamed go to drive (fake): 2 changes in 2 files.\ncar.py: 1\nuse.py: 1"),
+        "{}",
+        o.text
+    );
+    assert_eq!(text(&root, "use.py"), "from car import Car\r\nCar().drive()\r\n");
+    assert!(text(&root, "car.py").contains("def drive(self):"));
+    // The comment, the string and the docs keep the old name: listed, those of no code first.
+    let left = &o.text[o.text.find("still have").expect("left")..];
+    assert!(o.text.contains("3 lines still have the name go"), "{}", o.text);
+    assert!(left.contains("\nREADME.md:1 Call `go` to drive.\ncar.py:2 # go fast\ncar.py:4 return 'go'"), "{left}");
+    assert!(!left.contains("goat"), "{left}");
+    assert_eq!(o.wrote, [root.join("car.py"), root.join("use.py")]);
+    assert_eq!(server.wrote.lock().expect("wrote").len(), 2);
+    // A summary's list of changed files is made from this.
+    assert_eq!(files_in(&rename(), &o.text), ["car.py", "use.py"]);
+    assert!(files_in(&rename(), "Not done. car.py changed since. Nothing was changed.").is_empty());
+}
+
+#[tokio::test]
+async fn the_change_is_undone_with_the_turn() {
+    let (_d, mut ctx, root) = project();
+    ctx.navigator =
+        Some(fake(Ok(said(Edits { moves: vec![(root.join("car.py"), root.join("lib/auto.py"))], ..renamed(&root) }))));
+    ctx.checkpoints.begin(1);
+    ctx.owner = crate::Owner::Session(Some(1));
+    let (_, o) = call(&CodeChange::default(), &ctx, rename()).await;
+    assert!(!o.is_error, "{}", o.text);
+    assert!(!root.join("car.py").exists() && text(&root, "lib/auto.py").contains("drive"));
+    ctx.checkpoints.rewind(1);
+    assert_eq!((text(&root, "car.py").as_str(), text(&root, "use.py").as_str()), (CAR, USE));
+    assert!(!root.join("lib/auto.py").exists());
+}
+
+#[tokio::test]
+async fn one_file_that_may_not_be_changed_refuses_the_whole() {
+    let (_d, mut ctx, root) = project();
+    let other = tempfile::tempdir().expect("temp");
+    std::fs::write(other.path().join("x.py"), "go()\n").expect("w");
+    std::fs::create_dir_all(root.join(".git/hooks")).expect("dir");
+    std::fs::write(root.join(".git/hooks/pre-commit"), "go()\n").expect("w");
+    std::fs::write(root.join(".env"), "go()\n").expect("w");
+    for (bad, why) in [
+        (other.path().join("x.py"), "outside the folders"),
+        (root.join(".git/hooks/pre-commit"), "git's own folder"),
+        (root.join(".env"), "may hold secrets"),
+        (root.join("gone.py"), "gone.py"),
+    ] {
+        let mut e = renamed(&root);
+        e.files.push((bad, vec![piece(0, 0, 2, "drive")]));
+        ctx.navigator = Some(fake(Ok(said(e))));
+        let (files, o) = call(&CodeChange::default(), &ctx, rename()).await;
+        assert!(files.is_empty() && o.is_error && o.text.contains(why), "{why}: {}", o.text);
+        assert!(o.text.ends_with("Nothing was changed."), "{}", o.text);
+    }
+    assert_eq!((text(&root, "car.py").as_str(), text(&root, "use.py").as_str()), (CAR, USE));
+}
+
+#[tokio::test]
+async fn a_text_the_server_does_not_have_and_one_still_indexing_are_refused() {
+    let (_d, mut ctx, root) = project();
+    // The places are those of an older text.
+    let stale = Edits { files: vec![(root.join("car.py"), vec![piece(0, 0, 2, "drive")])], moves: vec![] };
+    ctx.navigator = Some(fake(Ok(said(stale))));
+    let (_, o) = call(&CodeChange::default(), &ctx, rename()).await;
+    assert!(o.is_error && o.text.contains("another version"), "{}", o.text);
+    ctx.navigator = Some(fake(Ok(Said { busy: Some("Indexing 45%".into()), ..said(renamed(&root)) })));
+    let (_, o) = call(&CodeChange::default(), &ctx, rename()).await;
+    assert!(o.is_error && o.text.contains("still at work (Indexing 45%)"), "{}", o.text);
+    ctx.navigator = Some(fake(Err(No::Change("fake cannot rename what stands at line 3".into()))));
+    let (_, o) = call(&CodeChange::default(), &ctx, rename()).await;
+    assert!(o.is_error && o.text.starts_with("fake cannot rename"), "{}", o.text);
+    assert_eq!(text(&root, "car.py"), CAR);
+}
+
+#[tokio::test]
+async fn a_file_that_changes_while_the_question_waits_refuses_the_whole_and_a_run_nobody_looked_at_too() {
+    let (_d, mut ctx, root) = project();
+    ctx.navigator = Some(fake(Ok(said(renamed(&root)))));
+    let tool = CodeChange::default();
+    assert_eq!(tool.touches(&rename(), &ctx).await.map(|t| t.len()), Some(2));
+    std::fs::write(root.join("use.py"), "other\n").expect("w");
+    let o = tool.run(rename(), &ctx).await;
+    assert!(o.is_error && o.text.contains("use.py changed since"), "{}", o.text);
+    assert_eq!(text(&root, "car.py"), CAR);
+    // The plan is spent.
+    let o = tool.run(rename(), &ctx).await;
+    assert!(o.is_error && o.text.contains("not looked at first"), "{}", o.text);
+}
+
+#[tokio::test]
+async fn with_no_server_a_rename_by_name_is_listed_first_and_done_when_confirmed() {
+    let (_d, ctx, root) = project();
+    let tool = CodeChange::default();
+    let mut sure = rename();
+    sure["confirm"] = json!(true);
+    // Confirmed before anything was listed: it is listed, not done.
+    let (files, o) = call(&tool, &ctx, sure.clone()).await;
+    assert!(files.is_empty() && !o.is_error, "{}", o.text);
+    assert!(o.text.starts_with("Nothing was changed yet: no language server runs here. By name only"), "{}", o.text);
+    assert!(o.text.contains("4 whole words go in 2 files would become drive"), "{}", o.text);
+    assert!(o.text.contains("car.py:2 # go fast") && o.text.contains("use.py:2 Car().go()"), "{}", o.text);
+    assert_eq!(text(&root, "car.py"), CAR);
+    // A file that changed since is another change: listed again.
+    std::fs::write(root.join("use.py"), "from car import Car\nCar().go()\n").expect("w");
+    let (files, _) = call(&tool, &ctx, sure.clone()).await;
+    assert!(files.is_empty());
+    let (files, o) = call(&tool, &ctx, sure).await;
+    assert_eq!(files, ["car.py: 3 changes", "use.py: 1 change"]);
+    assert!(o.text.starts_with("Renamed go to drive, by name only (the code index)"), "{}", o.text);
+    assert!(o.text.contains("1 line still has the name go") && o.text.contains("README.md:1"), "{}", o.text);
+    assert_eq!(text(&root, "use.py"), "from car import Car\nCar().drive()\n");
+}
+
+#[tokio::test]
+async fn a_file_moves_with_its_imports_and_without_a_server_only_when_confirmed() {
+    let (_d, mut ctx, root) = project();
+    let imports = Edits { files: vec![(root.join("use.py"), vec![piece(0, 5, 8, "auto")])], moves: vec![] };
+    ctx.navigator = Some(fake(Ok(said(imports))));
+    let args = json!({"action": "rename_file", "path": "car.py", "to": "auto.py"});
+    let (files, o) = call(&CodeChange::default(), &ctx, args.clone()).await;
+    assert_eq!(files_in(&args, &o.text), ["auto.py", "use.py"]);
+    assert_eq!(files, ["use.py: 1 change", "car.py: moves to auto.py", "auto.py: new"]);
+    assert!(o.text.starts_with("Moved car.py to auto.py (fake): 1 change in 1 file."), "{}", o.text);
+    assert_eq!((text(&root, "auto.py").as_str(), root.join("car.py").exists()), (CAR, false));
+    assert!(text(&root, "use.py").starts_with("from auto import Car"));
+
+    ctx.navigator = None;
+    let tool = CodeChange::default();
+    let back = json!({"action": "rename_file", "path": "auto.py", "to": "sub/"});
+    std::fs::create_dir(root.join("sub")).expect("dir");
+    let (files, o) = call(&tool, &ctx, back.clone()).await;
+    assert!(files.is_empty() && o.text.contains("no import would be put right"), "{}", o.text);
+    assert!(o.text.contains("use.py:1 from auto import Car"), "{}", o.text);
+    let mut sure = back;
+    sure["confirm"] = json!(true);
+    let (_, o) = call(&tool, &ctx, sure.clone()).await;
+    assert!(!o.is_error && root.join("sub/auto.py").exists(), "{}", o.text);
+    // A place that is taken is refused.
+    std::fs::write(root.join("auto.py"), "x = 1\n").expect("w");
+    let (_, o) = call(&tool, &ctx, sure).await;
+    assert!(o.is_error && o.text.contains("is there already"), "{}", o.text);
+}
+
+#[tokio::test]
+async fn a_fix_is_done_when_there_is_one_to_take_and_listed_otherwise() {
+    let (_d, mut ctx, root) = project();
+    let fix = |title: &str, preferred: bool, new: &str| Fix {
+        title: title.into(),
+        preferred,
+        edits: Ok(Edits { files: vec![(root.join("car.py"), vec![piece(0, 0, 0, new)])], moves: vec![] }),
+    };
+    let server = |fixes: Vec<Fix>| {
+        Some(Arc::new(Fake { edits: Ok(said(Edits::default())), fixes, wrote: Mutex::default() }) as _)
+    };
+    let two = vec![fix("Import os", false, "import os\n"), fix("Import os from lib", false, "from lib import os\n")];
+    ctx.navigator = server(two.clone());
+    let mut args = json!({"action": "fix", "path": "car.py", "line": 1});
+    let (files, o) = call(&CodeChange::default(), &ctx, args.clone()).await;
+    assert!(files.is_empty() && !o.is_error, "{}", o.text);
+    assert!(o.text.contains("offers 2 fixes for car.py:1") && o.text.contains("- Import os from lib"), "{}", o.text);
+    // The whole title goes before a part of one.
+    args["title"] = json!("import OS");
+    let (_, o) = call(&CodeChange::default(), &ctx, args.clone()).await;
+    assert!(o.text.starts_with("Fixed car.py:1: Import os (fake): 1 change in 1 file."), "{}", o.text);
+    assert!(text(&root, "car.py").starts_with("import os\nclass Car"));
+    // The one the server prefers is taken unasked for; one that is a command is said to be.
+    let command = Fix { title: "Run it".into(), preferred: true, edits: Err("it is a command".into()) };
+    ctx.navigator = server(vec![two[0].clone(), command]);
+    let (_, o) = call(&CodeChange::default(), &ctx, json!({"action": "fix", "path": "car.py", "line": 1})).await;
+    assert!(o.is_error && o.text.contains("\"Run it\": it is a command"), "{}", o.text);
+    ctx.navigator = server(vec![]);
+    let (_, o) = call(&CodeChange::default(), &ctx, json!({"action": "fix", "path": "car.py", "line": 1})).await;
+    assert!(!o.is_error && o.text.contains("offers no fix"), "{}", o.text);
+    ctx.navigator = None;
+    let (_, o) = call(&CodeChange::default(), &ctx, json!({"action": "fix", "path": "car.py", "line": 1})).await;
+    assert!(o.is_error && o.text.contains("Use edit_file"), "{}", o.text);
+}
+
+#[test]
+fn pieces_are_put_in_by_utf_16_units_and_overlapping_ones_are_refused() {
+    let t = "a😀b go\r\nx";
+    assert_eq!(replaced(t, &[piece(0, 5, 7, "run\nit")], Some("go")).as_deref(), Ok("a😀b run\r\nit\r\nx"));
+    assert_eq!(replaced(t, &[piece(1, 1, 1, "!"), piece(0, 0, 0, "<")], None).as_deref(), Ok("<a😀b go\r\nx!"));
+    assert!(replaced(t, &[piece(0, 2, 3, "")], None).is_err(), "between the halves of a character");
+    assert!(replaced(t, &[piece(0, 0, 3, ""), piece(0, 1, 4, "")], None).expect_err("overlap").contains("overlap"));
+    assert!(replaced(t, &[piece(9, 0, 0, "")], None).is_err());
+    // Two alike put in at one place are two; one replacement said twice is one.
+    assert_eq!(replaced("x", &[piece(0, 0, 0, "("), piece(0, 0, 0, "(")], None).as_deref(), Ok("((x"));
+    assert_eq!(replaced("go", &[piece(0, 0, 2, "run"), piece(0, 0, 2, "run")], Some("go")).as_deref(), Ok("run"));
+    // Off by one, as of a server that counts a mark at the file's start: the name is near, and is not cut.
+    assert!(replaced("go fast", &[piece(0, 1, 3, "run")], Some("go")).expect_err("cut").contains("another version"));
+    assert!(replaced("go fast", &[piece(0, 0, 1, "run")], Some("go")).is_err());
+    // A field written short is given its name before it, and one written long loses it.
+    assert_eq!(replaced("C { go }", &[piece(0, 4, 4, "run: ")], Some("go")).as_deref(), Ok("C { run: go }"));
+    assert_eq!(replaced("C { run: go }", &[piece(0, 4, 9, "")], Some("go")).as_deref(), Ok("C { go }"));
+    assert_eq!(words_on("go(go, goat, ago) go", "go"), [0, 3, 18]);
+    assert_eq!(words_on("égo go", "go"), [5]);
+    assert!(is_name("naïve_2") && !is_name("2a") && !is_name("a b") && !is_name(""));
+}

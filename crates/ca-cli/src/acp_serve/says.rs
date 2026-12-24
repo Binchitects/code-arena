@@ -76,9 +76,9 @@ impl To {
 fn kind_of(name: &str) -> &'static str {
     match name {
         "read_file" | "list_dir" | "read_result" | "code_outline" | "session_read" | "skill" => "read",
-        "write_file" | "edit_file" | "restore_passing" => "edit",
+        "write_file" | "edit_file" | "restore_passing" | "code_change" => "edit",
         "glob" | "grep" | "code_search" | "code_symbol" | "code_nav" | "search_sessions" | "session_search" => "search",
-        "run_shell" | "run_code" | "run_steps" | "git" | "command_output" | "stop_command" | "vm_run"
+        "run_shell" | "debug_test" | "run_code" | "run_steps" | "git" | "command_output" | "stop_command" | "vm_run"
         | "flaky_test" => "execute",
         "web_fetch" => "fetch",
         "plan" | "backlog" => "think",
@@ -216,7 +216,9 @@ impl Events for Says {
     }
 
     fn tool_start(&mut self, call: &Call<'_>) {
+        // A `code_change` may write more files than the one it names: its words count them all, one diff would not.
         if kind_of(call.name) == "edit"
+            && call.name != ca_tools::code_change::NAME
             && let Some(p) = place(&self.workspace, call.arguments)
             && !secret(&p)
             && let Some(text) = file_text(&p)
@@ -502,6 +504,32 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn a_change_of_several_files_is_shown_by_its_words_and_not_as_the_diff_of_one() {
+        let d = tempfile::tempdir().expect("temp");
+        let ws = Arc::new(Workspace::open(d.path(), &[]).expect("ws"));
+        let file = ws.root().join("a.rs");
+        let shown = async |name: &str| {
+            std::fs::write(&file, "one").expect("write");
+            let written = Written::default();
+            let (out, mut over) = Out::new(written.clone());
+            let to = To { out: out.clone(), session: Arc::new(OnceLock::from("s".to_string())) };
+            let mut says = Says::new(to, ws.clone(), Waiting::default(), Arc::default());
+            let args = json!({"path": "a.rs"});
+            let call = Call { id: "c1", name, subject: "a.rs", arguments: &args };
+            says.tool_start(&call);
+            std::fs::write(&file, "two").expect("write");
+            let o = Output { wrote: vec![file.clone()], ..Output::ok("a.rs: 1, b.rs: 1") };
+            says.tool_end(&call, &o, std::time::Duration::ZERO);
+            drop((says, out));
+            over.recv().await;
+            let text = String::from_utf8(written.0.lock().expect("lock").clone()).expect("utf-8");
+            text.contains("b.rs: 1")
+        };
+        assert!(shown("code_change").await);
+        assert!(!shown("edit_file").await, "one file: its diff says it");
     }
 
     #[tokio::test]

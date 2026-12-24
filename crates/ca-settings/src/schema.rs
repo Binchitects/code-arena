@@ -442,6 +442,26 @@ pub static WEB_FETCH: Setting = Setting {
     section: "Tools",
 };
 
+pub static LANGUAGE_SERVERS: Setting = Setting {
+    key: "tools.languageServers",
+    kind: Kind::Enum(&["auto", "off"]),
+    default: r#""auto""#,
+    description: "The language servers installed on this computer, for the agent in the terminal, -p and an editor over ACP: they tell compiler errors after an edit and answer code_nav and code_change. auto: one is started at the first edit of or question about a file of its language, in a folder you trust only (it runs the folder's code), two at most, in the sandbox without the network, and none when free memory is short; nothing is installed. off: none is started there. The window has servers of its own (codeArena.languageServers.*, which turn one off here too).",
+    scope: Scope::User,
+    env: None,
+    section: "Tools",
+};
+
+pub static DEBUGGER: Setting = Setting {
+    key: "tools.debugger",
+    kind: Kind::Bool,
+    default: "false",
+    description: "Offer debug_test: one test or program is run under a debugger (debugpy or gdb, as installed), and a helper agent that alone holds the debugger answers a question from the values it sees, in 1,500 characters at most. It asks as a command does. Off by default: a study of large hosted models found 280,000 to 760,000 more tokens a task, and it is not tested on local models. In a window under 32,000 tokens it stays off even when this is on.",
+    scope: Scope::User,
+    env: None,
+    section: "Tools",
+};
+
 pub static SYNC_CHATS: Setting = Setting {
     key: "arena.syncChats",
     kind: Kind::Bool,
@@ -1044,6 +1064,8 @@ pub static ALL: &[&Setting] = &[
     &EDIT_FORMAT,
     &EDIT_FORMAT_BY_MODEL,
     &WEB_FETCH,
+    &LANGUAGE_SERVERS,
+    &DEBUGGER,
     &SERVER_WAIT,
     &SYNC_CHATS,
     &ARENA_PROJECT,

@@ -2796,12 +2796,15 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let browser_note = ca_tools::browser::listed_note(&browser);
     agent.deferred.extend(browser);
     defer_vm_tools(&mut agent);
-    // Listed too: the language servers' answers about code (the window's; in a terminal the code index's).
+    // Listed too: the language servers' answers about code and the changes they work out (the window's servers, or the
+    // session's own), else the code index's.
     agent.deferred.push(Arc::new(ca_tools::code_nav::CodeNav));
     // And what is wanted now and then of checks: a test run many times, the files as at the last passing check.
     agent.deferred.push(Arc::new(ca_tools::flaky::FlakyTest { data: Some(app.paths.data.clone()) }));
     agent.deferred.push(Arc::new(ca_tools::checkpoints::RestorePassing));
     agent.ctx.verify = crate::tests_cli::verify_command(app, agent.ctx.workspace.root());
+    agent.deferred.push(Arc::new(ca_tools::code_change::CodeChange::default()));
+    crate::agent_servers::attach(app, &mut agent.ctx);
     // A resumed session's summary is Code Arena's note, not the person's words.
     agent.notes = agent
         .history
@@ -2852,6 +2855,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // In a small window every server's tools are listed, and its note keeps to its share of the window.
     let keep_all = on_demand == 0;
     let unsaid = window_unsaid(app, &agent.model, &listed, &window_said);
+    if let Some(t) = crate::agent_debugger::offered(app, &crew, told_window(&agent, unsaid)) {
+        agent.deferred.push(t);
+    }
     // The notes are sized from the window as said: an unsaid one keeps them whole.
     let notes_room = Some(told_window(&agent, unsaid))
         .filter(|w| *w < instructions::SMALL_WINDOW)
@@ -3041,11 +3047,13 @@ fn own_tool_names(app: &App, root: &std::path::Path, memory: &Arc<ca_memory::Mem
         ca_tools::code_nav::NAME,
         "flaky_test",
         "restore_passing",
+        ca_tools::code_change::NAME,
     ];
     // Kept for its own only where it is offered: a server of that name is skipped otherwise.
     let web = ca_tools::web::offered(app.settings.string(&schema::WEB_FETCH).as_deref().unwrap_or("auto"), &[])
         .then(|| ca_tools::web::NAME.to_string());
     let questions = app.settings.bool(&schema::QUESTIONS).then(|| ca_agent::ask_person::NAME.to_string());
+    let debugger = app.settings.bool(&schema::DEBUGGER).then(|| ca_agent::debugger::NAME.to_string());
     tools
         .iter()
         .map(|t| t.def().name)
@@ -3053,6 +3061,7 @@ fn own_tool_names(app: &App, root: &std::path::Path, memory: &Arc<ca_memory::Mem
         .chain(later.map(String::from))
         .chain(web)
         .chain(questions)
+        .chain(debugger)
         .collect()
 }
 

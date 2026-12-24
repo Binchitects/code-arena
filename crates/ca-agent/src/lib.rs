@@ -9,6 +9,7 @@ pub mod commits;
 pub mod context;
 pub mod cost;
 pub mod critic;
+pub mod debugger;
 pub mod goal;
 pub mod hooks;
 mod hosts;

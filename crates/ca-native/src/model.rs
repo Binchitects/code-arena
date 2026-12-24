@@ -511,6 +511,10 @@ pub fn summary(tools: &[Tool]) -> String {
         .map(|t| t.subject.rsplit('/').next().unwrap_or(&t.subject))
         .collect();
     edited.dedup();
+    let changes = count(&["code_change"]);
+    if changes > 0 {
+        parts.push(format!("changed code {}", plural(changes, "once", "times")));
+    }
     if !edited.is_empty() {
         parts.push(if edited.len() > 2 {
             format!("edited {} files", edited.len())
@@ -532,6 +536,7 @@ pub fn summary(tools: &[Tool]) -> String {
         "run_shell",
         "edit_file",
         "write_file",
+        "code_change",
     ];
     let other = tools.iter().filter(|t| !known.contains(&t.name.as_str())).count();
     if other > 0 {

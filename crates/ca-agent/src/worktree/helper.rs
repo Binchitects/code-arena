@@ -137,6 +137,9 @@ impl Tool for AtHome {
         home.planning = ctx.planning;
         self.tool.run(args, &home).await
     }
+    async fn touches(&self, args: &Value, _ctx: &Context) -> Option<Vec<ca_tools::Touched>> {
+        self.tool.touches(args, &self.home).await
+    }
     fn group(&self) -> String {
         self.tool.group()
     }

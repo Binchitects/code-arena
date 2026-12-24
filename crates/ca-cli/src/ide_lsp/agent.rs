@@ -7,6 +7,9 @@
 //! open is opened in the server by the driver, as the check after an edit does (`relay::Watch`), and what the driver
 //! opened is told again when the file has changed on disk since.
 //!
+//! It also asks them for changes (`ca_tools::code_change`): what a rename, a file's move or a quick fix would edit. Those
+//! edits are only read here, never written, and one of a text that is not the disk's is refused.
+//!
 //! No question waits longer than [`WAIT`]. A server that ends, hangs, refuses or has only been started is said as why
 //! there is no answer, and the tool then answers from the code index.
 
@@ -16,6 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use ca_tools::code_change::{Changer, Edits, Fix, No, Piece, Wrote};
 use ca_tools::code_nav::{self, About, Found, Navigator, Place, Problem, Said, Severity};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -273,7 +277,7 @@ async fn stamp(path: &Path) -> Option<Stamp> {
 }
 
 async fn read(path: &Path) -> Option<String> {
-    String::from_utf8(tokio::fs::read(path).await.ok()?).ok()
+    super::relay::text_from(tokio::fs::read(path).await.ok()?)
 }
 
 /// A file told to its server, with what is to be known of it.
@@ -394,6 +398,273 @@ impl Navigator for Nav {
             None => Err(at.silent(Silence::Late, self.wait)),
         }
     }
+
+    fn changer(&self) -> Option<&dyn Changer> {
+        Some(self)
+    }
+}
+
+/// How long a server just started may take to say that it indexes the project: before that it seems at rest.
+const YOUNG: Duration = Duration::from_millis(1500);
+
+impl At {
+    /// Waits until the server is at rest, or the time is up.
+    async fn at_rest(&self, until: Instant) {
+        while (self.watch.busy.now().is_some() || self.watch.born.elapsed() < YOUNG)
+            && self.watch.ready()
+            && Instant::now() < until
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// The file told to the server for a change of it: one the window shows with another text is refused.
+    async fn as_on_disk(&self, file: &Path, until: Instant) -> Result<Ready, No> {
+        let late = |_| No::Change("the file could not be read in time".into());
+        let ready = tokio::time::timeout_at(until, self.ready(file)).await.map_err(late)?.map_err(No::Change)?;
+        match ready.note {
+            Some(_) => {
+                Err(No::Change("the window has changes in this file that are not saved: they are saved first".into()))
+            }
+            None => Ok(ready),
+        }
+    }
+
+    /// Files a change would edit that changed on disk since the server read them (a command, another program): it is told
+    /// of them, and the change is to be asked for again (true). Its places would be those of the older texts.
+    async fn looks_again(&self, files: impl Iterator<Item = &PathBuf>, until: Instant) -> bool {
+        let old = self.watch.stale(&files.cloned().collect::<Vec<_>>());
+        if old.is_empty() {
+            return false;
+        }
+        self.watch.files_changed(&old.into_iter().map(|f| (f, 2)).collect::<Vec<_>>());
+        tokio::time::sleep(AGAIN).await;
+        self.at_rest(until.min(Instant::now() + WAIT)).await;
+        true
+    }
+
+    async fn change(&self, method: &str, params: &Value, until: Instant, wait: Duration) -> Result<Value, No> {
+        loop {
+            match self.watch.asking.ask(method, params, until).await {
+                Ok(v) => return Ok(v),
+                Err(Silence::Refused(-32801 | -32802, _)) if Instant::now() + AGAIN < until => {
+                    tokio::time::sleep(AGAIN).await;
+                }
+                // It cannot do this at all, or is gone: as if there were none.
+                Err(why @ (Silence::Gone | Silence::Refused(-32601, _))) => {
+                    return Err(No::Server(self.silent(why, wait)));
+                }
+                Err(why) => return Err(No::Change(self.silent(why, wait))),
+            }
+        }
+    }
+}
+
+/// A WorkspaceEdit's pieces by file: refused where it makes or deletes files, or is of a text that is not the one on
+/// disk (another version than was told last, or a window's that is not saved).
+async fn edits_of(edit: &Value, watch: &Watch) -> Result<Edits, String> {
+    let mut out = Edits::default();
+    let path = |uri: &Value| {
+        let uri = uri.as_str().unwrap_or_default();
+        watch.path(uri).ok_or_else(|| format!("the server would change {uri}, which is no file here"))
+    };
+    let pieces = |v: &Value| -> Result<Vec<Piece>, String> {
+        let one = |e: &Value| {
+            let at = |k: &str| {
+                let p = &e["range"][k];
+                Some((p["line"].as_u64()? as usize, p["character"].as_u64()? as usize))
+            };
+            Some(Piece { start: at("start")?, end: at("end")?, new: e["newText"].as_str()?.to_string() })
+        };
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .map(one)
+            .collect::<Option<_>>()
+            .ok_or_else(|| "its edit cannot be read".into())
+    };
+    if let Some(all) = edit["documentChanges"].as_array() {
+        for c in all {
+            match c["kind"].as_str() {
+                Some("rename") => out.moves.push((path(&c["oldUri"])?, path(&c["newUri"])?)),
+                Some(kind) => return Err(format!("the server would {kind} a file, which is not done here")),
+                None => {
+                    let file = path(&c["textDocument"]["uri"])?;
+                    let known = watch.key(&file).and_then(|k| watch.version(&k));
+                    if let (Some(of), Some(now)) = (c["textDocument"]["version"].as_i64(), known)
+                        && of != now
+                    {
+                        return Err(format!("the server's edit is of another version of {}", file.display()));
+                    }
+                    out.files.push((file, pieces(&c["edits"])?));
+                }
+            }
+        }
+    } else if let Some(all) = edit["changes"].as_object() {
+        for (uri, edits) in all {
+            out.files.push((path(&json!(uri))?, pieces(edits)?));
+        }
+    }
+    for (file, _) in &out.files {
+        if let Some((_, shown)) = watch.key(file).and_then(|k| watch.open_in_window(&k)) {
+            let disk = read(file).await.map(|t| t.replace("\r\n", "\n"));
+            if shown.map(|t| t.replace("\r\n", "\n")) != disk {
+                return Err(format!(
+                    "the window has changes in {} that are not saved: they are saved first",
+                    file.display()
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The most fixes of a line that are looked at.
+const MOST_FIXES: usize = 20;
+
+#[async_trait::async_trait]
+impl Changer for Nav {
+    async fn rename(&self, file: &Path, symbol: &str, near: Option<usize>, to: &str) -> Result<Said<Edits>, No> {
+        let at = self.at(file).map_err(No::Server)?;
+        // A rename looks at the whole project: longer than a question.
+        let until = Instant::now() + self.wait * 3;
+        let ready = at.as_on_disk(file, until).await?;
+        let Some(spot) = code_nav::locate(&ready.text, symbol, near) else {
+            return Err(No::Change(format!("{symbol} is not in the file")));
+        };
+        at.at_rest(Instant::now() + self.wait).await;
+        if at.watch.busy.now().is_some() {
+            return Ok(at.said(Edits::default(), Some(spot.line), None));
+        }
+        let uri = at.watch.server_uri(&at.key);
+        let position = json!({"line": spot.line - 1, "character": spot.units});
+        let params = json!({"textDocument": {"uri": uri}, "position": position, "newName": to});
+        let result = at.change("textDocument/rename", &params, until, self.wait * 3).await?;
+        if result.is_null() {
+            return Err(No::Change(format!("{} cannot rename what stands at line {}", at.name, spot.line)));
+        }
+        let mut edits = edits_of(&result, &at.watch).await.map_err(No::Change)?;
+        if at.looks_again(edits.files.iter().map(|(f, _)| f), until).await {
+            let result = at.change("textDocument/rename", &params, until, self.wait * 3).await?;
+            edits = edits_of(&result, &at.watch).await.map_err(No::Change)?;
+        }
+        Ok(at.said(edits, Some(spot.line), None))
+    }
+
+    async fn rename_file(&self, from: &Path, to: &Path) -> Result<Said<Edits>, No> {
+        let at = self.at(from).map_err(No::Server)?;
+        let until = Instant::now() + self.wait * 3;
+        let Some(new) = at.watch.key(to) else {
+            return Err(No::Change("the new place is outside the folder the language servers run in".into()));
+        };
+        at.as_on_disk(from, until).await?;
+        at.at_rest(Instant::now() + self.wait).await;
+        if at.watch.busy.now().is_some() {
+            return Ok(at.said(Edits::default(), None, None));
+        }
+        let (old, new) = (at.watch.server_uri(&at.key), at.watch.server_uri(&new));
+        let params = json!({"files": [{"oldUri": old, "newUri": new}]});
+        let result = at.change("workspace/willRenameFiles", &params, until, self.wait * 3).await?;
+        let mut edits = edits_of(&result, &at.watch).await.map_err(No::Change)?;
+        if at.looks_again(edits.files.iter().map(|(f, _)| f), until).await {
+            let result = at.change("workspace/willRenameFiles", &params, until, self.wait * 3).await?;
+            edits = edits_of(&result, &at.watch).await.map_err(No::Change)?;
+        }
+        Ok(at.said(edits, None, None))
+    }
+
+    async fn fixes(&self, file: &Path, line: usize) -> Result<Said<Vec<Fix>>, No> {
+        let at = self.at(file).map_err(No::Server)?;
+        let until = Instant::now() + self.wait * 3;
+        let mut fixes = self.fixes_of(&at, file, line, until).await?;
+        let files: Vec<PathBuf> =
+            fixes.iter().flat_map(|f| f.edits.iter()).flat_map(|e| e.files.iter().map(|(f, _)| f.clone())).collect();
+        if at.looks_again(files.iter(), until).await {
+            fixes = self.fixes_of(&at, file, line, until).await?;
+        }
+        Ok(at.said(fixes, Some(line), None))
+    }
+
+    fn wrote(&self, files: &[(PathBuf, Wrote)]) {
+        let of = |w: Wrote| match w {
+            Wrote::Made => 1,
+            Wrote::Changed => 2,
+            Wrote::Gone => 3,
+        };
+        let changes: Vec<(PathBuf, u8)> = files.iter().map(|(f, w)| (f.clone(), of(*w))).collect();
+        for watch in self.servers.watches().into_iter().filter(|w| w.ready()) {
+            for (f, w) in files {
+                let Some(key) = watch.key(f) else { continue };
+                match w {
+                    Wrote::Gone => watch.forget(&key),
+                    // One the driver has open there is known by the text it was told, not the disk's: without the new
+                    // one, the next look at another file would find errors that are not there.
+                    _ if watch.owned().iter().any(|(k, ..)| *k == key) => {
+                        let stamp = std::fs::metadata(f).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+                        if let Some(text) = std::fs::read(f).ok().and_then(super::relay::text_from) {
+                            watch.tell(&key, &language(f), &text, stamp);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            watch.files_changed(&changes);
+        }
+    }
+}
+
+impl Nav {
+    /// The fixes a server offers for a line of a file.
+    async fn fixes_of(&self, at: &At, file: &Path, line: usize, until: Instant) -> Result<Vec<Fix>, No> {
+        let ready = at.as_on_disk(file, until).await?;
+        let items = newest(&at.watch, &at.key, &ready.told, Instant::now() + self.wait).await;
+        let n = line as u64 - 1;
+        let on = |d: &Value| {
+            let of = |k: &str| d["range"][k]["line"].as_u64().unwrap_or(u64::MAX);
+            of("start") <= n && n <= of("end")
+        };
+        let here: Vec<Value> = items.unwrap_or_default().into_iter().filter(on).collect();
+        let units = ready.text.lines().nth(line - 1).map_or(0, |l| l.encode_utf16().count());
+        let range = match &here[..] {
+            [one] => one["range"].clone(),
+            _ => json!({"start": {"line": n, "character": 0}, "end": {"line": n, "character": units}}),
+        };
+        let params = json!({
+            "textDocument": {"uri": at.watch.server_uri(&at.key)},
+            "range": range,
+            "context": {"diagnostics": here, "only": ["quickfix"], "triggerKind": 1}
+        });
+        let result = at.change("textDocument/codeAction", &params, until, self.wait * 3).await?;
+        let mut out = Vec::new();
+        for a in result.as_array().into_iter().flatten().take(MOST_FIXES) {
+            let kind = a["kind"].as_str().unwrap_or("quickfix");
+            let Some(title) = a["title"].as_str().filter(|_| kind.starts_with("quickfix") && a["disabled"].is_null())
+            else {
+                continue;
+            };
+            let mut edit = a["edit"].clone();
+            if edit.is_null()
+                && !a["data"].is_null()
+                && let Ok(whole) = at.change("codeAction/resolve", a, until, self.wait * 3).await
+            {
+                edit = whole["edit"].clone();
+            }
+            if edit.is_null() {
+                // A command that is only an edit in another form (typescript-language-server's own).
+                let command = if a["command"].is_object() { &a["command"] } else { a };
+                let first = &command["arguments"][0];
+                if first["changes"].is_object() || first["documentChanges"].is_array() {
+                    edit = first.clone();
+                }
+            }
+            let edits = match edit.is_null() {
+                true => Err("it is a command of the server's, which is not run here".to_string()),
+                false => edits_of(&edit, &at.watch).await,
+            };
+            out.push(Fix { title: title.to_string(), preferred: a["isPreferred"] == true, edits });
+        }
+        Ok(out)
+    }
 }
 
 impl Nav {
@@ -481,7 +752,7 @@ fn words(contents: &Value) -> String {
 }
 
 /// The errors and warnings among a server's diagnostics.
-fn problems(file: &Path, items: &[Value]) -> Vec<Problem> {
+pub fn problems(file: &Path, items: &[Value]) -> Vec<Problem> {
     let one = |d: &Value| {
         let severity = match d["severity"].as_i64() {
             // The protocol leaves one without a severity to the client: taken as an error.

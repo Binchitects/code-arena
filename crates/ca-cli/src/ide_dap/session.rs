@@ -513,6 +513,12 @@ impl Session {
         }
     }
 
+    /// The adapter's process, where it is one of ours and still runs (its number may be another's after that).
+    pub fn pid(&self) -> Option<u32> {
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        child.as_mut().and_then(|c| matches!(c.try_wait(), Ok(None)).then(|| c.id()))
+    }
+
     pub fn over(&self) -> bool {
         self.relay().over
     }
@@ -583,9 +589,10 @@ impl Session {
         self.to_adapter.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
-    fn run_in_terminal(&self, side: &Side, seq: i64, args: &Value) {
-        let reply = match terminal_command(args) {
-            Ok((program, words)) => {
+    fn run_in_terminal(&self, side: Option<&Side>, seq: i64, args: &Value) {
+        let reply = match (terminal_command(args), side) {
+            (Ok(_), None) => failed(seq, "runInTerminal", "There is no terminal here."),
+            (Ok((program, words)), Some(side)) => {
                 let cwd = args["cwd"].as_str().filter(|c| !c.is_empty()).map(PathBuf::from);
                 let cwd = cwd.unwrap_or_else(|| self.launch.root.clone());
                 let title =
@@ -593,7 +600,7 @@ impl Session {
                 side.term_start(&title, "debug", &program, &words, &cwd);
                 json!({"seq": 0, "type": "response", "request_seq": seq, "command": "runInTerminal", "success": true, "body": {}})
             }
-            Err(e) => failed(seq, "runInTerminal", &e),
+            (Err(e), _) => failed(seq, "runInTerminal", &e),
         };
         let mut r = self.relay();
         let mut reply = reply;
@@ -661,12 +668,13 @@ impl Sessions {
         threads.into_iter().for_each(|t| drop(t.join()));
     }
 
-    /// Starts a session over a connection made: its reader and writer threads, its id.
+    /// Starts a session over a connection made: its reader and writer threads, its id. `side`: the window's terminals,
+    /// where there is a window.
     pub fn begin(
         &self,
         launch: Launch,
         conn: Conn,
-        side: Arc<Side>,
+        side: Option<Arc<Side>>,
         out: broadcast::Sender<String>,
     ) -> Result<Arc<Session>, String> {
         let (tx, rx) = mpsc::channel::<Value>();
@@ -719,7 +727,7 @@ impl Sessions {
             });
         }
         let (s, reader) = (session.clone(), conn.reader);
-        std::thread::spawn(move || read(&s, &side, reader, &said));
+        std::thread::spawn(move || read(&s, side.as_deref(), reader, &said));
         Ok(session)
     }
 }
@@ -729,7 +737,7 @@ pub fn too_many() -> String {
 }
 
 /// Reads the adapter until its output ends, then ends the session.
-fn read(s: &Arc<Session>, side: &Side, reader: Box<dyn Read + Send>, said: &Mutex<VecDeque<String>>) {
+fn read(s: &Arc<Session>, side: Option<&Side>, reader: Box<dyn Read + Send>, said: &Mutex<VecDeque<String>>) {
     let mut r = BufReader::new(reader);
     let error = loop {
         match crate::ide_lsp::read_frame(&mut r, MOST_FROM_ADAPTER) {

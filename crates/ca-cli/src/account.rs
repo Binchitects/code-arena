@@ -443,6 +443,8 @@ pub async fn doctor_to(
             }
         }
     }
+    say(format!("\n  {}", crate::agent_servers::found(app, folder)));
+    say(format!("  {}", crate::agent_debugger::found(app, folder)));
     say_apps(app, ui, std::env::var_os("PATH").as_deref(), say).await;
     let Some(url) = &c.url else {
         say(format!(

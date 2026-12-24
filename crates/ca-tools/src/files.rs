@@ -6,8 +6,8 @@ use ca_llm::ToolDef;
 use serde_json::{Value, json};
 
 use crate::edit::{self, Found};
+use crate::feedback::feedback;
 use crate::stamps::Read;
-use crate::syntax;
 use crate::text::{self, Encoding};
 use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64, stamps};
 
@@ -203,17 +203,6 @@ fn shown_last(out: &str, first: usize, end: usize) -> usize {
         .and_then(|(range, _)| range.split_once('-'))
         .and_then(|(_, last)| last.parse().ok())
         .map_or(end, |last: usize| last.max(first))
-}
-
-/// What is wrong in a file just written, for the end of the result that wrote it: what the IDE's language servers say
-/// (within two seconds) where there are any, else what the language's own parser finds in a `.json`, `.py` or `.js`.
-async fn feedback(ctx: &Context, real: &Path, shown: &str, after: &str, before: Option<&str>) -> Option<String> {
-    if let Some(d) = &ctx.diagnostics {
-        let said = tokio::time::timeout(syntax::LIMIT, d.after_write(real)).await.ok().flatten()?;
-        let lines: Vec<String> = said.lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect();
-        return (!lines.is_empty()).then(|| syntax::told(shown, &lines));
-    }
-    syntax::problems(real, shown, after, before).await
 }
 
 pub struct ReadFile;
