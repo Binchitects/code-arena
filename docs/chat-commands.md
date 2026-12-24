@@ -18,6 +18,13 @@ down). When such a session is opened again the chat says so, and nothing runs un
 in the window and on the page (Not now sets the offer aside). The model is told which calls gave no result, so that it looks what they
 did before it makes them again. A command or a skill of yours named `continue` is used in place of this one.
 
+## `/trust [yes | parent | no]`
+
+Shows whether this folder is trusted, and by which answer. In a trusted folder its installed language servers and the
+project's own tools start by themselves; `yes` trusts this folder, `parent` the folder it is in with all in it, `no`
+takes trust back and stops what runs. In a shell `code-arena trust` does the same ([trust.md](trust.md)). A command or a
+skill of yours named `trust` is used in place of this one.
+
 ## `/review [security] [BASE]`
 
 A sub-agent that only reads looks through the changes not committed yet, or through this branch over `BASE`

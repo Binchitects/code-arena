@@ -795,6 +795,12 @@ fn not_here(line: &str, session: &str) -> String {
                         tests do not run."
                 .into()
         }
+        "/trust" => {
+            "This folder is trusted, or not, in a terminal: code-arena trust there lets its language servers and \
+                     the project's own tools start, code-arena trust --revoke takes it back, and /trust in code-arena \
+                     chat shows how it stands. It counts here from the next session."
+                .into()
+        }
         "/best" | "/upgrade" | "/test-strength" => crate::aside::elsewhere(name).unwrap_or_default().into(),
         "/mode" => "The mode is changed with the editor's own choice of modes, also while a turn runs.".into(),
         _ if crate::ide_chat::builtins::BUILTINS.iter().any(|c| c.name == name) => format!(
@@ -868,6 +874,7 @@ mod tests {
             ("/docs check", "code-arena docs --changed"),
             ("/best 3 fix it", "Nothing was started"),
             ("/upgrade serde", "code-arena upgrade"),
+            ("/trust yes", "code-arena trust --revoke"),
             ("/test-strength", "code-arena test-strength"),
             ("/mcp login tickets", "code-arena mcp login tickets signs in"),
             ("/mcp", "code-arena mcp login NAME signs in"),

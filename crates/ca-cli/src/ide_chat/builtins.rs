@@ -111,6 +111,7 @@ pub const BUILTINS: &[Builtin] = &[
         "Have the conflicts of the merge or rebase under way resolved: all, or one PATH; you stage and finish",
     ),
     b("/hooks", "Show the hooks that run; trust runs the project's own"),
+    b("/trust", "Show whether this folder's own programs may start; yes, parent or no answers"),
     b("/plugin", "Show your plugins; add a catalogue, search it, read what one holds, install or update it"),
     b("/rate", "Rate the last answer up or down, with a reason and words; clear takes it back"),
     b("/sync", "Show where this session stands with its chat in Arena"),
@@ -210,6 +211,10 @@ pub fn route(line: &str) -> Route {
         "/resolve" => Route::Resolve(rest.to_string()),
         "/pr" => Route::Post(crate::ide_pr::typed(rest)),
         "/best" | "/upgrade" | "/test-strength" => Route::Say(crate::aside::elsewhere(name).unwrap_or_default()),
+        // As the window's own answer: every face is told, and what runs stops when it is taken back.
+        "/trust" if rest == "yes" => Route::Post(json!({"type": "trust_set", "trusted": true})),
+        "/trust" if rest == "parent" => Route::Post(json!({"type": "trust_set", "trusted": true, "parent": true})),
+        "/trust" if rest == "no" => Route::Post(json!({"type": "trust_set", "trusted": false})),
         // Off the driver's loop: a catalogue may take a while to fetch.
         "/plugin" => Route::Post(json!({"type": "plugin_line", "line": rest})),
         "/rate" => match super::rating::words(rest) {
@@ -310,6 +315,8 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
     let coverage = line.split_whitespace().next() == Some("/coverage");
     let theirs = theirs || coverage && !crate::coverage_cli::is_ours(&line, &ctx.p.sources);
     let theirs = theirs || line.split_whitespace().next() == Some("/docs") && !crate::docs_cli::is_ours(&ctx.p.sources);
+    let theirs =
+        theirs || line.split_whitespace().next() == Some("/trust") && !crate::ide_trust::is_ours(&ctx.p.sources);
     if route == Route::Leave || theirs {
         return;
     }
@@ -677,6 +684,8 @@ mod tests {
         assert_eq!(route("/pr dev"), Route::Post(json!({"type": "pr_start", "words": "dev"})));
         assert_eq!(route("/pr watch"), Route::Post(json!({"type": "pr_watch_start", "tries": 3})));
         assert_eq!(route("/pr yes"), Route::Post(json!({"type": "pr_answer", "yes": true})));
+        assert_eq!(route("/trust"), Route::Text);
+        assert_eq!(route("/trust no"), Route::Post(json!({"type": "trust_set", "trusted": false})));
         assert_eq!(route("/review the parser"), Route::Review("the parser".into()));
         for name in ["/best 3 fix it", "/upgrade", "/test-strength --base main"] {
             assert!(matches!(route(name), Route::Say(s) if s.contains("code-arena chat")), "{name}");

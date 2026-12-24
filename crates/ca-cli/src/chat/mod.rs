@@ -497,6 +497,7 @@ fn help() -> &'static str {
                       it edits and tests; you stage, commit, continue or abort\n\
 /loop [EVERY [--edits] PROMPT | stop N]  run PROMPT every 30m (2h, 1d) as a background sub-agent while the session is open\n\
 /hooks [trust]        the hooks that run; trust runs the project's own\n\
+/trust [yes|parent|no]  whether this folder's own programs may start (its language servers, the project's tools)\n\
 /plugin [WORDS]       your plugins; catalogue add ADDRESS, search WORDS, show NAME, install NAME@CATALOGUE, update\n\
 /rate up|down [REASON] [words]  rate the last answer (a down one's REASON: wrong, incomplete, too_long, unsafe,
                       ignored_instructions, other); /rate clear takes it back; sent to Arena with the chat
@@ -985,6 +986,13 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 ui.say(&ui.red(&e.to_string()));
                 ui.say(&ui.dim(&format!("After {}.", crate::run::took_words(took.as_millis() as u64))));
             }
+        }
+        // An edit a server would have checked, in a folder they have not answered for: how to have it, once.
+        if let Some(server) = p.agent.ctx.diagnostics.as_ref().and_then(|d| d.waits_for_trust())
+            && crate::ide_trust::is_ours(&p.sources)
+            && crate::ide_trust::tell_once(&app.paths.data, p.agent.ctx.workspace.root())
+        {
+            ui.say(&ui.dim(&format!("{server} is installed. /trust lets it check edits here.")));
         }
         // Its time and tokens kept with it, for the IDE's footer when the session is taken up there (the time's parts
         // are not measured here: the footer says the whole only).
@@ -2033,6 +2041,14 @@ pub(crate) async fn command(
                     }
                     p.hooks_shown = Some(subject);
                 }
+            }
+        }
+        "/trust" if crate::ide_trust::is_ours(&p.sources) => {
+            let (said, changed) = crate::ide_trust::slash(&app.paths.data, p.agent.ctx.workspace.root(), rest);
+            ui.say(&said);
+            if changed && let Some(d) = p.agent.ctx.diagnostics.clone() {
+                // Servers may take a moment to end.
+                let _ = tokio::task::spawn_blocking(move || d.trust_changed()).await;
             }
         }
         "/plugin" if crate::catalogue::command::is_ours(&p.sources) => {
