@@ -130,7 +130,8 @@ is long; a compaction's summary is marked as one. The page is one file with no s
 elsewhere. A file that is there already is not written over without `--force` (in the chat, give another name).
 
 **A session may hold secrets**: a key a command printed, a file the model read. Look through the file before you share
-it. `--trajectory` is another format, for tools: see [benchmarks](benchmarks.md).
+it. `--trajectory` is another format, for tools: see [benchmarks](benchmarks.md). Where a session's time went is
+`code-arena trace`: see [sessions](sessions.md).
 
 ## `/share`
 

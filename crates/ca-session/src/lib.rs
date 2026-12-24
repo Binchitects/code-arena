@@ -860,6 +860,13 @@ impl Store {
         Ok(out)
     }
 
+    /// When each message from `from` on was written, by its place, in milliseconds since the epoch.
+    pub fn times(&self, id: &str, from: i64) -> Result<std::collections::HashMap<i64, i64>> {
+        let mut q = self.db.prepare("SELECT seq, at FROM messages WHERE session = ?1 AND seq >= ?2")?;
+        let rows = q.query_map(params![id, from], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn set_model(&self, id: &str, model: &str, mode: &str) -> Result<()> {
         self.exec("UPDATE sessions SET model = ?2, mode = ?3 WHERE id = ?1", params![id, model, mode])?;
         Ok(())

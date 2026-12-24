@@ -651,6 +651,10 @@ impl Agent {
     }
 
     pub async fn turn(&mut self, text: &str, events: &mut dyn Events) -> Result<TurnOutcome, TurnError> {
+        // Its calls' times, kept for the session's own turns (`call_times`): a sub-agent's are its call's.
+        let own = self.recorder.is_some() && self.gateway.agent.is_none();
+        let mut timed = crate::call_times::Timed::new(events, self.gateway.session.clone().filter(|_| own));
+        let events: &mut dyn Events = &mut timed;
         // Taken first: files of a message a hook blocks do not go with the next one.
         let mut attached = std::mem::take(&mut self.attached);
         let persons_part = std::mem::take(&mut self.persons_part);

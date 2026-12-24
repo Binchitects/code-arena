@@ -6,6 +6,7 @@
 //! with no DIR, in the line itself while it is small. Nothing is sent anywhere; no folder path is written.
 
 pub mod readable;
+pub mod trace;
 
 use std::path::{Path, PathBuf};
 
@@ -166,20 +167,23 @@ pub fn in_chat(store: &Store, session: &str, cwd: &Path, name: &str) -> anyhow::
     Ok(format!("Exported to {}. It may hold secrets: look before sharing it.", name.replace('\\', "/")))
 }
 
+/// The last session of `cwd` (none: of the folder this runs in).
+fn latest(store: &Store, cwd: Option<&Path>) -> anyhow::Result<Option<String>> {
+    let dir = match cwd {
+        Some(c) => c.to_path_buf(),
+        None => std::env::current_dir()?,
+    };
+    let folder = std::fs::canonicalize(&dir).unwrap_or(dir).display().to_string();
+    Ok(store.latest(&folder)?.map(|s| s.id))
+}
+
 /// `code-arena export` with [`USAGE`]'s arguments.
 pub fn command(app: &crate::app::App, cwd: Option<&Path>, args: &[String]) -> anyhow::Result<i32> {
     let a = parse_args(args)?;
     let store = crate::session::open_store(app)?;
     let id = match a.session {
         Some(id) => id,
-        None => {
-            let dir = match cwd {
-                Some(c) => c.to_path_buf(),
-                None => std::env::current_dir()?,
-            };
-            let folder = std::fs::canonicalize(&dir).unwrap_or(dir).display().to_string();
-            store.latest(&folder)?.map(|s| s.id).context("this folder has no session to export: give --session ID")?
-        }
+        None => latest(&store, cwd)?.context("this folder has no session to export: give --session ID")?,
     };
     if let Some(format) = a.readable {
         let text = readable::session(&store, &id, format)?;
