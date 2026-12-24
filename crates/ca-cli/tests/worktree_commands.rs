@@ -383,13 +383,32 @@ async fn what_says_nothing_of_the_tests_is_said_to_be_so() {
     let out = said(&o);
     assert_eq!(o.status.code(), Some(5), "{out}");
     assert!(out.contains("only tests and what they are built with changed"), "{out}");
+    // Nor is there anything to miss where only what people read changed.
+    std::fs::remove_file(p.folder.path().join("tests/more.rs")).expect("rm");
+    write(p.folder.path(), &[("NOTES.md", "new\n")]);
+    let o = p.run(&["test-strength"]);
+    assert!(o.status.code() == Some(5) && said(&o).contains("only text for people"), "{}", said(&o));
     assert_eq!(p.trees(), Vec::<PathBuf>::new());
+}
+
+/// The chat or a command may be started in a folder below the top: the check is the top's all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn started_below_the_top_the_check_runs_at_the_top() {
+    let inner = MANIFEST.replace("\n[workspace]\n", "").replace("\"sum\"", "\"inner\"");
+    let top = format!("{MANIFEST}members = [\"inner\"]\n");
+    let p = Place::new(&[("Cargo.toml", &top), ("inner/Cargo.toml", &inner), ("inner/src/lib.rs", "")]).await;
+    write(p.folder.path(), &[("src/lib.rs", RIGHT), ("tests/add.rs", TEST)]);
+    let mut c = p.command();
+    let o = c.args(["test-strength", "--mode", "yolo", "-C"]).arg(p.folder.path().join("inner")).output().expect("runs");
+    assert!(o.status.code() == Some(0) && said(&o).contains("these fail: adds."), "{}", said(&o));
 }
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn faults_are_put_into_the_changed_lines_only_when_that_is_asked_for() {
     let p = Place::new(&[]).await;
+    // A person's own way to have patches shown.
+    git(p.folder.path(), &["config", "diff.noprefix", "true"]);
     write(p.folder.path(), &[("src/lib.rs", RIGHT), ("tests/add.rs", TEST)]);
     let out = "mkdir -p .code-arena-mutants/mutants.out\necho \"$@\" > \"$CODE_ARENA_HOME/asked\"\ncp .code-arena-change.diff \"$CODE_ARENA_HOME/diff\"";
     let line = "src/lib.rs:2:5: replace add -> i32 with 0";

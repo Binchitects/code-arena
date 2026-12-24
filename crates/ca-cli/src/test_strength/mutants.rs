@@ -59,10 +59,12 @@ impl Tool {
     ) -> Result<(Vec<String>, bool), String> {
         let top = apart.top();
         // Files git does not track yet are part of the change.
-        let mut args = vec!["add", "-N", "--"];
+        let mut args = vec!["--literal-pathspecs", "add", "-N", "--"];
         args.extend(paths.iter().filter(|p| top.join(p).exists()));
         git(top, &args, None).await?;
-        let mut args = vec!["diff", "--no-ext-diff", "--no-color", "--diff-filter=d", base, "--"];
+        // As these tools read it, whatever the person's git is set to.
+        let mut args = vec!["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color"];
+        args.extend(["--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=d", base, "--"]);
         args.extend(paths);
         let diff = git(top, &args, None).await?;
         if diff.is_empty() {
@@ -89,11 +91,12 @@ impl Tool {
                 Ok((lines(&missed), whole))
             }
             Tool::Stryker => {
-                let ranges: Vec<String> = ranges(&diff).iter().map(|(p, a, b)| format!("{p}:{a}-{b}")).collect();
-                let command =
-                    format!("npx --no-install stryker run --reporters json --mutate \"{}\"", ranges.join(","));
+                let command = stryker_command(&ranges(&diff))?;
+                let report = top.join("reports/mutation/mutation.json");
+                // One of an earlier run, where the project keeps it.
+                let _ = std::fs::remove_file(&report);
                 let ran = go(command, time).await?;
-                let said = std::fs::read(top.join("reports/mutation/mutation.json")).map_err(|_| failed(&ran))?;
+                let said = std::fs::read(report).map_err(|_| failed(&ran))?;
                 let said = serde_json::from_slice(&said).map_err(|e| format!("its report could not be read ({e})"))?;
                 Ok((stryker(&said), true))
             }
@@ -163,6 +166,19 @@ fn ranges(diff: &str) -> Vec<(String, u64, u64)> {
     out
 }
 
+/// The command that tries these lines alone. A name that the shell or Stryker would read as something else is refused.
+fn stryker_command(ranges: &[(String, u64, u64)]) -> Result<String, String> {
+    let plain = |c: char| c.is_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | '+' | '@' | ' ' | '~' | '=');
+    if let Some((p, ..)) = ranges.iter().find(|(p, ..)| !p.chars().all(plain)) {
+        return Err(format!("the name of {p} cannot be given to it, so it was not run"));
+    }
+    if ranges.is_empty() {
+        return Err("no line of the change is there to try".into());
+    }
+    let ranges: Vec<String> = ranges.iter().map(|(p, a, b)| format!("{p}:{a}-{b}")).collect();
+    Ok(format!("npx --no-install stryker run --reporters json --mutate \"{}\"", ranges.join(",")))
+}
+
 fn stryker(v: &Value) -> Vec<String> {
     let mut out = Vec::new();
     for (path, f) in v["files"].as_object().into_iter().flatten() {
@@ -198,6 +214,17 @@ mod tests {
     fn a_patchs_new_lines_by_file() {
         let all = [("src/a.ts", 2, 3), ("src/a.ts", 5, 5), ("b.py", 1, 1)];
         assert_eq!(ranges(DIFF), all.map(|(p, a, b)| (p.to_string(), a, b)));
+    }
+
+    #[test]
+    fn a_name_that_a_shell_would_run_is_not_given_to_it() {
+        let of = |p: &str| stryker_command(&[(p.to_string(), 2, 3)]);
+        assert!(of("src/a b.ts").is_ok_and(|c| c.ends_with("--mutate \"src/a b.ts:2-3\"")));
+        for p in ["$(id).ts", "a`id`.ts", "a\";id;\".ts", "%PATH%.ts", "a,b.ts", "[id].ts"] {
+            assert!(of(p).is_err(), "{p}");
+        }
+        // With no line named it would try them all.
+        assert!(stryker_command(&[]).is_err());
     }
 
     #[test]

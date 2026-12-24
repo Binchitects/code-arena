@@ -256,6 +256,8 @@ async fn one(
     let mut agent = apart.agent(&format!("best-{number}"), &more)?;
     let tally: Arc<Mutex<Tally>> = Arc::default();
     agent.gateway.tally = Some(tally.clone());
+    // The task is as the person typed it: the files they name with `@` go with it.
+    agent.persons_words = true;
     let mut events = Steps::new(&format!("try {number}"), crew.say.clone(), None);
     let task = apart.paths_in(&asked.task);
     let ended = tokio::select! {

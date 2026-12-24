@@ -189,7 +189,8 @@ impl Apart {
         self.own.tree.head()
     }
 
-    /// An agent of the session's kind that works in it, with `more` said in its system prompt. It has no tool that
+    /// An agent of the session's kind that works in it, with `more` said in its system prompt. What it is told is not
+    /// taken for the person's words (whose `@files` are sent along) unless the caller says so. It has no tool that
     /// reaches past the folder's files into what the session keeps (the memory, the backlog, other agents).
     pub fn agent(&self, name: &str, more: &str) -> Result<Agent, String> {
         let crew = &self.crew;
@@ -208,7 +209,6 @@ impl Apart {
         let system = format!("{}\n\n{more}", crew.system);
         let (tools, deferred) = (list(&crew.tools), list(&crew.deferred));
         let mut a = agent_of(crew, gateway, helper.model, helper.window, tools, deferred, ctx, system);
-        a.persons_words = true;
         self.own.move_in(&mut a, &mut String::new(), crew)?;
         Ok(a)
     }
@@ -218,12 +218,23 @@ impl Apart {
         helper::as_the_worktrees(text, &self.own.root, self.top())
     }
 
-    /// Runs a command the person let run ([`may_run`]), for at most `time`. With `lend`, the packages installed in the
+    /// Runs a command the person let run ([`may_run`]) at the worktree's top, where the project's check is looked for,
+    /// for at most `time`. With `lend`, the packages installed in the
     /// folder's `node_modules` are there while it runs, since git ignores them and the worktree has none.
     pub async fn run(&self, command: &str, time: Duration, lend: bool, stop: &Stop) -> Ran {
         let mut ctx = self.inside.ctx.clone();
         ctx.shell_timeout = time;
         ctx.as_root = false;
+        // The session may have been started in a folder below the top.
+        match ca_workspace::Workspace::open(self.top(), &[]) {
+            Ok(ws) => ctx.workspace = Arc::new(ws),
+            Err(e) => return Ran::Failed(format!("The worktree could not be opened: {e}")),
+        }
+        if let Some(s) = ctx.sandbox.take() {
+            let mut s = (*s).clone();
+            s.writable.push(self.top().to_path_buf());
+            ctx.sandbox = Some(Arc::new(s));
+        }
         let _lent = lend.then(|| Lent::of(&self.own.root, self.top())).flatten();
         let args = json!({"command": command});
         let done = tokio::select! {
@@ -271,21 +282,86 @@ impl Apart {
 /// The folder's `node_modules`, linked into a worktree while a command runs there.
 struct Lent(PathBuf);
 
+/// The links in `modules` that lead to a package of the project's own (a workspace's), each with where in the project:
+/// followed there, a check would run the folder's code in place of the worktree's.
+fn own_packages(root: &Path, modules: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let (Some(root), Some(within)) = (real(root), real(modules)) else { return vec![] };
+    let named = |dir: &Path| {
+        let all = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        all.map(|e| (e.path(), e.file_name(), e.file_type())).collect::<Vec<_>>()
+    };
+    let mut own = Vec::new();
+    let mut look = |path: PathBuf, name: PathBuf| {
+        let to = real(&path).filter(|t| !t.starts_with(&within));
+        if let Some(rel) = to.as_deref().and_then(|t| t.strip_prefix(&root).ok()) {
+            own.push((name, rel.to_path_buf()));
+        }
+    };
+    for (path, name, kind) in named(modules) {
+        match kind {
+            Ok(k) if k.is_symlink() => look(path, name.into()),
+            Ok(k) if k.is_dir() && name.to_string_lossy().starts_with('@') => {
+                for (inner, last, _) in named(&path).into_iter().filter(|(.., k)| k.as_ref().is_ok_and(|k| k.is_symlink())) {
+                    look(inner, Path::new(&name).join(last));
+                }
+            }
+            _ => {}
+        }
+    }
+    own
+}
+
 impl Lent {
     fn of(root: &Path, top: &Path) -> Option<Lent> {
         let (from, to) = (root.join("node_modules"), top.join("node_modules"));
         if !from.is_dir() || std::fs::symlink_metadata(&to).is_ok() {
             return None;
         }
-        super::files::link(&from, &to).ok().map(|()| Lent(to))
+        let own = own_packages(root, &from);
+        if own.is_empty() {
+            return super::files::link(&from, &to).ok().map(|()| Lent(to));
+        }
+        std::fs::create_dir(&to).ok()?;
+        // From here on what is made of it goes when it is dropped, also where the rest cannot be made.
+        let lent = Lent(to);
+        lent.each(&from, top, &own).ok().map(|()| lent)
+    }
+
+    /// A folder of links in the worktree: the project's own packages lead to the worktree's, the others to the folder's.
+    fn each(&self, from: &Path, top: &Path, own: &[(PathBuf, PathBuf)]) -> std::io::Result<()> {
+        let link = |rel: &Path| match own.iter().find(|(name, _)| name == rel) {
+            Some((_, at)) => super::files::link(&top.join(at), &self.0.join(rel)),
+            None => super::files::link(&from.join(rel), &self.0.join(rel)),
+        };
+        for e in std::fs::read_dir(from)? {
+            let name = PathBuf::from(e?.file_name());
+            // A scope with one of the project's own in it is made of links itself.
+            if own.iter().any(|(n, _)| n != &name && n.starts_with(&name)) {
+                std::fs::create_dir(self.0.join(&name))?;
+                for inner in std::fs::read_dir(from.join(&name))? {
+                    link(&name.join(inner?.file_name()))?;
+                }
+            } else {
+                link(&name)?;
+            }
+        }
+        Ok(())
     }
 }
 
 impl Drop for Lent {
     fn drop(&mut self) {
         // The link alone, never what it leads to; on Windows one to a folder goes as a folder does.
-        if std::fs::symlink_metadata(&self.0).is_ok_and(|m| m.file_type().is_symlink()) {
-            let _ = std::fs::remove_file(&self.0).or_else(|_| std::fs::remove_dir(&self.0));
+        match std::fs::symlink_metadata(&self.0) {
+            Ok(m) if m.file_type().is_symlink() => {
+                let _ = std::fs::remove_file(&self.0).or_else(|_| std::fs::remove_dir(&self.0));
+            }
+            // A folder of links, made here: no link in it is followed.
+            Ok(m) if m.is_dir() => {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+            _ => {}
         }
     }
 }
@@ -319,5 +395,36 @@ mod tests {
         drop(lent);
         assert!(!top.path().join("node_modules").exists());
         assert!(root.path().join("node_modules/a.js").exists(), "what it led to stays");
+    }
+
+    /// With the project's packages in one repository, `node_modules` holds links to them: a check in the worktree
+    /// that followed those would try the folder's code, not the worktree's.
+    #[cfg(unix)]
+    #[test]
+    fn the_projects_own_packages_are_the_worktrees_in_what_is_lent() {
+        let (root, top) = (tempfile::tempdir().expect("root"), tempfile::tempdir().expect("top"));
+        for (dir, text) in [(root.path(), "folder"), (top.path(), "worktree")] {
+            for own in ["packages/x", "packages/y"] {
+                std::fs::create_dir_all(dir.join(own)).expect("dir");
+                std::fs::write(dir.join(own).join("i.js"), text).expect("file");
+            }
+        }
+        let modules = root.path().join("node_modules");
+        for (at, text) in [("left/i.js", "left"), ("@s/z/i.js", "z"), (".bin/run", "run")] {
+            std::fs::create_dir_all(modules.join(at).parent().expect("parent")).expect("dir");
+            std::fs::write(modules.join(at), text).expect("file");
+        }
+        std::os::unix::fs::symlink("../packages/x", modules.join("x")).expect("link");
+        std::os::unix::fs::symlink("../../packages/y", modules.join("@s/y")).expect("link");
+        let lent = Lent::of(root.path(), top.path()).expect("lent");
+        let read = |p: &str| std::fs::read_to_string(top.path().join("node_modules").join(p)).expect("read");
+        assert_eq!(["x/i.js", "@s/y/i.js"].map(read), ["worktree", "worktree"]);
+        assert_eq!(["left/i.js", "@s/z/i.js", ".bin/run"].map(read), ["left", "z", "run"]);
+        drop(lent);
+        assert!(!top.path().join("node_modules").exists());
+        for stays in ["node_modules/left/i.js", "node_modules/@s/y/i.js", "packages/x/i.js"] {
+            assert!(root.path().join(stays).exists(), "{stays}");
+        }
+        assert!(top.path().join("packages/x/i.js").exists());
     }
 }

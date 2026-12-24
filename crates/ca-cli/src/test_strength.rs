@@ -119,9 +119,24 @@ fn has_tests(text: &str) -> bool {
         .any(|l| l.starts_with("#[cfg(test)]") || l.starts_with("#[test]") || l.starts_with("#[tokio::test"))
 }
 
+/// What only tests read: without it they fail, whatever the code does.
+fn is_for_tests(path: &str) -> bool {
+    let mut parts = path.rsplit('/');
+    let file = parts.next().unwrap_or(path);
+    file == "conftest.py"
+        || parts.any(|d| matches!(d, "testdata" | "fixtures" | "__fixtures__" | "__snapshots__" | "snapshots"))
+}
+
+/// Text for people, which no test looks at as a rule.
+fn is_prose(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let end = name.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
+    matches!(end.as_str(), "md" | "rst" | "adoc") || matches!(name, "LICENSE" | "NOTICE" | "AUTHORS")
+}
+
 /// What of a file is taken back: as it was (none: it was not there) and as it is.
 fn part(path: &str, was: Option<&str>, is: Option<&str>) -> Part {
-    if is_test(path) {
+    if is_test(path) || is_for_tests(path) {
         return Part::Test;
     }
     if is_build(path) {
@@ -135,13 +150,19 @@ fn part(path: &str, was: Option<&str>, is: Option<&str>) -> Part {
         // Its tests went with the change: with the old text they would come back.
         return if tests_before { Part::Mixed } else { Part::Whole };
     }
-    let Some((_, tests)) = split(is) else { return Part::Mixed };
-    match was {
-        // A new file: its code is what makes it one.
-        None => Part::Mixed,
-        Some(w) if !tests_before => Part::Text(format!("{}\n\n{tests}", w.trim_end())),
-        Some(w) => split(w).map_or(Part::Mixed, |(code, _)| Part::Text(format!("{code}{tests}"))),
+    let Some((now, tests)) = split(is) else { return Part::Mixed };
+    // A new file: its code is what makes it one.
+    let Some(w) = was else { return Part::Mixed };
+    let (code, between) = match split(w) {
+        _ if !tests_before => (w.trim_end(), "\n\n"),
+        Some((code, _)) => (code, ""),
+        None => return Part::Mixed,
+    };
+    // Only its tests changed: nothing of its code is there to be taken back.
+    if code.trim_end() == now.trim_end() {
+        return Part::Test;
     }
+    Part::Text(format!("{code}{between}{tests}"))
 }
 
 /// What the check said once the code was taken back.
@@ -219,7 +240,9 @@ async fn changed(root: &Path, base: &str) -> Result<Vec<File>, String> {
             continue;
         }
         let was = git(root, &["show", "--no-ext-diff", "--no-textconv", &format!("{base}:{path}")], None).await.ok();
-        let is = std::fs::read_to_string(root.join(path)).ok();
+        // A link is its own text, never that of the file it leads to, which may not be the project's.
+        let is_link = std::fs::symlink_metadata(root.join(path)).is_ok_and(|m| m.file_type().is_symlink());
+        let is = if is_link { None } else { std::fs::read_to_string(root.join(path)).ok() };
         // The repository's line ends may not be the folder's.
         let was = match &is {
             Some(i) if i.contains("\r\n") => was.map(|w| w.replace("\r\n", "\n").replace('\n', "\r\n")),
@@ -231,16 +254,32 @@ async fn changed(root: &Path, base: &str) -> Result<Vec<File>, String> {
     Ok(files)
 }
 
+/// Comes back once a file written now has another time, in whole seconds, than those of the change have: Python takes
+/// what it built before for a file of the same size and second.
+async fn next_second(top: &Path, files: &[File]) {
+    let second = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let times = files.iter().filter_map(|f| std::fs::symlink_metadata(top.join(&f.path)).ok()?.modified().ok());
+    let Some(last) = times.map(second).max() else { return };
+    // One of a time to come is not waited for.
+    for _ in 0..30 {
+        if second(std::time::SystemTime::now()) > last {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// The code of the change taken back in the worktree at `top`; how many files that touched.
 async fn take_back(top: &Path, base: &str, files: &[File]) -> Result<usize, String> {
     let mut n = 0;
+    next_second(top, files).await;
     for f in files {
         let at = top.join(&f.path);
         match &f.part {
             Part::Test | Part::Mixed | Part::Build => continue,
             Part::Text(t) => std::fs::write(&at, t).map_err(|e| format!("{}: {e}", f.path))?,
             Part::Whole if f.was => {
-                git(top, &["checkout", "-q", base, "--", &f.path], None).await?;
+                git(top, &["--literal-pathspecs", "checkout", "-q", base, "--", &f.path], None).await?;
             }
             Part::Whole => std::fs::remove_file(&at).map_err(|e| format!("{}: {e}", f.path))?,
         }
@@ -291,8 +330,10 @@ pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
     if !built.is_empty() {
         notes.push_str(&format!("\nLeft as they are, since the tests are built with them: {}.", some(&built)));
     }
-    if taken.is_empty() {
-        let why = if mixed.is_empty() {
+    if taken.iter().all(|p| is_prose(p)) {
+        let why = if !taken.is_empty() && mixed.is_empty() {
+            "only text for people changed, and tests"
+        } else if mixed.is_empty() {
             "only tests and what they are built with changed"
         } else {
             "no code could be taken back alone"
@@ -345,6 +386,7 @@ async fn tried(
     take_back(apart.top(), base, files).await?;
     desk.tell(&format!("Running `{check}` with the code of the change taken back and its tests kept."));
     let without = apart.run(check, CHECK_TIME, true, &desk.stop).await;
+    next_second(apart.top(), files).await;
     apart.back_to(&start)?;
     let verdict = match without {
         Ran::Stopped => return Err(STOPPED.into()),
@@ -380,8 +422,14 @@ async fn tried(
                 continue;
             }
             if !desk.person.yes(&q).await {
+                if desk.stop.asked() {
+                    return Err(STOPPED.into());
+                }
                 continue;
             }
+        }
+        if desk.stop.asked() {
+            return Err(STOPPED.into());
         }
         let survived = tool.run(apart, base, &paths, minutes, desk).await;
         apart.back_to(&start)?;
@@ -397,8 +445,9 @@ async fn tried(
                 } else {
                     code = code.max(1);
                     said.push_str(&format!(
-                        "\n{name}: {} faults that no test noticed:{cut}\n  {}",
+                        "\n{name}: {} fault{} that no test noticed:{cut}\n  {}",
                         left.len(),
+                        if left.len() == 1 { "" } else { "s" },
                         left.join("\n  ")
                     ));
                 }
@@ -443,6 +492,51 @@ mod tests {
         assert_eq!(part("src/a.rs", Some(&old), Some(&is)), Part::Text(format!("fn a() {{\n    1\n}}\n\n{TESTS}")));
         assert_eq!(part("src/a.rs", Some(was), Some("fn a() {}\n#[test]\nfn t() {}\n")), Part::Mixed);
         assert_eq!(part("src/a.rs", None, Some(&is)), Part::Mixed);
+        // Only its tests changed: there is no code to take back, and so nothing they could have missed.
+        for was in ["fn a() {\n    2\n}\n", "fn a() {\n    2\n}\n\n#[cfg(test)]\nmod tests {\n}\n"] {
+            assert_eq!(part("src/a.rs", Some(was), Some(&is)), Part::Test, "{was}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_is_taken_back_is_not_of_the_same_second_as_what_was_there() {
+        let d = tempfile::tempdir().expect("temp");
+        let at = d.path().join("a.py");
+        std::fs::write(&at, "a + b").expect("write");
+        let second = || {
+            let t = std::fs::metadata(&at).and_then(|m| m.modified()).expect("time");
+            t.duration_since(std::time::UNIX_EPOCH).expect("time").as_secs()
+        };
+        let before = second();
+        let files = [File { path: "a.py".into(), was: true, part: Part::Text("a - b".into()) }];
+        assert_eq!(take_back(d.path(), "HEAD", &files).await, Ok(1));
+        assert_ne!(second(), before);
+        assert_eq!(std::fs::read_to_string(&at).expect("read"), "a - b");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_is_taken_back_and_not_the_file_it_leads_to() {
+        let (d, out) = (tempfile::tempdir().expect("temp"), tempfile::tempdir().expect("temp"));
+        let theirs = out.path().join("theirs.rs");
+        std::fs::write(&theirs, format!("fn new() {{}}\n{TESTS}")).expect("write");
+        std::fs::write(d.path().join("a.rs"), "fn a() {}\n").expect("write");
+        std::fs::write(d.path().join("[id].ts"), "1").expect("write");
+        std::fs::write(d.path().join("i.ts"), "1").expect("write");
+        let git = |args: &'static [&'static str]| git(d.path(), args, None);
+        git(&["init", "-q"]).await.expect("init");
+        git(&["add", "."]).await.expect("add");
+        git(&["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "x"]).await.expect("commit");
+        std::fs::remove_file(d.path().join("a.rs")).expect("rm");
+        std::os::unix::fs::symlink(&theirs, d.path().join("a.rs")).expect("link");
+        std::fs::write(d.path().join("[id].ts"), "2").expect("write");
+        let files = changed(d.path(), "HEAD").await.expect("changed");
+        // What is no part of the change is let be, though a name in it could stand for this one.
+        std::fs::write(d.path().join("i.ts"), "3").expect("write");
+        assert_eq!(take_back(d.path(), "HEAD", &files).await, Ok(2));
+        assert!(std::fs::read_to_string(&theirs).expect("read").starts_with("fn new()"));
+        let read = |n: &str| std::fs::read_to_string(d.path().join(n)).expect("read");
+        assert_eq!(["a.rs", "[id].ts", "i.ts"].map(read), ["fn a() {}\n", "1", "3"]);
     }
 
     #[test]
@@ -452,6 +546,8 @@ mod tests {
             ("src/a.test.ts", Part::Test),
             ("a_test.go", Part::Test),
             ("test_a.py", Part::Test),
+            ("conftest.py", Part::Test),
+            ("parse/testdata/one.golden", Part::Test),
             ("Cargo.lock", Part::Build),
             ("app/requirements-dev.txt", Part::Build),
             ("src/a.ts", Part::Whole),
