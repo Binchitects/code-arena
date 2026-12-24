@@ -4,8 +4,10 @@
 //!
 //! A sub-agent's task given to such a program ([`crate::task`]) is heard by the same loop, held closer ([`Strict`]).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ca_llm::Message;
@@ -32,11 +34,14 @@ pub(crate) struct Strict {
     pub late: bool,
     /// Commands and changes it reported without having asked, in the order they came.
     pub unasked: Vec<(String, String)>,
-    /// The files whose change it asked about and was allowed, and those it was refused, whole.
-    pub allowed: Vec<PathBuf>,
-    pub denied: Vec<PathBuf>,
+    /// The files whose change it asked about and was allowed, and those it was refused: where each really was when it
+    /// asked, so that a link put in its place later does not carry the answer to another file.
+    pub allowed: HashSet<PathBuf>,
+    pub denied: HashSet<PathBuf>,
     /// Files outside its folder that it said it changed.
-    pub outside: Vec<PathBuf>,
+    pub outside: BTreeSet<PathBuf>,
+    /// The question being asked is about a call it did not say in a form that can be judged: who asks says so.
+    pub unclear: Arc<AtomicBool>,
 }
 
 impl Strict {
@@ -47,9 +52,10 @@ impl Strict {
             said: 0,
             late: false,
             unasked: vec![],
-            allowed: vec![],
-            denied: vec![],
-            outside: vec![],
+            allowed: HashSet::new(),
+            denied: HashSet::new(),
+            outside: BTreeSet::new(),
+            unclear: Arc::default(),
         }
     }
 
@@ -64,11 +70,18 @@ impl Strict {
 
     /// What it said, counted: whether that is more than it may say.
     fn too_much(&mut self, got: &Got) -> bool {
+        // Each path is looked up on the disk, which weighs more than its letters.
+        const PATH: usize = 256;
         self.said += 64
             + match got {
                 Got::Text(t) | Got::Thinking(t) | Got::Notice(t) => t.len(),
-                Got::ToolEnd { text, .. } => text.len(),
-                Got::ToolStart(t) | Got::Ask { tool: t, .. } => t.subject.len() + t.arguments.to_string().len(),
+                Got::ToolEnd { text, wrote, .. } => {
+                    text.len() + wrote.iter().map(|w| w.as_os_str().len() + PATH).sum::<usize>()
+                }
+                Got::ToolStart(t) | Got::Ask { tool: t, .. } => {
+                    let paths: usize = t.paths.iter().map(|p| p.len() + PATH).sum();
+                    t.subject.len() + t.arguments.to_string().len() + paths
+                }
                 _ => 0,
             };
         self.said > self.most
@@ -191,11 +204,12 @@ impl crate::Agent {
         let mut out = TurnOutcome { steps: 1, ..Default::default() };
         let mut answer = String::new();
         let mut begun: HashSet<String> = HashSet::new();
-        // Calls it asked about, whatever was said.
-        let mut asked: HashSet<String> = HashSet::new();
+        // Calls it asked about, whatever was said, each by what it said it does.
+        let mut asked: HashMap<String, ca_tools::Kind> = HashMap::new();
+        let mut wrote_all: HashSet<PathBuf> = HashSet::new();
         // Calls refused here: what the app says of them after (failed, cancelled) is not shown as their run.
         let mut denied: HashSet<String> = HashSet::new();
-        let mut tools: std::collections::HashMap<String, super::Tool> = Default::default();
+        let mut tools: HashMap<String, super::Tool> = HashMap::new();
         let ended = loop {
             enum Step {
                 Got(Result<Got, AppError>),
@@ -205,7 +219,9 @@ impl crate::Agent {
             let began = tokio::time::Instant::now();
             let left = strict.as_ref().map(|s| s.left);
             let step = tokio::select! {
+                // One that never stops talking is always ready: its time is up all the same.
                 biased;
+                () = async {}, if left.is_some_and(|l| l.is_zero()) => Step::Late,
                 m = async {
                     match modes.as_mut() {
                         Some(rx) => rx.changed().await.ok().map(|()| *rx.borrow_and_update()),
@@ -291,7 +307,7 @@ impl crate::Agent {
                         out.tool_calls += 1;
                         if let Some(s) = strict.as_deref_mut()
                             && tool.kind != ca_tools::Kind::Read
-                            && !asked.contains(&tool.id)
+                            && asked.get(&tool.id) != Some(&tool.kind)
                         {
                             s.unasked.push((tool.id.clone(), what_it_did(&tool)));
                         }
@@ -302,10 +318,8 @@ impl crate::Agent {
                     if let Some(s) = strict.as_deref_mut() {
                         for w in &wrote {
                             let whole = self.ctx.workspace.cwd().join(w);
-                            if self.ctx.workspace.resolve(&whole.to_string_lossy()).is_err()
-                                && !s.outside.contains(&whole)
-                            {
-                                s.outside.push(whole);
+                            if self.ctx.workspace.resolve(&whole.to_string_lossy()).is_err() {
+                                s.outside.insert(whole);
                             }
                         }
                     }
@@ -326,7 +340,7 @@ impl crate::Agent {
                     let o = Output { text: self.ctx.secrets.hide(text), is_error, wrote: wrote.clone(), whole: None };
                     events.tool_end(&call_of(tool), &o, std::time::Duration::ZERO);
                     for w in wrote {
-                        if !out.wrote.contains(&w) {
+                        if wrote_all.insert(w.clone()) {
                             out.wrote.push(w);
                         }
                     }
@@ -341,17 +355,32 @@ impl crate::Agent {
                     let outside = tool.paths.iter().any(|p| self.ctx.workspace.resolve(p).is_err());
                     let mut asks = !tool.structured || outside;
                     let mut hooked = None;
-                    asked.insert(tool.id.clone());
+                    // Where each file is now, before anyone thinks about it: not where a link made meanwhile leads.
+                    let places: Vec<PathBuf> = match tool.kind {
+                        ca_tools::Kind::Edit if strict.is_some() => {
+                            let ws = &self.ctx.workspace;
+                            tool.paths.iter().map(|p| ws.resolve(p).unwrap_or_else(|_| ws.cwd().join(p))).collect()
+                        }
+                        _ => vec![],
+                    };
                     if let Some(s) = strict.as_deref_mut() {
                         // Said to have begun before it asked, as some do: it asked.
-                        s.unasked.retain(|(id, _)| *id != tool.id);
-                        asks |= !Strict::mode_answers(self.policy.mode(), tool.kind);
+                        if tools.get(&tool.id).is_none_or(|t| t.kind == tool.kind) {
+                            s.unasked.retain(|(id, _)| *id != tool.id);
+                        }
+                        let mode = self.policy.mode();
+                        asks |= !Strict::mode_answers(mode, tool.kind);
+                        // A read that asks even the session's own agent: what the person said "always" to, or a rule
+                        // of theirs, was said to that one.
+                        asks |= mode != Mode::Yolo && self.policy.secret_read(&tool.name, &tool.subject);
+                        s.unclear.store(!tool.structured, Ordering::SeqCst);
                         // A hook that guards the agent's calls guards these: it may refuse one or have it asked
                         // about. That it would let one pass, or change it, is of the agent's own calls.
                         let pre = Self::pre_tool(&self.hooks.clone(), &tool.name, &own_arguments(&tool), events).await;
                         hooked = pre.block.map(|why| format!("A hook blocked this call: {why}"));
                         asks |= pre.permission.as_deref() == Some("ask");
                     }
+                    asked.insert(tool.id.clone(), tool.kind);
                     let permission = asks.then_some("ask");
                     let refused = whole.and_then(|w| match self.policy.decide(&tool.name, tool.kind, &w) {
                         Decision::Refuse(why) => Some(why),
@@ -361,17 +390,14 @@ impl crate::Agent {
                         Some(why) => Err(why),
                         None => self.allow(tool.kind, &call, permission, events).await,
                     };
-                    if let Some(s) = strict.as_deref_mut()
-                        && tool.kind == ca_tools::Kind::Edit
-                    {
-                        let cwd = self.ctx.workspace.cwd();
-                        for whole in tool.paths.iter().map(|p| cwd.join(p)) {
+                    if let Some(s) = strict.as_deref_mut() {
+                        for whole in places {
                             let (to, from) = match &allowed {
                                 Ok(()) => (&mut s.allowed, &mut s.denied),
                                 Err(_) => (&mut s.denied, &mut s.allowed),
                             };
-                            from.retain(|p| *p != whole);
-                            to.push(whole);
+                            from.remove(&whole);
+                            to.insert(whole);
                         }
                     }
                     let said = source.answer(ask, allowed.is_ok()).await;

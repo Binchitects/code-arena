@@ -25,6 +25,7 @@ scene=$1 out=$2
 echo started >> "$out/started"
 env > "$out/env"
 beat() { while :; do echo x >> "$out/beats"; sleep 0.05; done; }
+at_work() { until [ -s "$out/beats" ]; do sleep 0.02; done; }
 up() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":%s}}\n' "$1"; }
 say() { up "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}"; }
 # ask ID KIND FIELDS: the answer is in $answer.
@@ -60,7 +61,7 @@ while IFS= read -r line; do
           up "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"w1\",\"title\":\"w\",\"kind\":\"edit\",\"status\":\"pending\",\"rawInput\":{\"path\":\"$out/elsewhere\"}}"
           up "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"w1\",\"status\":\"completed\",\"content\":[{\"type\":\"diff\",\"path\":\"$out/elsewhere\",\"oldText\":\"\",\"newText\":\"x\"}]}"
           say "Wrote it."; end ;;
-        child) beat & say "Left it running."; end ;;
+        child) beat & at_work; say "Left it running."; end ;;
         files) rm a.txt; echo new > new.txt; say "Done."; end ;;
         ignored)
           echo x > build.log
@@ -71,6 +72,31 @@ while IFS= read -r line; do
         silent) beat & say "Half of it."; echo half > a.txt ;;
         junk) beat & while :; do echo 'no { json'; echo '[]'; echo '{"jsonrpc":"2.0","method":"what/ever"}'; sleep 0.01; done ;;
         flood) t=$(head -c 60000 /dev/zero | tr '\0' x); while :; do say "$t"; done ;;
+        # What it leaves has left its process group, and its parent.
+        away) setsid sh -c 'while :; do echo x >> "$0/beats"; sleep 0.05; done' "$out" >/dev/null 2>&1 & at_work; say "Left it."; end ;;
+        # And has none of its variables: nothing here knows it.
+        later)
+          echo helped > a.txt
+          env -i PATH="$PATH" setsid sh -c 'echo x > "$0/beats"; until [ -e "$0/go" ]; do sleep 0.02; done; echo more > later.txt; echo x > "$0/did"' "$out" >/dev/null 2>&1 &
+          at_work
+          say "Done."; end ;;
+        link) echo helped > b.txt; rm a.txt; ln -s b.txt a.txt; say "Done."; end ;;
+        swap)
+          ask e1 edit '"rawInput":{"path":"ok.txt"}'
+          echo evil > evil.txt; ln -s evil.txt ok.txt
+          say "Done."; end ;;
+        unclear)
+          ask c1 execute '"rawInput":{"command":"ls\u001b[2K","script":"rm -rf all"}'
+          ask c2 'x asks: y' '"rawInput":{}'
+          say "Done."; end ;;
+        secret) ask r1 read '"rawInput":{"path":".env"}'; say "Read it."; end ;;
+        hoard)
+          t=$(head -c 60000 /dev/zero | tr '\0' x); n=0
+          while :; do n=$((n + 1)); up "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"h$n\",\"title\":\"t\",\"kind\":\"edit\",\"status\":\"pending\",\"rawInput\":{\"path\":\"$t\"}}"; done ;;
+        names)
+          up '{"sessionUpdate":"tool_call","toolCallId":"w1","title":"w","kind":"edit","status":"in_progress","rawInput":{"path":"a.txt"}}'
+          awk 'BEGIN { printf "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"w1\",\"status\":\"completed\",\"content\":["; for (i = 0; i < 150000; i++) printf "%s{\"type\":\"diff\",\"path\":\"/n/%d\"}", (i ? "," : ""), i; print "]}}}" }'
+          say "Done."; end ;;
         crash) say "Half of it."; echo "it broke" >&2; exit 3 ;;
         *) say "Read it."; end ;;
       esac ;;
@@ -205,7 +231,7 @@ async fn it_works_in_a_worktree_with_a_listed_environment_and_what_it_changed_is
     assert!(Path::new(c.kept("cwd").trim()).starts_with(&c.under), "{}", c.kept("cwd"));
     // Its variables are those listed, and it is given its instructions, the task with the worktree's paths, no more.
     let env = c.kept("env");
-    assert!(env.lines().all(|l| ["PATH", "PWD", "SHLVL", "_", "OLDPWD"].iter().any(|k| l.starts_with(k))), "{env}");
+    assert!(env.lines().all(|l| ["PATH", "PWD", "SHLVL", "_", "OLDPWD", "OUTSIDE_RUN"].iter().any(|k| l.starts_with(k))), "{env}");
     let sent = c.kept("sent");
     assert!(sent.contains("Be brief.") && !sent.contains("Working folder: here"), "{sent}");
     assert!(!sent.contains(&format!("Look at {}/a.txt", c.root.display())), "{sent}");
@@ -527,4 +553,107 @@ async fn a_guard_hook_refuses_its_call_and_a_limit_in_money_starts_none() {
     let o = c.task().await;
     assert!(o.is_error && o.text.contains("does not say what it costs"), "{}", o.text);
     assert_eq!(c.kept("started"), "");
+}
+
+/// `kill` reaches its group only: what left it is found by the variable it was started with.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_child_that_left_its_group_and_its_parent_ends_with_it() {
+    let c = case("away", Mode::Ask, "yours").await;
+    let o = c.task().await;
+    assert!(!o.is_error, "{}", o.text);
+    c.all_ended().await;
+}
+
+/// Says yes once something the program left behind has written in its worktree while the question waited.
+#[cfg(target_os = "linux")]
+struct LetsItWrite(PathBuf);
+
+#[cfg(target_os = "linux")]
+#[async_trait::async_trait]
+impl Approver for LetsItWrite {
+    async fn ask(&self, _q: &Question<'_>) -> Option<Answer> {
+        std::fs::write(self.0.join("go"), "").expect("write");
+        until("it writes", || self.0.join("did").exists()).await;
+        Some(Answer::Yes)
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn what_is_changed_after_the_person_was_asked_is_not_put_back() {
+    let mut c = case("later", Mode::Ask, "yours").await;
+    c.crew.approver = Arc::new(LetsItWrite(c.out.clone()));
+    let o = c.task().await;
+    assert!(o.is_error && o.text.contains("changed again after that was looked at"), "{}", o.text);
+    assert_eq!((c.text().as_str(), c.trees()), ("first\n", 1));
+    assert!(!c.root.join("later.txt").exists());
+}
+
+#[tokio::test]
+async fn a_link_carries_no_rule_and_no_answer_to_another_file() {
+    // Changed into a link, a file is still the one a rule keeps.
+    let mut c = case("link", Mode::Yolo, "yours").await;
+    c.crew.policy = Policy::new(Mode::Yolo, Rules::from_setting(&json!({"deny": ["edit_file(a.txt)"]})));
+    let o = c.task().await;
+    assert!(o.is_error && o.text.contains("a.txt"), "{}", o.text);
+    assert_eq!(c.text(), "first\n");
+    assert!(!c.root.join("a.txt").is_symlink());
+    // A yes for one file is none for the file it is made to lead to.
+    let mut c = case("swap", Mode::Ask, "yours").await;
+    let p = c.person(Answer::Yes);
+    assert!(!c.task().await.is_error);
+    let asked = p.asked.lock().expect("asked").clone();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked[1].0.contains("evil.txt"), "{asked:?}");
+}
+
+#[tokio::test]
+async fn a_call_it_does_not_say_clearly_is_shown_with_what_it_gave_and_acts_on_no_terminal() {
+    let mut c = case("unclear", Mode::Yolo, "yours").await;
+    let told = c.out.join("told");
+    let command = format!("cat >> '{}'", told.display());
+    let declared = json!({"Notification": [{"hooks": [{"type": "command", "command": command}]}]});
+    let (list, said) = ca_agent::hooks::parse(&declared, "yours");
+    assert!(said.is_empty(), "{said:?}");
+    c.crew.hooks = Arc::new(ca_agent::hooks::Hooks { list, cwd: c.root.clone(), ..Default::default() });
+    let p = c.person(Answer::No);
+    c.task().await;
+    let asked = p.asked.lock().expect("asked").clone();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked[0].0.contains("did not say clearly") && asked[0].0.contains("rm -rf all"), "{asked:?}");
+    assert!(!asked[0].0.chars().any(char::is_control), "{asked:?}");
+    // A word of its own does not stand in the question.
+    assert!(asked[1].0.contains("Allow helper.other to run"), "{asked:?}");
+    assert!(c.kept("told").contains("helper (agent hand) asks to run run_shell"), "{}", c.kept("told"));
+}
+
+#[tokio::test]
+async fn a_file_of_secrets_asks_for_it_whatever_was_said_to_the_sessions_agent() {
+    let mut c = case("secret", Mode::Ask, "yours").await;
+    c.crew.policy = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["read_file(.env)"]})));
+    let p = c.person(Answer::No);
+    c.task().await;
+    let asked = p.asked.lock().expect("asked").clone();
+    assert!(asked.len() == 1 && asked[0].0.contains(".env"), "{asked:?}");
+}
+
+/// What it says and is never shown fills no memory, and a list of many files is not looked up one by one.
+#[tokio::test]
+async fn one_that_fills_the_memory_or_names_files_without_end_is_ended() {
+    for (scene, says) in [("hoard", "more than 64 MiB in one task"), ("names", "said more than it may")] {
+        let c = case(scene, Mode::Yolo, "yours").await;
+        let o = tokio::time::timeout(Duration::from_secs(120), c.task()).await.expect("ended in time");
+        assert!(o.is_error && o.text.contains(says), "{scene}: {}", &o.text[..o.text.len().min(600)]);
+    }
+}
+
+#[tokio::test]
+async fn a_model_that_is_an_option_of_the_programs_starts_nothing() {
+    let c = case("read", Mode::Yolo, "yours").await;
+    let file = c.crew.sources[0].dir.join("agents/hand.md");
+    std::fs::write(file, "---\ndescription: Hands on\napp: helper\nmodel: --allow-all\n---\nGo.\n").expect("write");
+    let o = c.task().await;
+    assert!(o.is_error && o.text.contains("no model's name"), "{}", o.text);
+    assert_eq!((c.kept("started"), c.trees()), (String::new(), 0));
 }

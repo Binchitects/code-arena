@@ -98,8 +98,12 @@ impl Place {
     }
 
     fn run(&self, mode: &str) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_code-arena"))
-            .env("CODE_ARENA_HOME", self.base.join("home/arena"))
+        self.command(mode).output().expect("runs")
+    }
+
+    fn command(&self, mode: &str) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
+        c.env("CODE_ARENA_HOME", self.base.join("home/arena"))
             .env("HOME", self.base.join("home"))
             .env("NO_COLOR", "1")
             .env("NO_PROXY", "127.0.0.1,localhost")
@@ -111,9 +115,8 @@ impl Place {
             .env("ARENA_GATEWAY_URL", self.gateway.uri())
             .env("ARENA_MODEL", "qwen")
             .args(["-p", "hand it on", "--mode", mode, "--output", "json", "-C"])
-            .arg(self.base.join("proj"))
-            .output()
-            .expect("runs")
+            .arg(self.base.join("proj"));
+        c
     }
 
     /// What the model was told of the task.
@@ -172,4 +175,32 @@ async fn in_the_sandbox_it_writes_in_its_worktree_and_its_own_folder_and_reads_n
     assert!(told.contains("escaped=no own=yes secret=no"), "{told}");
     assert_eq!(p.text(), "helped\n");
     assert!(!p.base.join("home/escaped").exists());
+}
+
+/// A way out that drops nothing (a TERM) ends the program and a child that left its process group.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_is_ended_leaves_nothing_of_it_running() {
+    let p = Place::new(true, "off").await;
+    let beats = p.base.join("beats");
+    let child = format!("setsid sh -c 'while :; do echo x >> {}; sleep 0.05; done' >/dev/null 2>&1 &", beats.display());
+    let hangs = HELPER.replace("      IFS= read -r answer\n", &format!("      {child}\n      sleep 600\n"));
+    assert!(hangs.contains("sleep 600"));
+    std::fs::write(p.base.join("bin/helper"), hangs).expect("write");
+    let null = std::process::Stdio::null;
+    let mut run = p.command("yolo").stdout(null()).stderr(null()).spawn().expect("runs");
+    let size = || std::fs::metadata(&beats).map_or(0, |m| m.len());
+    for _ in 0..1500 {
+        if size() > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(size() > 0, "it is at work");
+    let term = Command::new("sh").args(["-c", &format!("kill -TERM {}", run.id())]).status().expect("kill");
+    assert!(term.success());
+    run.wait().expect("ended");
+    let before = size();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(size(), before, "its child still runs");
 }

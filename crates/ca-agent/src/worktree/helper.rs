@@ -279,14 +279,14 @@ impl Own {
         tokio::task::spawn_blocking(move || tree.leave(why)).await.ok().flatten()
     }
 
-    /// The files changed in it so far, by their paths from its top.
-    pub async fn changed_files(self) -> Result<(Own, Vec<PathBuf>), String> {
+    /// The files changed in it so far, by their paths from its top, to be judged: what is changed after is not put back.
+    pub async fn changed_files(mut self) -> Result<(Own, Vec<PathBuf>), String> {
         let looked = tokio::task::spawn_blocking(move || {
-            let changes = self.tree.changes();
-            (self, changes)
+            let files = self.tree.to_judge();
+            (self, files)
         });
-        let (own, changes) = looked.await.map_err(|_| "the run is ending".to_string())?;
-        Ok((own, changes?.files.into_iter().map(|(p, ..)| p).collect()))
+        let (own, files) = looked.await.map_err(|_| "the run is ending".to_string())?;
+        Ok((own, files?))
     }
 
     /// Kept for the person: what was changed in it may not go into the folder, and why.

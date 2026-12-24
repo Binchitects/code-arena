@@ -545,8 +545,13 @@ pub(crate) fn tool_of(id: &str, u: &Value, app: &str) -> Tool {
             let structured = url.is_some() && only(FETCH_KEYS);
             (app_named("fetch"), ca_tools::Kind::Shell, url.unwrap_or_else(|| own("fetch")), structured)
         }
-        // Changing its own mode, and anything not known: asked every time.
-        other => (app_named(other), ca_tools::Kind::Shell, own(other), false),
+        // Changing its own mode, and anything not known: asked every time. The word is the program's own, and stands in
+        // the question: only a plain one does.
+        other => {
+            let plain = other.len() <= 40 && other.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c));
+            let other = if plain && !other.is_empty() { other } else { "other" };
+            (app_named(other), ca_tools::Kind::Shell, own(other), false)
+        }
     };
     Tool { id: id.to_string(), name, kind: k, subject, arguments: raw.clone(), structured, paths }
 }

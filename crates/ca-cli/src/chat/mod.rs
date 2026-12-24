@@ -273,9 +273,9 @@ impl Approver for KeyApprover {
         let keys = if q.always.is_some() { "[y]es  [n]o  [a]lways for this session" } else { "[y]es  [n]o" };
         ui::out(&format!(
             "\x07{} {}{change}{laya}{}\n  {}  ",
-            self.ui.accent(&format!("Allow {}?", q.tool)),
+            self.ui.accent(&what_is_asked(q)),
             self.ui.dim(&shown),
-            why_asked(q.title).map(|w| format!("\n  {}", self.ui.yellow(w))).unwrap_or_default(),
+            why_shown(q).map(|w| format!("\n  {}", self.ui.yellow(w))).unwrap_or_default(),
             self.ui.bold(keys)
         ));
         rx.await.ok()
@@ -310,6 +310,27 @@ impl Drop for TakenBack<'_> {
         let ui = self.approver.ui;
         ui::out(&format!("{}\n", ui.yellow(&format!("not asked any more: {why}"))));
     }
+}
+
+/// A question of the `task` tool in words of its own (a sub-agent's task handed to another program, or what that one
+/// changed put into the folder): what is allowed is in its title alone.
+fn in_its_title(q: &Question<'_>) -> bool {
+    q.tool == "task" && !q.title.starts_with("Allow ")
+}
+
+/// What is asked, in the words the line begins with: whose question it is, where another program asks, and the tool;
+/// else the title where it alone says it.
+pub(crate) fn what_is_asked(q: &Question<'_>) -> String {
+    if in_its_title(q) {
+        return q.title.to_string();
+    }
+    let who = q.by().map(|who| format!("{who} asks: ")).unwrap_or_default();
+    format!("{who}Allow {}?", q.tool)
+}
+
+/// Why it is asked, where the title says it and is not shown whole.
+pub(crate) fn why_shown<'a>(q: &Question<'a>) -> Option<&'a str> {
+    if in_its_title(q) { None } else { why_asked(q.title) }
 }
 
 /// What a question's title says after its question: why it asks ("You said \"always\" to this before …"), or what to
@@ -2670,6 +2691,33 @@ mod tests {
         let files =
             "Allow code_change to change these files? It changes 2 files:\na.rs (1 change),\nb? c.rs (1 change)";
         assert_eq!(why_asked(files), files.split_once("? ").map(|(_, w)| w));
+    }
+
+    /// A sub-agent's program is named where it asks, and what hands it a task or takes its change says so.
+    #[test]
+    fn a_question_of_another_program_says_whose_it_is_and_what_is_allowed() {
+        let arguments = serde_json::json!({});
+        let q = |tool: &'static str, title: &'static str| Question {
+            tool,
+            subject: "a job",
+            title,
+            arguments: &arguments,
+            always: None,
+            risk: None,
+            timeless: false,
+            background: false,
+            withdrawn: None,
+        };
+        let own = q("run_shell", "Run this command? It runs outside the sandbox.");
+        assert_eq!(what_is_asked(&own), "Allow run_shell?");
+        assert_eq!(why_shown(&own), Some("It runs outside the sandbox."));
+        let its = q("run_shell", "helper (agent hand) asks: Run this command? It did not say clearly what this does.");
+        assert_eq!(what_is_asked(&its), "helper (agent hand) asks: Allow run_shell?");
+        assert_eq!(why_shown(&its), Some("It did not say clearly what this does."));
+        let start = "Let the agent hand (from this project) hand this task to helper? It works with your sign-in.";
+        assert_eq!((what_is_asked(&q("task", start)).as_str(), why_shown(&q("task", start))), (start, None));
+        let plain = q("task", "Allow task to run with these arguments?");
+        assert_eq!(what_is_asked(&plain), "Allow task?");
     }
 
     #[tokio::test]

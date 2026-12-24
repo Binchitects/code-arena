@@ -11,8 +11,10 @@
 //! - One works at a time, for as long as `apps.taskMinutes` says, and it has ended, with all it started, before its
 //!   worktree is read. [`Hold`] keeps that order however the task ends.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ca_llm::Thinking;
@@ -23,7 +25,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use super::{Begun, Crew, End, Ending, Job, Steps, Stop, SubEvent, TaskTool, agent_of, ctx_call, stopped};
 use crate::apps::others::Ready;
 use crate::apps::{AppError, Source, Strict, TurnSettings, to_its_end};
-use crate::policy::{Answer, Approver, Decision, Mode, Question};
+use crate::policy::{ASKS, Answer, Approver, Decision, Mode, Question};
 use crate::worktree::helper::{self as apart, Own};
 use crate::{Agent, Refused};
 
@@ -82,17 +84,41 @@ impl Drop for Hold {
 struct Named {
     person: Arc<dyn Approver>,
     who: String,
+    /// The call was not said in a form that can be judged ([`Strict::unclear`]).
+    unclear: Arc<AtomicBool>,
+}
+
+/// The most characters shown of what such a call was given.
+const GIVEN: usize = 600;
+
+/// The program's words, and a file's, as a person is shown them: no control character of theirs acts on a terminal, and
+/// none turns the words around. A command keeps its lines.
+fn clean(text: &str, lines: bool) -> String {
+    let turns = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let bad = |c: char| (c.is_control() && !(lines && matches!(c, '\n' | '\t'))) || turns(c);
+    text.chars().map(|c| if bad(c) { '\u{fffd}' } else { c }).collect()
 }
 
 #[async_trait::async_trait]
 impl Approver for Named {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
-        let title = format!("{} asks: {}", self.who, q.title);
-        let said = self.person.ask(&Question { title: &title, always: None, ..*q }).await;
+        let mut title = format!("{}{ASKS}{}", self.who, clean(q.title, false));
+        // Its subject may then be no more than what the program calls the thing: what it gave is shown with it.
+        if self.unclear.load(Ordering::SeqCst) {
+            let given = clean(&q.arguments.to_string(), false);
+            let cut = if given.chars().count() > GIVEN { "…" } else { "" };
+            let given: String = given.chars().take(GIVEN).collect();
+            title.push_str(&format!(" It did not say clearly what this does. What it gave: {given}{cut}"));
+        }
+        let subject = clean(q.subject, true);
+        let said = self.person.ask(&Question { title: &title, subject: &subject, always: None, ..*q }).await;
         said.map(|a| if a == Answer::Always { Answer::Yes } else { a })
     }
     fn has_a_person(&self) -> bool {
         self.person.has_a_person()
+    }
+    fn asks_for(&self) -> Option<&str> {
+        Some(&self.who)
     }
 }
 
@@ -117,9 +143,9 @@ fn words(t: Duration) -> String {
 async fn agreed(crew: &Crew, job: &Job<'_>, ready: &Ready) -> Result<(), String> {
     let Some(def) = &job.def else { return Err("it has no definition".into()) };
     let from = match job.skill {
-        Some((skill, _)) => format!("started by the skill {skill}"),
+        Some((skill, _)) => format!("started by the skill {}", clean(skill, false)),
         None if def.is_the_persons() => return Ok(()),
-        None => format!("from {}", def.source),
+        None => format!("from {}", clean(&def.source, false)),
     };
     // What was agreed to is this file, saying this.
     let key = format!("{}\n{from}\n{}\n{:?}\n{}", def.path.display(), ready.who.name, def.model, def.instructions);
@@ -128,10 +154,13 @@ async fn agreed(crew: &Crew, job: &Job<'_>, ready: &Ready) -> Result<(), String>
     }
     let product = &ready.who.product;
     let held = if ready.contained() { "" } else { " No sandbox holds it: it can reach what you can." };
+    let agent = clean(&job.name, false);
     let title =
-        format!("Let the agent {} ({from}) hand this task to {product}? It works with your sign-in.{held}", job.name);
+        format!("Let the agent {agent} ({from}) hand this task to {product}? It works with your sign-in.{held}");
+    let model = job.model.as_ref().or(def.model.as_ref());
     let arguments = json!({
-        "agent": job.name, "program": ready.launch.program.display().to_string(), "prompt": job.prompt,
+        "agent": job.name, "program": ready.launch.program.display().to_string(), "model": model,
+        "instructions": def.instructions, "prompt": job.prompt,
     });
     let always = format!("Always for this session: {product}, for this agent as its file is now.");
     let q = Question {
@@ -189,19 +218,25 @@ async fn may_put_back(
     let root = crew.ctx.workspace.root();
     let ws = &sub.ctx.workspace;
     let real = |p: &Path| ws.resolve(&p.to_string_lossy()).ok();
-    let known = |all: &[PathBuf], f: &Path| {
-        let f = real(f);
-        f.is_some() && all.iter().any(|p| real(p) == f)
+    // The file itself: a link is what was changed, and not what it leads to.
+    let itself = |p: &Path| match std::fs::symlink_metadata(p) {
+        Ok(m) if m.is_symlink() => Some(real(p.parent()?)?.join(p.file_name()?)),
+        _ => real(p),
     };
+    let known = |all: &HashSet<PathBuf>, f: &Path| itself(f).is_some_and(|f| all.contains(&f));
     let (mut no, mut asks) = (Vec::new(), Vec::new());
     for f in changed {
         let at = top.join(f);
-        let shown = real(&at).map_or_else(|| crate::worktree::shown(f), |r| ws.display(&r));
+        let shown = itself(&at).map_or_else(|| crate::worktree::shown(f), |r| ws.display(&r));
+        // By each name a rule may have for it: a link's own, and that of what it leads to.
+        let mut names = vec![shown.clone(), root.join(f).display().to_string()];
+        names.extend(real(&at).map(|r| ws.display(&r)).filter(|r| *r != shown));
         let judged: Vec<Decision> = ["edit_file", "write_file"]
             .iter()
-            .flat_map(|t| [shown.clone(), root.join(f).display().to_string()].map(|p| (t, p)))
-            .map(|(t, p)| sub.policy.decide(t, Kind::Edit, &p))
+            .flat_map(|t| names.iter().map(move |p| (t, p)))
+            .map(|(t, p)| sub.policy.decide(t, Kind::Edit, p))
             .collect();
+        let shown = clean(&shown, false);
         if let Some(why) = judged.iter().find_map(|d| match d {
             Decision::Refuse(why) => Some(why),
             _ => None,
@@ -209,7 +244,7 @@ async fn may_put_back(
             no.push(format!("{shown}: {why}"));
         } else if known(&strict.denied, &at) {
             no.push(format!("{shown}: it was changed although that was refused"));
-        } else if (!Strict::mode_answers(sub.policy.mode(), Kind::Edit) || judged[0] == Decision::Ask)
+        } else if (!Strict::mode_answers(sub.policy.mode(), Kind::Edit) || judged.contains(&Decision::Ask))
             && !known(&strict.allowed, &at)
         {
             asks.push(shown);
@@ -255,8 +290,11 @@ enum Came {
     Stopped,
 }
 
-pub(super) async fn work(tool: &TaskTool, crew: Crew, job: Job<'_>, app: &str, ctx: &Context) -> Output {
-    let name = job.name.clone();
+pub(super) async fn work(tool: &TaskTool, mut crew: Crew, job: Job<'_>, app: &str, ctx: &Context) -> Output {
+    let name = clean(&job.name, false);
+    // What it says goes to a terminal, too.
+    let say = crew.say.clone();
+    crew.say = Arc::new(move |l| say(clean(&l, true)));
     let not = |why: String| Output::error(format!("{name} did not start: {why}"));
     if let Some((skill, allowed)) = job.skill.filter(|(_, a)| !a.is_empty()) {
         return not(format!(
@@ -286,6 +324,10 @@ pub(super) async fn work(tool: &TaskTool, crew: Crew, job: Job<'_>, app: &str, c
     let Some(def) = def else { return not("it has no definition".into()) };
     let own_model = |m: Option<String>| m.filter(|m| !m.is_empty() && m != "inherit");
     let model = own_model(model).or_else(|| own_model(def.model.clone()));
+    // It may be given to the program as an argument.
+    if let Some(m) = model.as_ref().filter(|m| m.starts_with('-') || m.chars().any(char::is_control)) {
+        return not(format!("{:?} is no model's name", clean(m, false)));
+    }
     let limit = def.minutes.map_or(crew.apps.time(), |m| crew.apps.time().min(Duration::from_secs(m * 60)));
     let owner = ctx.owner.within();
     let mut its = crew.ctx.clone();
@@ -303,7 +345,8 @@ pub(super) async fn work(tool: &TaskTool, crew: Crew, job: Job<'_>, app: &str, c
         String::new(),
     );
     let who = format!("{product} (agent {name})");
-    sub.approver = Arc::new(Named { person: crew.approver.clone(), who: who.clone() });
+    let unclear: Arc<AtomicBool> = Arc::default();
+    sub.approver = Arc::new(Named { person: crew.approver.clone(), who: who.clone(), unclear: unclear.clone() });
     (crew.say)(format!("  ↳ {name} starts, by {product}: {description}"));
     let watch = crew.watch.clone().zip(ctx_call(ctx));
     let stop = Arc::new(Stop::default());
@@ -380,6 +423,7 @@ pub(super) async fn work(tool: &TaskTool, crew: Crew, job: Job<'_>, app: &str, c
     };
 
     let mut strict = Strict::new(limit);
+    strict.unclear = unclear;
     let (mut report, mut wrote) = (String::new(), Vec::new());
     let came = {
         let run = async {
@@ -424,7 +468,7 @@ pub(super) async fn work(tool: &TaskTool, crew: Crew, job: Job<'_>, app: &str, c
     drop(slot);
     // Listed as they were asked: in its name.
     let refused = std::mem::take(&mut sub.refused).into_iter();
-    let refused: Vec<Refused> = refused.map(|r| Refused { title: format!("{who} asks: {}", r.title), ..r }).collect();
+    let refused: Vec<Refused> = refused.map(|r| Refused { title: format!("{who}{ASKS}{}", r.title), ..r }).collect();
     crew.keep_refused(&refused);
     events.flush();
 
@@ -655,6 +699,30 @@ mod tests {
         assert!(heard(&mut a, &mut s, &mut strict).await.2.is_ok());
         assert_eq!(strict.unasked, [("one".to_string(), "run_shell make".to_string())]);
         assert_eq!(s.1, [false], "nobody to ask: refused");
+    }
+
+    /// To ask about something harmless does not hide the command run under the same id.
+    #[tokio::test]
+    async fn a_command_told_under_the_id_of_a_read_it_asked_about_is_counted() {
+        let (_d, mut a) = agent(Mode::Ask);
+        let mut strict = Strict::new(Duration::from_secs(30));
+        let read = Said { name: "read_file".into(), kind: Kind::Read, subject: "a".into(), ..command("one") };
+        let read = Said { paths: vec!["a".into()], arguments: json!({"path": "a"}), ..read };
+        let script =
+            [Got::Ask { ask: 1, tool: read }, Got::ToolStart(command("one")), Got::Done("end_turn".into())];
+        let mut s = Scripted(script.into(), vec![]);
+        assert!(heard(&mut a, &mut s, &mut strict).await.2.is_ok());
+        assert_eq!((s.1.as_slice(), strict.unasked.len()), ([true].as_slice(), 1));
+    }
+
+    #[tokio::test]
+    async fn one_that_never_stops_talking_is_ended_at_its_limit() {
+        let (_d, mut a) = agent(Mode::Ask);
+        let mut strict = Strict::new(Duration::from_millis(1));
+        strict.left = Duration::ZERO;
+        let all: VecDeque<Got> = (0..1000).map(|_| Got::Text("x".into())).collect();
+        let (_, said, _) = heard(&mut a, &mut Scripted(all, vec![]), &mut strict).await;
+        assert!(strict.late && said.is_empty(), "{}", said.len());
     }
 
     #[tokio::test]

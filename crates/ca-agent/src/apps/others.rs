@@ -228,7 +228,7 @@ impl Others {
                 at.display()
             ));
         }
-        Ok(Ready { who, kind, launch: Launch::of(at, env), args, folders })
+        Ok(Ready { who, kind, launch: Launch::for_a_task(at, env), args, folders })
     }
 }
 

@@ -54,19 +54,22 @@ It has no more rights than a sub-agent of the session's own, and in some places 
   may refuse or ask; that it would allow or change a call is not followed). Then the mode answers only what the mode by
   itself lets the session's own agent do: reads, edits in auto-edit, everything in yolo. An allow rule, or an "always" you gave the
   session's agent, answers nothing here. All else comes to you as "helper (agent NAME) asks: ...", for that one call. A
-  path outside its worktree, and what the program did not say clearly, asks in every mode.
+  path outside its worktree, and what the program did not say clearly, asks in every mode; the second is shown with
+  what the program gave. A file that may hold secrets asks in every mode but yolo, whatever you allowed the session's
+  agent.
 - **What it did without asking**, by its own rules, is shown as it happens, counted and named in the result. Changes to files it
   did not ask about are asked about once before they go into the folder, in modes that ask about edits. A change that a
-  deny rule forbids, or that you refused and it made anyway, is not put back: the worktree is kept and named.
+  deny rule forbids, or that you refused and it made anyway, is not put back: the worktree is kept and named. So is
+  one that changes again after you were asked. A link is judged by its own name and by what it leads to.
 - **The sandbox** the session's commands run in holds the program too: it writes in its worktree and in its own
   `folders`, cannot see what the sandbox hides, and reaches only the hosts you allow. Its own `folders` are shown to it
   since its sign-in is there.
-- **Its environment** is a list of variables (the system's, the locale's, your home, a proxy without a password). No key
-  or token of Code Arena's is in it.
+- **Its environment** is a list of variables (the system's, the locale's, your home, a proxy without a password), and
+  `OUTSIDE_RUN`, a mark by which what it started is found and ended. No key or token of Code Arena's is in it.
 - **One at a time** in each Code Arena process; the next waits. It counts as one of the message's sub-agents.
 - **Twenty minutes** for a task (`apps.taskMinutes`), its start included; the time a question waits for you is not
-  counted. At the limit, when you stop it, when it crashes, or when it says more than 16 MB, it is ended with what it
-  started, and nothing of it is put back. A worktree with changes is kept and named. Should something it started not end, its
+  counted. At the limit, when you stop it, when it crashes, or when it says more than 16 MB (64 MB with all that is
+  not shown), it is ended with what it started, and nothing of it is put back. A worktree with changes is kept and named. Should something it started not end, its
   change is not put back either.
 - In plan mode it works in a copy that is thrown away.
 - With a limit in money (`--max-cost`) it does not start: the program does not say what it costs.
@@ -81,8 +84,9 @@ Read this before you name a program.
 - **Where there is no sandbox** (Windows, a machine without bubblewrap, `tools.sandbox` off) the program runs as you, as
   the session's commands do there. It is asked to stay in its worktree and nothing makes it: it can read and write what
   you can. A file it says it wrote elsewhere is named in the result; one it does not mention is not known.
-- On macOS, and on Linux without the sandbox, a process it starts that leaves its process group can outlive it. Inside
-  bubblewrap nothing does.
+- Without bubblewrap a process it starts can outlive it: on Linux one that leaves its process group and also drops its
+  variables, on macOS one that leaves the group and whose parent ended before the program did. Inside bubblewrap
+  nothing does.
 - What it runs without asking is by its own rules. A deny rule stops only what it asks about.
 - It may load settings, servers and hooks that a project holds. Whether it does is up to the program: the check below
   looks for some.

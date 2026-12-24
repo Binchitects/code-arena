@@ -169,7 +169,10 @@ struct Asks(Person);
 #[async_trait::async_trait]
 impl Approver for Asks {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
-        let mut text = format!("Allow {}? {}", q.tool, q.subject);
+        let mut text = format!("{} {}", crate::chat::what_is_asked(q), q.subject);
+        if let Some(why) = q.by().and_then(|_| crate::chat::why_shown(q)) {
+            text.push_str(&format!("\n  {why}"));
+        }
         if let Some(r) = q.risk {
             text.push_str(&format!("\n  {}", r.line()));
         }

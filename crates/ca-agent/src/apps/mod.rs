@@ -385,18 +385,43 @@ pub struct Launch {
     pub sandbox: Option<std::sync::Arc<ca_tools::sandbox::Sandbox>>,
     /// The process groups started by it, asked at the end whether anything of them runs.
     pub(crate) groups: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
+    /// Held to what a sub-agent's program is: how it is known by all it starts, and how much it may say.
+    pub(crate) held: Option<Held>,
+    /// Something of it could not be ended (Windows, where its Job Object says it).
+    pub(crate) left: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// How a sub-agent's program is held beyond what a chat's app is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Held {
+    /// A variable it is started with, `NAME=VALUE`, which all it starts has too.
+    pub mark: String,
+    /// The most it may say, in bytes, of whatever kind.
+    pub most: usize,
 }
 
 impl Launch {
     pub(crate) fn of(program: PathBuf, env: Vec<(String, String)>) -> Launch {
-        Launch { program, env, sandbox: None, groups: Default::default() }
+        Launch { program, env, sandbox: None, groups: Default::default(), held: None, left: Default::default() }
     }
 
-    /// Comes back once nothing it started runs any more, a few seconds at most: whether nothing does. Each was ended
-    /// already (Unix; on Windows a Job Object ends them at once).
+    /// For one task of a sub-agent's.
+    pub(crate) fn for_a_task(program: PathBuf, mut env: Vec<(String, String)>) -> Launch {
+        let (name, value) = (peer::MARK, peer::new_mark());
+        let held = Held { mark: format!("{name}={value}"), most: peer::MOST_IN_A_TASK };
+        env.push((name.into(), value));
+        Launch { held: Some(held), ..Launch::of(program, env) }
+    }
+
+    /// Ends what is left of all it started, and comes back once nothing of it runs any more, a few seconds at most:
+    /// whether nothing does. Its groups were ended already.
     pub(crate) async fn ended(&self) -> bool {
         let groups = self.groups.lock().map(|g| g.clone()).unwrap_or_default();
-        peer::groups_ended(&groups).await
+        let marked = match &self.held {
+            Some(h) => peer::marked_ended(&h.mark).await,
+            None => true,
+        };
+        peer::groups_ended(&groups).await && marked && !self.left.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The program and arguments that start it with `args` in `cwd`.

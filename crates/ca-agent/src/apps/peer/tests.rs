@@ -165,6 +165,16 @@ read -r line"#,
         assert_eq!(e, AppError::Ended("fake ended (not signed in: run login)".into()));
     }
 
+    #[tokio::test]
+    async fn of_a_long_line_of_its_errors_only_the_start_is_kept() {
+        let dir = tempfile::tempdir().expect("temp");
+        let app = script(dir.path(), "head -c 900000 /dev/zero | tr '\\0' x >&2\nexit 3");
+        let mut p = Peer::start("fake", &app, &[], dir.path(), &env(), Wire::Lines).expect("started");
+        assert_eq!(p.next().await, None);
+        let AppError::Ended(e) = p.gone_error_heard().await else { panic!("ended") };
+        assert!(e.contains("xxx") && e.len() < 10_000, "{}", e.len());
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn an_app_dropped_is_ended_with_what_it_started() {
