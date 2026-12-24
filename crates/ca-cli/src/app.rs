@@ -51,7 +51,8 @@ impl App {
             self.engines()
                 .filter_map(|e| e.strip_prefix("unix://"))
                 .map(PathBuf::from)
-                .filter(|p| p.is_absolute() && p.file_name().is_some()),
+                // Never a folder: hiding one would take away all that is in it.
+                .filter(|p| p.is_absolute() && p.file_name().is_some() && !p.is_dir()),
         );
         out
     }
@@ -199,14 +200,23 @@ mod tests {
             home: None,
         };
         let a = app("unix:///srv/engine/api", "tcp://me:pw@10.0.0.5:2375");
-        assert_eq!(a.private_paths().len(), 3);
-        assert_eq!(a.private_paths()[2], PathBuf::from("/srv/engine/api"));
+        // A socket's path as a Unix writes it, which is none on Windows (where there is no sandbox to hide it from).
+        if cfg!(unix) {
+            assert_eq!(a.private_paths().len(), 3);
+            assert_eq!(a.private_paths()[2], PathBuf::from("/srv/engine/api"));
+        }
         assert_eq!(a.engine_address().as_deref(), Some("tcp://10.0.0.5:2375"));
         for none in ["", "unix://", "unix:///", "unix://engine/api", "ssh://me@host", "npipe:////./pipe/docker_engine"]
         {
             let a = app(none, "");
             assert_eq!((a.private_paths().len(), a.engine_address()), (2, None), "{none}");
         }
+        // A folder named so is not hidden with all that is in it.
+        let folder = tempfile::tempdir().expect("temp");
+        let a = app(&format!("unix://{}", folder.path().display()), "");
+        assert_eq!(a.private_paths().len(), 2);
+        let a = app(&format!("unix://{}", folder.path().join("engine").display()), "");
+        assert_eq!(a.private_paths().len(), 3);
         // Taken from the process with the others Code Arena reads.
         for v in ["DOCKER_HOST", "CONTAINER_HOST"] {
             assert!(ca_settings::env::CONNECTION_VARS.iter().any(|(n, _)| *n == v), "{v}");
