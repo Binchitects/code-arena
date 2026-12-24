@@ -2,9 +2,8 @@
 //! network): what a decision kept in one session gives the next, how long a message waits for recall, what is
 //! injected per message, and how well recall picks. Run with `--nocapture` for the table.
 //!
-//! (a) passes at the head; (b) to (e) state what the memory lane makes true and are ignored until it merges
-//! (`cargo test -p ca-cli --test memory_eval -- --ignored`). The scripted gateway measures plumbing, not what a model
-//! does with the memory: the live task t11-memory-topic and t11-memory-auto (scripts/quality/tasks.py) are that.
+//! The scripted gateway measures plumbing, not what a model does with the memory: the live task t11-memory-topic and
+//! t11-memory-auto (scripts/quality/tasks.py) are that.
 
 use std::path::Path;
 use std::process::Command;
@@ -60,14 +59,23 @@ impl Respond for Model {
     }
 }
 
-/// A fake Arena whose memory answers take `start_delay` (the list a session starts with) and `recall_delay`.
+/// An answer that cannot come while a test runs: what waits for it is seen without a clock's help.
+const NEVER: Duration = Duration::from_secs(300);
+
+/// A message with words enough to look something up by.
+const ASKS: &str = "how do we cut a release of the shop app?";
+
+/// A fake Arena that holds memories (one that holds none is not asked to recall), whose memory answers take `start_delay` (the list a session starts with) and `recall_delay`.
 async fn arena(start_delay: Duration, recall_delay: Duration) -> MockServer {
     let arena = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/code-arena/memories"))
-        .respond_with(ResponseTemplate::new(200).set_delay(start_delay).set_body_json(
-            json!({"on": true, "note": "- The person likes short answers.", "inNote": ["m1"], "memories": []}),
-        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(start_delay)
+                .set_body_json(json!({"on": true, "note": "- The person likes short answers.", "inNote": ["m1"],
+                "memories": [{"id": "m1", "text": "The person likes short answers."}]})),
+        )
         .mount(&arena)
         .await;
     Mock::given(method("POST"))
@@ -194,10 +202,11 @@ async fn baseline_table_with_an_arena_that_answers_at_once() {
     let home = tempfile::tempdir().expect("home");
     let project = project();
     let arena = arena(Duration::ZERO, Duration::ZERO).await;
-    let s = session(project.path(), home.path(), "how do we release?", vec![say("From main.")], Some(&arena)).await;
+    let s = session(project.path(), home.path(), ASKS, vec![say("From main.")], Some(&arena)).await;
     let seen = arena.received_requests().await.expect("arena requests");
     let first = &s.requests[0];
     assert!(system(first).contains("The person likes short answers."), "Arena's note starts the session");
+    assert_eq!(arena_calls(&seen, "/api/code-arena/memories/recall"), 1, "a message that asks something looks it up");
     row(
         "baseline: Arena answers at once",
         &[
@@ -210,22 +219,27 @@ async fn baseline_table_with_an_arena_that_answers_at_once() {
     );
 }
 
-// (b) A message does not wait for a slow recall: Arena takes 5 s, the first request comes in under 2 s.
+// (b) A message does not wait until a recall has its answer: it goes to the model without it.
 #[tokio::test]
-#[ignore = "passes after the memory lane"]
 async fn a_slow_recall_does_not_hold_the_message() {
-    let home = tempfile::tempdir().expect("home");
     let project = project();
-    let arena = arena(Duration::ZERO, Duration::from_secs(5)).await;
-    let s =
-        session(project.path(), home.path(), "how do we release the app?", vec![say("From main.")], Some(&arena)).await;
-    row("b: recall that takes 5 s", &[("ms to first request", s.to_first_request.as_millis().to_string())]);
-    assert!(s.to_first_request < Duration::from_secs(2), "the first request came after {:?}", s.to_first_request);
+    let arena = arena(Duration::ZERO, NEVER).await;
+    // It is asked only by a session that has Arena's list, which a busy machine may give it too late: then once more.
+    for _ in 0..20 {
+        let home = tempfile::tempdir().expect("home");
+        let s = session(project.path(), home.path(), ASKS, vec![say("From main.")], Some(&arena)).await;
+        row("b: recall that does not answer", &[("ms to first request", s.to_first_request.as_millis().to_string())]);
+        assert!(s.to_first_request < NEVER && !s.requests[0].to_string().contains("Releases are cut from main"));
+        if system(&s.requests[0]).contains("The person likes short answers.") {
+            break;
+        }
+    }
+    let seen = arena.received_requests().await.expect("arena requests");
+    assert!(arena_calls(&seen, "/api/code-arena/memories/recall") > 0, "it was asked");
 }
 
 // (c) A message that asks nothing ('yes, continue') makes no request to Arena's recall.
 #[tokio::test]
-#[ignore = "passes after the memory lane"]
 async fn a_yes_continue_makes_no_recall_request() {
     let home = tempfile::tempdir().expect("home");
     let project = project();
@@ -237,16 +251,20 @@ async fn a_yes_continue_makes_no_recall_request() {
     assert_eq!(n, 0, "'yes, continue' asked Arena to recall");
 }
 
-// (d) A session whose Arena takes 10 s to give its memory starts in under 2.5 s.
+// (d) A session does not wait until Arena has given its memory: it starts without it.
 #[tokio::test]
-#[ignore = "passes after the memory lane"]
 async fn a_slow_start_does_not_hold_the_session() {
     let home = tempfile::tempdir().expect("home");
     let project = project();
-    let arena = arena(Duration::from_secs(10), Duration::ZERO).await;
+    let arena = arena(NEVER, Duration::ZERO).await;
     let s = session(project.path(), home.path(), "hi", vec![say("hello")], Some(&arena)).await;
-    row("d: start with Arena delayed 10 s", &[("ms to first request", s.to_first_request.as_millis().to_string())]);
-    assert!(s.to_first_request < Duration::from_millis(2_500), "the first request came after {:?}", s.to_first_request);
+    row(
+        "d: start with an Arena that does not answer",
+        &[("ms to first request", s.to_first_request.as_millis().to_string())],
+    );
+    assert!(s.to_first_request < NEVER && !system(&s.requests[0]).contains("The person likes short answers."));
+    let seen = arena.received_requests().await.expect("arena requests");
+    assert!(arena_calls(&seen, "/api/code-arena/memories") > 0, "it was asked");
 }
 
 /// The fixture's sections: a tag each (the sentence that names it is in the section only) and a heading.
@@ -299,20 +317,21 @@ const QUERIES: &[(&str, &str)] = &[
     ("which formatter settings does the repository use", "style"),
 ];
 
+/// The sections in a topic file: a MEMORY.md that fits is in the system message whole, and is not given a second time.
 fn fixture_memory(project: &Path) {
     let dir = project.join(".remember");
     std::fs::create_dir_all(&dir).expect("folder");
-    let mut text = String::from("# shop\n\nA small service.\n");
+    std::fs::write(dir.join("MEMORY.md"), "# shop\n\nA small service.\n").expect("memory");
+    let mut text = String::from("# shop\n");
     for (_, heading, body) in SECTIONS {
         text.push_str(&format!("\n## {heading}\n\n{body}\n"));
     }
-    std::fs::write(dir.join("MEMORY.md"), text).expect("memory");
+    std::fs::write(dir.join("service.md"), text).expect("memory");
 }
 
-// (e) Precision at 3 on 20 labelled queries: of the first three sections recall puts into a message (outside the
-// system message, where MEMORY.md as a whole already is), how many are the one that answers the query.
+// (e) Precision at 3 on 20 labelled queries: for how many the section that answers is among the first three that recall
+// puts into the message (outside the system message).
 #[tokio::test]
-#[ignore = "passes after the memory lane"]
 async fn recall_picks_the_right_section_for_labelled_queries() {
     let home = tempfile::tempdir().expect("home");
     let project = project();
