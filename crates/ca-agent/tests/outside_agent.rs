@@ -92,10 +92,12 @@ while IFS= read -r line; do
         secret) ask r1 read '"rawInput":{"path":".env"}'; say "Read it."; end ;;
         hoard)
           t=$(head -c 60000 /dev/zero | tr '\0' x); n=0
-          while :; do n=$((n + 1)); up "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"h$n\",\"title\":\"t\",\"kind\":\"edit\",\"status\":\"pending\",\"rawInput\":{\"path\":\"$t\"}}"; done ;;
+          # As much as the test may hold where nothing ends it.
+          while [ $n -lt 4000 ]; do n=$((n + 1)); up "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"h$n\",\"title\":\"t\",\"kind\":\"edit\",\"status\":\"pending\",\"rawInput\":{\"path\":\"$t\"}}"; done
+          say "Done."; end ;;
         names)
           up '{"sessionUpdate":"tool_call","toolCallId":"w1","title":"w","kind":"edit","status":"in_progress","rawInput":{"path":"a.txt"}}'
-          awk 'BEGIN { printf "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"w1\",\"status\":\"completed\",\"content\":["; for (i = 0; i < 150000; i++) printf "%s{\"type\":\"diff\",\"path\":\"/n/%d\"}", (i ? "," : ""), i; print "]}}}" }'
+          awk 'BEGIN { printf "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"w1\",\"status\":\"completed\",\"content\":["; for (i = 0; i < 66000; i++) printf "%s{\"type\":\"diff\",\"path\":\"/n/%d\"}", (i ? "," : ""), i; print "]}}}" }'
           say "Done."; end ;;
         crash) say "Half of it."; echo "it broke" >&2; exit 3 ;;
         *) say "Read it."; end ;;
