@@ -1,4 +1,4 @@
-# Code Arena's formula for the tap Binchitects/homebrew-tap (Formula/code-arena.rb). Made by
+# Code Arena's formula for the tap, which is this repository (Formula/code-arena.rb). Made by
 # scripts/package-manifests.sh from packaging/homebrew/. Linux takes the build with the window (glibc 2.35 or later).
 class CodeArenaAT230 < Formula
   desc "Farzan Arena's coding agent, for the terminal and an IDE"
