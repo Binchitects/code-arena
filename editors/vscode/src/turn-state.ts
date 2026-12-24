@@ -1,6 +1,6 @@
 // Whether an answer is being written and what waits for the person, read from the driver's lines. Pure: no Node, no
 // VS Code. Whatever ends a turn, or the program, ends what waited in it: a sign that is never taken down is worse than none.
-import { plainLine } from "./protocol";
+import { parsedLine, plainLine } from "./protocol";
 
 const TYPE_RE = /^\{\s*(?:"to_face"\s*:\s*\d{1,9}\s*,\s*)?"type"\s*:\s*"([a-z_]+)"/;
 const WATCHED = new Set(["state", "status", "turn_start", "turn_end", "ask", "answered", "question", "question_closed", "jobs"]);
@@ -32,12 +32,8 @@ export class TurnState {
   apply(line: string): { asked: string[] } | null {
     const type = TYPE_RE.exec(line.slice(0, 64))?.[1];
     if (!type || !WATCHED.has(type)) return null;
-    let m: Record<string, unknown>;
-    try {
-      m = obj(JSON.parse(line));
-    } catch {
-      return null;
-    }
+    const m = parsedLine(line);
+    if (m === null) return null;
     const before = this.mark();
     const asked: string[] = [];
     const wait = (key: string, subject: string): void => {

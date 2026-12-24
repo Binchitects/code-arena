@@ -69,7 +69,7 @@ does (`tools_set`, `plugin_set`). Hooks and their trust are read only.
 
 ## Cost
 
-Every `state` line is parsed once on the extension host (the page parses it too), up to 16 MiB; other lines are not
+Every `state` line is parsed once on the extension host for all that read it there (the page parses it too), up to 16 MiB; other lines are not
 parsed unless a view reads their kind (found by the first 64 characters, as `protocol.ts` does).
 
 ## Verified, and not

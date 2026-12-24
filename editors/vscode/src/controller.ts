@@ -9,7 +9,7 @@ import { McpBroker } from "./mcp";
 import { MCP_MISSING, McpProvider, hasMcpApi, registerMcpProvider } from "./mcp-provider";
 import { oneLine } from "./errors";
 import { InFront } from "./in-front";
-import { PROTOCOL, isErrorLine, isHelloLine, redact } from "./protocol";
+import { PROTOCOL, isErrorLine, isHelloLine, lineRead, redact } from "./protocol";
 import {
   INSTALL_PAGE_URL,
   NoProgramView,
@@ -378,6 +378,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
         } catch (e) {
           fail("what the editor shows of the session", e);
         }
+        lineRead();
         post({ t: "in", line });
       },
       onMcpLine: (line) => broker.onLine(line),

@@ -2,7 +2,7 @@
 // unsaved-changes warning, and text for the chat box. The driver does the file work; this only shows and asks.
 import type * as VS from "vscode";
 import { Changed, MOST_FILES } from "./turn-changes";
-import { ChangePath, MAX_DOC_BYTES, MAX_SELECTION_BYTES, capUtf8, changePath, pagePath, prefixByGit, relPath } from "./protocol";
+import { ChangePath, MAX_DOC_BYTES, MAX_SELECTION_BYTES, capUtf8, changeFile, changePath, pagePath, prefixByGit, relPath } from "./protocol";
 
 export const BEFORE_SCHEME = "code-arena-before";
 /** The texts before that are kept for the diffs open: more than one answer's (`turn-changes.ts`). */
@@ -38,6 +38,7 @@ export class EditorActions {
   private readonly before = new Map<string, string>(); // uri string -> text, oldest first
   private readonly asked = new Set<string>(); // `${call}\0${path}` of diff_get lines written
   private readonly waiting = new Map<string, (m: Record<string, unknown>) => void>(); // those asked for `showAll`
+  private showing = false;
 
   constructor(
     private readonly vs: typeof VS,
@@ -63,18 +64,24 @@ export class EditorActions {
   /** Where a change's path from the driver is: in the open folder, or outside it but in its repository. */
   private change(p: unknown): ChangePath | null {
     const folder = this.folder();
-    if (!folder) return null;
-    return changePath(folder, this.d.prefix?.() ?? prefixByGit(folder, this.d.exists ?? (() => false)), p);
+    return folder ? changePath(folder, this.prefix(folder), p) : null;
+  }
+
+  private prefix(folder: string): string {
+    return this.d.prefix?.() ?? prefixByGit(folder, this.d.exists ?? (() => false));
   }
 
   private outside(c: ChangePath): void {
     void this.vs.window.showInformationMessage(`${c.sent} is outside the folder that is open here. Open its folder to see it.`);
   }
 
-  /** The unsaved document of a file of the folder, when the editor holds one. */
-  private unsaved(file: string | null): boolean {
+  /** Whether the editor holds unsaved text of a change's file, one of the repository outside the open folder too (the driver is not told of those). */
+  private unsaved(c: ChangePath): boolean {
     const folder = this.folder();
-    return !!folder && file !== null && this.vs.workspace.textDocuments.some((x) => x.isDirty && x.uri.scheme === "file" && relPath(folder, x.uri.fsPath) === file);
+    const whole = folder ? changeFile(folder, this.prefix(folder), c) : null;
+    if (whole === null) return false;
+    const at = whole.lastIndexOf("/");
+    return this.vs.workspace.textDocuments.some((x) => x.isDirty && x.uri.scheme === "file" && relPath(whole.slice(0, at), x.uri.fsPath) === whole.slice(at + 1));
   }
 
   private fileUri(rel: string): VS.Uri | null {
@@ -167,6 +174,17 @@ export class EditorActions {
 
   /** The edits of the last answer in one editor: each file as it was before the answer, and as it is now. */
   async showAll(changes: readonly Changed[]): Promise<void> {
+    // Pressed twice, it is on its way already.
+    if (this.showing) return;
+    this.showing = true;
+    try {
+      await this.showEach(changes);
+    } finally {
+      this.showing = false;
+    }
+  }
+
+  private async showEach(changes: readonly Changed[]): Promise<void> {
     const w = this.vs.window;
     if (changes.length === 0) {
       void w.showInformationMessage("The last answer edited no file. What a command changed is not listed.");
@@ -206,7 +224,7 @@ export class EditorActions {
     const a = await this.vs.window.showWarningMessage(`Revert Code Arena's change to ${name}?`, { modal: true }, yes);
     if (a !== yes) return;
     // The driver looks too, but one before 2.10 does not know the file by this name in a folder inside a repository.
-    if (this.unsaved(c.file)) {
+    if (this.unsaved(c)) {
       void this.vs.window.showWarningMessage(`${name} has unsaved changes in the editor, so it was not reverted. Save or undo them first.`);
       return;
     }
@@ -215,10 +233,10 @@ export class EditorActions {
   }
 
   private warnChanged(path: unknown): void {
-    const file = this.change(path)?.file ?? null;
-    if (this.unsaved(file)) {
+    const c = this.change(path);
+    if (c && this.unsaved(c)) {
       void this.vs.window.showWarningMessage(
-        `${file} has unsaved changes in the editor, and Code Arena changed it on disk: save or revert in the editor to choose which to keep.`,
+        `${c.file ?? c.sent} has unsaved changes in the editor, and Code Arena changed it on disk: save or revert in the editor to choose which to keep.`,
       );
     }
   }

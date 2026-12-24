@@ -138,3 +138,14 @@ test("a finding's words stay data: no end of its block, no line of its own, no m
   assert.ok(!/(^|[\s([])@\S/.test(text), text);
   assert.deepEqual(context, [{ path: "src/a.ts", start: 1, end: 13 }]);
 });
+
+test("the fix of a finding in a file with unsaved text saves it first, or asks nothing", async () => {
+  const { f, a, s, doc } = setup({ dirty: true });
+  const found = { path: "src/a.ts", line: 3, end: 3, title: "t", why: "", fix: "" };
+  await a.fixFinding(found);
+  assert.equal(s.sent.length, 0);
+  assert.deepEqual(f.st.warnings[0].items, [{ modal: true }, "Save and Fix"]);
+  f.st.warnAnswer = "Save and Fix";
+  await a.fixFinding(found);
+  assert.deepEqual([s.sent.length, doc.isDirty], [1, false]);
+});

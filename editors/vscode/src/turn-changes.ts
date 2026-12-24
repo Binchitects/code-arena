@@ -1,5 +1,7 @@
 // What the last answer changed, read from the driver's lines: each file once, with the call that changed it first (its
 // text before that call is the text before the answer). Edits only: what a command wrote has no diff. Pure.
+import { parsedLine } from "./protocol";
+
 const TYPE_RE = /^\{\s*(?:"to_face"\s*:\s*\d{1,9}\s*,\s*)?"type"\s*:\s*"(turn_start|tool_end|state|diff_reverted)"/;
 
 /** The driver keeps the text before of this many edits. */
@@ -31,14 +33,13 @@ export class TurnChanges {
     const type = TYPE_RE.exec(line.slice(0, 64))?.[1];
     if (!type || (type === "tool_end" && !line.includes('"diff"'))) return false;
     const had = this.files.size > 0;
-    if (type === "turn_start") this.files.clear();
-    else {
-      let m: Record<string, unknown>;
-      try {
-        m = obj(JSON.parse(line));
-      } catch {
-        return false;
-      }
+    if (type === "turn_start") {
+      // Said again to a page that loads meanwhile, it begins no new answer: what is known of this one stays, as the
+      // driver may have dropped the first edits from what it says again.
+      if (parsedLine(line)?.replay !== true) this.files.clear();
+    } else {
+      const m = parsedLine(line);
+      if (m === null) return false;
       if (type === "state") {
         const session = typeof m.session === "string" ? m.session : null;
         if (this.session !== null && session !== this.session) this.files.clear();

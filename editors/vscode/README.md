@@ -114,7 +114,7 @@ All are in the Command Palette under "Code Arena".
 | Add File to Chat | Adds the current file. Also in the editor's and the explorer's context menu. |
 | Explain with Code Arena | Asks what the selected lines do, or the problem at the cursor, or the function around it. In the editor's context menu, and in the lightbulb of a problem. It asks for no change. |
 | Fix with Code Arena | The same places; asks for the problems there to be fixed. The change is asked about as your permission mode says. A file with unsaved text is saved first, if you agree. |
-| Review Changes… | Reviews the uncommitted changes, this branch over its base, or either for security. The findings come in the Problems list, and each has **Fix with Code Arena** and **Dismiss this finding** in its lightbulb. Also a button in the Source Control view. |
+| Review Changes… | Reviews the uncommitted changes, this branch over its base, or the uncommitted changes for security faults alone. The findings come in the Problems list, and each has **Fix with Code Arena** and **Dismiss this finding** in its lightbulb. Also a button in the Source Control view. |
 | Show Last Answer's Edits | Opens the files the last answer edited in one editor, before and after. A button on the chat view. Files a command changed are not among them. |
 | Choose Project… / New Project… | Puts the session in one of your Arena projects, or makes one. Buttons on the Projects view. |
 | New Session / Search Sessions… | Start a session, or find one by the words in it. Buttons on the Sessions view. |

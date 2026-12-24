@@ -123,6 +123,19 @@ test("the last answer's edits: each file with its first call; another session, a
   assert.equal(c.list().length, 0);
 });
 
+test("an answer said again to a page that loads meanwhile keeps the text before its first edits", () => {
+  const c = new TurnChanges();
+  const end = (id, path) => c.apply(L({ type: "tool_end", id, ok: true, diff: { path }, replay: id === "2" }));
+  c.apply(L({ type: "turn_start", at: 1 }));
+  end("1", "a.ts");
+  // The first edit is no longer in what the driver says again: a long answer's start is dropped.
+  c.apply(L({ type: "turn_start", at: 1, replay: true }));
+  end("2", "a.ts");
+  assert.deepEqual(c.list(), [{ call: "1", path: "a.ts" }]);
+  c.apply(L({ type: "turn_start", at: 2 }));
+  assert.deepEqual(c.list(), []);
+});
+
 const finding = (index, path, more = {}) => ({ index, path, line: 3, severity: "error", title: `t${index}`, why: "because", fix: "do it", state: "open", ...more });
 const review = (o) => ({ type: "review", run: 1, status: "done", focus: null, default_base: "main", branch: "work", findings: [], ...o });
 

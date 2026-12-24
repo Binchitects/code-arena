@@ -4,12 +4,10 @@
 // passed over without being read. A field a driver does not send leaves the model as it was (an older driver says
 // no `project`, so no project is ever asked for here).
 
-import { changePrefix } from "./protocol";
+import { changePrefix, parsedLine } from "./protocol";
 
 const HEAD = 64;
 const TYPE_RE = /^\{\s*(?:"to_face"\s*:\s*\d{1,9}\s*,\s*)?"type"\s*:\s*"([a-z_]+)"/;
-/** Lines this large are not parsed for a view (a `state` with a very long thread is the page's to read). */
-const MAX_PARSE = 16 * 1024 * 1024;
 
 const WATCHED = new Set(["state", "status", "projects", "sessions", "tools", "servers", "plugins", "hooks", "turn_start", "turn_end", "project_needed", "notice", "session_found", "tool_settings", "legacy_found", "legacy_done"]);
 
@@ -155,13 +153,8 @@ export class ViewModel {
   apply(line: string): Update {
     const u: Update = { changed: new Set(), ask: new Set() };
     const type = watchedType(line);
-    if (type === null || line.length > MAX_PARSE) return u;
-    let m: Record<string, unknown>;
-    try {
-      m = obj(JSON.parse(line));
-    } catch {
-      return u;
-    }
+    const m = type === null ? null : parsedLine(line);
+    if (type === null || m === null) return u;
     switch (type) {
       case "state":
         this.session = str(m.session, this.session);

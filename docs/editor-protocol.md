@@ -93,7 +93,7 @@ person reads them (the first character of a file is line 1, column 1; the editor
   shows the person's words only. The note, the selected text included, is part of the message the model reads, so it
   is saved with the session on disk like the rest of the message; a person who selects secrets turns the setting off.
   A `send` with `context` (lines of files, `[{path, start, end, text?}]`) says these itself: the note leaves out a
-  selected text that is among those lines and the problems its words name.
+  selected text that is among those lines and the problems its words name (`line N:` and the words of the problem there).
   The selected text is told again when the session, the range or the text under it changed, and after `again`. The setting `editor.shareContext` (on by default) turns the note off. There is no new
   model tool.
 - `diff_get{call, path}` is answered with `diff_content{call, path, key, before, after, created}`: the file as it was

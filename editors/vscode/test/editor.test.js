@@ -552,3 +552,45 @@ test("flush says a waiting change of the state at once, and nothing when none wa
   clock.tick(400);
   assert.equal(sent.filter((x, i) => i >= m && x.type === "editor_state").length, 0, "not twice");
 });
+
+test("a repository's file outside the open folder with unsaved text is not reverted under it", async () => {
+  for (const [root, prefix, path, dirty, reverted] of [
+    ["/r/pkg", "pkg/", "other/b.ts", "/r/other/b.ts", false],
+    ["/r/pkg", "pkg/", "other/b.ts", "/r/other/c.ts", true],
+    ["C:\\r\\Pkg", "Pkg/", "other/b.ts", "c:\\r\\other\\b.ts", false],
+    ["/link", "pkg/", "other/b.ts", "/link/other/b.ts", true], // opened by a link: where the top is, is not known
+  ]) {
+    const f = fakeVscode({ root });
+    const sent = [];
+    const a = new EditorActions(f.vs, { send: (o) => { sent.push(o); return true; }, log() {}, insert() {}, prefix: () => prefix });
+    f.st.textDocuments = [f.doc(dirty, "x", { isDirty: true })];
+    f.st.warnAnswer = "Revert";
+    a.fromPage({ t: "revert", call: "c", path });
+    await sleep(5);
+    assert.equal(sent.length, reverted ? 1 : 0, `${root} ${dirty}`);
+    if (!reverted) assert.match(f.st.warnings.at(-1).m, /^other\/b\.ts has unsaved changes in the editor, so it was not reverted/);
+  }
+});
+
+test("the edits of an answer asked for twice at once open once, and none is called missing", async () => {
+  const f = fakeVscode({ root: "/r" });
+  const a = new EditorActions(f.vs, {
+    send: (o) => { setTimeout(() => a.onDiffContent({ call: o.call, path: o.path, before: "b", after: "" }), 2); return true; },
+    log() {}, insert() {}, prefix: () => "",
+  });
+  const list = [{ call: "1", path: "a.ts" }];
+  await Promise.all([a.showAll(list), a.showAll(list)]);
+  assert.equal(f.st.executed.filter(([c]) => c === "vscode.changes").length, 1);
+  assert.deepEqual(f.st.infos, []);
+  await a.showAll(list);
+  assert.equal(f.st.executed.filter(([c]) => c === "vscode.changes").length, 2, "and again later");
+});
+
+test("a line is parsed once for all who read it, and one too large for none", () => {
+  const line = '{"type":"state","session":"s"}';
+  const m = P.parsedLine(line);
+  assert.equal(P.parsedLine(line), m);
+  P.lineRead();
+  assert.notEqual(P.parsedLine(line), m);
+  for (const bad of ["[1]", "null", "{", `{"a":"${"x".repeat(P.MAX_PARSE)}"}`]) assert.equal(P.parsedLine(bad), null);
+});

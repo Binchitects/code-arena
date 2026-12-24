@@ -386,7 +386,9 @@ fn not_twice(
     }
     let named = |p: &Problem| {
         let start: String = one_line(&p.message, MOST_MESSAGE).chars().take(40).collect();
-        !start.is_empty() && words.contains(&start)
+        // On the problem's own line: the same words at another place are another problem.
+        let at = format!("line {}:", p.line);
+        !start.is_empty() && words.lines().any(|l| l.contains(&at) && l.contains(&start))
     };
     let diagnostics = diagnostics
         .map(|d| Diagnostics { file: d.file.clone(), items: d.items.iter().filter(|p| !named(p)).cloned().collect() });
@@ -743,6 +745,9 @@ mod tests {
         let n = section(&ed, true, true, "Fix it.", "s", false).expect("a note");
         assert!(n.contains("Selection: lines 3-5\n") && !n.contains("Selected text"), "{n}");
         assert!(!n.contains("problem 1") && n.contains("problem 0") && n.contains("(2 of 2)"), "{n}");
+        // The same words at another line are a problem the message does not name.
+        ed.asked_with(&json!([{"path": "src/a.rs", "start": 3, "end": 5}]), "Fix it.\n- line 9: error: problem 1");
+        assert!(section(&ed, true, true, "Fix it.", "s", false).expect("a note").contains("(3 of 3)"));
         // Other lines than the selection's: its text is said. A message with none of its own: the note is whole.
         ed.asked_with(&json!([{"path": "src/a.rs", "start": 4, "end": 9}]), "Look.");
         let n = section(&ed, true, true, "Look.", "s2", false).expect("a note");
