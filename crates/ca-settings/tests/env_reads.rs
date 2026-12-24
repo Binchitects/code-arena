@@ -75,6 +75,10 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/telemetry.rs", "std::env::var(\"CODE_ARENA_TELEMETRY_LAST_MS\")"),
     // A test's own: the stand-in for the service manager goes before the system's.
     ("ca-cli/tests/keep_going.rs", "std::env::var(\"PATH\")"),
+    // A test's own: the stand-in for a program goes before the system's.
+    ("ca-cli/tests/cli.rs", "std::env::var(\"PATH\")"),
+    // Whom a task of Windows' is for: the person's domain and name, whole only in the variables.
+    ("ca-cli/src/schedules/timer.rs", "std::env::var(v).ok()"),
     // A schedule's idle condition asks the login manager about the session the person is in.
     ("ca-cli/src/schedules/conditions.rs", "std::env::var_os(\"XDG_SESSION_ID\")"),
     // A test's own: it runs itself as the program that starts a browser, told the folder to start it in.
