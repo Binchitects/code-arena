@@ -733,12 +733,13 @@ mod tests {
             let Some(file) = l.strip_prefix("schtasks /Create").and_then(|l| l.split("/XML ").nth(1)) else {
                 return yes("\"\\Code Arena schedules\",\"24.12.2026 11:13:00\",\"Bereit\"");
             };
-            let units: Vec<u16> = std::fs::read(file)
-                .expect("written")
-                .chunks(2)
-                .map(|b| u16::from_le_bytes([b[0], b[1]]))
-                .collect();
-            if String::from_utf16_lossy(&units).contains("LogonTrigger") { no("ERROR: Access is denied.") } else { yes("") }
+            let units: Vec<u16> =
+                std::fs::read(file).expect("written").chunks(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+            if String::from_utf16_lossy(&units).contains("LogonTrigger") {
+                no("ERROR: Access is denied.")
+            } else {
+                yes("")
+            }
         });
         let ask = |p: &str, a: &[&str]| sys.ask(p, a);
         let t = timer(Os::Windows, home.path(), &ask);

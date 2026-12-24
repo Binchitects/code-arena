@@ -22,7 +22,7 @@ timer up unless you run this command.
 |---|---|
 | Linux | A systemd user timer in `~/.config/systemd/user`. Without a user session of systemd (a container, some SSH logins) the files are written and the command to start them is said. |
 | macOS | A launchd agent in `~/Library/LaunchAgents`, loaded at once. |
-| Windows | A Task Scheduler task, `Code Arena schedules`. It runs on battery too, makes up a look that was missed, looks when you log in, and runs one look at a time. |
+| Windows | A Task Scheduler task, `Code Arena schedules`. It runs on battery too, makes up a look that was missed, looks when you log in (where Windows lets you have such a task), and runs one look at a time. |
 
 - `--files-only` writes the files and starts nothing. This is what the command did on Linux and macOS before 2.10.
 - `--at-boot` (Linux) also runs `loginctl enable-linger`, so that the timer runs before you log in and after you log
