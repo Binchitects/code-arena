@@ -64,6 +64,12 @@
     "onCommand:codeArena.showLog",
     "onCommand:codeArena.addSelection",
     "onCommand:codeArena.addFile",
+    "onCommand:codeArena.explain",
+    "onCommand:codeArena.fix",
+    "onCommand:codeArena.reviewChanges",
+    "onCommand:codeArena.fixFinding",
+    "onCommand:codeArena.dismissFinding",
+    "onCommand:codeArena.showChanges",
     "onCommand:codeArena.refreshMcpServers",
     "onCommand:codeArena.chooseProgram",
     "onCommand:codeArena.copyInstallCommand",
@@ -79,6 +85,7 @@
     "onCommand:codeArena.refreshProjects",
     "onCommand:codeArena.newSession",
     "onCommand:codeArena.resumeSession",
+    "onCommand:codeArena.forkSession",
     "onCommand:codeArena.searchSessions",
     "onCommand:codeArena.refreshSessions",
     "onCommand:codeArena.importLegacy",
@@ -107,28 +114,34 @@
           "id": "codeArena.chat",
           "name": "Chat",
           "icon": "resources/chat.svg",
-          "when": "!codeArena.problem"
+          "when": "!codeArena.problem",
+          "initialSize": 30
         },
         {
           "id": "codeArena.problem",
           "name": "Chat",
           "icon": "resources/chat.svg",
-          "when": "codeArena.problem"
+          "when": "codeArena.problem",
+          "initialSize": 30
         },
         {
           "id": "codeArena.projects",
           "name": "Projects",
-          "when": "codeArena.state == ready"
+          "when": "codeArena.state == ready",
+          "initialSize": 1
         },
         {
           "id": "codeArena.sessions",
           "name": "Sessions",
-          "when": "codeArena.state == ready"
+          "when": "codeArena.state == ready",
+          "initialSize": 2
         },
         {
           "id": "codeArena.tools",
           "name": "Tools",
-          "when": "codeArena.state == ready"
+          "when": "codeArena.state == ready",
+          "initialSize": 1,
+          "visibility": "collapsed"
         }
       ]
     },
@@ -218,6 +231,42 @@
         "icon": "$(file-add)"
       },
       {
+        "command": "codeArena.explain",
+        "title": "Explain with Code Arena",
+        "category": "Code Arena",
+        "icon": "$(question)"
+      },
+      {
+        "command": "codeArena.fix",
+        "title": "Fix with Code Arena",
+        "category": "Code Arena",
+        "icon": "$(wrench)"
+      },
+      {
+        "command": "codeArena.reviewChanges",
+        "title": "Review Changes…",
+        "category": "Code Arena",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "codeArena.fixFinding",
+        "title": "Fix Finding",
+        "category": "Code Arena",
+        "icon": "$(wrench)"
+      },
+      {
+        "command": "codeArena.dismissFinding",
+        "title": "Dismiss Finding",
+        "category": "Code Arena",
+        "icon": "$(close)"
+      },
+      {
+        "command": "codeArena.showChanges",
+        "title": "Show Last Answer's Edits",
+        "category": "Code Arena",
+        "icon": "$(diff-multiple)"
+      },
+      {
         "command": "codeArena.chooseProgram",
         "title": "Choose Program…",
         "category": "Code Arena",
@@ -290,6 +339,12 @@
         "icon": "$(play)"
       },
       {
+        "command": "codeArena.forkSession",
+        "title": "Fork Session",
+        "category": "Code Arena",
+        "icon": "$(repo-forked)"
+      },
+      {
         "command": "codeArena.searchSessions",
         "title": "Search Sessions…",
         "category": "Code Arena",
@@ -356,6 +411,11 @@
           "command": "codeArena.restart",
           "when": "view == codeArena.chat || view == codeArena.problem",
           "group": "navigation@1"
+        },
+        {
+          "command": "codeArena.showChanges",
+          "when": "view == codeArena.chat && codeArena.hasChanges",
+          "group": "navigation@0"
         },
         {
           "command": "codeArena.showLog",
@@ -462,6 +522,16 @@
         {
           "command": "codeArena.addFile",
           "group": "codeArena@2"
+        },
+        {
+          "command": "codeArena.explain",
+          "when": "resourceScheme == file",
+          "group": "codeArena@3"
+        },
+        {
+          "command": "codeArena.fix",
+          "when": "resourceScheme == file && !editorReadonly",
+          "group": "codeArena@4"
         }
       ],
       "explorer/context": [
@@ -475,6 +545,30 @@
         {
           "command": "codeArena.addSelection",
           "when": "editorHasSelection"
+        },
+        {
+          "command": "codeArena.explain",
+          "when": "editorIsOpen && resourceScheme == file"
+        },
+        {
+          "command": "codeArena.fix",
+          "when": "editorIsOpen && resourceScheme == file"
+        },
+        {
+          "command": "codeArena.fixFinding",
+          "when": "false"
+        },
+        {
+          "command": "codeArena.dismissFinding",
+          "when": "false"
+        },
+        {
+          "command": "codeArena.showChanges",
+          "when": "codeArena.hasChanges"
+        },
+        {
+          "command": "codeArena.forkSession",
+          "when": "false"
         },
         {
           "command": "codeArena.refreshMcpServers",
@@ -573,6 +667,11 @@
           "group": "inline@1"
         },
         {
+          "command": "codeArena.forkSession",
+          "when": "view == codeArena.sessions && viewItem =~ /^session/",
+          "group": "inline@2"
+        },
+        {
           "command": "codeArena.disableTool",
           "when": "view == codeArena.tools && viewItem =~ /toolOn/",
           "group": "inline@1"
@@ -596,6 +695,13 @@
           "command": "codeArena.enablePlugin",
           "when": "view == codeArena.tools && viewItem =~ /pluginOff/",
           "group": "inline@1"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "codeArena.reviewChanges",
+          "when": "scmProvider == git && codeArena.state == ready",
+          "group": "navigation@9"
         }
       ]
     },
@@ -815,7 +921,8 @@
   },
   "scripts": {
     "build": "tsc -p .",
-    "test": "tsc -p . && node --test --test-timeout=60000 test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js test/views.test.js test/panels.test.js test/states.test.js test/package.test.js test/program.test.js"
+    "test": "tsc -p . && node --test --test-timeout=60000 test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js test/views.test.js test/panels.test.js test/states.test.js test/package.test.js test/program.test.js test/ask-actions.test.js test/session-state.test.js",
+    "test:real": "tsc -p . && node test/real/run.js"
   },
   "qna": false
 }

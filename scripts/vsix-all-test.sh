@@ -44,6 +44,17 @@ check "  the README says Code Arena must be installed on the host, and mentions 
 check "  its name is not an installable archive name" sh -c "! printf '%s\n' '$(basename "$f")' | grep -Eq '^code-arena-[0-9A-Za-z.+-]+-[a-z0-9-]+\\.(tar\\.gz|zip)\$'"
 check "  the default file name is code-arena-vscode-VERSION.vsix" grep -q 'code-arena-vscode-\$version.vsix' "$bv"
 
+# A README picture a registry refuses, or that would show nothing, is refused.
+readme_with() { # readme_with TEXT WORDS: with TEXT at the README's end the check says WORDS and fails
+  rm -rf "$work/rp"; mkdir -p "$work/rp/extension"; cp "$f" "$work/rp/p.vsix"
+  { unzip -p "$f" extension/README.md; printf '%s\n' "$1"; } >"$work/rp/extension/README.md"
+  (cd "$work/rp" && zip -q p.vsix extension/README.md)
+  if sh "$vc" "$work/rp/p.vsix" >"$work/rp.log" 2>&1; then return 1; fi
+  grep -q "$2" "$work/rp.log"
+}
+check "a README with an SVG picture is refused" readme_with '![x](https://example.invalid/x.svg)' 'SVG picture'
+check "a README with a relative picture is refused" readme_with '![x](resources/x.png)' 'not an https address'
+
 # The old per-platform options are refused, with words, and no package is written.
 refused() { # refused TEXT ARGS...: build-vsix exits 2, says TEXT, writes no package
   text=$1

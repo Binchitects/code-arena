@@ -1,6 +1,6 @@
 // The Node pieces the host core takes by parameter: spawn, `--version`, where the program is on this machine.
 import { execFile, spawn } from "node:child_process";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { Child } from "./host";
 import { Found, findProgram } from "./program";
@@ -51,3 +51,5 @@ export function isFile(p: string): boolean {
 export function nodeFindProgram(setting: string, platform: string = process.platform, env: Record<string, string | undefined> = process.env): Found | null {
   return findProgram(setting, { platform, env, home: homedir() }, isFile);
 }
+
+export const nodeExists = (path: string): boolean => existsSync(path);

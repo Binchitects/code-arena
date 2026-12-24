@@ -3,6 +3,7 @@
 const os = require("node:os");
 const path = require("node:path");
 const { nodeSpawn } = require("../out/node-host.js");
+const { problemsApi, Position, Range } = require("./fake-vscode.js");
 const FAKE = path.join(__dirname, "fake-driver.js");
 function fakeVscode(opts = {}) {
   const clipboard = [], terminals = [], infos = [];
@@ -18,8 +19,12 @@ function fakeVscode(opts = {}) {
   const folders = opts.folders === undefined ? [{ uri: uri(os.tmpdir()), name: "t" }] : opts.folders;
   const cfg = { cliPath: opts.cliPath ?? "", startOnOpen: opts.startOnOpen ?? true, ...(opts.cfg ?? {}) };
   const none = () => ({ dispose() {} });
+  const seen = {};
+  const problems = problemsApi(seen);
   const vs = {
-    languages: { getDiagnostics: () => [], onDidChangeDiagnostics: none },
+    Position, Range, CodeActionKind: problems.CodeActionKind, CodeAction: problems.CodeAction, Diagnostic: problems.Diagnostic, ProgressLocation: problems.ProgressLocation,
+    DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
+    languages: { getDiagnostics: () => [], onDidChangeDiagnostics: none, registerCodeActionsProvider: problems.registerCodeActionsProvider, createDiagnosticCollection: problems.createDiagnosticCollection },
     StatusBarAlignment: { Left: 1, Right: 2 },
     ThemeColor: class { constructor(id) { this.id = id; } },
     ThemeIcon: class { constructor(id) { this.id = id; } },
@@ -36,6 +41,7 @@ function fakeVscode(opts = {}) {
       showWarningMessage: async (m, ...items) => { warnings.push(m); return answers.warn.length ? answers.warn.shift() : undefined; },
       showQuickPick: async (items, o) => { quick.push({ items, o }); const a = answers.quick.shift(); return a ? a(items) : undefined; },
       showInputBox: async (o) => { inputs.push(o); return answers.input.shift(); },
+      withProgress: problems.withProgress,
       showErrorMessage: async (m, ...items) => { errors.push({ m, items }); return opts.errorAnswer; },
       showOpenDialog: async () => opts.picked,
       createTreeView: (id, o) => {
@@ -72,7 +78,7 @@ function fakeVscode(opts = {}) {
   /** The children of a tree view's node (or its roots), as the editor asks the provider. */
   const kids = async (id, n) => trees[id].o.treeDataProvider.getChildren(n);
   const item = (id, n) => trees[id].o.treeDataProvider.getTreeItem(n);
-  return { trees, bars, quick, inputs, answers, kids, item, vs, clipboard, terminals, infos, cmds, listeners, posted, warnings, out, bar, view, executed, errors, updates, opened, contexts, tree, webview, send: (m) => msgHandlers.forEach((f) => f(m)), resolve: () => provider.resolveWebviewView(view), cfg };
+  return { seen, trees, bars, quick, inputs, answers, kids, item, vs, clipboard, terminals, infos, cmds, listeners, posted, warnings, out, bar, view, executed, errors, updates, opened, contexts, tree, webview, send: (m) => msgHandlers.forEach((f) => f(m)), resolve: () => provider.resolveWebviewView(view), cfg };
 }
 
 function deps(extra = {}) {

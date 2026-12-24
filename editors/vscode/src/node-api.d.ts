@@ -32,6 +32,7 @@ declare module "node:child_process" {
   ): unknown;
 }
 declare module "node:fs" {
+  export function existsSync(path: string): boolean;
   export function statSync(p: string): { isFile(): boolean };
   export function readFileSync(p: string, enc: "utf8"): string;
 }

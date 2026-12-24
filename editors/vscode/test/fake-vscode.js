@@ -30,6 +30,24 @@ class McpHttpServerDefinition {
   constructor(label, uri, headers = {}, version) { this.label = label; this.uri = uri; this.headers = headers; this.version = version; }
 }
 
+/** The classes and the parts of `languages` that quick fixes and findings use, with what was registered in `into`. */
+function problemsApi(into) {
+  into.actions = []; into.found = new Map(); into.progress = [];
+  return {
+    CodeActionKind: { QuickFix: { value: "quickfix" } },
+    CodeAction: class { constructor(title, kind) { this.title = title; this.kind = kind; } },
+    Diagnostic: class { constructor(range, message, severity) { this.range = range; this.message = message; this.severity = severity; } },
+    ProgressLocation: { SourceControl: 1, Window: 10, Notification: 15 },
+    registerCodeActionsProvider: (selector, p, meta) => { into.actions.push({ selector, p, meta }); return { dispose() {} }; },
+    createDiagnosticCollection: (name) => ({ name, set(u, d) { into.found.set(u.fsPath, d); }, clear() { into.found.clear(); }, dispose() {} }),
+    withProgress: (o, task) => {
+      const row = { o, said: [], done: false, cancel: null };
+      into.progress.push(row);
+      return Promise.resolve(task({ report: (v) => row.said.push(v.message) }, { isCancellationRequested: false, onCancellationRequested: (fn) => { row.cancel = fn; return { dispose() {} }; } })).then((x) => { row.done = true; return x; });
+    },
+  };
+}
+
 function fakeVscode(opts = {}) {
   const root = opts.root ?? "/work/proj";
   const ev = {
@@ -42,6 +60,8 @@ function fakeVscode(opts = {}) {
     warnAnswer: undefined, config: { ...(opts.config ?? {}) }, mcp: [], isTrusted: true, throwOpen: false, posted: [], cmds: {}, contexts: {},
   };
   const doc = (fsPath, text, extra = {}) => ({
+    lineCount: text.split("\n").length,
+    async save() { st.saved = (st.saved ?? 0) + 1; if (st.saveFails) return false; this.isDirty = false; return true; },
     uri: mkUri(extra.scheme ?? "file", fsPath), languageId: extra.languageId ?? "typescript", isDirty: !!extra.isDirty,
     text,
     getText(r) {
@@ -51,8 +71,10 @@ function fakeVscode(opts = {}) {
       return text.slice(at(r.start), at(r.end));
     },
   });
+  const problems = problemsApi(st);
   const vs = {
     Position, Range, EventEmitter,
+    CodeActionKind: problems.CodeActionKind, CodeAction: problems.CodeAction, Diagnostic: problems.Diagnostic, ProgressLocation: problems.ProgressLocation,
     ...(opts.noMcp ? {} : { McpHttpServerDefinition }),
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
     ThemeColor: class { constructor(id) { this.id = id; } },
@@ -75,16 +97,20 @@ function fakeVscode(opts = {}) {
       tabGroups: st.tabGroups,
       showTextDocument: async (d, o) => { st.shown.push({ d, o }); return {}; },
       showWarningMessage: async (m, ...items) => { st.warnings.push({ m, items }); return st.warnAnswer; },
-      showInformationMessage: async (m) => { st.infos.push(m); return undefined; },
+      showInformationMessage: async (m) => { st.infos.push(m); return st.infoAnswer; },
+      showQuickPick: async (items, o) => { (st.picks ??= []).push({ items, o }); return st.pick?.(items); },
+      withProgress: problems.withProgress,
     },
     commands: {
       registerCommand: (id, fn) => { st.cmds[id] = fn; return { dispose() {} }; },
-      executeCommand: async (id, ...a) => { if (id === "setContext") { st.contexts[a[0]] = a[1]; return; } st.executed.push([id, ...a]); },
+      executeCommand: async (id, ...a) => { if (id === "setContext") { st.contexts[a[0]] = a[1]; return; } st.executed.push([id, ...a]); if (st.onCommand) return st.onCommand(id, ...a); },
     },
     lm: opts.noMcp ? undefined : { registerMcpServerDefinitionProvider: (id, p) => { const r = { id, p, disposed: false }; st.mcp.push(r); return { dispose() { r.disposed = true; } }; } },
     languages: {
       getDiagnostics: (u) => st.diagnostics.get(u.fsPath) ?? [],
       onDidChangeDiagnostics: ev.diagnostics,
+      registerCodeActionsProvider: problems.registerCodeActionsProvider,
+      createDiagnosticCollection: problems.createDiagnosticCollection,
     },
     workspace: {
       get workspaceFolders() { return opts.folders === undefined ? [{ uri: mkUri("file", root), name: "p" }] : opts.folders; },
@@ -97,10 +123,10 @@ function fakeVscode(opts = {}) {
       onDidSaveTextDocument: ev.save,
       onDidCloseTextDocument: ev.close,
       registerTextDocumentContentProvider: (scheme, p) => { st.providers[scheme] = p; return { dispose() {} }; },
-      openTextDocument: async (u) => { if (st.throwOpen) throw new Error("nope"); st.opened.push(u); return doc(u.fsPath, ""); },
+      openTextDocument: async (u) => { if (st.throwOpen) throw new Error("nope"); st.opened.push(u); return st.textDocuments.find((d) => d.uri.fsPath === u.fsPath) ?? doc(u.fsPath, ""); },
     },
   };
   return { vs, ev, st, root, doc, Position, Range };
 }
 
-module.exports = { fakeVscode, Position, Range, McpHttpServerDefinition };
+module.exports = { fakeVscode, problemsApi, Position, Range, McpHttpServerDefinition };

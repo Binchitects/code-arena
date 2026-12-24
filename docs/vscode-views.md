@@ -34,7 +34,7 @@ ask for no project.
 | View | Asked (once ready, and again when stale) | Read | Sent on a command |
 |---|---|---|---|
 | Projects | `projects` | `projects{items,current,suggested,problem,can_create}`, `state/status.project`, `project_needed`, `notice{of:project_*}` | `project_set{id}`, `project_new{name}` |
-| Sessions | `sessions` (after `state`, `turn_end`) | `sessions{items}`, `session_found` | `session_new`, `session_resume{id}`, `session_search{words}` |
+| Sessions | `sessions` (after `state`, `turn_end`) | `sessions{items}`, `session_found` | `session_new`, `session_resume{id}`, `session_fork{id}`, `session_search{words}` |
 | Tools | `tools`, `servers`, `plugins`, `hooks`, `tool_settings` | the same names, `state/status.mode`, `turn_start`/`turn_end` | `tools_set{group,on}`, `servers_retry{name}`, `plugin_set{name,on}`, `mode{mode}` |
 
 When the program is ready without the chat page open, the extension itself says `hello` (the driver answers the lists
@@ -47,9 +47,10 @@ welcome content: an older program ignores a message it does not know).
   tree is then empty, so its welcome content shows with **Choose Project**; the status bar item warns.
 - The page gets `{t:"gate", held, text}`: its box and Send button are off and a line with a **Choose project** button
   shows. The button asks the host for the command by name (`chooseProject`), as the other buttons do.
-- The host does not write a turn-starting line (`send`, `again`, `goal_set`, `goal_resume`, `goal_next`, `plan_review`:
+- The host does not write a turn-starting line (`send`, `again`, `goal_set`, `goal_resume`, `goal_next`, `plan_review`, `loop_add`, `review_start`:
   a goal's and a plan review's words are said as the next turn, `ide_goal.rs`, `ide_plan.rs`) while held: it logs it,
-  tells the page and shows a warning with a **Choose Project** button. Lines such as `stop` and `answer` pass.
+  tells the page and shows a warning with a **Choose Project** button. Lines such as `stop` and `answer` pass. Explain, Fix and Review Changes go
+  through the same gate.
 - A driver that refuses without having said `project` (the field is absent): its `project_needed` holds the gate until
   the next `state` or `status` (a model or session switch), which lets it go; the driver then decides again. The
   driver's own sentence, which names `/project N`, still shows in the thread; the editor's sentence is the one in the
@@ -68,13 +69,13 @@ does (`tools_set`, `plugin_set`). Hooks and their trust are read only.
 
 ## Cost
 
-Every `state` line is parsed once on the extension host (the page parses it too), up to 16 MiB; other lines are not
+Every `state` line is parsed once on the extension host for all that read it there (the page parses it too), up to 16 MiB; other lines are not
 parsed unless a view reads their kind (found by the first 64 characters, as `protocol.ts` does).
 
-## Not verified
+## Verified, and not
 
-A real VS Code was never run. Checked by the fake driver and fake editor tests, and for the driver by the real binary
-in `ide_stdio_local`.
+The real VS Code on Linux, with a stand-in model: `make vscode-real` (what it proves is in `vscode-publishing.md`). Not
+in it: the trees' own buttons, among them Fork Session (checked with the fake editor), macOS, Windows and remotes.
 
 ## What the chat page itself does
 

@@ -178,6 +178,85 @@ export function pagePath(folder: string, p: unknown): string | null {
   return isAbs(q) ? relPath(folder, q) : safeRel(q);
 }
 
+/** Lines this large are not parsed here (a `state` with a very long thread is the page's to read). */
+export const MAX_PARSE = 16 * 1024 * 1024;
+let read: { line: string; m: Record<string, unknown> | null } | null = null;
+
+/** A driver line's message, parsed once for all who read the same line one after another; null when it is none, or too large. */
+export function parsedLine(line: string): Record<string, unknown> | null {
+  if (read?.line === line) return read.m;
+  let m: Record<string, unknown> | null = null;
+  if (line.length <= MAX_PARSE) {
+    try {
+      const v: unknown = JSON.parse(line);
+      if (typeof v === "object" && v !== null && !Array.isArray(v)) m = v as Record<string, unknown>;
+    } catch {
+      /* not JSON */
+    }
+  }
+  read = { line, m };
+  return m;
+}
+
+/** All have read the line: it is kept no longer. */
+export function lineRead(): void {
+  read = null;
+}
+
+/** A changed file: its path as the driver says it (from the repository's top), and from the open folder (null: outside it). */
+export interface ChangePath {
+  sent: string;
+  file: string | null;
+}
+
+/**
+ * A change's path. The driver names it from the repository's top; `prefix` is the way from there to the folder that is
+ * open (`pkg/`, or empty when they are the same). An absolute path is taken when it is inside the folder.
+ */
+export function changePath(folder: string, prefix: string, p: unknown): ChangePath | null {
+  if (typeof p !== "string") return null;
+  const q = p.replace(/\\/g, "/");
+  if (isAbs(q)) {
+    const file = relPath(folder, q);
+    return file === null ? null : { sent: prefix + file, file };
+  }
+  const sent = safeRel(q);
+  if (sent === null) return null;
+  return { sent, file: sent.startsWith(prefix) ? safeRel(sent.slice(prefix.length)) : null };
+}
+
+/** The driver's `change_prefix`: empty, or a relative path with a slash at its end; null when it is neither. */
+export function changePrefix(v: unknown): string | null {
+  if (v === "") return "";
+  if (typeof v !== "string" || !v.endsWith("/")) return null;
+  const p = safeRel(v.slice(0, -1));
+  return p === null ? null : `${p}/`;
+}
+
+/** The same by the driver's own rule, for a program that does not say it: the top is the nearest folder upward with `.git`. */
+export function prefixByGit(folder: string, exists: (path: string) => boolean): string {
+  const parts = folder.replace(/\\/g, "/").replace(/\/+$/, "").split("/");
+  for (let n = parts.length; n >= 1; n--) {
+    if (exists(`${parts.slice(0, n).join("/")}/.git`)) return parts.slice(n).map((x) => `${x}/`).join("");
+  }
+  return "";
+}
+
+/** The whole path of a change's file, one outside the open folder too; null when the folder is not where the prefix says (it was opened by a link). */
+export function changeFile(folder: string, prefix: string, c: ChangePath): string | null {
+  const f = folder.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (c.file !== null) return `${f}/${c.file}`;
+  const below = `/${prefix.replace(/\/$/, "")}`;
+  const same = /^[A-Za-z]:/.test(f) ? f.toLowerCase().endsWith(below.toLowerCase()) : f.endsWith(below);
+  return prefix !== "" && same ? `${f.slice(0, -below.length)}/${c.sent}` : null;
+}
+
+/** Text of a file, a tool or a model as one line of ours: no control characters, at most `max` characters. */
+export function plainLine(s: string, max: number): string {
+  const t = s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/ {2,}/g, " ").trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
 /** Whether a line from the page is its `{"type":"hello"}` (short lines only are parsed). */
 export function isHelloLine(line: unknown): boolean {
   if (typeof line !== "string" || line.length > 200) return false;

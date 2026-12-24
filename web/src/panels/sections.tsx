@@ -48,7 +48,7 @@ export function SkillsSection() {
     const user = userFileOf(s);
     const project = projectPathOf(s);
     if (user) setEditing({ file: user, title: `${s.name} (SKILL.md)` });
-    else if (project && vscode) toEditor(toHost.open(project));
+    else if (project && vscode) toEditor(toHost.openFromTop(project));
   };
   return (
     <Show

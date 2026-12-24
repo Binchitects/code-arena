@@ -1,5 +1,6 @@
 // The VS Code glue: view, commands, status, log. The host core does the work; this wires it to the editor.
 import type * as VS from "vscode";
+import { AskActions, Asked } from "./ask-actions";
 import { EditorActions } from "./editor-actions";
 import { Tracker } from "./editor";
 import { Child, Clock, HostCore, HostOptions, Status, realClock } from "./host";
@@ -8,7 +9,7 @@ import { McpBroker } from "./mcp";
 import { MCP_MISSING, McpProvider, hasMcpApi, registerMcpProvider } from "./mcp-provider";
 import { oneLine } from "./errors";
 import { InFront } from "./in-front";
-import { PROTOCOL, isErrorLine, isHelloLine, redact } from "./protocol";
+import { PROTOCOL, isErrorLine, isHelloLine, lineRead, redact } from "./protocol";
 import {
   INSTALL_PAGE_URL,
   NoProgramView,
@@ -22,9 +23,12 @@ import {
   tooOldText,
   updateHint,
 } from "./program";
-import { PAGE_COMMANDS, barLook, contextState, isProblem, parseStatusBarSetting, plainWords } from "./ui-state";
+import { PAGE_COMMANDS, barLook, contextState, isProblem, parseStatusBarSetting, plainWords, waitsText } from "./ui-state";
+import { Reviews } from "./review";
+import { TurnChanges } from "./turn-changes";
+import { TurnState } from "./turn-state";
 import { Views, createViews } from "./views";
-import { VIEW_COMMAND_IDS } from "./views-model";
+import { EDITOR_COMMAND_IDS, VIEW_COMMAND_IDS } from "./views-model";
 import { PANEL_COMMANDS, PANEL_COMMAND_IDS, PanelOpener } from "./panels";
 
 export interface Deps {
@@ -33,6 +37,8 @@ export interface Deps {
   /** The program on this machine: the setting as it is, else PATH, else the install folders; null when there is none. */
   findProgram(setting: string): { path: string } | null;
   readFile(path: string): string;
+  /** Whether a path is there (none given: nothing is). */
+  exists?(path: string): boolean;
   /** The platform the extension runs on (process.platform there: the machine where the folder is). */
   platform: string;
   clock?: Clock;
@@ -97,7 +103,7 @@ function activationFailed(vs: typeof VS, ctx: VS.ExtensionContext, e: unknown, m
     );
   step(() => vs.commands.executeCommand("setContext", "codeArena.problem", true));
   step(() => vs.commands.executeCommand("setContext", "codeArena.state", "crashed"));
-  for (const id of ["restart", "openChat", "chooseProgram", "copyInstallCommand", "openInstallTerminal", "openInstallPage", "checkAgain", "addSelection", "addFile", "refreshMcpServers", ...PANEL_COMMAND_IDS, ...VIEW_COMMAND_IDS]) {
+  for (const id of ["restart", "openChat", "chooseProgram", "copyInstallCommand", "openInstallTerminal", "openInstallPage", "checkAgain", "addSelection", "addFile", "refreshMcpServers", ...PANEL_COMMAND_IDS, ...VIEW_COMMAND_IDS, ...EDITOR_COMMAND_IDS]) {
     step(() => keep(vs.commands.registerCommand(`codeArena.${id}`, reload)));
   }
   step(() => keep(vs.commands.registerCommand("codeArena.showLog", () => step(() => out?.show(true)))));
@@ -169,7 +175,25 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     if (view && pageReady) swallow("insert", view.webview.postMessage({ t: "insert", text }));
     else if (pendingInserts.length < 5) pendingInserts.push(text);
   };
-  const actions = new EditorActions(vs, { send: sendLine, log: (t) => log(t), insert: postInsert });
+  const actions = new EditorActions(vs, { send: sendLine, log: (t) => log(t), insert: postInsert, prefix: () => views?.model.changePrefix ?? null, exists: deps.exists, fresh: () => tracker.flush() });
+  const isReady = (): boolean => last.state === "ready";
+  /** The chat, or the view that says why there is none. */
+  const showChat = (): void => exec(isProblem(last.state) ? "codeArena.problem.focus" : "codeArena.chat.focus");
+  /** A request for an answer the editor's side makes: held for want of a project as the page's are. */
+  const request = (o: Record<string, unknown>): Asked => {
+    if (!isReady()) return "off";
+    const refusal = views?.gateRefusal(JSON.stringify(o));
+    if (refusal) {
+      refuseRequest(refusal);
+      return "held";
+    }
+    tracker.flush();
+    return sendLine(o) ? "sent" : "off";
+  };
+  const turn = new TurnState();
+  const changes = new TurnChanges();
+  const asks = new AskActions(vs, { request, show: showChat, running: () => turn.running });
+  const reviews = new Reviews(vs, { send: sendLine, request, ready: isReady, show: showChat, ask: asks, clock: deps.clock ?? realClock });
 
   const broker = new McpBroker(sendLine, deps.clock ?? realClock, log);
   let mcpProvider: McpProvider | null = null;
@@ -196,7 +220,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   let problemView: VS.TreeView<unknown> | null = null;
   let views: Views | null = null;
   const paintBar = (): void => {
-    const look = barLook(last.state, last.text, parseStatusBarSetting(vs.workspace.getConfiguration("codeArena").get<string>("statusBar")));
+    const look = barLook(last.state, last.text, parseStatusBarSetting(vs.workspace.getConfiguration("codeArena").get<string>("statusBar")), turn);
     bar.text = look.text;
     bar.tooltip = look.tooltip;
     bar.command = look.command;
@@ -204,6 +228,38 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     if (look.visible) bar.show();
     else bar.hide();
   };
+  /** Ends the line that runs along the top of the chat view while an answer is written. */
+  let endWorking: (() => void) | null = null;
+  const paintTurn = (): void => {
+    paintBar();
+    if (view) view.badge = turn.waiting > 0 ? { value: turn.waiting, tooltip: waitsText(turn.waiting) } : undefined;
+    const working = turn.running && turn.waiting === 0;
+    if (working && !endWorking && view && typeof vs.window.withProgress === "function") {
+      const over = new Promise<void>((done) => (endWorking = done));
+      swallow("progress", vs.window.withProgress({ location: { viewId: "codeArena.chat" } }, () => over));
+    } else if (!working && endWorking) {
+      endWorking();
+      endWorking = null;
+    }
+  };
+  const paintChanges = (): void => exec("setContext", "codeArena.hasChanges", changes.list().length > 0);
+  /** A driver line for what the editor itself shows of the session: what waits, what changed, the review. */
+  const watch = (line: string): void => {
+    const now = turn.apply(line);
+    if (now) {
+      paintTurn();
+      // A chat in sight has the question's card; else it is said once, and answered on the card, where all of it is seen.
+      if (view?.visible !== true) {
+        for (const subject of now.asked) {
+          swallow("notification", vs.window.showInformationMessage(`Code Arena asks: ${subject}`, "Show").then((c) => void (c === "Show" && showChat())));
+        }
+      }
+    }
+    if (changes.apply(line)) paintChanges();
+    reviews.onLine(line);
+  };
+  /** The last state is being said again to a page that loaded: it may be older than the turn that runs. */
+  let replaying = false;
   const onFinalFailure = (s: Status): void => {
     // One notification per failure, with buttons; a manual Restart (or a ready program) allows the next one.
     if (notified) return;
@@ -243,7 +299,18 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     } catch (e) {
       fail("the views", e);
     }
-    if (ready !== wasReady) mcpProvider?.changed();
+    if (ready !== wasReady) {
+      mcpProvider?.changed();
+      try {
+        turn.reset();
+        changes.reset();
+        paintTurn();
+        paintChanges();
+        reviews.setReady(ready);
+      } catch (e) {
+        fail("what the editor shows of the session", e);
+      }
+    }
     if (ready && !wasReady) tracker.resend();
     wasReady = ready;
     if (s.text) log(`${s.state}: ${s.text}`);
@@ -306,6 +373,12 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
         } catch (e) {
           fail("a view", e);
         }
+        try {
+          if (!replaying) watch(line);
+        } catch (e) {
+          fail("what the editor shows of the session", e);
+        }
+        lineRead();
         post({ t: "in", line });
       },
       onMcpLine: (line) => broker.onLine(line),
@@ -360,7 +433,14 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     if (msg.t === "ready") {
       pageReady = true;
       views?.pushGate();
-      if (host) host.replay();
+      if (host) {
+        replaying = true;
+        try {
+          host.replay();
+        } finally {
+          replaying = false;
+        }
+      }
       else post({ t: "status", state: last.state, text: last.text });
       for (const text of pendingInserts.splice(0)) post({ t: "insert", text });
       panels.flush();
@@ -406,6 +486,12 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
           /* the view stays empty; the log has the reason */
         }
       }
+      const folders = vs.workspace.workspaceFolders ?? [];
+      // Only the first folder is worked in: said where more than one is open.
+      v.description = folders.length > 1 ? folders[0].name : undefined;
+      endWorking?.();
+      endWorking = null;
+      paintTurn();
       v.webview.onDidReceiveMessage(guard("a message from the page", onPageMessage));
       v.onDidDispose(() => {
         if (view === v) {
@@ -479,6 +565,12 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   add(() => reg("codeArena.checkAgain", restartCommand));
   add(() => reg("codeArena.addSelection", () => actions.addSelection()));
   add(() => reg("codeArena.addFile", (arg: unknown) => actions.addFile(arg)));
+  add(() => reg("codeArena.explain", (arg: unknown) => asks.run("explain", arg)));
+  add(() => reg("codeArena.fix", (arg: unknown) => asks.run("fix", arg)));
+  add(() => reg("codeArena.reviewChanges", () => reviews.start()));
+  add(() => reg("codeArena.fixFinding", (index: unknown) => reviews.fix(index)));
+  add(() => reg("codeArena.dismissFinding", (index: unknown) => reviews.dismiss(index)));
+  add(() => reg("codeArena.showChanges", () => actions.showAll(changes.list())));
   try {
     views = createViews(
       vs,
@@ -497,7 +589,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     fail("setting up the views", e);
   }
   try {
-    for (const d of [...actions.register(), ...tracker.start(), ...inFront.start()]) subs.push(d);
+    for (const d of [...actions.register(), ...tracker.start(), ...inFront.start(), ...asks.register(), ...reviews.register()]) subs.push(d);
   } catch (e) {
     fail("setting up the editor hooks", e);
   }
@@ -517,6 +609,8 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   add(() =>
     vs.workspace.onDidChangeWorkspaceFolders(
       guard("a folder change", () => {
+        const folders = vs.workspace.workspaceFolders ?? [];
+        if (view) view.description = folders.length > 1 ? folders[0].name : undefined;
         if (!host || hostKey !== currentKey()) void restart();
       }),
     ),
@@ -549,6 +643,9 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
         mcpProvider = null;
         tracker.dispose();
         broker.setReady(false);
+        endWorking?.();
+        endWorking = null;
+        reviews.setReady(false);
         views?.dispose();
         if (restarting) await restarting;
       } catch (e) {

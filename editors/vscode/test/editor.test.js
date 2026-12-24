@@ -286,27 +286,27 @@ test("diff flow: page asks, driver answers, a virtual document and vscode.diff o
   await s.ext.stop();
 });
 
-test("a diff_content nobody asked for opens nothing; only 20 diffs are kept", () => {
+test("a diff_content nobody asked for opens nothing; only 60 diffs are kept", () => {
   const f = fakeVscode();
   const sent = [];
   const a = new EditorActions(f.vs, { send: (o) => { sent.push(o); return true; }, log() {}, insert() {} });
   a.register();
   a.onDiffContent({ call: "x", path: "a.ts", before: "b", after: "a", created: false, key: "x" });
   assert.equal(f.st.executed.length, 0);
-  for (let i = 0; i < 25; i++) {
+  for (let i = 0; i < 65; i++) {
     a.fromPage({ t: "diff", call: `k${i}`, path: "a.ts" });
     a.onDiffContent({ call: `k${i}`, path: "a.ts", before: `text ${i}`, after: "", created: false, key: `k${i}` });
   }
-  assert.equal(sent.length, 25);
+  assert.equal(sent.length, 65);
   const p = f.st.providers["code-arena-before"];
   const u = (i) => f.vs.Uri.from({ scheme: "code-arena-before", path: `/k${i}/a.ts` });
   assert.equal(p.provideTextDocumentContent(u(0)), "", "the oldest was dropped");
   assert.equal(p.provideTextDocumentContent(u(4)), "");
   assert.equal(p.provideTextDocumentContent(u(5)), "text 5");
-  assert.equal(p.provideTextDocumentContent(u(24)), "text 24");
+  assert.equal(p.provideTextDocumentContent(u(64)), "text 64");
   // the same request answered twice opens one diff
   const before = f.st.executed.length;
-  a.onDiffContent({ call: "k24", path: "a.ts", before: "again", after: "", created: false });
+  a.onDiffContent({ call: "k64", path: "a.ts", before: "again", after: "", created: false });
   assert.equal(f.st.executed.length, before);
 });
 
@@ -443,4 +443,154 @@ test("the driver is told whether the person is at the window, when that changes 
   assert.deepEqual(none.start(), []);
   none.setReady(true);
   assert.equal(sent.length, 3);
+});
+
+test("change paths: from the repository's top to the open folder, by the driver's prefix or the nearest .git", () => {
+  assert.deepEqual(P.changePath("/r/pkg", "pkg/", "pkg/src/a.rs"), { sent: "pkg/src/a.rs", file: "src/a.rs" });
+  assert.deepEqual(P.changePath("/r/pkg", "pkg/", "other/a.rs"), { sent: "other/a.rs", file: null });
+  assert.deepEqual(P.changePath("/r/pkg", "pkg/", "pkgs/a.rs"), { sent: "pkgs/a.rs", file: null });
+  assert.deepEqual(P.changePath("/r/pkg", "pkg/", "/r/pkg/a.rs"), { sent: "pkg/a.rs", file: "a.rs" });
+  assert.deepEqual(P.changePath("/r", "", "a.rs"), { sent: "a.rs", file: "a.rs" });
+  for (const bad of ["../a", "/etc/passwd", "", 4, "a/../b"]) assert.equal(P.changePath("/r/pkg", "pkg/", bad), null, String(bad));
+  assert.deepEqual(["", "pkg/", "a/b/", "pkg", "../x/", "/r/", 3, undefined].map(P.changePrefix), ["", "pkg/", "a/b/", null, null, null, null, null]);
+  const has = (...p) => (x) => p.includes(x);
+  assert.equal(P.prefixByGit("/r/a/b", has("/r/.git")), "a/b/");
+  assert.equal(P.prefixByGit("/r/a/b", has("/r/.git", "/r/a/b/.git")), "", "the nearest");
+  assert.equal(P.prefixByGit("/r/a", has()), "");
+  assert.equal(P.prefixByGit("C:\\r\\pkg", has("C:/r/.git")), "pkg/");
+});
+
+for (const [how, dep] of [["the driver's prefix", { prefix: () => "pkg/" }], ["an older driver, by .git", { prefix: () => null, exists: (p) => p === "/r/.git" }]]) {
+  test(`a folder inside a repository (${how}): the diff, the warning, open and revert are of the right file`, async () => {
+    const f = fakeVscode({ root: "/r/pkg" });
+    const sent = [];
+    const a = new EditorActions(f.vs, { send: (o) => { sent.push(o); return true; }, log() {}, insert() {}, ...dep });
+    a.register();
+    a.fromPage({ t: "diff", call: "c", path: "pkg/src/a.ts" });
+    assert.deepEqual(sent, [{ type: "diff_get", call: "c", path: "pkg/src/a.ts" }], "asked by the driver's name");
+    a.onDiffContent({ call: "c", path: "pkg/src/a.ts", before: "b", after: "a", created: false });
+    const [cmd, left, right, title] = f.st.executed.at(-1);
+    assert.equal(cmd, "vscode.diff");
+    assert.equal(right.fsPath, "/r/pkg/src/a.ts");
+    assert.equal(left.path, "/c/src/a.ts");
+    assert.equal(title, "src/a.ts (Code Arena change)");
+    // A change's path is from the top; a link in an answer is from the folder.
+    a.fromPage({ t: "open", path: "pkg/src/a.ts", top: true });
+    a.fromPage({ t: "open", path: "pkg/src/a.ts" });
+    await sleep(5);
+    assert.deepEqual(f.st.opened.map((u) => u.fsPath), ["/r/pkg/src/a.ts", "/r/pkg/pkg/src/a.ts"]);
+    // Unsaved text in the file: said, and never reverted under it.
+    f.st.textDocuments = [f.doc("/r/pkg/src/a.ts", "x", { isDirty: true })];
+    f.st.warnAnswer = "Revert";
+    a.fromPage({ t: "changed", path: "pkg/src/a.ts" });
+    assert.match(f.st.warnings.at(-1).m, /^src\/a\.ts has unsaved changes/);
+    a.fromPage({ t: "revert", call: "c", path: "pkg/src/a.ts" });
+    await sleep(5);
+    assert.match(f.st.warnings.at(-1).m, /was not reverted/);
+    assert.equal(sent.length, 1);
+    f.st.textDocuments = [];
+    a.fromPage({ t: "revert", call: "c", path: "pkg/src/a.ts" });
+    await sleep(5);
+    assert.deepEqual(sent.at(-1), { type: "diff_revert", call: "c", path: "pkg/src/a.ts" });
+    // A file of the repository outside the folder: words, no diff of another file.
+    const n = f.st.executed.length;
+    a.fromPage({ t: "diff", call: "c", path: "other/b.ts" });
+    a.fromPage({ t: "open", path: "other/b.ts", top: true });
+    await sleep(5);
+    assert.equal(sent.length, 2);
+    assert.equal(f.st.executed.length, n);
+    assert.equal(f.st.infos.filter((m) => /^other\/b\.ts is outside the folder/.test(m)).length, 2);
+  });
+}
+
+test("the edits of an answer in one editor: each file once, asked again while the driver is busy, what is gone counted", async () => {
+  const f = fakeVscode({ root: "/r" });
+  let busy = 1;
+  const a = new EditorActions(f.vs, {
+    send: (o) => {
+      setTimeout(() => {
+        if (busy-- > 0) return a.onDiffContent({ call: o.call, path: o.path, error: "busy" });
+        a.onDiffContent(o.path === "gone.ts" ? { call: o.call, path: o.path, error: "gone" } : { call: o.call, path: o.path, before: `was ${o.path}`, after: "" });
+      }, 1);
+      return true;
+    },
+    log() {}, insert() {}, prefix: () => "",
+  });
+  a.register();
+  await a.showAll([{ call: "1", path: "a.ts" }, { call: "2", path: "gone.ts" }, { call: "3", path: "b.ts" }]);
+  const [cmd, title, rows] = f.st.executed.at(-1);
+  assert.equal(cmd, "vscode.changes");
+  assert.match(title, /^Edits of/, "a command's changes are not in it, so it does not say everything");
+  assert.deepEqual(rows.map((r) => [r[1].path, r[2].fsPath]), [["/1/a.ts", "/r/a.ts"], ["/3/b.ts", "/r/b.ts"]]);
+  assert.equal(f.st.providers["code-arena-before"].provideTextDocumentContent(rows[1][1]), "was b.ts");
+  assert.match(f.st.infos.at(-1), /^1 file of the last answer cannot be shown/);
+  await a.showAll([]);
+  assert.match(f.st.infos.at(-1), /edited no file/);
+});
+
+test("a review's findings are not said to the driver as the file's problems", () => {
+  const { f, clock, sent } = tracker();
+  f.st.activeTextEditor = { document: f.doc("/work/proj/a.ts", "x"), selection: sel(0, 0, 0, 0) };
+  f.st.diagnostics.set("/work/proj/a.ts", [{ range: sel(0, 0, 0, 1), message: "real", severity: 0, source: "ts" }, { range: sel(0, 0, 0, 1), message: "said by the reviewer", severity: 0, source: "Code Arena review" }]);
+  f.ev.activeEditor.fire();
+  clock.tick(400);
+  assert.deepEqual(sent.find((m) => m.type === "editor_diagnostics").items.map((i) => i.message), ["real"]);
+});
+
+test("flush says a waiting change of the state at once, and nothing when none waits", () => {
+  const { f, clock, sent, t } = tracker();
+  clock.tick(400);
+  const n = sent.length;
+  t.flush();
+  assert.equal(sent.length, n);
+  f.st.textDocuments = [f.doc("/work/proj/a.ts", "x", { isDirty: true })];
+  f.st.activeTextEditor = { document: f.st.textDocuments[0], selection: sel(0, 0, 0, 0) };
+  f.ev.activeEditor.fire();
+  t.flush();
+  assert.deepEqual(sent.filter((m) => m.type === "editor_state").at(-1).dirty, ["a.ts"]);
+  const m = sent.length;
+  clock.tick(400);
+  assert.equal(sent.filter((x, i) => i >= m && x.type === "editor_state").length, 0, "not twice");
+});
+
+test("a repository's file outside the open folder with unsaved text is not reverted under it", async () => {
+  for (const [root, prefix, path, dirty, reverted] of [
+    ["/r/pkg", "pkg/", "other/b.ts", "/r/other/b.ts", false],
+    ["/r/pkg", "pkg/", "other/b.ts", "/r/other/c.ts", true],
+    ["C:\\r\\Pkg", "Pkg/", "other/b.ts", "c:\\r\\other\\b.ts", false],
+    ["/link", "pkg/", "other/b.ts", "/link/other/b.ts", true], // opened by a link: where the top is, is not known
+  ]) {
+    const f = fakeVscode({ root });
+    const sent = [];
+    const a = new EditorActions(f.vs, { send: (o) => { sent.push(o); return true; }, log() {}, insert() {}, prefix: () => prefix });
+    f.st.textDocuments = [f.doc(dirty, "x", { isDirty: true })];
+    f.st.warnAnswer = "Revert";
+    a.fromPage({ t: "revert", call: "c", path });
+    await sleep(5);
+    assert.equal(sent.length, reverted ? 1 : 0, `${root} ${dirty}`);
+    if (!reverted) assert.match(f.st.warnings.at(-1).m, /^other\/b\.ts has unsaved changes in the editor, so it was not reverted/);
+  }
+});
+
+test("the edits of an answer asked for twice at once open once, and none is called missing", async () => {
+  const f = fakeVscode({ root: "/r" });
+  const a = new EditorActions(f.vs, {
+    send: (o) => { setTimeout(() => a.onDiffContent({ call: o.call, path: o.path, before: "b", after: "" }), 2); return true; },
+    log() {}, insert() {}, prefix: () => "",
+  });
+  const list = [{ call: "1", path: "a.ts" }];
+  await Promise.all([a.showAll(list), a.showAll(list)]);
+  assert.equal(f.st.executed.filter(([c]) => c === "vscode.changes").length, 1);
+  assert.deepEqual(f.st.infos, []);
+  await a.showAll(list);
+  assert.equal(f.st.executed.filter(([c]) => c === "vscode.changes").length, 2, "and again later");
+});
+
+test("a line is parsed once for all who read it, and one too large for none", () => {
+  const line = '{"type":"state","session":"s"}';
+  const m = P.parsedLine(line);
+  assert.equal(P.parsedLine(line), m);
+  P.lineRead();
+  assert.notEqual(P.parsedLine(line), m);
+  for (const bad of ["[1]", "null", "{", `{"a":"${"x".repeat(P.MAX_PARSE)}"}`]) assert.equal(P.parsedLine(bad), null);
 });

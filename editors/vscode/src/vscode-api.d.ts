@@ -29,6 +29,8 @@ declare module "vscode" {
     readonly uri: Uri;
     readonly languageId: string;
     readonly isDirty: boolean;
+    readonly lineCount: number;
+    save(): PromiseLike<boolean>;
     getText(range?: Range): string;
   }
   export interface TextEditor {
@@ -50,11 +52,38 @@ declare module "vscode" {
     Information = 2,
     Hint = 3,
   }
-  export interface Diagnostic {
-    readonly range: Range;
-    readonly message: string;
-    readonly severity: DiagnosticSeverity;
-    readonly source?: string;
+  export class Diagnostic {
+    constructor(range: Range, message: string, severity?: DiagnosticSeverity);
+    range: Range;
+    message: string;
+    severity: DiagnosticSeverity;
+    source?: string;
+    code?: string | number | { value: string | number; target: Uri };
+  }
+  export interface DiagnosticCollection extends Disposable {
+    set(uri: Uri, diagnostics: readonly Diagnostic[] | undefined): void;
+    clear(): void;
+  }
+  export class CodeActionKind {
+    static readonly QuickFix: CodeActionKind;
+    readonly value: string;
+  }
+  export class CodeAction {
+    constructor(title: string, kind?: CodeActionKind);
+    title: string;
+    diagnostics?: Diagnostic[];
+    command?: Command;
+  }
+  export interface CodeActionContext {
+    readonly diagnostics: readonly Diagnostic[];
+  }
+  export interface CodeActionProvider {
+    provideCodeActions(document: TextDocument, range: Range, context: CodeActionContext, token: CancellationToken): CodeAction[];
+  }
+  export enum ProgressLocation {
+    SourceControl = 1,
+    Window = 10,
+    Notification = 15,
   }
   export interface WorkspaceFolder {
     readonly uri: Uri;
@@ -72,8 +101,13 @@ declare module "vscode" {
     postMessage(m: unknown): PromiseLike<boolean>;
     onDidReceiveMessage: Event<unknown>;
   }
+  export interface ViewBadge {
+    readonly tooltip: string;
+    readonly value: number;
+  }
   export interface WebviewView {
     description?: string;
+    badge?: ViewBadge;
     readonly webview: Webview;
     readonly visible: boolean;
     onDidDispose: Event<void>;
@@ -179,6 +213,10 @@ declare module "vscode" {
       o?: { placeHolder?: string; title?: string; matchOnDescription?: boolean; matchOnDetail?: boolean },
     ): PromiseLike<T | undefined>;
     function showInputBox(o?: { title?: string; prompt?: string; placeHolder?: string; value?: string }): PromiseLike<string | undefined>;
+    function withProgress<R>(
+      o: { location: ProgressLocation | { viewId: string }; title?: string; cancellable?: boolean },
+      task: (progress: { report(v: { message?: string }): void }, token: CancellationToken) => PromiseLike<R>,
+    ): PromiseLike<R>;
     function showErrorMessage(message: string, ...items: string[]): PromiseLike<string | undefined>;
     function showOpenDialog(o: {
       canSelectFiles?: boolean;
@@ -227,10 +265,13 @@ declare module "vscode" {
   }
   export namespace languages {
     function getDiagnostics(u: Uri): Diagnostic[];
+    function createDiagnosticCollection(name?: string): DiagnosticCollection;
+    function registerCodeActionsProvider(selector: { scheme: string }, p: CodeActionProvider, meta?: { providedCodeActionKinds?: readonly CodeActionKind[] }): Disposable;
     const onDidChangeDiagnostics: Event<{ readonly uris: readonly Uri[] }>;
   }
   export interface CancellationToken {
     readonly isCancellationRequested: boolean;
+    readonly onCancellationRequested: Event<unknown>;
   }
   export class EventEmitter<T> {
     readonly event: Event<T>;

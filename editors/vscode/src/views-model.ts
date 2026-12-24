@@ -4,10 +4,10 @@
 // passed over without being read. A field a driver does not send leaves the model as it was (an older driver says
 // no `project`, so no project is ever asked for here).
 
+import { changePrefix, parsedLine } from "./protocol";
+
 const HEAD = 64;
 const TYPE_RE = /^\{\s*(?:"to_face"\s*:\s*\d{1,9}\s*,\s*)?"type"\s*:\s*"([a-z_]+)"/;
-/** Lines this large are not parsed for a view (a `state` with a very long thread is the page's to read). */
-const MAX_PARSE = 16 * 1024 * 1024;
 
 const WATCHED = new Set(["state", "status", "projects", "sessions", "tools", "servers", "plugins", "hooks", "turn_start", "turn_end", "project_needed", "notice", "session_found", "tool_settings", "legacy_found", "legacy_done"]);
 
@@ -107,7 +107,7 @@ function named(v: unknown): Named | null {
 export const MODES = ["ask", "auto-edit", "plan", "yolo"] as const;
 
 /** The messages that start a model request; none is written to the driver while a project is held. */
-export const REQUEST_TYPES = new Set(["send", "again", "goal_set", "goal_resume", "goal_next", "plan_review", "loop_add"]);
+export const REQUEST_TYPES = new Set(["send", "again", "goal_set", "goal_resume", "goal_next", "plan_review", "loop_add", "review_start"]);
 
 /** Said when a request is not sent for want of a project. */
 export const GATE_TEXT = "Choose an Arena project first. Nothing is asked of Arena's models until this session is in one.";
@@ -141,6 +141,8 @@ export class ViewModel {
   running = false;
   session = "";
   folder = "";
+  /** What a change's path begins with for a file of the open folder (null: the driver does not say). */
+  changePrefix: string | null = null;
 
   /** Forgets what a driver said (it ended; a new one is asked again). */
   reset(): void {
@@ -151,17 +153,13 @@ export class ViewModel {
   apply(line: string): Update {
     const u: Update = { changed: new Set(), ask: new Set() };
     const type = watchedType(line);
-    if (type === null || line.length > MAX_PARSE) return u;
-    let m: Record<string, unknown>;
-    try {
-      m = obj(JSON.parse(line));
-    } catch {
-      return u;
-    }
+    const m = type === null ? null : parsedLine(line);
+    if (type === null || m === null) return u;
     switch (type) {
       case "state":
         this.session = str(m.session, this.session);
         this.folder = str(m.root, this.folder);
+        this.changePrefix = changePrefix(m.change_prefix);
         this.running = m.running === true;
         this.mode = str(m.mode, this.mode);
         this.projectField(m.project, u);
@@ -343,6 +341,9 @@ export function dayGroup(days: number): { id: string; label: string } {
   return { id: "4", label: "Older" };
 }
 
+/** The commands of the editor's side that ask for an answer, a review or a diff (they too answer after a failed start). */
+export const EDITOR_COMMAND_IDS = ["explain", "fix", "reviewChanges", "fixFinding", "dismissFinding", "showChanges"];
+
 /** The extension's commands for the three views (the fallback after a failed start answers each of them too). */
 export const VIEW_COMMAND_IDS = [
   "chooseProject",
@@ -351,6 +352,7 @@ export const VIEW_COMMAND_IDS = [
   "refreshProjects",
   "newSession",
   "resumeSession",
+  "forkSession",
   "searchSessions",
   "refreshSessions",
   "importLegacy",

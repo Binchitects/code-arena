@@ -82,7 +82,22 @@ export function plainWords(state: HostState, text: string): string {
   }
 }
 
-export function barLook(state: HostState, text: string, setting: StatusBarSetting): BarLook {
+/** What the session does while the program is ready: whether it answers, and how much waits for the person. */
+export interface Turn {
+  running: boolean;
+  waiting: number;
+}
+
+export const waitsText = (n: number): string => (n === 1 ? "Code Arena waits for your answer." : `Code Arena waits for ${n} answers of yours.`);
+
+export function barLook(state: HostState, text: string, setting: StatusBarSetting, turn: Turn = { running: false, waiting: 0 }): BarLook {
+  if (state === "ready" && turn.waiting > 0) {
+    // Shown with the default setting too: a question nobody sees holds the answer up.
+    return { visible: setting !== "never", text: "$(bell-dot) Code Arena: needs you", tooltip: `${waitsText(turn.waiting)}\nClick to show the chat.`, command: "codeArena.openChat", tint: "warning" };
+  }
+  if (state === "ready" && turn.running) {
+    return { visible: setting === "always", text: "$(loading~spin) Code Arena", tooltip: "Code Arena is answering.\nClick to show the chat.", command: "codeArena.openChat", tint: null };
+  }
   const visible = setting === "always" || (setting === "problems" && state !== "ready");
   const short = SHORT[state];
   return {

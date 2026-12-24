@@ -90,6 +90,9 @@ function views(m) {
     case "skills": return [{ type: "skills", key: m.key ?? null, groups: [{ id: "yours", title: "Yours", skills: [{ name: "tests", description: "Run the tests.", origin: "~/skills", open: { user: "skills/tests/SKILL.md" } }] }], can_arena: false }];
     case "settings_schema": return [{ type: "settings_schema", key: m.key ?? null, entries: [{ key: "agent.mode", kind: "enum", enum: ["ask", "plan"], min: null, max: null, default: "ask", description: "How tools ask.", section: "Agent", scope: "user", env: null, value: "ask", source: "default", written: {}, in: [], locked: null }], problems: [], unknown: {}, files: {} }];
     case "provider_add": return [{ type: "provider_added", name: m.name, ok: false, error: "The key was refused." }];
+    // What the test says is said as it is (a question that waits, a review as it goes).
+    case "fake_say": return m.lines;
+    case "review_get": return [{ type: "review", run: 0, status: "idle", base: null, focus: null, model: null, default_base: "main", branch: "work", verdict: null, summary: null, open: 0, total: 0, findings: [], error: null, steps: [] }];
     case "fake_turn": return [{ type: m.on ? "turn_start" : "turn_end" }];
     case "mode": permMode = m.mode; return [{ type: "status", mode: permMode, running: false, ...projectField() }];
     case "projects": return [projectsReply()];

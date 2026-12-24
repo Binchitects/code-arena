@@ -7,6 +7,15 @@ and collects no usage data.
 
 This is a **preview**.
 
+**Before you install:** you need the `code-arena` program on the same machine as your folder (one command, below) and a
+model to chat with (a key of your own, or Farzan's Arena). What you ask, and the parts of your files the agent reads for
+it, go to the model you chose. Signed in to an Arena, your chats are kept there too, unless you turn that off
+(`arena.syncChats`). The extension itself sends nothing anywhere.
+
+![A change waits for your answer: the chat's card, a badge on the icon and a word in the status bar](https://raw.githubusercontent.com/Binchitects/code-arena/main/docs/pictures/vscode-question.png)
+
+![A review's finding in the Problems list and under its line](https://raw.githubusercontent.com/Binchitects/code-arena/main/docs/pictures/vscode-review.png)
+
 ## Requirements
 
 - **Install Code Arena on the machine where your folder is, then open this view.** For a folder on this computer that is
@@ -67,6 +76,10 @@ then `Enter`. Pictures can be pasted in the box, dropped on it or chosen with th
 
 Once the program is ready the side bar also has **Projects**, **Sessions** and **Tools** (see below).
 
+When an answer waits for you (a permission, a question), the Code Arena icon has a badge and the status bar says
+**needs you**. With the chat out of sight there is one message too, with a **Show** button. With several folders open the
+session works in the first; the chat's title says which.
+
 If the program cannot start, the view says why and offers the fix: **Copy install command**, **Open terminal**,
 **Open install page**, **Choose program…**, **Check again**, **Restart**, **Show Log**, or **Open Folder**.
 
@@ -81,7 +94,7 @@ with the editor's tree, icons and filter (type in a view to filter it).
   says why. The status bar shows the project (a warning while none is chosen). A session on one of your own providers'
   models needs no project.
 - **Sessions**: this folder's sessions by day, the current one marked. **New Session**, **Resume Session** (click),
-  **Search Sessions…** (the words inside the sessions). A new or resumed session waits for the running answer to end.
+  **Search Sessions…** (the words inside the sessions), **Fork Session** (the branch button: a copy to go on from). A new or resumed session waits for the running answer to end.
   A session cannot be renamed or deleted here: the program has no such request.
 - **Tools**: the permission mode (click to change it; yolo asks first), the built-in tools, MCP servers with their
   state and tools (**Retry Server** for a failed one), other tool groups and plugins (the eye button turns one on or
@@ -99,6 +112,10 @@ All are in the Command Palette under "Code Arena".
 | Focus Chat (`Ctrl+Alt+/`, `Cmd+Alt+/` on macOS) | Shows the chat view. |
 | Add Selection to Chat | Puts the selected code, with its file and lines, in the message box. Also in the editor's context menu. |
 | Add File to Chat | Adds the current file. Also in the editor's and the explorer's context menu. |
+| Explain with Code Arena | Asks what the selected lines do, or the problem at the cursor, or the function around it. In the editor's context menu, and in the lightbulb of a problem. It asks for no change. |
+| Fix with Code Arena | The same places; asks for the problems there to be fixed. The change is asked about as your permission mode says. A file with unsaved text is saved first, if you agree. |
+| Review Changes… | Reviews the uncommitted changes, this branch over its base, or the uncommitted changes for security faults alone. The findings come in the Problems list, and each has **Fix with Code Arena** and **Dismiss this finding** in its lightbulb. Also a button in the Source Control view. |
+| Show Last Answer's Edits | Opens the files the last answer edited in one editor, before and after. A button on the chat view. Files a command changed are not among them. |
 | Choose Project… / New Project… | Puts the session in one of your Arena projects, or makes one. Buttons on the Projects view. |
 | New Session / Search Sessions… | Start a session, or find one by the words in it. Buttons on the Sessions view. |
 | Set Permission Mode… | Ask, auto-edit, plan or yolo. A button on the Tools view. |
@@ -116,7 +133,7 @@ All are in the Command Palette under "Code Arena".
 
 - `codeArena.cliPath`: path to the `code-arena` program. Empty looks on `PATH` and in the install folders (see Install). Machine scope.
 - `codeArena.startOnOpen`: start when the extension loads (default). When off, it starts when the chat view is first shown.
-- `codeArena.statusBar`: when the status bar item shows: `problems` (default: not when everything works), `always`, `never`.
+- `codeArena.statusBar`: when the status bar item shows: `problems` (default: when something is wrong or an answer waits for you), `always`, `never`.
 - `codeArena.registerMcpServers`: offer Farzan's tools (Arena's and Core Intel's, as far as your Code Arena settings and sign-in enable them) to this editor's own agent and to other extensions that use MCP servers (default off; machine scope). **Read this before turning it on:** the agent then receives your Arena key and sends what those tools return to whatever model it uses, which is not the model chosen in Code Arena. The key is held in memory, passed to the editor when a server starts, and never written to settings, state or the log. It needs VS Code 1.101 or later.
 - `codeArena.logDriverOutput`: write the program's own error output to the log, with keys masked (default off; for problem reports).
 

@@ -2,6 +2,7 @@
 // diagnostics, and says them to the driver as `editor_state` / `editor_diagnostics`. Only the selected text (capped)
 // is ever sent of a file's contents. Sends only while ready; resend() says both again.
 import type * as VS from "vscode";
+import { REVIEW_SOURCE } from "./ask-actions";
 import { Clock } from "./host";
 import { MAX_DIAGNOSTICS, MAX_DIAG_MESSAGE, MAX_LIST, MAX_SELECTION_BYTES, capUtf8, relPath } from "./protocol";
 
@@ -61,6 +62,14 @@ export class Tracker {
     this.lastDiag = "";
     this.sendState();
     this.sendDiagnostics();
+  }
+
+  /** Says a change of the editor's state that waits for its moment now: what is asked next leans on it. */
+  flush(): void {
+    if (this.timers.state === null) return;
+    this.clock.clearTimeout(this.timers.state);
+    this.timers.state = null;
+    this.sendState();
   }
 
   dispose(): void {
@@ -160,6 +169,8 @@ export class Tracker {
     if (!a) return;
     const items = this.vs.languages
       .getDiagnostics(a.doc.uri)
+      // The findings of a review are the reviewer's words, not the file's problems: they are not said back as such.
+      .filter((d) => d.source !== REVIEW_SOURCE)
       .map((d) => ({
         line: d.range.start.line + 1,
         col: d.range.start.character + 1,

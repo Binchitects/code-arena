@@ -1,0 +1,268 @@
+// What runs inside the real editor (`run.js` starts it): the commands through the editor's API, and what is on the
+// screen (the workbench and the chat page) over the browser's debugging port. Each check is written down; the first that
+// fails ends its case, as what follows leans on it.
+"use strict";
+const vscode = require("vscode");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const { REAL_CASE, REAL_RESULT, REAL_CDP, REAL_REQUESTS, REAL_PICTURES } = process.env;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(what, f, ms = 30_000) {
+  const t = Date.now();
+  let last;
+  for (;;) {
+    try { last = await f(); if (last) return last; } catch (e) { last = e; }
+    if (Date.now() - t > ms) throw new Error(`no ${what} in ${ms / 1000} s${last instanceof Error ? ` (${last.message})` : ""}`);
+    await sleep(100);
+  }
+}
+
+// ---- the screen ----
+
+const open = new Map();
+/** A connection to one page, with the errors it says. */
+async function connect(t) {
+  if (open.has(t.id)) return open.get(t.id);
+  const ws = new WebSocket(t.webSocketDebuggerUrl);
+  await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error("no connection")); });
+  let n = 0;
+  const waits = new Map();
+  const c = { errors: [], send: (method, params = {}) => new Promise((ok, no) => { waits.set(++n, [ok, no]); ws.send(JSON.stringify({ id: n, method, params })); }) };
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.id) { const [ok, no] = waits.get(m.id); waits.delete(m.id); if (m.error) no(new Error(m.error.message)); else ok(m.result); }
+    else if (m.method === "Runtime.exceptionThrown") c.errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
+    else if (m.method === "Log.entryAdded" && m.params.entry.level === "error") c.errors.push(`${m.params.entry.text} ${m.params.entry.url ?? ""}`);
+  };
+  ws.onclose = () => open.delete(t.id);
+  await c.send("Runtime.enable");
+  await c.send("Log.enable");
+  c.eval = async (code) => {
+    const r = await c.send("Runtime.evaluate", { expression: code, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+    return r.result.value;
+  };
+  open.set(t.id, c);
+  return c;
+}
+const targets = async () => (await fetch(`http://127.0.0.1:${REAL_CDP}/json/list`)).json();
+const workbench = async () => connect((await targets()).find((t) => t.type === "page" && t.url.includes("workbench")));
+/** The chat page: the frame in the webview's own frame that holds our document. */
+const FRAME = 'document.getElementById("active-frame").contentDocument';
+const chat = (ms = 30_000) =>
+  until("chat page", async () => {
+    for (const t of (await targets()).filter((x) => x.url.startsWith("vscode-webview://"))) {
+      const c = await connect(t);
+      if (await c.eval(`!!${FRAME}?.querySelector("textarea, .state-panel")`).catch(() => false)) return c;
+    }
+    return null;
+  });
+const chatText = async () => (await chat()).eval(`${FRAME}.body.innerText`);
+const screen = async () => (await workbench()).eval("document.body.innerText");
+/** Presses the last button of the chat page that says `label`. */
+const press = (label) =>
+  until(`button ${label}`, async () => (await chat()).eval(`(() => { const b = [...${FRAME}.querySelectorAll("button")].filter((x) => x.textContent.trim() === ${JSON.stringify(label)} && !x.disabled).pop(); b?.click(); return !!b; })()`));
+async function picture(name) {
+  const { data } = await (await workbench()).send("Page.captureScreenshot", { format: "png" });
+  fs.writeFileSync(path.join(REAL_PICTURES, `${name}.png`), Buffer.from(data, "base64"));
+}
+/** Asks in the chat's box, as a person types. */
+async function ask(words) {
+  const c = await chat();
+  await c.eval(`(() => { const t = ${FRAME}.querySelector("textarea"); t.focus(); t.value = ${JSON.stringify(words)}; t.dispatchEvent(new Event("input", { bubbles: true })); t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); })()`);
+}
+const requests = () => (fs.existsSync(REAL_REQUESTS) ? fs.readFileSync(REAL_REQUESTS, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+const asked = (re) => requests().filter((m) => { const last = m[m.length - 1]; return last?.role === "user" && re.test(typeof last.content === "string" ? last.content : JSON.stringify(last.content)); });
+
+// ---- the checks ----
+
+const results = [];
+const check = async (name, f) => {
+  try { await f(); results.push({ name, ok: true }); } catch (e) {
+    results.push({ name, ok: false, detail: String(e?.message ?? e).slice(0, 1500) });
+    await picture(`failed-${REAL_CASE}`).catch(() => undefined);
+    results[results.length - 1].detail += await chatText().then((t) => `\n--- the chat page:\n${t.slice(-1200)}`, () => "");
+    throw e;
+  }
+};
+const run = (id, ...a) => vscode.commands.executeCommand(`codeArena.${id}`, ...a);
+const folder = () => vscode.workspace.workspaceFolders[0].uri;
+const file = (...p) => vscode.Uri.joinPath(folder(), ...p);
+const disk = (...p) => fs.readFileSync(file(...p).fsPath, "utf8");
+const show = async (uri, line = 0) => { const at = new vscode.Position(line, 0); return vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { selection: new vscode.Range(at, at), preview: false }); };
+
+const cases = {
+  async folder() {
+    const ext = vscode.extensions.getExtension("binchitects.code-arena");
+    await check("the packaged extension activates, and registers each of its commands", async () => {
+      assert.ok(ext, "it is installed");
+      await run("openChat");
+      await until("activation", () => ext.isActive);
+      const all = new Set(await vscode.commands.getCommands(true));
+      assert.deepEqual(ext.packageJSON.contributes.commands.map((c) => c.command).filter((c) => !all.has(c)), []);
+    });
+    await check("the chat page loads under the editor's rules, and the program gets ready", async () => {
+      const c = await chat();
+      await until("connection", () => c.eval(`!!${FRAME}.querySelector('[aria-label="Connected"], textarea:not([disabled])')`));
+      await until("the Sessions view", async () => /SESSIONS/i.test(await screen()));
+      assert.deepEqual(c.errors, []);
+      const [mine, all] = await until("the views' heights", async () => {
+        const h = await (await workbench()).eval(`[...document.querySelectorAll(".sidebar .pane")].map((p) => p.offsetHeight)`);
+        return h.length === 4 && [h[0], h.reduce((x, y) => x + y)];
+      });
+      assert.ok(mine > all / 2, `the chat has most of the side bar: ${mine} of ${all}`);
+    });
+    await check("a message is answered", async () => {
+      await ask("What is the answer?");
+      await until("answer", async () => /forty-two/.test(await chatText()));
+      assert.deepEqual((await chat()).errors, []);
+    });
+    await check("the chat in the dark, the light and the high contrast theme", async () => {
+      const c = await chat();
+      const seen = new Set();
+      for (const [name, theme] of [["light", "Default Light Modern"], ["contrast", "Default High Contrast"], ["dark", "Default Dark Modern"]]) {
+        await vscode.workspace.getConfiguration("workbench").update("colorTheme", theme, vscode.ConfigurationTarget.Global);
+        await sleep(800);
+        seen.add(await c.eval(`getComputedStyle(${FRAME}.body).getPropertyValue("--vscode-foreground") + getComputedStyle(${FRAME}.body).color`));
+        await picture(`chat-${name}`);
+      }
+      assert.equal(seen.size, 3, "the page takes each theme's colours");
+    });
+    await check("with the chat hidden a question shows in the status bar and as a message, and goes once it is answered", async () => {
+      await show(file("note.txt"));
+      await ask("Change the note.");
+      await vscode.commands.executeCommand("workbench.view.explorer");
+      await until("needs you", async () => /Code Arena: needs you/.test(await screen()));
+      await until("message", async () => /Code Arena asks: .*note\.txt/.test(await screen()));
+      await picture("needs-you");
+      assert.match(disk("note.txt"), /^one/, "nothing is changed before the answer");
+      await run("openChat");
+      await until("badge", async () => (await workbench()).eval(`!![...document.querySelectorAll(".activitybar .badge")].find((b) => b.offsetParent && b.textContent.trim() === "1")`));
+      await sleep(700); // the card has come in
+      await picture("question");
+      await press("Allow");
+      await until("the change on the disk", () => /^uno/.test(disk("note.txt")));
+      await until("the sign gone", async () => !/needs you/.test(await screen()));
+    });
+    await check("in a folder inside a repository a change opens as a diff of the right file, both sides right", async () => {
+      await press("Open in editor");
+      const tab = await until("diff", () => vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputTextDiff && vscode.window.tabGroups.activeTabGroup.activeTab);
+      await sleep(300);
+      assert.equal(tab.input.modified.fsPath, file("note.txt").fsPath);
+      assert.equal((await vscode.workspace.openTextDocument(tab.input.original)).getText(), "one\ntwo\n");
+      assert.equal((await vscode.workspace.openTextDocument(tab.input.modified)).getText(), "uno\ntwo\n");
+      await picture("diff");
+    });
+    await check("the last answer's edits open in one editor", async () => {
+      await run("showChanges");
+      await until("the editor of them", () => /Edits of the last answer/.test(vscode.window.tabGroups.activeTabGroup.activeTab?.label ?? ""));
+      await until("the file in it", async () => /note\.txt/.test(await screen()));
+      await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+    });
+    const confirm = () => until("the dialog's Revert", async () => (await workbench()).eval(`(() => { const b = [...document.querySelectorAll(".monaco-dialog-box .monaco-button")].find((x) => x.textContent.trim() === "Revert"); b?.click(); return !!b; })()`));
+    await check("Revert leaves a file with unsaved text alone, and puts it back once there is none", async () => {
+      const ed = await show(file("note.txt"));
+      await ed.edit((b) => b.insert(new vscode.Position(0, 0), "mine "));
+      await press("Revert");
+      await confirm();
+      await until("the words", async () => /note\.txt has unsaved changes in the editor, so it was not reverted/.test(await screen()));
+      assert.equal(disk("note.txt"), "uno\ntwo\n");
+      await vscode.commands.executeCommand("workbench.action.files.revert");
+      await press("Revert");
+      await confirm();
+      await until("the text before", () => disk("note.txt") === "one\ntwo\n");
+    });
+    const mine = vscode.languages.createDiagnosticCollection("suite");
+    await check("a problem has both quick fixes, and Fix changes the file through the chat", async () => {
+      const uri = file("src", "sum.js");
+      await show(uri, 1);
+      const range = new vscode.Range(1, 2, 1, 15);
+      const d = new vscode.Diagnostic(range, "The result is no sum", vscode.DiagnosticSeverity.Error);
+      d.source = "suite";
+      mine.set(uri, [d]);
+      const acts = await until("quick fixes", async () => {
+        const got = (await vscode.commands.executeCommand("vscode.executeCodeActionProvider", uri, range)).filter((a) => /Code Arena/.test(a.title));
+        return got.length >= 2 && got;
+      });
+      assert.deepEqual(acts.map((a) => a.title), ["Fix with Code Arena", "Explain with Code Arena"]);
+      await sleep(600); // the program is told the problems of the active file too
+      await vscode.commands.executeCommand(acts[0].command.command, ...acts[0].command.arguments);
+      await press("Allow");
+      await until("the fix", () => /a \+ b/.test(disk("src", "sum.js")));
+      const [m] = asked(/^Fix the problems in/);
+      const said = typeof m[m.length - 1].content === "string" ? m[m.length - 1].content : JSON.stringify(m[m.length - 1].content);
+      assert.equal(said.match(/The result is no sum/g).length, 1, `the problem is said once:\n${said}`);
+      assert.equal(said.match(/return a - b/g).length, 1, `the lines are said once:\n${said}`);
+      mine.clear();
+      await until("the end of the answer", async () => (await chat()).eval(`/^Ask Code Arena/.test(${FRAME}.querySelector("textarea").placeholder)`));
+    });
+    await check("Explain asks about the selection, and says to change nothing", async () => {
+      const ed = await show(file("src", "sum.js"));
+      ed.selection = new vscode.Selection(0, 0, 2, 1);
+      await sleep(500);
+      await run("explain");
+      const m = await until("the question", () => asked(/^Explain lines 1 to 3 of src\/sum\.js/)[0]);
+      const said = JSON.stringify(m[m.length - 1].content);
+      assert.match(said, /change no file/);
+      assert.equal(said.match(/return a \+ b/g).length, 1, said);
+      await until("answer", async () => ((await chatText()).match(/forty-two/g) ?? []).length >= 2);
+      assert.doesNotMatch(await screen(), /Queued: /, "it was asked on its own, not into the answer before");
+    });
+    await check("Review Changes puts its finding in the Problems list; Dismiss takes it out", async () => {
+      fs.writeFileSync(file("src", "sum.js").fsPath, "export function sum(a, b) {\n  return a - b;\n}\n");
+      void run("reviewChanges");
+      await until("the choices", async () => /Uncommitted changes[\s\S]*Security review/.test(await screen()));
+      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+      const uri = file("src", "sum.js");
+      const found = () => vscode.languages.getDiagnostics(uri).filter((d) => d.source === "Code Arena review");
+      const [d] = await until("the finding", () => found().length && found(), 60_000);
+      assert.equal(d.range.start.line, 1);
+      assert.match(d.message, /^The sum subtracts/);
+      await until("the words", async () => /1 finding in the changes/.test(await screen()));
+      await show(uri, 1);
+      await vscode.commands.executeCommand("workbench.actions.view.problems");
+      await vscode.commands.executeCommand("notifications.clearAll");
+      await sleep(1200);
+      await picture("review");
+      const acts = (await vscode.commands.executeCommand("vscode.executeCodeActionProvider", uri, d.range)).filter((a) => a.command?.command.startsWith("codeArena."));
+      assert.deepEqual(acts.map((a) => a.title), ["Fix with Code Arena", "Dismiss this finding"]);
+      await vscode.commands.executeCommand(acts[1].command.command, ...acts[1].command.arguments);
+      await until("no finding", () => found().length === 0);
+    });
+    await check("Restart brings the chat back, with no error in the page", async () => {
+      await run("restart");
+      await run("openChat");
+      await until("the empty chat of the new program", async () => /Ask about this project/.test(await chatText()));
+      await sleep(300);
+      await ask("And again?");
+      await until("answer", async () => asked(/^And again/).length === 1);
+      assert.deepEqual((await chat()).errors, []);
+    });
+  },
+  async nofolder() {
+    await check("with no folder the view says to open one", async () => {
+      await vscode.commands.executeCommand("workbench.view.extension.codeArena");
+      await until("the words", async () => /Code Arena works in a folder\. Open one to start\./.test(await screen()));
+      await picture("no-folder");
+    });
+  },
+  async noprogram() {
+    await check("with no program the view says so, and how to install it", async () => {
+      await vscode.commands.executeCommand("workbench.view.extension.codeArena");
+      await until("the words", async () => /Copy install command|cannot be run/.test(await screen()));
+      await picture("no-program");
+    });
+  },
+};
+
+exports.activate = () => {
+  void (async () => {
+    try { await cases[REAL_CASE](); } catch (e) {
+      if (results.every((r) => r.ok)) results.push({ name: "the case", ok: false, detail: String(e?.stack ?? e) });
+    }
+    fs.writeFileSync(`${REAL_RESULT}.part`, JSON.stringify(results));
+    fs.renameSync(`${REAL_RESULT}.part`, REAL_RESULT);
+  })();
+};
