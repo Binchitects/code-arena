@@ -49,7 +49,8 @@
 //!
 //! - A name carries its area's prefix (`git_`, `lsp_`, `dap_`, `task_`, `nb_`, `ext_`, `session_`, `memory_`,
 //!   `skill_`, ...). The driver's own replies are taken ([`TAKEN`]): no request may be named as one of them.
-//! - Messages only gain fields. Replies go to every face, so each carries the key it answers.
+//! - Messages only gain fields. Replies go to every face, so each carries the key it answers. One that is a single
+//!   face's goes to it alone: `send_to(&sh.out, asked_by(m), reply)`.
 //! - A name that begins with `_` is the driver's own: an area's background work posts it ([`Shared::post`]) to
 //!   have its `idle` handler called with the session, between turns. From a face such a name is dropped.
 //! - [`say`] is a `notice` in the thread; what a command written for the terminal says is collected with
@@ -203,6 +204,24 @@ pub fn say(out: &broadcast::Sender<String>, text: &str) {
 /// A message's name.
 pub fn kind(m: &Value) -> &str {
     m["type"].as_str().unwrap_or("")
+}
+
+/// The key a message carries its face's number under. A face cannot write it: the driver's is put over it.
+const FACE: &str = "_face";
+
+/// A face's message as the areas read it: which face sent it, told by the driver ([`asked_by`]). It stays on a
+/// message that waits for the turn's end.
+pub fn stamped(mut m: Value, face: u64) -> Value {
+    if let Some(o) = m.as_object_mut() {
+        o.insert(FACE.into(), json!(face));
+    }
+    m
+}
+
+/// The face that sent a message, to answer it alone ([`send_to`]); none: the driver's own.
+#[allow(dead_code)] // For the areas that answer one face (`ide_look`, `ide_pets`, `ide_helper`).
+pub fn asked_by(m: &Value) -> Option<u64> {
+    m[FACE].as_u64()
 }
 
 /// What a message is told apart by, copied into what answers it without the session (`deferred`, `refused`).
@@ -412,6 +431,11 @@ pub struct Shared {
     pub models: Arc<Vec<String>>,
     /// How Arena's usage log knows where the session's requests count (`chat:<id>`, `project:<id>`).
     pub tags: Arc<Vec<String>>,
+    /// The hooks that run around what the person asks and what the agent does (a request made beside the session
+    /// runs them too, or is not made).
+    pub hooks: Arc<ca_agent::hooks::Hooks>,
+    /// Hides the secrets in what goes to a model, as the session does.
+    pub secrets: Arc<ca_tools::secrets::Secrets>,
     pub was: Was,
 }
 
@@ -479,6 +503,8 @@ impl Shared {
             ca: app.connection.ca.clone(),
             models: Arc::new(drv.models.clone()),
             tags: Arc::new(p.agent.tags.clone()),
+            hooks: p.agent.hooks.clone(),
+            secrets: p.agent.ctx.secrets.clone(),
             was: Was {
                 model: p.agent.model.clone(),
                 mode: p.agent.policy.mode().name().to_string(),
@@ -931,6 +957,24 @@ mod tests {
         // The mode is no message to wait: it is in force from the running turn's next call.
         assert!(meanwhile(&json!({"type": "mode", "mode": "plan"}), &mut later, &out));
         assert_eq!(later.len(), 1);
+    }
+
+    #[test]
+    fn a_message_says_which_face_sent_it_whatever_it_wrote_there_itself_also_after_it_waited() {
+        assert_eq!(asked_by(&stamped(json!({"type": "scene_ask"}), 7)), Some(7));
+        for forged in [json!(1), json!("1"), json!(null), json!({"a": 1})] {
+            let m = stamped(json!({"type": "model", "model": "a", "_face": forged}), 7);
+            assert_eq!(asked_by(&m), Some(7), "{m}");
+        }
+        // What is no message is left as it is.
+        assert_eq!(stamped(json!([1]), 7), json!([1]));
+        assert_eq!(asked_by(&json!({"type": "_mine"})), None, "the driver's own");
+        // Kept for the turn's end, and no other face is told whose it was.
+        let (out, mut rx) = broadcast::channel(8);
+        let mut later = Later::default();
+        assert!(defer(&stamped(json!({"type": "model", "model": "a"}), 7), &mut later, &out, false));
+        assert_eq!(got(&mut rx), [json!({"type": "deferred", "of": "model"})]);
+        assert_eq!(later.next().as_ref().and_then(asked_by), Some(7));
     }
 
     #[test]
