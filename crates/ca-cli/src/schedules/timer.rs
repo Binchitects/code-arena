@@ -107,13 +107,22 @@ pub struct Timer<'a> {
     os: Os,
     home: Option<&'a Path>,
     ask: Ask<'a>,
+    /// The person as Windows names them (`DOMAIN\NAME`); empty where that is not known.
+    who: String,
     /// How long is waited before launchd is asked again.
     pause: std::time::Duration,
 }
 
 impl<'a> Timer<'a> {
     pub fn here(home: Option<&'a Path>) -> Timer<'a> {
-        Timer { os: Os::here(), home, ask: &really, pause: std::time::Duration::from_millis(500) }
+        // From the variables, which are whole: what `whoami` prints is in the console's own code page, and a name with
+        // letters it does not have would be another's.
+        let var = |v: &str| std::env::var(v).ok().filter(|v| !v.is_empty());
+        let who = match (var("USERDOMAIN"), var("USERNAME")) {
+            (Some(domain), Some(name)) => format!("{domain}\\{name}"),
+            _ => String::new(),
+        };
+        Timer { os: Os::here(), home, ask: &really, who, pause: std::time::Duration::from_millis(500) }
     }
 
     fn home(&self) -> anyhow::Result<&'a Path> {
@@ -145,11 +154,11 @@ impl<'a> Timer<'a> {
                     return State::Absent;
                 }
                 // "\NAME","NEXT","STATUS", in the system's own language: a task that will not run has no date in NEXT.
-                let next = a.out.lines().next().and_then(|l| l.split("\",\"").nth(1)).unwrap_or_default();
-                if next.chars().any(|c| c.is_ascii_digit()) {
-                    State::Active(Some(next.to_string()))
-                } else {
-                    State::Idle("Task Scheduler has it switched off".into())
+                // A line for each of its triggers: the one for the login has none either.
+                let mut next = a.out.lines().filter_map(|l| l.split("\",\"").nth(1));
+                match next.find(|n| n.chars().any(|c| c.is_ascii_digit())) {
+                    Some(next) => State::Active(Some(next.to_string())),
+                    None => State::Idle("Task Scheduler has it switched off".into()),
                 }
             }
         }
@@ -272,12 +281,12 @@ impl<'a> Timer<'a> {
     }
 
     fn install_windows(&self, exe: &str, asked: Asked) -> anyhow::Result<(String, i32)> {
-        let who = (self.ask)("whoami", &[]).out;
-        let bytes: Vec<u8> =
-            std::iter::once(0xFEFF).chain(task(exe, &who).encode_utf16()).flat_map(u16::to_le_bytes).collect();
+        let bytes = |who: &str| -> Vec<u8> {
+            std::iter::once(0xFEFF).chain(task(exe, who).encode_utf16()).flat_map(u16::to_le_bytes).collect()
+        };
         if asked.files_only {
             let file = self.home()?.join("code-arena-schedules.xml");
-            std::fs::write(&file, bytes)?;
+            std::fs::write(&file, bytes(&self.who))?;
             let path = file.display();
             return Ok((
                 format!(
@@ -291,14 +300,19 @@ impl<'a> Timer<'a> {
         let dir = std::env::temp_dir().join(format!("code-arena-timer-{}-{at}", std::process::id()));
         std::fs::create_dir(&dir)?;
         let file = dir.join("task.xml");
-        let written = std::fs::write(&file, bytes);
-        let a = match &written {
-            Ok(()) => (self.ask)("schtasks", &["/Create", "/F", "/TN", TASK, "/XML", &file.display().to_string()]),
-            Err(_) => Answer::default(),
+        let make = |who: &str| -> std::io::Result<Answer> {
+            std::fs::write(&file, bytes(who))?;
+            Ok((self.ask)("schtasks", &["/Create", "/F", "/TN", TASK, "/XML", &file.display().to_string()]))
         };
+        let mut made = make(&self.who);
+        // Where the person may not have a task at their login, or their name is not known there: without that trigger.
+        // A look missed while they were logged out is made up all the same.
+        if !self.who.is_empty() && made.as_ref().is_ok_and(|a| !a.ok) {
+            made = make("");
+        }
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir(&dir);
-        written?;
+        let a = made?;
         let by_hand = "code-arena schedule install --files-only (it writes the task's file and says the command)";
         if !a.ok {
             return Ok((format!("Not active: {}\nTo set it up yourself: {by_hand}", a.err), 1));
@@ -464,8 +478,9 @@ fn next_of(line: &str) -> Option<String> {
 const TIMER: &str = "[Unit]\nDescription=Code Arena's schedules, every 5 minutes\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=5min\n\n[Install]\nWantedBy=timers.target\n";
 
 fn service(exe: &str) -> String {
-    // A path is written as systemd reads it back: quoted, its own signs doubled.
-    let exe = exe.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%").replace('$', "$$");
+    // A path is written as systemd reads it back: quoted, its own signs doubled. Not `$`: in the program's place (unlike
+    // in its arguments) it stands for itself.
+    let exe = exe.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%");
     format!(
         "[Unit]\nDescription=Code Arena's schedules: those due now\n\n[Service]\nType=oneshot\nExecStart=\"{exe}\" schedule due\n"
     )
@@ -536,7 +551,7 @@ mod tests {
     }
 
     fn timer<'a>(os: Os, home: &'a Path, ask: Ask<'a>) -> Timer<'a> {
-        Timer { os, home: Some(home), ask, pause: std::time::Duration::ZERO }
+        Timer { os, home: Some(home), ask, who: "pc\\sam".into(), pause: std::time::Duration::ZERO }
     }
 
     fn good_linux(line: &str, _: usize) -> Answer {
@@ -561,14 +576,14 @@ mod tests {
         assert!(t.words().is_some_and(|w| w.starts_with("No system timer is installed")));
         // To look, and to say what is missing, starts nothing.
         assert!(!sys.was_asked("enable") && !sys.was_asked("daemon-reload"));
-        let (said, code) = t.install(Path::new("/opt/a %b/code-arena"), Asked::default()).expect("installed");
+        let (said, code) = t.install(Path::new("/opt/a %b/$c/code-arena"), Asked::default()).expect("installed");
         assert_eq!(code, 0, "{said}");
         assert!(said.contains("Active. Next look: Thu 2026-12-24 11:13:00\n") && said.contains("--at-boot"), "{said}");
         assert!(sys.was_asked("systemctl --user enable --now code-arena-schedules.timer"));
         assert!(!sys.was_asked("enable-linger"), "never unasked");
         let units = units(home.path());
         let service = std::fs::read_to_string(units.join(SERVICE)).expect("service");
-        assert!(service.contains("ExecStart=\"/opt/a %%b/code-arena\" schedule due"), "{service}");
+        assert!(service.contains("ExecStart=\"/opt/a %%b/$c/code-arena\" schedule due"), "{service}");
         assert!(t.words().is_some_and(|w| w.contains("once you have logged in")));
         assert!(t.found().contains("active, next look Thu"));
         let (said, code) = t.uninstall().expect("taken away");
@@ -639,7 +654,7 @@ mod tests {
             let ask = |p: &str, a: &[&str]| sys.ask(p, a);
             let (said, code) = timer(os, home.path(), &ask).install(Path::new("/b"), asked).expect("said");
             assert!(code == 0 && said.contains("Nothing was started. Start it: "), "{said}");
-            assert!(sys.asked.borrow().iter().all(|l| l.starts_with("id") || l.starts_with("whoami")), "{os:?}");
+            assert!(sys.asked.borrow().iter().all(|l| l.starts_with("id")), "{os:?}");
         }
     }
 
@@ -688,7 +703,6 @@ mod tests {
         let home = tempfile::tempdir().expect("home");
         let there = std::cell::Cell::new(false);
         let sys = Fake::new(|l: &str, _| match l {
-            "whoami " => yes("pc\\sam"),
             l if l.starts_with("schtasks /Create") => {
                 let file = l.split("/XML ").nth(1).expect("a file");
                 assert_eq!(std::fs::read(file).expect("written")[..2], [0xFF, 0xFE], "UTF-16, as it says it is");
@@ -699,7 +713,9 @@ mod tests {
                 there.set(false);
                 yes("")
             }
-            _ if there.get() => yes("\"\\Code Arena schedules\",\"12/24/2026 11:13:00 AM\",\"Ready\""),
+            _ if there.get() => yes(
+                "\"\\Code Arena schedules\",\"N/A\",\"Ready\"\n\"\\Code Arena schedules\",\"12/24/2026 11:13:00 AM\",\"Ready\"",
+            ),
             _ => no("ERROR: The system cannot find the file specified."),
         });
         let ask = |p: &str, a: &[&str]| sys.ask(p, a);
@@ -708,6 +724,32 @@ mod tests {
         assert!(code == 0 && said.contains("Active. Next look: 12/24/2026 11:13:00 AM"), "{said}");
         assert_eq!(t.uninstall().expect("gone").1, 0);
         assert_eq!(t.state(), State::Absent);
+    }
+
+    #[test]
+    fn where_windows_refuses_a_task_at_the_login_it_is_set_up_without() {
+        let home = tempfile::tempdir().expect("home");
+        let sys = Fake::new(|l: &str, _| {
+            let Some(file) = l.strip_prefix("schtasks /Create").and_then(|l| l.split("/XML ").nth(1)) else {
+                return yes("\"\\Code Arena schedules\",\"24.12.2026 11:13:00\",\"Bereit\"");
+            };
+            let units: Vec<u16> = std::fs::read(file)
+                .expect("written")
+                .chunks(2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .collect();
+            if String::from_utf16_lossy(&units).contains("LogonTrigger") { no("ERROR: Access is denied.") } else { yes("") }
+        });
+        let ask = |p: &str, a: &[&str]| sys.ask(p, a);
+        let t = timer(Os::Windows, home.path(), &ask);
+        let (said, code) = t.install(Path::new("C:\\code-arena.exe"), Asked::default()).expect("said");
+        assert!(code == 0 && said.contains("Active. Next look: 24.12.2026 11:13:00"), "{said}");
+        // One refused both times is said, in the system's words.
+        let sys = Fake::new(|_: &str, _| no("ERROR: Access is denied."));
+        let ask = |p: &str, a: &[&str]| sys.ask(p, a);
+        let t = timer(Os::Windows, home.path(), &ask);
+        let (said, code) = t.install(Path::new("C:\\code-arena.exe"), Asked::default()).expect("said");
+        assert!(code == 1 && said.contains("Not active: ERROR: Access is denied."), "{said}");
     }
 
     #[test]

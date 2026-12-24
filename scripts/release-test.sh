@@ -84,29 +84,33 @@ listed=$(printf '%s\n' $FILES | grep -E -- '-(linux|osx|win)-' | sed "s/^code-ar
 check "the build matrix makes the archives of the list" is "$matrix" "$listed"
 
 # ---- the draft made public ----
-# A gh whose release is a folder: assets/, and the files "draft" and "latest" for what it is.
+# A gh whose release is a folder: assets/, and the files "draft", "pre" and "latest" for what it is. GH_DOWN: what
+# GitHub does not answer.
 mkdir -p "$work/bin"
 cat >"$work/bin/gh" <<'GH'
 #!/bin/sh
 set -eu
 r=$GH_FAKE
 echo "$*" >>"$r.log"
+if [ "$1 $2" = "${GH_DOWN:-none}" ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi
 case "$1 $2" in
   "release view")
-    [ -d "$r" ] || exit 1
+    [ -d "$r" ] || { echo "release not found" >&2; exit 1; }
     case "$*" in
-      *isDraft*) if [ -e "$r/draft" ]; then cat "$r/draft"; else echo false; fi ;;
+      *isDraft*) echo "$(cat "$r/draft") $(cat "$r/pre")" ;;
       *assets*) ls "$r/assets" | grep -vxF "${GH_LOSES:-none}" ;;
     esac ;;
   "release create")
     mkdir -p "$r/assets"
-    case "$*" in *--draft*) echo true >"$r/draft" ;; esac ;;
+    echo false >"$r/pre"
+    case "$*" in *--draft*) echo true >"$r/draft" ;; *) echo false >"$r/draft" ;; esac ;;
   "release upload")
     shift 3
     for f in "$@"; do [ "$f" = --clobber ] || cp "$f" "$r/assets/"; done ;;
   "release list") printf '%s\n' ${GH_TAGS:-v1.0.0} ;;
   "release edit")
     echo false >"$r/draft"
+    echo false >"$r/pre"
     case "$*" in *--latest=true*) : >"$r/latest" ;; esac ;;
   *) echo "gh $*?" >&2; exit 9 ;;
 esac
@@ -148,6 +152,27 @@ export GH_TAGS
 check "one completed after a newer one was published is public" publish
 check "no draft any more" grep -q false "$GH_FAKE/draft"
 check "but not the latest" fails test -e "$GH_FAKE/latest"
+unset GH_TAGS
+
+# What GitHub does not answer is no answer: neither "there is none" nor "none is newer".
+: >"$GH_FAKE.log"
+GH_DOWN="release view"
+export GH_DOWN
+check "a release that cannot be looked at stops it" fails publish
+check "and no second one is made" fails grep -q "release create" "$GH_FAKE.log"
+GH_FAKE=$work/release-3
+GH_DOWN="release list"
+check "nor is one made public while the others cannot be listed" fails publish
+check "it stays a draft" grep -q true "$GH_FAKE/draft"
+unset GH_DOWN
+check "the next try makes it public" publish
+check "as the latest" test -e "$GH_FAKE/latest"
+
+# The owner gave people what there was, as a pre-release; the files came later, and that try ended after the upload.
+rm "$GH_FAKE/latest"
+echo true >"$GH_FAKE/pre"
+check "a whole pre-release is made the ordinary release" publish
+check "and the latest" test -e "$GH_FAKE/latest"
 
 # ---- one more try ----
 again() { printf "$2" | sh "$here/release-retry.sh" "$1"; }

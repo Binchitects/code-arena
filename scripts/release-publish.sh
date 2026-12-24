@@ -18,12 +18,22 @@ version=${tag#v}
 
 names() { gh release view "$tag" --json assets -q '.assets[] | select(.state == "uploaded") | .name'; }
 
-if draft=$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null); then
-  if [ "$draft" = false ] && names | sh "$here/release-complete.sh" "$version" - >/dev/null 2>&1; then
-    echo "$tag is public with all its files: nothing is changed."
-    exit 0
-  fi
+# "false false" for one that is public as an ordinary release. A pre-release was made public while it was not whole.
+if stands=$(gh release view "$tag" --json isDraft,isPrerelease -q '"\(.isDraft) \(.isPrerelease)"' 2>&1); then
+  case $stands in
+    *"false false")
+      if names | sh "$here/release-complete.sh" "$version" - >/dev/null 2>&1; then
+        echo "$tag is public with all its files: nothing is changed."
+        exit 0
+      fi
+      ;;
+  esac
 else
+  # Only where GitHub says that there is none: it takes a second draft of one tag without a word.
+  case $stands in
+    *"release not found"*) ;;
+    *) echo "$stands" >&2; exit 1 ;;
+  esac
   gh release create "$tag" --draft --title "Code Arena $version" --notes-file "$notes" --verify-tag
 fi
 
@@ -41,11 +51,10 @@ lacks=$(names | sh "$here/release-complete.sh" "$version" -) || {
   exit 1
 }
 
-# One that was completed late must not become the latest over a newer one that is public by then.
-newest=$({
-  gh release list --limit 1000 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName'
-  echo "$tag"
-} | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+# One that was completed late must not become the latest over a newer one that is public by then. A list that cannot be
+# had ends this here, the release still a draft: the next try makes it public.
+public=$(gh release list --limit 1000 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName')
+newest=$(printf '%s\n' "$public" "$tag" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
 latest=false
 [ "$newest" != "$tag" ] || latest=true
 gh release edit "$tag" --draft=false --prerelease=false "--latest=$latest"

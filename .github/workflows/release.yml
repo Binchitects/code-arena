@@ -75,6 +75,8 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
           if-no-files-found: error
+          # As below: a run made again whole would be refused the name.
+          overwrite: true
 
   # The VS Code extension: ONE universal package, code-arena-vscode-VERSION.vsix, with no program inside (it is a view
   # over the code-arena installed on the machine where the folder is), so it needs no build of the program and no other
@@ -111,6 +113,7 @@ jobs:
           name: vsix-universal
           path: vsix/*.vsix
           if-no-files-found: error
+          overwrite: true
 
   # The Linux packages and the package managers' manifests, made from the archives the build jobs made: no compiling.
   # .deb (amd64, arm64) and .rpm (x86_64, aarch64) from the static Linux archives, and the manifests for winget,
