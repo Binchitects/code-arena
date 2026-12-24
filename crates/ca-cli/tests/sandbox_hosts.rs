@@ -84,7 +84,7 @@ fn folder() -> (tempfile::TempDir, PathBuf) {
 
 /// Each way tried, a line each: its name, and `got` with what came of it or `no` with why not.
 const TRIES: &str = r#"
-import ctypes, os, socket, sys, urllib.request
+import ctypes, os, socket, stat, sys, urllib.request
 good, other, udp, sock, abstract = sys.argv[1:6]
 libc = ctypes.CDLL(None, use_errno=True)
 def tell(name, f):
@@ -147,7 +147,17 @@ print('held', sockets())
 print('seccomp', sorted({l.split()[1] for p in os.listdir('/proc') if p.isdigit() for l in open(f'/proc/{p}/status') if l.startswith('Seccomp:')}))
 print('processes', len([p for p in os.listdir('/proc') if p.isdigit()]))
 print('net', os.readlink('/proc/self/ns/net'), os.readlink('/proc/1/ns/net'))
-print('run', sorted(os.listdir('/run')))
+def beside():
+    # All of /run but the way to the proxy and what is read there: a service's socket that is covered is /dev/null.
+    found = []
+    for folder, inner, names in os.walk('/run'):
+        if folder == '/run':
+            inner[:] = [d for d in inner if d not in ('code-arena', 'current-system', 'opengl-driver', 'media')]
+        for path in (os.path.join(folder, n) for n in names):
+            of = os.lstat(path)
+            if not (stat.S_ISCHR(of.st_mode) and of.st_rdev == os.makedev(1, 3)): found.append(path)
+    return found
+print('run', 'code-arena' in os.listdir('/run'), beside())
 "#;
 
 #[test]
@@ -215,7 +225,8 @@ fn every_known_way_round_the_list_leads_nowhere() {
     let own = std::fs::read_link("/proc/self/ns/net").expect("ours").display().to_string();
     assert!(!net.contains(&own), "{net}");
     assert_eq!(net.split(' ').nth(1), net.split(' ').nth(2), "{net}");
-    assert_eq!(line("run"), "run ['code-arena']", "{text}");
+    // A machine with a container engine or a runtime folder has their names there too, with nothing behind them.
+    assert_eq!(line("run"), "run True []", "{text}");
     // Bubblewrap's own, the relay and Python.
     assert!(line("processes").split(' ').nth(1).and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n <= 4), "{text}");
     assert!(udp.recv_from(&mut [0u8; 8]).is_err(), "nothing came by UDP");

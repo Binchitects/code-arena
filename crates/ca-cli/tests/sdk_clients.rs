@@ -28,7 +28,11 @@ impl Respond for Model {
             json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {
                 "name": "read_file", "arguments": "{\"path\":\"a.txt\"}"}}]}, "finish_reason": "tool_calls"}]})
         } else {
-            let turns = body["messages"].as_array().map_or(0, |m| m.iter().filter(|m| m["role"] == "user").count());
+            // The person's messages: where a browser is installed, a note of the program's own is among them.
+            let persons = |m: &&Value| {
+                m["role"] == "user" && !m["content"].as_str().is_some_and(|c| c.starts_with("(Code Arena:"))
+            };
+            let turns = body["messages"].as_array().map_or(0, |m| m.iter().filter(persons).count());
             json!({"choices": [{"delta": {"content": format!("Turn {turns}.")}, "finish_reason": "stop"}]})
         };
         ResponseTemplate::new(200)
