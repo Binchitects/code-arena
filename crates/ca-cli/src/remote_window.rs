@@ -9,7 +9,8 @@
 //!   the person) or `error{error}`. `remote_install{host}` uploads it (`uploading`, then `ready` or `error`).
 //! - `remote_folders{host, path, key}` → `remote_folders{host, …}` as `folders` answers: the host's folders, read by
 //!   a `code-arena ide --stdio --folders` there, kept while the picker is open.
-//! - `remote_open{host, folder}`: a new window on that folder of the host (`remote_open{host, folder, error?}`).
+//! - `remote_open{host, folder, session?}`: a new window on that folder of the host, with that session
+//!   (`remote_open{host, folder, error?}`).
 //!
 //! In a window on a host, also:
 //! - `remote_link{host, state, folder?, error?, retry_in?}` is said to it: `connecting`, `up`, `lost` (it is
@@ -49,6 +50,9 @@
 //!   it again changes nothing). A window that leaves without its host answering a `quit` written to it (no `bye`:
 //!   the link dropped unheard, or was down) keeps hot exit's lines here, by host and folder, for the next link on
 //!   that folder.
+//! - Its session's key is kept on this computer too (`left`), for a window that is no more: a window on the same host
+//!   is told of those that may go on still, `remote_left{host, items: [{folder, session}]}`, and one opened with such a
+//!   session (`--resume`) takes it up as it is.
 //! - `remote_forward{url}`: a link to the host's localhost opened here through `ssh -L` (`remote_forward{url,
 //!   local, error?}`).
 //! - What would act on the host's desktop, or read a path of this computer there, is done here: `attach{from}` is
@@ -76,6 +80,7 @@ use tokio::sync::{Notify, broadcast, mpsc};
 use crate::remote::{Failed, Ssh, Target, Why};
 use crate::remote_face::{PROTOCOL, begins_as, check, hello, is_hello};
 
+mod left;
 mod stops;
 
 /// A message to or from the window: its face's number and the message.
@@ -287,6 +292,7 @@ fn hosts(ctx: &Arc<Ctx>, to_ui: &broadcast::Sender<String>, m: &Value, this: Opt
         }
         "remote_open" => {
             let folder = m["folder"].as_str().unwrap_or("").to_string();
+            let session = m["session"].as_str().filter(|s| !s.is_empty()).map(|s| format!("--resume={s}"));
             let reply = match Target::parse(&typed) {
                 Ok(t) => {
                     if let Ok(mut p) = ctx.pickers.lock() {
@@ -295,6 +301,7 @@ fn hosts(ctx: &Arc<Ctx>, to_ui: &broadcast::Sender<String>, m: &Value, this: Opt
                     remember(&ctx.data, &t.label());
                     match std::process::Command::new(&ctx.program)
                         .args(["ide", "--ssh", &t.label(), "-C", &folder])
+                        .args(session)
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
@@ -642,6 +649,8 @@ pub struct Link {
     quitting: AtomicBool,
     /// What this window knows of the session it may take up again (see [`Left`]).
     left: Mutex<Left>,
+    /// The same, kept for a window after this one.
+    kept: Mutex<left::Mine>,
     /// The window closed while the link was down, and the session goes on: no link is made to end it.
     lets_go: AtomicBool,
     /// The link made now is one nobody asked for: the one before dropped.
@@ -814,6 +823,11 @@ pub fn remote(
     to_ui: broadcast::Sender<String>,
     guards: Guards,
 ) -> (mpsc::UnboundedSender<Msg>, Arc<Link>, tokio::task::JoinHandle<()>) {
+    // The session may go on since a window before this one: it is shown the key that one was given.
+    let before = resume
+        .as_ref()
+        .filter(|_| !start.fork)
+        .and_then(|s| left::on(&ctx.data, &target.label()).into_iter().find(|k| k.session == *s));
     let link = Arc::new(Link {
         target,
         program: Mutex::new(None),
@@ -830,7 +844,8 @@ pub fn remote(
         bye_heard: AtomicBool::new(false),
         running: AtomicBool::new(false),
         quitting: AtomicBool::new(false),
-        left: Mutex::default(),
+        left: Mutex::new(Left { key: before.map(|k| k.key), ..Left::default() }),
+        kept: Mutex::default(),
         lets_go: AtomicBool::new(false),
         by_itself: AtomicBool::new(false),
         data: ctx.data.clone(),
@@ -1407,6 +1422,7 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
                 if let Some(d) = lock(&link.left).dropped.as_mut() {
                     d.works = false;
                 }
+                lock(&link.kept).done(&link.data);
                 return Err(Down::Wait(e));
             }
             Err(Ended::Gone) => {
@@ -1445,7 +1461,17 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
         return Ok(());
     }
     link.tell(to_ui, "up", json!({}));
-    if !first {
+    if first {
+        // What a window before this one left on the host, but for the session this one was opened with.
+        let items: Vec<Value> = left::on(&link.data, &t.label())
+            .into_iter()
+            .filter(|k| Some(&k.session) != session.as_ref())
+            .map(|k| json!({"folder": k.folder, "session": k.session}))
+            .collect();
+        if !items.is_empty() {
+            say(to_ui, json!({"type": "remote_left", "host": t.label(), "items": items}));
+        }
+    } else {
         // A new driver: the window takes it up as one it fell behind on (its state, its terminals and its language
         // servers asked for again), now that what it says reaches the new one.
         say(to_ui, json!({"type": "behind"}));
@@ -1484,7 +1510,7 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
             // close an in-process window; this one keeps its place, and is connected again once the session ends.
             Ok(Some(l)) if begins_as(&l, "stop_asked") => {}
             // Its driver says it is there: the window has nothing to do with it.
-            Ok(Some(l)) if begins_as(&l, "alive") => {}
+            Ok(Some(l)) if begins_as(&l, "alive") => keep_key(link),
             // The driver would not take the session up (its driver before did not end): the person asks again.
             Ok(Some(l)) if begins_as(&l, "remote_refused") => {
                 refused = serde_json::from_str::<Value>(&l).ok().and_then(|v| v["error"].as_str().map(str::to_string));
@@ -1520,6 +1546,7 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
     let over = refused.is_some() || link.bye_heard.load(Ordering::SeqCst);
     if over {
         *lock(&link.left) = Left::default();
+        lock(&link.kept).done(&link.data);
     }
     if !left_going(link) {
         let of = t.label();
@@ -1793,6 +1820,7 @@ fn follow(link: &Link, line: &str) {
                 st.carry_plan = false;
             }
         }
+        keep_key(link);
     } else if begins_as(line, "user")
         || begins_as(line, "queued")
         || begins_as(line, "refused")
@@ -1971,7 +1999,25 @@ fn stop_later(link: &Link, end: bool) -> bool {
     }
     left.stop = Some(Stop { at, end: end || left.stop.is_some_and(|s| s.end) });
     keep_stop(link, &left);
+    if end {
+        lock(&link.kept).done(&link.data);
+    }
     true
+}
+
+/// The key of the session this window has kept on this computer ([`left`]), once both are known; or not any more.
+fn keep_key(link: &Link) {
+    let (key, minutes) = {
+        let left = lock(&link.left);
+        (left.key.clone(), i64::try_from(left.keeps_min).unwrap_or(0))
+    };
+    let (Some(key), Some(session)) = (key, lock(&link.session).clone()) else {
+        lock(&link.kept).done(&link.data);
+        return;
+    };
+    let (host, folder) = (link.target.label(), lock(&link.folder).clone());
+    let until = stops::now() + (minutes + 1) * 60_000;
+    lock(&link.kept).keep(&link.data, left::Kept { host, folder, session, key, until });
 }
 
 fn keep_stop(link: &Link, left: &Left) {
@@ -2240,6 +2286,8 @@ async fn gone(link: &Arc<Link>, send: &mpsc::UnboundedSender<Msg>, task: tokio::
             stops::bring(&link.exe, &link.data, lock(&link.session).as_deref().unwrap_or(""));
         }
     }
+    // A session left to go on is for another window to take up from now on.
+    *lock(&link.kept) = left::Mine::default();
     let forwards: Vec<Forward> = lock(&link.forwards).drain().map(|(_, f)| f).collect();
     for f in forwards {
         if let Some((_, mut child)) = f.lock().await.take() {
@@ -3032,6 +3080,8 @@ done
         rx: broadcast::Receiver<String>,
         link: Arc<Link>,
         task: tokio::task::JoinHandle<()>,
+        /// What it was told until its session was shown.
+        told: Vec<Value>,
     }
 
     impl Window {
@@ -3064,7 +3114,7 @@ done
                 told.push(until(&mut rx, |_| true).await);
             }
             assert!(told.iter().any(link_is("up")), "{told:?}");
-            let w = Window { h, data, send, rx, link, task };
+            let w = Window { h, data, send, rx, link, task, told };
             w.say(json!({"type": "term_open", "id": 3, "cols": 80, "rows": 24}));
             w
         }
@@ -3174,6 +3224,49 @@ done
         w.up();
         waited(&w.h, "hellos", "k-2");
         w.leave().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_whose_window_crashed_is_offered_to_the_next_on_its_host_and_taken_up_with_its_key() {
+        let w = Window::new().await;
+        // It crashed: nothing more is done, and the system lets go what it held.
+        w.task.abort();
+        *lock(&w.link.kept) = left::Mine::default();
+        let (h, data) = (w.h, w.data);
+        assert_eq!(left::on(&data, "dev@box").len(), 1);
+        // Another window on the host is told of it, and takes nothing up.
+        says(&h, 2, json!({"key": "k-2"}), json!({"session": "s2"}));
+        let other = Window::on(h, None, |_| {}).await;
+        let offered = kinds(&other.told, "remote_left");
+        assert_eq!(offered.len(), 1, "{:?}", other.told);
+        let items = json!([{"folder": "/work/app", "session": "s1"}]);
+        assert_eq!((&offered[0]["host"], &offered[0]["items"]), (&json!("dev@box"), &items));
+        assert_eq!(read(&other.h, "hellos").matches("attach").count(), 0);
+        let h = other.leave().await;
+        assert_eq!(left::on(&data, "dev@box").len(), 1, "its own ended with it, and the other is still there");
+        // One opened with that session shows the key, and is not told of it.
+        says(&h, 3, json!({"attached": true}), json!({"running": true, "turn_started_at": 7}));
+        let w = Window::on(h, Some("s1".into()), |_| {}).await;
+        assert!(w.told.iter().all(|v| v["type"] != "remote_left"), "{:?}", w.told);
+        let hellos = read(&w.h, "hellos");
+        assert!(hellos.lines().last().is_some_and(|l| l.contains(r#""attach":{"key":"k-1","stop":null}"#)), "{hellos}");
+        assert_eq!(left::on(&data, "dev@box"), [], "it is this window's");
+        let _h = w.leave().await;
+        assert_eq!(std::fs::read_dir(data.join("remote-kept")).expect("dir").count(), 0, "it ended with its window");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_left_to_go_on_by_exit_is_kept_for_a_later_window_and_one_told_to_stop_is_not() {
+        for (stops, kept) in [(false, 1), (true, 0)] {
+            let mut w = Window::new().await;
+            w.drop_at("w-1").await;
+            if stops {
+                w.say(json!({"type": "remote_stop"}));
+            }
+            let data = w.data.clone();
+            let _h = w.leave().await;
+            assert_eq!(left::on(&data, "dev@box").len(), kept);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

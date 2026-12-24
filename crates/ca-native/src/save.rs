@@ -407,7 +407,10 @@ fn exit_while_down(ui: Ui, send: &Send, host: &str, minutes: u64) {
     let send = send.clone();
     let most = crate::remote::minutes_words(minutes);
     dialog::ask(&format!("The task on {host} goes on. Open its session there to see it."))
-        .detail(&format!("The link to {host} is down. Without a window the task works on for up to {most}."))
+        .detail(&format!(
+            "The link to {host} is down. Without a window the task works on for up to {most}, \
+                          and a window on {host} opened here meanwhile offers it."
+        ))
         .kind(dialog::Kind::Warning)
         .button("Let It Go On")
         .button("Stop It as Soon as the Host Answers")

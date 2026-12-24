@@ -39,7 +39,8 @@ pub struct Kept {
     pub until: i64,
 }
 
-fn file(data: &Path, host: &str, session: &str) -> PathBuf {
+/// The file of a session on a host: this computer's alone, named by neither.
+pub(super) fn file(data: &Path, host: &str, session: &str) -> PathBuf {
     use sha2::Digest;
     let host = Target::parse(host).map(|t| claim_key(&t, None).display().to_string()).unwrap_or_default();
     let name: String = sha2::Sha256::digest(format!("{host}\n{session}")).iter().map(|b| format!("{b:02x}")).collect();
@@ -81,7 +82,7 @@ fn all(data: &Path) -> Vec<(PathBuf, Kept)> {
     out
 }
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
@@ -116,8 +117,8 @@ pub fn bring_left(exe: &Path, data: &Path) {
     }
 }
 
-/// The Stop kept in the file `of` brought to its host over a connection of its own: tried until the host took it, a window's link did
-/// it instead, or its time is past. What came of it.
+/// The Stop kept in the file `of` brought to its host over a connection of its own: tried until the host took it, a
+/// window's link did it instead, or its time is past. What came of it.
 pub async fn deliver(ssh: &Ssh, (of, kept): (PathBuf, Kept)) -> Result<String, String> {
     // One process brings it.
     let one = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(of.with_extension("bringing"));

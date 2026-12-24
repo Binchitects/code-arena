@@ -232,6 +232,15 @@ pub fn minutes_words(minutes: u64) -> String {
     }
 }
 
+/// What is said of a session a window before this one left on `host`, and what its Open asks: a window that takes it up.
+fn left_there(host: &str, item: &Value) -> Option<(String, Value)> {
+    let session = item["session"].as_str().filter(|s| !s.is_empty())?;
+    let folder = item["folder"].as_str().unwrap_or("");
+    let at = if folder.is_empty() { String::new() } else { format!(" in {folder}") };
+    let open = json!({"type": "remote_open", "host": host, "folder": folder, "session": session});
+    Some((format!("A task you started on {host} may still run{at}."), open))
+}
+
 /// The words of the banner of a window whose link is down; none while it is up, or still being made at the start.
 pub fn banner_text(host: &str, l: &Link) -> Option<String> {
     let why = if l.error.is_empty() { String::new() } else { format!(" {}", l.error.trim_end_matches('.')) + "." };
@@ -605,6 +614,17 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 me.link.set(link);
             }
         }
+        // Sessions that windows before this one left on its host, and that may go on there.
+        "remote_left" => {
+            for item in m["items"].as_array().into_iter().flatten() {
+                let Some((words, open)) = left_there(m["host"].as_str().unwrap_or(""), item) else { continue };
+                toast::info_of(&words)
+                    .source("Remote - SSH")
+                    .sticky()
+                    .action("Open", move |_, send| send(open.clone()))
+                    .show_in(ui);
+            }
+        }
         "remote_hosts" if me.asked.get_untracked() => {
             me.asked.set(false);
             hosts_pick(ui, send, m);
@@ -735,6 +755,18 @@ mod tests {
         // Nothing goes on: the words before.
         assert_eq!(says(l("lost", 0, 0)), "The link to box dropped. The link dropped. Connecting again.");
         assert_eq!(banner_text("box", &l("up", 0, 60)), None);
+    }
+
+    #[test]
+    fn a_task_a_window_before_left_on_the_host_is_offered_with_its_session_to_open() {
+        let item = json!({"folder": "/work/app", "session": "s1"});
+        let (words, open) = left_there("dev@box", &item).expect("offered");
+        assert_eq!(words, "A task you started on dev@box may still run in /work/app.");
+        assert_eq!(open, json!({"type": "remote_open", "host": "dev@box", "folder": "/work/app", "session": "s1"}));
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        take(ui, &json!({"type": "remote_left", "host": "dev@box", "items": [item, {"folder": "/x"}]}), &send);
+        assert_eq!(toast::count(ui), 1, "one with no session cannot be opened");
     }
 
     #[test]
