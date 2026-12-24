@@ -683,20 +683,31 @@ impl Handle {
         Store { list: clean_name(list), ..self.store(workspace_root) }
     }
 
-    /// The names of the project's lists, sorted, [`MOST_LISTS`] at most: those kept in a file, and the session's own,
-    /// which may have none yet.
+    /// Whether the project has a list of this name: the session's own, or one kept in a file.
+    pub fn has_list(&self, workspace_root: &Path, list: &str) -> bool {
+        list == self.list() || (clean_name(list) == list && self.store_of(workspace_root, list).path().is_file())
+    }
+
+    /// The names of the project's lists, sorted, [`MOST_LISTS`] at most (those changed last): those kept in a file, and
+    /// the session's own, which may have none yet.
     pub fn lists(&self, workspace_root: &Path) -> Vec<String> {
         let own = self.list();
-        let mut names: Vec<String> = std::fs::read_dir(self.store(workspace_root).dir)
+        let mut found: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(self.store(workspace_root).dir)
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_string))
+            .filter_map(|e| {
+                let name = e.file_name().to_str()?.strip_suffix(".json")?.to_string();
+                let at = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                Some((at, name))
+            })
             // Only what a list of ours is named: another file there is not one.
-            .filter(|n| clean_name(n) == *n && *n != own)
+            .filter(|(_, n)| clean_name(n) == *n && *n != own)
             .collect();
-        names.sort();
-        names.truncate(MOST_LISTS - 1);
+        // Each session has a list of its own, so there may be many: by name, a shared one would be the one left out.
+        found.sort_by(|a, b| b.cmp(a));
+        found.truncate(MOST_LISTS - 1);
+        let mut names: Vec<String> = found.into_iter().map(|(_, n)| n).collect();
         names.push(own);
         names.sort();
         names

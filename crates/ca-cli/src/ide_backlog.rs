@@ -65,7 +65,7 @@ fn answers(handle: &Handle, root: &Path, m: &Value) -> Vec<Value> {
 /// The person's change, made as the tool makes its own.
 fn change(handle: &Handle, root: &Path, named: Option<&str>, m: &Value) -> Result<(), String> {
     let list = named.map_or_else(|| handle.list(), str::to_string);
-    if !handle.lists(root).contains(&list) {
+    if !handle.has_list(root, &list) {
         return Err(format!("There is no list {list} in this project."));
     }
     let store = handle.store_of(root, &list);
@@ -245,6 +245,34 @@ mod tests {
         }
         let kept: Vec<_> = std::fs::read_dir(dir.path().join(".code-arena/backlog")).expect("dir").flatten().collect();
         assert_eq!(kept.len(), 1, "{kept:?}");
+    }
+
+    #[test]
+    fn a_shared_list_is_found_and_changed_among_the_lists_of_many_sessions() {
+        let dir = tempfile::tempdir().expect("temp");
+        let h = Handle::default();
+        h.bind(dir.path(), "s-me");
+        let add = |list: &str| {
+            h.store_of(dir.path(), list).change(|f, at| f.add(&[json!({"subject": "x"})], at)).expect("kept");
+        };
+        for n in 0..60 {
+            add(&format!("s-{n:02}"));
+        }
+        add("team");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+        for n in 0..60 {
+            let f = std::fs::OpenOptions::new().write(true).open(h.store_of(dir.path(), &format!("s-{n:02}")).path());
+            f.expect("open").set_modified(old).expect("time");
+        }
+        let (e, v) = ask(&h, dir.path(), json!({"type": "backlog_add", "list": "team", "subject": "y"}));
+        assert_eq!((e, v["open"].as_u64()), (None, Some(2)));
+        let names: Vec<&str> =
+            v["lists"].as_array().expect("lists").iter().filter_map(|l| l["name"].as_str()).collect();
+        assert_eq!(names.len(), ca_tools::backlog::MOST_LISTS);
+        assert!(names.contains(&"team") && names.contains(&"s-me"), "{names:?}");
+        // One not named in the reply is still there to be changed.
+        let left = (0..60).map(|n| format!("s-{n:02}")).find(|n| !names.contains(&n.as_str())).expect("one left out");
+        assert_eq!(ask(&h, dir.path(), json!({"type": "backlog_add", "list": left, "subject": "y"})).0, None);
     }
 
     #[test]
