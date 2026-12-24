@@ -510,6 +510,16 @@ mod tests {
     }
 
     #[test]
+    fn a_long_session_makes_a_page_of_bounded_size() {
+        const CALLS: usize = 2_000;
+        let calls = (0..CALLS).map(|n| call(&format!("c{n}"), "run_shell", "cargo test")).collect();
+        let (s, id, _) = store(calls, &"a line of output\n".repeat(400));
+        let t = page(&s, &id).expect("page");
+        assert_eq!(t.matches("<details>").count(), CALLS);
+        assert!(t.len() < CALLS * (RESULT_CHARS + 600), "{}", t.len());
+    }
+
+    #[test]
     fn a_length_of_time_is_said_in_the_unit_that_fits() {
         assert_eq!((took(-5), took(999), took(1_500)), ("0 ms".into(), "999 ms".into(), "1.5 s".into()));
         assert_eq!((took(125_000), took(3_720_000)), ("2 min 5 s".into(), "1 h 2 min".into()));
