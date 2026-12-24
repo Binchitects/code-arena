@@ -15,6 +15,103 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :rocket: Epics and highlights
+
+- **You see an edit before you allow it.** Every question before an edit shows the lines it takes out in red and the lines
+  it puts in in green, in the window, on the browser's page and in VS Code.
+- **Change lines where they stand** in the window: choose them, press Ctrl+I, say what to do, and accept or reject the
+  result.
+- **VS Code: Explain, Fix and Review Changes** from the editor, a problem and the Source Control view, and a sign when an
+  answer waits for you.
+
+None of this has been measured with a live model yet, so no gain in results is claimed.
+
+### :sparkles: New features & Enhancements
+
+- **Questions before edits.** The question before `edit_file`, `write_file` and `notebook_edit` shows what would change:
+  removed lines in red and new lines in green, with their line numbers where they are known, in the window, the browser's
+  page and the VS Code panel. Before, these showed the raw arguments, cut at 8,000 characters. Past 200 changed lines the
+  question says how many more there are. A file that may hold secrets is not read for this, and the question says so.
+- The terminal's question shows the changed lines for a file written whole too, and says when every place with a text is
+  changed. When a background task or a loop waits to edit a file, its row in the window's Automation view shows the first
+  12 changed lines.
+- **Edit in place, in the window.** Choose lines, press Ctrl+I (Cmd+I on macOS) and say what to do with them. The new lines
+  are shown in green under the old ones in red. Accept (Ctrl+Enter, Cmd+Enter on macOS) puts them in as one step that one
+  Undo takes back, Reject (Escape) leaves everything as it was, and Try again keeps your words. Nothing in the file changes
+  before you accept, and if the file changes meanwhile the proposal is closed. It works while the agent works and is not
+  part of the conversation. `agent.routes` and `/route` have a new kind, `inline`, to send these to another model. See
+  docs/edit-in-place.md.
+- **VS Code: Explain with Code Arena and Fix with Code Arena,** in the editor's menu and in the lightbulb of a problem.
+  They take the selection, or the problem or function at the cursor. Fix saves a file with unsaved text first, if you
+  agree.
+- **VS Code: Review Changes** reviews your uncommitted changes, or your branch over its base, or looks at the uncommitted
+  changes for security faults alone. The findings are in the Problems list, each with Fix and Dismiss.
+- VS Code: when an answer waits for you, the Code Arena icon has a badge and the status bar says "needs you". If the chat is
+  hidden, one message says so too.
+- VS Code: Show Last Answer's Edits opens the files the last answer edited in one editor, before and after. Files changed
+  by a command are not included.
+- VS Code: Fork Session on a session's row, and with several folders open the chat says which one it works in. On first
+  use the chat gets most of the side bar, and the Tools view starts collapsed.
+- The note about your editor no longer repeats lines and problems that your message already holds.
+- **Trust from the terminal.** `code-arena trust` and `/trust` show, set and take back your trust in a folder without the
+  window's question. `/trust` also works in the window's and the page's chat, and is answered there. Language servers start
+  once a folder is trusted and stop when you take that back. See docs/trust.md.
+- **`code-arena schedule install` does the whole step:** it starts the system's timer, checks that it runs and says when it
+  looks next, or shows the system's error and the command to type. `--files-only` only writes the files, as before on Linux
+  and macOS. `--at-boot` (Linux) lets it run before you log in. `schedule uninstall` stops the timer too, and
+  `code-arena doctor` says how it stands. It was tested with stand-ins for the systems' own commands.
+- On Windows the schedules' task also runs on battery, makes up a look that was missed, and looks when you log in, where
+  Windows allows such a task.
+- **A run started with `-p --keep-going` goes on when you close its terminal** or your connection drops (Linux and macOS).
+  Its output then goes to a log. Stop it with Ctrl+C or `code-arena schedule stop ID`. The window's Automation view and the
+  page's Schedules list these runs, with Stop, and the page also shows a run's log.
+- **Notebooks cell by cell.** The agent changes a Jupyter notebook with a new tool, `notebook_edit`, and leaves the rest of
+  the file as it was, byte for byte. It reads a notebook as its cells, and an edit that would break the file is refused. A
+  cell you changed since the agent read it, or one too long to be shown whole, is not written over. See docs/edits.md.
+- In the window an open notebook is read again when its file changes on disk. If you changed it too, you choose which
+  version stays.
+- **`code-arena trace`:** one HTML page of where a session's time went, with a bar for each answer and tool call, what
+  failed, what waited for you, and the slowest calls. It has no script and loads nothing. Known kinds of secrets are
+  hidden, but look through it before you share it. See docs/sessions.md.
+- **The backlog as a board** in the browser and in VS Code: `/backlog`, or Backlog in the More menu. Add, move, change and
+  remove tasks, also while the agent works; what you typed stays when a change is refused. The window and the terminal show
+  the list as text. See docs/backlog.md.
+- **A sub-agent's file can hand its tasks to another agent program** with `app: NAME`: a provider app you turned on, or any
+  program that speaks the Agent Client Protocol and that you name in your own settings (`apps.acp`). It is off until you
+  set it up, and no program has been checked with it yet. See docs/outside-agents.md.
+- Such a program works in a git worktree of its own, one at a time, for at most `apps.taskMinutes` (20 by default), and in
+  the sandbox your commands run in. Where there is no sandbox (Windows, for one) it does not start until you set
+  `"apps.sandbox": false` in your own settings; it then runs as you. What it changed is put back when it ends, and
+  `/rewind` undoes it.
+- Its questions come to you with its name, in the terminal and in your Notification hooks too. An "always" or an allow
+  rule you gave the session's own agent does not answer them, and files of secrets are asked about in every mode but yolo.
+  What it changed without asking is asked about before it goes into your folder, in modes that ask about edits.
+- When it ends, is stopped or reaches its limit, what it started ends with it; on Linux also what left its process group.
+  An agent file from a project or a plugin, or a skill, can start such a program only after you say so, in every mode.
+- `code-arena doctor` lists the programs you named, and no longer takes an editor's stand-in for an app to be the app.
+  `scripts/quality/outside_agent_check.sh` checks one of these programs in a throwaway repository.
+- When the gateway does not have the model you named, the message says so and points to `code-arena models`, instead of
+  calling the address wrong.
+- A release is published only once all its files are there. Until then it stays a draft, and its failed jobs are tried
+  again a few times by themselves. The package repositories follow once it is public.
+- For developers: `make vscode-real` tests the packaged extension in the VS Code installed on a Linux machine, with no
+  window and a stand-in model. The package check refuses a README picture that a registry would refuse or that would not
+  show.
+
+### :bug: Bugs fixed
+
+- VS Code: with a folder inside a repository open, a change's file, its diff and Revert are of the right file, and a file
+  with unsaved text is no longer reverted under you, also when it is in another folder of the repository.
+- VS Code: Revert right after saving a file is no longer refused for unsaved changes.
+- A very long line in the diff of an edit is shown by its first 2,000 characters, with how many more it has.
+
+### :boom: Breaking changes & Deprecations
+
+- `code-arena schedule install` starts the timer on Linux and macOS and ends with 1 where it cannot. A script that only
+  wants the files needs `--files-only`.
+
 ## v2.9.0 (2026-12-24)
 
 ### :rocket: Epics and highlights
