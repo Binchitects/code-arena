@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use super::Config;
 
 /// How long Chrome has to answer once started.
-const START_LIMIT: Duration = Duration::from_secs(30);
+const START_LIMIT: Duration = Duration::from_secs(90);
 
 /// How Code Arena speaks to the browser's DevTools, which no other program reaches (Unix).
 #[cfg(unix)]
@@ -374,7 +374,7 @@ impl Chrome {
                     return Err(why_not(
                         program,
                         &config.profile,
-                        "it did not say its DevTools port within 30s",
+                        &format!("it did not say its DevTools port within {}s", START_LIMIT.as_secs()),
                         &said_so(),
                     ));
                 }

@@ -106,8 +106,12 @@ fn uid(snapshot: &str, words: &str) -> String {
     line.trim().trim_start_matches("uid=").split(' ').next().unwrap_or("").to_string()
 }
 
+/// One real browser at a time: two that start together on a small machine keep each other waiting.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn the_tools_drive_a_real_chrome() {
+    let _alone = ONE_AT_A_TIME.lock().await;
     let Some(program) = chrome() else { return };
     eprintln!("driving {}", program.display());
     let (port, server) = serve().await;
@@ -366,6 +370,7 @@ async fn frame_at(
 
 #[tokio::test]
 async fn the_cast_goes_on_in_place_of_one_not_drawn_after_a_failed_load_and_back_from_another_site() {
+    let _alone = ONE_AT_A_TIME.lock().await;
     if chrome().is_none() {
         return;
     }
