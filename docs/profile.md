@@ -17,7 +17,9 @@ The whole recording: /home/you/.local/share/code-arena/profiles/…/perf.data
 ```
 
 A share counts for the innermost function of the project that ran, with what it called outside the project (a library,
-the system). At most 15 functions are listed; the rest are one line. The profiler's own file is kept and named, for its
+the system). cProfile keeps who called whom and not whole stacks, so there the share is an estimate where a library
+function was called from several places. **For Go it is the function's own time alone**: what a function spent in the
+standard library or in the runtime is in the line for the rest. At most 15 functions are listed; the rest are one line. The profiler's own file is kept and named, for its
 own viewer; delete the `profiles` folder in the data folder when you need them no more.
 
 The agent has the same as the tool `profile`. It is listed to the model and sent whole only when it asks for it. A
@@ -42,7 +44,7 @@ value now. It does not change it: that is yours to decide, for the whole machine
 
 ## Is it faster?
 
-`--compare A B` runs each command five times (`--runs`, 2 to 20), in turn, and says the time in the middle, the shortest
+`--compare A B` runs each command five times (`--runs`, 2 to 20; another number is refused), in turn, and says the time in the middle, the shortest
 and the longest of each. **A difference that is no larger than the spread of the runs is called noise**, not a gain. It
 is the time on the clock, with the start of the shell in it, so commands of a few milliseconds cannot be told apart. No
 profiler is needed. When a run fails nothing is compared.

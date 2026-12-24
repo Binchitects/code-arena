@@ -58,7 +58,7 @@ pub(crate) fn write_entry(top: &Path, log: &Log, entry: &Entry) -> Result<(), St
     if std::fs::read_to_string(&file).ok().as_deref() != Some(log.text()) {
         return Err(format!("{} has changed since, so the entry was not added.", log.path));
     }
-    std::fs::write(&file, log.with(entry)).map_err(|e| format!("{} was not written: {e}", log.path))
+    ca_core::durable::write(&file, log.with(entry).as_bytes()).map_err(|e| format!("{} was not written: {e}", log.path))
 }
 
 /// The working tree's changes now, relative to the repository's top (for a turn's own changes: what was there first).
@@ -181,7 +181,7 @@ async fn commit_with(
     }
     let made = commits::commit(top, &hunks, message, session).await;
     if made.is_err() && added.is_ok() {
-        let _ = std::fs::write(top.join(&log.path), log.text());
+        let _ = ca_core::durable::write(&top.join(&log.path), log.text().as_bytes());
         // Nor staged, for a commit the person makes by hand next.
         let _ = commits::git(top, &["reset", "-q", "--", &log.path], None).await;
     }

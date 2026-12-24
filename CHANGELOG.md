@@ -90,6 +90,7 @@ None of this has been measured with a live model yet, so no gain in results is c
 - **`code-arena tests`**: `--changed` for the tests your branch reaches, `--list`, and `--run ID`, each with `--json`.
 - **`code-arena coverage --changed`** and `/coverage`: which changed lines the tests do not run, with your project's own
   coverage tool or from a report you give (LCOV, Cobertura XML, Go). `--min N` fails under a share. Nothing is installed.
+  The exit code is 2 when nothing could be measured, as it is for `tests --run` and `flaky` when the test could not be run.
 - **`code-arena flaky TEST`** and the agent's tool `flaky_test`: how often a test fails, each distinct message, and whether
   it passes alone. `/pr watch` says when a failed check is a test known to be flaky.
 - **Proof of a fix.** A step of the plan can hold `reproduce`, a command that shows the fault. The plan and the end of the
@@ -153,6 +154,10 @@ None of this has been measured with a live model yet, so no gain in results is c
 - A review of your changes names files the same way whatever `diff.noprefix` or `diff.mnemonicPrefix` say in your git
   settings.
 - Safe runs of `run_code` no longer see local sockets that were renamed after they were made.
+- The check named for a Python project whose `tests` folder has no `__init__.py` is `python3 -m unittest discover -s tests`.
+  Without the folder, unittest found no test there.
+- A scheduled run that was cut off before anything was in its session begins again from its prompt, not from an empty
+  session.
 
 ## v2.8.0 (2026-12-23)
 

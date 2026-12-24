@@ -175,6 +175,13 @@ fn table(facts: &[Fact]) -> String {
     out
 }
 
+/// What was said of a package, for the version held: where nothing is installed npm names each package, also one whose
+/// newest version is the one in the lock file.
+fn said_of(said: &tools::Said, p: &Package) -> tools::Said {
+    let newer = said.latest.clone().filter(|v| v.trim_start_matches('v') != p.version.trim_start_matches('v'));
+    tools::Said { latest: newer, advisories: said.advisories.clone() }
+}
+
 /// What is known, in words, and the packages that are due (or the one asked for).
 async fn facts(asked: &Asked, desk: &mut Desk<'_>, held: &Read) -> Result<(String, Vec<Fact>), String> {
     let crew = desk.crew()?;
@@ -194,7 +201,7 @@ async fn facts(asked: &Asked, desk: &mut Desk<'_>, held: &Read) -> Result<(Strin
     let _ = tokio::task::spawn_blocking(move || synced.sync(None)).await;
     let about = |p: &Package| {
         let mine = said.iter().find(|((program, n), _)| *program == p.program && is_name(p.program, n, &p.name));
-        mine.map(|(_, s)| s.clone()).unwrap_or_default()
+        mine.map(|(_, s)| said_of(s, p)).unwrap_or_default()
     };
     let mut all: Vec<Fact> = held
         .packages
@@ -236,7 +243,7 @@ fn due(all: Vec<Fact>, named: bool) -> Vec<Fact> {
 pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
     let root = desk.p.agent.ctx.workspace.root().to_path_buf();
     let held = locks::read(&root);
-    let mut before = held.troubles.iter().map(|t| format!("{t}\n")).collect::<String>();
+    let mut before = held.troubles.iter().chain(&held.left_out).map(|t| format!("{t}\n")).collect::<String>();
     if held.files.is_empty() {
         before.push_str("This folder has no lock file that can be read (Cargo.lock, package-lock.json, go.mod, requirements.txt, poetry.lock, uv.lock).");
         return Err(before);
@@ -285,6 +292,18 @@ mod tests {
         assert_eq!(of(vec![fact("0.8.5", true), fact("0.9.0", false)], true), ["0.8.5"]);
         assert_eq!(of(vec![fact("0.9.0", false)], true), ["0.9.0"]);
         assert!(of(vec![fact("0.8.5", true)], false).is_empty());
+    }
+
+    #[test]
+    fn a_package_at_its_newest_in_the_lock_file_is_not_due() {
+        let of = |held: &str| {
+            let package =
+                Package { program: Program::Npm, name: "left-pad".into(), version: held.into(), direct: true };
+            let said = tools::Said { latest: Some("1.3.0".into()), advisories: vec![] };
+            Fact { said: said_of(&said, &package), files: vec![], package }.is_due()
+        };
+        assert!(!of("1.3.0"));
+        assert!(of("1.2.0"));
     }
 
     #[test]

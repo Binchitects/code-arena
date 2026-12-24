@@ -14,7 +14,8 @@ code-arena upgrade serde           # this one, whether or not anything says it i
 This part is done by the program. No model is asked.
 
 - **What is held**: from `Cargo.lock`, `package-lock.json`, `go.mod` and `go.sum`, `requirements.txt`, `poetry.lock` and
-  `uv.lock`, in the folder itself. A file that cannot be read is named, and the others are used.
+  `uv.lock`, in the folder itself. A file that cannot be read is named, and the others are used. A file that `requirements.txt` takes in
+  (`-r other.txt`, `-c limits.txt`) is not read, and that is said.
 - **What is newer or has an advisory**: from the tools you have: `cargo outdated`, `cargo audit`, `npm outdated`,
   `npm audit`, `go list`, `pip-audit` and `osv-scanner`. They run under your permission rules and in the sandbox. Most
   ask the network. One that is missing, was not allowed, or got no answer is named, and the rest goes on. **None is ever

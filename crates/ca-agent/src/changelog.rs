@@ -292,11 +292,14 @@ impl Log {
 
     /// Its entries that `before` (the same file at an earlier commit) does not have.
     pub fn since(&self, before: &str) -> Vec<String> {
-        let had: std::collections::HashSet<&str> = before.lines().collect();
+        // Counted, for a new entry may have the words of an old one.
+        let mut had: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        before.lines().for_each(|l| *had.entry(l).or_default() += 1);
         let mut out: Vec<String> = Vec::new();
         let mut inside = false;
         for l in self.text.lines() {
-            if had.contains(l) || l.trim().is_empty() {
+            let old = had.get_mut(l).filter(|n| **n > 0).map(|n| *n -= 1).is_some();
+            if old || l.trim().is_empty() || heading(l).is_some() {
                 inside = false;
             } else if bullet(l.trim_start()) {
                 inside = true;
@@ -482,6 +485,9 @@ mod tests {
         assert_eq!(from_subject("fix!: stop at 3"), entry("Breaking", "Stop at 3."));
         assert_eq!(from_subject("Say it."), entry("Changed", "Say it."));
         let log = Log::of("CHANGELOG.md", KEEP, &[]).expect("read");
+        let twice = "## Unreleased\n\n- Wip.\n\n## 1.0\n\n- Wip.\n";
+        let again = Log::of("CHANGELOG.md", twice, &[]).expect("read");
+        assert_eq!(again.since("## 1.0\n\n- Wip.\n"), ["- Wip."], "a new entry in the words of an old one");
         let new = log.since("# Changelog\n\n## [1.1.0] - 2026-01-02\n\n### Fixed\n\n- A crash at the start.\n");
         assert_eq!(new, ["- A list of pages."]);
         assert!(told("feat: list the pages (#12)", "abcdef1234", &new));

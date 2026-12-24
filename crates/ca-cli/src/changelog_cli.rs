@@ -58,7 +58,8 @@ async fn run(dir: &Path, since: &str, write: bool, json: bool) -> Result<String,
         now = Log::of(&log.path, &text, &tags).ok_or("The changelog could not be written to.")?;
     }
     if write && !missing.is_empty() {
-        std::fs::write(top.join(&log.path), now.text()).map_err(|e| format!("{} was not written: {e}", log.path))?;
+        ca_core::durable::write(&top.join(&log.path), now.text().as_bytes())
+            .map_err(|e| format!("{} was not written: {e}", log.path))?;
     }
     if json {
         let list: Vec<_> = missing
@@ -122,6 +123,8 @@ async fn commits(top: &Path, since: &str, log: &Log, entries: &[String]) -> Resu
         "--",
     ];
     let text = git(top, &args, None).await?;
+    let mut drafts: Vec<String> =
+        entries.iter().map(|e| e.trim_start_matches(['-', '*', '+']).trim_start().to_string()).collect();
     let mut out = Vec::new();
     for one in text.split('\u{1e}').filter(|c| !c.trim().is_empty()) {
         let (head, files) = one.split_once('\n').unwrap_or((one, ""));
@@ -130,7 +133,11 @@ async fn commits(top: &Path, since: &str, log: &Log, entries: &[String]) -> Resu
         if !files.iter().any(|f| is_code(f)) {
             continue;
         }
-        let told = files.contains(&log.path.as_str()) || told(subject, hash, entries);
+        let told = files.contains(&log.path.as_str())
+            || told(subject, hash, entries)
+            // Its own draft, as an earlier --write put it there: too few words to know it by otherwise. Two commits of
+            // one subject have two.
+            || drafts.iter().position(|e| *e == from_subject(subject).text).map(|at| drafts.swap_remove(at)).is_some();
         out.push(Seen { hash: hash.to_string(), subject: subject.to_string(), told });
     }
     Ok(out)
@@ -194,6 +201,35 @@ mod tests {
         );
         let said = run(dir, "v1.0.0", true, false).await.expect("ran");
         assert!(said.starts_with("Each of the 2 commits"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn entries_of_few_words_are_written_once() {
+        let r = Repo::new();
+        r.commit("CHANGELOG.md", "# Changelog\n\n## [1.0.0] - 2026-01-01\n\n- The start.\n", "chore: start");
+        r.git(&["tag", "v1.0.0"]);
+        for (n, subject) in ["fix: x is one", "wip", "wip"].into_iter().enumerate() {
+            r.commit("a.rs", &format!("fn a{n}() {{}}\n"), subject);
+        }
+        // A reader that has the file open goes on reading the old text whole.
+        #[cfg(unix)]
+        let mut open = std::fs::File::open(r.0.path().join("CHANGELOG.md")).expect("open");
+        run(r.0.path(), "v1.0.0", true, false).await.expect("ran");
+        #[cfg(unix)]
+        {
+            let mut old = String::new();
+            std::io::Read::read_to_string(&mut open, &mut old).expect("read");
+            assert!(old.ends_with("- The start.\n") && !old.contains("X is one"), "written over in place: {old}");
+        }
+        let once = r.log();
+        assert_eq!((once.matches("- X is one.").count(), once.matches("- Wip.").count()), (1, 2), "{once}");
+        let said = run(r.0.path(), "v1.0.0", true, false).await.expect("ran");
+        assert!(said.starts_with("Each of the 3 commits"), "{said}");
+        assert_eq!(r.log(), once);
+        // The changelog in a commit of its own, for one that changes it has its entry.
+        r.commit("notes.md", "Words.\n", "docs: the changelog");
+        r.commit("a.rs", "fn b() {}\n", "wip");
+        assert!(run(r.0.path(), "v1.0.0", false, false).await.expect("ran").starts_with("1 of the 4 commits"));
     }
 
     #[tokio::test]

@@ -558,8 +558,8 @@ enum Command {
         #[arg(long, num_args = 2, value_names = ["A", "B"])]
         compare: Vec<String>,
         /// How often each of the two is run (2 to 20).
-        #[arg(long, default_value_t = 5, requires = "compare")]
-        runs: usize,
+        #[arg(long, default_value_t = 5, requires = "compare", value_parser = clap::value_parser!(u8).range(2..=20))]
+        runs: u8,
         #[arg(last = true)]
         command: Vec<String>,
     },
@@ -1052,7 +1052,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 &app.paths.data,
                 cli_common.cwd.as_deref(),
                 &compare,
-                runs,
+                usize::from(runs),
                 &command,
             ))
             .await

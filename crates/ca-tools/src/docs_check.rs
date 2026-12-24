@@ -526,9 +526,11 @@ pub fn said(found: &[Mention]) -> String {
     if found.is_empty() {
         return String::new();
     }
-    let count = match found.len() {
+    // One line may name two things.
+    let lines = found.iter().map(|m| (&m.file, m.line)).collect::<HashSet<_>>().len();
+    let count = match lines {
         1 => "1 line of the docs mentions".to_string(),
-        n if n >= MOST => format!("At least {n} lines of the docs mention"),
+        n if found.len() >= MOST => format!("At least {n} lines of the docs mention"),
         n => format!("{n} lines of the docs mention"),
     };
     let mut out = format!("{count} something this change removed, renamed or changed:");
@@ -761,6 +763,11 @@ mod tests {
         let s = said(&m);
         assert_eq!((m.len(), s.lines().count()), (25, 12), "{s}");
         assert!(s.starts_with("25 lines") && s.ends_with("… and 15 more."), "{s}");
+        // A line that names two of them is one line.
+        put(d.path(), "a.md", "see old_way and old_road\n");
+        let c = changes(&[changed("a.rs", "pub fn old_way() {}\npub fn old_road() {}\n", "")]);
+        let m = mentions(d.path(), &c);
+        assert!(m.len() == 2 && said(&m).starts_with("1 line of the docs mentions"), "{}", said(&m));
     }
 
     #[tokio::test]

@@ -28,8 +28,8 @@ const MOST: Duration = Duration::from_secs(600);
 /// Samples a second: enough to tell a function that takes a hundredth of a run of some seconds.
 const RATE: &str = "199";
 /// Runs of each command when two are compared, and the most.
-const RUNS: usize = 5;
-const MOST_RUNS: usize = 20;
+pub const RUNS: usize = 5;
+pub const MOST_RUNS: usize = 20;
 
 /// A command to run: its words, or a line only a shell can read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,20 +231,57 @@ pub fn read_py_spy(lines: impl Iterator<Item = String>) -> Stacks {
     out
 }
 
-/// What [`PSTATS`] prints of a cProfile file: a JSON array for each function, `[file, line, name, seconds of its own]`.
+/// A function in a cProfile file: its file, line and name.
+type Py = (String, usize, String);
+
+/// What [`PSTATS`] prints of a cProfile file: a JSON array for each function, `[file, line, name, seconds of its own,
+/// [[file, line, name, seconds of its own under this caller, seconds with what it called under it], …]]`. It holds no
+/// stacks, but who called whom and for how long, so the time of a function is shared out among those above it by that:
+/// exact for its callers, an estimate further up.
 pub fn read_cprofile(lines: impl Iterator<Item = String>) -> Stacks {
-    let mut out = Stacks::default();
+    /// Below this part of a function's time, those further up are not looked for.
+    const LEAST: f64 = 0.01;
+    type Line = (String, usize, String, f64, Vec<(String, usize, String, f64, f64)>);
+    let mut all: HashMap<Py, (f64, Vec<(Py, f64, f64)>)> = HashMap::new();
+    let mut order = Vec::new();
     for line in lines {
-        let Ok((file, line, name, own)) = serde_json::from_str::<(String, usize, String, f64)>(&line) else { continue };
-        let system = file == "~";
-        out.add([Frame { name, file: Some(file), line, system }], own);
+        let Ok((file, line, name, own, callers)) = serde_json::from_str::<Line>(&line) else { continue };
+        let callers = callers.into_iter().map(|(f, l, n, own, all)| ((f, l, n), own, all)).collect();
+        order.push((file.clone(), line, name.clone()));
+        all.insert((file, line, name), (own, callers));
+    }
+    let frame = |(file, line, name): &Py| Frame {
+        name: name.clone(),
+        file: Some(file.clone()),
+        line: *line,
+        system: file == "~",
+    };
+    let mut out = Stacks::default();
+    for f in &order {
+        let Some((own, _)) = all.get(f).filter(|(own, _)| *own > 0.0) else { continue };
+        let mut open: Vec<(Vec<&Py>, f64)> = vec![(vec![f], 1.0)];
+        while let Some((stack, part)) = open.pop() {
+            let Some((_, callers)) = stack.last().and_then(|at| all.get(*at)) else { continue };
+            // By a function's own time under each caller, then by all it took there.
+            let time = |c: &(Py, f64, f64)| if stack.len() == 1 { c.1 } else { c.2 };
+            // One that calls itself, straight or by others, is not gone through again.
+            let above: Vec<&(Py, f64, f64)> =
+                callers.iter().filter(|c| !stack.contains(&&c.0) && time(c) > 0.0).collect();
+            let sum: f64 = above.iter().map(|c| time(c)).sum();
+            if above.is_empty() || part < LEAST || stack.len() > 50 {
+                out.add(stack.into_iter().map(frame), own * part);
+                continue;
+            }
+            for c in above {
+                open.push(([&stack[..], &[&c.0]].concat(), part * time(c) / sum));
+            }
+        }
     }
     out
 }
 
 /// Reads a cProfile file, which only Python can.
-const PSTATS: &str =
-    "import json,pstats,sys\nfor (f,l,n),v in pstats.Stats(sys.argv[1]).stats.items(): print(json.dumps([f,l,n,v[2]]))";
+const PSTATS: &str = "import json,pstats,sys\nfor (f,l,n),v in pstats.Stats(sys.argv[1]).stats.items(): print(json.dumps([f,l,n,v[2],[[*c,t[2],t[3]] for c,t in v[4].items()]]))";
 
 /// Node's `.cpuprofile`.
 pub fn read_cpuprofile(text: &str) -> Stacks {
@@ -680,7 +717,9 @@ impl Profiler {
     /// Two commands timed against each other, `runs` times each and in turn, so that what the machine does meanwhile
     /// falls on both.
     pub async fn compare(&self, a: &str, b: &str, runs: usize, limit: Duration, ctx: &Context) -> Output {
-        let runs = runs.clamp(2, MOST_RUNS);
+        if !(2..=MOST_RUNS).contains(&runs) {
+            return Output::error(format!("{runs} runs of each: it takes 2 to {MOST_RUNS}. Nothing was run."));
+        }
         let (mut of_a, mut of_b) = (Vec::new(), Vec::new());
         let (shell, flags) = crate::shell_for(ctx.shell.as_deref());
         for i in 0..runs {
@@ -748,7 +787,7 @@ impl Tool for Profiler {
             parameters: json!({"type": "object", "properties": {
                 "command": {"type": "string"},
                 "compare_with": {"type": "string", "description": "A second command."},
-                "runs": {"type": "integer", "description": "Of each (default 5)."}
+                "runs": {"type": "integer", "description": "Of each: 2 to 20 (default 5)."}
             }, "required": ["command"]}),
         }
     }
@@ -851,15 +890,28 @@ mod tests {
             [("inner".to_string(), "app/work.py".to_string(), 9, 75), ("outer".into(), "app/work.py".into(), 1, 25)]
         );
         assert_eq!(outside, 0);
-        let j = |v: Value| v.to_string();
-        let text = [
-            j(json!([file.to_string_lossy(), 1, "outer", 0.3])),
-            j(json!(["~", 0, "<built-in method sleep>", 0.1])),
-            "no json".into(),
-        ]
-        .join("\n");
+        // As Python 3 keeps it, the times made round: `outer` runs 0.1 s, `inner` 0.2 s, and `json.dumps`, which both
+        // call and which goes on to the encoder and into C, 0.7 s in all: 0.1 s for `outer` and 0.6 s for `inner`.
+        let (work, json_py) = (file.to_string_lossy().into_owned(), "/usr/lib/python3/json/encoder.py");
+        let all = [
+            json!([work, 1, "outer", 0.1, [["~", 0, "<built-in method exec>", 0.1, 1.0]]]),
+            json!([work, 9, "inner", 0.2, [[work, 1, "outer", 0.2, 0.8]]]),
+            json!([json_py, 1, "dumps", 0.07, [[work, 1, "outer", 0.01, 0.1], [work, 9, "inner", 0.06, 0.6]]]),
+            json!([json_py, 200, "encode", 0.0, [[json_py, 1, "dumps", 0.0, 0.63]]]),
+            json!(["~", 0, "<built-in method c_encode>", 0.63, [[json_py, 200, "encode", 0.63, 0.63]]]),
+            json!(["~", 0, "<built-in method exec>", 0.0, []]),
+        ];
+        let text = all.map(|v| v.to_string()).join("\n") + "\nno json";
         let (r, outside) = rows(root, &read_cprofile(lines(&text)));
-        assert_eq!((r, outside), (vec![("outer".to_string(), "app/work.py".to_string(), 1, 75)], 25));
+        assert_eq!(
+            r,
+            [("inner".to_string(), "app/work.py".to_string(), 9, 80), ("outer".into(), "app/work.py".into(), 1, 20)],
+            "with what each called of the library, and what that called"
+        );
+        assert_eq!(outside, 0);
+        // One that calls itself ends, and its time is not lost.
+        let own = json!([work, 1, "outer", 0.4, [[work, 1, "outer", 0.4, 0.4]]]).to_string();
+        assert_eq!(rows(root, &read_cprofile(lines(&own))).0[0].3, 100);
     }
 
     #[test]
@@ -1017,6 +1069,11 @@ mod tests {
             .run(json!({"command": "echo a >> order", "compare_with": "echo b >> order; sleep 0.3", "runs": 2}), &ctx)
             .await;
         assert!(!o.is_error && o.text.contains("over 2 runs"), "{}", o.text);
+        for runs in [1, 21] {
+            let args = json!({"command": "echo a >> order", "compare_with": "echo b >> order", "runs": runs});
+            let o = p.run(args, &ctx).await;
+            assert!(o.is_error && o.text.contains("it takes 2 to 20"), "{}", o.text);
+        }
         assert_eq!(std::fs::read_to_string(d.path().join("order")).expect("order"), "a\nb\na\nb\n");
         let o = p.run(json!({"command": "true", "compare_with": "exit 3"}), &ctx).await;
         assert!(o.is_error && o.text.starts_with("B failed in run 1"), "{}", o.text);

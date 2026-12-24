@@ -45,6 +45,8 @@ pub struct Read {
     pub files: Vec<&'static str>,
     /// Those that could not be, each with why.
     pub troubles: Vec<String>,
+    /// What a file that was read names besides and was not looked into, each said.
+    pub left_out: Vec<String>,
 }
 
 impl Read {
@@ -106,6 +108,11 @@ pub fn read(root: &Path) -> Read {
     take("poetry.lock", &|t| python_lock(t, &asked));
     take("uv.lock", &|t| python_lock(t, &asked));
     take("requirements.txt", &|t| Ok(requirements(t)));
+    let more = text("requirements.txt").and_then(Result::ok).map(|t| included(&t)).unwrap_or_default();
+    all.left_out.extend(
+        more.iter()
+            .map(|f| format!("requirements.txt takes in {f}, which was not read: what it lists is not known here.")),
+    );
     // The same package of two files (a lock and a list beside it) is one.
     let mut seen: BTreeMap<(Program, String, String), usize> = BTreeMap::new();
     let mut once: Vec<Package> = Vec::new();
@@ -373,6 +380,18 @@ fn required(line: &str) -> Option<String> {
     name.starts_with(char::is_alphanumeric).then_some(name)
 }
 
+/// The files a requirements file takes in: `-r other.txt`, `--constraint=limits.txt`.
+fn included(text: &str) -> Vec<String> {
+    let of = |line: &str| {
+        let line = line.split(" #").next().unwrap_or("").trim();
+        let rest = ["--requirement", "--constraint", "-r", "-c"].iter().find_map(|o| line.strip_prefix(o))?;
+        let file = rest.trim_start_matches(['=', ' ', '\t']).trim();
+        let shown: String = file.chars().filter(|c| !c.is_control()).take(160).collect();
+        (!shown.is_empty()).then_some(shown)
+    };
+    text.lines().filter_map(of).collect()
+}
+
 fn requirements(text: &str) -> Vec<Package> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -514,6 +533,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         let list = "# ours\nRequests[socks]==2.31.0 ; python_version > '3.8'\nflask>=2  # any\n-r more.txt\nhttps://example.com/x.whl\n";
         let r = read(folder(&[("requirements.txt", list)]).path());
         assert_eq!(said(&r), ["Requests 2.31.0", "flask "]);
+        assert!(r.troubles.is_empty() && r.left_out.len() == 1, "{:?}", r.left_out);
+        assert!(r.left_out[0].contains("more.txt, which was not read"), "{:?}", r.left_out);
+        assert_eq!(included("-rbase.txt\n--constraint=a b.txt # x\n--hash=1\n-e .\n"), ["base.txt", "a b.txt"]);
         let poetry = "[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\ndescription = \"a [b\"\nfiles = [\n    {file = \"x\", hash = \"y\"},\n]\n\n[package.dependencies]\nidna = \">=2\"\n\n[[package]]\nname = \"idna\"\nversion = \"3.0\"\n\n[metadata]\nlock-version = \"2.0\"\n";
         let project = "[tool.poetry.dependencies]\npython = \"^3.9\"\nRequests = \"^2\"\n";
         let r = read(folder(&[("poetry.lock", poetry), ("pyproject.toml", project)]).path());
