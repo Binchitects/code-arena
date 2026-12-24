@@ -1203,6 +1203,25 @@ fn a_backup_made_by_itself_is_turned_on_made_by_the_timers_look_and_told_by_doct
     let zip = drive.path().join(&zips()[1]);
     ok(code_arena(restored.path()).arg("restore").arg(zip).output().expect("runs"));
     assert!(restored.path().join("config/settings.json").is_file());
+    // The drive is taken away and a backup is due: the look that finds it so says it, those after it do not (the timer
+    // looks every five minutes).
+    let marker = drive.path().join(".code-arena-backups");
+    std::fs::remove_file(&marker).expect("away");
+    let mut state: Value = serde_json::from_str(&std::fs::read_to_string(&kept).expect("kept")).expect("json");
+    state["lastGood"] = json!(before);
+    std::fs::write(&kept, state.to_string()).expect("write");
+    let look = || {
+        let o = of(&["schedule", "due"]);
+        assert!(o.status.success(), "{o:?}");
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    let first = look();
+    assert!(first.contains("No backup was made") && first.contains("is not there now"), "{first}");
+    let second = look();
+    assert!(!second.contains("No backup was made"), "{second}");
+    assert!(ok(of(&["backup", "--status"])).contains("is not there now"), "it is kept for whoever asks");
+    assert_eq!(zips().len(), 2);
+    std::fs::write(&marker, "").expect("back");
     ok(of(&["backup", "--off"]));
     assert!(ok(of(&["backup", "--status"])).contains("No backup is made by itself") && zips().len() == 2);
 }

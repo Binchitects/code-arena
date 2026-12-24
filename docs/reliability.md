@@ -109,7 +109,8 @@ went wrong; `code-arena doctor` says it too; `code-arena backup --off` ends it.
   it is open, and by the system's timer (`code-arena schedule install`). With none of these nothing is made, and `-p`
   runs and editors over ACP make none. One process at a time makes it.
 - A file `.code-arena-backups` marks the folder. Where the file is not there, the drive is taken as not connected: nothing
-  is written, no folder is made, and the next look tries again.
+  is written, no folder is made, and the next look tries again. The timer says so at the first look that finds it so,
+  not at each one after; `code-arena backup --status` and `doctor` say it as long as it lasts.
 - The newest five of this computer are kept, told by their names (`code-arena-auto-COMPUTER-DATE-TIME.zip`). No other
   file is removed. Two computers of the same name that share a folder share the five.
 - A copy that fails (a full drive) leaves the older ones and no half file. It is tried again at the next look, then once an

@@ -178,6 +178,9 @@ pub enum Looked {
     Another,
     Made(PathBuf),
     Failed(String),
+    /// It cannot be made, for the reason an earlier look found and kept: the folder is not there still. Not said again
+    /// (the timer looks every few minutes, and a drive may be away for weeks).
+    Still(String),
 }
 
 /// Makes the backup when it is due and no other process does.
@@ -203,10 +206,11 @@ fn look_by(config: &Path, data: &Path, now: i64, copies: Copies<'_>) -> Looked {
     }
     if !w.folder.join(MARKER).is_file() {
         let why = not_there(&w.folder);
-        if k.error.as_ref() != Some(&why) {
-            k.error = Some(why.clone());
-            k.write(data);
+        if k.error.as_ref() == Some(&why) {
+            return Looked::Still(why);
         }
+        k.error = Some(why.clone());
+        k.write(data);
         return Looked::Failed(why);
     }
     // Written first: it stands where the process ends before the copy does.
@@ -287,7 +291,7 @@ fn looked(config: &Path, data: &Path, now: i64) -> Option<String> {
     match look(config, data, now) {
         Looked::Made(to) => crate::log::line(&format!("Backed up to {}", to.display())),
         Looked::Failed(why) => crate::log::line(&format!("No backup was made. {why}")),
-        Looked::Off | Looked::NotDue | Looked::Another => {}
+        Looked::Off | Looked::NotDue | Looked::Another | Looked::Still(_) => {}
     }
     let w = wanted(&settings_of(config))?;
     kept(data, &w, now).missed(&w, now)?;
@@ -376,8 +380,10 @@ fn turn_on(config: &Path, data: &Path, to: &Path, every: Option<i64>, now: i64) 
     let _ = std::fs::remove_file(file_of(data));
     let first = match look(config, data, now) {
         Looked::Made(to) => format!("The first is made: {}", to.display()),
-        Looked::Failed(why) => bail!("It is on, but the first was not made; it is tried again. {why}"),
-        _ => "The first is being made by another Code Arena.".to_string(),
+        Looked::Failed(why) | Looked::Still(why) => {
+            bail!("It is on, but the first was not made; it is tried again. {why}")
+        }
+        Looked::Off | Looked::NotDue | Looked::Another => "The first is being made by another Code Arena.".to_string(),
     };
     Ok(format!(
         "A backup is made every {} in {}. {first}\nThe newest {KEEP} of this computer are kept there; no other file is \
@@ -525,7 +531,8 @@ mod tests {
         assert!(names(&h.out()).is_empty(), "nothing is written there");
         assert!(h.state().error.is_some_and(|e| e.contains("not there now")));
         std::fs::remove_dir_all(h.out()).expect("gone");
-        assert!(matches!(h.look(T + 7 * DAY + 1), Looked::Failed(_)) && !h.out().exists(), "it is never made");
+        assert!(matches!(h.look(T + 7 * DAY + 1), Looked::Still(_)) && !h.out().exists(), "it is never made");
+        assert!(matches!(h.look(T + 8 * DAY), Looked::Still(why) if why.contains("is not there now")), "said once");
         assert_eq!(looked(&h.config(), &h.data(), T + 13 * DAY), None, "one was missed");
         let paths = ca_core::Paths { config: h.config(), data: h.data() };
         assert!(!found(&paths, T + 13 * DAY).0);
