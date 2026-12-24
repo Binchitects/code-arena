@@ -995,7 +995,7 @@ pub static APPS_SANDBOX: Setting = Setting {
     key: "apps.sandbox",
     kind: Kind::Bool,
     default: "true",
-    description: "Whether a program that does a sub-agent's task (app: NAME) runs in the sandbox the agent's commands run in, where there is one. Off: it runs as you, and can read and write what you can; for one that cannot sign in or run its commands in a sandbox. A chat whose model is an app is not held by this.",
+    description: "Whether a program that does a sub-agent's task (app: NAME) runs in the sandbox the agent's commands run in. Where there is none (Windows, tools.sandbox off) it does not start. Off: it runs as you, and can read and write what you can; for where there is no sandbox, or a program that cannot sign in or run its commands in one. A chat whose model is an app is not held by this.",
     scope: Scope::User,
     env: None,
     section: "Apps",

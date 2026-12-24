@@ -25,8 +25,13 @@ while IFS= read -r line; do
       wrote=no; { echo x > "$HOME/escaped"; } 2>/dev/null && wrote=yes
       own=no; { echo x > "$HOME/.helper/kept"; } 2>/dev/null && own=yes
       read=no; grep -q top-secret "$HOME/.ssh/id_test" 2>/dev/null && read=yes
+      # The folder itself, beside the home, and what git runs of its own.
+      p="$HOME/../proj"; folder=no
+      { echo x > "$p/direct"; } 2>/dev/null && folder=yes
+      { echo x > "$p/.git/hooks/post-commit"; } 2>/dev/null && folder=hooks
+      { echo x >> "$p/.git/config"; } 2>/dev/null && folder=config
       keys=$(env | grep -c -e sk-test-only -e ^ARENA_ -e ^CODE_ARENA_)
-      up "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"keys=$keys escaped=$wrote own=$own secret=$read\"}}"
+      up "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"keys=$keys escaped=$wrote own=$own secret=$read folder=$folder\"}}"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
   esac
 done
@@ -76,7 +81,8 @@ impl Place {
         write(&home.join(".ssh/id_test"), "top-secret\n");
         let named = json!({"helper": {"command": bin.display().to_string(), "folders": ["~/.helper"]}});
         let mut own = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false,
-            "memory.autoCapture": false, "browser.enabled": false, "tools.sandbox": sandbox});
+            "memory.autoCapture": false, "browser.enabled": false, "tools.sandbox": sandbox,
+            "apps.sandbox": sandbox != "off"});
         if persons {
             own["apps.acp"] = named;
         } else {
@@ -172,7 +178,7 @@ async fn in_the_sandbox_it_writes_in_its_worktree_and_its_own_folder_and_reads_n
     let p = Place::new(true, "auto").await;
     p.run("auto-edit");
     let told = p.told().await;
-    assert!(told.contains("escaped=no own=yes secret=no"), "{told}");
+    assert!(told.contains("escaped=no own=yes secret=no folder=no"), "{told}");
     assert_eq!(p.text(), "helped\n");
     assert!(!p.base.join("home/escaped").exists());
 }

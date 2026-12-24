@@ -63,14 +63,15 @@ It has no more rights than a sub-agent of the session's own, and in some places 
   one that changes again after you were asked. A link is judged by its own name and by what it leads to.
 - **The sandbox** the session's commands run in holds the program too: it writes in its worktree and in its own
   `folders`, cannot see what the sandbox hides, and reaches only the hosts you allow. Its own `folders` are shown to it
-  since its sign-in is there.
+  since its sign-in is there. It does not start where one of them is a folder Code Arena reads your own sub-agents and
+  hooks from (`compat.agents`): what it wrote there would run as yours.
 - **Its environment** is a list of variables (the system's, the locale's, your home, a proxy without a password), and
   `OUTSIDE_RUN`, a mark by which what it started is found and ended. No key or token of Code Arena's is in it.
 - **One at a time** in each Code Arena process; the next waits. It counts as one of the message's sub-agents.
 - **Twenty minutes** for a task (`apps.taskMinutes`), its start included; the time a question waits for you is not
   counted. At the limit, when you stop it, when it crashes, or when it says more than 16 MB (64 MB with all that is
-  not shown), it is ended with what it started, and nothing of it is put back. A worktree with changes is kept and named. Should something it started not end, its
-  change is not put back either.
+  not shown), it is ended with what it started, and nothing of it is put back. A worktree with changes is kept and
+  named. Should something it started not end, its change is not put back either.
 - In plan mode it works in a copy that is thrown away.
 - With a limit in money (`--max-cost`) it does not start: the program does not say what it costs.
 - It is told its file's instructions and the task. It does not see the chat, your system prompt or your memory. Pictures
@@ -81,9 +82,10 @@ It has no more rights than a sub-agent of the session's own, and in some places 
 
 Read this before you name a program.
 
-- **Where there is no sandbox** (Windows, a machine without bubblewrap, `tools.sandbox` off) the program runs as you, as
-  the session's commands do there. It is asked to stay in its worktree and nothing makes it: it can read and write what
-  you can. A file it says it wrote elsewhere is named in the result; one it does not mention is not known.
+- **Where there is no sandbox** (Windows, a machine without bubblewrap, `tools.sandbox` off) the program does not start
+  until you set `"apps.sandbox": false` in your own settings. It then runs as you. It is asked to stay in its worktree
+  and nothing makes it: it can read and write what you can. A file it says it wrote elsewhere is named in the result;
+  one it does not mention is not known.
 - Without bubblewrap a process it starts can outlive it: on Linux one that leaves its process group and also drops its
   variables, on macOS one that leaves the group and whose parent ended before the program did. Inside bubblewrap
   nothing does.

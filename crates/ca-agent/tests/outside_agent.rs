@@ -166,6 +166,8 @@ async fn case(scene: &str, mode: Mode, whose: &str) -> Case {
         folders: vec![],
     }];
     crew.apps.env = Some(vec![("PATH".into(), "/usr/bin:/bin".into())]);
+    // There is no sandbox in these.
+    crew.apps.free = true;
     crew.apps.settle = Some(Duration::from_millis(100));
     crew.apps.place = Some(Arc::new(tokio::sync::Semaphore::new(1)));
     let said: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -604,7 +606,11 @@ async fn a_link_carries_no_rule_and_no_answer_to_another_file() {
     assert!(o.is_error && o.text.contains("a.txt"), "{}", o.text);
     assert_eq!(c.text(), "first\n");
     assert!(!c.root.join("a.txt").is_symlink());
-    // A yes for one file is none for the file it is made to lead to.
+}
+
+/// A yes for one file is none for the file it is made to lead to.
+#[tokio::test]
+async fn a_yes_for_one_file_is_none_for_the_file_it_leads_to_later() {
     let mut c = case("swap", Mode::Ask, "yours").await;
     let p = c.person(Answer::Yes);
     assert!(!c.task().await.is_error);
@@ -643,14 +649,29 @@ async fn a_file_of_secrets_asks_for_it_whatever_was_said_to_the_sessions_agent()
     assert!(asked.len() == 1 && asked[0].0.contains(".env"), "{asked:?}");
 }
 
-/// What it says and is never shown fills no memory, and a list of many files is not looked up one by one.
+/// What it says and is never shown fills no memory.
 #[tokio::test]
-async fn one_that_fills_the_memory_or_names_files_without_end_is_ended() {
-    for (scene, says) in [("hoard", "more than 64 MiB in one task"), ("names", "said more than it may")] {
-        let c = case(scene, Mode::Yolo, "yours").await;
-        let o = tokio::time::timeout(Duration::from_secs(120), c.task()).await.expect("ended in time");
-        assert!(o.is_error && o.text.contains(says), "{scene}: {}", &o.text[..o.text.len().min(600)]);
-    }
+async fn one_that_fills_the_memory_is_ended() {
+    let c = case("hoard", Mode::Yolo, "yours").await;
+    let o = c.task().await;
+    assert!(o.is_error && o.text.contains("more than 64 MiB in one task"), "{}", &o.text[..o.text.len().min(600)]);
+}
+
+#[tokio::test]
+async fn one_that_names_files_without_end_is_ended_before_each_is_looked_up() {
+    let c = case("names", Mode::Yolo, "yours").await;
+    let o = c.task().await;
+    assert!(o.is_error && o.text.contains("said more than it may"), "{}", &o.text[..o.text.len().min(600)]);
+}
+
+/// With no sandbox it would run as the person: only by their word.
+#[tokio::test]
+async fn without_a_sandbox_it_starts_only_where_the_person_has_it_run_so() {
+    let mut c = case("read", Mode::Yolo, "yours").await;
+    c.crew.apps.free = false;
+    let o = c.task().await;
+    assert!(o.is_error && o.text.contains("no sandbox holds commands here"), "{}", o.text);
+    assert_eq!((c.kept("started"), c.trees()), (String::new(), 0));
 }
 
 #[tokio::test]

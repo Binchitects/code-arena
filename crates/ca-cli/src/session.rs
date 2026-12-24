@@ -2036,6 +2036,12 @@ pub fn apps_for(app: &App, account: &Account, store: Option<&Store>, session: &s
     let minutes = app.settings.persons(&schema::APPS_TASK_MINUTES).as_u64();
     apps.limit = minutes.map(|m| Duration::from_secs(m * 60));
     apps.free = app.settings.persons(&schema::APPS_SANDBOX) == false;
+    apps.persons = vec![app.paths.config.clone()];
+    if let Some(home) = &app.home {
+        let others = app.agents().folders();
+        let read = [".code-arena", ".arena"].into_iter().chain(others.iter().map(String::as_str));
+        apps.persons.extend(read.map(|f| home.join(f)));
+    }
     apps
 }
 

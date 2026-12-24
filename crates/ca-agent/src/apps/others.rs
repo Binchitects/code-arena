@@ -134,8 +134,11 @@ pub struct Others {
     pub limit: Option<Duration>,
     /// How long one that is stopped at its limit may take to end by itself; none: ten seconds.
     pub settle: Option<Duration>,
-    /// The person had them run outside the sandbox (`apps.sandbox` off).
+    /// The person had them run outside the sandbox, or without one (`apps.sandbox` off).
     pub free: bool,
+    /// Folders whose files Code Arena takes for the person's own (sub-agents, hooks): no program held in the sandbox
+    /// writes there.
+    pub persons: Vec<PathBuf>,
     /// The definitions not of the person's own that they said "always" to in this session.
     pub agreed: Arc<Mutex<HashSet<String>>>,
     /// Its place, one at a time; none: this process's.
@@ -156,6 +159,8 @@ pub struct Ready {
     pub launch: Launch,
     args: Vec<String>,
     folders: Vec<PathBuf>,
+    /// One of its folders that is, or holds, or is in one of [`Others::persons`].
+    shared: Option<PathBuf>,
 }
 
 impl Others {
@@ -228,16 +233,30 @@ impl Others {
                 at.display()
             ));
         }
-        Ok(Ready { who, kind, launch: Launch::for_a_task(at, env), args, folders })
+        let persons: Vec<PathBuf> = self.persons.iter().map(|p| real(p)).collect();
+        let both = |f: &&PathBuf| {
+            let f = real(f);
+            persons.iter().any(|p| f.starts_with(p) || p.starts_with(&f))
+        };
+        let shared = folders.iter().find(both).cloned();
+        Ok(Ready { who, kind, launch: Launch::for_a_task(at, env), args, folders, shared })
     }
 }
 
 impl Ready {
-    /// Held to `sandbox`, the one the sub-agent's own commands would run in (none: there is none, and they would run as
-    /// the person, as it does), unless the person had it run outside (`free`): `Err` where what they limited could not
-    /// be kept then.
+    /// Held to `sandbox`, the one the sub-agent's own commands would run in, unless the person had it run outside
+    /// (`free`): `Err` where what they limited could not be kept then. With no sandbox it runs only by that word of
+    /// theirs, too: a sub-agent's commands ask there, and what it does by its own rules does not.
     pub fn held(mut self, sandbox: Option<&Sandbox>, free: bool) -> Result<Ready, String> {
-        let Some(s) = sandbox else { return Ok(self) };
+        let Some(s) = sandbox else {
+            if free {
+                return Ok(self);
+            }
+            return Err(format!(
+                "no sandbox holds commands here, so {} would run as the person: it could read and write all they can, whatever it asks about. Where they want that, they set \"apps.sandbox\": false in their own settings",
+                self.who.product
+            ));
+        };
         if !s.network {
             return Err(format!("{} needs the network, and the sandbox reaches none here", self.who.product));
         }
@@ -249,6 +268,13 @@ impl Ready {
                 ));
             }
             return Ok(self);
+        }
+        if let Some(f) = &self.shared {
+            return Err(format!(
+                "{} keeps its settings in {}, where Code Arena reads the person's own sub-agents and hooks too (\"compat.agents\"): what it writes there would run as theirs, outside the sandbox. Only one of the two can use that folder",
+                self.who.product,
+                f.display()
+            ));
         }
         self.launch.sandbox = Some(Arc::new(s.for_program(&self.folders)));
         Ok(self)
@@ -310,6 +336,46 @@ mod tests {
         for name in ["codex", "", "../x", "Has Space"] {
             assert!(programs(&json!({name: {"command": "helper"}}), None).0.is_empty(), "{name}");
         }
+    }
+
+    /// What it could write in the sandbox is not taken for the person's word after.
+    #[test]
+    fn a_program_whose_folder_code_arena_reads_as_the_persons_is_not_held_there() {
+        let d = tempfile::tempdir().expect("temp");
+        let home = std::fs::canonicalize(d.path()).expect("canon");
+        let bin = home.join(if cfg!(windows) { "helper.exe" } else { "helper" });
+        std::fs::write(&bin, "x").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let elsewhere = tempfile::tempdir().expect("temp");
+        let sandbox = Sandbox {
+            kind: ca_tools::sandbox::Kind::SandboxExec,
+            network: true,
+            hosts: None,
+            writable: vec![],
+            hidden: vec![],
+        };
+        let held = |folder: &str, free: bool, sandbox: Option<&Sandbox>| {
+            let command = bin.display().to_string();
+            let program =
+                Program { name: "helper".into(), command, args: vec![], folders: vec![home.join(folder)] };
+            let o = Others {
+                programs: vec![program],
+                env: Some(vec![]),
+                persons: vec![home.join(".other"), home.join(".config/code-arena")],
+                ..Default::default()
+            };
+            o.ready("helper", elsewhere.path()).and_then(|r| r.held(sandbox, free))
+        };
+        assert!(held(".helper", false, Some(&sandbox)).is_ok_and(|r| r.contained()));
+        for f in [".other", ".other/agents", ".config"] {
+            assert!(held(f, false, Some(&sandbox)).expect_err(f).contains("compat.agents"), "{f}");
+        }
+        assert!(held(".helper", false, None).expect_err("none").contains("apps.sandbox"));
+        assert!(held(".helper", true, None).is_ok_and(|r| !r.contained()));
     }
 
     #[test]

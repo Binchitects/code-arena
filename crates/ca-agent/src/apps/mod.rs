@@ -518,6 +518,8 @@ pub struct Apps {
     pub limit: Option<std::time::Duration>,
     /// A sub-agent's program runs outside the sandbox (`apps.sandbox` off).
     pub free: bool,
+    /// Folders whose files are taken for the person's own ([`Others::persons`]).
+    pub persons: Vec<PathBuf>,
     /// The definitions not of the person's own that they said "always" to in this session.
     agreed: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
@@ -550,6 +552,7 @@ impl Apps {
             limit: self.limit,
             settle: self.settle,
             free: self.free,
+            persons: self.persons.clone(),
             agreed: self.agreed.clone(),
             place: None,
         }
