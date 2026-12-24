@@ -323,7 +323,46 @@ async fn an_option_of_a_run_that_does_not_hold_there_is_refused_before_anything_
             said(&o)
         );
     }
+    // A program that reads the result is told, and /test-strength says 1 of the tests alone.
+    let last = |o: &Output| lines(o).pop().expect("a result");
+    let o = p.run(&["-p", "/best 2 x", "--max-turns", "3", "--output", "json"]);
+    let v = last(&o);
+    assert_eq!((o.status.code(), &v["exit_reason"], &v["is_error"]), (Some(1), &json!("error"), &json!(true)), "{v}");
+    assert!(v["result"].as_str().is_some_and(|r| r.contains("--max-turns does not go with /best")), "{v}");
+    for args in [&["-p", "/test-strength", "--max-turns", "3"][..], &["-p", "/test-strength --nope"]] {
+        let o = p.run(&[args, &["--output", "stream-json"]].concat());
+        let v = last(&o);
+        assert_eq!((o.status.code(), &v["exit_reason"]), (Some(5), &json!("unfinished")), "{v}");
+    }
     assert_eq!((p.asked(), p.trees()), (0, vec![]));
+}
+
+/// A test that is in no file of cargo's is not one that passed, though all in its file did.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cargo_test_that_is_not_there_is_no_test_that_passed() {
+    let p = Place::new(&[("tests/add.rs", TEST), ("src/lib.rs", RIGHT)]).await;
+    let of = |args: &[&str]| p.command().args(args).current_dir(p.folder.path()).output().expect("runs");
+    for args in [&["flaky", "tests/add.rs::nope", "--runs", "2"][..], &["tests", "--run", "tests/add.rs::nope"]] {
+        let o = of(args);
+        assert!(o.status.code() == Some(2) && said(&o).contains("no test ran"), "{args:?}: {}", said(&o));
+    }
+    let o = of(&["flaky", "tests/add.rs::adds", "--runs", "2"]);
+    assert!(o.status.success() && said(&o).contains("passed 2 of 2"), "{}", said(&o));
+}
+
+/// `--mutants` where no tool takes the files that changed (there is none for Ruby) says that nothing was tried.
+#[tokio::test(flavor = "multi_thread")]
+async fn faults_asked_for_with_no_tool_for_them_are_said_to_be_none() {
+    let p = Place::new(&[("app.rb", "x = 1\n")]).await;
+    let kept = std::fs::read_to_string(p.home.path().join("config/settings.json")).expect("settings");
+    let mut settings: Value = serde_json::from_str(&kept).expect("json");
+    settings["verify.command"] = json!("exit 0");
+    write(p.home.path(), &[("config/settings.json", settings.to_string().as_str())]);
+    write(p.folder.path(), &[("app.rb", "x = 2\n")]);
+    let o = p.run(&["test-strength", "--mutants"]);
+    assert!(o.status.code() == Some(1) && said(&o).contains("--mutants tried nothing"), "{}", said(&o));
+    let o = p.run(&["test-strength"]);
+    assert!(o.status.code() == Some(1) && !said(&o).contains("--mutants"), "{}", said(&o));
 }
 
 #[tokio::test(flavor = "multi_thread")]

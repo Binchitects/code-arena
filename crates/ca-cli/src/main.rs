@@ -724,6 +724,44 @@ fn alone(c: &Common, work: aside::Work, line: String) -> aside::Alone {
     }
 }
 
+/// What kept `/test-strength` from beginning tells nothing of the tests, which exit code 1 would.
+fn tests_not_tried(e: &anyhow::Error, output: run::OutputFormat) -> i32 {
+    let why = format_error(e);
+    if output != run::OutputFormat::Text {
+        let none = Default::default();
+        run::print_result(output, &why, false, None, None, none, None, &[], "unfinished", None, Some(&why), None);
+    }
+    eprintln!("{why}");
+    log::line(&why);
+    run::UNFINISHED
+}
+
+/// `/best`, `/upgrade` or `/test-strength` as the prompt of `-p`.
+async fn ours(
+    app: &mut app::App,
+    c: &Common,
+    keep_going: bool,
+    (name, words): (&str, &str),
+    (line, given): (&str, Option<schedules::given::Outside>),
+) -> anyhow::Result<i32> {
+    if let Some(why) = not_for_ours(c, keep_going, name) {
+        anyhow::bail!(why);
+    }
+    let mut work = aside::read(name, words).map_err(anyhow::Error::msg)?;
+    if let aside::Work::Best(best::Asked { most, .. }) | aside::Work::Upgrade(upgrade::Asked { most, .. }) = &mut work {
+        *most = most.or(c.max_cost);
+    }
+    let a = aside::Alone {
+        unattended: true,
+        output: run_output(c.output),
+        only_tools: c.only_tools.clone(),
+        seconds: c.max_seconds,
+        given,
+        ..alone(c, work, line.trim().to_string())
+    };
+    aside::command(app, a).await
+}
+
 /// The options of `-p` that `/best`, `/upgrade` and `/test-strength` cannot hold to, when one of them was given: said,
 /// rather than passed over.
 fn not_for_ours(c: &Common, keep_going: bool, name: &str) -> Option<String> {
@@ -865,11 +903,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::TestStrength { base, mutants, minutes }) => {
             let work = aside::Work::Strength(test_strength::Asked { base, mutants, minutes });
             let done = aside::command(&mut app, alone(&cli_common, work, "/test-strength".into())).await;
-            // What kept it from beginning tells nothing of the tests either.
-            done.or_else(|e| {
-                eprintln!("{}", format_error(&e));
-                Ok(run::UNFINISHED)
-            })
+            done.or_else(|e| Ok(tests_not_tried(&e, run::OutputFormat::Text)))
         }
         Some(Command::Backup { file, with_secrets }) => backup::backup_command(&app, file, with_secrets).map(|()| 0),
         Some(Command::Restore { file }) => backup::restore_command(&app, &file).map(|()| 0),
@@ -1094,25 +1128,11 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 // needs no answer. What a schedule was given is no word of theirs.
                 let (theirs, given) = schedules::given::split(prompt.clone());
                 if let Some((name, words)) = aside::is_ours(&theirs, &aside::sources(&app, cli_common.cwd.as_deref())) {
-                    if let Some(why) = not_for_ours(&cli_common, keep_going, name) {
-                        anyhow::bail!(why);
-                    }
-                    let mut work = aside::read(name, words).map_err(anyhow::Error::msg)?;
-                    if let aside::Work::Best(best::Asked { most, .. })
-                    | aside::Work::Upgrade(upgrade::Asked { most, .. }) = &mut work
-                    {
-                        *most = most.or(cli_common.max_cost);
-                    }
-                    let line = theirs.trim().to_string();
-                    let a = aside::Alone {
-                        unattended: true,
-                        output: run_output(cli_common.output),
-                        only_tools: cli_common.only_tools.clone(),
-                        seconds: cli_common.max_seconds,
-                        given,
-                        ..alone(&cli_common, work, line)
+                    let done = ours(&mut app, &cli_common, keep_going, (name, words), (&theirs, given)).await;
+                    return match done {
+                        Err(e) if name == "/test-strength" => Ok(tests_not_tried(&e, run_output(cli_common.output))),
+                        done => done,
                     };
-                    return aside::command(&mut app, a).await;
                 }
                 let output = run_output(cli_common.output);
                 let resume = resume_of(&cli_common);

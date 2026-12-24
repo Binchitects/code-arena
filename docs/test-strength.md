@@ -15,8 +15,7 @@ the change that is not a test is taken back, the tests stay as they are now, and
 | The tests do not notice the change | 1 | Everything still passes without it |
 | Cannot tell | 5 | See below |
 
-Exit code 5 is also given when it could not begin at all: no git repository, a `REF` that is not there, a flag it does not
-know what to do with. So 1 always means that the tests were run and did not notice.
+Exit code 5 is also given when it could not begin at all, as with no git repository or a `REF` that is not there. So 1 always means that the tests were run and did not notice.
 
 *Cannot tell* is said when the check fails with the change in place, when only tests or text for people (`.md` and the
 like) changed, when there is no check that

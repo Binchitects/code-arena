@@ -314,11 +314,37 @@ mod tests {
         let log = changelog_for(&top, &["a.rs"]).await.expect("changelog");
         let given = (log, entry());
         let mut said = Vec::new();
+        // Whoever has the file open goes on reading the old text whole: another file takes its place, both times.
+        #[cfg(unix)]
+        let id = || {
+            use std::os::unix::fs::MetadataExt as _;
+            std::fs::metadata(top.join("CHANGELOG.md")).expect("there").ino()
+        };
+        #[cfg(unix)]
+        let held = std::fs::File::open(top.join("CHANGELOG.md")).expect("open");
+        #[cfg(unix)]
+        let first = id();
+        #[cfg(unix)]
+        {
+            write_entry(&top, &given.0, &given.1).expect("written");
+            let mut old = String::new();
+            std::io::Read::read_to_string(&mut &held, &mut old).expect("read");
+            assert_eq!(old, LOG, "written over in place");
+            std::fs::write(top.join("CHANGELOG.md"), LOG).expect("write");
+        }
+        #[cfg(unix)]
+        let (second, again) = (id(), std::fs::File::open(top.join("CHANGELOG.md")).expect("open"));
         // A setting git does not know the value of: it makes no commit with it.
         git(&top, &["config", "commit.cleanup", "no-such-way"]);
         let made = commit_with(&top, hunks.iter().collect(), "feat: a search", Some(&given), "s", &mut said).await;
         assert!(made.is_err(), "{made:?}");
         assert_eq!(std::fs::read_to_string(top.join("CHANGELOG.md")).expect("read"), LOG);
+        // Both are open still, so neither's number went to another file.
+        #[cfg(unix)]
+        {
+            assert!(![first, second].contains(&id()), "taken back in place");
+            drop((held, again));
+        }
         assert_eq!(git(&top, &["status", "--porcelain", "--", "CHANGELOG.md"]), "");
         git(&top, &["config", "--unset", "commit.cleanup"]);
         commit_with(&top, hunks.iter().collect(), "feat: a search", Some(&given), "s", &mut said).await.expect("made");

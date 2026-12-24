@@ -18,7 +18,7 @@ The whole recording: /home/you/.local/share/code-arena/profiles/…/perf.data
 
 A share counts for the innermost function of the project that ran, with what it called outside the project (a library,
 the system). cProfile keeps who called whom and not whole stacks, so there the share is an estimate where a library
-function was called from several places. **For Go it is the function's own time alone**: what a function spent in the
+function was called from several places, and part of what the program's imports took may be counted as outside. **For Go it is the function's own time alone**: what a function spent in the
 standard library or in the runtime is in the line for the rest. At most 15 functions are listed; the rest are one line. The profiler's own file is kept and named, for its
 own viewer; delete the `profiles` folder in the data folder when you need them no more.
 

@@ -66,7 +66,10 @@ impl Ran {
     /// not its own, and what no test of the file is named for is no answer.
     pub fn verdict_of(&self, name: &str, others: &[String], alone: bool) -> Verdict {
         match self.verdict() {
-            Verdict::Passed if alone && none_ran_of(&self.output, true) => {
+            // One whose own name ends as a file's does is named as passed all the same.
+            Verdict::Passed
+                if alone && none_ran_of(&self.output, true) && of(&self.output, name, others) != Of::Passed =>
+            {
                 Verdict::Error("no test ran: is its name right?".into())
             }
             Verdict::Failed(_) => match of(&self.output, name, others) {

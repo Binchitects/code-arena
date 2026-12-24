@@ -64,7 +64,9 @@ when it ends. A command or a skill of yours named `coverage` goes on being yours
 ## Flaky tests
 
 `code-arena flaky TEST [--runs 10]`, and the agent's tool `flaky_test`, run a test 2 to 50 times with the tests of its file,
-then up to three times alone when it failed: `failed 3 of 10; passes alone`, with each distinct message. A run takes five
+then up to three times alone when it failed: `failed 3 of 10; passes alone`, with each distinct message. Where the first run does
+not name the test it is run alone once before the rest, since its file passes without a test that is not there. When it fails
+only then, it leans on the other tests of its file, and that is said. A run takes five
 minutes at most and all of them ten. A flaky test is kept for the project in the data folder until as many runs pass, and
 `/pr watch` says when a failed check is one. A run is never repeated to turn it green. A rule that refuses a command to
 `run_shell` refuses it here too, also where the test is given by its name: the rules, your hooks for commands and the question
