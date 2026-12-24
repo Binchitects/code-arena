@@ -76,7 +76,8 @@ impl Tree {
             Err(e) => return self.stays(vec![format!("what it changed could not be read ({e})")]),
         };
         if self.judged.as_ref().is_some_and(|j| *j != changes) {
-            return self.stays(vec!["it was changed again after that was looked at: something still writes there".into()]);
+            return self
+                .stays(vec!["it was changed again after that was looked at: something still writes there".into()]);
         }
         if changes.is_empty() {
             self.remove();

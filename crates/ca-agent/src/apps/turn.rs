@@ -206,6 +206,8 @@ impl crate::Agent {
         let mut begun: HashSet<String> = HashSet::new();
         // Calls it asked about, whatever was said, each by what it said it does.
         let mut asked: HashMap<String, ca_tools::Kind> = HashMap::new();
+        // Calls counted as done without asking.
+        let mut counted: HashSet<String> = HashSet::new();
         let mut wrote_all: HashSet<PathBuf> = HashSet::new();
         // Calls refused here: what the app says of them after (failed, cancelled) is not shown as their run.
         let mut denied: HashSet<String> = HashSet::new();
@@ -305,12 +307,14 @@ impl crate::Agent {
                     if begun.insert(tool.id.clone()) {
                         events.tool_start(&call_of(&tool));
                         out.tool_calls += 1;
-                        if let Some(s) = strict.as_deref_mut()
-                            && tool.kind != ca_tools::Kind::Read
-                            && asked.get(&tool.id) != Some(&tool.kind)
-                        {
-                            s.unasked.push((tool.id.clone(), what_it_did(&tool)));
-                        }
+                    }
+                    // Also one shown begun as it asked, where it asked about something else than it now does.
+                    if let Some(s) = strict.as_deref_mut()
+                        && tool.kind != ca_tools::Kind::Read
+                        && asked.get(&tool.id) != Some(&tool.kind)
+                        && counted.insert(tool.id.clone())
+                    {
+                        s.unasked.push((tool.id.clone(), what_it_did(&tool)));
                     }
                     tools.insert(tool.id.clone(), tool);
                 }
@@ -367,6 +371,7 @@ impl crate::Agent {
                         // Said to have begun before it asked, as some do: it asked.
                         if tools.get(&tool.id).is_none_or(|t| t.kind == tool.kind) {
                             s.unasked.retain(|(id, _)| *id != tool.id);
+                            counted.remove(&tool.id);
                         }
                         let mode = self.policy.mode();
                         asks |= !Strict::mode_answers(mode, tool.kind);

@@ -231,7 +231,10 @@ async fn it_works_in_a_worktree_with_a_listed_environment_and_what_it_changed_is
     assert!(Path::new(c.kept("cwd").trim()).starts_with(&c.under), "{}", c.kept("cwd"));
     // Its variables are those listed, and it is given its instructions, the task with the worktree's paths, no more.
     let env = c.kept("env");
-    assert!(env.lines().all(|l| ["PATH", "PWD", "SHLVL", "_", "OLDPWD", "OUTSIDE_RUN"].iter().any(|k| l.starts_with(k))), "{env}");
+    assert!(
+        env.lines().all(|l| ["PATH", "PWD", "SHLVL", "_", "OLDPWD", "OUTSIDE_RUN"].iter().any(|k| l.starts_with(k))),
+        "{env}"
+    );
     let sent = c.kept("sent");
     assert!(sent.contains("Be brief.") && !sent.contains("Working folder: here"), "{sent}");
     assert!(!sent.contains(&format!("Look at {}/a.txt", c.root.display())), "{sent}");

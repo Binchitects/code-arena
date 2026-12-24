@@ -708,8 +708,7 @@ mod tests {
         let mut strict = Strict::new(Duration::from_secs(30));
         let read = Said { name: "read_file".into(), kind: Kind::Read, subject: "a".into(), ..command("one") };
         let read = Said { paths: vec!["a".into()], arguments: json!({"path": "a"}), ..read };
-        let script =
-            [Got::Ask { ask: 1, tool: read }, Got::ToolStart(command("one")), Got::Done("end_turn".into())];
+        let script = [Got::Ask { ask: 1, tool: read }, Got::ToolStart(command("one")), Got::Done("end_turn".into())];
         let mut s = Scripted(script.into(), vec![]);
         assert!(heard(&mut a, &mut s, &mut strict).await.2.is_ok());
         assert_eq!((s.1.as_slice(), strict.unasked.len()), ([true].as_slice(), 1));
