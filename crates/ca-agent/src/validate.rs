@@ -96,6 +96,11 @@ impl Report {
 ///
 /// `tools` are the names of the tools a sub-agent may be given; an empty slice leaves that check out.
 pub fn check(sources: &[Source], tools: &[String], instructions: &[Instruction]) -> Report {
+    check_with(sources, tools, &[], instructions)
+}
+
+/// [`check`], with the names of the programs the person's own settings give for `app:` (`apps.acp`).
+pub fn check_with(sources: &[Source], tools: &[String], programs: &[String], instructions: &[Instruction]) -> Report {
     let mut r = Report::default();
     let lib: Library = crate::library::load(sources);
     r.skills = lib.skills.len();
@@ -111,7 +116,7 @@ pub fn check(sources: &[Source], tools: &[String], instructions: &[Instruction])
 
     for src in sources {
         skills_of(src, &mut r);
-        agents_of(src, &mut r, tools);
+        agents_of(src, &mut r, tools, programs);
         commands_of(src, &mut r);
     }
     let mut said = false;
@@ -319,7 +324,7 @@ pub fn skill_key_findings(text: &str, fm: &BTreeMap<String, String>) -> Vec<Stri
     out
 }
 
-fn agents_of(src: &Source, r: &mut Report, tools: &[String]) {
+fn agents_of(src: &Source, r: &mut Report, tools: &[String], programs: &[String]) {
     let mut files = Vec::new();
     md_files(&src.dir.join("agents"), "", &mut files);
     let mut names: BTreeMap<String, PathBuf> = BTreeMap::new();
@@ -365,9 +370,9 @@ fn agents_of(src: &Source, r: &mut Report, tools: &[String]) {
         }
         if let Some(app) = fm.get("app").map(|a| a.trim()).filter(|a| !a.is_empty()) {
             let mut warn = |what: String| r.findings.push(Finding { level: Level::Warning, path: file.clone(), what });
-            if crate::apps::AppKind::parse(app).is_none() {
+            if crate::apps::AppKind::parse(app).is_none() && !programs.iter().any(|p| p == app) {
                 warn(format!(
-                    "`app: {app}` names a program: it is used where your own settings name it, under \"apps.acp\" (a command or a path here is never started)"
+                    "`app: {app}` names a program your own settings do not: its tasks are refused until they name it, under \"apps.acp\" (a command or a path here is never started)"
                 ));
             }
             if fm.contains_key("tools") {
@@ -522,10 +527,19 @@ mod tests {
         assert_eq!((lib.agents[0].app.as_deref(), lib.agents[0].minutes), (Some("./run.sh"), None));
         assert!(lib.agents[0].is_the_persons());
         let mut r = Report::default();
-        agents_of(&src, &mut r, &[]);
+        agents_of(&src, &mut r, &[], &[]);
         let said: Vec<&str> = r.findings.iter().map(|f| f.what.as_str()).collect();
         assert_eq!(said.len(), 3, "{said:?}");
         assert!(said[0].contains("never started") && said[1].contains("tools of its own"), "{said:?}");
+        // One the person's settings name is no fault; another is said, by its name.
+        for (app, names) in [("helper", vec!["helper"]), ("other", vec!["helper"]), ("helper", vec![])] {
+            write(d.path(), "agents/a.md", &format!("---\ndescription: A\napp: {app}\n---\nGo.\n"));
+            let names: Vec<String> = names.into_iter().map(str::to_string).collect();
+            let r = check_with(std::slice::from_ref(&src), &[], &names, &[]);
+            let right = names.iter().any(|n| n == app);
+            assert_eq!((r.errors(), r.warnings()), (0, usize::from(!right)), "{app}: {:?}", what(&r));
+            assert!(right || what(&r)[0].contains(&format!("`app: {app}` names a program your own settings do not")));
+        }
     }
 
     #[test]

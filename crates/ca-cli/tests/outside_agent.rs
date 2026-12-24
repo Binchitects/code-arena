@@ -157,6 +157,35 @@ async fn a_projects_settings_cannot_name_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_run_with_a_tool_list_does_not_start_it() {
+    let p = Place::new(true, "off").await;
+    p.command("yolo").args(["--only-tools", "task,read_file"]).output().expect("runs");
+    let told = p.told().await;
+    assert!(told.contains("its tool list: task, read_file") && told.contains("tools of its own"), "{told}");
+    assert_eq!(p.text(), "first\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn doctor_warns_of_a_program_only_where_the_persons_settings_do_not_name_it() {
+    for named in [true, false] {
+        let p = Place::new(named, "off").await;
+        write(&p.base.join("home/arena/config/agents/hand.md"), &format!("{AGENT}Go.\n"));
+        let c = p.command("ask");
+        let mut doctor = Command::new(c.get_program());
+        for (k, v) in c.get_envs() {
+            match v {
+                Some(v) => doctor.env(k, v),
+                None => doctor.env_remove(k),
+            };
+        }
+        let o = doctor.arg("doctor").current_dir(p.base.join("proj")).output().expect("runs");
+        let said = String::from_utf8_lossy(&o.stdout);
+        assert!(said.contains("set-up"), "{said}");
+        assert_eq!(said.contains("`app: helper` names a program your own settings do not"), !named, "{said}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn with_nobody_to_ask_its_question_is_refused_and_listed() {
     let p = Place::new(true, "off").await;
     let o = p.run("ask");

@@ -357,7 +357,8 @@ fn set_up(app: &App, folder: &std::path::Path, live: &[String]) -> anyhow::Resul
     let sources = crate::session::library_sources(app, ws.root());
     let mut tools = sub_agent_tools(app, ws.root());
     tools.extend_from_slice(live);
-    let mut report = ca_agent::validate::check(&sources, &tools, &read);
+    let programs: Vec<String> = crate::session::persons_programs(app).0.into_iter().map(|p| p.name).collect();
+    let mut report = ca_agent::validate::check_with(&sources, &tools, &programs, &read);
     report.rules = rules.rules;
     report.findings.extend(rules.findings);
     Ok(report)
