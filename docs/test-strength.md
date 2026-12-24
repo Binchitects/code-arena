@@ -14,19 +14,24 @@ the change that is not a test is taken back, the tests stay as they are now, and
 | The tests do not notice the change | 1 | Everything still passes without it |
 | Cannot tell | 5 | See below |
 
-*Cannot tell* is said when the check fails with the change in place, when only tests changed, when there is no check that
+*Cannot tell* is said when the check fails with the change in place, when only tests or text for people (`.md` and the
+like) changed, when there is no check that
 is known, and **when the build fails without the change**. The last is common: a test that calls a new function cannot be
 built without it. That says nothing about what the test looks at, so it is not counted as noticed.
 
 The change is what is not committed yet, new files included. With `--base REF` it is all that this branch has added since
 it left `REF`, committed or not.
 
-What is a test is decided by the file's path and name (`tests/`, `_test.go`, `.test.ts`, `test_*.py` and the like). Two
-kinds of file are left as they are, and named:
+What is a test is decided by the file's path and name (`tests/`, `_test.go`, `.test.ts`, `test_*.py` and the like). What
+only tests read stays with them (`testdata/`, `fixtures/`, snapshots, `conftest.py`). Two kinds of file are left as they are, and named:
 
 - Manifests and lock files, since the tests are built with them.
 - A Rust file whose tests cannot be told from its code. They can be when they are one `#[cfg(test)] mod … { }` at the
   end of the file; then only the code above goes back.
+
+A Python package that your environment has installed from this folder (`pip install -e .`) is imported from the folder, not
+from the worktree. Its tests then pass with and without the change, and the answer is wrong. Tests that find the package
+by the folder they run in are not affected.
 
 ## Small faults in the changed lines
 
@@ -34,7 +39,7 @@ When `cargo-mutants`, `mutmut` (2.x) or Stryker is installed, you are asked whet
 changed lines, and see which of them no test notices. Each that survived is a line:
 
 ```
-cargo-mutants: 1 faults that no test noticed:
+cargo-mutants: 1 fault that no test noticed:
   src/lib.rs:12:5: replace total -> u64 with 0
 ```
 

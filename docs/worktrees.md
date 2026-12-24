@@ -59,7 +59,8 @@ The worktrees of `/best` and `/test-strength` are removed at the end, unless a t
 of `/upgrade` is kept when you do not take what it did.
 
 For the project's check there, and only for it, the folder's `node_modules` is lent to the worktree where git ignores it,
-until something was changed that could change it.
+until something was changed that could change it. Links in it to packages of the project's own (npm workspaces) lead to the
+worktree's copy of them there. The check runs at the worktree's top, also when the session began in a folder below it.
 
 **One build folder for all your checkouts** (`CARGO_TARGET_DIR`, or `build.target-dir` in cargo's settings) is used by
 builds in a worktree too: where the sandbox lets them write there they can replace what your folder built, and otherwise

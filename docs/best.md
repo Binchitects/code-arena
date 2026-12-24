@@ -61,6 +61,8 @@ Ctrl+C stops the try that is at work and throws all of them away; the folder sta
   worktree it does not start.
 - What git ignores is not in a worktree: a check that needs a `.env` or a build made before fails there for every try.
   Installed `node_modules` of the project are lent to the check as they are.
+- A Python package installed from this folder (`pip install -e .`) is imported from the folder, not from a try's worktree:
+  the check then says nothing of the try.
 - In plan mode nothing can be tried, and it says so.
 - In the window's chat, the page and an editor (`code-arena acp`) the command answers with where to run it.
 - A model that is a provider's own app has its own tools and cannot be used for it.

@@ -35,12 +35,13 @@ A package with nothing beside it is not one that is known to be current: look at
 4. A package that passed is a commit of its own. One that did not is taken back, and named with the reason; **the next
    package goes on from there**.
 5. You are asked whether what was upgraded comes into the folder. Where the folder has no changes of yours and the branch
-   has not moved, the commits go onto your branch; otherwise the changes come in without a commit, and it says so. If you
+   has not moved, also not while you were asked, the commits go onto your branch; otherwise the changes come in without a commit, and it says so. If you
    changed one of the same files, nothing comes in, and the worktree is kept.
 
 `/rewind` takes the files back. The commits stay on the branch until you undo them with git.
 
-A package counts as upgraded only when the lock file no longer holds the old version, whatever the agent says.
+A package counts as upgraded only when the lock file still names it and no longer holds the old version, whatever the
+agent says. Commits the agent makes itself are not kept.
 
 What tools and changelogs say is other people's text. It is given to the agent marked as such. The agent reads a changelog
 from the web only where your settings let it use `web_fetch` ([web-fetch.md](web-fetch.md)).
