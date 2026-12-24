@@ -1410,19 +1410,25 @@ struct TheFile {
 }
 
 impl TheFile {
-    /// Its path in the ways this rule's pattern may mean it. The whole path is only for a pattern that is itself one: a
-    /// pattern such as `*test*` is about the project's files, not about the name of a folder the project lies in.
-    fn as_written_for(&self, rule: &Rule) -> Vec<String> {
-        let Some(p) = &rule.pattern else { return vec![] };
-        let mut ways = vec![self.near.clone()];
-        if p.starts_with(['/', '\\']) || p.get(1..2) == Some(":") {
-            ways.push(self.whole.clone());
-            ways.push(self.whole.replace('\\', "/"));
-        } else if ["./", "*/", "**/"].iter().any(|b| p.starts_with(b)) {
-            ways.push(format!("./{}", self.near));
+    /// Whether this rule's pattern names the file. The whole path is only for a pattern that is itself one: a pattern
+    /// such as `*test*` is about the project's files, not about the name of a folder the project lies in.
+    fn named_by(&self, rule: &Rule, tool: &str) -> bool {
+        let Some(p) = rule.pattern.as_ref().filter(|_| wildcard(&rule.tool, tool)) else { return false };
+        let p = one_spelling(p);
+        if wildcard(&p, &one_spelling(&self.near)) {
+            return true;
         }
-        ways
+        if p.starts_with('/') || p.get(1..2) == Some(":") {
+            return wildcard(&p, &one_spelling(&self.whole));
+        }
+        ["./", "*/", "**/"].iter().any(|b| p.starts_with(b)) && wildcard(&p, &one_spelling(&format!("./{}", self.near)))
     }
+}
+
+/// A path or a pattern of one, spelled one way: Windows takes `\` for `/` and does not tell capitals apart. Elsewhere
+/// both are part of a name.
+fn one_spelling(path: &str) -> String {
+    if cfg!(windows) { path.replace('\\', "/").to_lowercase() } else { path.to_string() }
 }
 
 /// Whether a path goes up (`..`) after it named a folder: how it begins does not say where it leads.
@@ -1668,7 +1674,7 @@ impl Policy {
     fn file_as_it_is(&self, tool: &str, subject: &str) -> Option<TheFile> {
         let files = self.files.as_ref().filter(|_| names_a_file(tool))?;
         let real = files.resolve(subject).ok()?;
-        Some(TheFile { near: files.display(&real), whole: real.display().to_string() })
+        Some(TheFile { near: files.display(&real), whole: ca_workspace::plain(real).display().to_string() })
     }
 
     /// Whether an allow rule passes a call. One with a pattern does not pass a path that goes up again after a name
@@ -1679,7 +1685,7 @@ impl Policy {
             r.matches_all(tool, subject)
                 && (!climbs
                     || r.pattern.is_none()
-                    || file.is_some_and(|f| f.as_written_for(r).iter().any(|f| r.matches_all(tool, f))))
+                    || file.is_some_and(|f| f.named_by(r, tool)))
         })
     }
 
@@ -1725,7 +1731,7 @@ impl Policy {
         // refuses it there. A file is refused by the path the call wrote and by the one it is.
         let refuses = |r: &&Rule| {
             r.matches(tool, subject, &reach)
-                || file.as_ref().is_some_and(|f| f.as_written_for(r).iter().any(|f| r.matches(tool, f, &reach)))
+                || file.as_ref().is_some_and(|f| f.named_by(r, tool))
                 || (runs_commands(tool) && !runs_its_subject(tool) && r.matches("run_shell", subject, &reach))
         };
         if let Some((rules, why)) = self.not_now.as_deref()
@@ -3013,7 +3019,7 @@ mod tests {
         let project = d.path().join("test-app");
         std::fs::create_dir_all(project.join("src/secret")).expect("dir");
         let ws = Arc::new(ca_workspace::Workspace::open(&project, &[]).expect("workspace"));
-        let whole = ws.root().display().to_string();
+        let whole = ca_workspace::plain(ws.root().to_path_buf()).display().to_string();
         let refused = |rule: &str, path: &str| {
             let mut p = Policy::new(Mode::Yolo, Rules::from_setting(&json!({"deny": [format!("edit_file({rule})")]})));
             p.look_in(ws.clone());
@@ -3027,6 +3033,10 @@ mod tests {
         assert!(refused(&format!("{whole}/src/*"), "src/a.rs") && !refused(&format!("{whole}/src/*"), "b.rs"));
         for rule in ["*/secret/*", "**/secret/*", "./src/secret/*"] {
             assert!(refused(rule, "src/secret/key") && !refused(rule, "src/a.rs"), "{rule}");
+        }
+        // Windows writes a path either way, and in any case.
+        for rule in [r"src\secret\*", "SRC/Secret/*"] {
+            assert_eq!(refused(rule, "src/secret/key"), cfg!(windows), "{rule}");
         }
     }
 
