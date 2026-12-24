@@ -176,15 +176,16 @@ struct Asks(Person);
 #[async_trait::async_trait]
 impl Approver for Asks {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
-        // What the chat says of it: the lines an edit changes, and why it is asked.
-        let mut text = format!("Allow {}? {}", q.tool, chat::shown_subject(q.subject));
+        // What the chat says of it: whose question it is, the lines an edit changes, and why it is asked.
+        let mut text = format!("{} {}", chat::what_is_asked(q), chat::shown_subject(q.subject));
         for l in chat::asked_change(q, 24) {
-            text.push_str(&format!("\n  {l}"));
+            text.push_str(&format!("
+  {l}"));
         }
         if let Some(r) = q.risk {
             text.push_str(&format!("\n  {}", r.line()));
         }
-        if let Some(why) = chat::why_asked(q.title) {
+        if let Some(why) = chat::why_shown(q) {
             text.push_str(&format!("\n  {why}"));
         }
         text.push_str(if q.always.is_some() { "\n  yes, no, or always" } else { "\n  yes or no" });
@@ -578,6 +579,7 @@ mod tests {
             timeless: false,
             background: false,
             withdrawn: None,
+            workspace: None,
         };
         let asks = Asks(p);
         let (said, asked) = tokio::join!(asks.ask(&q), answers(put, &[Some("yes")]));

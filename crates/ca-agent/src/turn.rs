@@ -3470,11 +3470,12 @@ impl Agent {
         q: &Question<'_>,
     ) -> Option<Answer> {
         if hooks.has("Notification") {
+            let who = approver.asks_for().unwrap_or("Code Arena");
             let _ = hooks
                 .run(
                     "Notification",
                     "",
-                    serde_json::json!({"message": format!("Code Arena asks to run {}: {}", q.tool, q.subject)}),
+                    serde_json::json!({"message": format!("{who} asks to run {}: {}", q.tool, q.subject)}),
                 )
                 .await;
         }
@@ -6492,6 +6493,7 @@ pub(crate) mod tests {
             watch: None,
             refused: Arc::default(),
             team: None,
+            apps: Default::default(),
         }
     }
 

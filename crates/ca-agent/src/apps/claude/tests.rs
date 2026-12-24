@@ -274,7 +274,7 @@ async fn a_bypassing_app_a_sign_in_wanted_and_a_cancel_each_end_the_turn_as_they
     app.say(json!({"type": "result", "subtype": "success", "is_error": true, "session_id": "c1",
         "result": "Invalid API key · Please run /login"}))
         .await;
-    assert_eq!(all(&mut c, true).await.expect_err("signed out"), AppError::SignIn(AppKind::ClaudeCode));
+    assert_eq!(all(&mut c, true).await.expect_err("signed out"), AppError::SignIn(AppKind::ClaudeCode.into()));
 
     // A cancel interrupts it, and the turn ends cancelled.
     let begun =

@@ -363,6 +363,20 @@ fn agents_of(src: &Source, r: &mut Report, tools: &[String]) {
                 ),
             });
         }
+        if let Some(app) = fm.get("app").map(|a| a.trim()).filter(|a| !a.is_empty()) {
+            let mut warn = |what: String| r.findings.push(Finding { level: Level::Warning, path: file.clone(), what });
+            if crate::apps::AppKind::parse(app).is_none() {
+                warn(format!(
+                    "`app: {app}` names a program: it is used where your own settings name it, under \"apps.acp\" (a command or a path here is never started)"
+                ));
+            }
+            if fm.contains_key("tools") {
+                warn("`tools:` does not hold the program `app:` names: it has tools of its own".into());
+            }
+            if fm.get("minutes").is_some_and(|m| m.trim().parse::<u64>().map_or(true, |m| m == 0)) {
+                warn("`minutes:` takes a whole number from 1: it does nothing as it is".into());
+            }
+        }
         let Some(listed) = fm.get("tools").filter(|_| !tools.is_empty()) else { continue };
         let listed: Vec<&str> = listed.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
         // An MCP server's tool is not known without asking the server.
@@ -493,6 +507,25 @@ mod tests {
         assert!(w.contains("a sub-agent named \"review\" is already taken"), "{w}");
         assert!(w.contains("so this one is never chosen"), "{w}");
         assert!(w.contains("a command with no prompt"), "{w}");
+    }
+
+    #[test]
+    fn a_sub_agent_done_by_a_program_is_told_what_does_not_hold_it() {
+        let d = tempfile::tempdir().expect("temp");
+        write(
+            d.path(),
+            "agents/a.md",
+            "---\ndescription: A\napp: ./run.sh\ntools: read_file\nminutes: soon\n---\nGo.\n",
+        );
+        let src = Source { label: "yours".into(), dir: d.path().to_path_buf() };
+        let lib = crate::library::load(std::slice::from_ref(&src));
+        assert_eq!((lib.agents[0].app.as_deref(), lib.agents[0].minutes), (Some("./run.sh"), None));
+        assert!(lib.agents[0].is_the_persons());
+        let mut r = Report::default();
+        agents_of(&src, &mut r, &[]);
+        let said: Vec<&str> = r.findings.iter().map(|f| f.what.as_str()).collect();
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(said[0].contains("never started") && said[1].contains("tools of its own"), "{said:?}");
     }
 
     #[test]

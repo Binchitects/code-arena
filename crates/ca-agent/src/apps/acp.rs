@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::peer::{Incoming, Peer, Wire, error_words};
-use super::{AppError, AppKind, Got, Launch, Source, Tool, TurnSettings};
+use super::{AppError, Got, Launch, Source, Tool, TurnSettings, Who};
 
 /// The protocol version this client speaks.
 pub const VERSION: u64 = 1;
@@ -32,7 +32,7 @@ const SET_WAIT: Duration = Duration::from_secs(30);
 const AUTH_REQUIRED: i64 = -32000;
 
 pub struct Acp {
-    kind: AppKind,
+    who: Who,
     peer: Peer,
     session: String,
     /// The session's config options, as the app last said them.
@@ -61,25 +61,28 @@ pub struct Acp {
     level_given: bool,
 }
 
-fn product(kind: AppKind) -> &'static str {
-    kind.product()
-}
-
 impl Acp {
     /// Starts the app with `args` (`--acp`) and makes its session in `cwd`, taking up `resume` where it can.
     pub async fn start(
-        kind: AppKind,
+        who: impl Into<Who>,
         launch: &Launch,
         args: &[String],
         cwd: &Path,
         resume: Option<String>,
     ) -> Result<Acp, AppError> {
-        let peer = Peer::start(product(kind), &launch.program, args, cwd, &launch.env, Wire::JsonRpc { header: true })?;
-        Acp::over(kind, peer, cwd, resume).await
+        let who = who.into();
+        let peer = Peer::launch(&who.product, launch, args, cwd, Wire::JsonRpc { header: true })?;
+        Acp::over(who, peer, cwd, resume).await
     }
 
     /// Over a peer already speaking (a test's).
-    pub async fn over(kind: AppKind, mut peer: Peer, cwd: &Path, resume: Option<String>) -> Result<Acp, AppError> {
+    pub async fn over(
+        who: impl Into<Who>,
+        mut peer: Peer,
+        cwd: &Path,
+        resume: Option<String>,
+    ) -> Result<Acp, AppError> {
+        let who = who.into();
         let init = peer
             .call(
                 "initialize",
@@ -96,7 +99,7 @@ impl Acp {
             v => {
                 return Err(AppError::Refused(format!(
                     "{} speaks Agent Client Protocol version {}, and Code Arena speaks {VERSION}",
-                    product(kind),
+                    who.product,
                     v.map_or_else(|| "(none said)".to_string(), |v| v.to_string())
                 )));
             }
@@ -127,7 +130,7 @@ impl Acp {
             if let Some(why) = why {
                 pending.push_back(Got::Notice(format!(
                     "{} could not take up its session ({why}): a new one is begun, without the chat's earlier turns",
-                    product(kind)
+                    who.product
                 )));
             }
         }
@@ -137,11 +140,11 @@ impl Acp {
                 let r = match peer.call_answer("session/new", json!({"cwd": cwd, "mcpServers": []}), START_WAIT).await?
                 {
                     Ok(r) => r,
-                    Err(e) if signs_in(&e) => return Err(AppError::SignIn(kind)),
+                    Err(e) if signs_in(&e) => return Err(AppError::SignIn(who)),
                     Err(e) => {
                         return Err(AppError::Refused(format!(
                             "{} refused to begin a session: {}",
-                            product(kind),
+                            who.product,
                             error_words(&e)
                         )));
                     }
@@ -149,12 +152,12 @@ impl Acp {
                 let id = r["sessionId"]
                     .as_str()
                     .map(str::to_string)
-                    .ok_or_else(|| AppError::Refused(format!("{} began a session with no id", product(kind))))?;
+                    .ok_or_else(|| AppError::Refused(format!("{} began a session with no id", who.product)))?;
                 (id, r)
             }
         };
         Ok(Acp {
-            kind,
+            who,
             peer,
             session,
             options: r["configOptions"].as_array().cloned().unwrap_or_default(),
@@ -204,7 +207,7 @@ impl Acp {
         if self.set_model.as_deref() == Some(model) {
             return Ok(());
         }
-        let name = product(self.kind);
+        let name = self.who.product.clone();
         if let Some(o) = self.option("model").cloned() {
             let values = values_of(&o);
             let Some(v) = values.iter().find(|v| v.eq_ignore_ascii_case(model)) else {
@@ -227,7 +230,7 @@ impl Acp {
         } else {
             return Err(AppError::Refused(format!(
                 "{name} does not say which models it offers: leave the model out ({}) to use its own",
-                self.kind.name()
+                self.who.name
             )));
         }
         self.set_model = Some(model.to_string());
@@ -245,7 +248,7 @@ impl Acp {
         if self.set_level.as_deref() == Some(said.as_str()) {
             return Ok(());
         }
-        let name = product(self.kind);
+        let name = self.who.product.clone();
         let Some(o) = self.option("thought_level").cloned() else {
             if self.level_given {
                 self.set_level = Some(said);
@@ -295,7 +298,7 @@ impl Acp {
                 if self.refused_said.insert(method.clone()) {
                     self.pending.push_back(Got::Notice(format!(
                         "{} asked for {method}, which Code Arena does not offer it: refused",
-                        product(self.kind)
+                        self.who.product
                     )));
                 }
             }
@@ -338,11 +341,7 @@ impl Acp {
                     })
                     .collect();
                 if !steps.is_empty() {
-                    self.pending.push_back(Got::Notice(format!(
-                        "{}'s plan:\n{}",
-                        product(self.kind),
-                        steps.join("\n")
-                    )));
+                    self.pending.push_back(Got::Notice(format!("{}'s plan:\n{}", self.who.product, steps.join("\n"))));
                 }
             }
             _ => {}
@@ -367,7 +366,7 @@ impl Acp {
         if kinds_differ {
             whole["kindsDiffer"] = json!(true);
         }
-        let mut tool = tool_of(id, &whole, self.kind);
+        let mut tool = tool_of(id, &whole, &self.who.name);
         if whole["kindsDiffer"] == true {
             tool.structured = false;
         }
@@ -400,9 +399,9 @@ impl Acp {
                 self.pending.push_back(Got::Done(stop));
                 Ok(())
             }
-            Ok(Err(e)) if signs_in(&e) => Err(AppError::SignIn(self.kind)),
-            Ok(Err(e)) => Err(AppError::Refused(format!("{}: {}", product(self.kind), error_words(&e)))),
-            Err(()) => Err(AppError::Ended(format!("{} ended", product(self.kind)))),
+            Ok(Err(e)) if signs_in(&e) => Err(AppError::SignIn(self.who.clone())),
+            Ok(Err(e)) => Err(AppError::Refused(format!("{}: {}", self.who.product, error_words(&e)))),
+            Err(()) => Err(AppError::Ended(format!("{} ended", self.who.product))),
         }
     }
 
@@ -495,7 +494,7 @@ const SEARCH_KEYS: &[&str] = &["pattern", "query", "regex", "path", "glob", "inc
 const FETCH_KEYS: &[&str] = &["url", "prompt", "format"];
 
 /// A tool as the protocol says it (a `tool_call`, or the `toolCall` of an ask): named and judged by what it does.
-pub(crate) fn tool_of(id: &str, u: &Value, kind: AppKind) -> Tool {
+pub(crate) fn tool_of(id: &str, u: &Value, app: &str) -> Tool {
     let raw = &u["rawInput"];
     let title = u["title"].as_str().unwrap_or_default();
     let only =
@@ -515,8 +514,8 @@ pub(crate) fn tool_of(id: &str, u: &Value, kind: AppKind) -> Tool {
         Value::Array(a) => super::argv_line(a),
         _ => None,
     };
-    let own = |what: &str| if title.is_empty() { format!("{} {what}", kind.name()) } else { title.to_string() };
-    let app_named = |what: &str| format!("{}.{what}", kind.name());
+    let own = |what: &str| if title.is_empty() { format!("{app} {what}") } else { title.to_string() };
+    let app_named = |what: &str| format!("{app}.{what}");
     let one_path = paths.first().cloned().filter(|_| paths.len() == 1);
     let (name, k, subject, structured) = match u["kind"].as_str().unwrap_or("other") {
         "execute" => {
@@ -546,8 +545,13 @@ pub(crate) fn tool_of(id: &str, u: &Value, kind: AppKind) -> Tool {
             let structured = url.is_some() && only(FETCH_KEYS);
             (app_named("fetch"), ca_tools::Kind::Shell, url.unwrap_or_else(|| own("fetch")), structured)
         }
-        // Changing its own mode, and anything not known: asked every time.
-        other => (app_named(other), ca_tools::Kind::Shell, own(other), false),
+        // Changing its own mode, and anything not known: asked every time. The word is the program's own, and stands in
+        // the question: only a plain one does.
+        other => {
+            let plain = other.len() <= 40 && other.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c));
+            let other = if plain && !other.is_empty() { other } else { "other" };
+            (app_named(other), ca_tools::Kind::Shell, own(other), false)
+        }
     };
     Tool { id: id.to_string(), name, kind: k, subject, arguments: raw.clone(), structured, paths }
 }
@@ -620,6 +624,10 @@ impl Source for Acp {
         for (_, (id, _)) in self.asks.drain() {
             let _ = self.peer.respond(&id, json!({"outcome": {"outcome": "cancelled"}}));
         }
+    }
+
+    async fn end(&mut self) {
+        self.peer.end().await;
     }
 
     fn gone(&self) -> bool {

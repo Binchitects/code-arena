@@ -194,6 +194,24 @@ impl Sandbox {
         s
     }
 
+    /// This sandbox for a program that signs in by itself and keeps that in `own` (its settings folder, or a file of
+    /// them): it writes there, and sees there the files that are hidden by their shape alone (`~/.NAME.json`,
+    /// `credentials.json`). What is hidden by name (keys, browsers, Code Arena's own folders) stays hidden.
+    pub fn for_program(&self, own: &[PathBuf]) -> Sandbox {
+        let mut s = self.clone();
+        for o in own {
+            let o = std::fs::canonicalize(o).unwrap_or_else(|_| o.clone());
+            s.hidden.retain(|h| {
+                let by_shape = h.extension().is_some_and(|e| e == "json");
+                !(by_shape && (*h == o || h.parent() == Some(o.as_path())))
+            });
+            if !s.writable.contains(&o) {
+                s.writable.push(o);
+            }
+        }
+        s
+    }
+
     /// This sandbox for a copy of the folder `root` at `tree` (a sub-agent's worktree): what its commands could write in
     /// the folder they write in the copy, and in the folder nothing but git's own part, where the copy's index is.
     pub fn moved(&self, root: &Path, tree: &Path) -> Sandbox {
@@ -1329,6 +1347,34 @@ mod tests {
         );
         // Opened on a folder of the repository, its commands cannot write in `.git`: nor can they for the copy.
         assert_eq!(of(vec![root.join("web")]).moved(&root, &tree).writable, vec![tree.join("web")]);
+    }
+
+    #[test]
+    fn a_program_sees_and_writes_its_own_settings_and_nothing_else_that_is_hidden() {
+        let d = tempfile::tempdir().expect("temp");
+        let home = std::fs::canonicalize(d.path()).expect("canon");
+        let own = home.join(".helper");
+        std::fs::create_dir_all(own.join("keys")).expect("mkdir");
+        for f in [".helper/sign-in.json", ".helper/keys/deep.json", ".helper/id_rsa", ".other.json"] {
+            std::fs::write(home.join(f), "").expect("write");
+        }
+        let hidden: Vec<PathBuf> =
+            [".helper/sign-in.json", ".helper/keys/deep.json", ".helper/id_rsa", ".other.json", ".ssh"]
+                .iter()
+                .map(|f| home.join(f))
+                .collect();
+        let s = Sandbox {
+            kind: Kind::SandboxExec,
+            network: true,
+            hosts: None,
+            writable: vec![PathBuf::from("/work")],
+            hidden: hidden.clone(),
+        };
+        let p = s.for_program(std::slice::from_ref(&own));
+        assert_eq!(p.hidden, hidden[1..], "its own sign-in alone is shown");
+        assert_eq!(p.writable, vec![PathBuf::from("/work"), own]);
+        let none = s.for_program(&[]);
+        assert_eq!((none.hidden, none.writable), (s.hidden, s.writable));
     }
 
     /// A step's worktree under `/tmp` is bound writable over the sandbox's own `/tmp`, and nothing after hides it.

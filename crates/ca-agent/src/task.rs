@@ -5,11 +5,14 @@
 //! One is built in, `explore`: read-only, with a short prompt of its own and a short report. A sub-agent that can
 //! change files works alone in its folder (the others wait), and every one is stopped at a step limit and made to
 //! report what it has. One whose definition or call asks for a git worktree of its own works in that, at the same time
-//! as others, and what it changed is put back at its end ([`crate::worktree`]).
+//! as others, and what it changed is put back at its end ([`crate::worktree`]). One whose definition names a program
+//! (`app: NAME`) has its task done by that ([`outside`]).
 //!
 //! While it works, the crew's `watch` (when there is one, and the turn said the call's id) is told how it goes, by
 //! [`SubEvent`]: `Started` once, a `Step` for each piece of its work (its thinking and words gathered, told at most
 //! every [`SAY_EVERY`] and whenever a call or a step begins or ends), `Ended` once, even when its turn is dropped.
+
+mod outside;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -59,6 +62,8 @@ pub struct Crew {
     /// Team mode, when the session's message runs in it: its cap on the sub-agents the message starts (a clone
     /// counts with the session's), and the built-in `verify` listed.
     pub team: Option<crate::team::Team>,
+    /// The programs a sub-agent's definition may hand its task to, as the person's settings name them.
+    pub apps: crate::apps::Others,
 }
 
 impl Crew {
@@ -597,6 +602,8 @@ fn built_in(name: &str, description: &str) -> crate::library::SubAgent {
         tools: vec![],
         model: None,
         own_worktree: false,
+        app: None,
+        minutes: None,
         instructions: String::new(),
         path: PathBuf::new(),
         source: BUILT_IN.into(),
@@ -722,6 +729,13 @@ impl Tool for TaskTool {
             None => d.to_string(),
         }
     }
+    /// A sub-agent's own words are the session's; those of another program are marked, where a definition names one.
+    fn outside(&self) -> bool {
+        self.crew
+            .lock()
+            .ok()
+            .is_some_and(|c| c.as_ref().is_some_and(|c| c.library.agents.iter().any(|a| a.app.is_some())))
+    }
     async fn run(&self, args: Value, ctx: &Context) -> Output {
         let Some(crew) = self.crew.lock().ok().and_then(|c| c.clone()) else {
             return Output::error("Sub-agents are not set up in this run.");
@@ -747,6 +761,9 @@ impl Tool for TaskTool {
 impl TaskTool {
     /// Runs one sub-agent to its report.
     async fn work(&self, crew: Crew, job: Job<'_>, ctx: &Context) -> Output {
+        if let Some(app) = job.def.as_ref().and_then(|d| d.app.clone()) {
+            return outside::work(self, crew, job, &app, ctx).await;
+        }
         let answers = ctx_call(ctx);
         let Job { def, name, description, mut prompt, model, own_worktree, skill, mut with } = job;
         let (mut tools, mut deferred) = (sub_tools(&crew.tools, def.as_ref()), sub_tools(&crew.deferred, def.as_ref()));
@@ -1211,6 +1228,7 @@ mod tests {
             watch: None,
             refused: Arc::default(),
             team,
+            apps: Default::default(),
         };
         let plain = TaskTool::new(Arc::new(Mutex::new(Some(crew(None)))));
         assert!(!plain.def().description.contains("verify"), "{}", plain.def().description);
@@ -1259,6 +1277,7 @@ mod tests {
             watch: None,
             refused: Arc::default(),
             team: None,
+            apps: Default::default(),
         };
         // The files go: the list is the crew's, as it was read when the crew was made.
         std::fs::remove_dir_all(&src).expect("remove");
@@ -1305,6 +1324,8 @@ mod tests {
             tools: vec!["read_file".into(), "browser_snapshot".into(), "run_code".into()],
             model: None,
             own_worktree: false,
+            app: None,
+            minutes: None,
             instructions: String::new(),
             path: Default::default(),
             source: String::new(),
@@ -1322,6 +1343,8 @@ mod tests {
             tools: vec![],
             model: None,
             own_worktree: false,
+            app: None,
+            minutes: None,
             instructions: String::new(),
             path: Default::default(),
             source: BUILT_IN.into(),

@@ -231,6 +231,7 @@ pub fn crew_of(a: &Agent) -> ca_agent::task::Crew {
         watch: None,
         refused: Arc::default(),
         team: None,
+        apps: a.apps.for_crew(),
     }
 }
 

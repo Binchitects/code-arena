@@ -248,6 +248,19 @@ async fn take_best_puts_the_one_that_passed_into_the_folder() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_model_that_is_an_app_is_refused_before_a_worktree_is_made() {
+    let p = Place::new(&[("tests/add.rs", TEST)]).await;
+    let file = p.home.path().join("config/settings.json");
+    let mut own: Value = serde_json::from_slice(&std::fs::read(&file).expect("read")).expect("json");
+    own["apps.enabled"] = json!(["codex"]);
+    std::fs::write(&file, own.to_string()).expect("write");
+    let o = p.run(&["best", "2", "make add add", "-m", "codex"]);
+    assert!(!o.status.success() && said(&o).contains("own app, which has tools of its own"), "{}", said(&o));
+    assert_eq!((p.read("src/lib.rs").as_str(), p.trees()), (START, vec![]));
+    assert!(p.seen.lock().expect("seen").is_empty(), "no model was asked");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_try_is_checked_by_the_persons_own_command_where_they_named_one() {
     let p = Place::new(&[("tests/add.rs", TEST)]).await;
     let file = p.home.path().join("config/settings.json");

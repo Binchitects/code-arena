@@ -46,6 +46,7 @@ async fn a_sub_agents_wait_for_a_provider_shows_in_the_parent_and_the_parents_st
         watch: None,
         refused: Arc::default(),
         team: None,
+        apps: Default::default(),
     };
     let ctx = crew.ctx.clone();
     let tool = TaskTool::new(Arc::new(Mutex::new(Some(crew))));

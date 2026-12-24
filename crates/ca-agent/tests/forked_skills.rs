@@ -59,6 +59,7 @@ fn crewed(a: &mut Agent, record: &SkillRecord, dir: &Path, with_task: bool) {
         watch: None,
         refused: Arc::default(),
         team: None,
+        apps: Default::default(),
     });
 }
 

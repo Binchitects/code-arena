@@ -1261,6 +1261,17 @@ pub struct Question<'a> {
     pub workspace: Option<&'a ca_workspace::Workspace>,
 }
 
+/// Between the name of another program whose question a title is and what it asks ([`Question::by`]).
+pub const ASKS: &str = " asks: ";
+
+impl Question<'_> {
+    /// Whose question it is, where it is not the session's own agent's: a program a sub-agent's task was handed to,
+    /// named at the start of the title. A face that does not show the title says this.
+    pub fn by(&self) -> Option<&str> {
+        self.title.split_once(ASKS).map(|(who, _)| who).filter(|who| !who.contains(['?', '\n']))
+    }
+}
+
 #[async_trait::async_trait]
 pub trait Approver: Send + Sync {
     /// Asks whether a call may run; `None` when nobody can be asked.
@@ -1276,6 +1287,11 @@ pub trait Approver: Send + Sync {
     /// ([`Policy::asks_again`]) is not put to it, and holds as it did.
     fn has_a_person(&self) -> bool {
         true
+    }
+
+    /// Whose questions it puts, where they are not the session's own agent's.
+    fn asks_for(&self) -> Option<&str> {
+        None
     }
 
     /// Whether it can show those questions: the model is offered `ask_person` only where they can be answered.

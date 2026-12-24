@@ -125,6 +125,86 @@ pub fn kill_group(pid: u32) {
     }
 }
 
+/// Whether anything of a process group still runs (asked, nothing is signalled). One that ended and that nobody has
+/// taken note of yet (a container without an init) does not, where the system says so (Linux).
+#[cfg(unix)]
+pub fn group_runs(pid: u32) -> bool {
+    let there =
+        i32::try_from(pid).is_ok_and(|pid| nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), None).is_ok());
+    #[cfg(target_os = "linux")]
+    if there && let Ok(all) = std::fs::read_dir("/proc") {
+        // After the name, which may hold anything but ends at the last `)`: the state, the parent, the group.
+        return all.flatten().filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok()).any(|s| {
+            let mut f = s.rsplit(')').next().unwrap_or_default().split_whitespace();
+            let state = f.next();
+            f.nth(1).and_then(|g| g.parse().ok()) == Some(pid) && !matches!(state, Some("Z" | "X"))
+        });
+    }
+    there
+}
+
+/// Ends one process.
+#[cfg(unix)]
+pub fn kill_one(pid: u32) {
+    if let Ok(pid) = i32::try_from(pid) {
+        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGKILL);
+    }
+}
+
+/// The processes that were started with a variable that begins with `mark` (`NAME=VALUE`): what a program started,
+/// also what left its process group and its parent. Only Linux says it of another process; none elsewhere, nor one that
+/// was started with other variables.
+#[cfg(unix)]
+pub fn started_with(mark: &str) -> Vec<u32> {
+    #[cfg(target_os = "linux")]
+    if let Ok(all) = std::fs::read_dir("/proc") {
+        let own = std::process::id();
+        return all
+            .flatten()
+            .filter_map(|e| {
+                let pid: u32 = e.file_name().to_str()?.parse().ok().filter(|p| *p != own)?;
+                // One that ended and waits to be taken note of has none.
+                let vars = std::fs::read(e.path().join("environ")).ok()?;
+                vars.split(|b| *b == 0).any(|v| v.starts_with(mark.as_bytes())).then_some(pid)
+            })
+            .collect();
+    }
+    let _ = mark;
+    vec![]
+}
+
+/// The processes `pid` started and those they did, however deep, as they are now: told before it is ended, since what
+/// it leaves is nobody's after. For where [`started_with`] cannot tell (macOS).
+#[cfg(unix)]
+pub fn descendants(pid: u32) -> Vec<u32> {
+    let said = std::process::Command::new("ps").args(["-A", "-o", "pid=,ppid="]).output();
+    said.map_or(vec![], |o| below(&String::from_utf8_lossy(&o.stdout), pid))
+}
+
+/// What is below `pid` in lines of a process and its parent.
+#[cfg(unix)]
+fn below(ps: &str, pid: u32) -> Vec<u32> {
+    let pairs: Vec<(u32, u32)> = ps
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace().map(|w| w.parse().ok());
+            Some((w.next()??, w.next()??))
+        })
+        .collect();
+    let mut out = vec![pid];
+    let mut at = 0;
+    while let Some(parent) = out.get(at).copied() {
+        at += 1;
+        for (p, _) in pairs.iter().filter(|(_, up)| *up == parent) {
+            if !out.contains(p) {
+                out.push(*p);
+            }
+        }
+    }
+    out.remove(0);
+    out
+}
+
 /// Takes `f`'s exclusive lock without waiting: whether it was free. The lock is held while the file is open, and
 /// goes with this process however it ends (a session's safe-run folder is told left behind by it).
 #[cfg(unix)]
@@ -330,6 +410,24 @@ impl Job {
         }
     }
 
+    /// How many processes are in the job now; `None` when it cannot be told.
+    pub fn running(&self) -> Option<u32> {
+        use windows_sys::Win32::System::JobObjects::*;
+        // SAFETY: the job's handle is this one's own; the structure written to is a local, of the size given.
+        #[allow(unsafe_code)]
+        unsafe {
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+            let ok = QueryInformationJobObject(
+                self.0 as _,
+                JobObjectBasicAccountingInformation,
+                &mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION as *mut core::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            );
+            (ok != 0).then_some(info.ActiveProcesses)
+        }
+    }
+
     /// Ends every process in the job now.
     pub fn kill(&self) {
         // SAFETY: the job's handle is this one's own, open until it is dropped.
@@ -371,6 +469,39 @@ mod tests {
         let out = cmd.output().expect("sh");
         let text = String::from_utf8_lossy(&out.stdout);
         assert_eq!(text.lines().collect::<Vec<_>>(), ["4096", "32", "0", "held"], "{text}");
+    }
+
+    /// What a process started is found by who started whom, and by its variables also once it left its group and its
+    /// parent ended.
+    #[test]
+    fn what_a_program_started_is_found_however_deep() {
+        assert_eq!(below("  1 0\n 10 1\n 11 10\n 12 11\nnot a line\n 20 1\n 13 10\n", 10), [11, 13, 12]);
+        assert_eq!(below("10 10\n", 10), [] as [u32; 0], "its own parent");
+        #[cfg(target_os = "linux")]
+        {
+            let mark = format!("CONTAIN_TEST={}.", std::process::id());
+            let (name, value) = mark.split_once('=').expect("a variable");
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", "setsid sleep 60 >/dev/null 2>&1 &"]).env(name, format!("{value}1"));
+            assert!(c.status().expect("sh").success());
+            let mut found = vec![];
+            for _ in 0..200 {
+                found = started_with(&mark);
+                if !found.is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(!found.is_empty(), "its child, whose parent ended");
+            for _ in 0..200 {
+                started_with(&mark).into_iter().for_each(kill_one);
+                if started_with(&mark).is_empty() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("it still runs");
+        }
     }
 
     /// A file kept open is open in the program started, at its number; another is not.

@@ -114,6 +114,8 @@ pub struct Tree {
     say: Say,
     /// One of several tries: dropped before it ended, it is removed with what was changed in it.
     pub(crate) passing: bool,
+    /// What was changed in it as it was looked at and judged: only that is put back.
+    judged: Option<Changes>,
     ended: bool,
 }
 
@@ -305,6 +307,7 @@ impl Tree {
             alive: None,
             say,
             passing: false,
+            judged: None,
             ended: false,
         };
         match t.fill(root, &files, &repo.objects, like, stop) {
@@ -484,6 +487,14 @@ impl Tree {
             .collect()
     }
 
+    /// The files changed in it, by their paths from its top, for someone to judge: nothing else is put back then.
+    pub fn to_judge(&mut self) -> Result<Vec<PathBuf>, String> {
+        let changes = self.changes()?;
+        let files = changes.files.iter().map(|(p, ..)| p.clone()).collect();
+        self.judged = Some(changes);
+        Ok(files)
+    }
+
     fn changes(&self) -> Result<Changes, String> {
         changes(&self.info, &self.base, &self.written())
     }
@@ -550,6 +561,7 @@ impl Drop for Tree {
             alive: self.alive.take(),
             say: self.say.clone(),
             passing: self.passing,
+            judged: None,
             ended: false,
         };
         self.ended = true;
@@ -588,7 +600,7 @@ fn clear(own: &Path, info: &Info) -> bool {
 }
 
 /// What a worktree holds that it did not start with.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Changes {
     /// Each changed file: as it was at the start, and as it is.
     files: Vec<(PathBuf, Option<Entry>, Option<Entry>)>,

@@ -393,6 +393,17 @@ async fn say_apps(app: &App, ui: Ui, path: Option<&std::ffi::OsStr>, say: &mut (
     for f in &found {
         say(format!("  {}", ca_agent::apps::probe::line(f, on.enabled.contains(&f.kind))));
     }
+    let (programs, wrong) = crate::session::persons_programs(app);
+    if programs.is_empty() && wrong.is_empty() {
+        return;
+    }
+    say(format!("\n{}", ui.bold("Your own programs for sub-agents (apps.acp; not started, and not checked, here)")));
+    for p in &programs {
+        say(format!("  {}", ca_agent::apps::probe::program_line(p, path)));
+    }
+    for w in &wrong {
+        say(format!("  {}", ui.yellow(w)));
+    }
 }
 
 /// What `doctor` finds, each line given to `say` as it is found. `folder` is the one whose set-up is checked, and

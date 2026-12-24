@@ -1,6 +1,7 @@
 //! The ACP client against a scripted app (golden exchanges, as the protocol's documents shape them).
 
 use super::*;
+use crate::apps::AppKind;
 use crate::apps::fake::{App, pair};
 use crate::policy::Mode;
 
@@ -244,7 +245,7 @@ async fn an_app_that_wants_its_sign_in_or_speaks_another_version_says_so() {
         json!({"jsonrpc": "2.0", "id": new["id"], "error": {"code": -32000, "message": "Authentication required"}}),
     )
     .await;
-    assert_eq!(client.await.expect("ran").err(), Some(AppError::SignIn(AppKind::Copilot)));
+    assert_eq!(client.await.expect("ran").err(), Some(AppError::SignIn(AppKind::Copilot.into())));
 
     let (peer, mut app) = pair(Wire::JsonRpc { header: true });
     let client = tokio::spawn(async move { Acp::over(AppKind::Copilot, peer, Path::new("/w"), None).await });
@@ -360,11 +361,7 @@ async fn a_think_asked_about_and_input_with_a_key_not_read_ask_every_time() {
 
 #[test]
 fn a_command_given_as_words_keeps_each_word_whole() {
-    let t = tool_of(
-        "t1",
-        &json!({"kind": "execute", "rawInput": {"command": ["bash", "-lc", "rm -rf x"]}}),
-        AppKind::Copilot,
-    );
+    let t = tool_of("t1", &json!({"kind": "execute", "rawInput": {"command": ["bash", "-lc", "rm -rf x"]}}), "copilot");
     assert_eq!(t.subject, "bash -lc 'rm -rf x'");
 }
 

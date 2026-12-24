@@ -35,6 +35,8 @@ const LATE: &str = "Claude Code did not answer its start in time";
 /// How long a run that has answered may take to end.
 const END_WAIT: Duration = Duration::from_secs(5);
 const KIND: AppKind = AppKind::ClaudeCode;
+/// The most lines a run may say before it answers its start.
+const MOST_EARLY: usize = 1000;
 
 pub struct Claude {
     spawn: Spawn,
@@ -109,7 +111,9 @@ pub fn args(settings: &TurnSettings, resume: Option<&str>) -> Vec<String> {
 impl Claude {
     /// The installed app, checked once: its `--help` must name the flags that bound it.
     pub async fn new(launch: &Launch, cwd: &Path, resume: Option<String>) -> Result<Claude, AppError> {
-        let help = run_briefly(&launch.program, &["--help"], &launch.env, Duration::from_secs(20), 512 * 1024).await;
+        let (program, help_args) = launch.command(&["--help".to_string()], cwd);
+        let help_args: Vec<&str> = help_args.iter().map(String::as_str).collect();
+        let help = run_briefly(&program, &help_args, &launch.env, Duration::from_secs(20), 512 * 1024).await;
         match help {
             Some((Some(0), text)) if bounds_named(&text) => {}
             Some((Some(0), _)) => {
@@ -120,9 +124,9 @@ impl Claude {
             }
             _ => return Err(AppError::Ended("Claude Code did not answer --help".into())),
         }
-        let (program, env, cwd) = (launch.program.clone(), launch.env.clone(), cwd.to_path_buf());
+        let (launch, cwd) = (launch.clone(), cwd.to_path_buf());
         let spawn: Spawn =
-            Box::new(move |args: &[String]| Peer::start(KIND.product(), &program, args, &cwd, &env, Wire::Lines));
+            Box::new(move |args: &[String]| Peer::launch(KIND.product(), &launch, args, &cwd, Wire::Lines));
         Ok(Claude::with_spawn(spawn, resume))
     }
 
@@ -274,7 +278,7 @@ impl Claude {
                 } else if failed {
                     let words = v["result"].as_str().unwrap_or_default();
                     if signs_in(words) {
-                        return Err(AppError::SignIn(KIND));
+                        return Err(AppError::SignIn(KIND.into()));
                     }
                     let subtype = v["subtype"].as_str().unwrap_or("error");
                     let words: String = words.chars().take(500).collect();
@@ -311,7 +315,9 @@ impl Claude {
     async fn begin_anew(&mut self) -> Result<(), AppError> {
         self.anew = true;
         let gone = self.session.take().unwrap_or_default();
-        drop(self.run.take());
+        if let Some(mut run) = self.run.take() {
+            run.end().await;
+        }
         self.calls.clear();
         self.begun.clear();
         self.asks.clear();
@@ -346,6 +352,8 @@ impl Claude {
                     Some(Incoming::Line(v)) if v["type"] == "control_response" && v["response"]["request_id"] == id => {
                         return Ok(v["response"].clone());
                     }
+                    // It is to answer first: one that only talks is not kept whole.
+                    Some(Incoming::Line(_)) if self.early.len() >= MOST_EARLY => return Err(()),
                     Some(Incoming::Line(v)) => self.early.push_back(v),
                     Some(Incoming::Unreadable(t)) => {
                         if self.said.len() >= 5 {
@@ -387,12 +395,12 @@ impl Claude {
         let said: Vec<String> = self.said.iter().cloned().collect();
         let words = said.join(" / ");
         if signs_in(&words) {
-            return AppError::SignIn(KIND);
+            return AppError::SignIn(KIND.into());
         }
         match self.run.as_ref() {
             Some(r) => match r.gone_error_heard().await {
                 AppError::Ended(e) if !words.is_empty() => AppError::Ended(format!("{e}: {words}")),
-                AppError::Ended(e) if signs_in(&e) => AppError::SignIn(KIND),
+                AppError::Ended(e) if signs_in(&e) => AppError::SignIn(KIND.into()),
                 e => e,
             },
             None => AppError::Ended("Claude Code ended".into()),
@@ -571,6 +579,12 @@ impl Source for Claude {
         }
         let id = self.request_id();
         let _ = self.send(&json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}}));
+    }
+
+    async fn end(&mut self) {
+        if let Some(mut run) = self.run.take() {
+            run.end().await;
+        }
     }
 }
 
