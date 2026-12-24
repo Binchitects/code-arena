@@ -638,15 +638,18 @@ pub(super) fn welcome(ui: Ui) -> impl IntoView {
         }),
     ))
     .style(|s| s.items_center().width_full().min_width(0.0).max_width(WIDEST));
-    let place = container(words).style(|s| {
-        s.size_full()
-            .min_height(0.0)
-            .min_width(0.0)
-            .items_end()
-            .justify_center()
-            .padding_horiz(16.0)
-            .padding_bottom(10.0)
-    });
+    let place = container(words)
+        .style(|s| {
+            s.size_full()
+                .min_height(0.0)
+                .min_width(0.0)
+                .items_end()
+                .justify_center()
+                .padding_horiz(16.0)
+                .padding_bottom(10.0)
+        })
+        // Only words: a press beside them is the layer's behind.
+        .pointer_events(|| false);
     let place = floem::views::stack((scenes::layer(ui, scenes::Place::Chat), place))
         .style(|s| s.size_full().min_height(0.0).min_width(0.0));
     floem::views::clip(place).style(|s| s.size_full().min_height(0.0).min_width(0.0))
