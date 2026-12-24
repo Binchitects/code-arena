@@ -44,7 +44,13 @@ fn the_nearest_project_above_a_file_counts() {
     let is = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
     assert_eq!(at("web/src/a.ts"), is("web", "npm test --silent"), "one with no test script is passed over");
     assert_eq!(at("svc/x/a.go"), is("svc", "go test ./..."));
-    assert_eq!(at("py/tests/test_a.py"), is("py", "python3 -m unittest"), "not the folder of the tests");
+    assert_eq!(
+        at("py/tests/test_a.py"),
+        is("py", "python3 -m unittest discover -s tests"),
+        "not the folder of the tests, which is no package"
+    );
+    std::fs::write(d.path().join("py/tests/__init__.py"), "").expect("write");
+    assert_eq!(at("py/tests/test_a.py"), is("py", "python3 -m unittest"));
     assert_eq!(at("api/src/A.cs"), is("api", "dotnet test"), "a project that tests nothing is passed over");
     assert_eq!(at("jvm/app/src/A.java"), is("jvm", "gradle test"));
     assert_eq!(at("mvn/src/A.java"), is("mvn", "mvn -q test"));
@@ -121,6 +127,12 @@ fn one_test_is_run_by_its_name() {
     assert_eq!(one(&ws, "tests/it.rs", "adds"), "cargo test -p a --test it -- --exact adds");
     let py = [("pytest.ini", "")];
     assert_eq!(one(&py, "t/test_a.py", "TestX::test_y"), "python3 -m pytest -q t/test_a.py::TestX::test_y");
+    let node = [("package.json", r#"{"scripts":{"test":"node --test"}}"#)];
+    assert_eq!(
+        one(&node, "sum.test.js", "adds (1)"),
+        "node --test --test-name-pattern \"^adds \\\\(1\\\\)(?![^])\" sum.test.js",
+        "no test whose name begins with it"
+    );
     let cases = [("tests/test_a.py", "import unittest")];
     assert_eq!(one(&cases, "tests/test_a.py", "TestX::test_y"), "python3 -m unittest tests.test_a.TestX.test_y");
     assert_eq!(one(&[("go.mod", "")], "p/a_test.go", "TestX"), "go test ./p -count=1 -run '^TestX\\b'");

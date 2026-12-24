@@ -331,6 +331,7 @@ mod tests {
             "go vet .",
             "python3 -m pytest -q",
             "python -m unittest",
+            "python3 -m unittest discover -s tests",
             "python3 -m mypy src",
             "uv run pytest -k a",
             "python manage.py test",

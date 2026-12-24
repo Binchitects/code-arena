@@ -135,6 +135,8 @@ fn nothing_to_run_is_said_so() {
     let c = checks(d.path(), "", &f, &[Changed::whole("a.py")], None);
     assert_eq!(c.line(), None);
     assert!(c.text().contains("set verify.command"), "{}", c.text());
+    assert_eq!(checks(d.path(), "", &f, &[], None).text(), "Nothing changed.");
+    assert_eq!(checks(d.path(), "", &f, &[], Some("make ci")).text(), "Nothing changed. Run `make ci`.");
 }
 
 #[test]
@@ -174,5 +176,9 @@ fn the_tests_of_each_language_are_listed_with_their_lines() {
     let at = |id: &str| find(d.path(), &f, id);
     assert_eq!(at("tests::adds"), Ok(("src/a.rs".into(), "tests::adds".into())));
     assert_eq!(at("tests/test_a.py::TestX::test_two"), Ok(("tests/test_a.py".into(), "TestX::test_two".into())));
+    let text = "import unittest\nfrom django import test\n\nclass Sums(unittest.TestCase):\n    def test_a(self): pass\n\nclass More(\n    Sums,\n):\n    def test_b(self): pass\n\nclass Pages(test.SimpleTestCase):\n    def test_c(self): pass\n\nclass Helper(object):\n    def test_d(self): pass\n\nclass Loop(Loop):\n    def test_e(self): pass\n";
+    let (d, f) = on_disk(&[("tests/test_sums.py", text)]);
+    let names: Vec<String> = list(d.path(), &f).into_iter().map(|t| t.name).collect();
+    assert_eq!(names, ["Sums::test_a", "More::test_b", "Pages::test_c"], "by what a class is made from");
     assert!(at("nope").is_err_and(|e| e.contains("tests --list")));
 }

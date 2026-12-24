@@ -57,7 +57,8 @@ missing you are told how to get it. `--report` reads a report you made (LCOV, Co
 most) and runs nothing. JaCoCo's own XML, which Maven and Gradle make, is not read.
 
 The exit code is 1 when a test failed or fewer than `--min` percent of the changed lines were run, 2 when nothing could be
-measured. In the chat, Esc stops it in the terminal; in the window it runs beside the conversation, and what it found is said
+measured: the tool is missing, there is no git repository, the report cannot be read, has nothing in it, or names none of
+the changed code. Where no code changed there is nothing to measure, and the code is 0. In the chat, Esc stops it in the terminal; in the window it runs beside the conversation, and what it found is said
 when it ends. A command or a skill of yours named `coverage` goes on being yours there. In an editor over ACP, `/coverage` says what to run instead.
 
 ## Flaky tests
@@ -67,7 +68,8 @@ then up to three times alone when it failed: `failed 3 of 10; passes alone`, wit
 minutes at most and all of them ten. A flaky test is kept for the project in the data folder until as many runs pass, and
 `/pr watch` says when a failed check is one. A run is never repeated to turn it green. A rule that refuses a command to
 `run_shell` refuses it here too, also where the test is given by its name: the rules, your hooks for commands and the question
-are about the commands that run. Each call is asked about, and nothing is run as root.
+are about the commands that run. The exit code is 0 when the test never failed, 1 when it did, and 2 when it could not be
+run or there is no such test. Each call is asked about, and nothing is run as root.
 
 ## Proof of a fix
 

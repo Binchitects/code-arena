@@ -19,14 +19,28 @@ pub struct Args {
     pub json: bool,
 }
 
-/// Exit code 0 when it never failed, 1 when it did, 2 (an error) when it could not be run.
+/// Exit code 0 when it never failed, 1 when it did, 2 when it could not be run or is not there.
 pub async fn command(app: &App, cwd: Option<&Path>, args: Args) -> anyhow::Result<i32> {
     let ctx = crate::tests_cli::here(app, cwd)?;
     let (at, text) = (ctx.clone(), args.test.clone());
-    let test = tokio::task::spawn_blocking(move || target(&text, &at)).await?.map_err(|e| anyhow::anyhow!(e))?;
+    let not = |why: String| {
+        if args.json {
+            println!("{}", json!({"id": args.test, "error": why}));
+        } else {
+            eprintln!("{why}");
+        }
+        Ok(2)
+    };
+    let test = match tokio::task::spawn_blocking(move || target(&text, &at)).await? {
+        Ok(t) => t,
+        Err(why) => return not(why),
+    };
     let runs = args.runs as usize;
     let told = |n: usize, failed: usize| eprintln!("run {n} of {runs}, {failed} failed");
-    let found = look(&test, runs, &ctx, &told).await.map_err(|e| anyhow::anyhow!(e))?;
+    let found = match look(&test, runs, &ctx, &told).await {
+        Ok(f) => f,
+        Err(why) => return not(why),
+    };
     keep(&app.paths.data, ctx.workspace.root(), &test.id, &found)?;
     if args.json {
         let messages: Vec<_> = found.messages.iter().map(|(m, n)| json!({"message": m, "times": n})).collect();
@@ -40,5 +54,5 @@ pub async fn command(app: &App, cwd: Option<&Path>, args: Args) -> anyhow::Resul
     } else {
         println!("{}", found.text(&test.id));
     }
-    Ok(i32::from(found.failed > 0))
+    Ok(i32::from(found.failed + found.alone_failed > 0))
 }

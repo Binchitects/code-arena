@@ -47,8 +47,21 @@ struct Measured {
 pub async fn command(app: &App, cwd: Option<&Path>, args: Args) -> anyhow::Result<i32> {
     let ctx = crate::tests_cli::here(app, cwd)?;
     let root = ctx.workspace.root().to_path_buf();
-    let changed = ca_tools::changes::of_branch(&root, args.since.as_deref()).await.map_err(|e| anyhow::anyhow!(e))?;
-    let m = of(&ctx, changed, &args.report).await.map_err(|e| anyhow::anyhow!(e))?;
+    let found = match ca_tools::changes::of_branch(&root, args.since.as_deref()).await {
+        Ok(changed) => of(&ctx, changed, &args.report).await,
+        Err(why) => Err(why),
+    };
+    let m = match found {
+        Ok(m) => m,
+        Err(why) => {
+            if args.json {
+                println!("{}", json!({ "error": why }));
+            } else {
+                eprintln!("{why}");
+            }
+            return Ok(2);
+        }
+    };
     if let Err(e) = m.covered.keep(&app.paths.data, &root) {
         eprintln!("What is not run could not be kept for the review: {e}");
     }
@@ -63,11 +76,12 @@ pub async fn command(app: &App, cwd: Option<&Path>, args: Args) -> anyhow::Resul
     Ok(exit(&m, args.min))
 }
 
-/// 0: measured, and enough of it; 1: less than `min`, or the tests failed; 2: `min` is asked and nothing was counted.
+/// 0: measured, and enough of it, or there was nothing to measure (no code changed); 1: less than `min`, or the tests
+/// failed; 2: nothing could be measured, none of the changed code being in the report.
 fn exit(m: &Measured, min: Option<u8>) -> i32 {
     match min {
         _ if m.failed => 1,
-        Some(n) if n > 0 && m.covered.of == 0 && !m.covered.missing.is_empty() => 2,
+        _ if m.covered.of == 0 && !m.covered.missing.is_empty() => 2,
         Some(n) if m.covered.percent() < f64::from(n) => 1,
         _ => 0,
     }
@@ -346,7 +360,7 @@ mod tests {
         assert!(of(&ctx, vec![Changed::whole("a.py")], &["none.info".into()]).await.is_err());
         // Nothing of the change is in the report: no share of it can be promised.
         let m = of(&ctx, vec![Changed::whole("b.py")], &["cov.info".into()]).await.unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!((exit(&m, None), exit(&m, Some(1))), (0, 2));
+        assert_eq!((exit(&m, None), exit(&m, Some(1)), exit(&m, Some(0))), (2, 2, 2));
     }
 
     #[test]

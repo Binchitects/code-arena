@@ -393,7 +393,7 @@ pub fn measure(p: &Project, to: &Path) -> Result<Measure, String> {
         Runner::Unittest => {
             let data = arg(&file("coverage.data"));
             let m = made(
-                format!("python3 -m coverage run --data-file={data} -m unittest"),
+                format!("python3 -m coverage run --data-file={data} {}", p.whole.trim_start_matches("python3 ")),
                 file("coverage.xml"),
                 Some("python3 -m coverage --version"),
                 "python3 -m pip install coverage",
@@ -597,6 +597,8 @@ mod tests {
         );
         assert!(of(Runner::Cargo, "cargo test").is_ok_and(|c| c.starts_with("cargo llvm-cov ")));
         let m = measure(&p(Runner::Unittest, "python3 -m unittest"), to).expect("a tool");
+        let there = measure(&p(Runner::Unittest, "python3 -m unittest discover -s tests"), to).expect("a tool");
+        assert!(there.command.ends_with(" -m unittest discover -s tests"), "{}", there.command);
         assert!(m.command.ends_with("-m unittest"), "the tests' own exit code: {}", m.command);
         assert!(m.then.is_some_and(|t| t.ends_with("-o /t/coverage.xml")));
         assert!(of(Runner::Maven, "mvn").is_err_and(|e| e.contains("--report")));

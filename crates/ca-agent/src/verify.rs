@@ -561,7 +561,7 @@ mod tests {
         assert_eq!(at(&[("pyproject.toml", "[tool.pytest.ini_options]")]).as_deref(), Some("python3 -m pytest -q"));
         assert_eq!(
             at(&[("tests/test_a.py", "import unittest\nclass T(unittest.TestCase): pass")]).as_deref(),
-            Some("python3 -m unittest")
+            Some("python3 -m unittest discover -s tests")
         );
         assert_eq!(at(&[("test_b.py", "def test_x():\n    assert 1")]).as_deref(), Some("python3 -m pytest -q"));
         assert_eq!(at(&[("main.py", "print(1)"), ("NOTES.md", "x")]), None, "no marker, no command");

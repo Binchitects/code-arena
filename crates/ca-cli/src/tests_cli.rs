@@ -10,7 +10,7 @@ use ca_settings::schema;
 use ca_tools::Context;
 use ca_tools::code_index::affected::{self, Changed, Checks};
 use ca_tools::flaky::{ONE_RUN, Verdict, from_of, run, sayable};
-use ca_tools::outline::failures::{Failure, failures, same};
+use ca_tools::outline::failures::Failure;
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -34,7 +34,7 @@ pub struct Args {
     pub json: bool,
 }
 
-/// `verify.command`: what a trusted folder's own settings say of it, else what the person's do.
+/// `verify.command` of a session, whose settings have the project's in them: what a trusted folder's own settings say of it, else what the person's do.
 pub fn verify_command(app: &App, root: &Path) -> Option<String> {
     said(&app.settings, crate::ide_trust::trusted(&app.paths.data, root))
 }
@@ -58,7 +58,11 @@ pub fn here(app: &App, cwd: Option<&Path>) -> anyhow::Result<Context> {
     let shell = app.settings.string(&schema::SHELL).filter(|s| !s.is_empty());
     let mut ctx = Context::new(Arc::new(ws), shell, Duration::from_secs(600));
     ctx.index = Some(ca_tools::code_index::shared(ctx.workspace.root(), Some(&app.paths.data)));
-    ctx.verify = verify_command(app, ctx.workspace.root());
+    // A command of the program's own begins with the person's settings alone: the project's are read here.
+    let root = ctx.workspace.root();
+    let project = root.join(".code-arena").join("settings.json");
+    let settings = ca_settings::Settings::load(&app.paths.settings_file(), Some(&project), app.settings.env().clone());
+    ctx.verify = said(&settings, crate::ide_trust::trusted(&app.paths.data, root));
     Ok(ctx)
 }
 
@@ -173,26 +177,25 @@ async fn run_one(id: &str, ctx: &Context) -> Done {
         let command = affected::command_of(root, &from_of(&at), &file, &name).ok_or_else(|| {
             format!("How one test of {file} is run is not known here: its project's test script takes no single test.")
         })?;
-        Ok::<_, String>((file, name, line.unwrap_or(0), command, files))
+        let others = affected::tests_of(root, &files, &file);
+        Ok::<_, String>((file, name, line.unwrap_or(0), command, files, others))
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
     let error =
         |message: String| Done { status: "error", message, file: String::new(), line: 0, ms: 0, output: String::new() };
-    let (file, name, line, command, files) = match found {
+    let (file, name, line, command, files, others) = match found {
         Ok(f) => f,
         Err(e) => return error(e),
     };
     let r = run(&command, ctx, ONE_RUN).await;
     let mut done =
         Done { file: file.clone(), line, ms: r.took.as_millis(), output: r.output.clone(), ..error(String::new()) };
-    match r.verdict() {
+    match r.verdict_of(&name, &others, true) {
         Verdict::Passed => done.status = "passed",
         Verdict::Error(why) => done.message = format!("`{command}`: {why}"),
-        Verdict::Failed(first) => {
+        Verdict::Failed(f) => {
             done.status = "failed";
-            // Its own failure, where the run had others.
-            let f = failures(&r.output).into_iter().find(|f| same(&f.name, &name)).unwrap_or(first);
             done.message.clone_from(&f.message);
             if f.line > 0 {
                 let dir =

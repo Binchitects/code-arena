@@ -12,9 +12,9 @@ use ca_llm::ToolDef;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::code_index::affected::{command_of, file_command_of, find};
+use crate::code_index::affected::{command_of, file_command_of, find, tests_of};
 use crate::code_index::fnv;
-use crate::outline::failures::{Failure, failures, none_ran, same};
+use crate::outline::failures::{Failure, Of, failures, none_ran, none_ran_of, not_loaded, of, same};
 use crate::project_check::known::{Known, bare, known, program};
 use crate::project_check::line::parts;
 use crate::{Context, EXIT_CODE, Kind, Output, RunShell, Tool, arg_str, arg_u64};
@@ -42,17 +42,45 @@ pub struct Ran {
 impl Ran {
     /// How the run as a whole went, when no single test of it is asked for.
     pub fn verdict(&self) -> Verdict {
+        if self.code.is_some_and(|c| c != 0)
+            && let Some(why) = not_loaded(&self.output)
+        {
+            return Verdict::Error(why);
+        }
         match self.code {
             Some(0) if none_ran(&self.output) => Verdict::Error("no test ran: is its name right?".into()),
             Some(0) => Verdict::Passed,
             Some(126 | 127 | 9009) => Verdict::Error(self.last("the program is not installed")),
             None => Verdict::Error("it was stopped on its time limit".into()),
-            Some(5) if none_ran(&self.output) => Verdict::Error("no test ran: is its name right?".into()),
+            Some(4 | 5) if none_ran(&self.output) => Verdict::Error("no test ran: is its name right?".into()),
             Some(c) => match failures(&self.output).into_iter().next() {
                 Some(f) => Verdict::Failed(f),
                 // A build that broke, or a runner that could not begin.
                 None => Verdict::Error(self.last(&format!("exit code {c}"))),
             },
+        }
+    }
+
+    /// How the test `name` went in the run, `others` being the names of its file's tests, itself among them. `alone`:
+    /// it was all that the run was asked for. It passed only where nothing says otherwise: another test's failure is
+    /// not its own, and what no test of the file is named for is no answer.
+    pub fn verdict_of(&self, name: &str, others: &[String], alone: bool) -> Verdict {
+        match self.verdict() {
+            Verdict::Passed if alone && none_ran_of(&self.output, true) => {
+                Verdict::Error("no test ran: is its name right?".into())
+            }
+            Verdict::Failed(_) => match of(&self.output, name, others) {
+                Of::Failed(f) => Verdict::Failed(f),
+                Of::NotSaid(Some(f)) if alone => {
+                    let why = if f.message.is_empty() { String::new() } else { format!(": {}", f.message) };
+                    Verdict::Error(format!("the run failed, and not by this test: {}{why}", f.name))
+                }
+                Of::NotSaid(None) if alone && !others.iter().any(|o| same(o, name)) => {
+                    Verdict::Error("no test of that name ran: is it right?".into())
+                }
+                Of::Passed | Of::NotSaid(_) => Verdict::Passed,
+            },
+            v => v,
         }
     }
 
@@ -98,6 +126,8 @@ pub struct Target {
     /// The command for its file (or the one given), and for the test alone.
     with_others: Option<String>,
     alone: Option<String>,
+    /// The names of the file's tests.
+    others: Vec<String>,
 }
 
 impl Target {
@@ -128,12 +158,13 @@ pub fn target(text: &str, ctx: &Context) -> Result<Target, String> {
         return Err("Say which test: FILE::NAME, its name, or a test command.".into());
     }
     if text.contains(' ') && plain_check(text) {
-        return Ok(Target { id: text.into(), name: None, with_others: Some(text.into()), alone: None });
+        return Ok(Target { id: text.into(), name: None, with_others: Some(text.into()), alone: None, others: vec![] });
     }
     let root = ctx.workspace.root();
     let index = ctx.index.clone().unwrap_or_else(|| crate::code_index::shared(root, None));
     index.sync_if_older(Duration::from_secs(2));
-    let (file, name) = find(root, &index.files(), text)?;
+    let files = index.files();
+    let (file, name) = find(root, &files, text)?;
     let from = from_of(ctx);
     let alone = command_of(root, &from, &file, &name);
     let with_others = file_command_of(root, &from, &file);
@@ -142,7 +173,13 @@ pub fn target(text: &str, ctx: &Context) -> Result<Target, String> {
     }
     sayable(&file)?;
     sayable(&name)?;
-    Ok(Target { id: format!("{file}::{name}"), name: Some(name), with_others, alone })
+    Ok(Target {
+        id: format!("{file}::{name}"),
+        name: Some(name),
+        with_others,
+        alone,
+        others: tests_of(root, &files, &file),
+    })
 }
 
 /// The folder commands run in, from the root.
@@ -179,6 +216,7 @@ impl Found {
     pub fn flaky(&self) -> bool {
         (self.failed > 0 && self.failed < self.runs)
             || (self.failed > 0 && self.alone_runs > 0 && self.alone_failed < self.alone_runs)
+            || (self.failed == 0 && self.alone_failed > 0)
     }
 
     /// `failed 3 of 10; passes alone`.
@@ -190,8 +228,9 @@ impl Found {
         };
         match (self.alone_failed, self.alone_runs) {
             (_, 0) => {}
+            (0, _) if self.failed == 0 => {}
             (0, _) => out.push_str("; passes alone"),
-            (f, n) if f == n => out.push_str("; fails alone too"),
+            (f, n) if f == n && self.failed > 0 => out.push_str("; fails alone too"),
             (f, n) => out.push_str(&format!("; alone it failed {f} of {n}")),
         }
         out
@@ -203,6 +242,9 @@ impl Found {
             out.push_str(&format!("\n  {n}x {m}"));
         }
         let says = match (self.failed, self.flaky()) {
+            (0, true) => {
+                "It passes beside the other tests of its file and fails without them: look for what they leave behind."
+            }
             (0, _) => "It did not fail in these runs: that does not show that it never will.",
             (f, _) if f == self.runs && self.alone_runs > 0 && self.alone_failed == 0 => {
                 "It fails each time beside the other tests of its file and passes without them: look for what they share."
@@ -230,17 +272,9 @@ impl Found {
     }
 }
 
-/// The test's own failure among those of a run, or that it passed.
-fn own(name: Option<&str>, r: &Ran) -> Verdict {
-    let Some(name) = name else { return r.verdict() };
-    match r.verdict() {
-        Verdict::Failed(_) => match failures(&r.output).into_iter().find(|f| same(&f.name, name)) {
-            Some(f) => Verdict::Failed(f),
-            // Another test of the file failed, not this one.
-            None => Verdict::Passed,
-        },
-        v => v,
-    }
+/// How the test went in a run, or the whole run where no test is named.
+fn own(t: &Target, r: &Ran, alone: bool) -> Verdict {
+    t.name.as_deref().map_or_else(|| r.verdict(), |name| r.verdict_of(name, &t.others, alone))
 }
 
 /// Runs `t` `runs` times, then alone where it failed. `told`: after each run, how many were made and failed.
@@ -256,9 +290,28 @@ pub async fn look(
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let mut found = Found { at, ..Found::default() };
     let command = t.with_others.as_ref().or(t.alone.as_ref()).ok_or("There is nothing to run.")?;
+    // Its file's tests may all pass without it, there being none of that name, so it is run alone once where nothing
+    // names it. That run counts as one of those alone.
+    let mut there = t.name.is_none() || t.with_others.is_none();
     while found.runs < runs && left() > Duration::from_secs(1) {
         let r = run(command, ctx, ONE_RUN.min(left())).await;
-        match own(t.name.as_deref(), &r) {
+        let how = own(t, &r, t.with_others.is_none());
+        if let (Verdict::Passed, false, Some(name)) = (&how, there, &t.name)
+            && of(&r.output, name, &t.others) != Of::Passed
+            && let Some(alone) = &t.alone
+        {
+            match own(t, &run(alone, ctx, ONE_RUN.min(left())).await, true) {
+                Verdict::Error(why) => return Err(format!("`{alone}` could not run it: {why}")),
+                Verdict::Passed => {}
+                Verdict::Failed(f) => {
+                    found.alone_failed = 1;
+                    found.message(&f);
+                }
+            }
+            found.alone_runs = 1;
+        }
+        there = true;
+        match how {
             Verdict::Passed => {}
             Verdict::Failed(f) => {
                 found.failed += 1;
@@ -275,13 +328,13 @@ pub async fn look(
         found.runs += 1;
         told(found.runs, found.failed);
     }
-    if found.failed > 0
+    if found.failed + found.alone_failed > 0
         && t.with_others.is_some()
         && let Some(alone) = &t.alone
     {
         while found.alone_runs < ALONE && left() > Duration::from_secs(1) {
             let r = run(alone, ctx, ONE_RUN.min(left())).await;
-            match own(t.name.as_deref(), &r) {
+            match own(t, &r, true) {
                 Verdict::Passed => {}
                 Verdict::Failed(_) => found.alone_failed += 1,
                 Verdict::Error(_) => break,

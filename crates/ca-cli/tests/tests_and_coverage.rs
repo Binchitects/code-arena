@@ -240,3 +240,149 @@ async fn a_review_is_told_the_changed_lines_that_coverage_left() {
     let (facts, _) = ca_agent::review_facts::of_folder(&ctx, &root, &git(&["diff", "HEAD"])).await;
     assert!(facts.contains("Changed lines no test ran: src/cart.py:6"), "{facts}\n{said}");
 }
+
+/// Runs the program in `root`, with stand-ins of `home`'s `bin` before the machine's programs: its exit code and what
+/// it said.
+fn said(home: &Path, root: &Path, args: &[&str]) -> (Option<i32>, String) {
+    let mut paths = vec![home.join("bin")];
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    let paths = std::env::join_paths(paths).expect("paths");
+    let o = program(home).args(args).current_dir(root).env("PATH", paths).output().expect("runs");
+    (o.status.code(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+}
+
+fn stand_in(home: &Path, name: &str, script: &str) {
+    let at = home.join("bin").join(name);
+    put(home, &format!("bin/{name}"), script);
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).expect("mode");
+}
+
+/// What Node 22 writes: `adds` passes and `adds two` fails, each run when the pattern is in its name.
+const NODE: &str = r##"#!/bin/sh
+echo "TAP version 13"
+adds() { printf '# Subtest: adds\nok 1 - adds\n  ---\n  duration_ms: 0.5\n  ...\n'; }
+two() { printf "# Subtest: adds two\nnot ok 2 - adds two\n  ---\n  location: '$PWD/sum.test.js:3:1'\n  failureType: 'testCodeFailure'\n  error: 'one too many'\n  ...\n"; }
+case "$*" in
+  *bad.test.js*) printf "# Subtest: bad.test.js\nnot ok 1 - bad.test.js\n  ---\n  failureType: 'testCodeFailure'\n  error: 'test failed'\n  ...\n1..1\n"; exit 1;;
+  *nope*) printf '1..0\n# Subtest: sum.test.js\nok 1 - sum.test.js\n1..1\n# tests 1\n# pass 1\n';;
+  *'^adds two'*) two; exit 1;;
+  *'^adds('*) adds;;
+  *) adds; two; exit 1;;
+esac
+"##;
+
+#[test]
+fn a_node_test_is_told_from_its_neighbours_and_from_one_that_is_not_there() {
+    let folder = tempfile::tempdir().expect("folder");
+    let root = std::fs::canonicalize(folder.path()).expect("real");
+    let home = home(&root);
+    stand_in(home.path(), "node", NODE);
+    put(&root, "package.json", r#"{"scripts": {"test": "node --test"}}"#);
+    let text = "const test = require('node:test');\ntest('adds', () => {});\ntest('adds two', () => {});\n";
+    put(&root, "sum.test.js", text);
+    put(&root, "bad.test.js", "require('./nothere');\ntest('adds', () => {});\n");
+    let of = |args: &[&str]| said(home.path(), &root, args);
+    let (code, text) = of(&["tests", "--run", "sum.test.js::adds"]);
+    assert_eq!(code, Some(0), "{text}");
+    let (code, text) = of(&["tests", "--run", "sum.test.js::adds two"]);
+    assert!(code == Some(1) && text.contains("failed: one too many (sum.test.js:3)"), "{text}");
+    for (id, words) in [("sum.test.js::nope", "no test ran"), ("bad.test.js::adds", "bad.test.js")] {
+        let (code, text) = of(&["tests", "--run", id]);
+        assert!(code == Some(2) && text.contains(words), "{code:?} {text}");
+        let (code, text) = of(&["flaky", id, "--runs", "3"]);
+        assert!(code == Some(2) && text.contains("could not run it"), "{code:?} {text}");
+        let (code, text) = of(&["flaky", id, "--runs", "3", "--json"]);
+        assert!(code == Some(2) && text.contains("\"error\""), "{code:?} {text}");
+    }
+    let (code, text) = of(&["flaky", "sum.test.js::adds", "--runs", "3"]);
+    assert!(code == Some(0) && text.contains("passed 3 of 3"), "{code:?} {text}");
+    let (code, text) = of(&["flaky", "sum.test.js::adds two", "--runs", "3"]);
+    assert!(code == Some(1) && text.contains("one too many"), "{code:?} {text}");
+}
+
+/// What unittest writes of Python 3.11 and of 3.14, which names what it could not load twice.
+const PYTHON: &str = r##"#!/bin/sh
+bad() { printf "E\n======================================================================\nERROR: $1\n----------------------------------------------------------------------\n$2\n\n----------------------------------------------------------------------\nRan $3 in 0.000s\n\nFAILED (errors=1)\n" >&2; exit 1; }
+case "$*" in
+  *test_calc.nope*) bad 'nope (unittest.loader._FailedTest.nope)' "AttributeError: module 'tests.test_calc' has no attribute 'nope'" '1 test';;
+  *test_imp*) bad 'test_imp (unittest.loader._FailedTest)' "ImportError: Failed to import test module: test_imp\nTraceback (most recent call last):\n  File \"/w/tests/test_imp.py\", line 1, in <module>\n    import nothere\nModuleNotFoundError: No module named 'nothere'\n" '1 test';;
+  *test_db*) bad 'setUpClass (tests.test_db.T)' 'Traceback (most recent call last):\n  File "/w/tests/test_db.py", line 5, in setUpClass\n    raise RuntimeError("no database")\nRuntimeError: no database' '0 tests';;
+  *) printf '..\n----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nOK\n' >&2;;
+esac
+"##;
+
+#[test]
+fn a_python_test_that_is_not_there_or_not_loaded_never_passes() {
+    let folder = tempfile::tempdir().expect("folder");
+    let root = std::fs::canonicalize(folder.path()).expect("real");
+    let home = home(&root);
+    stand_in(home.path(), "python3", PYTHON);
+    let test = "import unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n        pass\n";
+    for n in ["calc", "imp", "db"] {
+        put(&root, &format!("tests/test_{n}.py"), test);
+    }
+    let of = |args: &[&str]| said(home.path(), &root, args);
+    for (id, words) in [
+        ("tests/test_calc.py::nope", "has no attribute 'nope'"),
+        ("tests/test_imp.py::T::test_x", "No module named 'nothere'"),
+    ] {
+        for args in [&["tests", "--run", id][..], &["flaky", id, "--runs", "3"]] {
+            let (code, text) = of(args);
+            assert!(code == Some(2) && text.contains(words), "{args:?}: {code:?} {text}");
+        }
+    }
+    // What is set up for it failed, and so it did.
+    for args in [&["tests", "--run", "tests/test_db.py::T::test_x"][..], &["flaky", "tests/test_db.py::T::test_x"]] {
+        let (code, text) = of(args);
+        assert!(code == Some(1) && text.contains("no database"), "{args:?}: {code:?} {text}");
+    }
+    let (code, text) = of(&["flaky", "tests/test_calc.py::T::test_x", "--runs", "3"]);
+    assert!(code == Some(0) && text.contains("passed 3 of 3"), "{text}");
+}
+
+#[test]
+fn a_trusted_projects_own_check_is_the_one_named() {
+    let folder = tempfile::tempdir().expect("folder");
+    let root = std::fs::canonicalize(folder.path()).expect("real");
+    let home = home(&root);
+    let git = |args: &[&str]| {
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+        let o = Command::new("git").args(who).args(args).current_dir(&root).output().expect("git");
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    put(&root, "go.mod", "module x\n");
+    put(&root, ".code-arena/settings.json", r#"{"verify.command": "make ci"}"#);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "first"]);
+    let (code, text) = said(home.path(), &root, &["tests", "--changed"]);
+    assert!(code == Some(0) && text.contains("Nothing changed. Run `make ci`"), "{text}");
+    put(&root, "a.go", "package x\n");
+    let changed = || said(home.path(), &root, &["tests", "--changed"]).1;
+    assert!(changed().contains("`make ci`"), "{}", changed());
+    put(home.path(), "data/trust.json", r#"{"folders": {}}"#);
+    assert!(!changed().contains("make ci"), "a folder that is not trusted names nothing to run");
+    assert!(changed().contains("go test ./..."), "{}", changed());
+}
+
+#[test]
+fn coverage_that_could_not_be_measured_ends_with_two() {
+    let folder = tempfile::tempdir().expect("folder");
+    let root = std::fs::canonicalize(folder.path()).expect("real");
+    let home = home(&root);
+    let of = |args: &[&str]| said(home.path(), &root, &[&["coverage", "--changed"], args].concat());
+    let (code, text) = of(&[]);
+    assert!(code == Some(2) && text.contains("in no git repository"), "{code:?} {text}");
+    let o = Command::new("git").args(["init", "-q"]).current_dir(&root).status().expect("git");
+    assert!(o.success());
+    put(&root, "a.go", "package x\nfunc A() {}\n");
+    put(home.path(), "jacoco.xml", "<report name=\"x\"><package name=\"p\"/></report>");
+    put(home.path(), "cover.out", "mode: set\nexample.com/x/b.go:1.1,2.2 1 1\n");
+    for report in ["jacoco.xml", "none.info", "cover.out"] {
+        let at = home.path().join(report).display().to_string();
+        let (code, text) = of(&["--report", &at]);
+        assert_eq!(code, Some(2), "{report}: {text}");
+        let (code, text) = of(&["--report", &at, "--json"]);
+        assert!(code == Some(2) && text.trim_start().starts_with('{'), "{report}: {text}");
+    }
+}

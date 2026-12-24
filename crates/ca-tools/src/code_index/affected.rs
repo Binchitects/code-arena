@@ -231,6 +231,8 @@ pub fn affected(files: &Files, changed: &[Changed]) -> Affected {
 /// What to run for a change: the few tests it reaches, then all of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Checks {
+    /// Nothing changed, so that there is nothing to say of it.
+    pub unchanged: bool,
     pub affected: Affected,
     /// The narrow command, where the runner takes one and it is not the whole one.
     pub first: Option<String>,
@@ -275,7 +277,7 @@ pub fn checks(root: &Path, from: &str, files: &Files, changed: &[Changed], own: 
         (!whole.is_empty()).then(|| chained(&whole))
     });
     let first = (!first.is_empty()).then(|| chained(&first)).filter(|f| Some(f) != then.as_ref());
-    Checks { affected, first, then }
+    Checks { unchanged: changed.is_empty(), affected, first, then }
 }
 
 /// Commands run one after another; each that goes to its own folder does so apart from the next.
@@ -299,6 +301,13 @@ impl Checks {
     /// For a person: the tests with why each is there, then what to run.
     pub fn text(&self) -> String {
         let mut out = String::new();
+        if self.unchanged {
+            out.push_str("Nothing changed.");
+            if let Some(l) = self.line() {
+                out.push_str(&format!(" {l}."));
+            }
+            return out;
+        }
         if self.affected.tests.is_empty() {
             out.push_str("No test was found that uses what changed.\n");
         } else {
@@ -361,6 +370,36 @@ pub fn list(root: &Path, files: &Files) -> Vec<TestCase> {
     out
 }
 
+/// Whether a Python class of the file is one of unittest's by what it is made from, whatever its own name: a
+/// `TestCase` of any kind, or a class of this file that is.
+fn is_case(lines: &[&str], class: &str) -> bool {
+    let name = class.rsplit('.').next().unwrap_or(class);
+    let mut at = name.to_string();
+    // A few steps up, so that a class that says it is made from itself ends too.
+    for _ in 0..8 {
+        let head = |l: &&&str| {
+            let rest = l.trim_start().strip_prefix("class ").and_then(|l| l.trim_start().strip_prefix(at.as_str()));
+            rest.is_some_and(|r| r.trim_start().starts_with('('))
+        };
+        let Some(i) = lines.iter().position(|l| head(&l)) else { return false };
+        // The bases may stand on lines of their own.
+        let text = lines[i..].iter().take(12).copied().collect::<Vec<_>>().join(" ");
+        let Some(bases) = text.split_once('(').and_then(|(_, r)| r.split_once(')')).map(|(b, _)| b) else {
+            return false;
+        };
+        let bases: Vec<&str> = bases.split(',').map(|b| b.trim().rsplit('.').next().unwrap_or("")).collect();
+        if bases.iter().any(|b| b.ends_with("TestCase")) {
+            return true;
+        }
+        let here = |b: &&&str| !b.is_empty() && lines.iter().any(|l| l.trim_start().starts_with(&format!("class {b}")));
+        match bases.iter().find(here) {
+            Some(b) => at = b.to_string(),
+            None => return false,
+        }
+    }
+    false
+}
+
 /// The tests of one file: where each is, and its name (`::` between a class or a module and what is in it).
 fn cases(path: &str, e: &Entry, text: &str) -> Vec<(usize, String)> {
     let ext = path.rsplit('.').next().unwrap_or("");
@@ -392,7 +431,10 @@ fn cases(path: &str, e: &Entry, text: &str) -> Vec<(usize, String)> {
                         || matches!(name, "rstest" | "test_case" | "wasm_bindgen_test")
                 }
             }),
-            "py" => s.name.starts_with("test") && (s.container.is_empty() || s.container.contains("Test")),
+            "py" => {
+                s.name.starts_with("test")
+                    && (s.container.is_empty() || s.container.contains("Test") || is_case(&lines, &s.container))
+            }
             "go" => {
                 s.name.starts_with("Test")
                     && s.name != "TestMain"
@@ -472,6 +514,13 @@ pub fn find(root: &Path, files: &Files, id: &str) -> Result<(String, String), St
             Err(format!("{n} tests are named {id:?}: say which, as {}.", some.join(", ")))
         }
     }
+}
+
+/// The names of a file's tests.
+pub fn tests_of(root: &Path, files: &Files, file: &str) -> Vec<String> {
+    let Some(e) = files.get(file) else { return vec![] };
+    let text = std::fs::read_to_string(root.join(file)).unwrap_or_default();
+    cases(file, e, &text).into_iter().map(|(_, name)| name).collect()
 }
 
 /// The command that runs one test, from the folder `from`; none where the project's runner takes no single test.

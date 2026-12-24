@@ -146,7 +146,7 @@ fn at(root: &Path, dir: &str, top: bool) -> Option<Project> {
             return if tests.iter().any(|t| for_pytest(t)) {
                 made(Runner::Pytest, PYTEST)
             } else {
-                made(Runner::Unittest, CASES)
+                made(Runner::Unittest, &cases_command(root, dir))
             };
         }
     }
@@ -244,6 +244,22 @@ fn python_tests(root: &Path, dir: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// How unittest runs all tests of a folder. By itself it looks below the folder only into packages, so a `tests` with no
+/// `__init__.py` is named to it: else it runs none, and up to Python 3.11 calls that a success.
+fn cases_command(root: &Path, dir: &str) -> String {
+    let has = |d: &str| {
+        let files = std::fs::read_dir(root.join(d)).into_iter().flatten().flatten();
+        files
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .any(|n| n.starts_with("test_") && n.ends_with(".py"))
+    };
+    let plain = |n: &&str| has(&join(dir, n)) && !is_file(root, &join(dir, n), "__init__.py");
+    match ["tests", "test"].iter().find(|n| plain(n)) {
+        Some(n) if !has(dir) => format!("{CASES} discover -s {n}"),
+        _ => CASES.into(),
+    }
 }
 
 /// A test file is written for pytest (plain functions, its fixtures or marks) and not for unittest alone.
@@ -423,7 +439,9 @@ impl Project {
                 format!("npx --no-install vitest run {} -t {}", quoted(here), quoted(&regex::escape(name)))
             }
             Runner::Npm(Js::Node) => {
-                format!("node --test --test-name-pattern {} {}", quoted(&regex::escape(name)), quoted(here))
+                // The name whole, for `adds` is in `adds two`. Its end is where no character follows: a shell reads `$`.
+                let whole = format!("^{}(?![^])", regex::escape(name));
+                format!("node --test --test-name-pattern {} {}", quoted(&whole), quoted(here))
             }
             Runner::Npm(Js::Other) => return None,
             // Its name goes in single quotes, so it is held to what a Go name is. `\b`, not `$`, which a shell reads.
