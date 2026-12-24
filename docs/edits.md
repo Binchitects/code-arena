@@ -148,8 +148,10 @@ long to be shown whole is not replaced, since what the agent did not see of it w
 with `edit_file`.
 
 It is asked about as an edit is, with the cell's text before and after, and `/rewind` takes it back. A deny rule for
-`edit_file` or `write_file` holds for it too, and a hook written for `Edit` sees it. When the cell changed between the
-question and the answer, nothing is written.
+`edit_file` or `write_file` holds for it too; an allow rule and a run's tool list are to name `notebook_edit` itself. A
+`PreToolUse` hook written for `Edit` or `notebook_edit` sees it once, with the cell's text before and after; one written
+for `edit_file` alone is run with the file's path and no text. When the cell changed between the question and the
+answer, nothing is written.
 
 **What is refused.** `edit_file` and `write_file` do not turn a notebook into a file that is none: nothing is written,
 and the error names `notebook_edit`. A file that was not a whole notebook before (a new one, a broken one) may be

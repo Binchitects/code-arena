@@ -1499,6 +1499,11 @@ impl Policy {
         self.only_tools = Some(Arc::new(tools));
     }
 
+    /// The same rules, mode and "always" with no tool list: for what a call is held to by the names of other tools.
+    pub(crate) fn without_tool_limit(&self) -> Policy {
+        Policy { only_tools: None, ..self.clone() }
+    }
+
     /// The tools the run is limited to, when it is.
     pub fn tool_limit(&self) -> Option<&[String]> {
         self.only_tools.as_deref().map(Vec::as_slice)

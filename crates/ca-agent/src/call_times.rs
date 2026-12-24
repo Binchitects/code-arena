@@ -56,6 +56,20 @@ fn ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// A call the faces are not told of, from when it began.
+pub(crate) struct Began(Instant, i64);
+
+impl Began {
+    pub(crate) fn now() -> Self {
+        Began(Instant::now(), now())
+    }
+
+    /// It ended well: its time is kept.
+    pub(crate) fn ended(self, session: &str, call: &str) {
+        keep(session, call, Went { began: self.1, ms: ms(self.0.elapsed()), asked_ms: 0, status: None });
+    }
+}
+
 /// A turn's events, passed on as they are, with each call's times kept.
 pub(crate) struct Timed<'a> {
     inner: &'a mut dyn Events,

@@ -273,7 +273,7 @@ pub trait Tool: Send + Sync {
     fn subject(&self, args: &Value) -> String;
     async fn run(&self, args: Value, ctx: &Context) -> Output;
     /// The files a call would change, worked out before anyone is asked, for a tool whose arguments do not name them
-    /// (`code_change`): each is held to the deny rules and named in the question, and [`run`](Self::run) then changes
+    /// (`code_change`), or that is to be held to the rules of the tools that write files (`notebook_edit`): each is held to the deny rules and named in the question, and [`run`](Self::run) then changes
     /// those or none. Empty: the call changes nothing, and is not asked about. None: the subject says it all.
     async fn touches(&self, _args: &Value, _ctx: &Context) -> Option<Vec<Touched>> {
         None

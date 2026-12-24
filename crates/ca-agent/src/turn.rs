@@ -530,6 +530,12 @@ fn writes_a_file(tool: &str) -> bool {
     matches!(tool, "write_file" | "edit_file" | ca_tools::notebook::NAME)
 }
 
+/// Whether a tool that says which files it changes ([`Tool::touches`]) changes one alone, the one its subject names: the
+/// call was judged by it, and the hooks saw it, before its files are looked at.
+fn edits_its_subject(tool: &str) -> bool {
+    tool == ca_tools::notebook::NAME
+}
+
 /// The names a `load_tools` call asks for.
 fn listed_names(arguments: &str) -> Vec<String> {
     mend::parse_args(arguments, &mut vec![])
@@ -650,10 +656,15 @@ impl Agent {
         self.tools.iter().find(|t| t.def().name == name).cloned()
     }
 
-    pub async fn turn(&mut self, text: &str, events: &mut dyn Events) -> Result<TurnOutcome, TurnError> {
-        // Its calls' times, kept for the session's own turns (`call_times`): a sub-agent's are its call's.
+    /// The session its calls' times are kept for (`call_times`): of the session's own turns alone, as a sub-agent's are
+    /// its call's.
+    fn timed_session(&self) -> Option<String> {
         let own = self.recorder.is_some() && self.gateway.agent.is_none();
-        let mut timed = crate::call_times::Timed::new(events, self.gateway.session.clone().filter(|_| own));
+        self.gateway.session.clone().filter(|_| own)
+    }
+
+    pub async fn turn(&mut self, text: &str, events: &mut dyn Events) -> Result<TurnOutcome, TurnError> {
+        let mut timed = crate::call_times::Timed::new(events, self.timed_session());
         let events: &mut dyn Events = &mut timed;
         // Taken first: files of a message a hook blocks do not go with the next one.
         let mut attached = std::mem::take(&mut self.attached);
@@ -2960,6 +2971,7 @@ impl Agent {
             // The mode may have changed since the step began: each call is decided by the mode as it is now.
             self.sync_planning();
             if calls[i].name == LOAD_TOOLS {
+                let began = crate::call_times::Began::now();
                 let (loaded, unknown): (Vec<String>, Vec<String>) =
                     listed_names(&calls[i].arguments).into_iter().partition(|n| self.load(n) || self.tool(n).is_some());
                 let mut text = if loaded.is_empty() {
@@ -2969,6 +2981,10 @@ impl Agent {
                 };
                 if !unknown.is_empty() {
                     text.push_str(&format!(" Not listed: {}.", unknown.join(", ")));
+                }
+                // The faces are not told of this call: its time is kept here.
+                if let Some(s) = self.timed_session() {
+                    began.ended(&s, &calls[i].id);
                 }
                 self.push_result(&calls[i], Output::ok(text), "", None);
                 i += 1;
@@ -3234,7 +3250,7 @@ impl Agent {
         }
         let changes_files = touched.as_deref().unwrap_or_default();
         let mut one_asks = self.files_ruled(said.name, changes_files)?;
-        one_asks |= self.files_hooked(changes_files, events).await?;
+        one_asks |= self.files_hooked(said, changes_files, events).await?;
         // A hook's "allow" spares the question (not a mode's refusal); its "ask" asks whatever the mode.
         let decide = |policy: &Policy| match (policy.decide(said.name, kind, said.subject), permission) {
             (Decision::Run, p) if one_asks && p != Some("allow") => Decision::Ask,
@@ -3366,15 +3382,24 @@ impl Agent {
     /// folder and by its whole path: `Err` where one is refused, true where one is to be asked about.
     fn files_ruled(&self, name: &str, files: &[ca_tools::Touched]) -> Result<bool, String> {
         let mut asks = false;
+        // The run's tool list names the tools that are called: it was asked about this one, and says nothing of those
+        // whose rules it is held to here.
+        let rules = self.policy.without_tool_limit();
+        // The file is the call's own subject, which was judged already: the mode does not ask again by another name,
+        // only the person who has every edit asked about.
+        let asks_for = |tool: &str| {
+            !edits_its_subject(name)
+                || (tool != name && rules.approvals.get(tool) == Some(&crate::tool_settings::Approval::Ask))
+        };
         for f in files {
             let shown = self.ctx.workspace.display(&f.path);
             for tool in [name, "edit_file", "write_file"] {
                 for path in [shown.clone(), f.path.display().to_string()] {
-                    match self.policy.decide(tool, Kind::Edit, &path) {
+                    match rules.decide(tool, Kind::Edit, &path) {
                         Decision::Refuse(why) => {
                             return Err(format!("It would change {shown}, so nothing was changed: {why}"));
                         }
-                        Decision::Ask if path == shown => asks = true,
+                        Decision::Ask if path == shown => asks |= asks_for(tool),
                         _ => {}
                     }
                 }
@@ -3384,13 +3409,23 @@ impl Agent {
     }
 
     /// The files a call would change, each shown to the hooks that guard edits, as the edit of it would be (the writing
-    /// of a new one, as `write_file`'s): `Err` where one is blocked, true where a hook has one asked about.
-    async fn files_hooked(&mut self, files: &[ca_tools::Touched], events: &mut dyn Events) -> Result<bool, String> {
+    /// of a new one, as `write_file`'s): `Err` where one is blocked, true where a hook has one asked about. Of a call
+    /// whose subject is its one file, the hooks that saw the call itself do not see it a second time.
+    async fn files_hooked(
+        &mut self,
+        call: &Call<'_>,
+        files: &[ca_tools::Touched],
+        events: &mut dyn Events,
+    ) -> Result<bool, String> {
+        let hooks = match edits_its_subject(call.name) {
+            true => Arc::new(self.hooks.without_those_for(call.name)),
+            false => self.hooks.clone(),
+        };
         let mut asks = false;
         for f in files {
             let shown = self.ctx.workspace.display(&f.path);
             let tool = if f.path.exists() { "edit_file" } else { "write_file" };
-            let said = Self::pre_tool(&self.hooks.clone(), tool, &serde_json::json!({"path": shown}), events).await;
+            let said = Self::pre_tool(&hooks, tool, &serde_json::json!({"path": shown}), events).await;
             // One that has the edit made in another file cannot be followed: the change is of all these files.
             let elsewhere = said.updated_input.is_some_and(|u| u["path"] != shown.as_str());
             if let Some(why) = said.block.or(elsewhere.then(|| "it would have another file written".to_string())) {
@@ -7117,6 +7152,114 @@ pub(crate) mod tests {
             let deny = serde_json::json!({"deny": [format!("{tool}(lab/*)")]});
             a.policy.rules = crate::policy::Rules::from_setting(&deny);
             assert!(a.allow(Kind::Edit, &said, None, &mut Quiet).await.is_err(), "{tool}");
+        }
+    }
+
+    /// A turn in which the model puts a cell into a notebook: whether it is there, and what the model was told.
+    async fn cell_put_in(mode: Mode, set: impl FnOnce(&mut Agent, &std::path::Path)) -> (bool, String) {
+        let put = r#"{"path": "n.ipynb", "action": "insert", "source": "y = 3", "kind": "code"}"#;
+        let (_s, mut a, d, seen) = agent(vec![call("notebook_edit", put), say("Done.", "stop")], mode).await;
+        let at = d.path().join("n.ipynb");
+        std::fs::write(&at, r#"{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 4}"#).expect("write");
+        a.deferred.push(Arc::new(ca_tools::notebook::NotebookEdit));
+        set(&mut a, d.path());
+        a.turn("put it in", &mut Quiet).await.expect("turn");
+        (std::fs::read_to_string(at).expect("read").contains("y = 3"), last_result(&seen, 1))
+    }
+
+    #[tokio::test]
+    async fn a_tool_list_and_an_allow_rule_that_name_a_tool_let_it_change_its_file() {
+        for list in [vec!["notebook_edit"], vec!["read_file", "notebook_edit"]] {
+            let list = list.into_iter().map(str::to_string).collect();
+            let (there, told) = cell_put_in(Mode::Yolo, |a, _| a.policy.limit_tools(list)).await;
+            assert!(there, "{told}");
+        }
+        let (there, told) = cell_put_in(Mode::Yolo, |a, _| a.policy.limit_tools(vec!["edit_file".into()])).await;
+        assert!(!there && told.contains("notebook_edit is not one of the tools"), "{told}");
+        // A rule that refuses edits holds beside the list.
+        let ruled = |rules: Value, asks: Option<&'static str>| {
+            move |a: &mut Agent, _: &std::path::Path| {
+                a.policy.rules = crate::policy::Rules::from_setting(&rules);
+                if let Some(tool) = asks {
+                    a.policy.approvals.insert(tool.into(), crate::tool_settings::Approval::Ask);
+                }
+            }
+        };
+        for tool in ["edit_file", "write_file"] {
+            let deny = ruled(serde_json::json!({"deny": [tool]}), None);
+            let (there, told) = cell_put_in(Mode::Yolo, |a, d| {
+                deny(a, d);
+                a.policy.limit_tools(vec!["notebook_edit".into()]);
+            })
+            .await;
+            assert!(!there && told.contains("a kept rule refuses it"), "{told}");
+        }
+        // Nobody can be asked: only what a rule allows runs, and not where the person has edits asked about.
+        let allow = || serde_json::json!({"allow": ["notebook_edit"]});
+        assert!(!cell_put_in(Mode::Ask, |_, _| ()).await.0);
+        let (there, told) = cell_put_in(Mode::Ask, ruled(allow(), None)).await;
+        assert!(there, "{told}");
+        assert!(!cell_put_in(Mode::Ask, ruled(allow(), Some("edit_file"))).await.0);
+        assert!(!cell_put_in(Mode::Yolo, ruled(allow(), Some("write_file"))).await.0);
+
+        // A change of several files needs its own name on the list alone, too.
+        let args = serde_json::json!({});
+        let said = Call { id: "c1", name: "code_change", subject: "a → b", arguments: &args };
+        let (_s, mut a, _d, _seen) = agent(vec![], Mode::Yolo).await;
+        a.deferred.push(Arc::new(Changes(vec!["b.rs"])));
+        a.policy.limit_tools(vec!["code_change".into()]);
+        assert_eq!(a.allow(Kind::Edit, &said, None, &mut Quiet).await, Ok(()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hook_sees_an_edit_of_a_notebook_once_and_one_for_edit_file_alone_still_guards_it() {
+        let run = async |matcher: &str, does: &str| {
+            let hook = serde_json::json!({"PreToolUse": [{"matcher": matcher, "hooks": [
+                {"command": format!("cat >> seen.log; echo >> seen.log; {does}")}]}]});
+            let list = crate::hooks::parse(&hook, "p").0;
+            let mut log = std::path::PathBuf::new();
+            let dir = tempfile::tempdir().expect("temp");
+            let r = cell_put_in(Mode::Yolo, |a, _| {
+                log = dir.path().join("seen.log");
+                a.hooks = Arc::new(crate::hooks::Hooks { list, cwd: dir.path().into(), ..Default::default() });
+            })
+            .await;
+            let seen = std::fs::read_to_string(log).unwrap_or_default();
+            let seen: Vec<Value> = seen.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+            (r, seen)
+        };
+        for matcher in ["Edit", "notebook_edit", "Edit|edit_file", ".*"] {
+            let ((there, told), seen) = run(matcher, "exit 0").await;
+            assert!(there, "{matcher}: {told}");
+            assert_eq!(seen.len(), 1, "{matcher}: {seen:?}");
+            assert_eq!(
+                (&seen[0]["tool_name"], &seen[0]["common_tool_name"]),
+                (&"notebook_edit".into(), &"Edit".into())
+            );
+            assert_eq!(seen[0]["tool_input"]["new_string"], "y = 3", "{matcher}");
+        }
+        let ((there, told), seen) = run("^edit_file$", "echo 'not that one' >&2; exit 2").await;
+        assert!(!there && told.contains("not that one"), "{told}");
+        assert_eq!((seen.len(), &seen[0]["tool_name"]), (1, &"edit_file".into()));
+    }
+
+    /// The faces are not told of a `load_tools` call; how long it ran is kept all the same.
+    #[tokio::test]
+    async fn the_time_of_a_load_tools_call_is_kept_for_the_sessions_own_turns() {
+        for own in [true, false] {
+            let load = call("load_tools", r#"{"names": ["notebook_edit"]}"#);
+            let (_s, mut a, _d, _seen) = agent(vec![load, say("Done.", "stop")], Mode::Yolo).await;
+            a.deferred.push(Arc::new(ca_tools::notebook::NotebookEdit));
+            let session = format!("load-times-{own}");
+            a.gateway.session = Some(session.clone());
+            if own {
+                a.recorder = Some(Box::new(Records(Default::default())));
+            }
+            a.turn("load it", &mut Quiet).await.expect("turn");
+            let id = a.history.iter().find_map(|m| m.tool_calls.first()).expect("the call").id.clone();
+            let kept = crate::call_times::take(&session);
+            assert_eq!(kept.get(&id).map(|w| (w.began > 0, w.status)), own.then_some((true, None)), "{kept:?}");
         }
     }
 
