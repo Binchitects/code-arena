@@ -3224,7 +3224,9 @@ impl Agent {
         if touched.as_ref().is_some_and(Vec::is_empty) {
             return Ok(());
         }
-        let one_asks = self.files_ruled(said.name, touched.as_deref().unwrap_or_default())?;
+        let changes_files = touched.as_deref().unwrap_or_default();
+        let mut one_asks = self.files_ruled(said.name, changes_files)?;
+        one_asks |= self.files_hooked(changes_files, events).await?;
         // A hook's "allow" spares the question (not a mode's refusal); its "ask" asks whatever the mode.
         let decide = |policy: &Policy| match (policy.decide(said.name, kind, said.subject), permission) {
             (Decision::Run, p) if one_asks && p != Some("allow") => Decision::Ask,
@@ -3372,10 +3374,28 @@ impl Agent {
         Ok(asks)
     }
 
+    /// The files a call would change, each shown to the hooks that guard edits, as the edit of it would be (the writing
+    /// of a new one, as `write_file`'s): `Err` where one is blocked, true where a hook has one asked about.
+    async fn files_hooked(&mut self, files: &[ca_tools::Touched], events: &mut dyn Events) -> Result<bool, String> {
+        let mut asks = false;
+        for f in files {
+            let shown = self.ctx.workspace.display(&f.path);
+            let tool = if f.path.exists() { "edit_file" } else { "write_file" };
+            let said = Self::pre_tool(&self.hooks.clone(), tool, &serde_json::json!({"path": shown}), events).await;
+            // One that has the edit made in another file cannot be followed: the change is of all these files.
+            let elsewhere = said.updated_input.is_some_and(|u| u["path"] != shown.as_str());
+            if let Some(why) = said.block.or(elsewhere.then(|| "it would have another file written".to_string())) {
+                return Err(format!("It would change {shown}, so nothing was changed: a hook blocked this: {why}"));
+            }
+            asks |= said.permission.as_deref() == Some("ask");
+        }
+        Ok(asks)
+    }
+
     /// Those files, for the question about the call: every one, with what becomes of it.
     fn files_named(&self, files: &[ca_tools::Touched]) -> String {
         let seen = |s: &str| s.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).collect::<String>();
-        let row = |f: &ca_tools::Touched| format!("{} ({})", seen(&self.ctx.workspace.display(&f.path)), f.what);
+        let row = |f: &ca_tools::Touched| format!("{} ({})", seen(&self.ctx.workspace.display(&f.path)), seen(&f.what));
         let rows: Vec<String> = files.iter().map(row).collect();
         let many = if files.len() == 1 { "1 file".to_string() } else { format!("{} files", files.len()) };
         format!("It changes {many}:\n{}", rows.join(",\n"))
@@ -7018,6 +7038,37 @@ pub(crate) mod tests {
         // The person has edit_file ask whatever the mode: so does this.
         assert_eq!(run(Mode::AutoEdit, &["b.rs"], serde_json::json!({"ask": true})).await.1.len(), 1);
         assert!(run(Mode::Plan, &["b.rs"], none).await.0.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hook_that_guards_edits_guards_every_file_of_a_change() {
+        let args = serde_json::json!({});
+        let said = Call { id: "c1", name: "code_change", subject: "a → b", arguments: &args };
+        let run = async |matcher: &str, does: &str, files: &[&'static str]| {
+            let (_s, mut a, d, _seen) = agent(vec![], Mode::Yolo).await;
+            std::fs::write(d.path().join("b.rs"), "x").expect("write");
+            let hook = serde_json::json!({"PreToolUse": [{"matcher": matcher, "hooks": [{"command": does}]}]});
+            let list = crate::hooks::parse(&hook, "p").0;
+            a.hooks = Arc::new(crate::hooks::Hooks { list, cwd: d.path().into(), ..Default::default() });
+            let heard = Arc::new(Heard::default());
+            a.approver = heard.clone();
+            a.deferred.push(Arc::new(Changes(files.to_vec())));
+            let r = a.allow(Kind::Edit, &said, None, &mut Quiet).await;
+            (r, heard.0.lock().expect("lock").len())
+        };
+        let guard = |f: &str| format!("if grep -q '{f}'; then echo 'not that one' >&2; exit 2; fi");
+        let (r, asked) = run("Edit", &guard("b.rs"), &["new.rs", "b.rs"]).await;
+        let why = r.expect_err("blocked");
+        assert!(why.contains("change b.rs, so nothing was changed") && why.contains("not that one"), "{why}");
+        assert_eq!(asked, 0);
+        // A file the change makes is written, not edited.
+        assert!(run("write_file", &guard("new.rs"), &["b.rs", "new.rs"]).await.0.is_err());
+        assert_eq!(run("Edit", &guard("other.rs"), &["b.rs", "new.rs"]).await, (Ok(()), 0));
+        let says = |v: &str| format!("echo '{{\"hookSpecificOutput\": {v}}}'");
+        assert_eq!(run("Edit", &says(r#"{"permissionDecision": "ask"}"#), &["b.rs"]).await, (Ok(()), 1));
+        let other = says(r#"{"updatedInput": {"path": "c.rs"}}"#);
+        assert!(run("Edit", &other, &["b.rs"]).await.0.expect_err("elsewhere").contains("another file"));
     }
 
     /// What a server's tool is given is read for a command run as root whether the tool was sent or only listed (a

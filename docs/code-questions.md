@@ -65,8 +65,9 @@ git's own folder, one that may hold secrets, one with changes in the window that
 you were asked, and a server that is still indexing. Every edit is checked before the first is written, and what was
 written is put back if a later file cannot be. `/rewind` undoes it with the turn.
 
-A hook written for `edit_file` or `write_file` does not see it: one that guards files is to name `code_change` too, and is
-given its arguments, not the files.
+A `PreToolUse` hook written for `edit_file` or `write_file` is run for each file before anything is written, with the
+file's path and no text; one that blocks a file blocks the whole. A `PostToolUse` hook written for those does not see the
+change: one that formats files is to name `code_change` too, and is given its arguments and its result, not the files.
 
 A server renames code, not words. The lines that still have the old name (comments, strings, docs, settings, or another
 symbol of that name) are listed afterwards, 20 at most with the total.

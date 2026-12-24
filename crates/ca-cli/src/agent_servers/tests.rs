@@ -213,6 +213,35 @@ async fn a_rename_is_of_the_files_as_they_are_when_a_command_changed_them_and_ma
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_file_put_in_its_place_with_an_old_date_is_known_to_have_changed() {
+    if !have_python() {
+        return;
+    }
+    let w = world("", true, &[], plenty);
+    let user = w.root.join("use.x");
+    std::fs::write(w.root.join("lib.x"), "def one\n").expect("write");
+    std::fs::write(&user, "one()\n").expect("write");
+    w.own.up(&w.root.join("lib.x")).await.expect("up");
+    // Later than the server's start on a disk that dates files coarsely too.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    // As `mv`, `cp -p` and an unpacked archive leave it.
+    let new = w.root.join("new");
+    std::fs::write(&new, "one()\none()\n").expect("write");
+    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options().write(true).open(&new).expect("open").set_modified(old).expect("dated");
+    std::fs::rename(&new, &user).expect("moved");
+    let watch = w.own.servers.watches().remove(0);
+    assert_eq!(watch.stale(std::slice::from_ref(&user)), [user.clone()]);
+    let args = json!({"action": "rename", "symbol": "one", "path": "lib.x", "line": 1, "to": "first"});
+    let tool = CodeChange::default();
+    tool.touches(&args, &w.ctx).await.expect("files");
+    let o = tool.run(args, &w.ctx).await;
+    assert!(o.text.starts_with("Renamed one to first (fake): 3 changes in 2 files."), "{}", o.text);
+    // Told of once, it is known until it changes again.
+    assert_eq!(watch.stale(std::slice::from_ref(&user)), [] as [PathBuf; 0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_file_open_in_the_server_is_told_again_once_a_change_wrote_it() {
     if !have_python() {
         return;

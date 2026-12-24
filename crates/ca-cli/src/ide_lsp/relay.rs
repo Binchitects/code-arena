@@ -918,6 +918,20 @@ fn print_of(text: &str) -> u64 {
 /// A file's length and time of change: whether it is still as it was read.
 pub type Stamp = (u64, std::time::SystemTime);
 
+/// When a file came to be as it is, by the clock files are dated with: one put in its place with the date it had before
+/// (`mv`, `cp -p`, an archive) is not as old as it says. Unix keeps that moment too; elsewhere its own date is all.
+fn changed_at(m: &std::fs::Metadata) -> Option<Stamp> {
+    #[allow(unused_mut)]
+    let mut at = m.modified().ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (secs, nanos) = (u64::try_from(m.ctime()).ok()?, u32::try_from(m.ctime_nsec()).ok()?);
+        at = at.max(std::time::UNIX_EPOCH + Duration::new(secs, nanos));
+    }
+    Some((m.len(), at))
+}
+
 /// A file's bytes as the text a server is told: without the mark some files begin with, which is no part of the text
 /// (`ca_tools::text::decode` leaves it out too, so that places on the first line are the same for both).
 pub fn text_from(bytes: Vec<u8>) -> Option<String> {
@@ -1092,7 +1106,7 @@ impl Watch {
             let mut st = self.state();
             for (f, _) in files {
                 let Some(key) = self.key(f) else { continue };
-                match std::fs::metadata(f).ok().and_then(|m| Some((m.len(), m.modified().ok()?))) {
+                match std::fs::metadata(f).ok().and_then(|m| changed_at(&m)) {
                     Some(now) => st.looked.insert(key, now),
                     None => st.looked.remove(&key),
                 };
@@ -1106,9 +1120,7 @@ impl Watch {
     pub fn stale(&self, files: &[PathBuf]) -> Vec<PathBuf> {
         let old = |f: &&PathBuf| {
             let Some(key) = self.key(f) else { return false };
-            let Some(now) = std::fs::metadata(f).ok().and_then(|m| Some((m.len(), m.modified().ok()?))) else {
-                return false;
-            };
+            let Some(now) = std::fs::metadata(f).ok().and_then(|m| changed_at(&m)) else { return false };
             let st = self.state();
             let told = st.window.contains_key(&key) || st.owned.iter().any(|o| o.uri == key);
             !told && now.1 > self.born_at && st.looked.get(&key) != Some(&now)

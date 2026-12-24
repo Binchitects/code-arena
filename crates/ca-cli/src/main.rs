@@ -642,14 +642,19 @@ fn main() {
         }
     });
     telemetry::finish();
-    // A browser the agent opened, and a stdio MCP server, is in a process group of its own: ended here, as exit drops
-    // nothing.
+    end_started();
+    std::process::exit(code);
+}
+
+/// What the agent started, ended before the process ends, wherever it does: a browser, the stdio MCP servers, the
+/// provider apps, its language servers and a program under its debugger are each in a process group of their own, and
+/// exit drops nothing.
+pub(crate) fn end_started() {
     ca_tools::browser::kill_all();
     ca_mcp::kill_all();
     ca_agent::apps::kill_all();
     agent_servers::kill_all();
     agent_debugger::kill_all();
-    std::process::exit(code);
 }
 
 fn run_output(o: Output) -> run::OutputFormat {
@@ -824,11 +829,7 @@ fn end_on_hang_up() {
         let Ok(mut heard) = tokio::signal::unix::signal(kind) else { continue };
         tokio::spawn(async move {
             if heard.recv().await.is_some() {
-                ca_tools::browser::kill_all();
-                ca_mcp::kill_all();
-                ca_agent::apps::kill_all();
-                agent_servers::kill_all();
-                agent_debugger::kill_all();
+                end_started();
                 session::let_go_all();
                 std::process::exit(128 + kind.as_raw_value());
             }
