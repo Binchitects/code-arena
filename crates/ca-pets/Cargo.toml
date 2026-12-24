@@ -1,0 +1,34 @@
+[package]
+name = "ca-pets"
+description = "The PET's characters: the pack format, its check, its pictures drawn in a process of their own, and what a character shows."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# A character's pictures drawn (an SVG drawer): left out of the static builds, which have no window to show one in.
+draw = ["dep:resvg", "dep:image"]
+
+[dependencies]
+serde_json.workspace = true
+sha2 = "0.10"
+zip.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "webp"], optional = true }
+# The one the window draws an SVG's preview with; no text and no fonts of the system are asked for here.
+resvg = { version = "0.43", default-features = false, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+# The drawing process' own limits.
+nix = { workspace = true, features = ["resource"] }
+
+[target.'cfg(windows)'.dependencies]
+# The drawing process held to limits (a Job Object).
+ca-pty.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

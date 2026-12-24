@@ -8,6 +8,7 @@ pub mod hosts;
 pub mod job;
 pub mod net;
 pub mod paths;
+pub mod season;
 pub mod secret;
 
 pub use paths::Paths;

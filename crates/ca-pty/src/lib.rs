@@ -14,6 +14,7 @@ use std::path::Path;
 mod conpty;
 pub mod contain;
 mod stdio_guard;
+pub mod tray;
 
 #[cfg(windows)]
 pub use stdio_guard::take_stdio;
