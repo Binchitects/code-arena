@@ -286,10 +286,19 @@ impl<'a> Timer<'a> {
                 0,
             ));
         }
-        let dir = tempfile::tempdir()?;
-        let file = dir.path().join("task.xml");
-        std::fs::write(&file, bytes)?;
-        let a = (self.ask)("schtasks", &["/Create", "/F", "/TN", TASK, "/XML", &file.display().to_string()]);
+        // A folder of its own, new: `create_dir` refuses one that somebody else made.
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let dir = std::env::temp_dir().join(format!("code-arena-timer-{}-{at}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let file = dir.join("task.xml");
+        let written = std::fs::write(&file, bytes);
+        let a = match &written {
+            Ok(()) => (self.ask)("schtasks", &["/Create", "/F", "/TN", TASK, "/XML", &file.display().to_string()]),
+            Err(_) => Answer::default(),
+        };
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
+        written?;
         let by_hand = "code-arena schedule install --files-only (it writes the task's file and says the command)";
         if !a.ok {
             return Ok((format!("Not active: {}\nTo set it up yourself: {by_hand}", a.err), 1));
