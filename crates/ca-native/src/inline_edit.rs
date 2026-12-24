@@ -749,6 +749,7 @@ fn panel(ui: Ui, step: Step, editor: &Editor) -> AnyView {
         Step::Asking => {
             let error = label(move || me.error.get()).style(move |s| {
                 s.color(t.get().error)
+                    .line_height(1.4)
                     .min_width(0.0)
                     .text_overflow(TextOverflow::Wrap)
                     .apply_if(me.error.with(String::is_empty), |s| s.hide())

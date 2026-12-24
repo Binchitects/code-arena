@@ -572,6 +572,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif "guest" in text:
             ev({"content": "I'll look in the guest."})
             call("vm_run", {"vm": "test-vm", "command": "uname -a"})
+        elif "long edit" in text:
+            # A file written whole, past the 200 changed lines a question lists.
+            ev({"content": "Writing the greetings."})
+            lines = [f'    println!("hello {n}, {"and " * (n % 40)}welcome");' for n in range(250)]
+            call("write_file", {"path": "src/main.rs", "content": "\n".join(["fn main() {", *lines, "}", ""])})
         elif "edit" in text:
             ev({"content": "Changing the greeting."})
             call("edit_file", {"path": "src/main.rs", "old_string": "\"hello\"", "new_string": "\"hello, world\""})
