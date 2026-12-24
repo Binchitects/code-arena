@@ -414,11 +414,15 @@ fn exit_while_down(ui: Ui, send: &Send, host: &str, minutes: u64) {
         .kind(dialog::Kind::Warning)
         .button("Let It Go On")
         .button("Stop It as Soon as the Host Answers")
-        .open(ui, move |a| {
-            if let Some(n @ (0 | 1)) = a.button {
+        .open(ui, move |a| match a.button {
+            // The link came back while this was asked: the window's `quit` now reaches the host and ends the task
+            // there. Left to go on it cannot be, so the person is asked what Exit asks of a task that runs.
+            Some(0) if crate::remote::goes_on(ui).is_none() => exit(ui, &send),
+            Some(n @ (0 | 1)) => {
                 ui.state::<Saves>().stops_there.set(n == 1);
                 exit_saving(ui, &send);
             }
+            _ => {}
         });
 }
 
@@ -1035,6 +1039,28 @@ mod tests {
             // The process hears of the Stop before it hears that the window goes.
             assert_eq!(asked.borrow().last().expect("said")["type"], "quit");
         }
+        // The link is back before the answer: a task left to go on would be ended by this window's `quit`, so that is
+        // asked first, as of any task that runs.
+        let (ui, send, asked) = window();
+        ui.take(&json!({"type": "remote_link", "host": "dev@box", "state": "up"}), &send);
+        ui.running.set(true);
+        ui.take(&down, &send);
+        exit(ui, &send);
+        ui.take(&json!({"type": "remote_link", "host": "dev@box", "state": "up"}), &send);
+        dialog::choose(ui, 0);
+        assert!(of(&asked, "quit").is_empty(), "it would have ended the task that was to go on");
+        assert!(dialog::is_open(ui), "Stop and Exit is asked");
+        dialog::choose(ui, 0);
+        assert_eq!((of(&asked, "quit").len(), of(&asked, "remote_stop").len()), (1, 0));
+        // Told to stop it, the window's `quit` does that now.
+        let (ui, send, asked) = window();
+        ui.take(&json!({"type": "remote_link", "host": "dev@box", "state": "up"}), &send);
+        ui.running.set(true);
+        ui.take(&down, &send);
+        exit(ui, &send);
+        ui.take(&json!({"type": "remote_link", "host": "dev@box", "state": "up"}), &send);
+        dialog::choose(ui, 1);
+        assert_eq!(of(&asked, "quit").len(), 1);
         // Nothing goes on there: asked as before.
         let (ui, send, asked) = window();
         ui.take(&json!({"type": "remote_link", "host": "dev@box", "state": "lost"}), &send);
