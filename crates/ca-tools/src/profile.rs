@@ -233,6 +233,8 @@ pub fn read_py_spy(lines: impl Iterator<Item = String>) -> Stacks {
 
 /// A function in a cProfile file: its file, line and name.
 type Py = (String, usize, String);
+/// One that called a function: it, and the function's seconds under it, its own and with what it called.
+type Caller = (Py, f64, f64);
 
 /// What [`PSTATS`] prints of a cProfile file: a JSON array for each function, `[file, line, name, seconds of its own,
 /// [[file, line, name, seconds of its own under this caller, seconds with what it called under it], …]]`. It holds no
@@ -242,7 +244,7 @@ pub fn read_cprofile(lines: impl Iterator<Item = String>) -> Stacks {
     /// Below this part of a function's time, those further up are not looked for.
     const LEAST: f64 = 0.01;
     type Line = (String, usize, String, f64, Vec<(String, usize, String, f64, f64)>);
-    let mut all: HashMap<Py, (f64, Vec<(Py, f64, f64)>)> = HashMap::new();
+    let mut all: HashMap<Py, (f64, Vec<Caller>)> = HashMap::new();
     let mut order = Vec::new();
     for line in lines {
         let Ok((file, line, name, own, callers)) = serde_json::from_str::<Line>(&line) else { continue };
@@ -263,10 +265,9 @@ pub fn read_cprofile(lines: impl Iterator<Item = String>) -> Stacks {
         while let Some((stack, part)) = open.pop() {
             let Some((_, callers)) = stack.last().and_then(|at| all.get(*at)) else { continue };
             // By a function's own time under each caller, then by all it took there.
-            let time = |c: &(Py, f64, f64)| if stack.len() == 1 { c.1 } else { c.2 };
+            let time = |c: &Caller| if stack.len() == 1 { c.1 } else { c.2 };
             // One that calls itself, straight or by others, is not gone through again.
-            let above: Vec<&(Py, f64, f64)> =
-                callers.iter().filter(|c| !stack.contains(&&c.0) && time(c) > 0.0).collect();
+            let above: Vec<&Caller> = callers.iter().filter(|c| !stack.contains(&&c.0) && time(c) > 0.0).collect();
             let sum: f64 = above.iter().map(|c| time(c)).sum();
             if above.is_empty() || part < LEAST || stack.len() > 50 {
                 out.add(stack.into_iter().map(frame), own * part);
