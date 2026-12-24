@@ -274,6 +274,12 @@ pub fn start(ui: Ui, send: &Send, name: Option<&str>) {
     }
 }
 
+/// The configuration of this name started for a place in a file (a test's), whatever the editor shows: `${file}` and
+/// `${lineNumber}` are these.
+pub fn start_at(ui: Ui, send: &Send, name: &str, file: &str, line: usize) {
+    start_with(ui, send, json!({"type": "debug_start", "name": name, "context": {"file": file, "line": line}}));
+}
+
 /// A start sent, its files saved first as `debug.saveBeforeStart` says.
 fn start_with(ui: Ui, send: &Send, mut m: Value) {
     let how = crate::settings::now(ui, "debug.saveBeforeStart", None);

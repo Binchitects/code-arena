@@ -56,6 +56,26 @@ Said plainly, so a gap is not taken for a bug of the view:
 - MCP servers: adding or removing one through a message. They are declared in `settings.json`.
 - Usage: no panel; the Metrics button in the status line has the numbers.
 
+## The Tests view of the native window
+
+The native window has views of its own; this one is not in the page. **Tests** (the beaker in the side bar, or "Show
+Tests") lists the project's tests by file.
+
+- The list is made by `code-arena tests --list` when the view is first shown. **Opening a folder runs nothing.** Where
+  this Code Arena has no such command, the view says so in words. Refresh in its title makes the list again.
+- Run a test or a file with the button on its row, Ctrl+Enter, or its menu (a right-click, the Menu key, Shift+F10). A
+  file's tests run one after the other. **Test: Run Test at Cursor**, **Run Tests in Current File**, **Rerun Failed
+  Tests** and **Cancel Test Run** are in the command palette. Files that are not saved are saved first.
+- How a test ended is on its row, in an icon and in words, and in the editor's margin on the test's line. A breakpoint on
+  that line is shown in its place. What a failed test said is under the list when its row is lit.
+- **Fix with Agent** puts the failure in the chat's box. Nothing is sent until you send it.
+- **Debug Test** starts the launch configuration that has the word "test" in its name, with the test's file and line as
+  `${file}` and `${lineNumber}`; where there is none, it says so. It makes none for you.
+- Tests are listed and run only in a folder that is trusted, since both run the project's own code.
+
+The marks in the margin stay on their lines while you edit, until the test runs again. The window gives a screen reader
+no names of its own yet, in this view as in the others.
+
 ## Not verified
 
 The view was drawn and tested as data and as source (the web tests and the extension tests, with a fake driver). It was

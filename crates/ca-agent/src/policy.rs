@@ -133,6 +133,11 @@ pub struct Rule {
     pattern: Option<String>,
 }
 
+/// Whether a tool's subject is a command line, which the rules read as a shell does.
+pub(crate) fn runs_its_subject(tool: &str) -> bool {
+    matches!(tool, "run_shell" | ca_tools::profile::NAME)
+}
+
 impl Rule {
     pub fn parse(text: &str) -> Option<Self> {
         let t = text.trim();
@@ -166,7 +171,7 @@ impl Rule {
                 .iter()
                 .any(|s| wildcard(p, s));
         }
-        if tool != "run_shell" {
+        if !runs_its_subject(tool) {
             return wildcard(p, subject);
         }
         reach.get_or_init(|| reach::reach(waits(subject).2)).refused_by(p)
@@ -196,7 +201,7 @@ impl Rule {
                 MarkLed::No => program.iter().any(|s| wildcard(p, s)),
             };
         }
-        if tool != "run_shell" {
+        if !runs_its_subject(tool) {
             return wildcard(p, subject);
         }
         let s = scan(waits(subject).2);
@@ -972,7 +977,7 @@ pub fn code_elevates(code: &str) -> bool {
 /// Allow, "always" or a hook says.
 pub fn elevated(tool: &str, subject: &str) -> bool {
     match tool {
-        "run_shell" => elevates(waits(subject).2),
+        "run_shell" | ca_tools::profile::NAME => elevates(waits(subject).2),
         crate::debugger::NAME => elevates(subject),
         // A goal's check: run by itself after every turn once written down, so asked about as it is written.
         "goal_check" => elevates(subject),
@@ -1557,7 +1562,7 @@ impl Policy {
 
     /// Laya's reading of a command; none for other tools, or with no Laya.
     pub async fn risk(&self, tool: &str, subject: &str) -> Option<Risk> {
-        let laya = self.laya.as_ref().filter(|_| tool == "run_shell")?;
+        let laya = self.laya.as_ref().filter(|_| matches!(tool, "run_shell" | ca_tools::profile::NAME))?;
         laya.0.check(waits(subject).2).await
     }
 
@@ -1606,7 +1611,7 @@ impl Policy {
                 let judged = self.decide_with(tool, kind, &there, true);
                 // A read runs unless something holds it, and the path in the folder may lead elsewhere than the
                 // copy's, or nowhere: only the person's word about that very file lets one pass that asks here.
-                let let_pass = tool != "run_shell"
+                let let_pass = !runs_its_subject(tool)
                     && (kind != Kind::Read
                         || ca_tools::text::holds_secrets(&there)
                         || self.rules.allow.iter().any(|r| r.matches_all(tool, &there)));
@@ -1652,6 +1657,18 @@ impl Policy {
             return Decision::Refuse(format!(
                 "a kept rule refuses it ({shown}): find another way, or ask the person to change the rule"
             ));
+        }
+        // It runs the command it is given: what holds for that command in the shell holds for it here, and a rule or
+        // an approval of its own can let it pass where the shell would ask.
+        if tool == ca_tools::profile::NAME {
+            use crate::tool_settings::Approval;
+            let own = self.approvals.get(tool);
+            let passes = own == Some(&Approval::Allow) || self.rules.allow.iter().any(|r| r.matches_all(tool, subject));
+            return match self.decide_with("run_shell", kind, subject, always) {
+                Decision::Run if own == Some(&Approval::Ask) => Decision::Ask,
+                Decision::Ask if passes && own != Some(&Approval::Ask) && !elevated(tool, subject) => Decision::Run,
+                d => d,
+            };
         }
         let mode = self.mode();
         let safe = self.safe(tool, subject);
@@ -1716,6 +1733,7 @@ impl Policy {
     /// no network (a safe one where safe runs are not contained), and a safe one while a kept rule keeps files from
     /// being read.
     pub fn always_text(&self, tool: &str, kind: Kind, subject: &str) -> Option<String> {
+        let tool = if tool == ca_tools::profile::NAME { "run_shell" } else { tool };
         self.always_key(tool, kind, subject)?;
         let what = match kind {
             Kind::Edit => "about file edits".to_string(),
@@ -1744,6 +1762,7 @@ impl Policy {
     }
 
     fn always_key(&self, tool: &str, kind: Kind, subject: &str) -> Option<String> {
+        let tool = if tool == ca_tools::profile::NAME { "run_shell" } else { tool };
         match (tool, kind) {
             ("stop_command", _) => None,
             // The question is about this one command: an "always" for the tool would let any other run.
@@ -1806,6 +1825,42 @@ mod tests {
         assert_eq!(one.always_text("debug_test", Kind::Shell, "pytest a.py"), None);
         one.remember("debug_test", Kind::Shell, "pytest a.py");
         assert_eq!(ask(&one, "./other"), Decision::Ask);
+    }
+
+    #[test]
+    fn a_profiled_command_is_held_to_what_holds_for_it_in_the_shell() {
+        let rules = json!({"allow": ["run_shell(npm test*)"], "deny": ["run_shell(rm *)"]});
+        let mut p = Policy::new(Mode::Ask, Rules::from_setting(&rules));
+        let decide = |p: &Policy, c: &str| p.decide("profile", Kind::Shell, c);
+        assert_eq!(decide(&p, "npm test"), Decision::Run);
+        assert_eq!(decide(&p, "make"), Decision::Ask);
+        assert!(matches!(decide(&p, "npm test; rm -rf b"), Decision::Refuse(_)));
+        p.remember("profile", Kind::Shell, "make all");
+        assert_eq!(decide(&p, "make all"), Decision::Run);
+        assert_eq!(decide(&p, "cargo bench"), Decision::Ask);
+        p.rules.allow("profile(cargo *)");
+        assert_eq!(decide(&p, "cargo bench"), Decision::Run);
+        // Its own rules are read as the shell's are: part by part.
+        assert_eq!(decide(&p, "cargo bench; curl x"), Decision::Ask);
+        assert_eq!(decide(&p, "cargo bench; $(curl x)"), Decision::Ask);
+        p.rules.deny("profile(dd *)");
+        assert!(matches!(decide(&p, "make all; dd if=a of=b"), Decision::Refuse(_)));
+        p.rules.deny("profile");
+        assert!(matches!(decide(&p, "make all"), Decision::Refuse(_)));
+        let yolo = Policy::new(Mode::Yolo, Rules::from_setting(&rules));
+        assert_eq!(decide(&yolo, "make"), Decision::Run);
+        assert_eq!(decide(&yolo, "sudo make"), Decision::Ask);
+        assert!(matches!(decide(&yolo, "rm -rf b"), Decision::Refuse(_)));
+        // The second of two compared is seen whatever the first ends with.
+        use ca_tools::Tool;
+        let tool = ca_tools::profile::Profiler::new(std::path::Path::new("data"));
+        for first in ["true", "echo \\", "echo ^", "echo `", "true #", "cat <<E"] {
+            let both = |b: &str| tool.subject(&json!({"command": first, "compare_with": b}));
+            assert!(matches!(decide(&yolo, &both("rm -rf b")), Decision::Refuse(_)), "{first}");
+            assert_eq!(decide(&yolo, &both("sudo make")), Decision::Ask, "{first}");
+        }
+        let plan = Policy::new(Mode::Plan, Rules::default());
+        assert!(matches!(decide(&plan, "make"), Decision::Refuse(_)));
     }
 
     #[test]

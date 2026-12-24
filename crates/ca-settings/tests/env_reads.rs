@@ -85,6 +85,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/browser_open.rs", "std::env::var_os(k)"),
     // Where mermaid-cli or a Chrome is found, to draw a diagram.
     ("ca-cli/src/ide_media.rs", "std::env::var_os(\"PATH\")"),
+    // Where an installed profiler is found.
+    ("ca-tools/src/profile.rs", "std::env::var_os(\"PATH\")"),
     // `${env:NAME}` in a tasks.json or launch.json: a variable the person names there (never a key).
     ("ca-cli/src/ide_vars.rs", "std::env::var(name).ok()"),
     // A build script's own variables, set by Cargo while it builds: not the program's environment.

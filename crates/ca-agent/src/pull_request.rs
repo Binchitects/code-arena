@@ -7,6 +7,7 @@ use ca_llm::{Finish, Gateway, Message, Request, Thinking, ToolDef};
 use ca_tools::commits::{Hunk, parse, shown};
 use serde_json::{Value, json};
 
+use crate::changelog::{self, Entry, Log};
 use crate::context::Window;
 
 /// What it writes from.
@@ -23,12 +24,16 @@ pub struct Material {
     pub diff: String,
     /// The repository's template, as it is.
     pub template: Option<String>,
+    /// The project's changelog, where the branch changes code and has no entry in it: one is asked for too.
+    pub changelog: Option<Log>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Text {
     pub title: String,
     pub body: String,
+    /// An entry for the changelog, when one was asked for and written.
+    pub entry: Option<Entry>,
 }
 
 /// The longest title, in characters: the forges take 255 with their own word for a draft before it.
@@ -51,15 +56,19 @@ const MOST: usize = 120_000;
 const MOST_TOKENS: u64 = 3000;
 const MOST_THOUGHT: u64 = 8000;
 
-fn tool(request: &str) -> ToolDef {
-    ToolDef {
+fn tool(request: &str, log: bool) -> ToolDef {
+    let mut t = ToolDef {
         name: "pull_request".into(),
         description: format!("The {request}'s title and body."),
         parameters: json!({"type": "object", "properties": {
             "title": {"type": "string", "description": "One line under 72 characters, in the style of the commits' subjects."},
             "body": {"type": "string", "description": "Markdown."}
         }, "required": ["title", "body"]}),
+    };
+    if log {
+        t.parameters["properties"]["changelog"] = changelog::property();
     }
+    t
 }
 
 fn share(w: &Window, percent: u64) -> usize {
@@ -124,6 +133,9 @@ fn messages(m: &Material, w: &Window) -> Vec<Message> {
     }
     ask.push_str(&format!("<commits>\n{}\n</commits>\n\n", cut(m.commits.join("\n---\n").trim(), share(w, COMMITS))));
     ask.push_str(&format!("<files>\n{}\n</files>\n\n", cut(m.stat.trim_end(), share(w, FILES))));
+    if let Some(l) = &m.changelog {
+        ask.push_str(&format!("{}\n\n", cut(&l.ask(), share(w, FILES))));
+    }
     ask.push_str(&format!("<diff>\n{}\n</diff>", cut_diff(&m.diff, share(w, DIFF))));
     vec![Message::system(system), Message::user(ask)]
 }
@@ -133,7 +145,7 @@ pub fn tidy(title: &str, body: &str) -> Option<Text> {
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     let title: String = title.chars().take(MOST_TITLE).collect();
     let body: String = body.replace("\r\n", "\n").trim().chars().take(MOST_BODY).collect();
-    (!title.is_empty()).then_some(Text { title, body })
+    (!title.is_empty()).then_some(Text { title, body, entry: None })
 }
 
 /// The text made of the commits' own words: their subject when there is one commit, else the branch's name and a
@@ -152,13 +164,16 @@ pub fn from_commits(m: &Material) -> Text {
         Some(t) => format!("{said}\n\n{t}"),
         None => said,
     };
-    tidy(&title, &body)
-        .or_else(|| tidy(&m.branch, &body))
-        .unwrap_or_else(|| Text { title: "Changes".into(), body: String::new() })
+    tidy(&title, &body).or_else(|| tidy(&m.branch, &body)).unwrap_or_else(|| Text {
+        title: "Changes".into(),
+        body: String::new(),
+        entry: None,
+    })
 }
 
 fn text_of(args: &Value) -> Option<Text> {
-    tidy(args.get("title")?.as_str()?, args.get("body").and_then(Value::as_str).unwrap_or(""))
+    let text = tidy(args.get("title")?.as_str()?, args.get("body").and_then(Value::as_str).unwrap_or(""))?;
+    Some(Text { entry: changelog::entry_of(args), ..text })
 }
 
 /// The model's title and body. None: it could not be asked, or gave nothing that can be used.
@@ -175,7 +190,7 @@ pub async fn write(gateway: &Gateway, model: &str, window: &Window, m: &Material
     };
     let ask = Request {
         messages: messages(m, window),
-        tools: vec![tool(m.request)],
+        tools: vec![tool(m.request, m.changelog.is_some())],
         thinking,
         max_tokens: u32::try_from(room).ok(),
         ..first
@@ -196,6 +211,7 @@ pub async fn write(gateway: &Gateway, model: &str, window: &Window, m: &Material
             serde_json::from_str(said.trim()).ok()
         })
         .and_then(|args| text_of(&args))
+        .map(|t| Text { entry: t.entry.filter(|_| m.changelog.is_some()), ..t })
 }
 
 #[cfg(test)]
@@ -214,6 +230,7 @@ mod tests {
             stat: " src/a.rs | 2 +-".into(),
             diff: "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-a\n+b\n".into(),
             template: None,
+            changelog: None,
         }
     }
 
@@ -260,9 +277,12 @@ mod tests {
     #[test]
     fn a_text_is_made_of_the_commits_when_there_is_no_other() {
         let t = from_commits(&material());
-        assert_eq!(t, Text { title: "quick parse".into(), body: "- feat: parse faster\n- test: the table".into() });
+        assert_eq!(
+            t,
+            Text { title: "quick parse".into(), body: "- feat: parse faster\n- test: the table".into(), entry: None }
+        );
         let one = Material { commits: vec!["fix: a\n\nBecause b.".into()], ..material() };
-        assert_eq!(from_commits(&one), Text { title: "fix: a".into(), body: "Because b.".into() });
+        assert_eq!(from_commits(&one), Text { title: "fix: a".into(), body: "Because b.".into(), entry: None });
         let t = from_commits(&Material { template: Some("## What".into()), ..one });
         assert_eq!(t.body, "Because b.\n\n## What");
         assert_eq!(from_commits(&Material { commits: vec![], branch: "--".into(), ..material() }).title, "--");
@@ -271,20 +291,24 @@ mod tests {
     #[test]
     fn a_title_is_one_line_and_neither_is_longer_than_the_forges_take() {
         let t = tidy(" fix:\r\n a \n b ", "\r\nx\r\ny\n").expect("text");
-        assert_eq!(t, Text { title: "fix: a b".into(), body: "x\ny".into() });
+        assert_eq!(t, Text { title: "fix: a b".into(), body: "x\ny".into(), entry: None });
         assert_eq!(tidy("\n ", "x"), None);
         let t = tidy(&"é".repeat(900), &"é".repeat(90_000)).expect("text");
         assert_eq!((t.title.chars().count(), t.body.chars().count()), (MOST_TITLE, MOST_BODY));
     }
 
     async fn answered(event: Value) -> Option<Text> {
+        answered_for(event, &material()).await
+    }
+
+    async fn answered_for(event: Value, m: &Material) -> Option<Text> {
         let server = MockServer::start().await;
         Mock::given(wiremock::matchers::path("/v1/chat/completions"))
             .respond_with(ResponseTemplate::new(200).set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n")))
             .mount(&server)
             .await;
         let gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
-        write(&gateway, "m", &small(), &material()).await
+        write(&gateway, "m", &small(), m).await
     }
 
     #[tokio::test]
@@ -294,11 +318,23 @@ mod tests {
             json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "pull_request", "arguments": args}}]}, "finish_reason": finish}]})
         };
         let t = answered(call("tool_calls")).await.expect("text");
-        assert_eq!(t, Text { title: "feat: parse faster".into(), body: "## What\nFaster.".into() });
+        assert_eq!(t, Text { title: "feat: parse faster".into(), body: "## What\nFaster.".into(), entry: None });
         assert_eq!(answered(call("length")).await, None);
         let said = |t: &str| json!({"choices": [{"delta": {"content": t}, "finish_reason": "stop"}]});
         assert_eq!(answered(said("```json\n{\"title\": \"a\"}\n```")).await.map(|t| t.title), Some("a".into()));
         assert_eq!(answered(said("I would rather not.")).await, None);
+    }
+
+    #[tokio::test]
+    async fn an_entry_for_the_changelog_is_asked_for_and_taken_only_where_there_is_one() {
+        let args = json!({"title": "a", "body": "b", "changelog": {"section": "Added", "entry": "C."}}).to_string();
+        let call = json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "pull_request", "arguments": args}}]}, "finish_reason": "tool_calls"}]});
+        assert_eq!(answered(call.clone()).await.expect("text").entry, None);
+        let log = Log::of("CHANGELOG.md", "## Unreleased\n\n### Added\n\n- A list.\n", &[]);
+        let m = Material { changelog: log, ..material() };
+        let entry = answered_for(call, &m).await.expect("text").entry.expect("entry");
+        assert_eq!((entry.section.as_str(), entry.text.as_str()), ("Added", "C."));
+        assert!(sent(&m, &small()).contains("- A list.") && !sent(&material(), &small()).contains("changelog"));
     }
 
     #[tokio::test]

@@ -55,7 +55,10 @@ pub async fn passes(
     diff: &str,
     stopped: impl Fn() -> bool,
 ) -> Result<Review, String> {
-    passes_over(crew, run, hear, engine::Changes::own(scope, diff), stopped).await
+    let root = crew.ctx.workspace.cwd().to_path_buf();
+    let (facts, rules) = crate::review_facts::of_folder(&crew.ctx, &root, diff).await;
+    let of = engine::Changes { facts: &facts, rules: &rules, ..engine::Changes::own(scope, diff) };
+    passes_over(crew, run, hear, of, stopped).await
 }
 
 /// The same for changes that may be a stranger's, or for one kind of fault alone.
@@ -68,9 +71,11 @@ pub async fn passes_over(
 ) -> Result<Review, String> {
     // As a command's output is, before they are cut and marked: a change may bring a key, or take one away.
     let diff = crew.ctx.secrets.hide_in_diff(of.diff);
-    let of = engine::Changes { diff: &diff, ..of };
+    let facts = crew.ctx.secrets.hide(of.facts.to_string());
+    let rules = crew.ctx.secrets.hide(of.rules.to_string());
+    let of = engine::Changes { diff: &diff, facts: &facts, rules: &rules, ..of };
     let ask = |most| {
-        hear(Heard::Given { whole: !engine::cut_diff(of.diff, most).1 });
+        hear(Heard::Given { whole: !engine::cut_diff(of.diff, of.room(most)).1 });
         engine::prompt(of, most)
     };
     let mut first = of.focus.parse(&pass(crew, run, hear, of.focus.reviewer(), ask, "Review the changes").await?)?;

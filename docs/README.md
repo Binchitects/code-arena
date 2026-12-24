@@ -32,6 +32,8 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [pull-requests.md](pull-requests.md) | `/pr`: opening a pull or merge request through your own `gh` or `glab`, what you are asked, which program, hosts of your own |
 | [review-requests.md](review-requests.md) | `code-arena review --pr N`: a pull or merge request reviewed, printed or put up as one review, its exit codes and JSON; `code-arena review --security`: the changes here reviewed for security faults |
 | [ci.md](ci.md) | A review of each request, or a prompt, in a GitHub workflow or a GitLab pipeline |
+| [docs-and-changelog.md](docs-and-changelog.md) | `/docs check` and `code-arena docs --changed`: docs that mention what a change took away; the changelog entry `/commit` and `/pr` offer, and `code-arena changelog` |
+| [profile.md](profile.md) | `code-arena profile`: where a command's time goes, by this project's functions, and which of two commands is faster |
 | [questions.md](questions.md) | The agent's questions with options: how to answer or skip, when none is asked, the setting |
 | [arena-chats.md](arena-chats.md) | Chats kept with Arena: what is said when the web's side cannot be read whole, and how the model's view is kept valid |
 | [panels.md](panels.md) | Settings, Skills, Memory, Hooks, Plugins, Providers, MCP servers and Permissions in one view, in the browser and in VS Code |

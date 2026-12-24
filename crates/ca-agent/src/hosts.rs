@@ -94,8 +94,8 @@ impl Agent {
                 }
             }
         }
-        // run_shell says its own.
-        if tool != "run_shell"
+        // Those that run a command say their own.
+        if !crate::policy::runs_its_subject(tool)
             && let Some(note) = hosts.note(&refused)
         {
             say(note);

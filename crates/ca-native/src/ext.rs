@@ -239,6 +239,7 @@ pub const MODULES: &[Module] = &[
     module!(remote),
     module!(tasks_panel),
     module!(tasks_run),
+    module!(tests_view),
     module!(theme_menu),
     module!(tools_dialog),
     module!(trust),

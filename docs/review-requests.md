@@ -46,6 +46,30 @@ The model is the session's, or the one the `review` kind of `agent.routes` names
 A language model's review misses things and is wrong at times, and a request can be written so as to mislead it. It is
 no approval, and it never approves or refuses a request on the forge: what goes up is a comment.
 
+## What the reviewer is told beside the changes
+
+Before it reads, the reviewer is given at most 600 characters of facts, found by reading the changes, the folder and the
+code index. **No command is run for them.** This holds for `/review` and the review after a turn too.
+
+- Tests that the changes take away or skip.
+- Public names that were removed, renamed or given another signature, and the lines of the docs that
+  [mention them](docs-and-changelog.md).
+- Files that use such a name and were not touched, where the [code index](code-questions.md) is on.
+- Changed lines that no test ran, only where a coverage run left word of it that is newer than the files.
+
+What is not known is not said, and a review with no facts has none. For a request, the last two are given only when your
+folder is at the request's own commit. The facts are a hint for where to look, and the reviewer is told that missing
+tests and docs may be findings.
+
+### `REVIEW.md`: the project's own rules
+
+A file `REVIEW.md` in the project's root says what a review here should look at ("a new setting needs a line in
+docs/settings.md", "say nothing of the order of imports"). Its first 4,000 characters are given to the reviewer.
+
+For a pull request, and for `code-arena review` without `--pr`, it is read from the **base**, never from the changes: a
+request cannot bring rules for its own review. Where the base is not in your clone there are no rules. It is given as
+[text from outside](trust.md#text-from-outside), which can say what to look at and orders nothing else.
+
 ## Security faults alone
 
 ```

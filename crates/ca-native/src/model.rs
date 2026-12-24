@@ -501,7 +501,7 @@ pub fn summary(tools: &[Tool]) -> String {
     if searched > 0 {
         parts.push(format!("searched {}", plural(searched, "once", "times")));
     }
-    let ran = count(&["run_shell"]);
+    let ran = count(&["run_shell", "profile"]);
     if ran > 0 {
         parts.push(format!("ran {}", plural(ran, "1 command", "commands")));
     }
@@ -534,6 +534,7 @@ pub fn summary(tools: &[Tool]) -> String {
         "code_outline",
         "code_nav",
         "run_shell",
+        "profile",
         "edit_file",
         "write_file",
         "code_change",

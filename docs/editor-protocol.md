@@ -135,6 +135,25 @@ person reads them (the first character of a file is line 1, column 1; the editor
   so far (counted from the words, so `approx: true`) and the speed now (`tok_s` null while it does not write). Faces
   clear it at `turn_start`, `turn_end` and a `state` with `running: false`.
 
+## Tests (the Tests view)
+
+Answered while a turn runs too, to every face, with the `key` they were asked with.
+
+- `tests_list{refresh?, key?}` is answered with `tests{files: [{file, tests: [{id, line, name}]}], count, results}`:
+  the list made last, or with `refresh` (or when there is none) a new one, `tests_listing{}` said first. `results` has the
+  last result of each test that has run, by its `id`. Where there is no list, `error` says why in words and `kind` may be
+  `unknown` (the program has no command that lists tests) or `not_trusted`.
+- `tests_run{ids, key?}` runs each in turn: `tests_running{ids}`, a `tests_result{id, status, message?, file?, line?,
+  ms?}` as each ends (`status` is `passed`, `failed`, or `error` when it could not be run), then `tests_done{stopped}`.
+  One run goes on at a time: another is answered `tests_done{error, kind: "busy"}`.
+- `tests_stop{}` stops the run and what it started.
+
+The program behind it is this one: `code-arena tests --list --json` prints `{"tests": [{"id", "file", "line", "name"}]}`,
+and `code-arena tests --run ID --json` prints as its last line `{"id", "status", "message", "file", "line", "ms"}`.
+
+`pr_answer{changelog: true}` writes the changelog entry a `/pr` question showed and ends the question, nothing sent;
+`changelog: false` leaves it out and asks again.
+
 ## Compacting
 
 - `compact{key?, instructions?}` summarizes the older part of the conversation now. `instructions` are the person's own

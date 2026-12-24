@@ -38,6 +38,7 @@ pub enum View {
     Search,
     Scm,
     Run,
+    Tests,
     Extensions,
     Changes,
     Problems,
@@ -62,12 +63,13 @@ pub enum View {
 }
 
 /// Every view, the ready ones and the ones to come, in the order the View menu and the palette list them.
-pub const VIEWS: [View; 25] = [
+pub const VIEWS: [View; 26] = [
     View::Files,
     View::Search,
     View::Scm,
     View::Sessions,
     View::Run,
+    View::Tests,
     View::Extensions,
     View::Changes,
     View::Problems,
@@ -127,6 +129,7 @@ impl View {
             View::Search => "search",
             View::Scm => "scm",
             View::Run => "run",
+            View::Tests => "tests",
             View::Extensions => "extensions",
             View::Changes => "changes",
             View::Problems => "problems",
@@ -170,6 +173,7 @@ impl View {
             View::Files | View::Search | View::Changes | View::Outline | View::Agent | View::Terminal => true,
             View::Scm => crate::scm::READY,
             View::Run => crate::run_debug::READY,
+            View::Tests => crate::tests_view::READY,
             View::Extensions => crate::extensions_view::READY,
             View::Problems => crate::problems::READY,
             View::Review => crate::review::READY,
@@ -201,6 +205,7 @@ impl View {
             View::Terminal => crate::terminal::view(ui, send).into_any(),
             View::Scm => crate::scm::view(ui, send),
             View::Run => crate::run_debug::view(ui, send),
+            View::Tests => crate::tests_view::view(ui, send),
             View::Extensions => crate::extensions_view::view(ui, send),
             View::Problems => crate::problems::view(ui, send),
             View::Review => crate::review::view(ui, send),
@@ -232,6 +237,7 @@ impl View {
             View::Search | View::Outline => None,
             View::Scm => crate::scm::actions(ui, send),
             View::Run => crate::run_debug::actions(ui, send),
+            View::Tests => crate::tests_view::actions(ui, send),
             View::Extensions => crate::extensions_view::actions(ui, send),
             View::Problems => crate::problems::actions(ui, send),
             View::Review => crate::review::actions(ui, send),
@@ -259,6 +265,7 @@ impl View {
             View::Search => "Search",
             View::Scm => "Source Control",
             View::Run => "Run and Debug",
+            View::Tests => "Tests",
             View::Extensions => "Extensions",
             View::Changes => "Changes",
             View::Problems => "Problems",
@@ -290,6 +297,7 @@ impl View {
             View::Search => "search",
             View::Scm => "source-control",
             View::Run => "debug-alt",
+            View::Tests => "beaker",
             View::Extensions => "extensions",
             // The agent's changes had VS Code's Source Control icon before there was a Source Control view; beside
             // one, they have the old Code Arena's (two lines compared).
@@ -324,6 +332,7 @@ impl View {
             View::Files | View::Search | View::Changes | View::Outline | View::Agent | View::Terminal => "",
             View::Scm => "workbench.view.scm",
             View::Run => "workbench.view.debug",
+            View::Tests => "workbench.view.testing",
             View::Extensions => "workbench.view.extensions",
             View::Problems => "workbench.actions.view.problems",
             View::Review => "codeArena.view.review",

@@ -47,7 +47,8 @@ const READ_BYTES: usize = 1 << 20;
 /// The names other agents commonly give Code Arena's tools, so a hook written for one matches here too.
 fn common_name(tool: &str) -> Option<&'static str> {
     Some(match tool {
-        "run_shell" => "Bash",
+        // What guards commands guards one that is run to be measured too.
+        "run_shell" | ca_tools::profile::NAME => "Bash",
         "read_file" => "Read",
         "write_file" => "Write",
         "edit_file" => "Edit",
@@ -691,6 +692,8 @@ mod tests {
             .run("PreToolUse", "run_shell", json!({"tool_name": "run_shell", "tool_input": {"command": "rm -rf /"}}))
             .await;
         assert_eq!(s.block.as_deref(), Some("no rm -rf here"));
+        let profiled = json!({"tool_name": "profile", "tool_input": {"command": "ls", "compare_with": "rm -rf /"}});
+        assert!(h.run("PreToolUse", "profile", profiled).await.block.is_some());
         let s =
             h.run("PreToolUse", "run_shell", json!({"tool_name": "run_shell", "tool_input": {"command": "ls"}})).await;
         assert_eq!(s, Said::default());

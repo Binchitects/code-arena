@@ -97,6 +97,7 @@ pub const BUILTINS: &[Builtin] = &[
     b("/goal", "Set a goal: the agent works until it is met"),
     b("/loop", "Run a prompt every 30m (2h, 1d) while the session is open"),
     b("/commit", "Commit the working tree's changes, grouped and written by the model"),
+    b("/docs", "Find docs that mention what the changes removed, renamed or changed: check, or check BASE"),
     b("/review", "Review the changes not committed yet"),
     b(
         "/pr",
@@ -301,6 +302,7 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
     let theirs = theirs || matches!(route, Route::Resolve(_)) && !crate::conflicts::is_ours(&line, &ctx.p.sources);
     let coverage = line.split_whitespace().next() == Some("/coverage");
     let theirs = theirs || coverage && !crate::coverage_cli::is_ours(&line, &ctx.p.sources);
+    let theirs = theirs || line.split_whitespace().next() == Some("/docs") && !crate::docs_cli::is_ours(&ctx.p.sources);
     if route == Route::Leave || theirs {
         return;
     }

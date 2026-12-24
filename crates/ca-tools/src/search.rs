@@ -8,6 +8,7 @@ use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, SearcherBuilder, Sink, SinkContext, SinkContextKind, SinkMatch};
 use serde_json::{Value, json};
 
+use crate::code_index::{CodeIndex, Sym, tools};
 use crate::text::holds_secrets;
 use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
 
@@ -175,9 +176,48 @@ impl<R: std::io::Read> std::io::Read for Timed<R> {
 
 /// What one file gave: its lines (a match with its context), and how many of them matched.
 struct Hit {
+    file: PathBuf,
     shown: String,
     entries: Vec<String>,
     count: usize,
+    /// The function each of `entries` is in, for the matches the code index knows it of.
+    inside: Vec<Option<String>>,
+}
+
+/// Declarations of the name searched for that are put first at most.
+const DECLARED: usize = 3;
+
+/// Whether a pattern is a name and nothing else.
+fn is_name(pattern: &str) -> bool {
+    pattern.len() >= 3
+        && pattern.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && pattern.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// Where the code index says a name is declared, a line for each, among the files this search looks in
+/// (`searched`): an ignored one, one that may hold secrets and one outside its path or glob are not in them. Only
+/// what the index holds already, of files that have not changed since.
+fn declared(ix: &CodeIndex, name: &str, searched: impl Fn(&Path) -> bool) -> Vec<String> {
+    let found: Vec<(String, Sym)> = ix.with(|files| {
+        let all = tools::definitions(files, name).into_iter();
+        all.filter(|(_, s)| s.name == name && s.kind != "heading").collect()
+    });
+    let mut lines = Vec::new();
+    let mut more = 0;
+    for (rel, s) in found {
+        if lines.len() >= DECLARED {
+            more += 1;
+            continue;
+        }
+        let file = ix.root().join(&rel);
+        if searched(&file) && tools::fresh(ix, &file).is_some_and(|(_, e)| e.symbols.contains(&s)) {
+            lines.push(tools::line_of(&rel, &s));
+        }
+    }
+    if more > 0 {
+        lines.push(format!("… and up to {more} more declarations"));
+    }
+    lines
 }
 
 #[async_trait::async_trait]
@@ -298,7 +338,13 @@ impl Grep {
                     continue;
                 }
                 searched += 1;
-                let mut hit = Hit { shown: ctx2.workspace.display(f), entries: Vec::new(), count: 0 };
+                let mut hit = Hit {
+                    file: f.clone(),
+                    shown: ctx2.workspace.display(f),
+                    entries: Vec::new(),
+                    count: 0,
+                    inside: Vec::new(),
+                };
                 let room = if mode == Shape::Lines { limit - shown_matches } else { usize::MAX };
                 let shown_path = hit.shown.clone();
                 let mut sink = Collect {
@@ -349,10 +395,33 @@ impl Grep {
                     break;
                 }
             }
-            (hits, more, searched, skipped_big, left, secret, kinds, cut_short, failed)
+            // What the code index knows of it, when one is loaded: never waited for, never read from the disk here.
+            let index = ctx2.index.as_ref().filter(|ix| mode == Shape::Lines && !invert && !ix.is_off());
+            let mut first = Vec::new();
+            if let Some(ix) = index.filter(|_| !hits.is_empty()) {
+                if is_name(&pattern) {
+                    first = declared(ix, &pattern, |f| {
+                        let within = filter.as_ref().is_none_or(|g| {
+                            let rel = f.strip_prefix(&target).unwrap_or(f);
+                            g.is_match(rel) || rel.file_name().is_some_and(|n| g.is_match(n))
+                        });
+                        // By name first: a common one is declared in thousands of files, few of them searched here.
+                        within
+                            && files.iter().any(|o| o == f)
+                            && !holds_secrets(&std::fs::canonicalize(f).unwrap_or(f.to_path_buf()).to_string_lossy())
+                    });
+                }
+                for h in &mut hits {
+                    let Some((_, e)) = tools::fresh(ix, &h.file) else { continue };
+                    h.inside =
+                        h.entries.iter().map(|l| Some(tools::enclosing(&e, matched(l)?)?.qualified.clone())).collect();
+                }
+            }
+            (hits, first, more, searched, skipped_big, left, secret, kinds, cut_short, failed, pattern)
         })
         .await;
-        let Ok((hits, more, searched, skipped_big, left, secret, kinds, cut_short, failed)) = result else {
+        let Ok((hits, first, more, searched, skipped_big, left, secret, kinds, cut_short, failed, pattern)) = result
+        else {
             return Output::error("the search stopped");
         };
         let unsearched = match secret {
@@ -408,13 +477,31 @@ impl Grep {
             out.push_str(&notes);
             return Output::ok(out);
         }
+        // What the index adds takes only the room the matches leave.
+        let plain: usize =
+            hits.iter().map(|h| h.shown.len() + 1 + h.entries.iter().map(|e| e.len() + 1).sum::<usize>()).sum();
+        let mut room = ctx.result_chars.saturating_sub(plain + notes.len() + 120);
+        for d in first {
+            let d = format!("declared at {}\n", ctx.secrets.hide(d));
+            if d.len() <= room {
+                room -= d.len();
+                out.push_str(&d);
+            }
+        }
         for h in &hits {
             match mode {
                 Shape::Lines => {
                     out.push_str(&h.shown);
                     out.push('\n');
-                    for e in &h.entries {
+                    for (i, e) in h.entries.iter().enumerate() {
                         out.push_str(e);
+                        if let Some(f) = h.inside.get(i).and_then(Option::as_ref) {
+                            let f = format!("  ‹in {f}›");
+                            if f.len() <= room {
+                                room -= f.len();
+                                out.push_str(&f);
+                            }
+                        }
                         out.push('\n');
                     }
                 }
@@ -432,6 +519,12 @@ impl Grep {
         out.push_str(&notes);
         Output::ok(out)
     }
+}
+
+/// The line number of a match as it is listed (` 12: text`); none for a line around one.
+fn matched(entry: &str) -> Option<usize> {
+    let (n, rest) = entry.trim_start().split_at(entry.trim_start().find(|c: char| !c.is_ascii_digit())?);
+    rest.starts_with(": ").then(|| n.parse().ok()).flatten()
 }
 
 struct Collect<'a> {
@@ -727,5 +820,86 @@ mod tests {
     async fn a_bad_pattern_is_said() {
         let (_d, ctx) = context();
         assert!(Grep.run(json!({"pattern": "(unclosed"}), &ctx).await.is_error);
+    }
+
+    /// A folder with its index loaded.
+    fn indexed(files: &[(&str, &str)]) -> (tempfile::TempDir, Context) {
+        let (d, mut ctx) = context();
+        for (p, text) in files {
+            let p = d.path().join(p);
+            std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+            std::fs::write(p, text).expect("write");
+        }
+        let ix = CodeIndex::new(ctx.workspace.root(), None);
+        ix.sync(None);
+        ctx.index = Some(Arc::new(ix));
+        (d, ctx)
+    }
+
+    const CALLS: (&str, &str) =
+        ("a.rs", "struct Car;\nimpl Car {\n    fn go(&self) {\n        let n = 1;\n        load_all(n);\n    }\n}\n");
+    const DECLARES: (&str, &str) = ("src/z.rs", "/// Loads.\npub fn load_all(n: u32) {\n    let _ = n;\n}\n");
+
+    #[tokio::test]
+    async fn a_name_the_index_knows_has_its_declaration_first_and_matches_say_their_function() {
+        let (_d, mut ctx) = indexed(&[CALLS, DECLARES]);
+        let o = Grep.run(json!({"pattern": "load_all"}), &ctx).await;
+        assert_eq!(
+            o.text,
+            "declared at src/z.rs:2-4  function load_all  `pub fn load_all(n: u32)`  (Loads.)\na.rs\n 5:         load_all(n);  ‹in Car.go›\nsrc/z.rs\n 2: pub fn load_all(n: u32) {"
+        );
+        // Past the limit of matches the declaration is still first.
+        let o = Grep.run(json!({"pattern": "load_all", "limit": 1}), &ctx).await;
+        assert!(o.text.starts_with("declared at src/z.rs:2-4") && o.text.contains("more matches past 1"), "{}", o.text);
+        // A pattern that is no name gets the functions alone; a line around a match has none.
+        let o = Grep.run(json!({"pattern": "load_a.*n", "path": "a.rs", "context": 1}), &ctx).await;
+        assert_eq!(o.text, "a.rs\n 4-         let n = 1;\n 5:         load_all(n);  ‹in Car.go›\n 6-     }");
+        // The other outputs are as they were.
+        let o = Grep.run(json!({"pattern": "load_all", "output": "files"}), &ctx).await;
+        assert_eq!(o.text, "a.rs\nsrc/z.rs");
+        // Off, or without an index: as today.
+        let plain = "a.rs\n 5:         load_all(n);\nsrc/z.rs\n 2: pub fn load_all(n: u32) {";
+        ctx.index.as_ref().expect("index").set_off(true);
+        assert_eq!(Grep.run(json!({"pattern": "load_all"}), &ctx).await.text, plain);
+        ctx.index = None;
+        assert_eq!(Grep.run(json!({"pattern": "load_all"}), &ctx).await.text, plain);
+        // One that has loaded nothing is not loaded for it.
+        ctx.index = Some(Arc::new(CodeIndex::new(ctx.workspace.root(), None)));
+        assert_eq!(Grep.run(json!({"pattern": "load_all"}), &ctx).await.text, plain);
+    }
+
+    #[tokio::test]
+    async fn a_declaration_the_search_does_not_look_at_is_not_named() {
+        let (d, ctx) = indexed(&[CALLS, DECLARES, ("lib/y.py", "def load_all():\n    pass\n")]);
+        // Outside its path, outside its glob, ignored since, and changed since.
+        let o = Grep.run(json!({"pattern": "load_all", "path": "a.rs"}), &ctx).await;
+        assert!(!o.text.contains("declared at"), "{}", o.text);
+        let o = Grep.run(json!({"pattern": "load_all", "glob": "*.py"}), &ctx).await;
+        assert!(o.text.starts_with("declared at lib/y.py:1") && !o.text.contains("z.rs"), "{}", o.text);
+        std::fs::write(d.path().join(".gitignore"), "lib/\n").expect("write");
+        std::fs::write(d.path().join("src/z.rs"), "// moved\n\n\npub fn load_all() {}\n").expect("write");
+        let o = Grep.run(json!({"pattern": "load_all"}), &ctx).await;
+        assert!(!o.text.contains("declared at"), "{}", o.text);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_may_hold_secrets_is_not_named_by_what_the_index_adds() {
+        let (_d, ctx) = indexed(&[CALLS, (".env.py", "def load_all():\n    pass\n")]);
+        let o = Grep.run(json!({"pattern": "load_all"}), &ctx).await;
+        assert!(o.text.starts_with("a.rs\n") && !o.text.contains("def load_all"), "{}", o.text);
+    }
+
+    #[tokio::test]
+    async fn what_the_index_adds_stays_within_the_results_size() {
+        let (_d, mut ctx) = indexed(&[CALLS, DECLARES]);
+        ctx.result_chars = 100;
+        let o = Grep.run(json!({"pattern": "load_all"}), &ctx).await;
+        assert_eq!(o.text, "a.rs\n 5:         load_all(n);\nsrc/z.rs\n 2: pub fn load_all(n: u32) {");
+    }
+
+    #[test]
+    fn a_match_is_told_from_a_line_around_it_by_its_mark() {
+        assert_eq!((matched(" 12: a: b"), matched(" 12- a: b"), matched("--")), (Some(12), None, None));
+        assert!(is_name("load_all") && !is_name("load.*") && !is_name("a") && !is_name("1ab"));
     }
 }

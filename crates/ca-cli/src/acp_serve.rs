@@ -775,6 +775,9 @@ fn not_here(line: &str, session: &str) -> String {
                       and type /review there. To have what each turn changed reviewed, here too, turn on \
                       review.afterTurn in your settings."
             .into(),
+        "/docs" => "The docs are not looked through from this editor. In a terminal, run code-arena docs --changed in \
+                    this folder, or code-arena chat and type /docs check there."
+            .into(),
         "/mcp" => {
             let server = match rest.split_once(char::is_whitespace) {
                 Some(("login", server)) => server.trim(),
@@ -861,6 +864,7 @@ mod tests {
         for (line, said) in [
             ("/pr main draft", "Nothing was done"),
             ("/review main", "review.afterTurn"),
+            ("/docs check", "code-arena docs --changed"),
             ("/mcp login tickets", "code-arena mcp login tickets signs in"),
             ("/mcp", "code-arena mcp login NAME signs in"),
             ("/goal make it work", "/goal is a command of the terminal's own"),

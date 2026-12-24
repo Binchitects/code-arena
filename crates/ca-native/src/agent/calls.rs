@@ -123,6 +123,7 @@ pub fn icon_of(name: &str) -> &'static str {
         "command_output" => "output",
         "flaky_test" => "beaker",
         "restore_passing" => "discard",
+        "profile" => "dashboard",
         "stop_command" => "debug-stop",
         "git" | "propose_commits" => "git-commit",
         "plan" | "goal_check" => "checklist",
@@ -320,6 +321,7 @@ pub fn pinned_of(states: &[State], drawn: bool) -> Vec<usize> {
 fn verbs(name: &str) -> Option<[&'static str; 3]> {
     Some(match name {
         "run_shell" | "run_steps" => ["Ran", "Running", "Run"],
+        "profile" => ["Profiled", "Profiling", "Profile"],
         "read_file" => ["Read", "Reading", "Read"],
         "edit_file" => ["Edited", "Editing", "Edit"],
         "write_file" => ["Wrote", "Writing", "Write"],
@@ -336,6 +338,7 @@ pub fn title(name: &str) -> String {
         "run_shell" => "Run",
         "run_steps" => "Run steps",
         "run_code" => "Run Python",
+        "profile" => "Profile",
         "read_file" => "Read",
         "edit_file" => "Edit",
         "write_file" => "Write",
@@ -425,7 +428,7 @@ fn kind(name: &str) -> usize {
     match name {
         "read_file" => 0,
         "grep" | "glob" | "list_dir" | "code_search" | "search_sessions" | "session_search" => 1,
-        "run_shell" | "run_steps" => 2,
+        "run_shell" | "run_steps" | "profile" => 2,
         "edit_file" | "write_file" => 3,
         _ => 4,
     }
