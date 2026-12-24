@@ -404,7 +404,7 @@ fn host_wraps(ui: Ui) -> bool {
 
 /// How many rows the panel takes.
 fn panel_rows(height: f64, line: f64) -> usize {
-    ((height + 8.0) / line.max(1.0)).ceil().max(1.0) as usize
+    ((height + 6.0) / line.max(1.0)).ceil().max(1.0) as usize
 }
 
 /// The lines' marks and the empty rows, given for the step it is at.
@@ -473,7 +473,7 @@ fn places(open: &Open, p: Option<&Proposal>, e: &Editor, panel: usize) -> (f64, 
 pub fn follow<V: IntoView + 'static>(ui: Ui, view: V, editor: &Editor, path: &str) -> impl IntoView + use<V> {
     let me = ui.state::<Me>();
     let origin = floem::reactive::create_rw_signal(Point::ZERO);
-    let size = floem::reactive::create_rw_signal((0.0, 0.0));
+    let size = floem::reactive::create_rw_signal(0.0);
     let rows = Rows {
         id: ViewId::new(),
         ui,
@@ -534,14 +534,17 @@ pub fn follow<V: IntoView + 'static>(ui: Ui, view: V, editor: &Editor, path: &st
         };
         let line = f64::from(e.line_height(0));
         let y = places(&open, None, &e, panel_rows(me.height.get(), line)).0 - v.y0 + o.y - origin.get().y;
-        let width = (v.width() - 24.0).clamp(160.0, WIDTH);
-        s.absolute().inset_left(o.x - origin.get().x + 4.0).inset_top(y + 4.0).width(width)
+        let left = o.x - origin.get().x + 4.0;
+        // The minimap lies over the right of this view, and the ruler is at its end.
+        let right = crate::editor::minimap::room(&e) + crate::decor::RULER;
+        let width = (size.get() - right - left - 8.0).clamp(160.0, WIDTH);
+        s.absolute().inset_left(left).inset_top(y + 4.0).width(width)
     });
     // Cut at the editor's edges: scrolled, the panel goes under the tabs, not over them.
     clip(
         stack((rows.style(|s| s.absolute().size_full()), view.into_view().style(|s| s.size_full()), panel))
             .on_move(move |p| origin.set(p))
-            .on_resize(move |r| size.set((r.width(), r.height())))
+            .on_resize(move |r| set_if(size, r.width()))
             .style(|s| s.size_full()),
     )
     .on_cleanup(move || {
@@ -681,7 +684,8 @@ fn panel(ui: Ui, step: Step, editor: &Editor) -> AnyView {
                     .text_overflow(TextOverflow::Wrap)
                     .apply_if(me.error.with(String::is_empty), |s| s.hide())
             });
-            v_stack((error, input(ui), quiet("Enter to ask, Escape to close".into()))).into_any()
+            v_stack((error, input(ui), quiet("What to do with these lines? Enter asks, Escape closes.".into())))
+                .into_any()
         }
         Step::Waiting(_) => h_stack((
             label(move || format!("Working: {}", me.words.get()))
@@ -757,14 +761,9 @@ fn input(ui: Ui) -> impl IntoView {
         CommandExecuted::Yes
     })
     .styling(styling)
-    .placeholder("What to do with these lines")
     .editor_style(move |s| {
         let c = t.get();
-        s.hide_gutter(true)
-            .cursor_surrounding_lines(0)
-            .selection_color(c.selection)
-            .cursor_color(c.cursor)
-            .placeholder_color(c.desc)
+        s.hide_gutter(true).cursor_surrounding_lines(0).selection_color(c.selection).cursor_color(c.cursor)
     });
     let editor = field.editor().clone();
     editor.cursor.update(|c| c.set_insert(Selection::region(0, len)));
