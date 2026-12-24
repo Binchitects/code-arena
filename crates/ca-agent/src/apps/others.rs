@@ -356,7 +356,9 @@ mod tests {
             network: true,
             hosts: None,
             writable: vec![],
+            read_only: vec![],
             hidden: vec![],
+            engine: None,
         };
         let held = |folder: &str, free: bool, sandbox: Option<&Sandbox>| {
             let command = bin.display().to_string();

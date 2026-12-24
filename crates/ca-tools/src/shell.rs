@@ -738,7 +738,9 @@ mod tests {
                 network: false,
                 hosts: None,
                 writable: vec![work],
+                read_only: vec![],
                 hidden: vec![],
+                engine: None,
             }));
             stopped_whole(d.path(), &ctx).await;
         }

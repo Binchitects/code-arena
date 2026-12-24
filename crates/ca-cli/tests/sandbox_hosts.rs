@@ -270,17 +270,17 @@ fn a_command_ends_as_it_would_and_the_ones_beside_it_too() {
     assert!(work.join("made").exists());
 }
 
-/// `/tmp` as the project, where the proxies' folders are on a machine with no runtime folder: the filter there is what
-/// keeps the next command from other sockets, and none may change it.
+/// `/tmp` as the project, where the proxies' folders are on a machine with no runtime folder: no command sees one, so
+/// none takes the next one's way to the proxy away, and the filter that keeps it from other sockets is in no folder.
 #[test]
-fn a_command_that_may_write_in_tmp_does_not_reach_the_filter() {
+fn a_command_that_may_write_in_tmp_does_not_reach_the_proxys_folder_nor_the_filter() {
     let (_d, work) = folder();
     let Some(s) = held_to(&["none".into()], &work) else { return };
     let s = s.writing(Path::new("/tmp"));
     let mine = format!("/tmp/code-arena-net-{}-*", std::process::id());
-    let o = run(&s, &work, "sh", &["-c", &format!("for f in {mine}/*; do echo \"$f\"; : > \"$f\"; done")]);
+    let o = run(&s, &work, "sh", &["-c", &format!("for f in {mine}/*; do echo \"$f\"; rm -f \"$f\"; done")]);
     // None is there, so the pattern stays as it is.
-    assert!(!said(&o).contains("/filter"), "{}", said(&o));
+    assert_eq!(said(&o).trim(), format!("{mine}/*"));
     let o = run(&s, &work, "python3", &["-c", "import socket; socket.socket(40, socket.SOCK_STREAM)"]);
     assert!(said(&o).contains("97"), "the filter still holds: {}", said(&o));
 }

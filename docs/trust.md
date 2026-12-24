@@ -153,7 +153,7 @@ the sandbox (`tools.sandbox`): what a command cannot reach or write there, it ca
   and so does a value that is no list of strings.
 - A project's settings may only take away: what holds is what both lists allow, or the project's alone where you have
   none. A change of the project's file widens nothing in a session that runs. An administrator can lock the list.
-- `tools.sandboxNetwork: false` still means no network at all, whatever is listed.
+- `tools.sandboxNetwork: false` still means no network at all, whatever is listed ([below](#the-network-shut)).
 
 **How it works.** A command has no network but a small proxy inside Code Arena, for HTTP and `CONNECT` (HTTPS). The
 usual variables (`HTTP_PROXY`, `HTTPS_PROXY` and the like) name it. It decides by the host's name before anything is
@@ -202,6 +202,31 @@ What it does not cover:
   that check certificates through the system, such as those written in Go, may fail there. It starts from allowing
   everything else, as the sandbox's profile does. Another program on the Mac can use the proxy's port while a session runs.
 - 32-bit programs have no sockets at all. On processors other than x86-64 and ARM64 the list cannot be held to.
+
+## The network shut
+
+`tools.sandboxNetwork: false` leaves the agent's commands no network. The language servers and formatters Code Arena starts in the
+sandbox run the same way, whatever the setting says.
+
+**On Linux** this holds for the services of this computer too, and the tests try each of these: the network and the
+computer's own loopback, all of the host's `/run`, every Unix socket bound at a path when the command starts, abstract
+Unix sockets, a virtual machine's socket to its host, raw and Bluetooth sockets, io_uring, and the kernel's key service. A
+command that needs a local database, a daemon or an agent through its Unix socket cannot reach it: it needs the network
+left on and no list of hosts, or to be run by you.
+
+What it does not cover:
+
+- Unix sockets bound outside `/run` and `/tmp` **after** a command started, and the others named for the list above.
+- A program that the sandbox does not hold: a command you allow to run as root, MCP servers, your hooks, the browser.
+- A connection that was already open in the program that started Code Arena and was left to it, under a descriptor
+  number of 10 or higher. Lower ones are closed.
+- Files, as above, and folders mounted from the network.
+- 32-bit programs have no sockets at all. Started as root, a command has none of root's rights over other people's files.
+- On processors other than x86-64 and ARM64, and with a bubblewrap that is a setuid program, the virtual machine's
+  socket, io_uring and the kernel's keys stay open. `/sandbox` says so.
+
+**On macOS** the profile denies the network and leaves Unix sockets open, so a service that listens on one can be
+reached. It has not been tried against attacks. **On Windows** there is no sandbox.
 
 ## Text from outside
 

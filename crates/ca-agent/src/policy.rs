@@ -2720,7 +2720,9 @@ mod tests {
             network,
             hosts: None,
             writable: vec![],
+            read_only: vec![],
             hidden: vec![],
+            engine: None,
         };
         let mut p = Policy::new(Mode::Ask, Rules::default());
         p.contain(Some(&sandbox(false)));

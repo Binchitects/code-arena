@@ -133,8 +133,15 @@ mod tests {
     fn held(asks: bool) -> (Arc<Sandbox>, impl Fn(&str) -> String) {
         let rules = Rules { hosts: ca_core::hosts::Hosts::parse(&["a.test"]).0, persons: vec![], asks };
         let hosts = Hosts::start(&Sort::SandboxExec, rules, std::path::Path::new("none")).expect("started");
-        let s =
-            Sandbox { kind: Sort::SandboxExec, network: true, hosts: Some(hosts), writable: vec![], hidden: vec![] };
+        let s = Sandbox {
+            kind: Sort::SandboxExec,
+            network: true,
+            hosts: Some(hosts),
+            writable: vec![],
+            read_only: vec![],
+            hidden: vec![],
+            engine: None,
+        };
         let (_, args) = s.wrap("x", &[], std::path::Path::new("/"));
         let at = args.iter().find_map(|a| a.strip_prefix("HTTPS_PROXY=http://")).expect("its address").to_string();
         let ask = move |host: &str| {

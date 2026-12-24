@@ -1,8 +1,62 @@
-//! The seccomp filter of commands held to a list of hosts. A network namespace keeps a program from the machine's
-//! network, but not from every socket there is: a virtual machine's socket to its host (`AF_VSOCK`) belongs to no
-//! namespace. So only the kinds a command needs are left (Unix, IPv4, IPv6 and netlink, all bound to the namespace), and
-//! two other ways to have one made are taken away: io_uring, which makes sockets by itself, and the kernel's keys, whose
-//! `dns_resolver` has a program of the host's look a name up.
+//! The seccomp filter of commands whose network is shut, or held to a list of hosts. A network namespace keeps a program
+//! from the machine's network, but not from every socket there is: a virtual machine's socket to its host (`AF_VSOCK`)
+//! belongs to no namespace. So only the kinds a command needs are left (Unix, IPv4, IPv6 and netlink, all bound to the
+//! namespace), and two other ways to have one made are taken away: io_uring, which makes sockets by itself, and the
+//! kernel's keys, whose `dns_resolver` has a program of the host's look a name up.
+
+use std::path::Path;
+
+/// Whether there is a filter for this system and processor.
+pub(crate) const WRITTEN: bool = cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")));
+
+/// Where the start of a command opens the filter, for bubblewrap to read; `None` where none is written. It is a file in
+/// this program's memory alone, one for all its commands, sealed once written: no path leads to it from a sandbox,
+/// nothing can change it, and it goes with this program. Where it could not be made the path leads nowhere, so that no
+/// command starts without it.
+#[cfg(target_os = "linux")]
+pub(crate) fn place() -> Option<String> {
+    use std::os::fd::{AsRawFd, OwnedFd};
+    static KEPT: std::sync::OnceLock<OwnedFd> = std::sync::OnceLock::new();
+    let bytes = sockets().filter(|_| WRITTEN)?;
+    let kept = KEPT.get().or_else(|| {
+        let made = kept(&bytes).ok()?;
+        Some(KEPT.get_or_init(|| made))
+    });
+    // The number /proc knows this program by, which need not be the one it knows itself by.
+    let me = std::fs::read_link("/proc/self").unwrap_or_else(|_| std::process::id().to_string().into());
+    let file = kept.map_or("none".to_string(), |f| f.as_raw_fd().to_string());
+    Some(format!("/proc/{}/fd/{file}", me.display()))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn place() -> Option<String> {
+    None
+}
+
+/// The filter in a file with no name, sealed.
+#[cfg(target_os = "linux")]
+fn kept(bytes: &[u8]) -> std::io::Result<std::os::fd::OwnedFd> {
+    use nix::fcntl::{FcntlArg, SealFlag, fcntl};
+    use nix::sys::memfd::{MFdFlags, memfd_create};
+    use std::io::Write;
+    let file = memfd_create(c"code-arena-filter", MFdFlags::MFD_CLOEXEC | MFdFlags::MFD_ALLOW_SEALING)?;
+    let mut file = std::fs::File::from(file);
+    file.write_all(bytes)?;
+    let shut = SealFlag::F_SEAL_WRITE | SealFlag::F_SEAL_GROW | SealFlag::F_SEAL_SHRINK | SealFlag::F_SEAL_SEAL;
+    fcntl(&file, FcntlArg::F_ADD_SEALS(shut))?;
+    Ok(file.into())
+}
+
+/// A start of `bwrap args…` under the filter at `place`: a command is a program and its arguments to all who start one,
+/// so none of them has to hand it a file, and a shell opens it on the descriptor bubblewrap is told of. What whoever
+/// started this program left open (a connection, say) is no way out either: the numbers a shell can name are closed.
+pub(crate) fn before(place: String, bwrap: &Path, args: Vec<String>) -> (String, Vec<String>) {
+    let open = r#"exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9<"$0" && exec "$@""#;
+    let mut a = vec!["-c".to_string(), open.into(), place, bwrap.display().to_string()];
+    a.extend(["--seccomp".into(), "9".into()]);
+    a.extend(args);
+    ("/bin/sh".into(), a)
+}
 
 /// The filter, as bubblewrap's `--seccomp` reads it; `None` on a processor it is not written for.
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]

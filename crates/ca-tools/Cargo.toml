@@ -41,7 +41,8 @@ bincode.workspace = true
 zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
-nix.workspace = true
+# fs: the sandbox's filter is a file in memory, sealed.
+nix = { workspace = true, features = ["fs"] }
 
 [features]
 # A fake browser (a DevTools WebSocket that answers as Chrome does), for the tests of the crates that use this one.

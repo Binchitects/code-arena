@@ -100,7 +100,15 @@ fn refusals_are_kept_since_a_mark_each_host_once_and_not_without_end() {
 #[test]
 fn on_macos_only_the_proxys_port_is_left_of_the_network() {
     let h = Arc::new(hosts(rules(&["a.test"], &[])));
-    let s = Sandbox { kind: Kind::SandboxExec, network: true, hosts: None, writable: vec![], hidden: vec![] };
+    let s = Sandbox {
+        kind: Kind::SandboxExec,
+        network: true,
+        hosts: None,
+        writable: vec![],
+        read_only: vec![],
+        hidden: vec![],
+        engine: None,
+    };
     let (_, a) = s.clone().reaching(h.clone()).wrap("bash", &["-c".into(), "x".into()], Path::new("/"));
     let profile = &a[1];
     let after = &profile[profile.find("(deny network*)").expect("denied")..];
@@ -126,7 +134,9 @@ fn a_command_held_to_a_list_has_no_capabilities_even_when_root_starts_it() {
         network: true,
         hosts: None,
         writable: vec![],
+        read_only: vec![],
         hidden: vec![],
+        engine: None,
     };
     let h = Arc::new(hosts(rules(&["a.test"], &[])));
     let (_, a) = s.reaching(h).wrap("true", &[], Path::new("/"));
@@ -188,6 +198,38 @@ fn the_filter_leaves_the_sockets_a_namespace_holds_and_no_others() {
     assert_eq!(run(3, 0xdead_beef, 0), 0x8000_0000, "another ABI ends the program");
 }
 
+/// The filter is read where a command's start is told to, and nobody changes it there.
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[test]
+fn the_filter_lies_where_no_command_can_change_it() {
+    use std::io::Write;
+    let place = filter::place().expect("written for this processor");
+    assert_eq!(Some(std::fs::read(&place).expect("read")), filter::sockets());
+    assert_eq!(filter::place(), Some(place.clone()), "one for all");
+    let wrote = std::fs::OpenOptions::new().write(true).open(&place).and_then(|mut f| f.write_all(b"x"));
+    assert!(wrote.is_err(), "sealed");
+    assert!(std::fs::OpenOptions::new().write(true).truncate(true).open(&place).is_err(), "sealed");
+}
+
+#[test]
+fn a_command_that_found_no_network_is_known_by_its_words() {
+    for said in [
+        "curl: (6) Could not resolve host: example.com",
+        "warning: spurious network error: [6] Couldn't resolve host name (Could not resolve hostname)",
+        "npm error code EAI_AGAIN\nnpm error request to https://registry.npmjs.org/x failed",
+        "npm error code ENOTFOUND",
+        "Temporary failure in name resolution",
+        "connect ENETUNREACH 192.0.2.1:443",
+        "go: dial tcp: lookup proxy.golang.org on [::1]:53: read udp: connection refused",
+        "dial tcp: lookup proxy.golang.org: no such host",
+    ] {
+        assert!(found_no_network(said), "{said}");
+    }
+    for said in ["", "test result: FAILED. 1 failed", "error: connection refused by the mock", "no such file"] {
+        assert!(!found_no_network(said), "{said}");
+    }
+}
+
 /// The folder of a program that was killed is taken away by the next, one in use is not.
 #[cfg(target_os = "linux")]
 #[test]
@@ -217,7 +259,15 @@ fn a_failed_command_that_looked_for_another_way_is_told_there_is_none() {
         || crate::Output::error("Exit code 128\nssh: Could not resolve hostname github.com: Name or service not known");
     assert_eq!(Watch::of(&ctx).said(failed()), failed(), "no list, no word");
     let h = Arc::new(hosts(rules(&["a.test"], &[])));
-    let s = Sandbox { kind: Kind::SandboxExec, network: true, hosts: None, writable: vec![], hidden: vec![] };
+    let s = Sandbox {
+        kind: Kind::SandboxExec,
+        network: true,
+        hosts: None,
+        writable: vec![],
+        read_only: vec![],
+        hidden: vec![],
+        engine: None,
+    };
     ctx.sandbox = Some(Arc::new(s.reaching(h.clone())));
     let watch = Watch::of(&ctx);
     assert!(watch.said(failed()).text.contains("only through a proxy"));
