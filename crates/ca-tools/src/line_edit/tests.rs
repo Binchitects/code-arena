@@ -518,3 +518,78 @@ async fn the_nearest_lines_of_a_missed_old_text_show_no_secret_to_whoever_asked(
     assert!(o.is_error && o.text.contains("closest") && o.text.contains("[secret hidden"), "{}", o.text);
     assert!(!o.text.contains(&token()), "{}", o.text);
 }
+
+#[tokio::test]
+async fn of_two_blocks_that_read_the_same_one_taken_away_by_someone_else_leaves_no_place_to_guess() {
+    let (d, ctx) = lines_context();
+    // Which of the two went, nobody can tell from the texts.
+    let text = "top line\nopen it\nsame thing();\nclose it\nmiddle line\nopen it\nsame thing();\nclose it\nlast line\n";
+    let now_is = "top line\nopen it\nsame thing();\nclose it\nlast line\n";
+    for at in ["3", "7", "3+", "7+"] {
+        let tag = file(&d, &ctx, text).await;
+        std::fs::write(d.path().join("a.rs"), now_is).expect("write");
+        let o = edit(&ctx, &tag, json!([{"at": at, "first": "same thing();", "new_string": "x"}])).await;
+        assert!(o.is_error && o.text.contains("changed since tag"), "{at}: {}", o.text);
+        assert_eq!(now(&d), now_is);
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_put_at_an_end_where_someone_else_put_lines() {
+    let (d, ctx) = lines_context();
+    let tag = file(&d, &ctx, FIVE).await;
+    let more = format!("{FIVE}their line\n");
+    std::fs::write(d.path().join("a.rs"), &more).expect("write");
+    let o = edit(&ctx, &tag, json!([{"at": "5+", "new_string": "mine"}])).await;
+    assert!(o.is_error && o.text.contains("lines were put after line 5") && o.text.contains("their line"), "{}", o.text);
+    assert_eq!(now(&d), more);
+    // The last line itself is sure.
+    assert!(!edit(&ctx, &tag, json!([{"at": "5", "first": "line five", "new_string": "5"}])).await.is_error);
+    assert_eq!(now(&d), more.replace("line five", "5"));
+    // A file our edit left empty, and someone filled.
+    let tag = file(&d, &ctx, "only line\n").await;
+    let o = edit(&ctx, &tag, json!([{"at": "1", "first": "only line", "new_string": ""}])).await;
+    let tag = tag_of(o.text.split(';').next().expect("tag"));
+    std::fs::write(d.path().join("a.rs"), "their line\n").expect("write");
+    let o = edit(&ctx, &tag, json!([{"at": "0+", "new_string": "mine"}])).await;
+    assert!(o.is_error && o.text.contains("the start of a.rs changed"), "{}", o.text);
+    assert_eq!(now(&d), "their line\n");
+}
+
+#[tokio::test]
+async fn a_place_said_in_two_ways_is_refused() {
+    let (d, ctx) = lines_context();
+    assert!(At::parse(&json!("1 4")).is_none() && At::parse(&json!("1 4+")).is_none());
+    // Two lines that read the same: only the numbers tell them apart.
+    let text = "line one\nreturn value;\nreturn value;\nline four\n";
+    let tag = file(&d, &ctx, text).await;
+    for (e, why) in [
+        (json!({"at": "2", "first": "return value;", "end_line": 3, "new_string": "x"}), "end_line is beside at"),
+        (json!({"at": "2", "first": "return value;", "lines": "2-3", "new_string": "x"}), "lines is beside at"),
+        (json!({"at": "2", "first": "     3\treturn value;", "new_string": "x"}), "the number of another line"),
+    ] {
+        let o = edit(&ctx, &tag, json!([e])).await;
+        assert!(o.is_error && o.text.contains(why), "{why}: {}", o.text);
+        assert_eq!(now(&d), text);
+    }
+    // Filled in with nothing, it says nothing; and the right number is fine, also where the line has moved since.
+    let o = edit(&ctx, &tag, json!([{"at": "0+", "end": null, "to": "", "new_string": "top"}])).await;
+    assert!(!o.is_error, "{}", o.text);
+    let o = edit(&ctx, &tag, json!([{"at": "3", "first": "     3\treturn value;", "new_string": "x"}])).await;
+    assert!(!o.is_error, "{}", o.text);
+    assert_eq!(now(&d), "top\nline one\nreturn value;\nx\nline four\n");
+}
+
+#[tokio::test]
+async fn lines_left_out_beside_an_edit_by_line_are_written_out_for_the_question() {
+    let (d, ctx) = lines_context();
+    let tag = file(&d, &ctx, FIVE).await;
+    let args = json!({"path": "a.rs", "tag": tag, "edits": [
+        {"at": "5", "first": "line five", "new_string": "5"},
+        {"old_string": "line one\n…\nline three\n", "new_string": "1\n"},
+    ]});
+    let placed = LineEdit.placed(args, &ctx).expect("placed");
+    assert_eq!(placed["edits"][1]["old_string"], "line one\nline two\nline three\n");
+    assert!(!LineEdit.run(placed, &ctx).await.is_error);
+    assert_eq!(now(&d), "1\nline four\n5\n");
+}

@@ -858,6 +858,14 @@ pub(crate) fn unseen(ctx: &Context, real: &Path, text: &str, f: &Found) -> Optio
     ))
 }
 
+/// The old and new text of an edit whose old_string leaves lines out, with those lines; none for another, and where
+/// the run would not find the same place by them.
+pub(crate) fn whole_of(text: &str, f: &Found) -> Option<(String, String)> {
+    let whole = &text[f.start..f.end];
+    let same = !text::uses_crlf(text) || text::to_crlf(whole) == whole;
+    (!f.omitted.is_empty() && same && text.matches(whole).count() == 1).then(|| (whole.to_string(), f.new.clone()))
+}
+
 /// The call with each `…` of its old_strings written out as the lines it stands for, so that who is asked about it,
 /// and the hooks, see all it takes away. As it is where that cannot be told: the run says why.
 pub(crate) fn written_out(args: &Value, ctx: &Context) -> Option<Value> {
@@ -878,16 +886,10 @@ pub(crate) fn written_out(args: &Value, ctx: &Context) -> Option<Value> {
     let write = |v: &mut Value| {
         let (Some(old), Some(new)) = (v["old_string"].as_str(), v["new_string"].as_str()) else { return };
         let Ok(f) = edit::locate(&text, &as_file(old), &as_file(new)) else { return };
-        let whole = &text[f.start..f.end];
-        // Only where the run finds the same place by it.
-        if f.omitted.is_empty()
-            || unseen(ctx, &real, &text, &f).is_some()
-            || as_file(whole) != whole
-            || text.matches(whole).count() != 1
-        {
+        if unseen(ctx, &real, &text, &f).is_some() {
             return;
         }
-        let new = f.new.clone();
+        let Some((whole, new)) = whole_of(&text, &f) else { return };
         v["old_string"] = json!(whole);
         v["new_string"] = json!(new);
     };

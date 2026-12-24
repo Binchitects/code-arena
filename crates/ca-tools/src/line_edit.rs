@@ -50,10 +50,11 @@ impl At {
     fn parse(v: &Value) -> Option<At> {
         let s = match v {
             Value::Number(n) => n.as_u64()?.to_string(),
-            Value::String(s) => s.chars().filter(|c| !c.is_whitespace()).collect(),
+            Value::String(s) => s.trim().to_string(),
             _ => return None,
         };
-        let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse::<usize>().ok()).flatten();
+        // Spaces around a number are nothing; within one ("1 4") nobody can tell what is meant.
+        let number = |s: &str| s.trim().bytes().all(|b| b.is_ascii_digit()).then(|| s.trim().parse::<usize>().ok()).flatten();
         if let Some(n) = s.strip_suffix('+') {
             let n = number(n)?;
             return Some(At { from: n, to: n, insert: true });
@@ -144,6 +145,17 @@ fn by_line(args: &Value) -> bool {
     at(args) || args.get("edits").and_then(Value::as_array).is_some_and(|l| l.iter().any(at))
 }
 
+/// Names under which a call says a place a second time, or another end of it: none of them is an argument here.
+const OTHER_PLACES: &[&str] =
+    &["line", "lines", "range", "start", "start_line", "end", "end_line", "to", "last", "limit", "count", "insert_line"];
+
+/// The argument beside `at` that says more of the place than `at` does. Left aside it would change fewer lines than
+/// were meant, or others.
+fn other_place(v: &Value) -> Option<&'static str> {
+    let given = |k: &&&str| v.get(**k).is_some_and(|x| !x.is_null() && x.as_str().is_none_or(|s| !s.trim().is_empty()));
+    at_of(v).and_then(|_| OTHER_PLACES.iter().find(given)).copied()
+}
+
 /// The edits a call asks for.
 fn asked(args: &Value) -> Result<(Vec<Asked>, bool), String> {
     let one = |v: &Value, n: Option<usize>| {
@@ -156,6 +168,9 @@ fn asked(args: &Value) -> Result<(Vec<Asked>, bool), String> {
                 format!("{which}at is a line (\"12\"), lines (\"12-14\") or a place after one (\"12+\"), not {a}")
             })?),
         };
+        if let Some(k) = other_place(v) {
+            return Err(format!("{which}{k} is beside at: give at alone, \"12-14\" for several lines"));
+        }
         let mut old = text("old_string");
         // Lines to replace are never no text: an empty old_string beside them was only filled in.
         if at.is_some_and(|a| !a.insert) && old.as_ref().is_some_and(|o| o.is_empty()) {
@@ -194,7 +209,7 @@ fn unchanged(was: &str, now: &str) -> Vec<(usize, usize, usize)> {
 }
 
 /// Where lines `a..=b` of `was` are in `now`, which someone else made of it (`runs`: see [`unchanged`]): only where they
-/// and the line on each side lie in one unchanged run, and that text is there once.
+/// and the line on each side lie in one unchanged run, and that text is there once, as it was before: of two that read the same, one gone, which is left is a guess.
 fn unmoved(was: &str, now: &str, runs: &[(usize, usize, usize)], (a, b): (usize, usize)) -> Option<(usize, usize)> {
     let (old, new) = (edit::rows(was), edit::rows(now));
     let (first, last) = (a.saturating_sub(1).max(1), (b + 1).min(old.len()));
@@ -202,15 +217,25 @@ fn unmoved(was: &str, now: &str, runs: &[(usize, usize, usize)], (a, b): (usize,
     let to = runs.iter().find_map(|&(o, n, len)| (o < first && last <= o + len).then(|| n + first - o))?;
     // Counted by whole lines, one place over another included.
     let want: Vec<&str> = old[first - 1..last].iter().map(|r| r.body).collect();
-    let once = new.windows(want.len()).filter(|w| w.iter().zip(&want).all(|(r, l)| r.body == *l)).count() == 1;
+    let once = |rows: &[edit::Row<'_>]| {
+        rows.windows(want.len()).filter(|w| w.iter().zip(&want).all(|(r, l)| r.body == *l)).count() == 1
+    };
     let there = &now[new[to - 1].start..new[to - 1 + last - first].next];
-    (once && there == run).then(|| (to + a - first, to + b - first))
+    (once(&old) && once(&new) && there == run).then(|| (to + a - first, to + b - first))
 }
 
 /// A beginning as it is compared: its first line, without a pasted line number, trimmed.
 fn beginning(first: &str) -> &str {
     let line = first.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     edit::without_number(line).unwrap_or(line).trim()
+}
+
+/// The number of its line that `first` was pasted with, where `line` itself does not begin so.
+fn pasted_number(line: &str, first: &str) -> Option<usize> {
+    let f = first.lines().find(|l| !l.trim().is_empty())?;
+    let text = edit::without_number(f)?;
+    let number = f[..f.len() - text.len()].trim().parse().ok()?;
+    (!line.trim().starts_with(f.trim())).then_some(number)
 }
 
 fn begins(line: &str, first: &str) -> bool {
@@ -303,6 +328,10 @@ impl Texts<'_> {
                         format!("{which}line {from} of {shown} does not begin with first")
                     }));
                 }
+                // One placed before counts by the text there is, and has the lines' text beside it.
+                Some(f) if a.old.is_none() && pasted_number(body(from), f).is_some_and(|n| n != from) => {
+                    return Err(refused(format!("{which}first has the number of another line than at, {named}")));
+                }
                 Some(_) => {}
             }
             let Some((f, t)) = now else {
@@ -314,12 +343,16 @@ impl Texts<'_> {
             if (f..=t).zip(from..=to).any(|(n, w)| self.rows.get(n - 1).is_none_or(|r| r.body != body(w))) {
                 return Err(refused(format!("{which}lines {named} of {shown} are not what they were at tag {tag}")));
             }
+            // Someone put lines after what was the last one: whether the new ones go before or after them is a guess.
+            if at.insert && self.since.is_none() && to == was.len() && t != self.rows.len() {
+                return Err(refused(format!("{which}lines were put after line {to} of {shown} since tag {tag}")));
+            }
             if self.since.is_none() {
                 // In the text someone else made they are the very lines it was shown: so they count there too.
                 self.reads.also_showed(self.real, self.tag, vec![(f, t)]);
             }
             place = At { from: f, to: t, insert: at.insert };
-        } else if self.since.is_none() && !was.is_empty() && self.now_at((1, 1)) != Some((1, 1)) {
+        } else if self.since.is_none() && (was.is_empty() || self.now_at((1, 1)) != Some((1, 1))) {
             let show = Some(Show { lines: (1, 1), first: None });
             return Err(Refusal { why: format!("{which}the start of {shown} changed since tag {tag}"), show });
         }
@@ -552,7 +585,14 @@ impl Call {
             args[READ_TAG] = json!(self.read_tag);
         }
         let write = |v: &mut Value, p: &Placed| {
-            let Some((at, old)) = &p.at else { return };
+            let Some((at, old)) = &p.at else {
+                // What a `…` stands for, written out as the text form does.
+                if let Some((old, new)) = files::whole_of(&self.text, &p.found) {
+                    v["old_string"] = json!(old);
+                    v["new_string"] = json!(new);
+                }
+                return;
+            };
             v["at"] = json!(at.said());
             v["old_string"] = json!(old);
             if !p.found.notes.is_empty() {
