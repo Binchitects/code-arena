@@ -413,7 +413,8 @@ pub async fn command(app: &mut App, mut a: Alone) -> anyhow::Result<i32> {
         crate::run::print_result(
             a.output,
             &ended.said,
-            ended.code == 1,
+            // A run that its time ended says so too.
+            ended.code == 1 || late,
             Some(&p.session),
             model,
             ended.used,

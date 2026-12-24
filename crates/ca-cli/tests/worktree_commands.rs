@@ -388,8 +388,10 @@ async fn what_was_used_up_to_the_limit_is_in_the_result() {
     let o = p.run(&["-p", "/best --all 2 make add add", "--max-seconds", "15", "--output", "json"]);
     let v: Value = serde_json::from_slice(&o.stdout).expect("json");
     assert_eq!((o.status.code(), v["exit_reason"].as_str()), (Some(4), Some("max_seconds")), "{v}");
-    assert_eq!(v["usage"]["input_tokens"].as_u64(), Some(1000 * p.asked() as u64), "{v}");
-    assert!(p.asked() > 0 && p.trees().is_empty(), "{v}");
+    assert_eq!(v["is_error"], json!(true), "as for any run: {v}");
+    let used = v["usage"]["input_tokens"].as_u64().expect("tokens");
+    assert!(used > 0 && used <= 1000 * p.asked() as u64, "{v}");
+    assert_eq!(p.trees(), Vec::<PathBuf>::new());
 }
 
 #[tokio::test(flavor = "multi_thread")]

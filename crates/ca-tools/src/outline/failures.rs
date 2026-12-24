@@ -473,6 +473,8 @@ mod tests {
             ]
         );
         let all: Vec<_> = failures(LISTED).into_iter().map(|f| (f.name, f.message, f.file, f.line)).collect();
+        let quoted = TAP.replace("\"it's too many\"", "'it''s too many'");
+        assert!(quoted != TAP && failures(&quoted)[1].message == "it's too many");
         let said = "AssertionError [ERR_ASSERTION]: ";
         assert_eq!(
             all,

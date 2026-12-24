@@ -7144,7 +7144,10 @@ pub(crate) mod tests {
             String::new()
         }
         fn placed(&self, args: Value, _ctx: &Context) -> Result<Value, String> {
-            let told = self.0.lock().map_err(|e| e.to_string())?.recv_timeout(Duration::from_secs(20));
+            let told = self.0.lock().map_err(|e| e.to_string())?;
+            // Only what is said from now on: nobody can say it who waits for this.
+            while told.try_recv().is_ok() {}
+            let told = told.recv_timeout(Duration::from_secs(20));
             told.map(|()| args).map_err(|_| "nothing else went on meanwhile".into())
         }
         async fn run(&self, _args: Value, _ctx: &Context) -> Output {
