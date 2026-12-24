@@ -71,9 +71,11 @@ test("in the editor: the badge, the bar and one message while the chat is hidden
     await until(() => f.posted.some((m) => m.t === "status" && m.state === "ready"));
   } finally { delete process.env.FAKE_VIEWS; }
   const say = async (...lines) => {
-    const n = f.posted.filter((m) => m.t === "in").length;
+    const n = f.posted.length;
+    const last = L(lines[lines.length - 1]);
     f.send({ t: "out", line: JSON.stringify({ type: "fake_say", lines }) });
-    await until(() => f.posted.filter((m) => m.t === "in").length >= n + lines.length);
+    // These lines, not as many of any kind: the program sends others of its own (its start, a list).
+    await until(() => f.posted.slice(n).some((m) => m.t === "in" && m.line === last));
   };
   f.view.visible = false;
   f.answers.info.push("Show");
