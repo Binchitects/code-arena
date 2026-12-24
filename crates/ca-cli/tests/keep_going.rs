@@ -337,6 +337,20 @@ async fn a_hup_stops_neither_the_run_nor_its_parent_and_what_is_read_is_still_wr
     assert!(p.records().is_empty());
 }
 
+/// A connection that gave the run no terminal drops without a HUP: only its reader is gone.
+#[cfg(unix)]
+#[tokio::test]
+async fn output_whose_reader_is_gone_goes_to_the_log_without_a_hup_too() {
+    let slow = calls("c1", "run_shell", json!({"command": "sleep 4"}));
+    let p = Place::new(vec![slow, says("All done.")]).await;
+    let mut run = p.start(&[]);
+    p.until_asked(1).await;
+    drop(run.0.as_mut().expect("at work").stdout.take());
+    let out = run.end();
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert!(p.records().is_empty() && p.log().contains("\"All done.\""), "{}", p.log());
+}
+
 /// With the terminal went the program that read its lines of events: the rest of them is in the log.
 #[cfg(unix)]
 #[tokio::test]

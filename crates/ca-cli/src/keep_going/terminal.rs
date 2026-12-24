@@ -1,7 +1,8 @@
 //! A run that is kept going outlives the terminal it was started in: a HUP (a window closed, a connection dropped) ends
 //! neither it nor its parent. What each said to that terminal goes on into the run's log (`kept-runs/ID.log`), as the
 //! output of a run taken up by the system's timer does; output that went to a file stays there, and one into a pipe
-//! goes to the log once nobody reads the pipe. The person's stop is Ctrl+C, Ctrl+\ or `code-arena schedule stop ID`.
+//! goes to the log once nobody reads the pipe, with a HUP or without (a connection that gave the run no terminal drops
+//! without one). The person's stop is Ctrl+C, Ctrl+\ or `code-arena schedule stop ID`.
 //!
 //! On Windows the console ends its programs with it: there the record stays, and the system's timer takes the run up.
 
@@ -44,25 +45,25 @@ pub fn outlive(log: &Path) {
     let mut err = Stream { to: Std::Err, terminal: std::io::stderr().is_terminal(), moved: false };
     let log = log.to_path_buf();
     tokio::spawn(async move {
-        if heard.recv().await.is_none() {
-            return;
-        }
-        let heard_at = |t| *GONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
-        heard_at(Instant::now());
-        crate::log::line("The terminal is gone. The run goes on.");
+        let mut gone = false;
         loop {
             // The reader of a pipe may end a moment after the terminal both were in, or much later.
-            out.move_if_lost(&log);
-            err.move_if_lost(&log);
+            let look = Duration::from_millis(if gone { 200 } else { 1000 });
+            let looks = !(out.settled(gone) && err.settled(gone));
             tokio::select! {
                 more = heard.recv() => {
                     if more.is_none() {
                         return;
                     }
-                    heard_at(Instant::now());
+                    *GONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                    if !std::mem::replace(&mut gone, true) {
+                        crate::log::line("The terminal is gone. The run goes on.");
+                    }
                 }
-                () = tokio::time::sleep(Duration::from_millis(200)) => {}
+                () = tokio::time::sleep(look), if looks => {}
             }
+            out.move_if_lost(&log, gone);
+            err.move_if_lost(&log, gone);
         }
     });
 }
@@ -86,8 +87,13 @@ struct Stream {
 
 #[cfg(unix)]
 impl Stream {
-    fn move_if_lost(&mut self, log: &Path) {
-        if self.moved {
+    /// Nothing is to be looked for: it was moved, or it is a terminal that is there.
+    fn settled(&self, gone: bool) -> bool {
+        self.moved || self.terminal && !gone
+    }
+
+    fn move_if_lost(&mut self, log: &Path, gone: bool) {
+        if self.settled(gone) {
             return;
         }
         let lost = self.terminal
@@ -118,7 +124,8 @@ impl Stream {
 fn nobody_reads(fd: impl std::os::fd::AsFd) -> bool {
     use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
     let mut one = [PollFd::new(fd.as_fd(), PollFlags::POLLOUT)];
-    let gone = PollFlags::POLLERR | PollFlags::POLLHUP | PollFlags::POLLNVAL;
+    // Not POLLNVAL: macOS says it of a device, and what goes to /dev/null is wanted nowhere.
+    let gone = PollFlags::POLLERR | PollFlags::POLLHUP;
     poll(&mut one, PollTimeout::ZERO).is_ok() && one[0].revents().is_some_and(|r| r.intersects(gone))
 }
 
@@ -147,5 +154,6 @@ mod tests {
         drop(reader);
         assert!(nobody_reads(&writer));
         assert!(!nobody_reads(tempfile::tempfile().expect("file")));
+        assert!(!nobody_reads(std::fs::File::create("/dev/null").expect("null")));
     }
 }

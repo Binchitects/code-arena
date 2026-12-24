@@ -623,12 +623,12 @@ fn log_of(dir: &Path) -> PathBuf {
     dir.with_extension("log")
 }
 
-/// A run's log, to be added to. The logs of the last ones are kept.
+/// A run's log, to be added to. The logs of the last ones are kept, and of those that are not over.
 fn open_log(log: &Path) -> anyhow::Result<std::fs::File> {
     let mut old: Vec<PathBuf> = std::fs::read_dir(log.parent().unwrap_or(log))?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p != log && p.extension().is_some_and(|x| x == "log"))
+        .filter(|p| p != log && p.extension().is_some_and(|x| x == "log") && !p.with_extension("").exists())
         .collect();
     old.sort();
     for f in &old[..old.len().saturating_sub(KEEP_LOGS)] {
@@ -673,8 +673,25 @@ pub fn stop(data: &Path, id: &str) -> Option<String> {
     }
 }
 
+/// Waits until a run that was asked to stop is over, `most` at most: whether it is.
+pub fn over_within(data: &Path, id: &str, most: Duration) -> bool {
+    // As `forget` leaves it: without its record, whatever else of its folder is held open still.
+    let record = record::root(data).join(id).join("run.json");
+    let by = Instant::now() + most;
+    while record.exists() {
+        if Instant::now() > by {
+            return false;
+        }
+        std::thread::sleep(LOOK);
+    }
+    true
+}
+
 /// How it stands, in words.
 pub fn state_words(g: &Going) -> String {
+    if g.alive && record::stop_file(&g.dir).exists() {
+        return "was asked to stop".into();
+    }
     match (g.alive, g.record.starts) {
         (true, 0 | 1) => "runs".to_string(),
         (true, n) => format!("runs, started {n} times"),
@@ -693,6 +710,19 @@ pub fn line(g: &Going) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_logs_of_the_last_runs_are_kept_and_that_of_one_still_at_work() {
+        let d = tempfile::tempdir().expect("dir");
+        for n in 10..40 {
+            std::fs::write(d.path().join(format!("run-{n}.log")), "x").expect("log");
+        }
+        std::fs::create_dir(d.path().join("run-10")).expect("at work");
+        open_log(&d.path().join("run-40.log")).expect("opened");
+        let there = |n: u32| d.path().join(format!("run-{n}.log")).exists();
+        assert!(there(10) && there(40) && there(39) && !there(11), "{:?}", std::fs::read_dir(d.path()));
+        assert_eq!((11..40).filter(|n| there(*n)).count(), KEEP_LOGS);
+    }
 
     #[test]
     fn each_pause_is_longer_than_the_one_before_and_there_is_one_for_every_start_again() {

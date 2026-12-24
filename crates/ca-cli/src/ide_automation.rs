@@ -35,7 +35,8 @@
 //! - `kept_runs{key?}` [T]: the runs of `-p --keep-going`: `kept_runs{key, runs: [{id, prompt, folder, session, state,
 //!   alive, log}]}`, where `state` is in words, `log` the file its output goes to once its terminal is gone (null while
 //!   there is none).
-//! - `kept_stop{id}` [T]: it is asked to stop, or, dead, not started again: a `notice`, then `kept_runs`.
+//! - `kept_stop{id}` [T]: it is asked to stop, or, dead, not started again: a `notice`, then `kept_runs`, and once more
+//!   when it is over.
 //! - `kept_log{id}` [T]: the last [`MOST_LOG`] bytes of that file: `kept_log{id, text}`, or `{id, error}`.
 //! - `arena_agents{key?}` [T]: `arena_agents{key, agents: [{id, name, description, enabled, mine, owner, trigger}],
 //!   error?}`; `error` says why there are none to show (not signed in, an Arena without them).
@@ -307,7 +308,14 @@ impl Area for Here {
                 tokio::task::spawn_blocking(move || {
                     let said = crate::keep_going::stop(&data, &id).ok_or("That run is over.".to_string());
                     send(&out, notice("schedule_kept_stop", &key, said));
-                    send(&out, kept_runs(&data));
+                    let runs = |v: &Value| v["runs"].as_array().is_some_and(|a| a.iter().any(|r| r["id"] == *id));
+                    let now = kept_runs(&data);
+                    let still = runs(&now);
+                    send(&out, now);
+                    // It ends a moment later: the view is told, as nothing else tells it.
+                    if still && crate::keep_going::over_within(&data, &id, STOPS_WITHIN) {
+                        send(&out, kept_runs(&data));
+                    }
                 });
             }
             "kept_log" => {
@@ -592,6 +600,9 @@ fn set_on(config: &Path, name: &str, on: bool) -> Result<String, String> {
 
 /// The most of a run's output one `schedule_log` reply holds: its last part, when there is more.
 const MOST_LOG: u64 = 64 * 1024;
+
+/// How long a run kept going that was asked to stop is watched for its end, for the view's sake.
+const STOPS_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The `schedule_log` reply: the output of the schedule's run `run` from byte `after` on (its last MOST_LOG bytes at
 /// most), found through the run's own record (never a path made of what was asked), cut where a character ends.
@@ -1008,8 +1019,6 @@ mod tests {
                "folder": folder.to_string_lossy(), "prompt": "Run the tests."})
     }
 
-    /// Changes asked for one after another are made in that order, however many workers wait to make them, and the
-    /// IDE's end makes those still waiting before it says `bye`.
     #[test]
     fn the_runs_kept_going_are_listed_read_and_stopped() {
         use crate::keep_going::record::{Asked, Record, run_lock};
@@ -1038,9 +1047,16 @@ mod tests {
         assert!(kept_log(d.path(), "../x")["error"].is_string());
         assert!(crate::keep_going::stop(d.path(), &dead).is_some_and(|s| s.contains("not started again")));
         assert_eq!(kept_runs(d.path())["runs"].as_array().map(Vec::len), Some(1));
+        let short = std::time::Duration::from_millis(1);
+        assert!(crate::keep_going::over_within(d.path(), &dead, short));
+        assert!(crate::keep_going::stop(d.path(), &works).is_some_and(|s| s.contains("asked to stop")));
+        assert_eq!(kept_runs(d.path())["runs"][0]["state"], "was asked to stop");
+        assert!(!crate::keep_going::over_within(d.path(), &works, short), "it is at work still");
         drop(lock);
     }
 
+    /// Changes asked for one after another are made in that order, however many workers wait to make them, and the
+    /// IDE's end makes those still waiting before it says `bye`.
     #[test]
     fn the_schedules_changes_are_made_in_the_order_they_came_and_the_ides_end_waits_for_them() {
         let kept = Kept::default();
