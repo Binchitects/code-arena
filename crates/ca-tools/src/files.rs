@@ -299,6 +299,21 @@ impl Tool for ReadFile {
                 len / (1024 * 1024)
             ));
         }
+        // A notebook is shown as its cells, unless a program of the model's reads it (it has no result budget): that one
+        // gets the file. One that is no notebook is read as the text it is.
+        if crate::notebook::is_notebook(&shown)
+            && ctx.result_chars != usize::MAX
+            && size.is_some_and(|l| l <= LOAD_MOST)
+            && let Ok((text, _)) = read_text(&real, &shown)
+        {
+            let (args, most) = (args.clone(), ctx.result_chars);
+            match tokio::task::spawn_blocking(move || crate::notebook::view(&text, &args, most)).await {
+                Ok(Some(Ok(cells))) => return Output::ok(cells),
+                Ok(Some(Err(why))) => return Output::error(format!("{shown}: {why}")),
+                Ok(None) => {}
+                Err(_) => return Output::error("the read stopped"),
+            }
+        }
         let mut paged = size.is_some_and(|l| l > PAGED_FROM);
         if paged {
             match crate::bigfile::sniff(&real) {
@@ -515,6 +530,12 @@ impl Tool for WriteFile {
         {
             match ctx.reads.status(&real) {
                 Read::Whole => {}
+                _ if crate::notebook::is_one(&shown, old) => {
+                    return Output::error(format!(
+                        "{shown} is there already: {} changes, adds and deletes its cells. To write another notebook in its place, delete the file first",
+                        crate::notebook::NAME
+                    ));
+                }
                 Read::Changed => {
                     return Output::error(format!(
                         "{shown} changed since you read it: read_file it again, or use edit_file for a part"
@@ -538,6 +559,9 @@ impl Tool for WriteFile {
             }
             Err(_) => (content, Encoding::Utf8, real.exists()),
         };
+        if let Some(why) = before.as_deref().and_then(|b| crate::notebook::broken(&shown, b, &content)) {
+            return Output::error(why);
+        }
         if let Some(dir) = real.parent()
             && let Err(e) = std::fs::create_dir_all(dir)
         {
@@ -563,6 +587,10 @@ impl Tool for WriteFile {
         };
         let mut o = Output::ok(format!("{did} {shown} ({lines} {plural})."));
         if let Some(p) = feedback(ctx, &real, &shown, &content, before.as_deref()).await {
+            o.text.push('\n');
+            o.text.push_str(&p);
+        }
+        if let Some(p) = crate::notebook::not_yet(&shown, &content) {
             o.text.push('\n');
             o.text.push_str(&p);
         }
@@ -783,6 +811,9 @@ pub(crate) async fn write_edit(
     only_as_read: bool,
 ) -> Output {
     let Before { shown, real, text, enc } = b;
+    if let Some(why) = crate::notebook::broken(shown, text, &changed.text) {
+        return Output::error(why);
+    }
     let before = ctx.reads.status(real);
     ctx.checkpoints.before_write(real, &ctx.owner);
     let bytes = text::encode(&changed.text, enc);

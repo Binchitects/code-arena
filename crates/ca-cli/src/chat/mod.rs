@@ -352,7 +352,7 @@ fn shown_subject(subject: &str) -> String {
 fn asked_change(tool: &str, arguments: &serde_json::Value) -> Vec<String> {
     const MOST: usize = 24;
     const LINE: usize = 160;
-    if tool != "edit_file" {
+    if !matches!(tool, "edit_file" | ca_tools::notebook::NAME) {
         return vec![];
     }
     let edits = arguments["edits"].as_array().map_or_else(|| vec![arguments], |l| l.iter().collect());

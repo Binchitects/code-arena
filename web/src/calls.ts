@@ -116,6 +116,7 @@ const VERBS: Record<string, [string, string, string]> = {
   read_file: ["Read", "Reading", "Read"],
   edit_file: ["Edited", "Editing", "Edit"],
   write_file: ["Wrote", "Writing", "Write"],
+  notebook_edit: ["Edited", "Editing", "Edit"],
   grep: ["Searched", "Searching", "Search"],
   glob: ["Searched", "Searching", "Search"],
   code_search: ["Searched", "Searching", "Search"],
@@ -170,7 +171,7 @@ function kind(name: string): number {
   if (name === "read_file") return 0;
   if (["grep", "glob", "list_dir", "code_search", "search_sessions", "session_search"].includes(name)) return 1;
   if (name === "run_shell" || name === "run_steps") return 2;
-  if (name === "edit_file" || name === "write_file") return 3;
+  if (name === "edit_file" || name === "write_file" || name === "notebook_edit") return 3;
   return 4;
 }
 

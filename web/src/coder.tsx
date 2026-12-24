@@ -337,7 +337,7 @@ listen((m) => {
     }
     case "tool_end":
       // The agent wrote a file that is open: read it again.
-      if (m.ok && (m.name === "edit_file" || m.name === "write_file") && models.has(m.subject)) {
+      if (m.ok && (m.name === "edit_file" || m.name === "write_file" || m.name === "notebook_edit") && models.has(m.subject)) {
         send({ type: "open", path: m.subject });
       }
       break;

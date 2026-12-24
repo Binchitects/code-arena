@@ -2802,6 +2802,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // And what is wanted now and then of checks: a test run many times, the files as at the last passing check.
     agent.deferred.push(Arc::new(ca_tools::flaky::FlakyTest { data: Some(app.paths.data.clone()) }));
     agent.deferred.push(Arc::new(ca_tools::checkpoints::RestorePassing));
+    // Listed too: a notebook's cells changed one at a time (what read_file shows of one names the tool).
+    agent.deferred.push(Arc::new(ca_tools::notebook::NotebookEdit));
     agent.ctx.verify = crate::tests_cli::verify_command(app, agent.ctx.workspace.root());
     agent.deferred.push(Arc::new(ca_tools::code_change::CodeChange::default()));
     crate::agent_servers::attach(app, &mut agent.ctx);
@@ -3050,6 +3052,7 @@ fn own_tool_names(app: &App, root: &std::path::Path, memory: &Arc<ca_memory::Mem
         "flaky_test",
         "restore_passing",
         ca_tools::code_change::NAME,
+        ca_tools::notebook::NAME,
         ca_tools::profile::NAME,
     ];
     // Kept for its own only where it is offered: a server of that name is skipped otherwise.

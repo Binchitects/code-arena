@@ -261,6 +261,7 @@ pub fn edit_refused(tool: &str, args: &Value, ctx: &crate::Context) -> Option<St
                 marker_refused(&new, &said(e, "old_string"))
             })
         }
+        crate::notebook::NAME => marker_refused(&said(args, "source"), &said(args, "old_string")),
         "write_file" => {
             let new = said(args, "content");
             marker_refused(&new, "")?;

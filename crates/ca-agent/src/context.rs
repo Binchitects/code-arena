@@ -458,6 +458,10 @@ fn cleared_span(content: &str) -> Option<(usize, usize)> {
 
 /// The first and last of the file's lines a result of `read_file` shows (or its condensed form), by their numbers.
 pub(crate) fn read_span(content: &str) -> Option<(usize, usize)> {
+    // A notebook's cells: no lines of the file.
+    if content.starts_with(ca_tools::notebook::VIEW) {
+        return None;
+    }
     let mut numbers = content.lines().filter_map(line_number);
     let first = numbers.next()?;
     Some((first, numbers.next_back().unwrap_or(first)))
@@ -769,6 +773,11 @@ fn add_worked(list: &mut Vec<Worked>, earlier: Worked) {
 fn spans_read(arguments: &str, result: Option<&str>) -> Option<Vec<(usize, usize)>> {
     let v: serde_json::Value = serde_json::from_str(arguments).ok()?;
     let (offset, limit) = (v["offset"].as_u64(), v["limit"].as_u64());
+    // A notebook read in part: cells, whose lines are not known.
+    if result.is_some_and(|r| r.starts_with(ca_tools::notebook::VIEW)) {
+        let part = ["offset", "limit", "tail", "around"].iter().any(|k| !v[*k].is_null());
+        return (part || result.is_some_and(|r| r.contains("read on with offset "))).then(Vec::new);
+    }
     // Cleared from the window: its line says which lines it had, whether or not that was all of the file.
     if let Some(span) = result.and_then(cleared_span) {
         return Some(vec![span]);
@@ -815,7 +824,7 @@ fn files_of(messages: &[Message]) -> (Vec<Worked>, Vec<Worked>) {
                 Some(s) if s.is_empty() => continue,
                 spans => (&mut read, spans),
             },
-            "edit_file" | "write_file" => (&mut modified, None),
+            "edit_file" | "write_file" | ca_tools::notebook::NAME => (&mut modified, None),
             // Its arguments do not name the files: its result does.
             ca_tools::code_change::NAME => {
                 let args = serde_json::from_str(&c.arguments).unwrap_or_default();

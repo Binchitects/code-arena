@@ -56,7 +56,7 @@ pub fn fingerprint(text: &str) -> (usize, u64) {
 
 /// The calls that write one file named by their `path`.
 fn is_edit(name: &str) -> bool {
-    matches!(name, "write_file" | "edit_file")
+    matches!(name, "write_file" | "edit_file" | ca_tools::notebook::NAME)
 }
 
 /// The diffs of this run, and the files of the calls that run now as they were before them.
