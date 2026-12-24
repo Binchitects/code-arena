@@ -177,6 +177,25 @@ impl Debugger for Here {
             return Err("the folder is not trusted, and the debugger runs its code: the person can trust it with /trust in the chat, `code-arena trust` or in the window. Use run_shell instead".into());
         }
         let (id, configuration) = launch_of(&ask.command, ctx.workspace.cwd())?;
+        let started = self.started(id, &configuration, ask, ctx).await;
+        // Where its sandbox could not be made for a socket that went just then, nothing of it ran.
+        let started =
+            if matches!(started, Err((_, true))) { self.started(id, &configuration, ask, ctx).await } else { started };
+        started.map(|(program, seen)| (program as Arc<dyn Debugging>, seen)).map_err(|(why, _)| why)
+    }
+}
+
+impl Here {
+    /// The adapter started, and the program run in it to its first stop. `Err` says why not, and whether the adapter never
+    /// ran ([`never_ran`](ca_tools::sandbox::never_ran)).
+    async fn started(
+        &self,
+        id: &'static str,
+        configuration: &Map<String, Value>,
+        ask: &Ask,
+        ctx: &Context,
+    ) -> Result<(Arc<Program>, String), (String, bool)> {
+        let ran = |why: String| (why, false);
         let (settings, data, versions) = (self.settings.clone(), self.data.clone(), self.versions.clone());
         let (root, c) = (ctx.workspace.root().to_path_buf(), ctx.clone());
         let opened = tokio::task::spawn_blocking(move || {
@@ -184,9 +203,10 @@ impl Debugger for Here {
             let (program, args) = c.command(&found.program.display().to_string(), &found.args);
             found.program = PathBuf::from(program);
             found.args = args;
-            session::open(&found, c.workspace.cwd(), &debuggee_env()).map_err(|e| e.to_string())
+            let conn = session::open(&found, c.workspace.cwd(), &debuggee_env()).map_err(|e| e.to_string())?;
+            Ok::<_, String>((conn, found.args))
         });
-        let conn = opened.await.map_err(|_| "it could not be started".to_string())??;
+        let (conn, args) = opened.await.map_err(|_| ran("it could not be started".into()))?.map_err(ran)?;
         let launch = Launch {
             name: "debug_test".into(),
             adapter: id.into(),
@@ -197,18 +217,19 @@ impl Debugger for Here {
             ..Launch::default()
         };
         let (out, rx) = broadcast::channel(4096);
-        let session = self.sessions.begin(launch, conn, None, out)?;
+        let session = self.sessions.begin(launch, conn, None, out).map_err(ran)?;
         let program = Program::new(session, rx, self.sessions.clone(), ask, ctx, self.run);
-        match program.begin(id, configuration, ask).await {
+        match program.begin(id, configuration.clone(), ask).await {
             Ok(seen) => Ok((program, seen)),
             Err(why) => {
+                let words = program.session.last_words().unwrap_or_default();
                 program.end();
                 let hint = if why.to_lowercase().contains("ptrace") && ctx.sandbox.is_some() {
                     " The sandbox its commands run in does not let one program trace another here."
                 } else {
                     ""
                 };
-                Err(format!("{why}{hint}"))
+                Err((format!("{why}{hint}"), ca_tools::sandbox::never_ran(&args, Some(1), &words)))
             }
         }
     }

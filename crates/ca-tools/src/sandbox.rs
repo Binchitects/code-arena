@@ -7,6 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+#[cfg(all(target_os = "linux", any(test, feature = "fake")))]
+pub mod fake;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Bubblewrap(PathBuf),
@@ -456,6 +459,29 @@ impl Sandbox {
         out.extend(self.hidden.iter().filter(|h| h.exists()).map(|h| format!("  {}", h.display())));
         out
     }
+}
+
+/// Whether a start with these arguments ([`Sandbox::wrap`]'s) ended before its command was run, for what was there when it
+/// was looked for and gone when bubblewrap came to cover it (a socket whose server ended just then): `code` is how it
+/// ended, `said` all it said. It may then be made once more, looked for anew. Never where the command may have run, since
+/// running one twice is worse: every line must be bubblewrap's own and name what it could not cover, which must be gone.
+pub fn never_ran(args: &[String], code: Option<i32>, said: &str) -> bool {
+    let mut lines = said.lines().filter(|l| !l.trim().is_empty()).peekable();
+    if code != Some(1) || lines.peek().is_none() {
+        return false;
+    }
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let covers = args[..end].windows(3).filter(|w| w[0] == "--ro-bind" && w[1] == "/dev/null").map(|w| &w[2]);
+    let gone: Vec<&String> = covers.filter(|c| std::fs::symlink_metadata(c).is_err()).collect();
+    lines.all(|l| l.starts_with("bwrap: ") && gone.iter().any(|c| l.contains(&format!(" {c}: "))))
+}
+
+/// What `made` starts (a program and arguments of [`Sandbox::wrap`]'s) run to its end, once more where it [`never_ran`].
+pub fn output_of(made: impl Fn() -> std::process::Command) -> std::io::Result<std::process::Output> {
+    let mut start = made();
+    let out = start.output()?;
+    let args: Vec<String> = start.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    if never_ran(&args, out.status.code(), &String::from_utf8_lossy(&out.stderr)) { made().output() } else { Ok(out) }
 }
 
 /// Whether a program runs with its owner's rights, whoever starts it.
@@ -1266,6 +1292,67 @@ mod tests {
         assert!(!text.contains("sk"), "{text}");
     }
 
+    /// A start is made again only where no command ran: every line is bubblewrap's, of a place it was to cover that is
+    /// gone.
+    #[test]
+    fn a_start_that_ended_before_its_command_is_told_from_one_that_ran() {
+        let d = tempfile::tempdir().expect("temp");
+        let there = d.path().join("there.sock");
+        std::fs::write(&there, "").expect("written");
+        let (gone, there) = (d.path().join("gone.sock").display().to_string(), there.display().to_string());
+        let args = |over: &[&str], command: &[&str]| -> Vec<String> {
+            let covers = over.iter().flat_map(|p| ["--ro-bind", "/dev/null", p]);
+            covers.chain(["--"]).chain(command.iter().copied()).map(str::to_string).collect()
+        };
+        let a = args(&[&there, &gone], &["true"]);
+        let file = format!("bwrap: Can't create file at {gone}: Read-only file system\n");
+        let folder = format!("bwrap: Can't mkdir parents for {gone}: Read-only file system\n");
+        assert!(never_ran(&a, Some(1), &file) && never_ran(&a, Some(1), &folder));
+        // The command's own words, or its end, or another fault of the sandbox's.
+        for (code, said) in [
+            (Some(1), String::new()),
+            (Some(2), file.clone()),
+            (None, file.clone()),
+            (Some(1), format!("{file}done\n")),
+            (Some(1), file.replace("gone.sock", "there.sock")),
+            (Some(1), file.replace("gone.sock", "gone.sock.other")),
+            (Some(1), "bwrap: execvp nosuchprog: No such file or directory\n".into()),
+        ] {
+            assert!(!never_ran(&a, code, &said), "{code:?} {said}");
+        }
+        // Nor what only the command's arguments name, nor a start with no sandbox.
+        assert!(!never_ran(&args(&[], &["--ro-bind", "/dev/null", &gone]), Some(1), &file));
+        assert!(!never_ran(&[], Some(1), &file));
+    }
+
+    /// In a real one: the socket goes once it was found, and the command runs all the same, with what is left covered.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_command_runs_though_a_socket_went_just_before_it_was_covered() {
+        let Ok(kind) = find() else { return };
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        std::fs::create_dir_all(&target).expect("target");
+        let d = tempfile::tempdir_in(&target).expect("temp");
+        let base = std::fs::canonicalize(d.path()).expect("canon");
+        std::fs::create_dir(base.join("beside")).expect("made");
+        let bind = |p: &str| std::os::unix::net::UnixListener::bind(base.join(p)).expect("bound");
+        let _listen = [bind("beside/goes.sock"), bind("beside/stays.sock")];
+        let s = Sandbox::new(kind, false, &[], &[], None, &[], None);
+        let ws = ca_workspace::Workspace::open(&base, &[]).expect("workspace");
+        let ctx = crate::Context::new(std::sync::Arc::new(ws), None, std::time::Duration::from_secs(60));
+        let starts = std::cell::Cell::new(0);
+        let made = || {
+            let look = "[ -S beside/stays.sock ] && echo open; [ -c beside/stays.sock ] && echo ran".to_string();
+            let made = s.wrap("sh", &["-c".into(), look], &base);
+            // After it was found, and before bubblewrap comes to it.
+            let _ = std::fs::remove_file(base.join("beside/goes.sock"));
+            starts.set(starts.get() + 1);
+            made
+        };
+        let o = crate::shell::as_commands_run(made, "sh", "look", ctx.shell_timeout, &ctx).await;
+        assert_eq!((o.text.as_str(), starts.get()), ("Exit code 0\nran", 2));
+    }
+
     /// Where `run` stands in `args` as consecutive arguments.
     #[cfg(unix)]
     fn at(args: &[String], run: &[&str]) -> Option<usize> {
@@ -1466,35 +1553,39 @@ mod tests {
             r = run.display(),
             t = work.join("target").display(),
         );
-        let (prog, args) = s.wrap("sh", &["-c".into(), script], &work);
-        let dash = args.iter().position(|a| a == "--").expect("the command");
-        let mut cmd = match real {
-            Some(_) => std::process::Command::new(prog),
-            None => std::process::Command::new(&args[dash + 1]),
-        };
-        // Cargo names itself to the crates it compiles, so the build is read, not the environment.
-        let cargo = option_env!("CARGO").unwrap_or("cargo");
-        cmd.env("CARGO", cargo)
-            .env("XDG_RUNTIME_DIR", &run)
-            .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/bus", run.display()))
-            .env("ANTHROPIC_API_KEY", "sk-test-only");
-        if real.is_some() {
-            cmd.args(&args);
-        } else {
-            cmd.args(&args[dash + 2..]);
-            for (i, a) in args[..dash].iter().enumerate() {
-                match a.as_str() {
-                    "--unsetenv" => {
-                        cmd.env_remove(&args[i + 1]);
+        let made = || {
+            let (prog, args) = s.wrap("sh", &["-c".into(), script.clone()], &work);
+            let dash = args.iter().position(|a| a == "--").expect("the command");
+            let mut cmd = match real {
+                Some(_) => std::process::Command::new(prog),
+                None => std::process::Command::new(&args[dash + 1]),
+            };
+            // Cargo names itself to the crates it compiles, so the build is read, not the environment.
+            let cargo = option_env!("CARGO").unwrap_or("cargo");
+            cmd.env("CARGO", cargo)
+                .env("XDG_RUNTIME_DIR", &run)
+                .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/bus", run.display()))
+                .env("ANTHROPIC_API_KEY", "sk-test-only");
+            if real.is_some() {
+                cmd.args(&args);
+            } else {
+                cmd.args(&args[dash + 2..]);
+                for (i, a) in args[..dash].iter().enumerate() {
+                    match a.as_str() {
+                        "--unsetenv" => {
+                            cmd.env_remove(&args[i + 1]);
+                        }
+                        "--chdir" => {
+                            cmd.current_dir(&args[i + 1]);
+                        }
+                        _ => {}
                     }
-                    "--chdir" => {
-                        cmd.current_dir(&args[i + 1]);
-                    }
-                    _ => {}
                 }
             }
-        }
-        let out = cmd.output().expect("runs");
+            cmd
+        };
+        // A socket of another test's may go just then.
+        let out = output_of(made).expect("runs");
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(text.contains("bus=none key=none"), "{text}");
         assert!(text.contains("built"), "{text}");
@@ -1610,7 +1701,8 @@ mod tests {
         let kind = real.clone().unwrap_or_else(|| Kind::Bubblewrap("/usr/bin/bwrap".into()));
         let s = Sandbox::new(kind, false, std::slice::from_ref(&root), &[], None, &[], None).writing(&tree);
         let script = "echo x > made && git status --porcelain".to_string();
-        let (program, args) = s.wrap("sh", &["-c".into(), script], &tree);
+        let made = || s.wrap("sh", &["-c".into(), script.clone()], &tree);
+        let (_, args) = made();
         let at = |w: &[&str]| args.windows(w.len()).position(|x| x.iter().zip(w).all(|(a, b)| a == b));
         let t = tree.display().to_string();
         let tmp = at(&["--tmpfs", "/tmp"]).expect("its own /tmp");
@@ -1621,7 +1713,14 @@ mod tests {
             "nothing hides it after: {args:?}"
         );
         if real.is_some() {
-            let out = std::process::Command::new(program).args(&args).output().expect("runs");
+            let start = || {
+                let (program, args) = made();
+                let mut c = std::process::Command::new(program);
+                c.args(args);
+                c
+            };
+            // A socket of another test's may go just then.
+            let out = output_of(start).expect("runs");
             let said = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.success(), "{said}{}", String::from_utf8_lossy(&out.stderr));
             assert!(said.contains("?? made"), "{said}");

@@ -220,12 +220,13 @@ impl Hosts {
 
     /// Whether a sandbox with this list can be made here: a program that does nothing is run in it. `Err` says why not.
     pub fn try_out(sandbox: &Sandbox) -> Result<(), String> {
-        let (program, args) = sandbox.wrap("true", &[], Path::new("/"));
-        let out = std::process::Command::new(program)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| format!("the sandbox {SETTING} needs could not start: {e}"))?;
+        let out = crate::sandbox::output_of(|| {
+            let (program, args) = sandbox.wrap("true", &[], Path::new("/"));
+            let mut c = std::process::Command::new(program);
+            c.args(args).stdin(std::process::Stdio::null());
+            c
+        })
+        .map_err(|e| format!("the sandbox {SETTING} needs could not start: {e}"))?;
         if out.status.success() {
             return Ok(());
         }

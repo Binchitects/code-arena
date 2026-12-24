@@ -73,6 +73,55 @@ struct Job {
     stopped: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// Reads what a job says into `output` as it comes, until its pipes close.
+fn read(
+    child: &mut tokio::process::Child,
+    output: &Arc<Mutex<VecDeque<u8>>>,
+    secrets: &crate::secrets::Secrets,
+    stopped: &Arc<std::sync::atomic::AtomicBool>,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    let mut readers = Vec::new();
+    for pipe in [
+        child.stdout.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+        child.stderr.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        // Hidden before it is kept, so no face and no tool that reads a job's output sees one.
+        let (out, mut hide, cut) = (output.clone(), secrets.stream(), stopped.clone());
+        readers.push(tokio::spawn(async move {
+            let mut pipe = pipe;
+            let mut buf = vec![0u8; 8192];
+            let keep = |said: Vec<u8>| {
+                if let Ok(mut o) = out.lock() {
+                    o.extend(said);
+                    while o.len() > KEPT {
+                        o.pop_front();
+                    }
+                }
+            };
+            while let Ok(n) = pipe.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                keep(hide.push(&buf[..n]));
+            }
+            keep(hide.finish(cut.load(std::sync::atomic::Ordering::SeqCst)));
+        }));
+    }
+    readers
+}
+
+/// How a job ended, once it did and what it said is read.
+async fn ended(mut child: tokio::process::Child, readers: Vec<tokio::task::JoinHandle<()>>) -> Option<i32> {
+    let status = child.wait().await.ok();
+    // The readers end when its pipes close: the output is whole then. A program it left running (`cmd &`)
+    // may hold them open: then what came within two seconds is what is told.
+    let _ = tokio::time::timeout(Duration::from_secs(2), futures_util::future::join_all(readers)).await;
+    status.and_then(|s| s.code())
+}
+
 #[derive(Default)]
 pub struct Jobs {
     jobs: Arc<Mutex<Vec<Job>>>,
@@ -143,6 +192,22 @@ impl Jobs {
         background: bool,
         owner: &crate::Owner,
     ) -> std::io::Result<u32> {
+        let made = (program.to_string(), args.to_vec());
+        self.start_made(command, move || made.clone(), cwd, hidden, background, owner)
+    }
+
+    /// [`Jobs::start`] of what `made` gives, a program and its arguments: asked once more, and that started in the job's
+    /// place, where its sandbox could not be made for a socket that went just then
+    /// ([`never_ran`](crate::sandbox::never_ran)).
+    pub fn start_made(
+        &self,
+        command: &str,
+        made: impl Fn() -> (String, Vec<String>) + Send + 'static,
+        cwd: &Path,
+        hidden: &[&str],
+        background: bool,
+        owner: &crate::Owner,
+    ) -> std::io::Result<u32> {
         if let Some(pid) = self.ledger.get().and_then(|l| l.still_runs(command)) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
@@ -152,21 +217,26 @@ impl Jobs {
                 ),
             ));
         }
-        let mut cmd = tokio::process::Command::new(program);
-        cmd.args(args)
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        for v in hidden {
-            cmd.env_remove(v);
-        }
-        #[cfg(unix)]
-        cmd.process_group(0);
-        // Never run as root: what it runs cannot gain root either.
-        crate::ordinary(cmd.as_std_mut());
-        let mut child = cmd.spawn()?;
+        let (cwd, hidden) = (cwd.to_path_buf(), hidden.iter().map(|v| v.to_string()).collect::<Vec<_>>());
+        let begin = move || {
+            let (program, args) = made();
+            let mut cmd = tokio::process::Command::new(program);
+            cmd.args(&args)
+                .current_dir(&cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            for v in &hidden {
+                cmd.env_remove(v);
+            }
+            #[cfg(unix)]
+            cmd.process_group(0);
+            // Never run as root: what it runs cannot gain root either.
+            crate::ordinary(cmd.as_std_mut());
+            cmd.spawn().map(|child| (child, args))
+        };
+        let (mut child, args) = begin()?;
         let id = self.jobs.lock().map(|j| j.len() as u32 + 1).unwrap_or(1);
         let info = Arc::new(Mutex::new(JobInfo {
             id,
@@ -183,47 +253,40 @@ impl Jobs {
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let pid = child.id();
         let secrets = self.secrets.lock().map(|s| s.clone()).unwrap_or_default();
-        let mut readers = Vec::new();
-        for pipe in [
-            child.stdout.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
-            child.stderr.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            // Hidden before it is kept, so no face and no tool that reads a job's output sees one.
-            let (out, mut hide, cut) = (output.clone(), secrets.stream(), stopped.clone());
-            readers.push(tokio::spawn(async move {
-                let mut pipe = pipe;
-                let mut buf = vec![0u8; 8192];
-                let keep = |said: Vec<u8>| {
-                    if let Ok(mut o) = out.lock() {
-                        o.extend(said);
-                        while o.len() > KEPT {
-                            o.pop_front();
-                        }
-                    }
-                };
-                while let Ok(n) = pipe.read(&mut buf).await {
-                    if n == 0 {
-                        break;
-                    }
-                    keep(hide.push(&buf[..n]));
-                }
-                keep(hide.finish(cut.load(std::sync::atomic::Ordering::SeqCst)));
-            }));
-        }
+        let (kept, cut) = (output.clone(), stopped.clone());
+        let read = move |child: &mut tokio::process::Child| read(child, &kept, &secrets, &cut);
+        let readers = read(&mut child);
         let (i2, o2, s2) = (info.clone(), output.clone(), stopped.clone());
         let tell = self.ended.lock().ok().and_then(|e| e.clone());
         let ends = self.ends.lock().ok().and_then(|e| e.clone());
         let (all, ledger) = (self.jobs.clone(), self.ledger.get().cloned());
         let (listed, listed_rx) = tokio::sync::oneshot::channel::<()>();
         tokio::spawn(async move {
-            let status = child.wait().await.ok();
-            // The readers end when its pipes close: the output is whole then. A program it left running (`cmd &`)
-            // may hold them open: then what came within two seconds is what is told.
-            let _ = tokio::time::timeout(Duration::from_secs(2), futures_util::future::join_all(readers)).await;
-            let exit = status.and_then(|s| s.code());
+            let mut exit = ended(child, readers).await;
+            // Not before it is listed, or it would be kept as running after it ended.
+            let _ = listed_rx.await;
+            if !s2.load(std::sync::atomic::Ordering::SeqCst)
+                && exit == Some(1)
+                && crate::sandbox::never_ran(&args, exit, &tail_of(&o2, KEPT))
+                && let Ok((mut child, _)) = begin()
+            {
+                if let Ok(mut o) = o2.lock() {
+                    o.clear();
+                }
+                let pid = child.id();
+                if let Ok(mut j) = all.lock()
+                    && let Some(j) = j.iter_mut().find(|j| Arc::ptr_eq(&j.info, &i2))
+                {
+                    j.pid = pid;
+                }
+                // Stopped meanwhile: that reached the one before it.
+                if s2.load(std::sync::atomic::Ordering::SeqCst) {
+                    kill_group(pid);
+                }
+                book(ledger.as_ref(), &all);
+                let readers = read(&mut child);
+                exit = ended(child, readers).await;
+            }
             let stopped = s2.load(std::sync::atomic::Ordering::SeqCst);
             let (command, background) = match i2.lock() {
                 Ok(mut i) => {
@@ -235,8 +298,6 @@ impl Jobs {
                 }
                 Err(_) => return,
             };
-            // Not before it is listed, or it would be kept as running after it ended.
-            let _ = listed_rx.await;
             book(ledger.as_ref(), &all);
             if let Some(tx) = ends {
                 let _ = tx.send(id);

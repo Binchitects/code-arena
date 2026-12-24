@@ -832,13 +832,18 @@ pub struct SafeStart<'a> {
     pub runtime_dir: Option<&'a Path>,
 }
 
+/// An interpreter ready to be started, and the arguments that does it with.
+type Started = (tokio::process::Command, Vec<String>);
+
 /// The chat's interpreter.
 pub struct Kernel {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
-    /// A safe interpreter's: what its sandbox or Python said before the runner took it over (why it did not start).
+    /// What its sandbox or Python said before the runner took it over (why it did not start).
     stderr: Option<ChildStderr>,
+    /// What it was started with, its sandbox's arguments among them.
+    args: Vec<String>,
     mark: String,
     python: String,
     /// What stops it whole, shared with its watch.
@@ -1165,7 +1170,7 @@ fn filter_file(bytes: &[u8]) -> std::io::Result<std::fs::File> {
 impl Kernel {
     /// The interpreter as it is started: without the keys commands never get (`HIDDEN_VARS`), as any command, as the
     /// leader of its own process group.
-    fn command(ctx: &Context, py: &str, mark: &str) -> tokio::process::Command {
+    fn command(ctx: &Context, py: &str, mark: &str) -> Started {
         let (program, args) = ctx.command(py, &["-u".into(), "-c".into(), RUNNER.into()]);
         let mut cmd = tokio::process::Command::new(&program);
         cmd.args(&args)
@@ -1176,7 +1181,8 @@ impl Kernel {
             .env("PYTHONIOENCODING", "utf-8")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            // What its sandbox or Python says before the runner runs, which sends all that is said later to its output.
+            .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
         for v in ca_tools::HIDDEN_VARS {
             cmd.env_remove(v);
@@ -1186,13 +1192,13 @@ impl Kernel {
         // Kept for later calls, it never runs as root, nor can what it runs gain root: a command that needs root is
         // run_shell's, which asks the person (a call of it from the program too).
         ca_tools::ordinary(cmd.as_std_mut());
-        cmd
+        (cmd, args)
     }
 
     /// A safe interpreter as it is started: in the safe sandbox (Linux, macOS), isolated from the person's Python
     /// settings (`-I`), in its scratch folder with only [`safe_env`]'s variables, held to its limits and the leader
     /// of its own process group. `Err` says why it cannot be.
-    fn safe_command(ctx: &Context, py: &str, mark: &str, s: &SafeStart) -> Result<tokio::process::Command, String> {
+    fn safe_command(ctx: &Context, py: &str, mark: &str, s: &SafeStart) -> Result<Started, String> {
         // The sandbox first: where there is none, the refusal says so, whatever else is missing.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let (kind, sized) = safe_sandbox().map_err(|why| no_sandbox(&why))?;
@@ -1261,10 +1267,10 @@ impl Kernel {
         #[cfg(unix)]
         cmd.process_group(0);
         ca_tools::ordinary(cmd.as_std_mut());
-        Ok(cmd)
+        Ok((cmd, args))
     }
 
-    fn spawned(mut child: Child, mark: String, python: String) -> Result<Kernel, String> {
+    fn spawned(mut child: Child, args: Vec<String>, mark: String, python: String) -> Result<Kernel, String> {
         let stdin = child.stdin.take().ok_or("the interpreter has no stdin")?;
         let stdout = BufReader::new(child.stdout.take().ok_or("the interpreter has no stdout")?);
         let stderr = child.stderr.take();
@@ -1274,6 +1280,7 @@ impl Kernel {
             stdin,
             stdout,
             stderr,
+            args,
             mark,
             python,
             whole: Arc::new(Mutex::new(whole)),
@@ -1289,10 +1296,11 @@ impl Kernel {
     pub fn start(ctx: &Context) -> Result<Kernel, String> {
         let py = python(ctx.workspace.root());
         let mark = new_mark();
-        let child = Self::command(ctx, &py, &mark)
+        let (mut cmd, args) = Self::command(ctx, &py, &mark);
+        let child = cmd
             .spawn()
             .map_err(|e| format!("Could not start {py} ({e}): install Python 3, or make the project's .venv."))?;
-        Self::spawned(child, mark, py)
+        Self::spawned(child, args, mark, py)
     }
 
     /// Starts a safe interpreter in its scratch folder (see [`Kernel::safe_command`]).
@@ -1312,10 +1320,11 @@ impl Kernel {
         }
         #[cfg(windows)]
         let job = ca_pty::contain::Job::new(s.limits).map_err(|e| format!("Could not make a Job Object ({e})."))?;
-        let child = Self::safe_command(ctx, &py, &mark, s)?
+        let (mut cmd, args) = Self::safe_command(ctx, &py, &mark, s)?;
+        let child = cmd
             .spawn()
             .map_err(|e| format!("Could not start {py} ({e}): install Python 3, or make the project's .venv."))?;
-        let mut k = Self::spawned(child, mark, py)?;
+        let mut k = Self::spawned(child, args, mark, py)?;
         // Its own messages are small: it calls no tools.
         k.message_most = LINE_MOST;
         // In its job before it is given a program: until then the runner only reads, and starts nothing.
@@ -1370,7 +1379,13 @@ impl Kernel {
         Some(code)
     }
 
-    /// What a safe interpreter's sandbox or Python said before it ended (why it did not start), cut short.
+    /// Whether it never ran, by all it `said`: its sandbox could not be made for a socket that went just then
+    /// ([`never_ran`](ca_tools::sandbox::never_ran)). How it ended is not asked: it was stopped once it said no more.
+    fn never_ran(&self, said: &str) -> bool {
+        ca_tools::sandbox::never_ran(&self.args, Some(1), said)
+    }
+
+    /// What its sandbox or Python said before it ended (why it did not start), cut short.
     async fn said(&mut self) -> String {
         let Some(e) = self.stderr.as_mut() else { return String::new() };
         let mut bytes = Vec::new();
@@ -2012,6 +2027,20 @@ impl Agent {
         self.tools.iter().chain(self.deferred.iter()).filter(|t| callable(t.as_ref())).cloned().collect()
     }
 
+    /// An interpreter anew: a safe one where a scratch folder is given.
+    fn new_kernel(&self, scratch: Option<&Path>, limits: &Limits) -> Result<Kernel, String> {
+        let Some(scratch) = scratch else { return Kernel::start(&self.ctx) };
+        let safe = SafeStart {
+            scratch,
+            most: self.safe_code.most,
+            limits,
+            home: self.safe_code.home.as_deref(),
+            own: &self.safe_code.own,
+            runtime_dir: self.safe_code.runtime_dir.as_deref(),
+        };
+        Kernel::start_safe(&self.ctx, &safe)
+    }
+
     /// Runs a `run_code` call (allowed already): its program in the chat's interpreter, each tool it calls checked
     /// as a direct call is.
     pub(crate) async fn run_code(&mut self, call_id: &str, args: &Value, events: &mut dyn Events) -> Output {
@@ -2077,20 +2106,11 @@ impl Agent {
                 );
             }
         }
-        let started = match (kernel, &scratch) {
-            (Some(k), _) => Ok(k),
-            (None, Some(dir)) => Kernel::start_safe(
-                &self.ctx,
-                &SafeStart {
-                    scratch: dir,
-                    most,
-                    limits: &limits,
-                    home: self.safe_code.home.as_deref(),
-                    own: &self.safe_code.own,
-                    runtime_dir: self.safe_code.runtime_dir.as_deref(),
-                },
-            ),
-            (None, None) => Kernel::start(&self.ctx),
+        // A new one is started once more where it never ran.
+        let mut once_more = kernel.is_none();
+        let started = match kernel {
+            Some(k) => Ok(k),
+            None => self.new_kernel(scratch.as_deref(), &limits),
         };
         let mut kernel = match started {
             Ok(k) => k,
@@ -2098,8 +2118,15 @@ impl Agent {
         };
         // A safe run calls no tools: none are listed to it, and a call it makes anyway is refused.
         let tools = if safe { vec![] } else { self.code_tools() };
-        if let Err(e) = kernel.begin(code, &listing(&tools)).await {
-            return Output::error(format!("{} did not take the program ({e}).", kernel.python()));
+        while let Err(e) = kernel.begin(code, &listing(&tools)).await {
+            let said = if once_more { kernel.said().await } else { String::new() };
+            if !std::mem::take(&mut once_more) || !kernel.never_ran(&said) {
+                return Output::error(format!("{} did not take the program ({e}).", kernel.python()));
+            }
+            kernel = match self.new_kernel(scratch.as_deref(), &limits) {
+                Ok(k) => k,
+                Err(e) => return Output::error(e),
+            };
         }
         let secs = args["timeout_seconds"].as_u64().unwrap_or(120).clamp(1, 600);
         let mut until = Instant::now() + Duration::from_secs(secs);
@@ -2108,6 +2135,20 @@ impl Agent {
         let mut wrote = Vec::new();
         let mut ran = loop {
             match kernel.next(until, &mut out).await {
+                Step::Done(r)
+                    if once_more && r.ended && !r.timed_out && calls.is_empty() && kernel.never_ran(&r.output) =>
+                {
+                    once_more = false;
+                    kernel = match self.new_kernel(scratch.as_deref(), &limits) {
+                        Ok(k) => k,
+                        Err(e) => return Output::error(e),
+                    };
+                    if let Err(e) = kernel.begin(code, &listing(&tools)).await {
+                        return Output::error(format!("{} did not take the program ({e}).", kernel.python()));
+                    }
+                    until = Instant::now() + Duration::from_secs(secs);
+                    out = Bounded::new(MOST_CHARS).hiding(self.ctx.secrets.on());
+                }
                 Step::Done(r) => break r,
                 Step::TooLong => {
                     let why = if safe {
@@ -2522,7 +2563,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp");
         let ws = ca_workspace::Workspace::open(dir.path(), &[]).expect("workspace");
         let ctx = Context::new(Arc::new(ws), None, Duration::from_secs(30));
-        let cmd = Kernel::command(&ctx, "python3", "mark");
+        let (cmd, _) = Kernel::command(&ctx, "python3", "mark");
         let removed: Vec<String> = cmd
             .as_std()
             .get_envs()
@@ -2571,6 +2612,31 @@ mod tests {
         let mut out = Bounded::new(1000);
         let Step::Done(r) = k.next(until, &mut out).await else { panic!("a call") };
         assert!(!r.ok && r.output.contains("ZeroDivisionError") && !r.output.contains("RUNNER"), "{}", r.output);
+    }
+
+    /// An interpreter whose sandbox could not be made for a socket that went just then never ran: the call's program is
+    /// run in one started once more, and is told nothing of it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_interpreter_whose_sandbox_could_not_be_made_is_started_once_more() {
+        if !have_python() {
+            return;
+        }
+        use ca_tools::sandbox::fake::{sandbox_that_fails_once, starts};
+        struct Quiet;
+        impl Events for Quiet {}
+        let (_s, mut a, _d, _seen) = crate::turn::tests::agent(vec![], crate::policy::Mode::Yolo).await;
+        let d = tempfile::tempdir().expect("temp");
+        a.ctx.sandbox = Some(Arc::new(sandbox_that_fails_once(d.path())));
+        let args = json!({"code": "print('ran')", "safe": false});
+        let o = a.run_code("c1", &args, &mut Quiet).await;
+        assert!(o.text.starts_with("ran\n") && !o.is_error, "{}", o.text);
+        assert_eq!(starts(d.path()), 2);
+        // One that ends by itself ran, and is not run again.
+        let args = json!({"code": "import os\nprint('ran', flush=True)\nos._exit(1)", "safe": false});
+        let o = a.run_code("c2", &args, &mut Quiet).await;
+        assert!(o.text.starts_with("ran\n"), "{}", o.text);
+        assert_eq!(starts(d.path()), 2, "the kept interpreter");
     }
 
     /// The interpreter, kept for later calls, and what it runs cannot gain root: a sudo its program starts runs with

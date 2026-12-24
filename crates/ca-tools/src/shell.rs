@@ -203,10 +203,30 @@ impl RunShell {
         }
         let (shell, mut flags) = shell_for(ctx.shell.as_deref());
         flags.push(command.clone());
-        let (program, args) = ctx.command(&shell, &flags);
+        as_commands_run(|| ctx.command(&shell, &flags), &shell, &command, limit, ctx).await
+    }
+}
+
+/// What `made` gives (a program and its arguments, as [`Context::command`] makes them) run to its end as [`finish`] does.
+/// Where its sandbox could not be made for a socket that went just then, the command never ran: it is made ready and
+/// started once more.
+pub(crate) async fn as_commands_run(
+    made: impl Fn() -> (String, Vec<String>),
+    shell: &str,
+    command: &str,
+    limit: Duration,
+    ctx: &Context,
+) -> Output {
+    let start = || {
+        let (program, args) = made();
         let mut cmd = tokio::process::Command::new(&program);
         cmd.args(&args);
-        finish(cmd, &shell, &command, limit, ctx, None).await
+        (cmd, args)
+    };
+    let (cmd, args) = start();
+    match to_its_end(cmd, &args, shell, command, limit, ctx, None).await {
+        Some(o) => o,
+        None => finish(start().0, shell, command, limit, ctx, None).await,
     }
 }
 
@@ -215,13 +235,27 @@ impl RunShell {
 /// as the model reads it. `feed`, when given, is written to its stdin, which is then closed (else it reads nothing),
 /// and taken out of its output wherever it appears.
 pub(crate) async fn finish(
-    mut cmd: tokio::process::Command,
+    cmd: tokio::process::Command,
     shell: &str,
     command: &str,
     limit: Duration,
     ctx: &Context,
     feed: Option<&[u8]>,
 ) -> Output {
+    let ended = to_its_end(cmd, &[], shell, command, limit, ctx, feed).await;
+    ended.unwrap_or_else(|| Output::error(format!("{shell} could not start.")))
+}
+
+/// [`finish`]; `None` where the command never ran, by its sandbox's arguments (`sandboxed`; none are asked about).
+async fn to_its_end(
+    mut cmd: tokio::process::Command,
+    sandboxed: &[String],
+    shell: &str,
+    command: &str,
+    limit: Duration,
+    ctx: &Context,
+    feed: Option<&[u8]>,
+) -> Option<Output> {
     {
         cmd.current_dir(ctx.workspace.cwd())
             .stdin(if feed.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -242,7 +276,7 @@ pub(crate) async fn finish(
         }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(e) => return Output::error(format!("{shell} could not start: {e}")),
+            Err(e) => return Some(Output::error(format!("{shell} could not start: {e}"))),
         };
         let group = Group(child.id());
         if let (Some(bytes), Some(mut stdin)) = (feed, child.stdin.take()) {
@@ -314,9 +348,12 @@ pub(crate) async fn finish(
             );
             let mut o = Output::error(format!("{head}\n{shown}"));
             o.whole = whole(&head);
-            return o;
+            return Some(o);
         }
         let code = status.and_then(|s| s.code());
+        if crate::sandbox::never_ran(sandboxed, code, text) {
+            return None;
+        }
         let head = exit_head(code);
         let mut body = if shown.is_empty() { "(no output)".to_string() } else { shown };
         // sudo hidden in an ordinary command (a script, a variable) refused for no_new_privs: what to do instead.
@@ -329,7 +366,7 @@ pub(crate) async fn finish(
         let o = format!("{head}\n{body}");
         let mut o = if code == Some(0) { Output::ok(o) } else { Output::error(o) };
         o.whole = whole(&head);
-        o
+        Some(o)
     }
 }
 
@@ -362,11 +399,15 @@ async fn start_job(command: &str, background: bool, ctx: &Context) -> Output {
     };
     let (shell, mut flags) = shell_for(ctx.shell.as_deref());
     flags.push(command.to_string());
-    let (program, args) = ctx.command(&shell, &flags);
+    let named = shell.clone();
     jobs.hide_with(&ctx.secrets);
-    let id = match jobs.start(command, &program, &args, ctx.workspace.cwd(), HIDDEN_VARS, background, &ctx.owner) {
+    let made = {
+        let ctx = ctx.clone();
+        move || ctx.command(&shell, &flags)
+    };
+    let id = match jobs.start_made(command, made, ctx.workspace.cwd(), HIDDEN_VARS, background, &ctx.owner) {
         Ok(id) => id,
-        Err(e) => return Output::error(format!("{shell} could not start: {e}")),
+        Err(e) => return Output::error(format!("{named} could not start: {e}")),
     };
     if background {
         // Its first output: where it listens, or why it failed.
@@ -531,6 +572,39 @@ fn an_output_is_kept_by_its_start_and_its_end_within_bounds() {
 mod tests {
     use super::*;
     use crate::testing::context;
+
+    /// For a socket that went just then no command fails, nor a job; and the next start is the last.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_command_whose_sandbox_could_not_be_made_is_started_once_more() {
+        use crate::sandbox::fake::{sandbox_that_fails_once, starts};
+        use std::sync::Arc;
+        let (_d, mut ctx) = context();
+        ctx.jobs = Some(Arc::default());
+        for args in [json!({"command": "echo ran"}), json!({"command": "echo ran", "no_time_limit": true})] {
+            let d = tempfile::tempdir().expect("temp");
+            ctx.sandbox = Some(Arc::new(sandbox_that_fails_once(d.path())));
+            let mut ended = ctx.jobs.as_ref().expect("jobs").listen();
+            let o = RunShell.run(args.clone(), &ctx).await;
+            if args["no_time_limit"] == true {
+                let e = tokio::time::timeout(Duration::from_secs(60), ended.recv()).await.expect("in time");
+                let e = e.expect("told");
+                assert_eq!((e.exit, e.tail.as_str()), (Some(0), "ran\n"));
+                let book = ctx.jobs.as_ref().expect("jobs");
+                assert_eq!(book.list().len(), 1, "one job, whatever its starts");
+            } else {
+                assert_eq!(o.text, "Exit code 0\nran");
+            }
+            assert_eq!(starts(d.path()), 2, "{args}");
+        }
+        // One that ran and failed is not run again.
+        let d = tempfile::tempdir().expect("temp");
+        ctx.sandbox = Some(Arc::new(sandbox_that_fails_once(d.path())));
+        std::fs::remove_file(d.path().join("gone.sock")).expect("gone before");
+        let o = RunShell.run(json!({"command": "echo 'bwrap: no' >&2; exit 1"}), &ctx).await;
+        assert!(o.text.starts_with("Exit code 1"), "{}", o.text);
+        assert_eq!(starts(d.path()), 1);
+    }
 
     #[tokio::test]
     async fn a_long_output_keeps_its_end_and_goes_aside_whole_while_the_model_reads_part() {

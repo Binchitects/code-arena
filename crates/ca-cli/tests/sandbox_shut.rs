@@ -12,7 +12,7 @@ use std::process::{Command, Output};
 use std::sync::{Mutex, MutexGuard};
 
 use ca_tools::hosts::found_no_network;
-use ca_tools::sandbox::{Sandbox, find};
+use ca_tools::sandbox::{Sandbox, find, output_of};
 
 /// One test of this file at a time: a sandbox covers every socket it finds by its path, one of another test's too, and
 /// cannot be made when that one goes just then.
@@ -47,8 +47,14 @@ fn folder() -> (tempfile::TempDir, PathBuf) {
 
 fn run(s: &Sandbox, work: &Path, program: &str, args: &[&str]) -> Output {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let (program, args) = s.wrap(program, &args, work);
-    Command::new(program).args(args).output().expect("runs")
+    let made = || {
+        let (program, args) = s.wrap(program, &args, work);
+        let mut c = Command::new(program);
+        c.args(args);
+        c
+    };
+    // A socket of this computer's may go just then.
+    output_of(made).expect("runs")
 }
 
 fn said(o: &Output) -> String {

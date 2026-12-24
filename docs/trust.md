@@ -228,6 +228,14 @@ What it does not cover:
 **On macOS** the profile denies the network and leaves Unix sockets open, so a service that listens on one can be
 reached. It has not been tried against attacks. **On Windows** there is no sandbox.
 
+## When a sandbox cannot be made
+
+A socket is covered by its path. One whose server ends in the moment between the look and the start leaves nothing to
+cover, and bubblewrap makes no sandbox: the command never ran. It is then started once more, with the sockets looked
+for anew and nothing left out. That holds for commands, jobs, `run_code`, formatters, language servers, the profiler and
+`debug_test`. Another coding agent used as an app says that it ended, and is started by the next try. Where the socket lay in a
+folder commands may write, bubblewrap makes an empty file in its place instead, which stays when the command has ended.
+
 ## Text from outside
 
 What a web page, a browser page or someone else's server says was written by strangers, and may be written for the

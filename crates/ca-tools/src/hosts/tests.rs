@@ -230,6 +230,16 @@ fn a_command_that_found_no_network_is_known_by_its_words() {
     }
 }
 
+/// A session is not refused its list for a socket that went while its sandbox was tried.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sandbox_tried_out_as_a_socket_went_is_tried_once_more() {
+    use crate::sandbox::fake::{sandbox_that_fails_once, starts};
+    let d = tempfile::tempdir().expect("temp");
+    let s = sandbox_that_fails_once(d.path());
+    assert_eq!((Hosts::try_out(&s), starts(d.path())), (Ok(()), 2));
+}
+
 /// The folder of a program that was killed is taken away by the next, one in use is not.
 #[cfg(target_os = "linux")]
 #[test]

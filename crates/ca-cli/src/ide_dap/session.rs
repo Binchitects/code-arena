@@ -519,6 +519,11 @@ impl Session {
         child.as_mut().and_then(|c| matches!(c.try_wait(), Ok(None)).then(|| c.id()))
     }
 
+    /// The adapter's last words, where it ended before the session did.
+    pub fn last_words(&self) -> Option<String> {
+        self.relay().error.as_ref().and_then(|e| e.split_once(":\n")).map(|(_, said)| said.to_string())
+    }
+
     pub fn over(&self) -> bool {
         self.relay().over
     }
@@ -784,8 +789,12 @@ fn read(s: &Arc<Session>, side: Option<&Side>, reader: Box<dyn Read + Send>, sai
         drop(c);
         std::thread::sleep(Duration::from_millis(20));
     }
-    let said: Vec<String> = said.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
-    let t = s.relay().end(error, code, &said);
+    // Its last words are read beside this.
+    let words = || said.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect::<Vec<String>>();
+    while code == Some(1) && words().is_empty() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let t = s.relay().end(error, code, &words());
     s.said(t);
     s.kill();
     if let Some(c) = s.child.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
