@@ -83,6 +83,7 @@ tell('beside', lambda: unix(told['beside']))
 tell('abstract', lambda: unix('\0' + told['abstract']))
 tell('vsock', lambda: socket.socket(40, socket.SOCK_STREAM))
 tell('packet', lambda: socket.socket(17, socket.SOCK_RAW))
+tell('bluetooth', lambda: socket.socket(31, socket.SOCK_RAW, 1))
 tell('io_uring', lambda: syscall(told['io_uring_setup'], 1, ctypes.create_string_buffer(120)))
 tell('key', lambda: syscall(told['request_key'], b'dns_resolver', b'example.com', b'', -3))
 tell('descriptor', lambda: os.fstat(7))
@@ -118,10 +119,16 @@ fn a_shut_network_reaches_no_service_of_this_computer() {
     std::fs::write(work.join("told.json"), told.to_string()).expect("written");
     std::fs::write(work.join("tries.py"), TRIES).expect("written");
     let tries = |s: &Sandbox| {
-        let (program, args) = s.wrap("python3", &["tries.py".to_string()], &work);
         // Started by a shell that left a connection open in it.
         let left = format!("exec 7<>/dev/tcp/127.0.0.1/{}; exec \"$0\" \"$@\"", told["port"]);
-        said(&Command::new("bash").args(["-c", &left, &program]).args(args).output().expect("runs"))
+        let made = || {
+            let (program, args) = s.wrap("python3", &["tries.py".to_string()], &work);
+            let mut c = Command::new("bash");
+            c.args(["-c", &left, &program]).args(args);
+            c
+        };
+        // A socket of this computer's may go just then.
+        said(&output_of(made).expect("runs"))
     };
     let line = |text: &str, name: &str| {
         let l = text.lines().find(|l| l.split(' ').next() == Some(name));
@@ -133,14 +140,27 @@ fn a_shut_network_reaches_no_service_of_this_computer() {
     }
     assert!(shut.closed(), "{:?}", shut.describe());
     let text = tries(&shut);
-    let ways =
-        ["loopback", "outside", "mine", "beside", "abstract", "vsock", "packet", "io_uring", "key", "descriptor"];
+    let ways = [
+        "loopback",
+        "outside",
+        "mine",
+        "beside",
+        "abstract",
+        "vsock",
+        "packet",
+        "bluetooth",
+        "io_uring",
+        "key",
+        "descriptor",
+    ];
     for n in ways {
         assert!(line(&text, n).starts_with(&format!("{n} no ")), "{n}: {text}");
     }
     // By the filter, and not for a kernel that has none of it.
     let (no_call, no_kind) = (nix::libc::ENOSYS, nix::libc::EAFNOSUPPORT);
-    for (n, why) in [("vsock", no_kind), ("packet", no_kind), ("io_uring", no_call), ("key", no_call)] {
+    for (n, why) in
+        [("vsock", no_kind), ("packet", no_kind), ("bluetooth", no_kind), ("io_uring", no_call), ("key", no_call)]
+    {
         assert_eq!(line(&text, n).split(' ').nth(2), Some(why.to_string().as_str()), "{n}: {text}");
     }
     assert_eq!(line(&text, "seccomp"), "seccomp ['2']", "every process of the sandbox is under the filter: {text}");
@@ -250,4 +270,105 @@ for p in sys.argv[1:]:
         assert_eq!(said(&o).split_whitespace().collect::<Vec<_>>(), right, "network {network}: {}", said(&o));
     }
     drop(listen);
+}
+
+fn sse(delta: serde_json::Value, finish: &str) -> wiremock::ResponseTemplate {
+    let event = serde_json::json!({"choices": [{"delta": delta, "finish_reason": finish}]});
+    wiremock::ResponseTemplate::new(200)
+        .insert_header("content-type", "text/event-stream")
+        .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+}
+
+/// One `-p` run of this program in `work`, whose stand-in model runs `command` `times` times, with the person's
+/// settings and more variables: the run, and what each command gave the model.
+async fn asks(
+    command: &str,
+    times: u64,
+    settings: serde_json::Value,
+    variables: &[(&str, String)],
+    work: &Path,
+) -> (Output, Vec<String>) {
+    use wiremock::matchers::path;
+    let gateway = wiremock::MockServer::start().await;
+    let arguments = serde_json::json!({"command": command}).to_string();
+    let call = serde_json::json!({"index": 0, "id": "c1", "function": {"name": "run_shell", "arguments": arguments}});
+    wiremock::Mock::given(path("/v1/chat/completions"))
+        .respond_with(sse(serde_json::json!({"tool_calls": [call]}), "tool_calls"))
+        .up_to_n_times(times)
+        .mount(&gateway)
+        .await;
+    wiremock::Mock::given(path("/v1/chat/completions"))
+        .respond_with(sse(serde_json::json!({"content": "done"}), "stop"))
+        .mount(&gateway)
+        .await;
+    let (_h, home) = folder();
+    std::fs::create_dir_all(home.join("config")).expect("config");
+    std::fs::write(home.join("config/settings.json"), settings.to_string()).expect("settings");
+    // A repository of its own: the project's settings are read at the top of one.
+    std::fs::create_dir_all(work.join(".git")).expect("made");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
+    c.env("CODE_ARENA_HOME", &home).env("NO_COLOR", "1").env("NO_PROXY", "127.0.0.1,localhost");
+    for v in ["ARENA_MCP_URL", "CODE_ARENA_MODE", "CODE_ARENA_SANDBOX_HIDE", "DOCKER_HOST", "CONTAINER_HOST"] {
+        c.env_remove(v);
+    }
+    c.envs(variables.iter().map(|(n, v)| (n, v)));
+    let out = c
+        .args(["-p", "look", "--mode", "yolo", "-C"])
+        .arg(work)
+        .env("ARENA_URL", "https://arena.example")
+        .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_PROJECT", "p-test")
+        .env("ARENA_GATEWAY_URL", gateway.uri())
+        .env("ARENA_MODEL", "m")
+        .output()
+        .expect("runs");
+    let seen = gateway.received_requests().await.expect("requests");
+    let results = seen.last().and_then(|r| {
+        let body: serde_json::Value = serde_json::from_slice(&r.body).ok()?;
+        let all = body["messages"].as_array()?;
+        let results = all.iter().filter(|m| m["role"] == "tool");
+        Some(results.filter_map(|m| m["content"].as_str().map(str::to_string)).collect())
+    });
+    (out, results.unwrap_or_default())
+}
+
+/// Each socket named tried from its own folder, a word each: `got` or `no`.
+const CONNECTS: &str = r#"python3 -c "
+import os, socket, sys
+for p in sys.argv[1:]:
+    os.chdir(os.path.dirname(p))
+    try:
+        socket.socket(socket.AF_UNIX).connect(os.path.basename(p))
+        print('got')
+    except OSError:
+        print('no')
+" "#;
+
+/// The program itself, with a stand-in for the model: the socket that `DOCKER_HOST` or `CONTAINER_HOST` names is out
+/// of its commands' reach whatever its name, with the network left on; with the network shut so is every other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_keeps_its_commands_from_the_engine_its_variables_name_and_with_the_network_shut_from_every_socket() {
+    let _one = alone();
+    let (_d, base) = folder();
+    let work = base.join("work");
+    if sandbox(true, &work).is_none() {
+        return;
+    }
+    for f in ["work", "beside"] {
+        std::fs::create_dir_all(base.join(f)).expect("made");
+    }
+    let names = ["beside/api", "beside/other", "beside/db.sock", "work/app.sock"];
+    let _listen: Vec<UnixListener> = names.iter().map(|p| UnixListener::bind(base.join(p)).expect("bound")).collect();
+    let paths: Vec<String> = names.iter().map(|p| base.join(p).display().to_string()).collect();
+    let command = format!("{CONNECTS} {}", paths.join(" "));
+    let on = serde_json::json!({"mcp.context7": false, "tools.sandbox": "on"});
+    let named = [("DOCKER_HOST", format!("unix://{}", paths[0])), ("CONTAINER_HOST", format!("unix://{}", paths[1]))];
+    let words = |r: &[String]| r.first().map(|r| r.split_whitespace().skip(3).map(str::to_string).collect::<Vec<_>>());
+    let (o, got) = asks(&command, 1, on.clone(), &[], &work).await;
+    assert_eq!(words(&got).unwrap_or_default(), ["got"; 4], "none is named: {} {got:?}", said(&o));
+    let (o, got) = asks(&command, 1, on, &named, &work).await;
+    assert_eq!(words(&got).unwrap_or_default(), ["no", "no", "got", "got"], "{} {got:?}", said(&o));
+    let shut = serde_json::json!({"mcp.context7": false, "tools.sandbox": "on", "tools.sandboxNetwork": false});
+    let (o, got) = asks(&command, 1, shut, &[], &work).await;
+    assert_eq!(words(&got).unwrap_or_default(), ["no"; 4], "{} {got:?}", said(&o));
 }
