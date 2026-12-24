@@ -286,7 +286,7 @@ fn line(ui: Ui, send: Send, path: &str, l: DiffLine, how: Shown) -> impl IntoVie
         label(move || mark).style(|s| s.width(14.0).flex_shrink(0.0_f32).selectable(false)),
         label(move || text.clone()).style(move |s| {
             let s = s.min_width(0.0).flex_shrink(1.0_f32);
-            if how.whole { s.text_overflow(TextOverflow::Wrap).line_height(1.5) } else { s.text_ellipsis() }
+            if how.whole { s.text_overflow(TextOverflow::Wrap) } else { s.text_ellipsis() }
         }),
     ))
     .style(move |s| {
@@ -297,7 +297,7 @@ fn line(ui: Ui, send: Send, path: &str, l: DiffLine, how: Shown) -> impl IntoVie
             _ => floem::peniko::Color::TRANSPARENT,
         };
         let s = s.width_full().min_width(0.0).background(bg).color(c.editor_fg);
-        if how.whole { s.min_height(18.0).items_start() } else { s.height(18.0).items_center() }
+        if how.whole { s.min_height(18.0).line_height(1.5).items_start() } else { s.height(18.0).items_center() }
     })
 }
 
