@@ -44,6 +44,11 @@ is the other end's lines; its end is `quit`. Nothing is said after `bye`.
    characters removed and cut to 80 characters.
 5. `{"type":"quit"}` ends the session: the driver says `bye` and exits.
 
+A driver for a window on another computer (no `--client`) may go on when its input ends, for that window to take up
+again: its hello has `"holds":true`, and it does so only if the window's hello has it too. The lines this adds
+(`attach` in the window's hello, `remote_session` as the driver's first line after it) are described in
+`crates/ca-cli/src/remote_hold.rs`. An editor's client is never told `holds`, and the end of its input ends the session.
+
 `--folders` (with `--stdio`): no session; only `folders{path,files,key}` and `recent_folders{key}` are answered.
 
 ## `can`

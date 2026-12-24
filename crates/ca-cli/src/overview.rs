@@ -33,6 +33,8 @@ pub mod face {
     pub const WINDOW: &str = "window";
     /// The native window on another computer, over ssh.
     pub const REMOTE: &str = "remote window";
+    /// A session of one that goes on by itself, its window's connection dropped (`remote_hold`).
+    pub const HELD: &str = "held window";
     pub const BROWSER: &str = "browser";
     /// A task another agent gave (`code-arena mcp serve`).
     pub const SERVED: &str = "served task";
@@ -43,7 +45,7 @@ pub mod face {
 /// Whether the face of this process may be shown the sessions of every folder: the person's own window. A page and an
 /// editor are shown their folder's, as before.
 pub fn sees_all() -> bool {
-    matches!(live::face().as_str(), face::WINDOW | face::REMOTE)
+    matches!(live::face().as_str(), face::WINDOW | face::REMOTE | face::HELD)
 }
 
 /// How a session stands.

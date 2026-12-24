@@ -119,6 +119,7 @@ mod pull_review;
 mod push;
 mod remote;
 mod remote_face;
+mod remote_hold;
 // The window's side of a host is the native window's.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 mod remote_window;

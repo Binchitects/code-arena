@@ -326,6 +326,26 @@ async fn sign_out(ctx: &mut Ctx<'_>) {
     tell_account(ctx.drv.out.clone(), ctx.app.connection.url.clone(), ctx.drv.arena.clone());
 }
 
+/// The session taken up again with the Arena key its window's new link brought, or with the host's own login once the
+/// window forwards none any more (`remote_hold`). Between turns: a turn at work ends with the key it began with.
+#[cfg(unix)]
+pub(crate) async fn key_changed(ctx: &mut Ctx<'_>) {
+    match Connection::load(&ctx.app.paths.credentials_file(), ctx.app.settings.env()) {
+        Ok(mut c) => {
+            crate::remote_face::forwarded_key(&mut c);
+            ctx.app.connection = c;
+        }
+        // The key before is not this session's to use any more, whatever the host's own login is.
+        Err(e) => {
+            ctx.sh.say(&format!("The host's own login could not be read: {e}"));
+            ctx.app.connection.api_key = None;
+            ctx.app.connection.account = None;
+        }
+    }
+    taken_up_again(ctx).await;
+    tell_account(ctx.drv.out.clone(), ctx.app.connection.url.clone(), ctx.drv.arena.clone());
+}
+
 /// The session taken up again with the connection as it is now: the same one, or a new one when it was never
 /// kept (nothing was said in it yet); the gateway's models asked again; the faces told the whole of it.
 async fn taken_up_again(ctx: &mut Ctx<'_>) {

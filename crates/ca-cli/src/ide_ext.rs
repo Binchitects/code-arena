@@ -803,6 +803,7 @@ macro_rules! listed {
             ide_trust,
             ide_update,
             ide_vm,
+            remote_hold,
             $($probe,)?
         );
     };
