@@ -112,14 +112,15 @@ pub fn changes<'a>(q: &Question<'a>, ws: Option<&Workspace>) -> Option<Vec<Chang
     }
 }
 
-/// The line before the first one a place names, and whether it is only a place to put text after.
+/// The line before the first one a place names, and whether lines there are replaced (false: text is put after it). In
+/// their order, what is put before a line comes before what replaces it, as an edit is made.
 fn before_at(at: &str) -> Option<(usize, bool)> {
     let (first, insert) = match at.strip_suffix('+') {
         Some(n) => (n, true),
         None => (at.split('-').next()?, false),
     };
     let n: usize = first.trim().parse().ok()?;
-    Some((if insert { n } else { n.checked_sub(1)? }, insert))
+    Some((if insert { n } else { n.checked_sub(1)? }, !insert))
 }
 
 /// The changes as the window and the page are told of them: each a diff as `tool_end` carries one, with `at`, `note`
@@ -132,22 +133,25 @@ pub fn told(q: &Question<'_>, ws: Option<&Workspace>) -> Option<Value> {
     // By how many lines each change moves those after it.
     let moves =
         |c: &Change<'_>| c.new.lines().count() as isize - c.old.as_deref().unwrap_or_default().lines().count() as isize;
+    // One named by its text alone is nobody knows where: where it changes how many lines there are, the numbers after are
+    // not known.
+    let counted = all.iter().zip(&places).all(|(c, p)| p.is_some() || moves(c) == 0);
     let mut left = MOST_CHANGED;
     let told = all.iter().enumerate().map(|(i, c)| {
         let numbers = match (c.at, places[i]) {
-            (Some(_), Some((before, _))) => {
+            (Some(_), Some(place @ (before, _))) => {
                 let moved: isize = all
                     .iter()
                     .zip(&places)
                     .enumerate()
-                    .filter(|(j, (_, p))| p.is_some_and(|(b, _)| (b, *j) < (before, i)))
+                    .filter(|(j, (_, p))| p.is_some_and(|p| (p, *j) < (place, i)))
                     .map(|(_, (o, _))| moves(o))
                     .sum();
-                Some((before, before.saturating_add_signed(moved)))
+                (Some(before), counted.then(|| before.saturating_add_signed(moved)))
             }
             // A file written whole is compared from its first line.
-            _ if q.tool == "write_file" && c.apart != Some(Apart::Appended) => Some((0, 0)),
-            _ => None,
+            _ if q.tool == "write_file" && c.apart != Some(Apart::Appended) => (Some(0), Some(0)),
+            _ => (None, None),
         };
         let created = c.apart.is_none() && c.at.is_none() && c.old.as_deref().is_none_or(str::is_empty);
         let old = if q.tool == "write_file" { c.old.as_deref().or(c.apart.map(|_| "")) } else { c.old.as_deref() };
@@ -225,6 +229,32 @@ pub(crate) mod tests {
         assert_eq!(lines(&v[1]), [row("+", 0, 11, "nine")]);
         assert_eq!(lines(&v[2]), [row("-", 12, 0, "gone")]);
         assert_eq!((v[1]["created"].as_bool(), v[1]["path"].as_str()), (Some(false), Some("a.rs")));
+    }
+
+    #[test]
+    fn a_line_has_the_number_it_will_have_and_none_where_that_is_not_known() {
+        // What is put after line 11 goes before what replaces line 12, whichever is said first.
+        let args = json!({"path": "a", "edits": [
+            {"at": "12", "old_string": "old\n", "new_string": "new\nmore\n"},
+            {"at": "11+", "old_string": "", "new_string": "put\n"},
+        ]});
+        let v = told(&about("edit_file", &args), None).expect("a change");
+        assert_eq!(lines(&v[1]), [row("+", 0, 12, "put")]);
+        assert_eq!(lines(&v[0]), [row("-", 12, 0, "old"), row("+", 0, 13, "new"), row("+", 0, 14, "more")]);
+        // An edit by its text beside them, which may be before or after them and adds a line.
+        let args = json!({"path": "a", "edits": [
+            {"old_string": "x", "new_string": "x\ny"},
+            {"at": "12", "old_string": "old\n", "new_string": "new\n"},
+        ]});
+        let v = told(&about("edit_file", &args), None).expect("a change");
+        assert_eq!(lines(&v[1]), [row("-", 12, 0, "old"), row("+", 0, 0, "new")]);
+        // One that adds none moves nothing.
+        let args = json!({"path": "a", "edits": [
+            {"old_string": "x", "new_string": "y"},
+            {"at": "12", "old_string": "old\n", "new_string": "new\n"},
+        ]});
+        let v = told(&about("edit_file", &args), None).expect("a change");
+        assert_eq!(lines(&v[1])[1], row("+", 0, 12, "new"));
     }
 
     #[test]

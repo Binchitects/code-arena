@@ -210,7 +210,7 @@ pub fn add_kept(
 /// the new text, 0 when it is not in that one), and how many changed lines more are not listed.
 pub fn edit_diff(path: &str, before: Option<&str>, after: &str) -> Value {
     let until = Instant::now() + DEADLINE;
-    let how = Listing { most: MOST_CHANGED, until, numbers: Some((0, 0)), longest: usize::MAX };
+    let how = Listing { most: MOST_CHANGED, until, numbers: (Some(0), Some(0)), longest: usize::MAX };
     listed_diff(path, before, after, how)
 }
 
@@ -221,9 +221,9 @@ pub struct Listing {
     pub most: usize,
     /// Past it the comparison settles for a coarser diff.
     pub until: Instant,
-    /// The lines before the first of the old and of the new text, where they are part of a file. None: nobody knows,
-    /// every number is 0, and lines left out are a row of op '…'.
-    pub numbers: Option<(usize, usize)>,
+    /// The lines before the first of the old and of the new text, where they are part of a file. None: nobody knows, and
+    /// its numbers are 0; with neither known, lines left out are a row of op '…'.
+    pub numbers: (Option<usize>, Option<usize>),
     /// The most characters of a line; a longer one ends in how many more it has.
     pub longest: usize,
 }
@@ -235,7 +235,7 @@ pub fn listed_diff(path: &str, before: Option<&str>, after: &str, how: Listing) 
     let (mut added, mut removed, mut listed, mut more) = (0usize, 0usize, 0usize, 0usize);
     let mut lines: Vec<Value> = Vec::new();
     for group in diff.grouped_ops(AROUND) {
-        if how.numbers.is_none() && !lines.is_empty() && listed < how.most {
+        if how.numbers == (None, None) && !lines.is_empty() && listed < how.most {
             lines.push(json!(["…", 0, 0, ""]));
         }
         for op in &group {
@@ -264,8 +264,8 @@ pub fn listed_diff(path: &str, before: Option<&str>, after: &str, how: Listing) 
                 let text = change.value().trim_end_matches(['\n', '\r']);
                 lines.push(json!([
                     op,
-                    number(change.old_index(), how.numbers.map(|n| n.0)),
-                    number(change.new_index(), how.numbers.map(|n| n.1)),
+                    number(change.old_index(), how.numbers.0),
+                    number(change.new_index(), how.numbers.1),
                     shortened(text, how.longest)
                 ]));
             }
