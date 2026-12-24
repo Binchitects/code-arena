@@ -16,8 +16,9 @@ tries give better work than one has not been measured here.
 ## What happens
 
 1. The tries are made one after another, not at once. None knows of the others.
-2. After each, the project's check runs in its worktree: the test command that Code Arena finds for the project, under
-   your permission rules and in the sandbox like any other command. Files the check itself makes are not part of the try.
+2. After each, the project's check runs in its worktree: your `verify.command`, or else the test command that Code Arena
+   finds for the project, under your permission rules and in the sandbox like any other command. Files the check itself
+   makes are not part of the try.
 3. It stops at the first try that passes. With `--all`, all of them are made.
 4. They are put in order: those that passed the check before those that did not; among equals, the one in which the
    reviewer found less; then the smaller change.

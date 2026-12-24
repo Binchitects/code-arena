@@ -66,6 +66,11 @@ pub fn what_to_run(ctx: &ca_tools::Context, files: &[PathBuf]) -> Checks {
     c
 }
 
+/// The project's check: `verify.command`, else the one its files call for.
+pub fn whole_check(ctx: &ca_tools::Context) -> Option<String> {
+    ctx.verify.clone().or_else(|| test_command(ctx.workspace.root()))
+}
+
 /// The commands that count as checks whatever they are: the plan's, and the person's own.
 pub fn own_commands(plan: &ca_tools::plan::Plan, own: Option<&str>) -> Vec<String> {
     let steps = plan.steps.iter().flat_map(|s| [&s.check, &s.reproduce]).flatten();

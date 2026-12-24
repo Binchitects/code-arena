@@ -343,7 +343,7 @@ pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
             code: UNFINISHED,
         });
     }
-    let Some(check) = ca_agent::verify::test_command(&root) else {
+    let Some(check) = ca_agent::verify::whole_check(&crew.ctx) else {
         return Ok(Ended { said: "Cannot tell: this project has no check that is known.".into(), code: UNFINISHED });
     };
     may_run(&crew, &check).await.map_err(|why| format!("The project's check `{check}` was not run: {why}."))?;

@@ -180,7 +180,7 @@ pub async fn run(
     let crew = &crew.clone().without_team();
     let root = crew.ctx.workspace.root().to_path_buf();
     // Asked before the first try, so that the person need not wait for one to answer.
-    let check = match crate::verify::test_command(&root) {
+    let check = match crate::verify::whole_check(&crew.ctx) {
         None => Err("this project has no check command that is known".to_string()),
         Some(c) => tokio::select! {
             biased;

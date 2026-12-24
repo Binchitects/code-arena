@@ -17,6 +17,17 @@ Sections used:
 
 ## Unreleased
 
+### :rocket: Epics and highlights
+
+- **A turn's work is checked for real.** Only a test, build, lint or type check that passed after the last change counts.
+  You are told which tests a change reaches, which changed lines no test runs, and which tests are flaky.
+- **Errors and renames from language servers outside the window.** The terminal, `-p` and editors over ACP start an
+  installed language server in a folder you trust, and the agent can rename a symbol in every file at once.
+- **Work tried in a copy of your folder:** several tries at one task with `/best`, dependencies upgraded one at a time with
+  `/upgrade`, and `/test-strength`, which says whether your tests would notice a mistake.
+
+None of this has been measured with a live model yet, so no gain in results is claimed.
+
 ### :sparkles: New features & Enhancements
 
 - **Plugins and skills from a catalogue.** Add a git repository or a folder with `code-arena plugin catalogue add`, with
@@ -72,8 +83,71 @@ Sections used:
 - `code-arena backup` takes the list of your catalogues with it. A restore on the same computer keeps note of the issues
   that started a run since the backup, so that none starts a second one.
 
+- **What counts as a check.** `ls`, a failing test, an exit code that is hidden (`cargo test | tail`) or a run that only
+  lists tests no longer count. The model is sent back once for a check that was not run and once for one that failed, and
+  you are told what still fails. The end of a turn names the tests a change reaches first, then the whole suite, for the
+  project nearest the changed file. The new setting `verify.command` replaces that command. See docs/checks.md.
+- **`code-arena tests`**: `--changed` for the tests your branch reaches, `--list`, and `--run ID`, each with `--json`.
+- **`code-arena coverage --changed`** and `/coverage`: which changed lines the tests do not run, with your project's own
+  coverage tool or from a report you give (LCOV, Cobertura XML, Go). `--min N` fails under a share. Nothing is installed.
+- **`code-arena flaky TEST`** and the agent's tool `flaky_test`: how often a test fails, each distinct message, and whether
+  it passes alone. `/pr watch` says when a failed check is a test known to be flaky.
+- **Proof of a fix.** A step of the plan can hold `reproduce`, a command that shows the fault. The plan and the end of the
+  turn say "failed before, passes now", or that it was never shown to fail.
+- New tool `restore_passing`: puts the files the agent wrote since a check last passed back as they were then. What you
+  changed is left, and what commands changed is not covered.
+- **Edits by line number**, off by default. With `tools.editFormat` on `lines`, a read ends with a short tag, and an edit
+  gives the tag, the lines and how the first of them begins, instead of the old text. Lines are followed through the
+  agent's own edits. After a change by someone else, an edit is made only where the lines are surely the same ones.
+  `tools.editFormatByModel` sets it by model. See docs/edits.md.
+- In the old text of an edit, a line with only `…` stands for lines left out: at most 200, and only lines the model was shown.
+- The terminal's question before an edit shows the lines it changes.
+- `edit_file` forgives typographic quotes, dashes and no-break spaces, and a `\n` written out for a line break, where
+  exactly one place fits. The result says so.
+- **After an edit the agent is told only the errors that are new**, with a count of the older ones, and up to five lines of
+  new errors in other files that use what it changed. Where no language server answers, a parser checks the file: Go
+  (gofmt), Rust (rustfmt) and TypeScript (the project's own package, in a trusted folder) join JSON, Python and JavaScript.
+- **Language servers in the terminal's chat, `-p` and editors over ACP**: installed ones only, in a trusted folder, at most
+  two, in the sandbox and without the network. `tools.languageServers` turns them off. A folder is trusted in the window;
+  the terminal has no command for it yet. See docs/code-questions.md.
+- **New tool `code_change`**: renames a symbol in every file, moves a file with its imports, or applies a language server's
+  quick fix. One question names every file, all files are written or none, and lines that still have the old name are listed.
+- New tool `debug_test`, off by default (`tools.debugger`): a helper answers a question about a Python program or a built one
+  with debugpy or gdb. It costs more tokens and is not tested on local models. See docs/agent-debugger.md.
+- `code-arena doctor` names the language servers and debuggers it finds.
+- **Docs that still name what you changed:** `/docs check` and `code-arena docs --changed` list the lines of pages and doc
+  comments that mention something removed, renamed or given another signature, or a flag or settings key that went away.
+- **A changelog entry with your commits.** Where the project keeps a changelog, `/commit` and `/pr` show an entry in its own
+  style, for you to accept or leave out. `code-arena changelog --since TAG` lists the commits that have none and drafts
+  them; it changes the file only with `--write`. See docs/docs-and-changelog.md.
+- **Reviews are given facts:** tests removed or skipped, public names changed and the docs that mention them, files that use
+  them and were not touched, and changed lines no test ran, where a coverage run found some. A `REVIEW.md` in the project's root
+  gives your own rules; for a pull request it is read from the base.
+- **`code-arena profile -- COMMAND`** lists your project's functions by their share of the time, with an installed profiler
+  (perf, py-spy or cProfile, Node, Go). `--compare A B` says when a difference is only noise. The agent has it as a tool,
+  under the same rules as a shell command. See docs/profile.md.
+- A `codemod` skill, for one edit over many files, tried on two first.
+- `grep` puts a name's declaration first and says which function a match is in, where the code index is loaded.
+- **A Tests view in the native window:** the project's tests by file, run from their row, with the result there and in the
+  editor's margin, Fix with Agent and Debug. It has no names for screen readers.
+- **`/best N TASK`** in the terminal's chat and `code-arena best N "TASK"`: the same task tried two to four times, each in a git
+  worktree. It stops at the first try that passes the project's check (`--all` makes all), shows a table, and puts the one you
+  pick into the folder, or none. `/rewind` takes it back. `--max-cost` covers all tries together. See docs/best.md.
+- **`/upgrade [PACKAGE]`** and `code-arena upgrade`: what is newer or has an advisory, as your installed tools say it, and where
+  your code uses it, with no model asked (`--list` ends there). Then each package is upgraded in a git worktree, with the check
+  after it and one commit each, and you are asked before it comes into the folder. See docs/upgrades.md.
+- **`/test-strength`** and `code-arena test-strength`: takes the code of a change back in a git worktree, keeps its tests, and
+  says whether they notice. An installed cargo-mutants, mutmut 2.x or Stryker can then try small faults in the changed
+  lines, only when you ask. See docs/test-strength.md.
+- New setting `agent.clearAt` (85, as before): how far, and when lower how early, older tool results are cleared.
+- `-p --output stream-json`: `tool_end` of `edit_file` has `old_chars` and `new_chars`.
+- For measuring: `eval/` has 48 generated coding tasks in Rust, Python, TypeScript and Go, and `run.py --compare A B` or
+  `--set-a`/`--set-b` for two binaries or two sets of settings, with an interval for the difference.
+  `scripts/quality/edit_bench.py` compares the ways to edit. Nothing has been measured with them yet.
+
 ### :bug: Bugs fixed
 
+- `eval/run.py` gives the agent an Arena project (`EVAL_PROJECT`), without which the agent refused every run.
 - A review of your changes shows a new symbolic link as where it leads, and no longer reads the file behind it.
 - A review of your changes names files the same way whatever `diff.noprefix` or `diff.mnemonicPrefix` say in your git
   settings.

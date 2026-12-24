@@ -84,7 +84,7 @@ keeps the text itself (the last 4 of each file, 32 MiB in all) and compares all 
 each other. The tags are gone when the session is compacted to a summary, cleared or restarted; a read gives a new one.
 `grep` gives none. A file over 4 MiB has none.
 
-**An older tag.** After the agent's own edits the lines are followed exactly, and the edit is made when none of them was
+**An older tag.** After the agent's own edits, those of `code_change` too, the lines are followed exactly, and the edit is made when none of them was
 changed. After a change by someone else (you, a formatter, a command) it is made only when the lines and the one on each
 side are untouched and that text is in the file once, and was there once before: of two blocks that read the same, one of
 them gone, nobody can tell which is left. Nothing is put after what was the last line, or at the start, when someone else

@@ -248,6 +248,18 @@ async fn take_best_puts_the_one_that_passed_into_the_folder() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_try_is_checked_by_the_persons_own_command_where_they_named_one() {
+    let p = Place::new(&[("tests/add.rs", TEST)]).await;
+    let file = p.home.path().join("config/settings.json");
+    let mut own: Value = serde_json::from_slice(&std::fs::read(&file).expect("read")).expect("json");
+    own["verify.command"] = json!("cargo build");
+    std::fs::write(&file, own.to_string()).expect("write");
+    let o = p.run(&["best", "2", "make add add", "--take-best"]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert_eq!(p.read("src/lib.rs"), WRONG, "it builds, and the tests were not asked: {}", said(&o));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_try_that_failed_is_never_taken_without_a_person() {
     let p = Place::new(&[("tests/add.rs", "#[test]\nfn never() {\n    panic!(\"no\");\n}\n")]).await;
     let o = p.run(&["-p", "/best --take-best 2 make add add", "--output", "json"]);

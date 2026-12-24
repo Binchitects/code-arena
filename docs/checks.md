@@ -27,7 +27,8 @@ check failed, with its failing lines. Then the turn ends, and you are told what 
 nothing added. Nothing is asked in plan mode, without a tool that runs commands, or where no command is known.
 
 The command is found by the nearest project above the changed file: Cargo, npm, Go, pytest or unittest, .NET, Maven,
-Gradle. `verify.command` in the settings replaces it; a project's own value counts only in a folder you trust.
+Gradle. `verify.command` in the settings replaces it; a project's own value counts only in a folder you trust. It is also
+the check of `/best`, `/upgrade` and `/test-strength`.
 
 ## Which tests a change reaches
 
@@ -38,7 +39,7 @@ dynamic use**, so the whole suite is always named too. The end of a turn says th
 
 `code-arena tests --list` lists the tests of the code index and runs nothing. `code-arena tests --run FILE::NAME` runs one:
 exit code 0 passed, 1 failed, 2 it could not be told (a build that broke, a tool that is missing, no such test). Both take
-`--json`. A single test cannot be run through an npm `test` script whose runner is not jest, vitest or `node --test`.
+`--json`. Ctrl+C ends the test with all it started. A single test cannot be run through an npm `test` script whose runner is not jest, vitest or `node --test`.
 
 ## Coverage of the changed lines
 

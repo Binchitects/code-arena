@@ -306,7 +306,7 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
     };
     // The check as things stand: what fails already would be blamed on every package.
     let root = crew.ctx.workspace.root().to_path_buf();
-    let mut check = ca_agent::verify::test_command(&root);
+    let mut check = ca_agent::verify::whole_check(&crew.ctx);
     let trouble = match &check {
         None => {
             Some("This project has no check that is known, so nothing says whether an upgrade broke it.".to_string())

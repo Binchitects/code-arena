@@ -23,7 +23,8 @@ debuggers it finds.
 ## What holds it
 
 - It asks as a command does, with the exact command, and asks each time: there is no "always" for it. A deny rule for
-  `run_shell` refuses the command here too; a rule that allows one is written for `debug_test` itself.
+  `run_shell` refuses the command here too; a rule that allows one is written for `debug_test` itself. A hook written for
+  `Bash` sees the command too.
 - The debugger and the program run in the sandbox of the agent's commands. Where that sandbox lets no program trace
   another, the call says so and nothing runs.
 - The helper may evaluate expressions that only look: names, members, items, arithmetic, comparisons, and `len`, `type`,
