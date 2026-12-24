@@ -2069,15 +2069,18 @@ mod tests {
                     let mut failed = Vec::new();
                     for n in 0..EACH {
                         let text = format!("{who} {n}");
+                        let began = std::time::Instant::now();
                         if let Err(e) = s.append(id, &Message::user(&text), false) {
                             failed.push(format!("append: {e}"));
                         }
                         if let Err(e) = s.keep_result(id, &text) {
                             failed.push(format!("keep_result: {e}"));
                         }
-                        // The one that waits only looks now and then: with no pause at all between two writes it may
-                        // find the store held each time, for longer than a write waits where the disk is slow.
-                        std::thread::sleep(std::time::Duration::from_millis(3));
+                        // The one that waits only looks now and then: with next to no pause between two writes it may
+                        // find the store held each time, for longer than a write waits. So the pause is as long as
+                        // the writes took, which on a slow or busy disk is long.
+                        let ms = std::time::Duration::from_millis;
+                        std::thread::sleep(began.elapsed().clamp(ms(3), ms(100)));
                     }
                     failed
                 })
