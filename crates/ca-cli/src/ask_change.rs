@@ -157,7 +157,9 @@ pub fn told(q: &Question<'_>, ws: Option<&Workspace>) -> Option<Value> {
             _ => (None, None),
         };
         let created = q.tool != ca_tools::notebook::NAME
-            && c.apart.is_none() && c.at.is_none() && c.old.as_deref().is_none_or(str::is_empty);
+            && c.apart.is_none()
+            && c.at.is_none()
+            && c.old.as_deref().is_none_or(str::is_empty);
         let old = if q.tool == "write_file" { c.old.as_deref().or(c.apart.map(|_| "")) } else { c.old.as_deref() };
         let how = Listing { most: left, until, numbers, longest: MOST_LINE };
         let mut v = listed_diff(q.subject, old, c.new, how);

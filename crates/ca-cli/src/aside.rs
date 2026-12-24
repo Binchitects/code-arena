@@ -179,8 +179,7 @@ impl Approver for Asks {
         // What the chat says of it: whose question it is, the lines an edit changes, and why it is asked.
         let mut text = format!("{} {}", chat::what_is_asked(q), chat::shown_subject(q.subject));
         for l in chat::asked_change(q, 24) {
-            text.push_str(&format!("
-  {l}"));
+            text.push_str(&format!("\n  {l}"));
         }
         if let Some(r) = q.risk {
             text.push_str(&format!("\n  {}", r.line()));
