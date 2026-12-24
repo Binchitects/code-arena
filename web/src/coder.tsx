@@ -10,6 +10,7 @@ import EditorWorker from "monaco-editor/editor/editor.worker?worker";
 import { For, type JSX, Match, Show, Switch, createEffect, createRoot, createSignal, on, onCleanup, onMount } from "solid-js";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import { type Layout as Workbench, type ViewId, VIEWS, type Where, defaults, move, normalize, reveal, toggle, toggleView } from "./layout";
+import { wroteOf } from "./calls";
 import { setEditorStatus } from "./editor-status";
 import { current, setPickerOpen } from "./theme-store";
 import { base, monacoColors, monacoRules, terminalColors } from "./themes";
@@ -337,9 +338,7 @@ listen((m) => {
     }
     case "tool_end":
       // The agent wrote a file that is open: read it again.
-      if (m.ok && (m.name === "edit_file" || m.name === "write_file") && models.has(m.subject)) {
-        send({ type: "open", path: m.subject });
-      }
+      for (const path of wroteOf(m.name, m.subject, m.ok, [...models.keys()])) send({ type: "open", path });
       break;
   }
 });
