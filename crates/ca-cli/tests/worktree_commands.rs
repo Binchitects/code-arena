@@ -562,16 +562,11 @@ async fn faults_are_put_into_the_changed_lines_only_when_that_is_asked_for() {
     assert_eq!(p.trees(), Vec::<PathBuf>::new());
 }
 
-/// Those that survived are shown by one command, which the rules are asked about as about any other.
+/// Those that survived are shown by one command, so that the person is asked once.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_faults_that_survived_are_shown_by_one_command() {
     let p = Place::new(&[("app.py", "x = 1\n")]).await;
-    let rules = ["cargo test", "mutmut --version", "mutmut run*", "mutmut result-ids*", "mutmut show 1", "mutmut show 2"];
-    let settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "tools.sandbox": "off",
-        "memory.autoCapture": false, "browser.enabled": false,
-        "permissions": {"allow": rules.map(|r| format!("run_shell({r})"))}});
-    write(p.home.path(), &[("config/settings.json", settings.to_string().as_str())]);
     write(p.folder.path(), &[("app.py", "x = 2\ny = 3\n")]);
     let show = "printf -- '--- app.py\\n+++ app.py\\n@@ -%s +%s @@\\n-old\\n+fault %s\\n' $2 $2 $2";
     tool(
@@ -581,7 +576,7 @@ async fn the_faults_that_survived_are_shown_by_one_command() {
             "case $1 in\n--version) echo 'mutmut version 2.4.4';;\nrun) exit 2;;\nresult-ids) echo '1 2';;\nshow) {show};;\nesac"
         ),
     );
-    let o = p.command().args(["test-strength", "--mutants", "-C"]).arg(p.folder.path()).output().expect("runs");
+    let o = p.run(&["test-strength", "--mutants"]);
     let out = said(&o);
     assert!(
         out.contains("app.py:1: replaced with fault 1") && out.contains("app.py:2: replaced with fault 2"),
