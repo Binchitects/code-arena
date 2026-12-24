@@ -346,9 +346,13 @@ for p in sys.argv[1:]:
 
 /// The program itself, with a stand-in for the model: the socket that `DOCKER_HOST` or `CONTAINER_HOST` names is out
 /// of its commands' reach whatever its name, with the network left on; with the network shut so is every other.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_run_keeps_its_commands_from_the_engine_its_variables_name_and_with_the_network_shut_from_every_socket() {
+#[test]
+fn a_run_keeps_its_commands_from_the_engine_its_variables_name_and_with_the_network_shut_from_every_socket() {
     let _one = alone();
+    tokio::runtime::Runtime::new().expect("a runtime").block_on(the_runs());
+}
+
+async fn the_runs() {
     let (_d, base) = folder();
     let work = base.join("work");
     if sandbox(true, &work).is_none() {
