@@ -222,6 +222,7 @@ pub const MODULES: &[Module] = &[
     module!(root_password),
     module!(run_debug),
     module!(run_plain),
+    module!(scenes),
     module!(scm),
     module!(scm::branches),
     module!(scm::history),

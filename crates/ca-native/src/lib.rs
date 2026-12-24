@@ -111,6 +111,7 @@ mod root_password;
 mod run_debug;
 mod run_plain;
 mod save;
+mod scenes;
 mod scm;
 mod search;
 mod security_review;

@@ -52,6 +52,7 @@ use crate::chat_bridge::{self, Bridge, Caret, Piece};
 use crate::commands::{self, command};
 use crate::icons::icon;
 use crate::model::Kind;
+use crate::scenes;
 use crate::state::{Picker, Send, Ui};
 use crate::widgets::tip::tooltip;
 use crate::widgets::{By, pressable};
@@ -646,6 +647,8 @@ pub(super) fn welcome(ui: Ui) -> impl IntoView {
             .padding_horiz(16.0)
             .padding_bottom(10.0)
     });
+    let place = floem::views::stack((scenes::layer(ui, scenes::Place::Chat), place))
+        .style(|s| s.size_full().min_height(0.0).min_width(0.0));
     floem::views::clip(place).style(|s| s.size_full().min_height(0.0).min_width(0.0))
 }
 
