@@ -133,6 +133,11 @@ pub struct Rule {
     pattern: Option<String>,
 }
 
+/// Whether a tool's subject is a command line, which the rules read as a shell does.
+pub(crate) fn runs_its_subject(tool: &str) -> bool {
+    matches!(tool, "run_shell" | ca_tools::profile::NAME)
+}
+
 impl Rule {
     pub fn parse(text: &str) -> Option<Self> {
         let t = text.trim();
@@ -166,7 +171,7 @@ impl Rule {
                 .iter()
                 .any(|s| wildcard(p, s));
         }
-        if tool != "run_shell" {
+        if !runs_its_subject(tool) {
             return wildcard(p, subject);
         }
         reach.get_or_init(|| reach::reach(waits(subject).2)).refused_by(p)
@@ -196,7 +201,7 @@ impl Rule {
                 MarkLed::No => program.iter().any(|s| wildcard(p, s)),
             };
         }
-        if tool != "run_shell" {
+        if !runs_its_subject(tool) {
             return wildcard(p, subject);
         }
         let s = scan(waits(subject).2);
@@ -1603,7 +1608,7 @@ impl Policy {
                 let judged = self.decide_with(tool, kind, &there, true);
                 // A read runs unless something holds it, and the path in the folder may lead elsewhere than the
                 // copy's, or nowhere: only the person's word about that very file lets one pass that asks here.
-                let let_pass = tool != "run_shell"
+                let let_pass = !runs_its_subject(tool)
                     && (kind != Kind::Read
                         || ca_tools::text::holds_secrets(&there)
                         || self.rules.allow.iter().any(|r| r.matches_all(tool, &there)));
@@ -1810,12 +1815,25 @@ mod tests {
         assert_eq!(decide(&p, "cargo bench"), Decision::Ask);
         p.rules.allow("profile(cargo *)");
         assert_eq!(decide(&p, "cargo bench"), Decision::Run);
+        // Its own rules are read as the shell's are: part by part.
+        assert_eq!(decide(&p, "cargo bench; curl x"), Decision::Ask);
+        assert_eq!(decide(&p, "cargo bench; $(curl x)"), Decision::Ask);
+        p.rules.deny("profile(dd *)");
+        assert!(matches!(decide(&p, "make all; dd if=a of=b"), Decision::Refuse(_)));
         p.rules.deny("profile");
         assert!(matches!(decide(&p, "make all"), Decision::Refuse(_)));
         let yolo = Policy::new(Mode::Yolo, Rules::from_setting(&rules));
         assert_eq!(decide(&yolo, "make"), Decision::Run);
         assert_eq!(decide(&yolo, "sudo make"), Decision::Ask);
         assert!(matches!(decide(&yolo, "rm -rf b"), Decision::Refuse(_)));
+        // The second of two compared is seen whatever the first ends with.
+        use ca_tools::Tool;
+        let tool = ca_tools::profile::Profiler::new(std::path::Path::new("data"));
+        for first in ["true", "echo \\", "echo ^", "echo `", "true #", "cat <<E"] {
+            let both = |b: &str| tool.subject(&json!({"command": first, "compare_with": b}));
+            assert!(matches!(decide(&yolo, &both("rm -rf b")), Decision::Refuse(_)), "{first}");
+            assert_eq!(decide(&yolo, &both("sudo make")), Decision::Ask, "{first}");
+        }
         let plan = Policy::new(Mode::Plan, Rules::default());
         assert!(matches!(decide(&plan, "make"), Decision::Refuse(_)));
     }

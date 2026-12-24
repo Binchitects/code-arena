@@ -760,6 +760,8 @@ impl Tool for Profiler {
         let of = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
         match of("compare_with") {
             b if b.is_empty() => of("command"),
+            // An escape at the end of the first must not take the mark between them for its own.
+            b if of("command").ends_with(['\\', '^', '`']) => format!("{} ; {b}", of("command")),
             b => format!("{}; {b}", of("command")),
         }
     }
@@ -768,6 +770,9 @@ impl Tool for Profiler {
             Ok(c) => c.to_string(),
             Err(o) => return o,
         };
+        if ctx.as_root {
+            return Output::error("profile runs nothing as root: measure it without sudo, or use run_shell.");
+        }
         match args.get("compare_with").and_then(Value::as_str).filter(|b| !b.is_empty()) {
             Some(b) => {
                 let runs = arg_u64(&args, "runs").map_or(RUNS, |n| n as usize);
@@ -939,6 +944,7 @@ mod tests {
         assert_eq!(p.kind(), Kind::Shell);
         assert_eq!(p.subject(&json!({"command": "a", "compare_with": "rm -rf b"})), "a; rm -rf b");
         assert_eq!(p.subject(&json!({"command": "a"})), "a");
+        assert_eq!(p.subject(&json!({"command": "a \\", "compare_with": "b"})), "a \\ ; b");
     }
 
     #[tokio::test]
@@ -949,6 +955,15 @@ mod tests {
         let o = p.run(json!({"command": "touch made.txt"}), &ctx).await;
         assert!(o.is_error && o.text.contains("none is installed for you"), "{}", o.text);
         assert!(!d.path().join("made.txt").exists() && !raw.path().join("profiles").exists());
+    }
+
+    #[tokio::test]
+    async fn nothing_is_profiled_as_root() {
+        let (d, mut ctx) = context();
+        ctx.as_root = true;
+        let p = Profiler { raw: PathBuf::new(), path: OsString::new() };
+        let o = p.run(json!({"command": "echo a > made.txt", "compare_with": "exit 0"}), &ctx).await;
+        assert!(o.is_error && o.text.contains("as root") && !d.path().join("made.txt").exists(), "{}", o.text);
     }
 
     #[cfg(unix)]

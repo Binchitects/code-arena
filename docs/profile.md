@@ -22,7 +22,8 @@ own viewer; delete the `profiles` folder in the data folder when you need them n
 
 The agent has the same as the tool `profile`. It is listed to the model and sent whole only when it asks for it. A
 command it profiles is held to the permission rules of `run_shell` for that very command, and runs in the sandbox where
-the session has one. Your own `code-arena profile` runs as you type it, outside any sandbox and with no time limit.
+the session has one. A rule of its own (`profile(cargo bench*)`) is read part by part as one of `run_shell` is, a hook
+that guards commands (`Bash`) guards it too, and it runs nothing as root. Your own `code-arena profile` runs as you type it, outside any sandbox and with no time limit.
 
 ## Which profiler
 

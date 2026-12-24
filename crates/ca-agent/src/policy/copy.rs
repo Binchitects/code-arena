@@ -66,6 +66,8 @@ mod tests {
         let run = |s: &str| p.decide("run_shell", Kind::Shell, s);
         assert!(matches!(run("cat /w/p/gen/a.rs"), Decision::Refuse(_)));
         assert_eq!(run("cat /w/p/docs/a.md"), Decision::Ask, "a command passes only as it is written");
+        let profiled = p.decide("profile", Kind::Shell, "cat /w/p/docs/a.md");
+        assert_eq!(profiled, Decision::Ask, "nor one that is profiled");
         // A file that holds secrets passes by the person's word about the folder's, and by nothing else.
         let mut p = Policy::new(Mode::AutoEdit, Rules::from_setting(&json!({"allow": ["read_file(/p/one/.env)"]})));
         p.stands_for(Path::new("/w/p"), Path::new("/p"));
