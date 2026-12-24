@@ -1,15 +1,35 @@
 # Schedules
 
 A schedule is a prompt Code Arena runs by itself, in a folder, as a session of its own. `code-arena schedule due`
-runs the ones that are due; `code-arena schedule install` sets a timer of the system's (every 5 minutes) that calls
-it. A schedule may run up to 5 minutes after its time. Nothing runs while the computer is off.
+runs the ones that are due; `code-arena schedule install` sets up a timer of the system's (every 5 minutes) that
+calls it. A schedule may run up to 5 minutes after its time. Nothing runs while the computer is off.
 
 ```
 code-arena schedule add NAME (--every 2h [--at 09:00] | --cron "0 9 * * 1-5" | --template T)
     [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] [options below] PROMPT...
 code-arena schedule list | templates | run NAME [--data FILE] | stop NAME | on NAME | off NAME | confirm NAME
-code-arena schedule logs NAME [RUN] | remove NAME | due | install | uninstall
+code-arena schedule logs NAME [RUN] | remove NAME | due | uninstall
+code-arena schedule install [--files-only] [--at-boot]
 ```
+
+## The system's timer
+
+`schedule install` does the whole step: it writes the timer, starts it, asks the system whether it runs, and ends with
+`Active. Next look: TIME`, or with the system's own error, the command to type yourself and exit code 1. Nothing sets a
+timer up unless you run this command.
+
+| System | What it sets up |
+|---|---|
+| Linux | A systemd user timer in `~/.config/systemd/user`. Without a user session of systemd (a container, some SSH logins) the files are written and the command to start them is said. |
+| macOS | A launchd agent in `~/Library/LaunchAgents`, loaded at once. |
+| Windows | A Task Scheduler task, `Code Arena schedules`. It runs on battery too, makes up a look that was missed, looks when you log in, and runs one look at a time. |
+
+- `--files-only` writes the files and starts nothing. This is what the command did on Linux and macOS before 2.10.
+- `--at-boot` (Linux) also runs `loginctl enable-linger`, so that the timer runs before you log in and after you log
+  out. It lets all your user services do so, so it is never set without this option. On macOS and Windows the timer
+  runs once you have logged in.
+- `schedule uninstall` stops the timer and removes what `install` wrote. It leaves `enable-linger` as it is and says so.
+- `code-arena doctor` says whether the timer is active and when it looks next.
 
 ## Safe by default
 
@@ -259,6 +279,9 @@ A schedule with a run that waits for the machine (`--if-unmet wait`) shows why i
 The native IDE's list does not show it yet.
 
 ## What was not tried
+
+`schedule install` was tested with stand-ins for `systemctl`, `loginctl`, `launchctl` and `schtasks`, not with the real
+ones on the three systems.
 
 The trigger `issue:LABEL` was tested with stand-ins for `gh` and `glab` that answer as the two forges document it, not on
 a real repository.

@@ -359,7 +359,8 @@ enum Command {
     },
     /// Prompts Code Arena runs on its own, on a schedule: add NAME (--every 2h [--at 09:00] | --cron "0 9 * * 1-5") [--mode M] PROMPT…, list,
     /// run NAME, stop NAME (its run, whichever process runs it), on NAME, off NAME, logs NAME [RUN] (a run's output),
-    /// remove NAME, due (what a timer of the system's calls), install, uninstall. The runs of -p --keep-going are listed
+    /// remove NAME, due (what a timer of the system's calls), install (sets that timer up, starts it and says when it
+    /// looks next; --files-only starts nothing, --at-boot lets it run before you log in, on Linux), uninstall. The runs of -p --keep-going are listed
     /// with them, and stopped by their id; due takes up those that died with the machine.
     Schedule {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]

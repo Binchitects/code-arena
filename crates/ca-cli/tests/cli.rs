@@ -1365,14 +1365,47 @@ async fn a_schedule_runs_its_prompt_as_a_session_of_its_own() {
     // Not due again before its interval.
     let due = run(&["schedule", "due"]);
     assert!(String::from_utf8_lossy(&due.stdout).trim().is_empty(), "nothing was due");
-    if cfg!(target_os = "linux") {
-        let inst = run(&["schedule", "install"]);
-        assert!(inst.status.success());
-        let timer = std::fs::read_to_string(home.path().join(".config/systemd/user/code-arena-schedules.timer"))
-            .expect("timer");
-        assert!(timer.contains("OnUnitActiveSec=5min"));
-        assert!(run(&["schedule", "uninstall"]).status.success());
-        assert!(!home.path().join(".config/systemd/user/code-arena-schedules.timer").exists());
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        // Stand-ins, so that this computer's own timers are never touched.
+        let bin = home.path().join("stand-ins");
+        std::fs::create_dir_all(&bin).expect("dir");
+        for (name, body) in [
+            (
+                "systemctl",
+                "echo \"$*\" >> \"$HOME/asked\"\ncase \"$*\" in\n*is-active*) echo active;;\n\
+                 *list-timers*) echo 'Thu 2026-12-24 11:13:00 UTC 4min left';;\nesac\n",
+            ),
+            ("loginctl", "echo \"$*\" >> \"$HOME/asked\"\necho no\n"),
+        ] {
+            std::fs::write(bin.join(name), format!("#!/bin/sh\n{body}")).expect("stand-in");
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).expect("mode");
+        }
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_code-arena"))
+                .args(args)
+                .current_dir(project.path())
+                .env("HOME", home.path())
+                .env("PATH", &path)
+                .output()
+                .expect("runs");
+            (String::from_utf8_lossy(&out.stdout).to_string(), out.status.success())
+        };
+        let asked = || std::fs::read_to_string(home.path().join("asked")).unwrap_or_default();
+        let unit = home.path().join(".config/systemd/user/code-arena-schedules.timer");
+        let (said, ok) = run(&["schedule", "install", "--files-only"]);
+        assert!(ok && said.contains("Nothing was started") && asked().is_empty(), "{said}");
+        assert!(std::fs::read_to_string(&unit).expect("timer").contains("OnUnitActiveSec=5min"));
+        let (said, ok) = run(&["schedule", "install"]);
+        assert!(ok && said.contains("Active. Next look: Thu 2026-12-24 11:13:00"), "{said}");
+        assert!(asked().contains("--user enable --now code-arena-schedules.timer"));
+        assert!(!asked().contains("enable-linger"));
+        let (said, ok) = run(&["schedule", "uninstall"]);
+        assert!(ok && !unit.exists() && asked().contains("--user disable --now"), "{said}");
+        assert!(!run(&["schedule", "install", "--now"]).1, "a word it does not know sets nothing up");
+        assert!(!unit.exists());
     }
     assert!(run(&["schedule", "remove", "nightly"]).status.success());
 }
