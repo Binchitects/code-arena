@@ -151,9 +151,9 @@ fn files_of(diff: &str, below: &str) -> Vec<Changed> {
 /// The parts of the files a diff shows, before it and after it: enough to compare their declarations.
 fn sides(files: &[Changed]) -> Vec<FileChange> {
     let side = |f: &Changed, not: char| -> String {
-        // A hunk's head stands for the lines left out.
         let of = f.lines.iter().filter(|(s, _)| *s != not);
-        of.fold(String::new(), |t, (_, l)| t + l + "\n")
+        // A hunk's head stands for the lines left out.
+        of.fold(String::new(), |t, (s, l)| t + if *s == '@' { docs_check::LEFT_OUT } else { l } + "\n")
     };
     files
         .iter()
@@ -379,6 +379,13 @@ mod tests {
         let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1,2 @@\n fn a() {}\n+// more\n";
         assert_eq!(facts(&look(d.path(), diff)), "");
         assert_eq!(facts(&look(d.path(), "")), "");
+    }
+
+    #[test]
+    fn a_declaration_a_hunk_cuts_off_has_not_changed_with_the_next_hunk() {
+        let d = tempfile::tempdir().expect("temp");
+        let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n-// one\n+// two\n \n pub fn draw_page(\n@@ -20,3 +20,3 @@\n     let a = 1;\n-    old(a);\n+    new(a);\n }\n";
+        assert_eq!(facts(&look(d.path(), diff)), "");
     }
 
     #[test]

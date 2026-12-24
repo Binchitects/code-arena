@@ -26,6 +26,10 @@ const MOST_NAMES: usize = 500;
 /// The most lines a declaration is read over to its closing parenthesis.
 const SIGNATURE_LINES: usize = 40;
 
+/// A line that stands for lines left out of a file's text, where only parts of it are known: no declaration goes on
+/// past it.
+pub const LEFT_OUT: &str = "\u{1e}";
+
 /// One file of a change: what it held and what it holds (`None`: it was not there, or is not now).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileChange {
@@ -202,7 +206,7 @@ fn signature(lines: &[&str], s: &Sym) -> String {
     }
     let (mut depth, mut opened) = (0i32, false);
     let mut out = String::new();
-    for line in lines.iter().skip(s.line - 1).take(SIGNATURE_LINES) {
+    for line in lines.iter().skip(s.line - 1).take(SIGNATURE_LINES).take_while(|l| **l != LEFT_OUT) {
         for c in line.trim().chars() {
             match c {
                 '(' => {
