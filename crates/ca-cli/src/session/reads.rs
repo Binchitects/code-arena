@@ -163,6 +163,7 @@ pub async fn crew(app: &mut App, o: &Opts, reviewed: impl Fn(&std::path::Path) -
         watch: None,
         refused: Arc::default(),
         team: None,
+        apps: Default::default(),
     })
 }
 

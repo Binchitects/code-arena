@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::{AppKind, find_program, peer::run_briefly};
+use super::{AppKind, Program, find_program, is_shim, peer::run_briefly};
 
 /// Whether the person is signed in inside the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +24,8 @@ pub struct Found {
     /// The first line of its `--version`, of plain characters, 80 at most.
     pub version: Option<String>,
     pub signed_in: SignIn,
+    /// What has its name on PATH is VS Code's stand-in for it, which is not asked anything: `path` is none then.
+    pub shim: Option<PathBuf>,
 }
 
 /// How long each question to an app may take.
@@ -52,9 +54,13 @@ pub async fn probe(path: Option<&OsStr>, env: &[(String, String)], wait: Duratio
     let mut found = Vec::new();
     for kind in AppKind::ALL {
         let Some(program) = find_program(kind.program(), path) else {
-            found.push(Found { kind, path: None, version: None, signed_in: SignIn::Unknown });
+            found.push(Found { kind, path: None, version: None, signed_in: SignIn::Unknown, shim: None });
             continue;
         };
+        if is_shim(&program) {
+            found.push(Found { kind, path: None, version: None, signed_in: SignIn::Unknown, shim: Some(program) });
+            continue;
+        }
         let version = match run_briefly(&program, &["--version"], env, wait, 4096).await {
             Some((Some(0), out)) => plain_line(&out),
             _ => None,
@@ -67,13 +73,21 @@ pub async fn probe(path: Option<&OsStr>, env: &[(String, String)], wait: Duratio
                 _ => SignIn::Unknown,
             },
         };
-        found.push(Found { kind, path: Some(program), version, signed_in });
+        found.push(Found { kind, path: Some(program), version, signed_in, shim: None });
     }
     found
 }
 
 /// A line for `doctor`: `copilot      GitHub Copilot CLI 1.0.3 · sign-in: checked when used · off`.
 pub fn line(f: &Found, on: bool) -> String {
+    if let Some(shim) = &f.shim {
+        return format!(
+            "{:<12} {}: not found; {} is VS Code's stand-in for it, not the app",
+            f.kind.name(),
+            f.kind.product(),
+            shim.display()
+        );
+    }
     let Some(path) = &f.path else {
         return format!("{:<12} {}: not found on PATH", f.kind.name(), f.kind.product());
     };
@@ -87,9 +101,42 @@ pub fn line(f: &Found, on: bool) -> String {
     format!("{:<12} {}{version} at {} · {signed} · {state}", f.kind.name(), f.kind.product(), path.display())
 }
 
+/// A line for `doctor` about a program of the person's own: whether it is there. It is not started for this.
+pub fn program_line(p: &Program, path: Option<&OsStr>) -> String {
+    match p.found(path) {
+        Some(at) => format!("{:<12} at {}", p.name, at.display()),
+        None => format!("{:<12} {} is not there, or cannot be run", p.name, p.command),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_of_the_persons_own_is_looked_for_and_not_started() {
+        let p = Program { name: "helper".into(), command: "no-such-helper".into(), args: vec![], folders: vec![] };
+        let l = program_line(&p, Some(OsStr::new("")));
+        assert!(l.starts_with("helper") && l.contains("no-such-helper is not there"), "{l}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn vs_codes_stand_in_is_not_taken_for_the_app_nor_started() {
+        let dir = tempfile::tempdir().expect("temp");
+        let shim = dir.path().join("copilot-shim");
+        std::fs::create_dir(&shim).expect("mkdir");
+        fake(&shim, "copilot", &format!("touch {}/ran; echo 1.0", dir.path().display()));
+        // As a package puts it on PATH: a link to it.
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).expect("mkdir");
+        std::os::unix::fs::symlink(shim.join("copilot"), bin.join("copilot")).expect("link");
+        let found = probe(Some(bin.as_os_str()), &[], WAIT).await;
+        let f = found.iter().find(|f| f.kind == AppKind::Copilot).expect("listed");
+        assert!(f.path.is_none() && line(f, true).contains("VS Code's stand-in"), "{}", line(f, true));
+        assert!(!dir.path().join("ran").exists(), "it was not started");
+        assert!(crate::apps::find_app(AppKind::Copilot, Some(bin.as_os_str())).is_err());
+    }
 
     #[test]
     fn what_an_app_says_is_shown_plain_and_short() {

@@ -23,9 +23,13 @@ pub mod claude;
 pub mod codex;
 #[cfg(test)]
 mod fake;
+pub mod others;
 pub mod peer;
 pub mod probe;
 mod turn;
+
+pub use others::{Others, Program, Who};
+pub(crate) use turn::Strict;
 
 /// An installed app that can be a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -71,6 +75,16 @@ impl AppKind {
             AppKind::Copilot => "sign in inside GitHub Copilot CLI: run `copilot` and use /login",
             AppKind::ClaudeCode => "sign in inside Claude Code: run `claude` and use /login",
             AppKind::Codex => "sign in inside Codex CLI: run `codex login`",
+        }
+    }
+
+    /// Where it keeps its settings and its sign-in, under the home folder, as its documents say (not checked with the
+    /// real app).
+    pub(crate) fn folders(self) -> &'static [&'static str] {
+        match self {
+            AppKind::Copilot => &[".copilot"],
+            AppKind::ClaudeCode => &[".claude", ".claude.json"],
+            AppKind::Codex => &[".codex"],
         }
     }
 
@@ -219,7 +233,36 @@ pub fn find_program(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     None
 }
 
-fn runnable(p: &Path) -> bool {
+/// Whether `at` is not the app but VS Code's stand-in for it, which has the app's name on PATH
+/// (`/usr/share/code/bin/copilot-shim/copilot`): it may offer a download, and is not taken for the app.
+pub fn is_shim(at: &Path) -> bool {
+    let real = std::fs::canonicalize(at).unwrap_or_else(|_| at.to_path_buf());
+    [at, real.as_path()].iter().any(|p| p.components().any(|c| c.as_os_str() == "copilot-shim"))
+}
+
+/// The app `kind` on `path`, or why it is not used.
+pub(crate) fn find_app(kind: AppKind, path: Option<&OsStr>) -> Result<PathBuf, String> {
+    match find_program(kind.program(), path) {
+        Some(at) if is_shim(&at) => Err(format!(
+            "{} on PATH is VS Code's stand-in for {}, not the app: it is not used",
+            at.display(),
+            kind.product()
+        )),
+        Some(at) => Ok(at),
+        None => Err(AppError::Missing(kind.into()).to_string()),
+    }
+}
+
+/// What is said of an app the person did not turn on.
+fn off(kind: AppKind) -> String {
+    format!(
+        "{} is off: turn it on in your own settings, \"apps.enabled\": [\"{}\"] (a project's settings cannot)",
+        kind.product(),
+        kind.name()
+    )
+}
+
+pub(crate) fn runnable(p: &Path) -> bool {
     let Ok(m) = std::fs::metadata(p) else { return false };
     if !m.is_file() {
         return false;
@@ -237,9 +280,9 @@ fn runnable(p: &Path) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppError {
     /// It is not installed, or not on PATH.
-    Missing(AppKind),
+    Missing(Who),
     /// The app says the person is not signed in.
-    SignIn(AppKind),
+    SignIn(Who),
     /// It ended, or broke the protocol: what it said last.
     Ended(String),
     /// It answered with an error, or something this client does not take.
@@ -252,10 +295,10 @@ impl std::fmt::Display for AppError {
             AppError::Missing(k) => write!(
                 f,
                 "{} ({}) is not installed, or not on PATH: install it yourself, then sign in inside it",
-                k.product(),
-                k.program()
+                k.product,
+                AppKind::parse(&k.name).map_or_else(|| k.name.as_str(), |a| a.program())
             ),
-            AppError::SignIn(k) => write!(f, "{} is not signed in: {}", k.product(), k.sign_in_hint()),
+            AppError::SignIn(k) => write!(f, "{} is not signed in: {}", k.product, k.hint),
             AppError::Ended(s) | AppError::Refused(s) => f.write_str(s),
         }
     }
@@ -325,6 +368,8 @@ pub trait Source: Send {
     async fn answer(&mut self, ask: u64, allowed: bool) -> Result<(), AppError>;
     /// Asks the app to stop the turn (it then ends with `Got::Done`).
     async fn cancel(&mut self);
+    /// Ends it with all it started, and comes back once nothing of it runs any more.
+    async fn end(&mut self) {}
     /// The app ended: it is started again for the next turn.
     fn gone(&self) -> bool {
         false
@@ -336,6 +381,31 @@ pub trait Source: Send {
 pub struct Launch {
     pub program: PathBuf,
     pub env: Vec<(String, String)>,
+    /// The sandbox it runs in; none: as the person.
+    pub sandbox: Option<std::sync::Arc<ca_tools::sandbox::Sandbox>>,
+    /// The process groups started by it, asked at the end whether anything of them runs.
+    pub(crate) groups: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
+}
+
+impl Launch {
+    pub(crate) fn of(program: PathBuf, env: Vec<(String, String)>) -> Launch {
+        Launch { program, env, sandbox: None, groups: Default::default() }
+    }
+
+    /// Comes back once nothing it started runs any more, a few seconds at most: each was ended already (Unix; on
+    /// Windows a Job Object ends them at once).
+    pub(crate) async fn ended(&self) {
+        let groups = self.groups.lock().map(|g| g.clone()).unwrap_or_default();
+        peer::groups_ended(&groups).await;
+    }
+
+    /// The program and arguments that start it with `args` in `cwd`.
+    pub(crate) fn command(&self, args: &[String], cwd: &Path) -> (PathBuf, Vec<String>) {
+        let Some(s) = &self.sandbox else { return (self.program.clone(), args.to_vec()) };
+        let (program, args) =
+            s.wrap_reading(&self.program.display().to_string(), args, cwd, std::slice::from_ref(&self.program));
+        (program.into(), args)
+    }
 }
 
 /// The app running for a session, and what it was started for: ready for the next turn, or ending a turn the person
@@ -366,23 +436,27 @@ pub(crate) fn settle(mut source: Box<dyn Source>, wait: std::time::Duration) -> 
     let rt = tokio::runtime::Handle::try_current().ok()?;
     Some(Settling(rt.spawn(async move {
         source.cancel().await;
-        let settled = tokio::time::timeout(wait, async {
-            loop {
-                match source.next().await {
-                    Ok(Got::Ask { ask, .. }) => {
-                        if source.answer(ask, false).await.is_err() {
-                            return false;
-                        }
-                    }
-                    Ok(Got::Done(_)) => return true,
-                    Ok(_) => {}
-                    Err(_) => return false,
-                }
-            }
-        })
-        .await;
-        (settled == Ok(true)).then_some(source)
+        to_its_end(&mut source, wait).await.then_some(source)
     })))
+}
+
+/// Hears a cancelled turn to its end, what it still asks refused: whether it ended within `wait`.
+pub(crate) async fn to_its_end(source: &mut Box<dyn Source>, wait: std::time::Duration) -> bool {
+    let ends = async {
+        loop {
+            match source.next().await {
+                Ok(Got::Ask { ask, .. }) => {
+                    if source.answer(ask, false).await.is_err() {
+                        return false;
+                    }
+                }
+                Ok(Got::Done(_)) => return true,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+    };
+    tokio::time::timeout(wait, ends).await == Ok(true)
 }
 
 /// What a running app is kept by: its model, and for an app whose level of thinking is set as it starts (Copilot's
@@ -412,6 +486,15 @@ pub struct Apps {
     live: Slot,
     /// Each app's session, kept to go on with (Claude Code's is resumed by it; the others' by their process).
     pub sessions: std::collections::HashMap<AppKind, String>,
+    /// The person's own programs that speak the Agent Client Protocol (`apps.acp`): for sub-agents, never a chat's
+    /// model.
+    pub programs: Vec<Program>,
+    /// How long one may work on a sub-agent's task (`apps.taskMinutes`); none: [`others::TASK_TIME`].
+    pub limit: Option<std::time::Duration>,
+    /// A sub-agent's program runs outside the sandbox (`apps.sandbox` off).
+    pub free: bool,
+    /// The definitions not of the person's own that they said "always" to in this session.
+    agreed: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl std::fmt::Debug for Apps {
@@ -429,6 +512,22 @@ impl Apps {
     /// The app that is the source of `model`'s turns (see [`source_app`]), with the person's own `providers`.
     pub fn source<'a>(&'a self, model: &str, providers: impl IntoIterator<Item = &'a str>) -> Option<AppKind> {
         source_app(model, &self.enabled, providers.into_iter().chain(self.listed.iter().map(String::as_str)))
+    }
+
+    /// What the session's sub-agents may start, as it is now.
+    pub fn for_crew(&self) -> Others {
+        Others {
+            enabled: self.enabled.clone(),
+            programs: self.programs.clone(),
+            refused: self.refused.clone(),
+            path: self.path.clone(),
+            env: self.env.clone(),
+            limit: self.limit,
+            settle: self.settle,
+            free: self.free,
+            agreed: self.agreed.clone(),
+            place: None,
+        }
     }
 
     /// How long a stopped turn may take to end in the app.
@@ -456,16 +555,11 @@ impl Apps {
             return Err(why.clone());
         }
         if !self.enabled.contains(&kind) {
-            return Err(format!(
-                "{} is off: turn it on in your own settings, \"apps.enabled\": [\"{}\"] (a project's settings cannot)",
-                kind.product(),
-                kind.name()
-            ));
+            return Err(off(kind));
         }
         let path = self.path.clone().or_else(|| std::env::var_os("PATH"));
-        let program =
-            find_program(kind.program(), path.as_deref()).ok_or_else(|| AppError::Missing(kind).to_string())?;
-        Ok(Launch { program, env: self.env.clone().unwrap_or_else(own_env) })
+        let program = find_app(kind, path.as_deref())?;
+        Ok(Launch::of(program, self.env.clone().unwrap_or_else(own_env)))
     }
 
     /// The source running for `key`, when one is (another app's is ended, and one that ended is started again). One

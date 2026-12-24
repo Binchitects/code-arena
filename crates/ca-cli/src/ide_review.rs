@@ -408,6 +408,7 @@ mod tests {
             watch: None,
             refused: Arc::default(),
             team: None,
+            apps: Default::default(),
         };
         assert!(crew.deferred.iter().any(|t| t.kind() != Kind::Read), "the session lists tools that act");
         assert!(crew.tools.iter().any(|t| t.def().name == "backlog"), "the session has the backlog");

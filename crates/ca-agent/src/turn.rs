@@ -6456,6 +6456,7 @@ pub(crate) mod tests {
             watch: None,
             refused: Arc::default(),
             team: None,
+            apps: Default::default(),
         }
     }
 

@@ -306,9 +306,21 @@ pub struct SubAgent {
     pub model: Option<String>,
     /// It changes files in a git worktree of its own (`isolation: worktree`).
     pub own_worktree: bool,
+    /// The program that does its tasks in place of a model of the session's (`app: NAME`): a name only, which the
+    /// person's own settings give a program.
+    pub app: Option<String>,
+    /// The most minutes that program may work on one (`minutes: N`), where that is less than the person's setting.
+    pub minutes: Option<u64>,
     pub instructions: String,
     pub path: PathBuf,
     pub source: String,
+}
+
+impl SubAgent {
+    /// Its file is the person's own ([`sources`]' labels for their folders), not a project's, a plugin's or Arena's.
+    pub fn is_the_persons(&self) -> bool {
+        self.source == "yours" || self.source.starts_with("yours (")
+    }
 }
 
 /// What `isolation` says for a git worktree of its own, in a sub-agent's front matter and in a `task` call.
@@ -417,6 +429,8 @@ pub fn load(sources: &[Source]) -> Library {
                 description: fm.get("description").cloned().unwrap_or_default(),
                 tools,
                 model: fm.get("model").cloned().filter(|m| !m.is_empty() && m != "inherit"),
+                app: fm.get("app").map(|a| a.trim().to_string()).filter(|a| !a.is_empty()),
+                minutes: fm.get("minutes").and_then(|m| m.trim().parse().ok()).filter(|m| (1..=100_000).contains(m)),
                 own_worktree: fm.get("isolation").is_some_and(|i| i.trim().eq_ignore_ascii_case(WORKTREE)),
                 instructions: body.trim().to_string(),
                 path,

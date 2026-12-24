@@ -48,14 +48,8 @@ pub struct Codex {
 
 impl Codex {
     pub async fn start(launch: &Launch, cwd: &Path, resume: Option<String>) -> Result<Codex, AppError> {
-        let peer = Peer::start(
-            KIND.product(),
-            &launch.program,
-            &["app-server".to_string()],
-            cwd,
-            &launch.env,
-            Wire::JsonRpc { header: false },
-        )?;
+        let args = ["app-server".to_string()];
+        let peer = Peer::launch(KIND.product(), launch, &args, cwd, Wire::JsonRpc { header: false })?;
         Codex::over(peer, cwd, resume).await
     }
 
@@ -70,7 +64,7 @@ impl Codex {
             && a["account"].is_null()
             && a["requiresOpenaiAuth"] == true
         {
-            return Err(AppError::SignIn(KIND));
+            return Err(AppError::SignIn(KIND.into()));
         }
         Ok(Codex {
             peer,
@@ -202,7 +196,7 @@ impl Codex {
                         let words = turn["error"]["message"].as_str().unwrap_or(s);
                         let w = words.to_ascii_lowercase();
                         if w.contains("login") || w.contains("401") || w.contains("unauthorized") {
-                            return Err(AppError::SignIn(KIND));
+                            return Err(AppError::SignIn(KIND.into()));
                         }
                         return Err(AppError::Refused(format!("Codex CLI ended the turn: {words}")));
                     }
@@ -423,6 +417,10 @@ impl Source for Codex {
         if let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) {
             let _ = self.peer.request("turn/interrupt", json!({"threadId": thread, "turnId": turn}));
         }
+    }
+
+    async fn end(&mut self) {
+        self.peer.end().await;
     }
 
     fn gone(&self) -> bool {

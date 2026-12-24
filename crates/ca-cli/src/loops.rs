@@ -434,6 +434,7 @@ mod tests {
             watch: None,
             refused: Arc::default(),
             team: None,
+            apps: Default::default(),
         };
         Rig {
             _model: model,

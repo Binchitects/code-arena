@@ -10,7 +10,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -23,6 +23,11 @@ use super::AppError;
 /// The longest line read, in bytes: an app that says more at once is broken, and is ended (a line passed over could
 /// have been an ask or an answer, which the turn would wait for). Never held whole past it.
 const LONGEST_LINE: usize = if cfg!(test) { 1024 * 1024 } else { 32 * 1024 * 1024 };
+/// The most it may have said that was not taken yet, in bytes: an app that never stops talking while nobody listens
+/// (the person is asked something) is ended there, and is never held whole in memory.
+const MOST_WAITING: usize = if cfg!(test) { 4 * 1024 * 1024 } else { 64 * 1024 * 1024 };
+/// How long the end of an app and of all it started is waited for at most, once it was ended.
+const END_WAIT: Duration = Duration::from_secs(3);
 /// Once the app has ended, how long what it said before is still waited for (a child of its may hold its output
 /// open, so that its end never comes).
 const EXIT_GRACE: Duration = Duration::from_secs(1);
@@ -82,7 +87,9 @@ pub struct Peer {
     wire: Wire,
     out: Option<mpsc::UnboundedSender<Vec<u8>>>,
     waiting: Waiting,
-    incoming: mpsc::UnboundedReceiver<Incoming>,
+    incoming: mpsc::UnboundedReceiver<(usize, Incoming)>,
+    /// How many bytes of what it said wait to be taken.
+    untaken: Arc<AtomicUsize>,
     next_id: u64,
     ended: Arc<AtomicBool>,
     stderr: Arc<Mutex<VecDeque<String>>>,
@@ -91,6 +98,11 @@ pub struct Peer {
     /// Its process (none: over streams, or ended already): its group is ended by this id, once, here or as it ends
     /// by itself (with what it left running), and the id is not kept after, so that one reused is never signalled.
     pid: Arc<Mutex<Option<u32>>>,
+    /// The id its group had, only ever asked whether anything of it still runs, never signalled by.
+    #[cfg(unix)]
+    group: Option<u32>,
+    /// Becomes true when nothing holds its output any more, or it is no longer read.
+    heard: watch::Receiver<bool>,
     /// Becomes true when the process has ended.
     exited: Option<watch::Receiver<bool>>,
     /// Tells the task that waits for the process to end it.
@@ -137,7 +149,24 @@ fn classify(v: Value) -> Classed {
 }
 
 impl Peer {
-    /// Starts `program` in `cwd` with only the variables `env` holds (the caller scrubbed them).
+    /// Starts the app of `launch` in `cwd` with only the variables it holds (the caller scrubbed them), in its sandbox
+    /// where it has one.
+    pub fn launch(
+        name: &str,
+        launch: &super::Launch,
+        args: &[String],
+        cwd: &Path,
+        wire: Wire,
+    ) -> Result<Peer, AppError> {
+        let (program, args) = launch.command(args, cwd);
+        let peer = Peer::start(name, &program, &args, cwd, &launch.env, wire)?;
+        if let (Some(pid), Ok(mut g)) = (peer.pid(), launch.groups.lock()) {
+            g.push(pid);
+        }
+        Ok(peer)
+    }
+
+    /// Starts `program` in `cwd` with only the variables `env` holds.
     pub fn start(
         name: &str,
         program: &Path,
@@ -186,6 +215,7 @@ impl Peer {
                         }
                         k.push_back(String::from_utf8_lossy(&line).trim_end().to_string());
                     }
+                    true
                 })
                 .await;
                 let _ = done.send(true);
@@ -196,6 +226,10 @@ impl Peer {
         let (gone, exited) = watch::channel(false);
         let end_it = Arc::new(tokio::sync::Notify::new());
         *p.pid.lock().unwrap_or_else(|e| e.into_inner()) = pid;
+        #[cfg(unix)]
+        {
+            p.group = pid;
+        }
         let (told, ended, waiting, held) = (end_it.clone(), p.ended.clone(), p.waiting.clone(), p.pid.clone());
         p.tasks.push(tokio::spawn(async move {
             tokio::select! {
@@ -246,12 +280,15 @@ impl Peer {
             let _ = writer.shutdown().await;
         });
         let (w, e, kept) = (waiting.clone(), ended.clone(), stderr.clone());
+        let untaken = Arc::new(AtomicUsize::new(0));
+        let count = untaken.clone();
+        let (done, heard) = watch::channel(false);
         let reader = tokio::spawn(async move {
             let end = each_line(reader, false, |bytes| {
                 let text = String::from_utf8_lossy(&bytes);
                 let text = text.trim_end_matches(['\n', '\r']);
                 if text.trim().is_empty() {
-                    return;
+                    return true;
                 }
                 let said = match serde_json::from_str::<Value>(text) {
                     Err(_) => Incoming::Unreadable(text.to_string()),
@@ -261,12 +298,14 @@ impl Peer {
                             if let Some(tx) = w.lock().ok().and_then(|mut m| m.remove(&id)) {
                                 let _ = tx.send(answer);
                             }
-                            return;
+                            return true;
                         }
                         Classed::Said(i) => i,
                     },
                 };
-                let _ = tell.send(said);
+                let size = bytes.len();
+                let before = count.fetch_add(size, Ordering::SeqCst);
+                tell.send((size, said)).is_ok() && before + size <= MOST_WAITING
             })
             .await;
             if end == LinesEnd::TooLong
@@ -274,11 +313,20 @@ impl Peer {
             {
                 k.push_back(format!("it said a line longer than {} MiB, and was ended", LONGEST_LINE >> 20));
             }
+            if end == LinesEnd::TooMany
+                && let Ok(mut k) = kept.lock()
+            {
+                k.push_back(format!(
+                    "it said more than {} MiB that nobody had read yet, and was ended",
+                    MOST_WAITING >> 20
+                ));
+            }
             e.store(true, Ordering::SeqCst);
             // Every request still waiting hears it ended.
             if let Ok(mut m) = w.lock() {
                 m.clear();
             }
+            let _ = done.send(true);
         });
         Peer {
             name: name.to_string(),
@@ -286,12 +334,16 @@ impl Peer {
             out: Some(out),
             waiting,
             incoming,
+            untaken,
             next_id: 1,
             ended,
             stderr,
             stderr_done: None,
             tasks: vec![writer, reader],
             pid: Arc::default(),
+            #[cfg(unix)]
+            group: None,
+            heard,
             exited: None,
             end_it: None,
             past_end: false,
@@ -363,7 +415,9 @@ impl Peer {
 
     /// Passes over all it has said and was not yet taken (a session's past, replayed as it is taken up).
     pub fn drain(&mut self) {
-        while self.incoming.try_recv().is_ok() {}
+        while let Ok(said) = self.incoming.try_recv() {
+            self.taken(Some(said));
+        }
     }
 
     pub fn notify(&self, method: &str, params: Value) -> Result<(), AppError> {
@@ -391,6 +445,18 @@ impl Peer {
     /// What it says next; `None` once it has ended and all it said was taken (what it said before its process
     /// ended is waited for a moment at most, since a child of its may hold its output open).
     pub async fn next(&mut self) -> Option<Incoming> {
+        let said = self.said_next().await;
+        self.taken(said)
+    }
+
+    fn taken(&self, said: Option<(usize, Incoming)>) -> Option<Incoming> {
+        said.map(|(size, said)| {
+            self.untaken.fetch_sub(size, Ordering::SeqCst);
+            said
+        })
+    }
+
+    async fn said_next(&mut self) -> Option<(usize, Incoming)> {
         if self.past_end {
             return self.incoming.try_recv().ok();
         }
@@ -454,19 +520,53 @@ impl Peer {
         }
     }
 
+    /// Ends it, with what it started, and comes back once nothing of it runs any more ([`END_WAIT`] at most for each
+    /// thing waited for): what it wrote may be read then. What left its process group while no sandbox holds it is
+    /// not known here, unless it still holds the app's output open.
+    pub async fn end(&mut self) {
+        self.kill();
+        if let Some(mut exited) = self.exited.clone() {
+            let _ = tokio::time::timeout(END_WAIT, exited.wait_for(|e| *e)).await;
+        }
+        // Over streams alone there is no process whose end closes them.
+        if self.exited.is_some() {
+            let _ = tokio::time::timeout(END_WAIT, self.heard.wait_for(|h| *h)).await;
+        }
+        #[cfg(unix)]
+        if let Some(group) = self.group {
+            groups_ended(&[group]).await;
+        }
+    }
+
     /// Closes its stdin and gives it `wait` to end by itself; then ends it, with what it started.
     pub async fn close(&mut self, wait: Duration) {
         self.close_input();
         if let Some(mut exited) = self.exited.clone() {
             let _ = tokio::time::timeout(wait, exited.wait_for(|e| *e)).await;
         }
-        self.kill();
+        self.end().await;
     }
 
     /// Where it runs (none: over streams, or ended here).
     pub fn pid(&self) -> Option<u32> {
         *self.pid.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// Waits until nothing of these process groups runs, [`END_WAIT`] at most. They were ended before; nothing is
+/// signalled here.
+pub(crate) async fn groups_ended(groups: &[u32]) {
+    #[cfg(unix)]
+    {
+        let gone = async {
+            while groups.iter().any(|g| ca_pty::contain::group_runs(*g)) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let _ = tokio::time::timeout(END_WAIT, gone).await;
+    }
+    #[cfg(not(unix))]
+    let _ = groups;
 }
 
 /// Ends the process group of `pid` (Unix) and forgets its id, once: whoever comes first, the peer or the task that
@@ -505,11 +605,14 @@ enum LinesEnd {
     Closed,
     /// A line ran past [`LONGEST_LINE`].
     TooLong,
+    /// What takes the lines wants no more.
+    TooMany,
 }
 
 /// Reads lines until the stream ends or fails, never holding more than [`LONGEST_LINE`] of one: a longer line ends
-/// the reading, or with `skip_long` is passed over (its stderr's, which is only kept to be said).
-async fn each_line(reader: impl AsyncRead + Unpin, skip_long: bool, mut take: impl FnMut(Vec<u8>)) -> LinesEnd {
+/// the reading, or with `skip_long` is passed over (its stderr's, which is only kept to be said). `take` says whether
+/// to read on.
+async fn each_line(reader: impl AsyncRead + Unpin, skip_long: bool, mut take: impl FnMut(Vec<u8>) -> bool) -> LinesEnd {
     let mut reader = BufReader::new(reader);
     let mut line = Vec::new();
     let mut skipping = false;
@@ -541,8 +644,8 @@ async fn each_line(reader: impl AsyncRead + Unpin, skip_long: bool, mut take: im
         }
         reader.consume(n);
         if ends {
-            if !skipping {
-                take(std::mem::take(&mut line));
+            if !skipping && !take(std::mem::take(&mut line)) {
+                return LinesEnd::TooMany;
             }
             skipping = false;
             line.clear();

@@ -641,6 +641,7 @@ pub fn refresh_crew(p: &mut Prepared, ui: crate::ui::Ui) {
         refused,
         // The message's team mode, its count of sub-agents carried over (a crew made again mid-turn keeps it).
         team: a.team.clone(),
+        apps: a.apps.for_crew(),
     };
     if let Ok(mut c) = p.crew.lock() {
         *c = Some(crew);
@@ -2030,7 +2031,17 @@ pub fn apps_for(app: &App, account: &Account, store: Option<&Store>, session: &s
     if let Some(store) = store {
         apps.sessions = kept_app_sessions(store, session);
     }
+    // What a sub-agent's file may hand its task to: the person's own word too, never a project's.
+    apps.programs = persons_programs(app).0;
+    let minutes = app.settings.persons(&schema::APPS_TASK_MINUTES).as_u64();
+    apps.limit = minutes.map(|m| Duration::from_secs(m * 60));
+    apps.free = app.settings.persons(&schema::APPS_SANDBOX) == false;
     apps
+}
+
+/// The programs the person named for their sub-agents (`apps.acp`), and what is wrong with those left out.
+pub fn persons_programs(app: &App) -> (Vec<ca_agent::apps::Program>, Vec<String>) {
+    ca_agent::apps::others::programs(&app.settings.persons(&schema::APPS_ACP), dirs::home_dir().as_deref())
 }
 
 /// The apps the person turned on, by name, as their own settings say (`apps.enabled`).

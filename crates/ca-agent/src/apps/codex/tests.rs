@@ -211,7 +211,7 @@ async fn not_signed_in_a_cancel_and_a_failed_turn_end_as_they_should() {
         app
     });
     let e = Codex::over(peer, Path::new("/w"), None).await.err().expect("signed out");
-    assert_eq!(e, AppError::SignIn(AppKind::Codex));
+    assert_eq!(e, AppError::SignIn(AppKind::Codex.into()));
     drop(script.await);
 
     let (peer, mut app) = pair(Wire::JsonRpc { header: false });

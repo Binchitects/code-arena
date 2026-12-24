@@ -971,6 +971,36 @@ pub static APPS_ENABLED: Setting = Setting {
     section: "Apps",
 };
 
+pub static APPS_ACP: Setting = Setting {
+    key: "apps.acp",
+    kind: Kind::Object,
+    default: "{}",
+    description: "Programs of your own that speak the Agent Client Protocol, each by a name a sub-agent's file can use (app: NAME): {\"NAME\": {\"command\": \"/whole/path or a name on PATH\", \"args\": [\"--acp\"], \"folders\": [\"~/.NAME\"]}}. folders: where it keeps its settings and sign-in, which it may see and write in the sandbox. Such a program is started for one task and works in a git worktree of its own. A project's settings cannot name one. None is checked by Code Arena: see docs/outside-agents.md.",
+    scope: Scope::User,
+    env: None,
+    section: "Apps",
+};
+
+pub static APPS_TASK_MINUTES: Setting = Setting {
+    key: "apps.taskMinutes",
+    kind: Kind::Integer { min: 1, max: 1440 },
+    default: "20",
+    description: "How many minutes a program may work on one task a sub-agent's file hands it (app: NAME); then it is ended, and what it changed is kept apart. The time a question waits for you is not counted. The file may give less (minutes: N), never more.",
+    scope: Scope::User,
+    env: None,
+    section: "Apps",
+};
+
+pub static APPS_SANDBOX: Setting = Setting {
+    key: "apps.sandbox",
+    kind: Kind::Bool,
+    default: "true",
+    description: "Whether a program that does a sub-agent's task (app: NAME) runs in the sandbox the agent's commands run in, where there is one. Off: it runs as you, and can read and write what you can; for one that cannot sign in or run its commands in a sandbox. A chat whose model is an app is not held by this.",
+    scope: Scope::User,
+    env: None,
+    section: "Apps",
+};
+
 // The notices that a run waits, ended or failed (`push`). The person's own: a project's file must not choose where word
 // of the person's work is sent.
 
@@ -1106,6 +1136,9 @@ pub static ALL: &[&Setting] = &[
     &BROWSER_HEADLESS,
     &BROWSER_ARGS,
     &APPS_ENABLED,
+    &APPS_ACP,
+    &APPS_TASK_MINUTES,
+    &APPS_SANDBOX,
     &NOTIFY_PUSH,
     &NOTIFY_DESKTOP,
     &NOTIFY_AFTER,

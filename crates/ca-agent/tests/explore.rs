@@ -154,6 +154,7 @@ async fn world(sources: Vec<Source>) -> World {
         watch: None,
         refused: Arc::default(),
         team: None,
+        apps: Default::default(),
     };
     let tool = TaskTool::new(Arc::new(Mutex::new(Some(crew.clone()))));
     World { _server: server, dir, tool, crew, seen, reads, edits }

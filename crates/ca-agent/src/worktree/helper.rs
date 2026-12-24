@@ -279,6 +279,35 @@ impl Own {
         tokio::task::spawn_blocking(move || tree.leave(why)).await.ok().flatten()
     }
 
+    /// The files changed in it so far, by their paths from its top.
+    pub async fn changed_files(self) -> Result<(Own, Vec<PathBuf>), String> {
+        let looked = tokio::task::spawn_blocking(move || {
+            let changes = self.tree.changes();
+            (self, changes)
+        });
+        let (own, changes) = looked.await.map_err(|_| "the run is ending".to_string())?;
+        Ok((own, changes?.files.into_iter().map(|(p, ..)| p).collect()))
+    }
+
+    /// Kept for the person: what was changed in it may not go into the folder, and why.
+    pub async fn kept_back(self, why: &str) -> Ended {
+        match self.leave("what was changed in it was not allowed into the folder").await {
+            Some(said) => not_back(&[why.to_string()], &said),
+            None => nothing(),
+        }
+    }
+
+    /// Taken away with whatever was changed in it: whether something was.
+    pub async fn throw_away(self) -> bool {
+        tokio::task::spawn_blocking(move || {
+            let changed = self.tree.changes().map_or(true, |c| !c.is_empty());
+            self.discard();
+            changed
+        })
+        .await
+        .unwrap_or(true)
+    }
+
     /// Taken away with whatever was changed in it. It waits for the disk.
     pub(super) fn discard(self) {
         self.tree.discard();

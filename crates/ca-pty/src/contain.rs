@@ -125,6 +125,12 @@ pub fn kill_group(pid: u32) {
     }
 }
 
+/// Whether anything of a process group still runs (asked, nothing is signalled).
+#[cfg(unix)]
+pub fn group_runs(pid: u32) -> bool {
+    i32::try_from(pid).is_ok_and(|pid| nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), None).is_ok())
+}
+
 /// Takes `f`'s exclusive lock without waiting: whether it was free. The lock is held while the file is open, and
 /// goes with this process however it ends (a session's safe-run folder is told left behind by it).
 #[cfg(unix)]

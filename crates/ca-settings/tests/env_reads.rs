@@ -20,6 +20,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-agent/src/code_mode.rs", "std::env::var_os(\"PATH\")"),
     // Where a provider's app is found (on PATH, with Windows' endings), to be a chat's source or listed by doctor.
     ("ca-agent/src/apps/mod.rs", "std::env::var_os(\"PATH\")"),
+    ("ca-agent/src/apps/others.rs", "std::env::var_os(\"PATH\")"),
     ("ca-agent/src/apps/mod.rs", "std::env::var(\"PATHEXT\")"),
     ("ca-cli/src/account.rs", "std::env::var_os(\"PATH\")"),
     // An app's variables: every one goes through `scrubbed_env`, which keeps the system's and the locale's alone.
