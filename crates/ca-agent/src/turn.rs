@@ -3085,7 +3085,7 @@ impl Agent {
                         m.args = t.given(m.args);
                         // The places it names, found in the files: what the hooks and the question are told of. One
                         // not found is a call that ran and failed, as one whose old text is not there.
-                        match t.placed(m.args.clone(), &self.ctx) {
+                        match placed(&t, m.args.clone(), &self.ctx).await {
                             Ok(args) => m.args = args,
                             Err(why) => {
                                 let subject = t.subject(&m.args);
@@ -3122,8 +3122,8 @@ impl Agent {
                         continue;
                     };
                     m.args = tool.given(m.args);
-                    let placed = tool.placed(m.args.clone(), &self.ctx);
-                    let not_there = placed.map(|args| m.args = args).err();
+                    let there = placed(&tool, m.args.clone(), &self.ctx).await;
+                    let not_there = there.map(|args| m.args = args).err();
                     let kind = tool.kind();
                     let subject = tool.subject(&m.args);
                     let said = Call { id: &call.id, name: &m.name, subject: &subject, arguments: &m.args };
@@ -3876,6 +3876,13 @@ fn as_sent(messages: &[Message], sent: &[Message]) -> Vec<Message> {
             _ => m.clone(),
         })
         .collect()
+}
+
+/// [`Tool::placed`] beside the turn: it may read the whole project (a test found by its name), and a key pressed
+/// meanwhile is answered.
+pub(crate) async fn placed(tool: &Arc<dyn Tool>, args: Value, ctx: &Context) -> Result<Value, String> {
+    let (tool, ctx) = (tool.clone(), ctx.clone());
+    tokio::task::spawn_blocking(move || tool.placed(args, &ctx)).await.unwrap_or_else(|e| Err(e.to_string()))
 }
 
 /// The path a call's arguments name (`path` or `file_path`).
@@ -7120,6 +7127,51 @@ pub(crate) mod tests {
             }
             Output::ok("ok")
         }
+    }
+
+    /// A tool that looks for what its call names until it is told to end.
+    struct Seeks(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+    #[async_trait::async_trait]
+    impl Tool for Seeks {
+        fn def(&self) -> ToolDef {
+            let parameters = serde_json::json!({"type": "object"});
+            ToolDef { name: "seeks".into(), description: "seeks".into(), parameters }
+        }
+        fn kind(&self) -> Kind {
+            Kind::Shell
+        }
+        fn subject(&self, _a: &Value) -> String {
+            String::new()
+        }
+        fn placed(&self, args: Value, _ctx: &Context) -> Result<Value, String> {
+            let told = self.0.lock().map_err(|e| e.to_string())?.recv_timeout(Duration::from_secs(20));
+            told.map(|()| args).map_err(|_| "nothing else went on meanwhile".into())
+        }
+        async fn run(&self, _args: Value, _ctx: &Context) -> Output {
+            Output::ok("found")
+        }
+    }
+
+    /// What a call names is looked for in the project's files, which may take long: the terminal's keys and the
+    /// window's clock go on meanwhile.
+    #[tokio::test]
+    async fn looking_for_what_a_call_names_holds_nothing_up() {
+        let (_s, mut a, _d, _seen) = agent(vec![call("seeks", "{}"), say("ok", "stop")], Mode::Yolo).await;
+        let (tell, told) = std::sync::mpsc::channel();
+        a.tools.push(Arc::new(Seeks(std::sync::Mutex::new(told))));
+        {
+            let mut events = Quiet;
+            let turn = a.turn("seek", &mut events);
+            tokio::pin!(turn);
+            loop {
+                tokio::select! {
+                    out = &mut turn => break assert_eq!(out.expect("turn").tool_calls, 1),
+                    () = tokio::time::sleep(Duration::from_millis(5)) => { let _ = tell.send(()); }
+                }
+            }
+        }
+        let said = a.history.iter().find(|m| m.tool_call_id.is_some()).map(|m| m.content.clone());
+        assert!(format!("{said:?}").contains("found"), "{said:?}");
     }
 
     /// Each call runs with the kind it was allowed as, a read among reads as one alone: a tool that is stricter by

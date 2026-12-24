@@ -2284,7 +2284,7 @@ impl Agent {
         };
         // The person's fixed arguments and defaults, as a direct call has them: before the hooks, and again after.
         let mut args = tool.given(if args.is_object() { args } else { json!({}) });
-        args = match tool.placed(args, &self.ctx) {
+        args = match crate::turn::placed(&tool, args, &self.ctx).await {
             Ok(args) => args,
             Err(why) => return refused(why),
         };
@@ -2295,7 +2295,7 @@ impl Agent {
         if let Some(u) = pre.updated_input {
             args = u;
         }
-        args = match tool.placed(tool.given(args), &self.ctx) {
+        args = match crate::turn::placed(&tool, tool.given(args), &self.ctx).await {
             Ok(args) => args,
             Err(why) => return refused(why),
         };

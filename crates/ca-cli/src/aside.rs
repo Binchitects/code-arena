@@ -322,7 +322,7 @@ fn over(seconds: Option<u64>) -> String {
 pub async fn command(app: &mut App, mut a: Alone) -> anyhow::Result<i32> {
     let ui = app.ui;
     let began = Instant::now();
-    let until = a.seconds.map(|s| began + Duration::from_secs(s));
+    let until = a.seconds.and_then(|s| began.checked_add(Duration::from_secs(s)));
     let asks = !a.unattended && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let (person, put) = if asks { Person::there() } else { (Person::nobody(), mpsc::unbounded_channel().1) };
     let approver: Arc<dyn Approver> = if asks { Arc::new(Asks(person.clone())) } else { Arc::new(ca_agent::NoAsking) };
@@ -468,7 +468,7 @@ async fn attended(
                 stop.ask();
                 waiting = None;
             }
-            () = at(until.map(|t| t + TO_END)), if late => return Ok((None, true)),
+            () = at(until.and_then(|t| t.checked_add(TO_END))), if late => return Ok((None, true)),
             Some(_) = signals.recv() => {
                 if stop.asked() {
                     return Ok((None, late));
