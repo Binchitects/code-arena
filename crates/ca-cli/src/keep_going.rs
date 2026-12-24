@@ -23,6 +23,7 @@
 pub mod record;
 mod terminal;
 
+#[cfg(unix)]
 pub use terminal::outlived;
 
 use std::path::{Path, PathBuf};

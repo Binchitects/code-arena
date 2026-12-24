@@ -7,9 +7,11 @@
 
 use std::path::Path;
 use std::sync::Mutex;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 static OUTLIVES: AtomicBool = AtomicBool::new(false);
 
 /// When the terminal was last said to be gone.
@@ -19,6 +21,7 @@ static GONE: Mutex<Option<Instant>> = Mutex::new(None);
 const TOGETHER: Duration = Duration::from_secs(20);
 
 /// Whether a HUP stops nothing in this process.
+#[cfg(unix)]
 pub fn outlived() -> bool {
     OUTLIVES.load(Ordering::SeqCst)
 }
