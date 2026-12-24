@@ -56,7 +56,13 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
         "for tests: a server on this computer (http://127.0.0.1:PORT) asked in place of Code Arena's releases on \
          github.com; any other address is not taken",
     ),
+    (HOLD_LIMIT, "for tests: milliseconds in place of remote.keepAfterDrop's minutes, where that is longer"),
+    (HOLD_LOOK, "for tests: milliseconds between two looks at a session that goes on without its window"),
 ];
+
+/// The variables that give a test a session on a host that ends sooner without its window.
+pub const HOLD_LIMIT: &str = "CODE_ARENA_HOLD_LIMIT_MS";
+pub const HOLD_LOOK: &str = "CODE_ARENA_HOLD_LOOK_MS";
 
 /// The variable that puts a test's server on this computer in place of Code Arena's releases on GitHub.
 pub const UPDATE_RELEASES: &str = "CODE_ARENA_UPDATE_RELEASES";

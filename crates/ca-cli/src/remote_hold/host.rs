@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ca_settings::env::{HOLD_LIMIT, HOLD_LOOK};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 
@@ -72,18 +73,14 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// The person's `remote.keepAfterDrop`; `None`: a dropped link ends the session.
+    /// The person's `remote.keepAfterDrop`; `None`: a dropped link ends the session. The two variables are the tests',
+    /// and the time they give is never longer than the setting's.
     pub fn of(settings: &ca_settings::Settings) -> Option<Limits> {
-        Limits::with(settings, |name| std::env::var(name).ok())
-    }
-
-    /// The two variables are the tests': the time they give is never longer than the setting's.
-    fn with(settings: &ca_settings::Settings, var: impl Fn(&str) -> Option<String>) -> Option<Limits> {
-        let ms = |name: &str| var(name).and_then(|v| v.parse().ok()).map(Duration::from_millis);
+        let ms = |name: &str| settings.env().get(name).and_then(|v| v.parse().ok()).map(Duration::from_millis);
         let minutes = settings.persons(&ca_settings::schema::REMOTE_KEEP_AFTER_DROP).as_u64().unwrap_or(0);
         let set = Duration::from_secs(minutes * 60);
-        let keep = ms("CODE_ARENA_HOLD_LIMIT_MS").map_or(set, |t| t.min(set));
-        (!keep.is_zero()).then(|| Limits { keep, look: ms("CODE_ARENA_HOLD_LOOK_MS").unwrap_or(LOOK) })
+        let keep = ms(HOLD_LIMIT).map_or(set, |t| t.min(set));
+        (!keep.is_zero()).then(|| Limits { keep, look: ms(HOLD_LOOK).unwrap_or(LOOK) })
     }
 
     fn minutes(self) -> u64 {
@@ -819,19 +816,18 @@ mod tests {
     fn the_time_is_the_persons_setting_and_the_tests_variables_only_shorten_it() {
         let of = |settings: &str, vars: &[(&str, &str)]| {
             let env = ca_settings::Env::from_pairs(vars.iter().copied());
-            let var = |name: &str| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string());
             let home = tempfile::tempdir().expect("home");
             let file = home.path().join("settings.json");
             std::fs::write(&file, settings).expect("settings");
-            Limits::with(&ca_settings::Settings::load(&file, None, env), var).map(|l| l.keep.as_secs())
+            Limits::of(&ca_settings::Settings::load(&file, None, env)).map(|l| l.keep.as_secs())
         };
         assert_eq!(of("{}", &[]), Some(3600));
         assert_eq!(of(r#"{"remote.keepAfterDrop": 5}"#, &[]), Some(300));
         assert_eq!(of(r#"{"remote.keepAfterDrop": 0}"#, &[]), None);
         for (ms, keep) in [("1000", 1), ("99999999", 300)] {
-            assert_eq!(of(r#"{"remote.keepAfterDrop": 5}"#, &[("CODE_ARENA_HOLD_LIMIT_MS", ms)]), Some(keep));
+            assert_eq!(of(r#"{"remote.keepAfterDrop": 5}"#, &[(HOLD_LIMIT, ms)]), Some(keep));
         }
-        assert_eq!(of(r#"{"remote.keepAfterDrop": 0}"#, &[("CODE_ARENA_HOLD_LIMIT_MS", "1000")]), None);
+        assert_eq!(of(r#"{"remote.keepAfterDrop": 0}"#, &[(HOLD_LIMIT, "1000")]), None);
         // The host's managed settings are over the person's.
         let managed = tempfile::NamedTempFile::new().expect("file");
         std::fs::write(managed.path(), r#"{"remote.keepAfterDrop": 0}"#).expect("managed");
