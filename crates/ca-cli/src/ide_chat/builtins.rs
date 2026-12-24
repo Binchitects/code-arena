@@ -7,6 +7,7 @@
 //! |---|---|
 //! | `/help` | its list, as a notice |
 //! | `/tasks`, `/context`, `/projects`, `/loop`, `/goal TEXT` | open their views: `ui_action{open, text?}` (`/loop EVERY ...`, `/goal` alone and `/goal` with a word of its own or a `--` are `ide_goal`'s) |
+//! | `/backlog` | the page's board (`ui_action{open: "backlog"}`); a face that sent no `key` (the native window) is told the list in words |
 //! | `/resume` | opens the Sessions view; `/resume ID` switches to that session |
 //! | `/fork [N]` | `session_fork{before_q?}`, as the Sessions view sends it |
 //! | `/compact [WORDS]` | the driver's `compact{instructions?}` |
@@ -86,6 +87,7 @@ pub const BUILTINS: &[Builtin] = &[
     b("/skills", "Show the skills; import or export one"),
     b("/mcp", "Show the MCP servers: connected or not, and why"),
     b("/plan", "Show the working plan; approve, change or reject a proposed one"),
+    b("/backlog", "Show the backlog: what is left to do, kept with the project, as a board where the page has one"),
     b("/checklist", "Show your checklists; turn one on, tick an item"),
     b("/memory", "Show what is remembered; forget N forgets one"),
     b("/remember", "Keep a memory for this project (--person: for every project)"),
@@ -172,6 +174,7 @@ pub fn route(line: &str) -> Route {
         "/help" => Route::Help,
         "/clear" | "/new" => Route::Leave,
         "/tasks" => Route::Open("tasks", String::new()),
+        "/backlog" => Route::Open("backlog", String::new()),
         "/context" => Route::Open("context", String::new()),
         "/projects" => Route::Open("projects", String::new()),
         "/loop" if rest.is_empty() => Route::Open("loops", String::new()),
@@ -310,6 +313,7 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
     let coverage = line.split_whitespace().next() == Some("/coverage");
     let theirs = theirs || coverage && !crate::coverage_cli::is_ours(&line, &ctx.p.sources);
     let theirs = theirs || line.split_whitespace().next() == Some("/docs") && !crate::docs_cli::is_ours(&ctx.p.sources);
+    let theirs = theirs || matches!(route, Route::Open("backlog", _)) && !crate::ide_backlog::is_ours(&ctx.p.sources);
     if route == Route::Leave || theirs {
         return;
     }
@@ -324,6 +328,8 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
         Route::Leave => {}
         Route::Help => say(&out, &help(ctx.sh.edition)),
         Route::Say(words) => say(&out, words),
+        // The native window has no board, and gives no key: the list in words.
+        Route::Open("backlog", _) if sent.msg["key"].is_null() => say(&out, &crate::session::backlog_text(ctx.p)),
         Route::Open(view, text) => {
             let mut v = ui_action(view, &text);
             // The face that sent it opens the view; the others know theirs by the key.
@@ -648,6 +654,7 @@ mod tests {
     fn the_views_open_and_the_drivers_own_messages_are_sent() {
         assert_eq!(route("/goal make the tests pass"), Route::Open("goal", "make the tests pass".into()));
         assert_eq!(route("/loop"), Route::Open("loops", String::new()));
+        assert_eq!(route("/backlog"), Route::Open("backlog", String::new()));
         assert_eq!(route("/context"), Route::Open("context", String::new()));
         assert_eq!(route("/resume"), Route::Open("sessions", String::new()));
         assert_eq!(route("/resume abc"), Route::Resume("abc".into()));

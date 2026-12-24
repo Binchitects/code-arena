@@ -78,8 +78,26 @@ name the same list share it.
   compaction can carry: the open tasks, in progress first, cut to fit `max_chars`. It only reads.
 - Sizes follow the window: a result holds at most half of the result budget (between 1,500 and 8,000 characters).
 
-## Terminal and IDE
+## The board
 
-- `/backlog` in the terminal chat shows the list and where it is kept.
-- The driver answers a `backlog` message with `backlog{list, open, total, tasks: [{id, subject, status, owner,
-  blockedBy}], more}` (at most 200 tasks, open ones first) or `backlog{error}`. No other face shows it yet.
+In the browser and in the editor extension, `/backlog` opens the backlog as a board; so does **Backlog** in the **More**
+menu at the bottom. It has three columns, To do, Doing and Done, and a card for each task with its owner and what it
+waits for.
+
+- Move a card by dragging it, by the menu on the card, or with Alt and the left or right arrow key on its title.
+- A new task is typed in the line at the top. A click on a card's title opens it: its description and notes, the form that
+  changes it, and Remove, which asks once more.
+- What you change goes by the same rules as the agent's changes (above). A move the rules refuse, such as a second task of
+  one owner in Doing, is said and changes nothing.
+- A task the agent changed after you saw it is left as it is, you are told, and the board shows how it stands. Times
+  are kept in whole seconds, so two changes of one task within the same second are not told apart.
+- You can change the board while the agent works. It is read again after each call of the tool and at the turn's end.
+- Where the project has more than one list, a menu picks which is shown. The session goes on using its own.
+- The board shows 200 tasks, the open ones first, and says how many more there are. In a very long list the long
+  descriptions of the last ones are left out.
+- Tasks in Done leave the list 7 days after they were last changed.
+
+The native window has no board: `/backlog` there, as in the terminal chat, shows the list as text and where it is kept.
+A command or a skill of yours named `backlog` goes before the browser's and the editor's.
+
+The messages behind it are in the [editor protocol](editor-protocol.md).

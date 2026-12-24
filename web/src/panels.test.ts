@@ -6,6 +6,7 @@ test("every view the driver opens has a place", () => {
   const a = (open: string, extra: object = {}, editor = false) => actionOf({ type: "ui_action", open, ...extra }, "me", editor);
   assert.deepEqual(a("tasks"), { go: "panel", id: "tasks" });
   assert.deepEqual(a("loops"), { go: "panel", id: "loops" });
+  assert.deepEqual(a("backlog"), { go: "panel", id: "backlog" });
   assert.deepEqual(a("context"), { go: "context" });
   assert.deepEqual(a("goal", { text: "make it pass" }), { go: "panel", id: "goal", text: "make it pass" });
   assert.deepEqual(a("goal"), { go: "panel", id: "goal", text: "" });

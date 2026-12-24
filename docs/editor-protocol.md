@@ -271,10 +271,19 @@ read only.
 The page (`web/src`, in the browser and inside the extension's webview) handles these, over the same lines:
 
 - `ui_action{open, text?, key?}`: `tasks` (plan, goal, checklist, jobs), `goal` (the goal form, filled with `text`),
-  `loops`, `context` (the Context panel), `sessions` and `projects` (the page's own lists in the browser; in the
+  `loops`, `backlog` (the board), `context` (the Context panel), `sessions` and `projects` (the page's own lists in the browser; in the
   extension the native views are revealed, by the host command names `showSessions` and `showProjects`). A line with a
   `key` is opened only by the page that sent the command: the page gives every `/command` it sends a `key` of its own,
   so another face does not open it twice. An `open` the page does not know is said in the thread.
+- `backlog{list?}`: answered by `backlog{list, own, open, total, tasks, more, lists}`. `list` is the one asked for, else
+  the session's (`own`); `tasks` (200 at most, the open first) are `{id, subject, status, owner, blockedBy, updated,
+  description?, notes?, cut?}`, with `cut: true` where the long texts were left out; `lists` is `[{name, open, mine}]`,
+  where `open` is null for a file that cannot be read. `backlog{list, error, lists}` when the list cannot be read. A
+  driver before 2.10 says no `lists`, `updated` or texts and knows no change: the page shows its list and offers none.
+- `backlog_add{list?, subject, description?}`, `backlog_update{list?, id, updated, status?, subject?, description?,
+  owner?, blockedBy?}`, `backlog_remove{list?, id, updated}`, also while a turn runs: `updated` is the task's as it was
+  read, and a task that was changed since is left alone. `backlog` is said to every face after each; one that was not
+  done first says `{type, list, id, error}` under its own name.
 - `tasks{interrupted: true}` (left out otherwise): the session's last turn was cut off because Code Arena ended during
   it. `turn_continue` goes on with it, between turns; it is answered by the turn that begins, or by
   `turn_continue{error}`. `turn_continue_dismiss` sets the offer aside while the session is open here. Nothing goes on unasked.

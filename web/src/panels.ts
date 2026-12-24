@@ -2,7 +2,7 @@
 // `/resume`), and the forms of those views, with no page in it. `panels-view.tsx` draws them.
 
 /** The views the page draws itself over the box. */
-export type PanelId = "tasks" | "goal" | "loops" | "sessions" | "projects" | "account" | "trust";
+export type PanelId = "tasks" | "goal" | "loops" | "sessions" | "projects" | "account" | "trust" | "backlog";
 
 /** What a `ui_action` makes the page do. */
 export type Action =
@@ -25,6 +25,7 @@ export function actionOf(m: unknown, ours: string, inEditor: boolean): Action {
   switch (name) {
     case "tasks":
     case "loops":
+    case "backlog":
       return { go: "panel", id: name };
     case "context":
       return { go: "context" };
