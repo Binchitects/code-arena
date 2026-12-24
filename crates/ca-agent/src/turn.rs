@@ -8355,4 +8355,88 @@ pub(crate) mod tests {
         assert_eq!(told.decided(), ["c-run_code person"], "{:?}", told.0);
         assert!(told.1[0].runs && !d.path().join("x.txt").exists());
     }
+
+    /// A question's words, and an answer.
+    struct Answers(std::sync::Mutex<Vec<String>>, Answer);
+    #[async_trait::async_trait]
+    impl Approver for Answers {
+        async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
+            self.0.lock().expect("lock").push(q.title.to_string());
+            Some(self.1)
+        }
+    }
+
+    /// The commands of `/best`, `/upgrade` and `test-strength` are judged as a call of `run_shell` in a turn is.
+    #[tokio::test]
+    async fn a_command_of_best_asks_once_more_after_text_from_outside() {
+        use crate::worktree::apart::may_run;
+        let (_s, mut a, _d, _seen) = agent(vec![], Mode::Ask).await;
+        let person = Arc::new(Answers(Default::default(), Answer::Yes));
+        a.approver = person.clone();
+        a.policy.remember("run_shell", Kind::Shell, "git fetch");
+        assert_eq!(may_run(&crew_of(&a), "git fetch origin").await, Ok(()));
+        assert!(person.0.lock().expect("lock").is_empty(), "the \"always\" holds");
+        a.policy.outside_text();
+        assert_eq!(may_run(&crew_of(&a), "git fetch origin").await, Ok(()));
+        let asked = person.0.lock().expect("lock").clone();
+        assert!(asked.len() == 1 && asked[0].contains(crate::policy::outside::WHY), "{asked:?}");
+        // What reaches nothing outside does not ask again; and a no is a no.
+        a.policy.remember("run_shell", Kind::Shell, "true");
+        a.approver = Arc::new(SaysNo);
+        assert!(may_run(&crew_of(&a), "git fetch origin").await.is_err());
+        // Nobody there: it holds, as in a turn.
+        a.approver = Arc::new(Alone);
+        assert_eq!(may_run(&crew_of(&a), "git fetch origin").await, Ok(()));
+        // A person who did not answer once is not waited for again.
+        let never = std::future::pending::<Result<Option<Answer>, TakenBack>>();
+        let _ = a.policy.within(true, Duration::ZERO, &std::sync::OnceLock::new(), never).await;
+        a.approver = Arc::new(Here);
+        let why = may_run(&crew_of(&a), "git fetch origin").await.expect_err("not waited for");
+        assert!(why.starts_with("nobody answered"), "{why}");
+    }
+
+    /// What each question offered as "always", answered with it.
+    #[derive(Default)]
+    struct TakesAlways(std::sync::Mutex<Vec<bool>>);
+    #[async_trait::async_trait]
+    impl Approver for TakesAlways {
+        async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
+            self.0.lock().expect("lock").push(q.always.is_some());
+            Some(Answer::Always)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_of_best_that_would_ask_again_anyway_offers_no_always() {
+        use crate::worktree::apart::may_run;
+        let (_s, mut a, _d, _seen) = agent(vec![], Mode::Ask).await;
+        let person = Arc::new(TakesAlways::default());
+        a.approver = person.clone();
+        a.policy.laya = Some(crate::policy::Laya(Arc::new(Alarmed)));
+        assert_eq!(may_run(&crew_of(&a), "make").await, Ok(()));
+        a.policy.laya = None;
+        // The first yes was for once: it asks again, and now keeps the "always".
+        assert_eq!(may_run(&crew_of(&a), "make").await, Ok(()));
+        assert_eq!(may_run(&crew_of(&a), "make").await, Ok(()));
+        assert_eq!(*person.0.lock().expect("lock"), [false, true]);
+    }
+
+    #[tokio::test]
+    async fn plan_mode_takes_the_question_of_a_command_of_best_back() {
+        let (_s, mut a, _d, _seen) = agent(vec![], Mode::Ask).await;
+        let live = crate::policy::LiveMode::new(Mode::Ask);
+        a.policy.follow(live.clone());
+        let person = Arc::new(Waits::default());
+        a.approver = person.clone();
+        let crew = crew_of(&a);
+        let asks = crate::worktree::apart::may_run(&crew, "make");
+        tokio::pin!(asks);
+        tokio::select! {
+            _ = &mut asks => panic!("it waits for the person"),
+            () = person.asked.notified() => {}
+        }
+        live.set(Mode::Plan);
+        assert_eq!(asks.await, Err("the mode changed to plan".to_string()));
+        assert!(person.taken_back.lock().expect("lock").is_some(), "the faces take the question down");
+    }
 }
