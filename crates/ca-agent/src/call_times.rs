@@ -89,6 +89,9 @@ impl Events for Timed<'_> {
         self.asked.insert(c.id.to_string(), Instant::now());
         self.inner.tool_waiting(c);
     }
+    fn tool_files(&mut self, c: &Call<'_>, files: &[ca_tools::Touched]) {
+        self.inner.tool_files(c, files);
+    }
     fn tool_start(&mut self, c: &Call<'_>) {
         let waited = self.waited(c.id);
         self.begun.insert(c.id.to_string(), (Instant::now(), now(), waited));
@@ -135,6 +138,9 @@ mod tests {
     struct Counts(usize);
 
     impl Events for Counts {
+        fn tool_files(&mut self, _: &Call<'_>, files: &[ca_tools::Touched]) {
+            self.0 += files.len();
+        }
         fn tool_end(&mut self, _: &Call<'_>, _: &Output, _: Duration) {
             self.0 += 1;
         }
@@ -162,6 +168,14 @@ mod tests {
         assert_eq!((kept["c"].ms, kept["c"].status, kept["d"].status), (0, Some("denied"), Some("failed")));
         assert!(kept["a"].began > 1_600_000_000_000 && kept["a"].began <= kept["c"].began);
         assert!(take("times-1").is_empty());
+    }
+
+    #[test]
+    fn the_files_a_call_would_change_are_passed_on() {
+        let mut inner = Counts(0);
+        let mut t = Timed::new(&mut inner, None);
+        t.tool_files(&call("a"), &[ca_tools::Touched::new("a", "new"), ca_tools::Touched::new("b", "new")]);
+        assert_eq!(inner.0, 2);
     }
 
     #[test]

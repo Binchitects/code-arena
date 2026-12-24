@@ -579,6 +579,7 @@ mod tests {
             background: false,
             withdrawn: None,
             workspace: None,
+            files: &[],
         };
         let asks = Asks(p);
         let (said, asked) = tokio::join!(asks.ask(&q), answers(put, &[Some("yes")]));

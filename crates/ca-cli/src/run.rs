@@ -1019,6 +1019,7 @@ mod tests {
             background: false,
             withdrawn: None,
             workspace: None,
+            files: &[],
         }
     }
 

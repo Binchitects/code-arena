@@ -248,6 +248,7 @@ async fn consent(
         background: false,
         withdrawn: Some(&withdrawn),
         workspace: None,
+        files: &[],
     };
     // A mode that refuses the checks now (plan) takes the question back, and none is run.
     let first = asks[0].1;
@@ -828,6 +829,7 @@ mod tests {
             background: false,
             withdrawn: None,
             workspace: None,
+            files: &[],
         };
         assert_eq!(OnlyItsCheck(None).ask(&q).await, Some(Answer::No));
         // A read that asks was put to nobody: not answered for the person.
@@ -906,6 +908,7 @@ mod tests {
             background: false,
             withdrawn: None,
             workspace: None,
+            files: &[],
         };
         let only = OnlyItsCheck(Some("true # rm -rf x".into()));
         assert_eq!(only.ask(&q("true # rm -rf x")).await, Some(Answer::Yes));

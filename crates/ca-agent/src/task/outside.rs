@@ -174,6 +174,7 @@ async fn agreed(crew: &Crew, job: &Job<'_>, ready: &Ready) -> Result<(), String>
         background: false,
         withdrawn: None,
         workspace: None,
+        files: &[],
     };
     match Agent::ask(crew.hooks.clone(), crew.approver.clone(), &q).await {
         Some(Answer::Yes) => Ok(()),
@@ -274,6 +275,7 @@ async fn may_put_back(
         background: false,
         withdrawn: None,
         workspace: None,
+        files: &[],
     };
     match Agent::ask(sub.hooks.clone(), sub.approver.clone(), &q).await {
         Some(Answer::Yes | Answer::Always) => Ok(()),

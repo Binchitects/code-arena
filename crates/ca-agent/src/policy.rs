@@ -1259,6 +1259,8 @@ pub struct Question<'a> {
     /// The folder the call works in, where a path of its arguments is looked up (a sub-agent may have a worktree of
     /// its own); `None` where the call is about no file.
     pub workspace: Option<&'a ca_workspace::Workspace>,
+    /// The files the call would change, where the tool worked them out before (`Tool::touches`), with their texts.
+    pub files: &'a [ca_tools::Touched],
 }
 
 /// Between the name of another program whose question a title is and what it asks ([`Question::by`]).

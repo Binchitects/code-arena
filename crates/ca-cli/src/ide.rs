@@ -3179,6 +3179,7 @@ mod tests {
             background: false,
             withdrawn: None,
             workspace: None,
+            files: &[],
         };
         let m = ask_message(4, &q);
         assert_eq!((&m["type"], &m["id"], &m["tool"]), (&json!("ask"), &json!(4), &json!("run_shell")));

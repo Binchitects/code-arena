@@ -84,6 +84,10 @@ pub trait Events: Send {
     fn notice(&mut self, _text: &str) {}
     /// A call that asks the person before it runs: the question follows, then `tool_start` or `tool_not_run`.
     fn tool_waiting(&mut self, _call: &Call<'_>) {}
+    /// The files a call would change, where its tool worked them out ([`Tool::touches`]), once the rules and the hooks
+    /// have let them through and before any question. The call may still be refused. Not said of a call that a program
+    /// of `run_code` makes.
+    fn tool_files(&mut self, _call: &Call<'_>, _files: &[ca_tools::Touched]) {}
     /// A call about to run (after it was allowed).
     fn tool_start(&mut self, _call: &Call<'_>) {}
     /// A call ended: what it gave and how long it ran (reading calls that ran at once end in order).
@@ -3235,6 +3239,9 @@ impl Agent {
         let changes_files = touched.as_deref().unwrap_or_default();
         let mut one_asks = self.files_ruled(said.name, changes_files)?;
         one_asks |= self.files_hooked(changes_files, events).await?;
+        if !changes_files.is_empty() && !crate::code_mode::within_a_program() {
+            events.tool_files(said, changes_files);
+        }
         // A hook's "allow" spares the question (not a mode's refusal); its "ask" asks whatever the mode.
         let decide = |policy: &Policy| match (policy.decide(said.name, kind, said.subject), permission) {
             (Decision::Run, p) if one_asks && p != Some("allow") => Decision::Ask,
@@ -3304,6 +3311,7 @@ impl Agent {
                     background,
                     withdrawn: Some(&withdrawn),
                     workspace: Some(&self.ctx.workspace),
+                    files: changes_files,
                 };
                 let refuses = |p: &Policy| match p.ruled(said.name, kind, said.subject) {
                     Decision::Refuse(why) => Some(why),
@@ -7099,6 +7107,43 @@ pub(crate) mod tests {
         assert_eq!(run("Edit", &says(r#"{"permissionDecision": "ask"}"#), &["b.rs"]).await, (Ok(()), 1));
         let other = says(r#"{"updatedInput": {"path": "c.rs"}}"#);
         assert!(run("Edit", &other, &["b.rs"]).await.0.expect_err("elsewhere").contains("another file"));
+    }
+
+    #[tokio::test]
+    async fn the_files_of_a_change_are_told_before_its_question_unless_a_rule_refuses_one_or_a_program_asks() {
+        #[derive(Default)]
+        struct Told(Vec<String>);
+        impl Events for Told {
+            fn tool_files(&mut self, c: &Call<'_>, files: &[ca_tools::Touched]) {
+                self.0.push(format!("{} {} files", c.id, files.len()));
+            }
+            fn tool_waiting(&mut self, c: &Call<'_>) {
+                self.0.push(format!("{} waits", c.id));
+            }
+        }
+        let args = serde_json::json!({});
+        let said = Call { id: "c1", name: "code_change", subject: "a → b", arguments: &args };
+        let (_s, mut a, _d, _seen) = agent(vec![], Mode::Ask).await;
+        a.approver = Arc::new(Heard::default());
+        a.deferred.push(Arc::new(Changes(vec!["a.rs", "b.rs"])));
+        let mut told = Told::default();
+        assert_eq!(a.allow(Kind::Edit, &said, None, &mut told).await, Ok(()));
+        assert_eq!(told.0, ["c1 2 files", "c1 waits"]);
+        // A program's call has the id of run_code, and its refusal is told to nobody: neither are its files, whether
+        // it is let through or refused.
+        let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(Changes(vec!["a.rs", "b.rs"]))];
+        for rules in [serde_json::json!({}), serde_json::json!({"deny": ["edit_file(b.rs)"]})] {
+            a.policy.rules = Rules::from_setting(&rules);
+            let (mut told, mut wrote, mut outside) = (Told::default(), vec![], false);
+            let at = (0, &mut outside);
+            let v = a.answer_from_code("c1", &tools, at, "code_change", args.clone(), &mut told, &mut wrote).await;
+            assert_eq!(v["ok"], rules["deny"].is_null(), "{v}");
+            assert!(told.0.iter().all(|t| !t.contains("files")), "{:?}", told.0);
+        }
+        // A plan that a rule refuses tells of no file of a direct call either.
+        let mut told = Told::default();
+        assert!(a.allow(Kind::Edit, &said, None, &mut told).await.is_err());
+        assert_eq!(told.0, [""; 0]);
     }
 
     #[tokio::test]

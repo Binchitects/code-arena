@@ -67,6 +67,7 @@ impl Agent {
                 background: false,
                 withdrawn: Some(&withdrawn),
                 workspace: None,
+                files: &[],
             };
             let asking = Self::ask(self.hooks.clone(), self.approver.clone(), &q);
             tokio::pin!(asking);

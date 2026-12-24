@@ -2230,7 +2230,7 @@ impl Agent {
     /// A tool a program called: checked as a direct call is (the hooks, the mode, the rules, the question), and run
     /// with the context of the `run_code` call. The answer the program reads.
     #[allow(clippy::too_many_arguments)]
-    async fn answer_from_code(
+    pub(crate) async fn answer_from_code(
         &mut self,
         call_id: &str,
         tools: &[Arc<dyn Tool>],
@@ -2270,7 +2270,8 @@ impl Agent {
         if let Some(why) = crate::redact::refused(tool.as_ref(), name, &args, &self.ctx) {
             return refused(why);
         }
-        if let Err(why) = self.allow(kind, &said, pre.permission.as_deref(), events).await {
+        let allowed = WITHIN_A_PROGRAM.scope((), self.allow(kind, &said, pre.permission.as_deref(), events)).await;
+        if let Err(why) = allowed {
             return refused(why);
         }
         let line: String = subject.lines().next().unwrap_or("").chars().take(70).collect();
@@ -2295,6 +2296,17 @@ impl Agent {
         }
         if o.is_error { refused(o.text) } else { json!({"ok": true, "result": o.text}) }
     }
+}
+
+tokio::task_local! {
+    /// Set while it is decided whether a call that a `run_code` program makes may run.
+    static WITHIN_A_PROGRAM: ();
+}
+
+/// Whether what is decided now is a call of a `run_code` program. It has the id of the program's call, and nobody is
+/// told when it is refused, so what it would change is not told as that call's.
+pub(crate) fn within_a_program() -> bool {
+    WITHIN_A_PROGRAM.try_with(|()| ()).is_ok()
 }
 
 /// A run whose program tried to gain root (sudo refused for no_new_privs), even one the person allowed as root: the

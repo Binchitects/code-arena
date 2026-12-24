@@ -534,6 +534,9 @@ impl Events for Counting<'_> {
     fn tool_waiting(&mut self, c: &Call<'_>) {
         self.inner.tool_waiting(c);
     }
+    fn tool_files(&mut self, c: &Call<'_>, files: &[ca_tools::Touched]) {
+        self.inner.tool_files(c, files);
+    }
     fn tool_start(&mut self, c: &Call<'_>) {
         self.inner.tool_start(c);
     }
@@ -629,6 +632,22 @@ mod tests {
         assert_eq!((&args.resume, &args.allow_once, args.carry_plan), (&Resume::Id("s1".into()), &None, false));
         assert!(kept.goes_on());
         assert_eq!(kept.turns_left(), Some(6));
+    }
+
+    #[test]
+    fn the_files_a_call_would_change_are_passed_on() {
+        struct Files(usize);
+        impl Events for Files {
+            fn tool_files(&mut self, _: &Call<'_>, files: &[ca_tools::Touched]) {
+                self.0 += files.len();
+            }
+        }
+        let mut inner = Files(0);
+        let none = json!({});
+        let call = Call { id: "a", name: "code_change", subject: "", arguments: &none };
+        let mut counting = Counting { inner: &mut inner, kept: None, used: 0 };
+        counting.tool_files(&call, &[ca_tools::Touched::new("a", "new"), ca_tools::Touched::new("b", "new")]);
+        assert_eq!(inner.0, 2);
     }
 
     #[test]

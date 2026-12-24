@@ -79,6 +79,7 @@ pub async fn may_run(crew: &Crew, command: &str) -> Result<(), String> {
         background: false,
         withdrawn: None,
         workspace: None,
+        files: &[],
     };
     match crew.approver.ask(&q).await {
         // The mode may have changed while the question waited.

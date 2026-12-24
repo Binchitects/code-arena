@@ -441,6 +441,7 @@ mod tests {
                 background: false,
                 withdrawn: None,
                 workspace: None,
+                files: &[],
             };
             proposed(&ws, &q).iter().map(|d| d["oldText"].clone()).collect::<Vec<_>>()
         };
@@ -522,6 +523,7 @@ mod tests {
             background: false,
             withdrawn: None,
             workspace: None,
+            files: &[],
         };
         for (n, (option, answer)) in [("yes", Answer::Yes), ("no", Answer::No)].into_iter().enumerate() {
             let said = json!({"outcome": {"outcome": "selected", "optionId": option}});

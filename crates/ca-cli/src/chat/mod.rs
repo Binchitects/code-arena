@@ -2735,6 +2735,7 @@ mod tests {
             background: false,
             withdrawn: None,
             workspace: None,
+            files: &[],
         };
         let own = q("run_shell", "Run this command? It runs outside the sandbox.");
         assert_eq!(what_is_asked(&own), "Allow run_shell?");
