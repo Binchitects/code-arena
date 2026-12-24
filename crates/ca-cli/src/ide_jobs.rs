@@ -64,6 +64,7 @@ impl Area for Here {
         }
         let dir = sh.paths.jobs_dir();
         tokio::task::spawn_blocking(move || sweep(&dir));
+        crate::backup::timed::watch(&sh.paths, &sh.notices);
     }
 
     fn shared(sh: &Shared, m: &Value) -> bool {

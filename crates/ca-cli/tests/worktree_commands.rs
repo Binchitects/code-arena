@@ -816,3 +816,27 @@ async fn the_faults_that_survived_are_shown_by_one_command() {
         "{out}"
     );
 }
+
+/// A chat that is opened makes the backup that is due, without a word asked for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_makes_the_backup_that_is_due() {
+    let p = Place::new(&[]).await;
+    let drive = tempfile::tempdir().expect("drive");
+    write(drive.path(), &[(".code-arena-backups", "")]);
+    let file = p.home.path().join("config/settings.json");
+    let mut own: Value = serde_json::from_slice(&std::fs::read(&file).expect("read")).expect("json");
+    own["backup.folder"] = json!(drive.path());
+    std::fs::write(&file, own.to_string()).expect("write");
+    let mut chat = Chat::start(&p, "/help");
+    let made = || {
+        let mut all = std::fs::read_dir(drive.path()).expect("drive").flatten();
+        all.any(|e| e.file_name().to_string_lossy().ends_with(".zip"))
+    };
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while !made() {
+        assert!(Instant::now() < deadline, "no backup: {}", chat.shown);
+        if let Ok(part) = chat.rx.recv_timeout(Duration::from_millis(100)) {
+            chat.shown.push_str(&part);
+        }
+    }
+}

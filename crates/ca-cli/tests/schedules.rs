@@ -1160,3 +1160,49 @@ async fn an_issue_labelled_by_somebody_with_rights_starts_one_run_and_never_anot
     let calls = std::fs::read_to_string(programs.path().join("calls")).expect("calls");
     assert!(calls.lines().all(|c| c.contains("--method GET")), "only read: {calls}");
 }
+
+/// Each half as a person has it: turned on by the command, made again by the timer's look once its days have passed.
+#[test]
+fn a_backup_made_by_itself_is_turned_on_made_by_the_timers_look_and_told_by_doctor() {
+    let home = tempfile::tempdir().expect("home");
+    let drive = tempfile::tempdir().expect("drive");
+    let zips = || {
+        let all = std::fs::read_dir(drive.path()).expect("drive").flatten();
+        let mut all: Vec<String> = all.map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        all.retain(|n| n != ".code-arena-backups");
+        all.sort();
+        all
+    };
+    let of = |args: &[&str]| code_arena(home.path()).args(args).output().expect("runs");
+    assert!(ok(of(&["backup", "--status"])).contains("No backup is made by itself"));
+    let refused = of(&["backup", "--every", "3"]);
+    assert_eq!(refused.status.code(), Some(2), "--every says how often of what --to turns on");
+    let to = drive.path().to_str().expect("text");
+    let said = ok(of(&["backup", "--to", to, "--every", "3"]));
+    assert!(said.contains("every 3 days") && said.contains("may hold secrets"), "{said}");
+    let first = zips();
+    assert!(first.len() == 1 && first[0].starts_with("code-arena-auto-"), "{first:?}");
+    ok(of(&["schedule", "due"]));
+    assert_eq!(zips(), first, "not due yet");
+    // As if its days had passed, twice.
+    let kept = home.path().join("data/backups.json");
+    let mut state: Value = serde_json::from_str(&std::fs::read_to_string(&kept).expect("kept")).expect("json");
+    let before = state["lastGood"].as_i64().expect("when") - 7 * 86_400;
+    state["lastGood"] = json!(before);
+    std::fs::write(&kept, state.to_string()).expect("write");
+    assert!(ok(of(&["doctor"])).contains("was missed twice"));
+    // The first is as old as that by its name too, which says the second it was made in.
+    let old = format!("{}20200101-000000.zip", &first[0][..first[0].len() - "20200101-000000.zip".len()]);
+    std::fs::rename(drive.path().join(&first[0]), drive.path().join(old)).expect("rename");
+    let said = ok(of(&["schedule", "due"]));
+    assert!(said.contains("Backed up to"), "{said}");
+    assert_eq!(zips().len(), 2);
+    let doctor = ok(of(&["doctor"]));
+    assert!(doctor.contains("backup    every 3 days") && !doctor.contains("missed"), "{doctor}");
+    let restored = tempfile::tempdir().expect("home");
+    let zip = drive.path().join(&zips()[1]);
+    ok(code_arena(restored.path()).arg("restore").arg(zip).output().expect("runs"));
+    assert!(restored.path().join("config/settings.json").is_file());
+    ok(of(&["backup", "--off"]));
+    assert!(ok(of(&["backup", "--status"])).contains("No backup is made by itself") && zips().len() == 2);
+}

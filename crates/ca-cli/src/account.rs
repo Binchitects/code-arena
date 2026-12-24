@@ -457,6 +457,8 @@ pub async fn doctor_to(
     say(format!("\n  {}", crate::agent_servers::found(app, folder)));
     say(format!("  {}", crate::agent_debugger::found(app, folder)));
     say(format!("  {}", crate::schedules::timer::Timer::here(dirs::home_dir().as_deref()).found()));
+    let (missed, backup) = crate::backup::timed::found(&app.paths, chrono::Utc::now().timestamp());
+    say(format!("  {}", if missed { ui.yellow(&backup) } else { backup }));
     say_apps(app, ui, std::env::var_os("PATH").as_deref(), say).await;
     let Some(url) = &c.url else {
         say(format!(

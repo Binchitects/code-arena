@@ -591,6 +591,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     let raw = RawMode::on(tells)?;
     let mut keys = spawn_input(seat);
     let mut p = session::prepare(app, &args.opts, approver.clone(), resume).await?;
+    crate::backup::timed::watch(&app.paths, &p.notices);
     let inbox = Arc::new(Mutex::new(Vec::<String>::new()));
     p.agent.inbox = Some(inbox.clone());
     let hist = InputHistory::new(&app.paths.data, p.agent.ctx.workspace.cwd());

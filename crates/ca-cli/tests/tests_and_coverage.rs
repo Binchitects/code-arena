@@ -429,3 +429,26 @@ fn coverage_that_could_not_be_measured_ends_with_two() {
         assert!(code == Some(2) && text.trim_start().starts_with('{'), "{report}: {text}");
     }
 }
+
+/// The IDE makes the backup that is due as it is opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ide_makes_the_backup_that_is_due() {
+    let (_folder, root) = project();
+    let home = home(&root);
+    let drive = tempfile::tempdir().expect("drive");
+    put(drive.path(), ".code-arena-backups", "");
+    let file = home.path().join("config/settings.json");
+    let mut own: Value = serde_json::from_slice(&std::fs::read(&file).expect("read")).expect("json");
+    own["backup.folder"] = json!(drive.path());
+    std::fs::write(&file, own.to_string()).expect("write");
+    let _ide = ide(home.path(), &root, "http://127.0.0.1:9").await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    let made = || {
+        let mut all = std::fs::read_dir(drive.path()).expect("drive").flatten();
+        all.any(|e| e.file_name().to_string_lossy().ends_with(".zip"))
+    };
+    while !made() {
+        assert!(std::time::Instant::now() < deadline, "no backup was made");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}

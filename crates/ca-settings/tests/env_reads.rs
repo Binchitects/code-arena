@@ -104,6 +104,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/tests/first_request.rs", "std::env::var(\"PATH\")"),
     ("ca-cli/tests/worktree_commands.rs", "std::env::var_os(\"PATH\")"),
     ("ca-cli/tests/first_request.rs", "std::env::var(\"FIRST_REQUEST_OUT\")"),
+    // This computer's name on Windows, for the names of its backups: the system's, not a setting.
+    ("ca-cli/src/backup/timed.rs", "std::env::var(\"COMPUTERNAME\")"),
 ];
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {

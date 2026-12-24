@@ -1,6 +1,6 @@
 //! `code-arena backup` and `restore`: the settings and data folders in one zip file, the session store as a
 //! consistent copy of it. Keys and tokens are left out unless `--with-secrets` asks for them. A restore moves what it
-//! replaces into a `before-restore-*` folder, and removes nothing.
+//! replaces into a `before-restore-*` folder, and removes nothing. [`timed`] makes one by itself every few days.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use zip::write::SimpleFileOptions;
 
 use crate::app::App;
+
+pub mod timed;
 
 /// The archive's layout, as its manifest says it.
 const FORMAT: u64 = 1;
@@ -468,7 +470,15 @@ pub fn restore(config: &Path, data: &Path, from: &Path) -> anyhow::Result<Done> 
     Ok(done)
 }
 
-pub fn backup_command(app: &App, to: Option<PathBuf>, with_secrets: bool) -> anyhow::Result<()> {
+pub fn backup_command(
+    app: &App,
+    to: Option<PathBuf>,
+    with_secrets: bool,
+    by_itself: &timed::Args,
+) -> anyhow::Result<()> {
+    if let Some(done) = timed::command(app, by_itself) {
+        return done;
+    }
     let to = to.unwrap_or_else(|| PathBuf::from(format!("code-arena-backup-{}.zip", stamp())));
     let done = backup(&app.paths.config, &app.paths.data, &to, with_secrets)?;
     println!("{} files backed up to {}", done.files, to.display());

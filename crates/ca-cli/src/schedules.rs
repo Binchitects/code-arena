@@ -2624,6 +2624,9 @@ pub fn command(
                     going.extend(take_up_dead(data, &exe));
                 }
                 let looked = due(config, &exe);
+                if rest.is_empty() {
+                    crate::backup::timed::at_due(config, data);
+                }
                 if going.is_empty() {
                     looked?;
                     break;

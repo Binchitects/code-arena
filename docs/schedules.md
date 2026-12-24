@@ -30,6 +30,8 @@ timer up unless you run this command.
   runs once you have logged in.
 - `schedule uninstall` stops the timer and removes what `install` wrote. It leaves `enable-linger` as it is and says so.
 - `code-arena doctor` says whether the timer is active and when it looks next.
+- It also makes the backup that `code-arena backup --to FOLDER` asks for ([reliability.md](reliability.md)), after the
+  schedules, and waits ten minutes for it at most.
 
 ## Safe by default
 
