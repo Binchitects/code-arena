@@ -979,11 +979,11 @@ pub async fn serve(
             }
             std::thread::spawn(|| {
                 std::thread::sleep(TAKEN_UP_END);
-                crate::end_started();
                 #[cfg(unix)]
                 if let Some(h) = crate::remote_hold::host::current() {
                     h.finish();
                 }
+                crate::end_started();
                 std::process::exit(128 + 10);
             });
         });

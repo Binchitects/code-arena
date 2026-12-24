@@ -462,8 +462,8 @@ impl Hold {
         let data = self.data.clone();
         std::thread::spawn(move || {
             std::thread::sleep(TAKEN_UP_END);
-            crate::end_started();
             clear_own(&data);
+            crate::end_started();
             std::process::exit(128 + 15);
         });
     }
