@@ -29,7 +29,7 @@ use floem::text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, TextLayout};
 use floem::views::editor::Editor;
 use floem::views::editor::command::CommandExecuted;
 use floem::views::editor::core::buffer::rope_text::{RopeText, RopeTextRef};
-use floem::views::editor::core::cursor::{CursorAffinity, CursorMode};
+use floem::views::editor::core::cursor::CursorMode;
 use floem::views::editor::core::editor::EditType;
 use floem::views::editor::core::selection::Selection;
 use floem::views::editor::core::xi_rope::Rope;
@@ -151,6 +151,8 @@ struct Me {
     shown: RwSignal<Option<Rc<Proposal>>>,
     /// The editor that has the box: with the file in two groups, the one it was asked in.
     host: RwSignal<Option<EditorId>>,
+    /// Whether the box takes the keys when it is made: not from what the person does elsewhere meanwhile.
+    grabs: RwSignal<bool>,
     /// The panel's height, as laid out.
     height: RwSignal<f64>,
 }
@@ -164,6 +166,7 @@ impl crate::ext::State for Me {
             error: ui.scope.create_rw_signal(String::new()),
             shown: ui.scope.create_rw_signal(None),
             host: ui.scope.create_rw_signal(None),
+            grabs: ui.scope.create_rw_signal(true),
             height: ui.scope.create_rw_signal(0.0),
         }
     }
@@ -196,11 +199,25 @@ fn id_of(n: u64) -> String {
     WINDOW.with(|w| format!("{w}-{n}"))
 }
 
-/// The editor with the keys, when it is one of a file's text that may be changed.
+/// The editor of that number that a group has on screen, a tab's own: the merge editor's result, a side of a compare and
+/// a notebook's cell are in no group, and nothing of an edit in place would be drawn in them.
+fn in_a_group(ui: Ui, id: EditorId) -> Option<Editor> {
+    crate::editor::groups::groups(ui)
+        .editors
+        .with_untracked(|all| all.values().find(|(_, e)| e.id() == id).map(|(_, e)| e.clone()))
+}
+
+/// The editor with the keys, when it is a tab's, of a file's text that may be changed.
 fn live(ui: Ui) -> Option<(crate::state::Tab, Editor)> {
     let (path, editor) = ui.live.get_untracked()?;
     let tab = ui.tab(&path).filter(|t| t.is_file() && !t.file.is_empty())?;
+    in_a_group(ui, editor.id())?;
     (editor.read_only.try_get_untracked() == Some(false)).then_some((tab, editor))
+}
+
+/// The editor that has the box, while it is on screen.
+fn host(ui: Ui) -> Option<Editor> {
+    in_a_group(ui, ui.state::<Me>().host.get_untracked()?)
 }
 
 fn wraps(editor: &Editor) -> bool {
@@ -248,6 +265,7 @@ fn start(ui: Ui, send: &Send) {
     set_if(me.error, String::new());
     set_if(me.shown, None);
     me.step.set(Step::Asking);
+    me.grabs.set(true);
     me.host.set(Some(editor.id()));
     me.open.set(Some(Rc::new(open)));
     draw(ui);
@@ -292,10 +310,15 @@ fn focus_editor(ui: Ui) {
 
 /// The box again, with the words as they were.
 fn again(ui: Ui) {
+    open_again(ui, true);
+}
+
+fn open_again(ui: Ui, grabs: bool) {
     let me = ui.state::<Me>();
     if me.open.with_untracked(Option::is_none) {
         return;
     }
+    me.grabs.set(grabs);
     set_if(me.shown, None);
     me.step.set(Step::Asking);
     draw(ui);
@@ -355,13 +378,19 @@ fn accept(ui: Ui, send: &Send) {
     focus_editor(ui);
 }
 
+fn waits(ui: Ui) -> bool {
+    matches!(ui.state::<Me>().step.get_untracked(), Step::Waiting(_))
+}
+
+/// Whether that is the request waited for.
+fn waits_for(ui: Ui, id: &Value) -> bool {
+    matches!(ui.state::<Me>().step.get_untracked(), Step::Waiting(n) if id.as_str() == Some(id_of(n).as_str()))
+}
+
 /// An answer of the session's, when it is the one waited for.
 fn answered(ui: Ui, m: &Value) {
     let me = ui.state::<Me>();
-    let (Some(open), Step::Waiting(n)) = (me.open.get_untracked(), me.step.get_untracked()) else { return };
-    if m["id"].as_str() != Some(id_of(n).as_str()) {
-        return;
-    }
+    let Some(open) = me.open.get_untracked().filter(|_| waits_for(ui, &m["id"])) else { return };
     let Some(new) = m["text"].as_str() else {
         failed(ui, m["error"].as_str().unwrap_or("The session gave no answer."));
         return;
@@ -375,10 +404,14 @@ fn answered(ui: Ui, m: &Value) {
     draw(ui);
 }
 
-/// Why there is no proposal, over the box with the words as they were.
+/// Why there is no proposal, over the box with the words as they were. It takes the keys from the file's editor alone:
+/// a person who writes to the agent meanwhile goes on there.
 fn failed(ui: Ui, why: &str) {
-    set_if(ui.state::<Me>().error, why.to_string());
-    again(ui);
+    use crate::keymap::{Focus, focus};
+    let me = ui.state::<Me>();
+    set_if(me.error, why.to_string());
+    let here = ui.live.with_untracked(|l| l.as_ref().is_some_and(|(_, e)| Some(e.id()) == me.host.get_untracked()));
+    open_again(ui, here && matches!(focus(), Focus::Editor | Focus::None));
 }
 
 /// Whether the proposal is shown in the text itself, not in a card.
@@ -394,12 +427,6 @@ fn fillers(lines: (usize, usize), p: Option<&Proposal>, panel: usize) -> Vec<(us
     }
     all.push((lines.1 + 1, panel));
     all
-}
-
-/// The host's editor wraps its lines.
-fn host_wraps(ui: Ui) -> bool {
-    let host = ui.state::<Me>().host.get_untracked();
-    ui.live.get_untracked().filter(|(_, e)| Some(e.id()) == host).is_some_and(|(_, e)| wraps(&e))
 }
 
 /// How many rows the panel takes.
@@ -418,8 +445,10 @@ fn draw(ui: Ui) {
         Some(gone) => gone.contains(&line).then_some(Mark::Line { line, bg: Tint::Theme(|c| c.diff_removed) }),
     });
     crate::decor::set(ui, OWNER, &open.path, marks.collect());
-    let line = ui.live.get_untracked().filter(|(p, _)| *p == open.path).map_or(20.0, |(_, e)| e.line_height(0).into());
-    let p = p.filter(|p| in_text(p, host_wraps(ui)));
+    // Off screen it is drawn again once it is shown (`follow`).
+    let host = host(ui);
+    let line = host.as_ref().map_or(20.0, |e| e.line_height(0).into());
+    let p = p.filter(|p| in_text(p, host.as_ref().is_some_and(wraps)));
     let rows = panel_rows(me.height.get_untracked(), line);
     folding::set_fillers(&open.path, fillers(open.lines, p.as_deref(), rows));
 }
@@ -462,10 +491,33 @@ fn places(open: &Open, p: Option<&Proposal>, e: &Editor, panel: usize) -> (f64, 
             (bottom as f64 * line, green as f64 * line)
         }
         None => {
-            let y = e.points_of_offset(open.at.end.saturating_sub(1).max(open.at.start), CursorAffinity::Backward).1.y;
+            let y = wrapped_end(open, e, line);
             (y, y)
         }
     }
+}
+
+/// Where the lines asked about end in an editor that wraps its lines. Only the rows on screen are looked at: past them
+/// it is the edge they are beyond.
+fn wrapped_end(open: &Open, e: &Editor, line: f64) -> f64 {
+    // The last line's own end, before its break.
+    let end = open.at.end - usize::from(open.old.ends_with('\n'));
+    e.screen_lines.with_untracked(|rows| {
+        let mut y = None;
+        for row in rows.iter_line_info() {
+            if row.vline_info.interval.start > end {
+                break;
+            }
+            y = Some(row.vline_y + line);
+        }
+        y.unwrap_or_else(|| e.viewport.with_untracked(|v| v.y0))
+    })
+}
+
+/// How far under the editor's top the panel is: `y` is that of the lines' end. Lines that wrap have no empty rows kept
+/// for it, so there it stays in the editor's height, over the text where it must.
+fn panel_top(y: f64, height: f64, room: f64, wraps: bool) -> f64 {
+    if wraps { (y + 4.0).min(room - height - 8.0).max(0.0) } else { y + 4.0 }
 }
 
 /// An editor of a file with what is edited in place in it: the green rows under its text (its lines are drawn without
@@ -500,23 +552,33 @@ pub fn follow<V: IntoView + 'static>(ui: Ui, view: V, editor: &Editor, path: &st
         }
         on
     });
-    // The file shown again in an editor of its own, the one that had the panel gone: this one has it now.
+    // The editor that had the panel gone (its group closed, the tab left and shown again): this one has it now.
     let eid = editor.id();
-    if me.host.get_untracked().is_none() && me.open.with_untracked(|o| o.as_ref().is_some_and(|o| o.path == path)) {
-        me.host.set(Some(eid));
-    }
     let of = path.to_string();
+    create_effect(move |_| {
+        if me.host.get().is_none() && me.open.with_untracked(|o| o.as_ref().is_some_and(|o| o.path == of)) {
+            me.host.set(Some(eid));
+        }
+    });
+    let of = path.to_string();
+    let es = editor.es;
+    // Whether the lines wrap too: the proposal is in the card then, in the text else.
     let here = create_memo(move |_| {
         (me.host.get() == Some(eid))
             .then(|| me.open.with(|o| o.as_ref().filter(|o| o.path == of).map(|o| o.n)))
             .flatten()
-            .map(|n| (n, me.step.get()))
+            .map(|n| (n, me.step.get(), es.with(|s| s.wrap_method()) != WrapMethod::None))
+    });
+    create_effect(move |_| {
+        if here.get().is_some() {
+            floem::reactive::untrack(|| draw(ui));
+        }
     });
     let (e, shown_in) = (editor.clone(), editor.clone());
     let panel = dyn_container(
         move || here.get(),
         move |now| match now {
-            Some((_, step)) => panel(ui, step, &shown_in),
+            Some((_, step, _)) => panel(ui, step, &shown_in),
             None => empty().into_any(),
         },
     )
@@ -532,13 +594,17 @@ pub fn follow<V: IntoView + 'static>(ui: Ui, view: V, editor: &Editor, path: &st
         let (Some(open), Some(o), Some(v)) = (open, e.window_origin.try_get(), e.viewport.try_get()) else {
             return s.hide();
         };
-        let line = f64::from(e.line_height(0));
-        let y = places(&open, None, &e, panel_rows(me.height.get(), line)).0 - v.y0 + o.y - origin.get().y;
+        let (line, height, wraps) = (f64::from(e.line_height(0)), me.height.get(), wraps(&e));
+        if wraps {
+            e.screen_lines.track();
+        }
+        let y = places(&open, None, &e, panel_rows(height, line)).0 - v.y0;
+        let y = panel_top(y, height, v.height(), wraps) + o.y - origin.get().y;
         let left = o.x - origin.get().x + 4.0;
         // The minimap lies over the right of this view, and the ruler is at its end.
         let right = crate::editor::minimap::room(&e) + crate::decor::RULER;
         let width = (size.get() - right - left - 8.0).clamp(160.0, WIDTH);
-        s.absolute().inset_left(left).inset_top(y + 4.0).width(width)
+        s.absolute().inset_left(left).inset_top(y).width(width)
     });
     // Cut at the editor's edges: scrolled, the panel goes under the tabs, not over them.
     clip(
@@ -555,7 +621,8 @@ pub fn follow<V: IntoView + 'static>(ui: Ui, view: V, editor: &Editor, path: &st
     .style(|s| s.size_full())
 }
 
-/// The panel scrolled to where it is seen, when it is under the editor's end.
+/// The panel scrolled to where it is seen, when it is under the editor's end; the box just opened, when it is over the
+/// editor's top too.
 fn in_view(ui: Ui, eid: EditorId) {
     floem::action::exec_after(Duration::from_millis(30), move |_| {
         let me = ui.state::<Me>();
@@ -567,6 +634,8 @@ fn in_view(ui: Ui, eid: EditorId) {
         let under = y + height + 12.0 - v.y1;
         if under > 0.0 {
             e.scroll_to.set(Some(Vec2::new(v.x0, (v.y0 + under).min(y).max(0.0))));
+        } else if y < v.y0 && me.step.get_untracked() == Step::Asking && me.grabs.get_untracked() {
+            e.scroll_to.set(Some(Vec2::new(v.x0, (y - v.height() / 2.0).max(0.0))));
         }
     });
 }
@@ -742,7 +811,7 @@ fn input(ui: Ui) -> impl IntoView {
         .font_family(FamilyOwned::parse_list(&crate::widgets::UI_FONT).collect())
         .wrap(WrapMethod::None)
         .build();
-    let words = me.words.get_untracked();
+    let (words, grabs) = (me.words.get_untracked(), me.grabs.get_untracked());
     let len = words.len();
     let field = text_editor_keys(words, move |editor, press, mods| {
         let KeyInput::Keyboard(key, _) = &press.key else {
@@ -767,12 +836,17 @@ fn input(ui: Ui) -> impl IntoView {
     });
     let editor = field.editor().clone();
     editor.cursor.update(|c| c.set_insert(Selection::region(0, len)));
-    floem::action::exec_after(Duration::from_millis(10), move |_| {
-        if let Some(id) = editor.editor_view_id.try_get_untracked().flatten() {
-            id.request_focus();
+    // Kept as they are written: the tab may be left with the box open.
+    let doc = Rc::downgrade(&editor.doc());
+    let field = field.update(move |_| {
+        if let Some(doc) = doc.upgrade() {
+            me.words.set(doc.text().to_string());
         }
     });
-    field.style(move |s| {
+    if grabs {
+        floem::action::exec_after(Duration::from_millis(10), move |_| crate::editor::focus(&editor));
+    }
+    crate::keymap::tracked(field, crate::keymap::Focus::Input).style(move |s| {
         let c = t.get();
         s.width_full()
             .min_width(0.0)
@@ -861,8 +935,12 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
     match m["type"].as_str().unwrap_or("") {
         "inline_edited" => answered(ui, m),
         // The link to the host is down, or the session does not take it now: said where it was asked.
-        "refused" if m["of"] == "inline_edit" && matches!(ui.state::<Me>().step.get_untracked(), Step::Waiting(_)) => {
+        "refused" if m["of"] == "inline_edit" && waits_for(ui, &m["id"]) => {
             failed(ui, m["reason"].as_str().unwrap_or("The session did not take it."));
+        }
+        // The host's driver went with the link: what was asked of it is not answered.
+        "remote_link" if matches!(m["state"].as_str(), Some("lost" | "failed")) && waits(ui) => {
+            failed(ui, "The link to the host dropped. Ask again once it is up.");
         }
         _ => {}
     }
@@ -888,6 +966,11 @@ mod tests {
         let doc = ui.tab(path).expect("open").doc;
         folding::attach(ui, path, &doc);
         let editor = Editor::new(ui.scope, doc, Rc::new(SimpleStyling::new()), false);
+        let groups = crate::editor::groups::groups(ui);
+        let group = crate::editor::groups::focused(ui);
+        groups.editors.update(|e| {
+            e.insert(group, (path.to_string(), editor.clone()));
+        });
         ui.live.set(Some((path.to_string(), editor.clone())));
         (ui, send, sent, editor)
     }
@@ -898,6 +981,11 @@ mod tests {
 
     fn text(ui: Ui, path: &str) -> String {
         ui.tab(path).expect("open").doc.text().to_string()
+    }
+
+    fn undo(e: &Editor) {
+        let undo = floem::views::editor::command::Command::Edit(floem::views::editor::core::command::EditCommand::Undo);
+        e.doc().run_command(e, &undo, None, Modifiers::empty());
     }
 
     /// The last thing asked of the session.
@@ -950,9 +1038,67 @@ mod tests {
         assert!(key(ui, &Key::Named(NamedKey::Enter), Modifiers::CONTROL));
         assert_eq!(text(ui, "ie/b.rs"), "one\nTWO\n2\nthree\nfour\n");
         assert!(nothing_left(ui, "ie/b.rs"));
-        let undo = floem::views::editor::command::Command::Edit(floem::views::editor::core::command::EditCommand::Undo);
-        e.doc().run_command(&e, &undo, None, Modifiers::empty());
+        undo(&e);
         assert_eq!(text(ui, "ie/b.rs"), TEXT);
+        // What was typed just before is another step, and so is what is typed after.
+        e.doc().edit(&mut std::iter::once((Selection::caret(0), "x")), EditType::InsertChars);
+        choose(&e, 0, 0);
+        start(ui, &send);
+        ask(ui, &send, "shout");
+        answer(ui, &send, &last(&sent)["id"], "XONE\n");
+        accept(ui, &send);
+        e.doc().edit(&mut std::iter::once((Selection::caret(0), "y")), EditType::InsertChars);
+        assert_eq!(text(ui, "ie/b.rs"), "yXONE\ntwo\nthree\nfour\n");
+        undo(&e);
+        assert_eq!(text(ui, "ie/b.rs"), "XONE\ntwo\nthree\nfour\n");
+        undo(&e);
+        assert_eq!(text(ui, "ie/b.rs"), "xone\ntwo\nthree\nfour\n");
+    }
+
+    #[test]
+    fn all_of_a_text_may_go_and_one_written_from_right_to_left_is_put_in_whole() {
+        let (ui, send, sent, e) = window("ie/l.rs", "\tone\n\tسلام دنیا");
+        choose(&e, 0, 7);
+        start(ui, &send);
+        ask(ui, &send, "shout");
+        assert_eq!(last(&sent)["text"], "\tone\n\tسلام دنیا");
+        answer(ui, &send, &last(&sent)["id"], "\tone\n\tسلام جهان");
+        assert_eq!(ui.state::<Me>().shown.with_untracked(|p| p.as_ref().map(|p| p.gone.clone())), Some(1..2));
+        accept(ui, &send);
+        assert_eq!(text(ui, "ie/l.rs"), "\tone\n\tسلام جهان");
+        choose(&e, 0, 7);
+        start(ui, &send);
+        ask(ui, &send, "delete them");
+        answer(ui, &send, &last(&sent)["id"], "");
+        accept(ui, &send);
+        assert_eq!(text(ui, "ie/l.rs"), "");
+        undo(&e);
+        assert_eq!(text(ui, "ie/l.rs"), "\tone\n\tسلام جهان");
+    }
+
+    #[test]
+    fn an_answer_that_fails_takes_the_keys_from_the_files_own_editor_alone() {
+        let (ui, send, sent, e) = window("ie/m.rs", TEXT);
+        choose(&e, 0, 0);
+        let me = ui.state::<Me>();
+        for (elsewhere, grabs) in [(false, true), (true, false)] {
+            start(ui, &send);
+            ask(ui, &send, "shout");
+            if elsewhere {
+                ui.live.set(None);
+            }
+            ui.take(&json!({"type": "inline_edited", "id": last(&sent)["id"], "error": "No."}), &send);
+            assert_eq!((me.step.get_untracked(), me.grabs.get_untracked()), (Step::Asking, grabs));
+            end(ui, &send);
+        }
+    }
+
+    #[test]
+    fn where_lines_wrap_the_panel_stays_in_the_editor() {
+        assert_eq!(panel_top(900.0, 60.0, 400.0, false), 904.0, "its rows are scrolled with the text");
+        assert_eq!(panel_top(100.0, 60.0, 400.0, true), 104.0);
+        assert_eq!(panel_top(390.0, 60.0, 400.0, true), 332.0);
+        assert_eq!(panel_top(10.0, 60.0, 40.0, true), 0.0);
     }
 
     #[test]
@@ -1008,11 +1154,28 @@ mod tests {
         accept(ui, &send);
         assert_eq!(text(ui, "ie/e.rs"), "zero\none\ntwo\nthree\nfour\n");
         assert!(nothing_left(ui, "ie/e.rs"));
-        // Told of the edit, it ends by itself.
+        // Any edit ends it by itself, an undo too.
         start(ui, &send);
         e.doc().edit(&mut std::iter::once((Selection::caret(0), "x")), EditType::InsertChars);
-        ui.edited.update(|n| *n += 1);
         assert!(nothing_left(ui, "ie/e.rs"));
+        start(ui, &send);
+        undo(&e);
+        assert!(nothing_left(ui, "ie/e.rs"));
+    }
+
+    #[test]
+    fn the_file_read_again_from_the_disk_ends_it() {
+        let (ui, send, sent, e) = window("ie/k.rs", TEXT);
+        choose(&e, 5, 5);
+        start(ui, &send);
+        ask(ui, &send, "shout");
+        let id = last(&sent)["id"].clone();
+        ui.take(&json!({"type": "file", "path": "ie/k.rs", "text": "two\none\n", "modified": 2}), &send);
+        assert_eq!(text(ui, "ie/k.rs"), "two\none\n");
+        assert!(nothing_left(ui, "ie/k.rs"));
+        answer(ui, &send, &id, "TWO\n");
+        assert!(nothing_left(ui, "ie/k.rs"));
+        assert_eq!(text(ui, "ie/k.rs"), "two\none\n");
     }
 
     #[test]
@@ -1039,8 +1202,16 @@ mod tests {
         assert_eq!((me.step.get_untracked(), me.error.get_untracked().as_str()), (Step::Asking, "No."));
         assert_eq!(me.words.get_untracked(), "shout");
         ask(ui, &send, "shout");
-        ui.take(&json!({"type": "refused", "of": "inline_edit", "down": true, "reason": "The link is down."}), &send);
+        let refused = |id: &Value| json!({"type": "refused", "of": "inline_edit", "id": id, "down": true, "reason": "The link is down."});
+        ui.take(&refused(&json!("other-1")), &send);
+        assert!(waits(ui), "another window's");
+        ui.take(&refused(&last(&sent)["id"]), &send);
         assert_eq!((me.step.get_untracked(), me.error.get_untracked().as_str()), (Step::Asking, "The link is down."));
+        // The link drops while it is waited for.
+        ask(ui, &send, "shout");
+        ui.take(&json!({"type": "remote_link", "host": "dev@box", "state": "lost"}), &send);
+        assert_eq!(me.step.get_untracked(), Step::Asking);
+        assert!(me.error.with_untracked(|e| e.contains("dropped")));
         // The same text is no proposal.
         ask(ui, &send, "shout");
         answer(ui, &send, &last(&sent)["id"], "one\n");
@@ -1057,6 +1228,11 @@ mod tests {
         assert!(nothing_left(ui, "ie/h.rs"));
         choose(&e, 0, 0);
         e.read_only.set(true);
+        start(ui, &send);
+        assert!(nothing_left(ui, "ie/h.rs"));
+        // The file's text in an editor that is no tab's (the merge editor's result).
+        let result = Editor::new(ui.scope, ui.tab("ie/h.rs").expect("open").doc, Rc::new(SimpleStyling::new()), false);
+        ui.live.set(Some(("ie/h.rs".into(), result)));
         start(ui, &send);
         assert!(nothing_left(ui, "ie/h.rs"));
         let (ui, send, _, e) = window("ie/i.rs", &"x\n".repeat(MOST_LINES + 1));
@@ -1096,6 +1272,21 @@ mod tests {
         assert_eq!(fillers((10, 12), None, 2), vec![(13, 2)]);
         assert!(in_text(&p, false) && !in_text(&p, true));
         assert!(!in_text(&compared("", &"x\n".repeat(IN_TEXT + 1)), false));
+    }
+
+    #[test]
+    fn its_key_is_a_file_editors_and_the_shells_own_in_a_terminal() {
+        let (ui, ..) = window("ie/n.rs", TEXT);
+        let i = Key::Character("i".into());
+        let focus = |editor: bool| {
+            crate::keymap::context_key("editorTextFocus", move |_| json!(editor));
+            crate::keymap::context_key("terminalFocus", move |_| json!(!editor));
+        };
+        focus(true);
+        assert_eq!(crate::keymap::command_of(ui, &i, Modifiers::CONTROL).as_deref(), Some(EDIT));
+        focus(false);
+        assert_eq!(crate::keymap::command_of(ui, &i, Modifiers::CONTROL), None);
+        assert!(!crate::keys_hook::terminal(ui, &i, Modifiers::CONTROL), "Tab, for the shell");
     }
 
     #[test]

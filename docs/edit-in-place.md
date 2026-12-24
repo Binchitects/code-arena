@@ -13,12 +13,13 @@ of it is in the conversation, no tool is run and it works while the agent works.
 Accept is one edit, which one Undo takes back. The file is not saved: that stays yours. Until you accept, the text of
 the file is not touched, so a save, the language server and the dot of an unsaved file know nothing of the proposal.
 
-Where the editor wraps its lines, or the proposal is longer than 40 lines, the lines are in a card that scrolls.
+Where the editor wraps its lines, or the proposal is longer than 40 lines, the lines are in a card that scrolls. Where
+lines wrap there is no empty room made for the card: it lies over the text under your lines.
 
 ## When the file changes meanwhile
 
-An edit of the file, by you or read again from the disk, ends the edit in place with a word about it, and so does
-closing the tab. Accept compares the text once more: where it is not what the model was asked about, nothing is changed.
+An edit of the file, by you or read again from the disk, ends the edit in place with a word about it. Closing the tab ends
+it too; going to another tab does not. Accept compares the text once more: where it is not what the model was asked about, nothing is changed.
 
 ## What is sent
 

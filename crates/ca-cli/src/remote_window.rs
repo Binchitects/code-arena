@@ -2379,6 +2379,10 @@ mod tests {
             (json!({"type": "git_commit", "repo": "", "message": "Fix"}), json!({"type": "git_committed", "repo": ""})),
             (json!({"type": "git_status", "repo": ""}), json!({"type": "refused", "of": "git_status", "down": true})),
             (
+                json!({"type": "inline_edit", "id": "w-1", "path": "a.rs", "text": "a\n", "instruction": "shout"}),
+                json!({"type": "refused", "of": "inline_edit", "id": "w-1", "path": "a.rs", "down": true}),
+            ),
+            (
                 json!({"type": "git_fetch", "repo": "", "auto": true}),
                 json!({"type": "git_done", "repo": "", "op": "git_fetch", "ok": false, "auto": true}),
             ),

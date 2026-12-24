@@ -184,6 +184,8 @@ mod tests {
         assert_eq!(super::super::label(&quick.keys, Os::Mac), "⌘P");
         let back = mac.iter().find(|r| r.command == "workbench.action.navigateBack").expect("back");
         assert_eq!(super::super::label(&back.keys, Os::Mac), "⌃-");
+        let in_place = mac.iter().find(|r| r.command == crate::inline_edit::EDIT).expect("edit in place");
+        assert_eq!(super::super::label(&in_place.keys, Os::Mac), "⌘I");
     }
 
     #[test]
