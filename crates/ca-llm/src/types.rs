@@ -130,7 +130,7 @@ impl Message {
                 .tool_calls
                 .iter()
                 .map(
-                    |c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}}),
+                    |c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": crate::arguments::as_sent(&c.arguments)}}),
                 )
                 .collect();
             if self.content.is_empty() {

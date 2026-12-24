@@ -1683,9 +1683,7 @@ impl Policy {
         let climbs = names_a_file(tool) && climbs_after_a_name(subject);
         self.rules.allow.iter().any(|r| {
             r.matches_all(tool, subject)
-                && (!climbs
-                    || r.pattern.is_none()
-                    || file.is_some_and(|f| f.named_by(r, tool)))
+                && (!climbs || r.pattern.is_none() || file.is_some_and(|f| f.named_by(r, tool)))
         })
     }
 

@@ -112,6 +112,9 @@ None of this has been measured with a live model yet, so no gain in results is c
   written. Before, `./secrets/key`, `a/../secrets/key`, the whole path and a link that leads there were not refused.
 - An allow rule with a pattern (`write_file(lab/*)`) no longer passes a path that goes up again after a folder's name
   (`lab/../other`), unless it also matches the file that path is.
+- A tool call the model wrote as broken JSON no longer stops the session for good. It stays in the chat and went back to the
+  server with every later message; servers that check it (newer llama.cpp) refused each one with a 500, and the program
+  asked again for an hour. It is now sent mended. A saved session that is stuck this way goes on when you resume it.
 - A run with a tool list does not work on a provider's app any more: the app has tools of its own, which the list never
   held. The run ends with an error that says so.
 - A very long line in the diff of an edit is shown by its first 2,000 characters, with how many more it has.
