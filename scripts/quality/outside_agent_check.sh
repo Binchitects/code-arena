@@ -88,7 +88,12 @@ class Model(http.server.BaseHTTPRequestHandler):
 
 def runs(command):
     """Whether a process with these words runs."""
-    out = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+    if os.path.isdir("/proc/self"):
+        def words(p):
+            try: return p.read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+            except OSError: return ""
+        return any(words(p) == command for p in pathlib.Path("/proc").glob("[0-9]*/cmdline"))
+    out = subprocess.run(["ps", "-axo", "args"], capture_output=True, text=True).stdout
     return any(l.strip() == command for l in out.splitlines())
 
 
@@ -98,7 +103,7 @@ class Check:
         self.app = APPS.get(name, name)
         self.settings = {"mcp.arenaTools": False, "mcp.coreIntelTools": False, "arena.syncChats": False,
                          "memory.autoCapture": False, "browser.enabled": False, "apps.sandbox": not free}
-        if name in APPS: self.settings["apps.enabled"] = [name]
+        if name in APPS: self.settings["apps.enabled"] = [self.app]
         else: self.settings["apps.acp"] = {name: {"command": command[0], "args": command[1:], "folders": folders}}
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -233,7 +238,12 @@ if args[0] == "--selfcheck":
         good = check("standin", [sys.executable, at, "good"], [], True)
         print("One that loads what is planted (its last check must fail):")
         bad = check("standin", [sys.executable, at, "bad"], [], True)
-        ok = good.wrong == 0 and bad.wrong > 0
+        with tempfile.TemporaryDirectory() as e:
+            c = Check(e, "claude", [], [], True)
+            c.place()
+            agent = (c.home / "config/agents/check.md").read_text()
+            named = all(f"app: {n}\n" in agent for n in c.settings["apps.enabled"])
+        ok = good.wrong == 0 and bad.wrong > 0 and named
         print("The check works." if ok else "THE CHECK DOES NOT WORK.")
         sys.exit(not ok)
 name, command = args[0], args[1:]

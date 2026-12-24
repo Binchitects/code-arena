@@ -55,7 +55,7 @@ It has no more rights than a sub-agent of the session's own, and in some places 
   itself lets the session's own agent do: reads, edits in auto-edit, everything in yolo. An allow rule, or an "always" you gave the
   session's agent, answers nothing here. All else comes to you as "helper (agent NAME) asks: ...", for that one call. A
   path outside its worktree, and what the program did not say clearly, asks in every mode.
-- **What it did without asking**, by its own rules, is shown as it happens and named in the result. Changes to files it
+- **What it did without asking**, by its own rules, is shown as it happens, counted and named in the result. Changes to files it
   did not ask about are asked about once before they go into the folder, in modes that ask about edits. A change that a
   deny rule forbids, or that you refused and it made anyway, is not put back: the worktree is kept and named.
 - **The sandbox** the session's commands run in holds the program too: it writes in its worktree and in its own
@@ -66,7 +66,8 @@ It has no more rights than a sub-agent of the session's own, and in some places 
 - **One at a time** in each Code Arena process; the next waits. It counts as one of the message's sub-agents.
 - **Twenty minutes** for a task (`apps.taskMinutes`), its start included; the time a question waits for you is not
   counted. At the limit, when you stop it, when it crashes, or when it says more than 16 MB, it is ended with what it
-  started, and nothing of it is put back. A worktree with changes is kept and named.
+  started, and nothing of it is put back. A worktree with changes is kept and named. Should something it started not end, its
+  change is not put back either.
 - In plan mode it works in a copy that is thrown away.
 - With a limit in money (`--max-cost`) it does not start: the program does not say what it costs.
 - It is told its file's instructions and the task. It does not see the chat, your system prompt or your memory. Pictures
