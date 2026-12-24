@@ -368,6 +368,31 @@ async fn ends(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|s| *s).await;
 }
 
+/// The turn worked on to its end, its calls told as they start; `None` when it was stopped. What it began last is told
+/// too where it ends in the same moment, and always before the answer.
+async fn followed<T>(
+    turn: impl Future<Output = T>,
+    stop: &mut watch::Receiver<bool>,
+    calls: &mut mpsc::UnboundedReceiver<String>,
+    progress: &mut Progress,
+) -> Option<T> {
+    let mut still = tokio::time::interval_at(tokio::time::Instant::now() + STILL, STILL);
+    tokio::pin!(turn);
+    let ended = loop {
+        tokio::select! {
+            biased;
+            () = ends(stop) => return None,
+            t = &mut turn => break t,
+            Some(name) = calls.recv() => progress.say(&name),
+            _ = still.tick() => progress.say("still at work"),
+        }
+    };
+    while let Ok(name) = calls.try_recv() {
+        progress.say(&name);
+    }
+    Some(ended)
+}
+
 /// One call: a session made for it, its task worked on, its answer given.
 async fn work_on(
     work: &Work,
@@ -408,19 +433,9 @@ async fn work_on(
     let began = Instant::now();
     let (tx, mut calls) = mpsc::unbounded_channel();
     let mut tells = Tells(tx);
-    let mut still = tokio::time::interval_at(tokio::time::Instant::now() + STILL, STILL);
     let ended = {
         let turn = turn(&mut p, &app, said.ui, task, &mut tells);
-        tokio::pin!(turn);
-        loop {
-            tokio::select! {
-                biased;
-                () = ends(&mut stop) => break None,
-                t = &mut turn => break Some(t),
-                Some(name) = calls.recv() => progress.say(&name),
-                _ = still.tick() => progress.say("still at work"),
-            }
-        }
+        followed(turn, &mut stop, &mut calls, &mut progress).await
     };
     if ended.is_none() {
         // As Ctrl+C in the terminal: the calls it left get their result, and what the answer got to is kept.
@@ -560,6 +575,40 @@ mod tests {
             modelless: false,
             kept_account: false,
         }
+    }
+
+    #[tokio::test]
+    async fn a_call_begun_as_the_turn_ends_is_told_all_the_same() {
+        #[derive(Clone, Default)]
+        struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Kept {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("kept").extend(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let kept = Kept::default();
+        let (out, mut written) = Out::new(kept.clone());
+        let mut progress = Progress::new(out.clone(), json!("p"));
+        let (tx, mut calls) = mpsc::unbounded_channel();
+        let (stops, mut stop) = watch::channel(false);
+        // Never waits: it is over the first time it is looked at.
+        let turn = async move {
+            let _ = (tx.send("read_file".to_string()), tx.send("write_file".to_string()));
+            7
+        };
+        assert_eq!(followed(turn, &mut stop, &mut calls, &mut progress).await, Some(7));
+        stops.send(true).expect("heard");
+        assert_eq!(followed(async { 7 }, &mut stop, &mut calls, &mut progress).await, None);
+        out.end();
+        written.recv().await;
+        let told = String::from_utf8(kept.0.lock().expect("kept").clone()).expect("text");
+        let names: Vec<Value> = told.lines().map(|l| serde_json::from_str::<Value>(l).expect("json")).collect();
+        let names: Vec<&str> = names.iter().filter_map(|v| v["params"]["message"].as_str()).collect();
+        assert_eq!(names, ["read_file", "write_file"]);
     }
 
     #[test]
