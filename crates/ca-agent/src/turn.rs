@@ -7002,7 +7002,7 @@ pub(crate) mod tests {
             "a → b".into()
         }
         async fn touches(&self, _a: &Value, ctx: &Context) -> Option<Vec<ca_tools::Touched>> {
-            let one = |f: &&str| ca_tools::Touched { path: ctx.workspace.root().join(f), what: "2 changes".into() };
+            let one = |f: &&str| ca_tools::Touched::new(ctx.workspace.root().join(f), "2 changes");
             Some(self.0.iter().map(one).collect())
         }
         async fn run(&self, _a: Value, _ctx: &Context) -> Output {

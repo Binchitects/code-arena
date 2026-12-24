@@ -268,6 +268,34 @@ async fn a_file_moves_with_its_imports_and_without_a_server_only_when_confirmed(
 }
 
 #[tokio::test]
+async fn what_a_change_would_do_holds_each_files_text_before_and_after_and_a_moved_one_says_where_it_goes_once() {
+    let (_d, mut ctx, root) = project();
+    std::fs::write(root.join("plain.py"), "x = 1\n").expect("w");
+    // car.py moves with an edit of its own, plain.py as it is.
+    let files =
+        vec![(root.join("car.py"), vec![piece(0, 6, 9, "Auto")]), (root.join("use.py"), vec![piece(0, 5, 8, "auto")])];
+    let moves = vec![(root.join("plain.py"), root.join("bare.py"))];
+    ctx.navigator = Some(fake(Ok(said(Edits { files, moves }))));
+    let args = json!({"action": "rename_file", "path": "car.py", "to": "auto.py"});
+    let tool = CodeChange::default();
+    let touched = tool.touches(&args, &ctx).await.expect("worked out");
+    let of = |name: &str| touched.iter().filter(|t| t.path == root.join(name)).collect::<Vec<_>>();
+    let texts = |t: &Touched| t.texts().map(|(b, a)| (b.to_string(), a.to_string()));
+    assert_eq!(texts(of("use.py")[0]), Some((USE.into(), USE.replace("from car", "from auto"))));
+    assert_eq!(texts(of("car.py")[0]), Some((CAR.into(), CAR.replace("class Car", "class Auto"))));
+    // Named for its edit and for its move, it says its new place once; so does one that only moves.
+    let to = |name: &str| of(name).iter().map(|t| t.to.clone()).collect::<Vec<_>>();
+    assert_eq!(to("car.py"), [Some(root.join("auto.py")), None]);
+    assert_eq!(to("plain.py"), [Some(root.join("bare.py"))]);
+    assert!(texts(of("plain.py")[0]).is_none() && to("auto.py") == [None], "nothing is read for a move");
+
+    let o = tool.run(args, &ctx).await;
+    assert!(!o.is_error, "{}", o.text);
+    assert_eq!(o.wrote.len(), 5, "{:?}", o.wrote);
+    assert_eq!(only_moved(&o.wrote), [&root.join("bare.py")], "auto.py was edited too");
+}
+
+#[tokio::test]
 async fn a_fix_is_done_when_there_is_one_to_take_and_listed_otherwise() {
     let (_d, mut ctx, root) = project();
     let fix = |title: &str, preferred: bool, new: &str| Fix {
@@ -353,9 +381,9 @@ async fn an_edit_by_line_number_follows_the_lines_through_a_change() {
 /// A plan of one file as it is now, to become `after`.
 fn planned(path: &Path, after: &str) -> Planned {
     let was = std::fs::read(path).expect("read");
-    let before = String::from_utf8(was.clone()).expect("text");
+    let before = String::from_utf8(was.clone()).expect("text").into();
     let shown = path.file_name().expect("name").to_string_lossy().into_owned();
-    let (real, after) = (path.to_path_buf(), after.to_string());
+    let (real, after) = (path.to_path_buf(), after.into());
     Planned { real, shown, was, before, after, moved: vec![], enc: Encoding::Utf8, pieces: 1 }
 }
 

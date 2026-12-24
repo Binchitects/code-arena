@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ca_llm::ToolDef;
@@ -104,8 +104,8 @@ struct Planned {
     real: PathBuf,
     shown: String,
     was: Vec<u8>,
-    before: String,
-    after: String,
+    before: Arc<str>,
+    after: Arc<str>,
     /// How its lines moved, for edits by line number of what was read before.
     moved: Vec<Splice>,
     enc: Encoding,
@@ -297,6 +297,7 @@ fn worked_out(ctx: &Context, edits: Edits, word: Option<&str>) -> Result<Plan, S
             return Err(format!("{shown}: {why}"));
         }
         if after != before {
+            let (before, after) = (before.into(), after.into());
             plan.files.push(Planned { real, shown, was, before, after, moved, enc, pieces: pieces.len() });
         }
     }
@@ -600,7 +601,7 @@ fn settled<T>(said: &Said<T>) -> Result<(), Output> {
 }
 
 /// The lines that still have a name, or a file's old one: `after` holds the texts of the files just written.
-fn left_of(ctx: &Context, what: &Left, after: &[(PathBuf, String)]) -> String {
+fn left_of(ctx: &Context, what: &Left, after: &[(PathBuf, Arc<str>)]) -> String {
     let (names, bare): (Vec<String>, Option<String>) = match what {
         Left::Word(w) => (vec![w.clone()], None),
         Left::File(f) => {
@@ -646,7 +647,8 @@ fn left_of(ctx: &Context, what: &Left, after: &[(PathBuf, String)]) -> String {
             continue;
         }
         let new = after.iter().find(|(f, _)| *f == file).map(|(_, t)| t.clone());
-        let Some(text) = new.or_else(|| std::fs::read(&file).ok().and_then(|b| String::from_utf8(b).ok())) else {
+        let read = || std::fs::read(&file).ok().and_then(|b| String::from_utf8(b).ok()).map(Into::into);
+        let Some(text) = new.or_else(read) else {
             continue;
         };
         let mut found = text.lines().enumerate().filter(|(_, l)| holds(l)).peekable();
@@ -801,6 +803,12 @@ pub fn files_in(args: &Value, result: &str) -> Vec<String> {
     out
 }
 
+/// Of the files a change wrote ([`Output::wrote`]), those that only moved: a file at a new place whose text is as it was.
+/// Each stands right after the place it left, and no other file does.
+pub fn only_moved(wrote: &[PathBuf]) -> Vec<&PathBuf> {
+    wrote.windows(2).filter(|w| !w[0].exists() && w[1].exists()).map(|w| &w[1]).collect()
+}
+
 /// The change made, and what is told of it.
 async fn carry_out(ctx: &Context, plan: Plan) -> Output {
     let known: Vec<Read> = plan.files.iter().map(|f| ctx.reads.status(&f.real)).collect();
@@ -816,8 +824,14 @@ async fn carry_out(ctx: &Context, plan: Plan) -> Output {
         }
         said.push((f.real.clone(), Wrote::Changed));
     }
-    for (from, to) in &plan.moves {
-        said.retain(|(f, _)| f != from);
+    // Those that moved with an edit of theirs first, then those that only moved, each new place after the one it left:
+    // `only_moved` reads this order.
+    let edited = |from: &PathBuf| plan.files.iter().any(|f| f.real == *from);
+    let (both, only): (Vec<_>, Vec<_>) = plan.moves.iter().partition(|(from, _)| edited(from));
+    said.retain(|(f, _)| !plan.moves.iter().any(|(from, _)| from == f));
+    said.extend(both.iter().map(|(_, to)| (to.clone(), Wrote::Made)));
+    said.extend(both.iter().map(|(from, _)| (from.clone(), Wrote::Gone)));
+    for (from, to) in only {
         said.extend([(from.clone(), Wrote::Gone), (to.clone(), Wrote::Made)]);
     }
     if let Some(c) = ctx.navigator.as_ref().and_then(|n| n.changer()) {
@@ -903,12 +917,19 @@ impl Tool for CodeChange {
             Worked::Change(p) => {
                 let title = p.fix.as_ref().map(|t| format!(": {t}")).unwrap_or_default();
                 let what = |f: &Planned| format!("{}{title}", count(f.pieces, "change"));
-                let edited = p.files.iter().map(|f| Touched { path: f.real.clone(), what: what(f) });
-                let gone = p.moves.iter().map(|(from, to)| Touched {
-                    path: from.clone(),
-                    what: format!("moves to {}", ctx.workspace.display(to)),
+                let moved = |f: &Path| p.moves.iter().find(|(from, _)| from == f).map(|(_, to)| to.clone());
+                let edited = p.files.iter().map(|f| Touched {
+                    before: Some(f.before.clone()),
+                    after: Some(f.after.clone()),
+                    to: moved(&f.real),
+                    ..Touched::new(&f.real, what(f))
                 });
-                let made = p.moves.iter().map(|(_, to)| Touched { path: to.clone(), what: "new".into() });
+                let gone = p.moves.iter().map(|(from, to)| Touched {
+                    // Said once: with the file's texts, where it has any.
+                    to: p.files.iter().all(|f| f.real != *from).then(|| to.clone()),
+                    ..Touched::new(from, format!("moves to {}", ctx.workspace.display(to)))
+                });
+                let made = p.moves.iter().map(|(_, to)| Touched::new(to, "new"));
                 edited.chain(gone).chain(made).collect()
             }
         };
