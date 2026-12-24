@@ -6,8 +6,8 @@
 //!   with `tests_listing{}` said first. `error` says why there is none; `kind: "unknown"` that this program has no
 //!   such command, `kind: "not_trusted"` that the folder is not trusted (a list may run the project's own tools).
 //! - `tests_run{ids, key?}` [T] runs each in turn (`code-arena tests --run ID --json`), one run at a time:
-//!   `tests_running{ids}`, then `tests_result{id, status: "passed"|"failed"|"error", message, file, line, ms}` for
-//!   each as it ends, then `tests_done{stopped}`. Refused with `tests_done{error, kind?}`.
+//!   `tests_running{ids}`, then `tests_result{id, status, message, file, line, ms}` for each as it ends (`status` is
+//!   "passed", "failed", "skipped" or "error"), then `tests_done{stopped}`. Refused with `tests_done{error, kind?}`.
 //! - `tests_stop{}` [T] stops the run with all it started, as does taking the folder's trust back.
 //!
 //! One of the IDE's areas: `ide_ext` says how an area joins the driver.
@@ -309,7 +309,7 @@ fn run(kept: Arc<Kept>, place: Place, m: &Value, say: impl Fn(Value) + Send + 's
 fn resulted(root: &Path, id: &str, ended: &Ended) -> Option<Value> {
     let read = ended.out.lines().rev().find_map(|l| {
         let v = serde_json::from_str::<Value>(l.trim()).ok()?;
-        matches!(v["status"].as_str(), Some("passed" | "failed" | "error")).then_some(v)
+        matches!(v["status"].as_str(), Some("passed" | "failed" | "skipped" | "error")).then_some(v)
     });
     if let Some(v) = read {
         return Some(json!({
@@ -532,6 +532,12 @@ mod tests {
         s.list(json!({}));
         s.next("tests_listing").await;
         assert_eq!(s.next("tests").await["results"]["a"]["status"], "error");
+        s.file("run.txt", "{\"id\":\"a\",\"status\":\"skipped\",\"message\":\"it is skipped by its own mark\"}\n");
+        s.run(json!({"ids": ["a"]}));
+        s.next("tests_running").await;
+        let r = s.next("tests_result").await;
+        assert!(r["status"] == "skipped" && r["message"] == "it is skipped by its own mark", "{r}");
+        s.next("tests_done").await;
         s.run(json!({"ids": []}));
         assert!(s.next("tests_done").await["error"].is_string());
     }

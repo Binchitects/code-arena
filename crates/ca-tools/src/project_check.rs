@@ -446,8 +446,9 @@ impl Project {
             Runner::Npm(Js::Other) => return None,
             // Its name goes in single quotes, so it is held to what a Go name is. `\b`, not `$`, which a shell reads.
             Runner::Go if !plain.chars().all(|c| c.is_alphanumeric() || c == '_') => return None,
+            // Without -v it says of a skipped test only that all is well.
             Runner::Go => {
-                format!("go test {} -count=1 -run {}", quoted(&go_package(here)), format_args!("'^{plain}\\b'"))
+                format!("go test {} -v -count=1 -run {}", quoted(&go_package(here)), format_args!("'^{plain}\\b'"))
             }
             Runner::Pytest => format!("{PYTEST} {}", quoted(&format!("{here}::{name}"))),
             Runner::Unittest => {

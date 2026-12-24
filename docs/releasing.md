@@ -6,6 +6,10 @@ It is public only when all its files are there. Until then it is a draft that on
 run has failed, naming what is missing (`scripts/release-complete.sh`). So `releases/latest`, the installers and
 `code-arena update` never meet a version without a build for one system.
 
+Once a week, and by hand (`gh workflow run weekly.yml`), `.github/workflows/weekly.yml` tries what the tests have only
+stand-ins for: a real SSH server, the macOS sandbox under attack, each system's own timer. No release waits for it; what
+it finds is mended in the next one. It installs no outside tool: `crates/ca-cli/tests/real_tools.rs` says which it missed.
+
 ## When a job fails
 
 `.github/workflows/release-retry.yml` runs the failed jobs again by itself (`scripts/release-again.sh`, and

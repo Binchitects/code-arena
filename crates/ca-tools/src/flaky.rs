@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 
 use crate::code_index::affected::{command_of, file_command_of, find, tests_of};
 use crate::code_index::fnv;
-use crate::outline::failures::{Failure, Of, failures, none_ran, none_ran_of, not_loaded, of, same};
+use crate::outline::failures::{
+    Failure, Of, SKIPPED, all_skipped, failures, none_ran, none_ran_of, not_loaded, of, same,
+};
 use crate::project_check::known::{Known, bare, known, program};
 use crate::project_check::line::parts;
 use crate::{Context, EXIT_CODE, Kind, Output, RunShell, Tool, arg_str, arg_u64};
@@ -48,6 +50,7 @@ impl Ran {
             return Verdict::Error(why);
         }
         match self.code {
+            Some(0 | 4 | 5) if all_skipped(&self.output) => Verdict::Skipped(SKIPPED),
             Some(0) if none_ran(&self.output) => Verdict::Error("no test ran: is its name right?".into()),
             Some(0) => Verdict::Passed,
             Some(126 | 127 | 9009) => Verdict::Error(self.last("the program is not installed")),
@@ -63,9 +66,15 @@ impl Ran {
 
     /// How the test `name` went in the run, `others` being the names of its file's tests, itself among them. `alone`:
     /// it was all that the run was asked for. It passed only where nothing says otherwise: another test's failure is
-    /// not its own, and what no test of the file is named for is no answer.
+    /// not its own, one its own mark left out did not pass, and what no test of the file is named for is no answer.
     pub fn verdict_of(&self, name: &str, others: &[String], alone: bool) -> Verdict {
-        match self.verdict() {
+        let whole = self.verdict();
+        if !matches!(whole, Verdict::Error(_))
+            && let Of::Skipped(how) = of(&self.output, name, others)
+        {
+            return Verdict::Skipped(how);
+        }
+        match whole {
             // One whose own name ends as a file's does is named as passed all the same.
             Verdict::Passed
                 if alone && none_ran_of(&self.output, true) && of(&self.output, name, others) != Of::Passed =>
@@ -81,7 +90,7 @@ impl Ran {
                 Of::NotSaid(None) if alone && !others.iter().any(|o| same(o, name)) => {
                     Verdict::Error("no test of that name ran: is it right?".into())
                 }
-                Of::Passed | Of::NotSaid(_) => Verdict::Passed,
+                Of::Passed | Of::NotSaid(_) | Of::Skipped(_) => Verdict::Passed,
             },
             v => v,
         }
@@ -98,6 +107,8 @@ impl Ran {
 pub enum Verdict {
     Passed,
     Failed(Failure),
+    /// Its own mark left it out, in these words after "it is": it neither passed nor failed.
+    Skipped(&'static str),
     /// It says nothing of the test: a build that broke, a program that is not there, no such test, no time left.
     Error(String),
 }
@@ -280,6 +291,14 @@ fn own(t: &Target, r: &Ran, alone: bool) -> Verdict {
     t.name.as_deref().map_or_else(|| r.verdict(), |name| r.verdict_of(name, &t.others, alone))
 }
 
+/// Why a look ends at a run that left the test out.
+fn skipped(t: &Target, how: &str) -> String {
+    match &t.name {
+        Some(name) => format!("{name} is {how}"),
+        None => format!("Every test of `{}` is {how}", t.id),
+    }
+}
+
 /// Runs `t` `runs` times, then alone where it failed. `told`: after each run, how many were made and failed.
 pub async fn look(
     t: &Target,
@@ -305,6 +324,7 @@ pub async fn look(
         {
             match own(t, &run(alone, ctx, ONE_RUN.min(left())).await, true) {
                 Verdict::Error(why) => return Err(format!("`{alone}` could not run it: {why}")),
+                Verdict::Skipped(how) => return Err(skipped(t, how)),
                 Verdict::Passed => {}
                 Verdict::Failed(f) => {
                     found.alone_failed = 1;
@@ -316,6 +336,7 @@ pub async fn look(
         there = true;
         match how {
             Verdict::Passed => {}
+            Verdict::Skipped(how) => return Err(skipped(t, how)),
             Verdict::Failed(f) => {
                 found.failed += 1;
                 found.message(&f);
@@ -340,7 +361,7 @@ pub async fn look(
             match own(t, &r, true) {
                 Verdict::Passed => {}
                 Verdict::Failed(_) => found.alone_failed += 1,
-                Verdict::Error(_) => break,
+                Verdict::Error(_) | Verdict::Skipped(_) => break,
             }
             found.alone_runs += 1;
         }
@@ -592,5 +613,42 @@ mod tests {
         let o = tool.run(json!({"test": "TestNone"}), &ctx).await;
         assert!(o.is_error && o.text.contains("tests --list"), "{}", o.text);
         drop(d);
+    }
+
+    #[test]
+    fn a_run_that_left_the_test_out_is_no_pass() {
+        let ran = |code, output: &str| Ran { code: Some(code), output: output.into(), took: Duration::ZERO };
+        let one =
+            ran(0, "test tests::adds ... ignored\n\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured\n");
+        assert_eq!(one.verdict(), Verdict::Skipped(SKIPPED));
+        assert_eq!(one.verdict_of("adds", &["adds".into()], true), Verdict::Skipped(SKIPPED));
+        // Its neighbours ran, and one of them failed: it was left out all the same.
+        let beside = "test tests::adds ... ignored\ntest tests::other ... FAILED\n\n---- tests::other stdout ----\n\nthread 'tests::other' panicked at src/a.rs:9:5:\nboom\n\ntest result: FAILED. 0 passed; 1 failed; 1 ignored; 0 measured\n";
+        let others = ["adds".to_string(), "other".to_string()];
+        assert_eq!(ran(101, beside).verdict_of("adds", &others, false), Verdict::Skipped(SKIPPED));
+        assert!(matches!(ran(101, beside).verdict_of("other", &others, false), Verdict::Failed(_)));
+        // What did not build says nothing of any test.
+        assert!(matches!(ran(127, "").verdict_of("adds", &others, true), Verdict::Error(_)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_look_at_a_test_that_is_left_out_ends_at_the_first_run() {
+        let (_d, ctx) = crate::testing::context();
+        let root = ctx.workspace.root().to_path_buf();
+        program(
+            &root.join("run"),
+            "#!/bin/sh\necho x >> ran\necho 'test a::adds ... ignored'\necho 'test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured'\n",
+        );
+        let t = Target {
+            id: "src/a.rs::adds".into(),
+            name: Some("adds".into()),
+            others: vec!["adds".into()],
+            with_others: Some("./run".into()),
+            alone: None,
+        };
+        let e = look(&t, 5, &ctx, &|_, _| {}).await.expect_err("no count of it");
+        assert!(e.contains("adds is skipped by its own mark"), "{e}");
+        assert_eq!(std::fs::read_to_string(root.join("ran")).expect("ran").lines().count(), 1);
     }
 }

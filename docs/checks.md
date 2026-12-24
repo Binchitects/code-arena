@@ -38,8 +38,17 @@ tests, tests that use a changed name, tests that import the file, tests named af
 dynamic use**, so the whole suite is always named too. The end of a turn says the same in one line.
 
 `code-arena tests --list` lists the tests of the code index and runs nothing. `code-arena tests --run FILE::NAME` runs one:
-exit code 0 passed, 1 failed, 2 it could not be told (a build that broke, a tool that is missing, no such test). Both take
-`--json`. Ctrl+C ends the test with all it started. A single test cannot be run through an npm `test` script whose runner is not jest, vitest or `node --test`.
+exit code 0 passed, 1 failed, 2 it could not be told (a build that broke, a tool that is missing, no such test) or its
+own mark left it out (`#[ignore]`, `skip`, `@Disabled`), so that nothing was tried. Both take `--json`, where `status` is
+`passed`, `failed`, `error` or, new in 2.11, `skipped`; before, a skipped test was given as passed. Ctrl+C ends the test
+with all it started. A single test cannot be run through an npm `test` script whose runner is not jest, vitest or
+`node --test`.
+
+A check in which every test was left out by its own mark proves nothing at the end of a turn, except that what compiles
+(such as cargo's) was built. `code-arena flaky` says it of such a test instead of counting its runs. `go test` without
+`-v` does not say that a test was skipped, so there it cannot be seen; jest and vitest say the same of a skipped test as
+of a name that is not there, so one of them asked for alone reads `error`. What cargo, Node 22 and unittest write of a
+skipped test was tried; what pytest, Go, .NET, Maven, Gradle, jest and vitest write is known from their documents only.
 
 ## Coverage of the changed lines
 

@@ -397,11 +397,12 @@ impl Ext {
     }
 }
 
-/// Where a run's `-p`, left by a runner that ended, cannot be told from a later process given its id (Windows, where
-/// processes are not looked at; macOS, where no start time is kept), it is taken to run for this long after its run
-/// started, and then to have ended: its schedule is held back no longer than this. A run's lock is what keeps a
-/// second run from starting beside one whose runner runs. On Windows a run's record also reads running for this long
-/// only (one that runs longer reads interrupted, though its lock keeps it from being run again meanwhile).
+/// Where a run's `-p`, left by a runner that ended, cannot be told from a later process given its id (a record of 2.10
+/// or older on macOS and Windows, which kept no start time; a process the system says nothing of), it is taken to run
+/// for this long after its run started, and then to have ended: its schedule is held back no longer than this. A run's
+/// lock is what keeps a second run from starting beside one whose runner runs. Such a run's record also reads running
+/// for this long only where nothing at all is known of its processes (one that runs longer reads interrupted, though its
+/// lock keeps it from being run again meanwhile).
 const STALE_SECS: i64 = 6 * 3600;
 
 /// A wait is shown for this long after the look that made it (three looks of the timer).
@@ -410,8 +411,8 @@ const WAITING_FRESH: i64 = 900;
 /// How many runs of a schedule are kept (their records and their logs); older ones are removed.
 const KEEP: usize = 20;
 
-/// A process of a run's: its id, and when it started (Linux: clock ticks since boot), which tells it from a later
-/// process given the same id.
+/// A process of a run's: its id, and when it started (Linux: clock ticks since boot; macOS and Windows: as
+/// `ca_pty::process` says it), which tells it from a later process given the same id. It is compared exactly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proc {
     pub pid: u32,
@@ -424,7 +425,7 @@ impl Proc {
         Proc { pid, start: started_at(pid) }
     }
 
-    /// Whether it runs still; None where this system's processes are not looked at.
+    /// Whether it runs still; None where that cannot be told.
     pub fn alive(&self) -> Option<bool> {
         alive(self)
     }
@@ -455,7 +456,15 @@ fn started_at(pid: u32) -> Option<u64> {
     stat(pid).map(|(_, start)| start)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(windows, target_os = "macos"))]
+fn started_at(pid: u32) -> Option<u64> {
+    match ca_pty::process::seen(pid) {
+        ca_pty::process::Seen::Runs { start } => Some(start),
+        _ => None,
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn started_at(_pid: u32) -> Option<u64> {
     None
 }
@@ -470,20 +479,36 @@ fn alive(p: &Proc) -> Option<bool> {
     )
 }
 
-/// Without a start time to compare, a later process given the same id reads as this one.
-#[cfg(all(unix, not(target_os = "linux")))]
+/// By its start: the same one runs, another start is another process. A record without one (2.10 or older) says less: on
+/// macOS a later process given the same id reads as this one, on Windows only that nothing has the id is known.
+#[cfg(any(windows, target_os = "macos"))]
 fn alive(p: &Proc) -> Option<bool> {
+    use ca_pty::process::{Seen, seen};
+    #[cfg(target_os = "macos")]
+    if p.start.is_none() {
+        return there(p);
+    }
+    match (seen(p.pid), p.start) {
+        (Seen::Gone, _) => Some(false),
+        (Seen::Runs { start }, Some(s)) => Some(s == start),
+        (Seen::Runs { .. }, None) | (Seen::Unknown, _) => None,
+    }
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn alive(p: &Proc) -> Option<bool> {
+    there(p)
+}
+
+/// Whether some process has its id.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn there(p: &Proc) -> Option<bool> {
     use nix::errno::Errno;
     let Ok(pid) = i32::try_from(p.pid) else { return Some(false) };
     if pid <= 0 {
         return Some(false);
     }
     Some(matches!(nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None), Ok(()) | Err(Errno::EPERM)))
-}
-
-#[cfg(not(unix))]
-fn alive(_p: &Proc) -> Option<bool> {
-    None
 }
 
 /// How a run ended, or that it runs.
@@ -573,7 +598,7 @@ pub struct Run {
 
 impl Run {
     /// Whether it may be at work still: marked running, and its runner or its `code-arena -p` runs (a runner that
-    /// was killed leaves its `-p` on). Where processes are not looked at, marked running less than STALE_SECS ago.
+    /// was killed leaves its `-p` on). Where neither can be told, marked running less than STALE_SECS ago.
     /// A process that cannot be told from a later one given its id is taken to be it here; a run it holds back is
     /// settled under its lock, after STALE_SECS.
     pub fn live(&self, now: i64) -> bool {
@@ -1966,7 +1991,7 @@ pub fn stop(config: &Path, name: &str, id: Option<&str>, within: std::time::Dura
             (Some(false), _) => {}
             // A process of that id runs, maybe another: it is not signalled, and the run is not said to be stopped.
             (Some(true), false) => return Err(untold()),
-            // Processes are not looked at here (Windows): taken to run for STALE_SECS, then to have ended.
+            // Nothing is known of it: taken to run for STALE_SECS, then to have ended.
             (None, _) if p.may_run(r.started, now()) => return Err(untold()),
             (None, _) => {}
         }
@@ -2599,6 +2624,9 @@ pub fn command(
                     going.extend(take_up_dead(data, &exe));
                 }
                 let looked = due(config, &exe);
+                if rest.is_empty() {
+                    crate::backup::timed::at_due(config, data);
+                }
                 if going.is_empty() {
                     looked?;
                     break;
@@ -2720,6 +2748,18 @@ fn due(config: &Path, exe: &Path) -> anyhow::Result<()> {
         let _ = writeln!(std::io::stdout(), "{ran} schedule(s) ran.");
     }
     Ok(())
+}
+
+/// A program that waits for its input to end, a group of its own: for tests of what is known of a process.
+#[cfg(test)]
+pub(crate) fn waiting_child() -> std::process::Child {
+    let mut c = std::process::Command::new(if cfg!(windows) { "findstr" } else { "cat" });
+    if cfg!(windows) {
+        c.arg("x");
+    }
+    c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null());
+    own_group(&mut c);
+    c.spawn().expect("starts")
 }
 
 #[cfg(test)]
@@ -2940,16 +2980,15 @@ mod tests {
         assert_eq!(interval_words(7200), "2h");
         let x = s(3600, None, 1_000_000);
         assert!(!x.due(1_000_000 + 3599) && x.due(1_000_000 + 3600));
-        // Running now: not again while its runner runs. Where processes are not looked at, unless it went quiet long
-        // ago.
+        // Running now: not again while its runner runs, however long that is.
         let mut r = x.clone();
         r.last = Some(running(Proc::of(std::process::id()), 1_000_000, "/l".into()));
         assert!(!r.due(1_000_000 + 7200));
-        assert_eq!(r.due(1_000_000 + STALE_SECS + 1), cfg!(not(unix)));
+        assert!(!r.due(1_000_000 + STALE_SECS + 1));
         // Its runner gone, and its -p too (or never started): it was interrupted, and it is due.
         r.last = Some(running(GONE, 1_000_000, "/l".into()));
-        assert_eq!(r.due(1_000_000 + 7200), cfg!(unix));
-        assert_eq!(r.status(1_000_000 + 7200).as_deref(), Some(if cfg!(unix) { "interrupted" } else { "running" }));
+        assert!(r.due(1_000_000 + 7200));
+        assert_eq!(r.status(1_000_000 + 7200).as_deref(), Some("interrupted"));
         // Daily at a time: the next run falls at that time.
         let d = s(86_400, Some("09:00"), 1_000_000);
         let next = chrono::DateTime::from_timestamp(d.next(), 0).expect("t").with_timezone(&chrono::Local);
@@ -3052,8 +3091,8 @@ mod tests {
         kept(c, folder.path(), 3600, 2 * STALE_SECS);
         let dir = runs_folder(c, "n");
         std::fs::create_dir_all(&dir).expect("dir");
-        // Its `-p` runs, but with no start time to tell it from a later process given its id (as on macOS; on
-        // Windows nothing is known of it), and its runner has ended.
+        // Its `-p` runs, but with no start time to tell it from a later process given its id (a record from before one
+        // was kept on macOS and Windows), and its runner has ended.
         let mut r = running(GONE, now() - 60, dir.join("r.log"));
         r.pid = Some(Proc { pid: std::process::id(), start: None });
         record(&dir, &r).expect("record");
@@ -3379,8 +3418,6 @@ mod tests {
         );
     }
 
-    /// Unix: where processes are not looked at (Windows), a session that cannot be told is not signalled.
-    #[cfg(unix)]
     #[test]
     fn a_run_whose_runner_and_session_have_gone_is_recorded_stopped_by_the_one_that_stops_it() {
         let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
@@ -3388,8 +3425,7 @@ mod tests {
         kept(c, folder.path(), 3600, 0);
         let dir = runs_folder(c, "n");
         std::fs::create_dir_all(&dir).expect("dir");
-        // Its runner's process was this one's, which lets its lock go: its runner is gone. Marked running still where
-        // processes are looked at only by how long ago it began.
+        // Its runner's process was this one's, which lets its lock go: its runner is gone. Marked running still.
         let mut r = running(Proc::of(std::process::id()), now(), dir.join("r.log"));
         r.pid = Some(GONE);
         record(&dir, &r).expect("record");
@@ -3463,7 +3499,7 @@ mod tests {
         assert!(other.runs(), "the process of that id is not signalled");
     }
 
-    /// Where a process is not told from a later one given its id (no start time, as on macOS), a session left by a
+    /// Where a process is not told from a later one given its id (no start time in its record), a session left by a
     /// runner that is gone is not signalled and not recorded stopped, however long ago its run began.
     #[cfg(unix)]
     #[test]
@@ -3514,6 +3550,34 @@ mod tests {
         assert_eq!(json["question"], "It could not ask, so these wait for a decision: write_file x.txt.");
         let back: Run = serde_json::from_value(json).expect("read back");
         assert_eq!(back, r);
+    }
+
+    #[test]
+    fn a_process_is_told_from_a_later_one_by_when_it_began_and_has_ended_as_soon_as_it_has() {
+        let me = Proc::of(std::process::id());
+        assert!(me.start.is_some() && Proc::of(std::process::id()) == me, "{me:?}");
+        assert_eq!(me.alive(), Some(true));
+        assert_eq!(GONE.alive(), Some(false));
+        let mut child = waiting_child();
+        let p = Proc::of(child.id());
+        assert!(p.start.is_some(), "{p:?}");
+        assert_eq!(p.alive(), Some(true));
+        assert!(p.may_run(0, i64::MAX), "however long it runs");
+        let later = Proc { start: p.start.map(|s| s + 1), ..p.clone() };
+        assert_eq!(later.alive(), Some(false), "another process, that id");
+        // A record from before starts were kept on macOS and Windows: the id alone.
+        let old = Proc { start: None, ..p.clone() };
+        assert_eq!(old.alive(), if cfg!(windows) { None } else { Some(true) });
+        // It ends, and is held still by this process, which has not asked how.
+        drop(child.stdin.take());
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while p.alive() != Some(false) && std::time::Instant::now() < by {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(p.alive(), Some(false));
+        child.wait().expect("ended");
+        assert_eq!(p.alive(), Some(false));
+        assert_eq!(old.alive(), Some(false), "nothing has the id: it ended, start or none");
     }
 
     #[cfg(target_os = "linux")]

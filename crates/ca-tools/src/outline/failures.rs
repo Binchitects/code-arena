@@ -122,6 +122,27 @@ fn same_as_said(a: &str, b: &str) -> bool {
         || (b.contains(" (") && end(&wa, plain(b)))
 }
 
+/// What `go test -v` printed of the test whose end is line `at`: since Go 1.14 that stands before its end, under the
+/// `=== RUN`, `=== CONT` and `=== NAME` lines that name it, with other tests' lines between.
+fn before_its_end<'a>(lines: &[&'a str], at: usize, name: &str) -> Vec<&'a str> {
+    let mut own = Vec::new();
+    let mut its = false;
+    for l in &lines[..at] {
+        if let Some(said) = l.strip_prefix("=== ") {
+            let mut words = said.split_whitespace();
+            let begins = words.next() == Some("RUN");
+            its = words.next() == Some(name);
+            // One of that name in a package before, or a run before.
+            if begins && its {
+                own.clear();
+            }
+        } else if its && own.len() < NEAR && !l.trim_start().starts_with("--- ") {
+            own.push(*l);
+        }
+    }
+    own
+}
+
 /// The tests that failed in `output`, each once, a hundred at most.
 pub fn failures(output: &str) -> Vec<Failure> {
     let lines: Vec<&str> = output.lines().collect();
@@ -152,7 +173,12 @@ pub fn failures(output: &str) -> Vec<Failure> {
         let panic = l.starts_with("thread '");
         // A summary's list of heads one under another has no text of its own.
         let near = lines[i + 1..].iter().take(NEAR).take_while(|n| !HEAD.is_match(n) && !n.starts_with("====="));
-        let own: Vec<&str> = near.copied().collect();
+        let mut own: Vec<&str> = near.copied().collect();
+        if l.trim_start().starts_with("--- FAIL: ") {
+            // With `-v` the next test's lines follow.
+            own.truncate(own.iter().position(|n| n.starts_with("=== ")).unwrap_or(own.len()));
+            own.splice(0..0, before_its_end(&lines, i, &f.name));
+        }
         if panic {
             f.message = own.first().map(|m| cut(m)).unwrap_or_default();
         }
@@ -306,10 +332,111 @@ fn files_alone(output: &str) -> bool {
 /// Whether the run names this test as one that passed.
 fn shown_passed(output: &str, name: &str) -> bool {
     static PASSED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?m)^(?:test (.+?) \.\.\. ok|\s*--- PASS: (\S+) .*|(\S+::.+) PASSED\b.*)\s*$").expect("passed")
+        // cargo; Go; pytest; unittest with -v; .NET.
+        Regex::new(concat!(
+            r"(?m)^(?:test (.+?) \.\.\. ok|\s*--- PASS: (\S+) .*|(\S+::.+) PASSED\b.*",
+            r"|(\w+ \([\w.]+\)) \.\.\. ok|\s*Passed (\S.*?) \[[^\]]*\])\s*$",
+        ))
+        .expect("passed")
     });
     let mut said = PASSED.captures_iter(output).filter_map(|c| c.iter().skip(1).flatten().next().map(|m| m.as_str()));
     said.any(|n| same(n, name)) || points(output).into_iter().any(|(passed, n)| passed && same(n, name))
+}
+
+/// What is said of a test its own mark leaves out, after "it is".
+pub const SKIPPED: &str = "skipped by its own mark: nothing was tried";
+/// And of one marked as still to be done, which its runner may run, whose result counts for nothing.
+pub const TO_DO: &str = "marked as still to be done: that it passed or failed is not counted";
+
+/// Why Node 20 left out a test that `--test-name-pattern` does not name.
+const NOT_NAMED: &str = "# SKIP test name does not match pattern";
+
+/// Whether the run names this test as one that was left out by its own mark, and in which words.
+fn shown_skipped(output: &str, name: &str) -> Option<&'static str> {
+    // cargo; TAP; Node's own list; Go; pytest; unittest; .NET; Gradle; jest and vitest.
+    static LEFT_OUT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^(?:test (?<cargo>.+?) \.\.\. ignored(?:, .*)?",
+            r"|\s*(?:not )?ok \d+ - (?<tap>.+?) # (?:(?i:SKIP)|(?<todo>(?i:TODO)))\b.*",
+            r"|\s*(?:﹣|(?<done>[✔✖])) (?<node>.+) \([\d.]+ms\) # .*",
+            r"|\s*--- SKIP: (?<go>\S+) .*",
+            r"|(?<pytest>\S+::.+?) SKIPPED\b.*",
+            r"|(?<unittest>\w+ \([\w.]+\)) \.\.\. skipped .*",
+            r"|\s*Skipped (?<dotnet>\S.*?) \[[^\]]*\]",
+            r"|(?<gradle>\w+ > .+) SKIPPED",
+            r"|\s*(?:○ skipped|↓) (?<jest>.+?)(?: \[skipped\])?",
+            r")\s*$",
+        ))
+        .expect("left out")
+    });
+    LEFT_OUT.captures_iter(output).filter(|c| !c[0].contains(NOT_NAMED)).find_map(|c| {
+        let how = if c.name("todo").or(c.name("done")).is_some() { TO_DO } else { SKIPPED };
+        let names = ["cargo", "tap", "node", "go", "pytest", "unittest", "dotnet", "gradle", "jest"];
+        names.iter().find_map(|n| c.name(n)).is_some_and(|n| same(n.as_str(), name)).then_some(how)
+    })
+}
+
+/// Whether a run had tests in it, and every one of them was left out by its own mark: the counts each runner ends with,
+/// added up. jest and vitest say the same of a name that is not there, so what they left out is no answer here
+/// ([`none_ran`] knows it).
+pub fn all_skipped(output: &str) -> bool {
+    static ENDS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^(?:test result: \w+\. (?<cargo>.*)",
+            r"|(?:# |ℹ )(?<node>(?:pass|fail|cancelled|skipped|todo) \d+)",
+            r"|=* ?(?<pytest>\d+ [a-z]+(?:, \d+ [a-z]+)*) in [\d.]+s(?: \([\d:]+\))? ?=*",
+            r"|(?<go>--- (?:PASS|FAIL|SKIP)): .*",
+            r"|(?:\[\w+\] )?Tests run: (?<maven>\d+, Failures: \d+, Errors: \d+, Skipped: \d+).*",
+            r"|\w+!\s+- (?<dotnet>Failed:\s*\d+, Passed:\s*\d+, Skipped:\s*\d+).*",
+            r"|\s*Tests:?\s+(?<jest>\d.*)",
+            r")\s*$",
+        ))
+        .expect("ends")
+    });
+    static COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+) ([a-z]+)").expect("count"));
+    static UNITTEST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)^Ran (\d+) tests? in .*\n\s*\n(?:OK|FAILED|NO TESTS RAN)(?:.*\bskipped=(\d+))?").expect("ran")
+    });
+    let number = |t: &str| t.trim().parse::<u64>().unwrap_or(0);
+    let (mut ran, mut left_out) = (0, 0);
+    let mut add = |word: &str, n: u64| match word {
+        "passed" | "failed" | "error" | "errors" | "xfailed" | "xpassed" | "measured" | "pass" | "fail"
+        | "cancelled" => ran += n,
+        "skipped" | "ignored" | "todo" => left_out += n,
+        _ => {}
+    };
+    // Node 20 counts each test that a pattern does not name as skipped too: that is not its own mark.
+    let not_named = output.lines().filter(|l| l.contains(NOT_NAMED)).count() as u64;
+    for c in ENDS.captures_iter(output) {
+        if let Some(m) = c.name("cargo").or(c.name("pytest")) {
+            COUNT.captures_iter(m.as_str()).for_each(|c| add(&c[2], number(&c[1])));
+        } else if let Some((word, n)) = c.name("node").and_then(|m| m.as_str().split_once(' ')) {
+            add(word, number(n));
+        } else if let Some(m) = c.name("go") {
+            add(if m.as_str().ends_with("SKIP") { "skipped" } else { "passed" }, 1);
+        } else if let Some(m) = c.name("maven") {
+            let n: Vec<u64> = m.as_str().split(", ").map(|p| number(p.rsplit(' ').next().unwrap_or(p))).collect();
+            add("skipped", n[3]);
+            add("passed", n[0].saturating_sub(n[3]));
+        } else if let Some(m) = c.name("dotnet") {
+            for (word, n) in m.as_str().split(", ").filter_map(|p| p.split_once(':')) {
+                add(&word.to_lowercase(), number(n));
+            }
+        } else if let Some(m) = c.name("jest") {
+            COUNT.captures_iter(m.as_str()).filter(|c| &c[2] != "skipped").for_each(|c| add(&c[2], number(&c[1])));
+        }
+    }
+    // Its marks for each test that ran: a class or a file left out whole is counted as skipped and not as run, so that the
+    // two numbers alone do not say that nothing ran.
+    static MARKS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)^[.sFEux]*[.FEux][.sFEux]*\s*$|\.\.\. (?:ok|FAIL|ERROR|expected failure)\s*$").expect("marks")
+    });
+    for c in UNITTEST.captures_iter(output) {
+        let skipped = c.get(2).map_or(0, |m| number(m.as_str()));
+        add("skipped", skipped);
+        add("passed", number(&c[1]).saturating_sub(skipped).max(u64::from(MARKS.is_match(output))));
+    }
+    ran == 0 && left_out > not_named
 }
 
 /// Why Python's unittest found no test where it was sent: it says so as a test that failed.
@@ -334,6 +461,8 @@ pub enum Of {
     Passed,
     /// It failed, or what is set up for it did.
     Failed(Failure),
+    /// It is named as left out by its own mark, in these words ([`SKIPPED`], [`TO_DO`]), and nowhere as passed.
+    Skipped(&'static str),
     /// Nothing failed that is known to be this test's, and nothing shows that it ran: what failed first, if anything
     /// did that is no other test of the file.
     NotSaid(Option<Failure>),
@@ -358,6 +487,9 @@ pub fn of(output: &str, name: &str, others: &[String]) -> Of {
     if shown_passed(output, name) {
         return Of::Passed;
     }
+    if let Some(how) = shown_skipped(output, name) {
+        return Of::Skipped(how);
+    }
     let anothers = |f: &Failure| set_up(f) == Some(false) || others.iter().any(|o| same(&f.name, o));
     let first = all.into_iter().find(|f| !anothers(f));
     // One run of a test with values: `CartTest > adds(int) > [1] 2`, `tests::adds::case_1`, `TestAdd/minus`.
@@ -378,8 +510,12 @@ pub fn none_ran_of(output: &str, named: bool) -> bool {
     none_ran(output) || (named && files_alone(output))
 }
 
-/// Whether a test run ended with no test in it: what was asked for is not there.
+/// Whether a test run ended with no test run in it: what was asked for is not there, or all of it was left out by its
+/// own mark ([`all_skipped`]).
 pub fn none_ran(output: &str) -> bool {
+    if all_skipped(output) {
+        return true;
+    }
     // Node counts each file as a test of its own, also one of whose tests none was asked for.
     static EMPTY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^1\.\.0\s*$").expect("empty"));
     if EMPTY.is_match(output) && files_alone(output) {
@@ -388,7 +524,7 @@ pub fn none_ran(output: &str) -> bool {
     static CARGO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^running (\d+) tests?$").expect("cargo"));
     static NONE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?m)^(?:=* ?no tests ran|collected 0 items|Ran 0 tests|No tests found|No test files found|No test matches|# tests 0$|testing: warning: no tests to run|\?\s+\S+\s+\[no test files\]|Tests:\s+\d+ skipped, \d+ total$|\s*Tests\s+\d+ skipped \(\d+\)$)|\[no tests to run\]",
+            r"(?m)^(?:=* ?no tests ran|collected 0 items|Ran 0 tests|No tests found|No test files found|No test matches|# tests 0$|testing: warning: no tests to run|\?\s+\S+\s+\[no test files\]|Tests:\s+(?:\d+ (?:skipped|todo), )+\d+ total$|\s*Tests\s+\d+ (?:skipped|todo)(?: \| \d+ (?:skipped|todo))* \(\d+\)$)|\[no tests to run\]",
         )
         .expect("none")
     });
@@ -424,6 +560,20 @@ mod tests {
         );
         assert_eq!(
             one("=== RUN   TestAdd\n--- FAIL: TestAdd (0.00s)\n    add_test.go:7: got 1, want 2\nFAIL\n"),
+            is("TestAdd", "got 1, want 2", "add_test.go", 7)
+        );
+        // Since Go 1.14 `-v` says it before the test's end, which may have others' lines between.
+        assert_eq!(
+            one(
+                "=== RUN   TestAdd\n--- FAIL: TestAdd (0.00s)\n=== RUN   TestSub\n    sub_test.go:3: well\n--- PASS: TestSub (0.00s)\nFAIL\n"
+            ),
+            is("TestAdd", "", "", 0),
+            "it said nothing: the next one's words are not its"
+        );
+        assert_eq!(
+            one(
+                "=== RUN   TestAdd\n=== PAUSE TestAdd\n=== RUN   TestSub\n    sub_test.go:3: well\n=== CONT  TestAdd\n    add_test.go:7: got 1, want 2\n    add_test.go:9: and more\n=== NAME  TestSub\n    sub_test.go:4: well\n--- PASS: TestSub (0.00s)\n--- FAIL: TestAdd (0.00s)\nFAIL\n"
+            ),
             is("TestAdd", "got 1, want 2", "add_test.go", 7)
         );
         assert_eq!(
@@ -558,5 +708,94 @@ mod tests {
         assert!(!none_ran_of("✔ adds (2.7088ms)\nℹ tests 1\n", true));
         assert!(none_ran("Tests:       3 skipped, 3 total\nSnapshots:   0 total\n"));
         assert!(!none_ran("Tests:       2 skipped, 1 passed, 3 total\n"));
+    }
+
+    /// Each runner's own words for `adds`, left out by its mark; for `adds` passed beside one that was left out; and for
+    /// one left out whose name holds it. cargo's, Node's and unittest's are as they were written here, the others' as
+    /// their documentation has them.
+    #[test]
+    fn a_test_its_own_mark_leaves_out_is_neither_passed_nor_failed() {
+        for (skipped, beside, longer) in [
+            (
+                "running 1 test\ntest tests::adds ... ignored, needs a disk\n\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 7 filtered out; finished in 0.00s\n",
+                "running 2 tests\ntest tests::adds ... ok\ntest tests::other ... ignored\n\ntest result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n",
+                "running 1 test\ntest tests::adds_more ... ignored\n\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n",
+            ),
+            (
+                "TAP version 13\n# Subtest: adds\nok 1 - adds # SKIP no network\n1..1\n# tests 1\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n",
+                "TAP version 13\nok 1 - adds\nok 2 - other # SKIP\n1..2\n# tests 2\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n",
+                "TAP version 13\nok 1 - adds more # SKIP\n1..1\n# tests 1\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n",
+            ),
+            (
+                "﹣ adds (1.964619ms) # SKIP\nℹ tests 1\nℹ pass 0\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\n",
+                "✔ adds (0.5ms)\n﹣ other (0.103238ms) # no network\nℹ tests 2\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\n",
+                "﹣ adds more (1.9ms) # SKIP\nℹ tests 1\nℹ pass 0\nℹ fail 0\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\n",
+            ),
+            (
+                "=== RUN   adds\n    a_test.go:7: no network\n--- SKIP: adds (0.00s)\nPASS\nok  \tx\t0.002s\n",
+                "=== RUN   adds\n--- PASS: adds (0.00s)\n=== RUN   other\n--- SKIP: other (0.00s)\nPASS\nok  \tx\t0.002s\n",
+                "=== RUN   addsMore\n--- SKIP: addsMore (0.00s)\nPASS\nok  \tx\t0.002s\n",
+            ),
+            (
+                "collected 1 item\n\ntests/test_a.py::adds SKIPPED (no db)   [100%]\n\n============================== 1 skipped in 0.01s ===============================\n",
+                "tests/test_a.py::adds PASSED [ 50%]\ntests/test_a.py::other SKIPPED (no db) [100%]\n\n===== 1 passed, 1 skipped in 0.01s =====\n",
+                "tests/test_a.py::adds_more SKIPPED [100%]\n\n===== 1 skipped in 0.01s =====\n",
+            ),
+            (
+                "adds (test_a.T.adds) ... skipped 'no database'\n\n------\nRan 1 test in 0.000s\n\nOK (skipped=1)\n",
+                "adds (test_a.T.adds) ... ok\nother (test_a.T.other) ... skipped 'no database'\n\n------\nRan 2 tests in 0.000s\n\nOK (skipped=1)\n",
+                "adds_more (test_a.T.adds_more) ... skipped ''\n\n------\nRan 1 test in 0.000s\n\nOK (skipped=1)\n",
+            ),
+            (
+                "  Skipped N.T.adds [< 1 ms]\n\nSkipped! - Failed:     0, Passed:     0, Skipped:     1, Total:     1, Duration: 1 ms - a.dll (net8.0)\n",
+                "  Passed N.T.adds [< 1 ms]\n  Skipped N.T.other [< 1 ms]\n\nPassed!  - Failed:     0, Passed:     1, Skipped:     1, Total:     2, Duration: 1 ms - a.dll (net8.0)\n",
+                "  Skipped N.T.addsMore [< 1 ms]\n\nSkipped! - Failed:     0, Passed:     0, Skipped:     1, Total:     1, Duration: 1 ms - a.dll (net8.0)\n",
+            ),
+        ] {
+            assert_eq!(of(skipped, "adds", &[]), Of::Skipped(SKIPPED), "{skipped}");
+            assert!(all_skipped(skipped) && none_ran(skipped), "{skipped}");
+            assert_eq!(of(beside, "adds", &[]), Of::Passed, "{beside}");
+            assert_eq!(of(beside, "other", &[]), Of::Skipped(SKIPPED), "{beside}");
+            assert!(!all_skipped(beside) && !none_ran(beside), "{beside}");
+            assert_eq!(of(longer, "adds", &[]), Of::NotSaid(None), "{longer}");
+        }
+    }
+
+    #[test]
+    fn a_test_still_to_be_done_counts_for_nothing_whichever_way_it_ends() {
+        let tap = "ok 1 - later # TODO\nnot ok 2 - later bad # TODO soon\n1..2\n# tests 2\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 2\n";
+        let list = "✔ later (0.12ms) # TODO\n✖ later bad (0.35ms) # soon\nℹ pass 0\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 2\n";
+        for out in [tap, list] {
+            assert_eq!(of(out, "later", &[]), Of::Skipped(TO_DO), "{out}");
+            assert_eq!(of(out, "later bad", &[]), Of::Skipped(TO_DO), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_run_that_left_every_test_out_shows_nothing_and_one_test_that_ran_shows_something() {
+        for out in [
+            "s\n----\nRan 1 test in 0.000s\n\nOK (skipped=1)\n",
+            // Its class was left out whole.
+            "s\n----\nRan 0 tests in 0.000s\n\nOK (skipped=1)\n",
+            "[WARNING] Tests run: 2, Failures: 0, Errors: 0, Skipped: 2, Time elapsed: 0.01 s\n",
+            "Tests:       2 todo, 2 total\n",
+        ] {
+            assert!(none_ran(out), "{out}");
+        }
+        for out in [
+            "ss.\n----\nRan 1 test in 0.000s\n\nOK (skipped=2)\n",
+            "s.xss\n----\nRan 4 tests in 0.001s\n\nOK (skipped=3, expected failures=1)\n",
+            "[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 2\n",
+            "Tests:       2 todo, 1 passed, 3 total\n",
+            "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n",
+            "all is well\n",
+        ] {
+            assert!(!all_skipped(out) && !none_ran(out), "{out}");
+        }
+        // What Node 20 says where no test has the name that was asked for.
+        let not_named = "TAP version 13\nok 1 - adds # SKIP test name does not match pattern\nok 2 - other # SKIP test name does not match pattern\n1..2\n# tests 2\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 2\n# todo 0\n";
+        assert!(!all_skipped(not_named));
+        assert_eq!(of(not_named, "adds", &[]), Of::NotSaid(None));
+        assert!(!all_skipped("running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured\n"));
     }
 }

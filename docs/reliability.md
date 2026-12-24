@@ -93,6 +93,32 @@ was made is put back as interrupted, and is not run again. The issues that start
 where the restore is made on the same computer; on another one, take the label off those that were done since.
 Catalogues are in the backup by their addresses: `code-arena plugin catalogue refresh` reads them again.
 
+The copy of the session store that goes into the zip is made in `backup-work/` of the data folder, never beside the
+backup. The zip is copied to its place under a name that ends in `.part`, read again, and only then given its own name.
+
+### A backup made by itself
+
+`code-arena backup --to FOLDER [--every DAYS]` makes one every 7 days, or every 1 to 90 (`backup.folder` and
+`backup.everyDays` in your own settings; a project cannot set them). The folder must be there; the best place is another
+drive. The first is made at once. `code-arena backup --status` says when the last was made, when the next is due and what
+went wrong; `code-arena doctor` says it too; `code-arena backup --off` ends it.
+
+- **Your conversations are in these backups and may hold secrets.** Keys and tokens are left out, always. Choose no
+  folder that others can read.
+- It is looked at when a terminal chat or an IDE (the window, the web page, the VS Code view) starts and every hour while
+  it is open, and by the system's timer (`code-arena schedule install`). With none of these nothing is made, and `-p`
+  runs and editors over ACP make none. One process at a time makes it.
+- A file `.code-arena-backups` marks the folder. Where the file is not there, the drive is taken as not connected: nothing
+  is written, no folder is made, and the next look tries again. The timer says so at the first look that finds it so,
+  not at each one after; `code-arena backup --status` and `doctor` say it as long as it lasts.
+- The newest five of this computer are kept, told by their names (`code-arena-auto-COMPUTER-DATE-TIME.zip`). No other
+  file is removed. Two computers of the same name that share a folder share the five.
+- A copy that fails (a full drive) leaves the older ones and no half file. It is tried again at the next look, then once an
+  hour. Closing the program or a power cut in the middle of a copy can leave a `.part` file and, in the data folder,
+  `backup-work/`: the next one clears both away and makes the backup. The timer waits ten minutes for a copy at
+  most: one that takes longer is made only while a chat or a window stays open.
+- When two were missed it is said once in the next chat or IDE, and by `doctor` until one is made.
+
 ## What is kept when Code Arena ends
 
 Code Arena can end at any moment: a power cut, a shutdown, a killed process. Nothing below is sent, started or stopped
@@ -110,8 +136,10 @@ The window, the web page and the VS Code view show it in the thread; the termina
 - A pull request watch: `/pr watch N` watches again, `/pr stop` drops it. A watch that ended by itself is not offered.
 - Commands run in the background or with no time limit: you and the model are told which processes of before may run
   still. The model is refused a second start of the same command while the first is seen to run. `/jobs stop-left`
-  stops them. Whether a process is still the same one can be told on Linux only; elsewhere it is named and not
-  stopped.
+  stops them; nothing is stopped before you ask. Whether a process is still the same one is told by when it began, on
+  Linux and, since 2.11, on macOS and Windows; one of which that cannot be told is named and not stopped. What was
+  noted by an older version on macOS or Windows has no such time and is only named too. On Windows what the command
+  itself had started goes with it only while the command runs.
 
 ### Text typed and not sent
 
@@ -191,5 +219,5 @@ on the host and attaching to it again is not done.
 
 A provider app's turn runs its own tools and records at its end, so a save that fails is seen at its start and end, not
 between its tools. Messages held unsaved are lost if Code Arena closes before the store takes writes. Desktop notices
-are not sent again. There are no scheduled backups. Background commands are not ended with the program; they are
-recorded.
+are not sent again. A backup made by itself is not sent to another computer or a server, only to a folder. Background
+commands are not ended with the program; they are recorded.

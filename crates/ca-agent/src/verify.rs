@@ -661,6 +661,11 @@ mod tests {
         // No test in it: only a runner that compiles checked something.
         let none = made("run_shell", "python3 -m unittest", "Exit code 0\nRan 0 tests in 0.000s\n\nOK\n");
         assert!(note(&mut after(&[wrote(&["/p/a.py"]), none])).is_some());
+        // Nor where all that ran were left out by their own marks.
+        let out = "Exit code 0\ns\n----\nRan 1 test in 0.000s\n\nOK (skipped=1)\n";
+        let skipped = made("run_shell", "python3 -m unittest", out);
+        assert_eq!(shows(&skipped, "python3 -m unittest"), Judged::Unknown);
+        assert!(note(&mut after(&[wrote(&["/p/a.py"]), skipped])).is_some());
         let built = made("run_shell", "cargo test nope", "Exit code 0\nrunning 0 tests\n");
         assert_eq!(shows(&built, "cargo test nope"), Judged::Unknown, "it shows no fault mended");
         assert_eq!(shows(&sh("cargo test nope", 0), "cargo test nope"), Judged::Passed);

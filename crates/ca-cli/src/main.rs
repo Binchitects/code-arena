@@ -349,6 +349,8 @@ enum Command {
         /// Take the keys and tokens too.
         #[arg(long)]
         with_secrets: bool,
+        #[command(flatten)]
+        timed: backup::timed::Args,
     },
     /// Put a backup's files back. What they replace is moved to before-restore-* folders, not removed. Close every
     /// other Code Arena first.
@@ -932,7 +934,9 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             let done = aside::command(&mut app, alone(&cli_common, work, "/test-strength".into())).await;
             done.or_else(|e| Ok(tests_not_tried(&e, run::OutputFormat::Text)))
         }
-        Some(Command::Backup { file, with_secrets }) => backup::backup_command(&app, file, with_secrets).map(|()| 0),
+        Some(Command::Backup { file, with_secrets, timed }) => {
+            backup::backup_command(&app, file, with_secrets, &timed).map(|()| 0)
+        }
         Some(Command::Restore { file }) => backup::restore_command(&app, &file).map(|()| 0),
         Some(Command::Trace { session, out, force }) => {
             export::trace::command(&app, cli_common.cwd.as_deref(), session, out, force)

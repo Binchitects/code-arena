@@ -32,6 +32,12 @@ INNER = (
 )
 
 
+def project():
+    """The project a run is counted to, as eval/run.py has it: with an ARENA_URL, a session on Arena's models sends
+    nothing without one."""
+    return os.environ.get("EVAL_PROJECT") or "eval"
+
+
 def docker_cmd(image, binary, files, logs, home, network, limits):
     cmd = ["docker", "run", "--rm", "--pull", "never", "-u", f"{os.getuid()}:{os.getgid()}", "-w", "/work"]
     cmd += ["-v", f"{files}:/work", "-v", f"{logs}:/logs", "-v", f"{home}:/home-arena"]
@@ -42,6 +48,7 @@ def docker_cmd(image, binary, files, logs, home, network, limits):
     for n in PASS_ENV:
         if n in os.environ:
             cmd += ["-e", n]
+    cmd += ["-e", "ARENA_PROJECT=" + project()]
     return cmd + [image, "sh", "-c", INNER]
 
 

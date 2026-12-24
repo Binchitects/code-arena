@@ -66,7 +66,9 @@ struct File {
 enum How {
     Passed,
     Failed,
-    /// It could not be run, or did not say how it ended.
+    /// Its own mark left it out: nothing was tried.
+    Skipped,
+    /// It could not be run, or did not say how it ended (or in a word that this window does not know).
     Error,
 }
 
@@ -75,15 +77,21 @@ impl How {
         match v["status"].as_str()? {
             "passed" => Some(How::Passed),
             "failed" => Some(How::Failed),
-            "error" => Some(How::Error),
-            _ => None,
+            "skipped" => Some(How::Skipped),
+            _ => Some(How::Error),
         }
+    }
+
+    /// Whether there is something to mend or to run again.
+    fn bad(self) -> bool {
+        matches!(self, How::Failed | How::Error)
     }
 
     fn word(self) -> &'static str {
         match self {
             How::Passed => "passed",
             How::Failed => "failed",
+            How::Skipped => "skipped",
             How::Error => "not run",
         }
     }
@@ -92,6 +100,7 @@ impl How {
         match self {
             How::Passed => "pass",
             How::Failed => "error",
+            How::Skipped => "circle-slash",
             How::Error => "warning",
         }
     }
@@ -100,6 +109,7 @@ impl How {
         match self {
             How::Passed => Tint::Theme(|c| c.ok),
             How::Failed => Tint::Theme(|c| c.problem_error),
+            How::Skipped => Tint::Theme(|c| c.desc),
             How::Error => Tint::Theme(|c| c.warning),
         }
     }
@@ -200,7 +210,7 @@ impl Tests {
     }
 
     fn failed(&self, id: &str) -> Option<Outcome> {
-        self.results.with_untracked(|r| r.get(id).filter(|o| o.how != How::Passed).cloned())
+        self.results.with_untracked(|r| r.get(id).filter(|o| o.how.bad()).cloned())
     }
 
     /// Everything of another folder let go.
@@ -372,26 +382,29 @@ fn test_words(o: Option<&Outcome>, running: bool) -> String {
     }
 }
 
-/// What a file's row says: how many tests, and how many of those run passed or failed.
+/// What a file's row says: how many tests, and how many of those run passed, failed or were skipped.
 fn file_words(f: &File, results: &im::HashMap<String, Outcome>) -> (Option<How>, String) {
-    let (mut passed, mut failed, mut error) = (0, 0, 0);
+    let (mut passed, mut failed, mut skipped, mut error) = (0, 0, 0, 0);
     for t in &f.tests {
         match results.get(&t.id).map(|o| o.how) {
             Some(How::Passed) => passed += 1,
             Some(How::Failed) => failed += 1,
+            Some(How::Skipped) => skipped += 1,
             Some(How::Error) => error += 1,
             None => {}
         }
     }
     let n = f.tests.len();
     let mut words = format!("{n} {}", if n == 1 { "test" } else { "tests" });
-    for (count, how) in [(failed, How::Failed), (error, How::Error), (passed, How::Passed)] {
+    for (count, how) in [(failed, How::Failed), (error, How::Error), (skipped, How::Skipped), (passed, How::Passed)] {
         if count > 0 {
             words.push_str(&format!(", {count} {}", how.word()));
         }
     }
     let how = [(failed, How::Failed), (error, How::Error)].into_iter().find(|(n, _)| *n > 0).map(|(_, h)| h);
-    (how.or((passed == n).then_some(How::Passed)), words)
+    // Passed only where all that were tried did, and at least one was.
+    let whole = (passed + skipped == n).then_some(if passed > 0 { How::Passed } else { How::Skipped });
+    (how.or(whole), words)
 }
 
 fn row_view(ui: Ui, node: &Node) -> AnyView {
@@ -469,6 +482,9 @@ fn summary(count: usize, results: &im::HashMap<String, Outcome>, running: usize)
         out.push_str(&format!(", {} passed, {} failed", n(How::Passed), n(How::Failed)));
         if n(How::Error) > 0 {
             out.push_str(&format!(", {} not run", n(How::Error)));
+        }
+        if n(How::Skipped) > 0 {
+            out.push_str(&format!(", {} skipped", n(How::Skipped)));
         }
     }
     if running > 0 {
@@ -699,7 +715,7 @@ pub fn register(ui: Ui, _send: &Send) {
     commands::add(command(RUN_FAILED, "Test", "Rerun Failed Tests", |ui, send| {
         let ids: Vec<String> = state(ui)
             .results
-            .with_untracked(|r| r.iter().filter(|(_, o)| o.how != How::Passed).map(|(id, _)| id.clone()).collect());
+            .with_untracked(|r| r.iter().filter(|(_, o)| o.how.bad()).map(|(id, _)| id.clone()).collect());
         if ids.is_empty() {
             toast::info(ui, "No test has failed");
         }
@@ -884,6 +900,37 @@ mod tests {
         let o = Outcome { how: How::Failed, message: "```\nx".into(), at: None, ms: None };
         assert!(fix_words("a", &files[0].tests[1], &o).contains("````\n```\nx\n````"));
         assert!(s.failed("a::one").is_none() && s.failed("a::two").is_some());
+    }
+
+    #[test]
+    fn a_skipped_test_has_a_mark_of_its_own_and_is_not_one_to_mend() {
+        let (ui, send, _) = window();
+        take(ui, &list(), &send);
+        let s = state(ui);
+        let result = |id: &str, status: &str| {
+            take(ui, &json!({"type": "tests_running", "ids": [id]}), &send);
+            take(ui, &json!({"type": "tests_result", "id": id, "status": status, "ms": 4}), &send);
+            take(ui, &json!({"type": "tests_done", "stopped": false}), &send);
+            s.results.get_untracked()
+        };
+        let results = result("a::one", "skipped");
+        assert_eq!(test_words(results.get("a::one"), false), "skipped, 4 ms");
+        assert!(s.failed("a::one").is_none());
+        let files = s.files.get_untracked();
+        assert_eq!(file_words(&files[0], &results), (None, "2 tests, 1 skipped".into()));
+        assert_eq!(summary(3, &results, 0), "3 tests, 0 passed, 0 failed, 1 skipped");
+        let icons = |results: &im::HashMap<String, Outcome>| -> Vec<&'static str> {
+            let all = marks(&files[0], results);
+            all.iter().filter_map(|m| if let Mark::Glyph { icon, .. } = m { Some(*icon) } else { None }).collect()
+        };
+        assert_eq!(icons(&results), ["circle-slash"]);
+        let results = result("a::two", "passed");
+        assert_eq!(file_words(&files[0], &results), (Some(How::Passed), "2 tests, 1 skipped, 1 passed".into()));
+        let results = result("b::three", "skipped");
+        assert_eq!(file_words(&files[1], &results).0, Some(How::Skipped), "none was tried: that is no pass");
+        // A word of a newer program's is not taken for a pass, nor for a test that never ends.
+        let results = result("b::three", "postponed");
+        assert_eq!(results.get("b::three").map(|o| o.how), Some(How::Error));
     }
 
     #[test]

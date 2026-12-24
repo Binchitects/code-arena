@@ -1,6 +1,6 @@
 //! `code-arena backup` and `restore`: the settings and data folders in one zip file, the session store as a
 //! consistent copy of it. Keys and tokens are left out unless `--with-secrets` asks for them. A restore moves what it
-//! replaces into a `before-restore-*` folder, and removes nothing.
+//! replaces into a `before-restore-*` folder, and removes nothing. [`timed`] makes one by itself every few days.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use zip::write::SimpleFileOptions;
 
 use crate::app::App;
+
+pub mod timed;
 
 /// The archive's layout, as its manifest says it.
 const FORMAT: u64 = 1;
@@ -183,8 +185,90 @@ pub struct Done {
     pub without: Vec<String>,
 }
 
+/// Where backups are put together, in the data folder: an unpacked copy of the whole store is part of it, which has no
+/// place beside the backup (a folder that is synced, a drive others read).
+const WORK: &str = "backup-work";
+
+/// A folder of a backup's own while it is put together: `backup-work/N`, held by `N.lock` beside it, which the system
+/// lets go however the process ends. What one that was cut off left is removed as the next begins.
+struct Work {
+    dir: PathBuf,
+    _held: crate::schedules::Claim,
+}
+
+impl Work {
+    fn begin(data: &Path) -> anyhow::Result<Work> {
+        let all = data.join(WORK);
+        private_dir(&all)?;
+        let mut mine = None;
+        for n in 0..9 {
+            let dir = all.join(n.to_string());
+            if mine.is_some() && !dir.exists() {
+                continue;
+            }
+            let Some(held) = crate::schedules::claim_file(&all.join(format!("{n}.lock")))? else { continue };
+            match std::fs::remove_dir_all(&dir) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(e).with_context(|| dir.display().to_string());
+                }
+                _ => {}
+            }
+            // The first that is free; those after it are only cleared.
+            if mine.is_none() {
+                private_dir(&dir)?;
+                mine = Some(Work { dir, _held: held });
+            }
+        }
+        mine.context("too many backups are being made at once")
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A folder only its owner reads.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(dir)
+}
+
+/// Where a backup is copied to before it has its name.
+fn part_of(to: &Path) -> PathBuf {
+    let mut name = to.file_name().unwrap_or_default().to_os_string();
+    name.push(".part");
+    to.with_file_name(name)
+}
+
+/// How a finished archive is copied, flushed, from one file to another: told apart so that a test can stop it midway.
+type Copies<'a> = &'a dyn Fn(&Path, &Path) -> std::io::Result<()>;
+
+fn copied_whole(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut o = std::fs::OpenOptions::new();
+    let mut out = private(o.write(true).create(true).truncate(true)).open(to)?;
+    std::io::copy(&mut File::open(from)?, &mut out)?;
+    out.sync_all()
+}
+
+/// The manifest of a backup, read.
+fn manifest_of(zip: &mut zip::ZipArchive<File>) -> anyhow::Result<Value> {
+    let mut text = String::new();
+    zip.by_name(MANIFEST).context("this is no backup of Code Arena")?.read_to_string(&mut text)?;
+    Ok(serde_json::from_str(&text)?)
+}
+
 /// Writes the backup of `config` and `data` to `to`, which must not be there yet.
 pub fn backup(config: &Path, data: &Path, to: &Path, with_secrets: bool) -> anyhow::Result<Done> {
+    backup_by(config, data, to, with_secrets, &copied_whole)
+}
+
+/// It is put together in the data folder and copied under another name; only a copy that reads as a backup gets `to`.
+fn backup_by(config: &Path, data: &Path, to: &Path, with_secrets: bool, copies: Copies<'_>) -> anyhow::Result<Done> {
     let to = std::path::absolute(to)?;
     if to.exists() {
         bail!("{} is there already: name another file", to.display());
@@ -209,8 +293,9 @@ pub fn backup(config: &Path, data: &Path, to: &Path, with_secrets: bool) -> anyh
     }
 
     list.retain(|(name, _)| !of_a_moment(name));
-    let part = to.with_extension("part");
-    let snapshot = to.with_extension("db-part");
+    let work = Work::begin(data)?;
+    let (zipped, snapshot) = (work.dir.join("backup.zip"), work.dir.join("sessions.db"));
+    let part = part_of(&to);
     let done = (|| -> anyhow::Result<Done> {
         let store = data.join("sessions.db");
         if store.is_file() {
@@ -218,7 +303,7 @@ pub fn backup(config: &Path, data: &Path, to: &Path, with_secrets: bool) -> anyh
             list.insert(0, (STORE.to_string(), snapshot.clone()));
         }
         let mut o = std::fs::OpenOptions::new();
-        let out = private(o.write(true).create(true).truncate(true)).open(&part)?;
+        let out = private(o.write(true).create(true).truncate(true)).open(&zipped)?;
         let mut zip = zip::ZipWriter::new(out);
         let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         let mut done = Done { files: 0, without: Vec::new() };
@@ -259,14 +344,21 @@ pub fn backup(config: &Path, data: &Path, to: &Path, with_secrets: bool) -> anyh
         });
         zip.start_file(MANIFEST, options)?;
         zip.write_all(manifest.to_string().as_bytes())?;
-        zip.finish()?.sync_all()?;
-        std::fs::rename(&part, &to)?;
+        zip.finish()?;
+        let place = || format!("the copy to {}", to.display());
+        copies(&zipped, &part).with_context(place)?;
+        let same = std::fs::metadata(&part)?.len() == std::fs::metadata(&zipped)?.len();
+        let read = zip::ZipArchive::new(File::open(&part)?).ok().is_some_and(|mut z| manifest_of(&mut z).is_ok());
+        if !same || !read {
+            bail!("the copy to {} does not read as it was written", to.display());
+        }
+        std::fs::rename(&part, &to).with_context(place)?;
         if let Some(dir) = to.parent() {
             ca_core::durable::sync_dir(dir);
         }
         Ok(done)
     })();
-    let _ = std::fs::remove_file(&snapshot);
+    // Renamed, unless it failed.
     let _ = std::fs::remove_file(&part);
     done
 }
@@ -287,11 +379,7 @@ fn place(name: &str, config: &Path, data: &Path) -> Option<(PathBuf, PathBuf)> {
 pub fn restore(config: &Path, data: &Path, from: &Path) -> anyhow::Result<Done> {
     let mut zip = zip::ZipArchive::new(File::open(from).with_context(|| from.display().to_string())?)
         .context("this is no backup file")?;
-    let manifest: Value = {
-        let mut text = String::new();
-        zip.by_name(MANIFEST).context("this is no backup of Code Arena")?.read_to_string(&mut text)?;
-        serde_json::from_str(&text)?
-    };
+    let manifest = manifest_of(&mut zip)?;
     if manifest["format"] != FORMAT {
         bail!("this backup is of a newer Code Arena: update this one (code-arena update)");
     }
@@ -382,7 +470,15 @@ pub fn restore(config: &Path, data: &Path, from: &Path) -> anyhow::Result<Done> 
     Ok(done)
 }
 
-pub fn backup_command(app: &App, to: Option<PathBuf>, with_secrets: bool) -> anyhow::Result<()> {
+pub fn backup_command(
+    app: &App,
+    to: Option<PathBuf>,
+    with_secrets: bool,
+    by_itself: &timed::Args,
+) -> anyhow::Result<()> {
+    if let Some(done) = timed::command(app, by_itself) {
+        return done;
+    }
     let to = to.unwrap_or_else(|| PathBuf::from(format!("code-arena-backup-{}.zip", stamp())));
     let done = backup(&app.paths.config, &app.paths.data, &to, with_secrets)?;
     println!("{} files backed up to {}", done.files, to.display());
@@ -460,6 +556,15 @@ mod tests {
         assert!(!held.contains("hunter2") && !held.contains("sk-topsecret") && !held.contains("noise"), "{held}");
         assert!(held.contains("${K}"));
         assert!(backup(&config, &data, &zip, false).is_err(), "never written over");
+        let names = || {
+            let mut all: Vec<String> = std::fs::read_dir(home.path())
+                .expect("dir")
+                .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+                .collect();
+            all.sort();
+            all
+        };
+        assert_eq!(names(), ["b.zip", "config", "data"], "nothing else is left beside it");
 
         // Changed since: the settings, the memory, the store.
         put(config.join("settings.json"), &settings.replace("70", "50"));
@@ -545,5 +650,44 @@ mod tests {
             assert!(place(name, c, d).is_none(), "{name}");
         }
         assert_eq!(place("data/undo/a", c, d), Some((PathBuf::from("/d"), PathBuf::from("undo/a"))));
+    }
+
+    /// While it is copied and after it was cut off, the unpacked store is in the data folder alone.
+    #[test]
+    fn the_unpacked_store_is_never_beside_the_backup_and_what_a_cut_off_one_left_goes_with_the_next() {
+        let home = tempfile::tempdir().expect("dir");
+        let (config, data, out) = (home.path().join("config"), home.path().join("data"), home.path().join("out"));
+        put(config.join("settings.json"), "{}");
+        std::fs::create_dir_all(&out).expect("out");
+        ca_session::Store::open(&data.join("sessions.db")).expect("open").create("/p", "m", "ask").expect("session");
+        let there = |dir: &Path| -> Vec<String> {
+            let all = std::fs::read_dir(dir).into_iter().flatten();
+            all.map(|e| e.expect("entry").file_name().to_string_lossy().into_owned()).collect()
+        };
+        let midway = |from: &Path, to: &Path| {
+            let bytes = std::fs::read(from)?;
+            std::fs::write(to, &bytes[..bytes.len() / 2])?;
+            assert_eq!(there(&out), ["b.zip.part"]);
+            assert!(there(&data.join(WORK).join("0")).contains(&"sessions.db".to_string()));
+            Err(std::io::Error::other("no space left"))
+        };
+        let e = backup_by(&config, &data, &out.join("b.zip"), false, &midway).err().expect("full");
+        assert!(format!("{e:#}").contains("no space left"), "{e:#}");
+        assert!(there(&out).is_empty() && there(&data.join(WORK)) == ["0.lock"], "{:?}", there(&data.join(WORK)));
+        // Half a copy whose writing said all was well is no backup either.
+        let short = |from: &Path, to: &Path| std::fs::write(to, &std::fs::read(from)?[..40]);
+        assert!(backup_by(&config, &data, &out.join("b.zip"), false, &short).is_err());
+        assert!(there(&out).is_empty());
+        // Killed: its folder is there and its lock is free.
+        put(data.join(WORK).join("0/sessions.db"), "a conversation");
+        put(data.join(WORK).join("3/sessions.db"), "a conversation");
+        backup(&config, &data, &out.join("b.zip"), false).expect("backup");
+        assert_eq!(there(&out), ["b.zip"]);
+        assert!(!data.join(WORK).join("0").exists() && !data.join(WORK).join("3").exists());
+        // One that runs keeps its own.
+        let other = Work::begin(&data).expect("free");
+        put(other.dir.join("sessions.db"), "its own");
+        backup(&config, &data, &out.join("c.zip"), false).expect("backup");
+        assert_eq!(read(other.dir.join("sessions.db")), "its own");
     }
 }

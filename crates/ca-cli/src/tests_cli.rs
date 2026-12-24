@@ -150,7 +150,7 @@ impl Done {
         format!("{id} {}{why}{at} [{} ms]", self.status, self.ms)
     }
 
-    /// 0 passed, 1 failed, 2 it could not be told.
+    /// 0 passed, 1 failed, 2 it could not be told, or its own mark left it out.
     fn exit(&self) -> i32 {
         match self.status {
             "passed" => 0,
@@ -193,6 +193,10 @@ async fn run_one(id: &str, ctx: &Context) -> Done {
         Done { file: file.clone(), line, ms: r.took.as_millis(), output: r.output.clone(), ..error(String::new()) };
     match r.verdict_of(&name, &others, true) {
         Verdict::Passed => done.status = "passed",
+        Verdict::Skipped(how) => {
+            done.status = "skipped";
+            done.message = format!("it is {how}");
+        }
         Verdict::Error(why) => done.message = format!("`{command}`: {why}"),
         Verdict::Failed(f) => {
             done.status = "failed";

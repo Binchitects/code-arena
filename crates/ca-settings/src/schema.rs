@@ -1014,6 +1014,28 @@ pub static NOTIFY_PUSH: Setting = Setting {
     section: "Notices",
 };
 
+// The backup made by itself. The person's own: a project's file must not say where the person's conversations are copied.
+
+pub static BACKUP_FOLDER: Setting = Setting {
+    key: "backup.folder",
+    kind: Kind::String,
+    default: "\"\"",
+    description: "The folder a backup is made to by itself (code-arena backup --to FOLDER sets it, and marks the folder as meant for it): best on another drive. Empty: none is made. The newest five of this computer are kept. Your conversations are in it and may hold secrets, keys are left out: choose no folder that others can read. It is made by a chat or a window that is open, and by code-arena schedule install's timer.",
+    scope: Scope::User,
+    env: None,
+    section: "Backup",
+};
+
+pub static BACKUP_EVERY_DAYS: Setting = Setting {
+    key: "backup.everyDays",
+    kind: Kind::Integer { min: 1, max: 90 },
+    default: "7",
+    description: "How many days lie between two backups made by themselves (backup.folder).",
+    scope: Scope::User,
+    env: None,
+    section: "Backup",
+};
+
 pub static OTLP: Setting = Setting {
     key: "telemetry.otlp",
     kind: Kind::Object,
@@ -1139,6 +1161,8 @@ pub static ALL: &[&Setting] = &[
     &APPS_ACP,
     &APPS_TASK_MINUTES,
     &APPS_SANDBOX,
+    &BACKUP_FOLDER,
+    &BACKUP_EVERY_DAYS,
     &NOTIFY_PUSH,
     &NOTIFY_DESKTOP,
     &NOTIFY_AFTER,

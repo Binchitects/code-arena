@@ -46,7 +46,7 @@ pub fn held_elsewhere(store: &Store, session: &str) -> bool {
     match by.alive() {
         Some(false) => false,
         Some(true) if by.start.is_some() => true,
-        // Where nothing tells the process from a later one given its id, or processes are not looked at: its record
+        // Where nothing tells the process from a later one given its id (its start was not kept): its record
         // among the running ones, whose lock no other holds.
         _ => store.file().is_some_and(|f| {
             let open = ca_session::live::read(&ca_session::live::folder(&f));
