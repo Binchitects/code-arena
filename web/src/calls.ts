@@ -19,11 +19,19 @@ export type Tool = {
   text?: string;
   cut?: boolean;
   ms?: number;
+  /** Who let it run or refused it, in words (`decidedBy`); none: the session does not say (one of an older version). */
+  by?: string;
   /** When it began to run on this page (ms since the page's start), for its seconds. */
   began?: number;
   /** The change the call made to its file (kept only where the page offers to open or revert it). */
   change?: { path: string; added: number; removed: number; created: boolean };
 };
+
+/** Who let a call run or refused it, as its end or the session says it (`by{word, words}`). */
+export function decidedBy(v: unknown): string | undefined {
+  const words = v && typeof v === "object" ? (v as { words?: unknown }).words : undefined;
+  return typeof words === "string" && words ? words : undefined;
+}
 
 /** Which of the page's open files a call that ended may have written, to be read again. One that changes many
  * (`code_change`) does not name them: all are. */
@@ -250,6 +258,7 @@ export function storedCalls(m: { tools?: string[]; tool_calls?: Record<string, u
         text: typeof c.text === "string" ? c.text : undefined,
         cut: c.cut === true,
         ms: typeof c.ms === "number" ? c.ms : undefined,
+        by: decidedBy(c.by),
         change: withChange ? changeOf(c) : undefined,
       };
       return running || t.done ? t : { ...t, done: true, ok: false, status: "skipped" };

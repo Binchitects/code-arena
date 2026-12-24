@@ -397,6 +397,28 @@ mod tests {
         assert_eq!(words.len(), all, "each has a word of its own");
     }
 
+    /// The words are said to other programs: every one a call's end can carry stands in the docs.
+    #[test]
+    fn the_docs_name_every_word_a_call_can_carry() {
+        let doc = |name: &str| {
+            let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs").join(name);
+            std::fs::read_to_string(&at).unwrap_or_else(|e| panic!("{}: {e}", at.display()))
+        };
+        let docs = doc("editor-protocol.md") + &doc("stream-json.md");
+        // What only asks has no call to its name: who answered it does.
+        let asks = |g: &Ground| {
+            matches!(g, Ground::AppCall | Ground::Laya | Ground::BeforeOutsideText)
+                || found(g).is_some_and(|(_, says)| says == "ask")
+        };
+        for g in every().iter().filter(|g| !asks(g)) {
+            assert!(docs.contains(&format!("`{}`", g.word())), "{}", g.word());
+        }
+        for who in [Who::Person, Who::Nobody, Who::TimedOut, Who::ModeChanged] {
+            let word = Decided { who, ..Decided::runs(Ground::Always) }.word();
+            assert!(docs.contains(&format!("`{word}`")), "{word}");
+        }
+    }
+
     #[test]
     fn a_decision_reads_as_who_made_it_and_what_asked() {
         let rule = Decided::runs(Ground::AllowRule("run_shell(npm test*)".into()));

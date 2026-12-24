@@ -50,7 +50,7 @@ code-arena trace ID --out slow.html        # another, by its id (code-arena sess
 
 It writes one HTML page to open in a browser. Each turn is a line of time with a bar for every answer of the model's and
 every tool call: how long it took, whether it failed or was not allowed, and how long its question waited for you before
-it ran. A click on a call shows the start of its result. At the top are each tool's calls and times, and the ten slowest
+it ran. A click on a call shows [who decided it](trust.md#who-let-a-call-run) and the start of its result. At the top are each tool's calls and times, and the ten slowest
 calls. A file that is there already is not written over without `--force`.
 
 - The model's bar is all the time between two steps, so it has in it what Code Arena did there too (a hook, a
@@ -62,7 +62,7 @@ calls. A file that is there already is not written over without `--force`.
 
 The page has no script and loads nothing from anywhere. Secrets of the kinds Code Arena knows are hidden in it even where
 `tools.hideSecrets` is off, but not every secret is of a known kind: **look through it before you share it**. The folder's path is
-not in it unless a call or a message names it.
+not in it unless a call, a message or a rule of yours that decided a call names it.
 
 ## How a session's state is known
 

@@ -597,7 +597,7 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         } else {
             p.agent.step_budget = kept_going.as_ref().map_or(args.max_turns, |k| k.turns_left());
         }
-        let mut lines = stream_json::Lines;
+        let mut lines = stream_json::Lines::default();
         let inner: &mut dyn Events = if args.output == OutputFormat::StreamJson { &mut lines } else { &mut progress };
         let mut events = crate::keep_going::record::Counting { inner, kept: kept_going.as_deref(), used: 0 };
         result = p.agent.turn(&prompt, &mut events).await;

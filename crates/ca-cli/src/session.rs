@@ -1869,16 +1869,19 @@ pub(crate) fn open_turn(store: &Store, session: &str) -> Option<i64> {
 }
 
 /// How the last turn's calls went, kept with each one's result (`details`: `began`, `ms` and, where there is any,
-/// `asked_ms`, with `status` for one that did not end well): what `code-arena trace` draws. Numbers, and a word.
+/// `asked_ms`, with `status` for one that did not end well), and who let it run or refused it (`by`, a fixed word, and
+/// `by_words`, for a person): what `code-arena trace` draws, and the opened call of a thread read back.
 fn keep_call_times(store: &Store, session: &str) {
     let went = ca_agent::call_times::take(session);
+    let words = ca_agent::call_times::take_words(session);
     if went.is_empty() {
         return;
     }
     let Ok(page) = store.page(session, 1, None) else { return };
     let mut kept = Vec::new();
     for m in &page.messages {
-        let Some(w) = m.message.tool_call_id.as_ref().and_then(|id| went.get(id)) else { continue };
+        let Some(id) = m.message.tool_call_id.as_ref() else { continue };
+        let Some(w) = went.get(id) else { continue };
         let mut fields = serde_json::Map::new();
         fields.insert("began".into(), json!(w.began));
         fields.insert("ms".into(), json!(w.ms));
@@ -1887,6 +1890,10 @@ fn keep_call_times(store: &Store, session: &str) {
         }
         if let Some(s) = w.status {
             fields.insert("status".into(), json!(s));
+        }
+        if let (Some(word), Some(line)) = (w.decided, words.get(id)) {
+            fields.insert("by".into(), json!(word));
+            fields.insert("by_words".into(), json!(line));
         }
         kept.push((m.seq, fields));
     }
@@ -4169,6 +4176,8 @@ mod tests {
         end_turn(&s, &id, Ended::Ok);
         let kept = s.details(&id, 0).expect("details").into_values().find(|d| !d["ms"].is_null()).expect("a call's");
         assert_eq!(kept["status"], "failed", "{kept}");
+        assert_eq!(kept["by"], "read-only", "{kept}");
+        assert_eq!(kept["by_words"], "no question needed: it only reads", "{kept}");
         assert!(kept["began"].as_i64().is_some_and(|at| at > 1_600_000_000_000), "{kept}");
         assert!(crate::export::trace::page(&s, &id).expect("page").contains("<strong>failed</strong>"));
     }

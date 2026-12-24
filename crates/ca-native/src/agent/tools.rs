@@ -921,6 +921,11 @@ fn body(ui: Ui, send: Send, tool: Tool) -> AnyView {
         parts.push(heading("Asked with").into_any());
         parts.push(arguments(ui, &tool.name, &tool.arguments));
     }
+    if let Some(line) = calls::decided_by(&tool) {
+        let said = label(move || line.clone())
+            .style(move |s| s.font_size(12.0).color(t.get().desc).text_overflow(TextOverflow::Wrap).max_width_full());
+        parts.push(said.into_any());
+    }
     if tool.done && !tool.text.is_empty() {
         parts.push(heading("Result").into_any());
         parts.push(result(ui, send, &tool));

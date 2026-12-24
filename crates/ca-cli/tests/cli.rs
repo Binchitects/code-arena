@@ -1083,6 +1083,11 @@ async fn stream_json_says_each_event_on_a_line_then_the_result() {
     assert!(kinds.contains(&"tool_end"), "{kinds:?}");
     let tool = lines.iter().find(|l| l["type"] == "tool_end").expect("tool");
     assert_eq!(tool["name"], "read_file");
+    assert_eq!(
+        tool["by"],
+        json!({"word": "read-only", "words": "no question needed: it only reads"}),
+        "who let it run"
+    );
     assert_eq!(kinds.last(), Some(&"result"));
     assert_eq!(lines.last().expect("result")["result"], "It says hi.");
 }

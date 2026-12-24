@@ -135,6 +135,23 @@ What it does not cover:
 A deny rule keeps a mistake from happening; it does not hold back a program that means to get past it. The boundary is
 the sandbox (`tools.sandbox`): what a command cannot reach or write there, it cannot whatever its line says.
 
+## Who let a call run
+
+Open a tool call in the window or on the web page: it says who decided it. Either a check did, with no question: the mode,
+a rule of yours (named as you wrote it), your "always", a hook, how you set the tool, or that the call only reads. Or
+you did: then it says what asked, and whether you said yes or no. A refused call says it the same way. `code-arena trace`
+shows it on an opened call too, and `--output stream-json` gives it as `by` ([stream-json.md](stream-json.md)). The
+terminal's chat has no call to open: use `code-arena trace` there. A coding app's own calls are kept in no session: only the
+window and the page show who decided those it asked about, while the turn is on the screen.
+
+A session keeps this with each call. Sessions of versions before 2.11 have nothing to show. What a `run_code` program calls
+is not listed by itself, nor are the checks of `run_steps`, a goal's check, the hosts a command was let reach, and what
+a coding app or another program did without asking. It is a help for you, not proof: the session's file is yours to change.
+
+The commands that `/best`, `/upgrade` and `test-strength` run are decided as those of the chat are: an "always" from before
+[text from outside](#text-from-outside) came in asks once more, and a question that waits is taken back when you change to
+plan mode.
+
 ## The hosts commands may reach
 
 `tools.sandboxHosts` lists the only hosts the agent's commands reach, on Linux and macOS, as part of the sandbox. Empty
