@@ -652,7 +652,12 @@ impl Place {
         let Some(log) = Log::find(std::path::Path::new(top.trim()), &tags) else { return Ok(None) };
         let files = self.ask(how, &["diff", "--name-only", "--no-renames", "-z", since])?.unwrap_or_default();
         let files: Vec<&str> = files.split('\0').filter(|f| !f.is_empty()).collect();
-        let own = self.ask(how, &["status", "--porcelain=v1", "--", &format!(":(top,literal){}", log.path)])?;
+        let only = format!(":(top,literal){}", log.path);
+        // One git does not keep could go in no commit.
+        if self.ask(how, &["ls-files", "--", &only])?.unwrap_or_default().trim().is_empty() {
+            return Ok(None);
+        }
+        let own = self.ask(how, &["status", "--porcelain=v1", "--", &only])?;
         let clean = own.unwrap_or_default().trim().is_empty();
         Ok((clean && ca_agent::changelog::wants(&files, &log)).then_some(log))
     }

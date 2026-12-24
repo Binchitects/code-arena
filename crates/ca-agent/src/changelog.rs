@@ -42,6 +42,26 @@ fn heading(line: &str) -> Option<(usize, &str)> {
     ((1..=6).contains(&n) && line[n..].starts_with(' ')).then(|| (n, line[n..].trim()))
 }
 
+/// The headings of some lines, with their line and level: a comment in a block of code (`# make`) is none.
+fn headings<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<(usize, usize, &'a str)> {
+    let mut fenced = false;
+    let mut out = Vec::new();
+    for (n, line) in lines.into_iter().enumerate() {
+        fenced ^= ["```", "~~~"].iter().any(|f| line.trim_start().starts_with(f));
+        if let Some((level, words)) = heading(line).filter(|_| !fenced) {
+            out.push((n, level, words));
+        }
+    }
+    out
+}
+
+/// The file's own title, which may name a version too: `# Changelog of x 2.0`.
+fn title(level: usize, words: &str) -> bool {
+    let w = words.to_lowercase();
+    level == 1
+        && ["changelog", "change log", "changes", "history", "news", "release notes"].iter().any(|t| w.contains(t))
+}
+
 fn unreleased(words: &str) -> bool {
     let w = words.to_lowercase();
     ["unreleased", "upcoming", "next release"].iter().any(|u| w.contains(u))
@@ -93,12 +113,9 @@ impl Log {
     pub fn of(path: &str, text: &str, tags: &[String]) -> Option<Log> {
         let mut versions = Vec::new();
         let mut level = 0;
-        let mut fenced = false;
         let mut open = false;
-        for (n, line) in text.lines().enumerate() {
-            fenced ^= line.trim_start().starts_with("```");
-            let Some((l, words)) = heading(line).filter(|_| !fenced) else { continue };
-            if (level != 0 && l != level) || !(unreleased(words) || version(words).is_some()) {
+        for (n, l, words) in headings(text.lines()) {
+            if title(l, words) || (level != 0 && l != level) || !(unreleased(words) || version(words).is_some()) {
                 continue;
             }
             if versions.is_empty() {
@@ -133,7 +150,7 @@ impl Log {
     fn sections(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         for i in 0..self.versions.len().min(5) {
-            for (_, words) in self.part(i).into_iter().skip(1).filter_map(heading) {
+            for (_, _, words) in headings(self.part(i)).into_iter().skip(1) {
                 if !out.contains(&words) {
                     out.push(words);
                 }
@@ -227,21 +244,26 @@ impl Log {
         }
         let entry: Vec<String> = self.written(e).lines().map(str::to_string).collect();
         // The part it goes in: to the next version's heading, or to the end.
-        let end = lines
-            .iter()
-            .enumerate()
-            .skip(first + 1)
-            .find(|(_, l)| heading(l).is_some_and(|(n, _)| n <= level))
-            .map_or(lines.len(), |(n, _)| n);
+        let of = |lines: &[String]| -> Vec<(usize, usize, String)> {
+            let all = headings(lines.iter().map(String::as_str));
+            all.into_iter().map(|(n, l, w)| (n, l, w.to_string())).collect()
+        };
+        let next = |lines: &[String]| of(lines).iter().find(|h| h.0 > first && h.1 <= level).map(|h| h.0);
+        let end = next(&lines).unwrap_or(lines.len());
         let last_full = |from: usize, to: usize, lines: &[String]| {
             (from..to).rev().find(|n| !lines[*n].trim().is_empty()).unwrap_or(from)
         };
         match self.section(&e.section) {
             Some(s) => {
-                let at = (first + 1..end).find(|n| heading(&lines[*n]).is_some_and(|(_, w)| w == s));
+                let inside: Vec<(usize, bool)> = of(&lines)
+                    .into_iter()
+                    .filter(|h| (first + 1..end).contains(&h.0))
+                    .map(|(n, _, w)| (n, w == s))
+                    .collect();
+                let at = inside.iter().find(|(_, same)| *same).map(|(n, _)| *n);
                 match at {
                     Some(at) => {
-                        let to = (at + 1..end).find(|n| heading(&lines[*n]).is_some()).unwrap_or(end);
+                        let to = inside.iter().map(|(n, _)| *n).find(|n| *n > at).unwrap_or(end);
                         let after = last_full(at, to, &lines) + 1;
                         // Right under the heading there is an empty line, as under the others.
                         let gap = (after == at + 1).then(String::new);
@@ -261,8 +283,7 @@ impl Log {
             }
         }
         // An empty line before the version that follows.
-        let next = lines.iter().enumerate().skip(first + 1).find(|(_, l)| heading(l).is_some_and(|(n, _)| n <= level));
-        if let Some(n) = next.map(|(n, _)| n).filter(|n| !lines[*n - 1].trim().is_empty()) {
+        if let Some(n) = next(&lines).filter(|n| !lines[*n - 1].trim().is_empty()) {
             lines.insert(n, String::new());
         }
         let ends = if self.text.contains("\r\n") { "\r\n" } else { "\n" };
@@ -302,6 +323,9 @@ pub fn entry_of(args: &Value) -> Option<Entry> {
     let c = args.get("changelog")?;
     let text = c.get("entry").and_then(Value::as_str).or(c.as_str())?;
     let text = text.trim().trim_start_matches(['-', '*', '+']).split_whitespace().collect::<Vec<_>>().join(" ");
+    // It is shown in a terminal and kept in a file: nothing in it that moves a cursor or turns the words round.
+    let hidden = |c: char| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let text = text.replace(hidden, "");
     // A bold beginning was taken for a mark of the list.
     let text = match text.matches("**").count() % 2 {
         1 => format!("**{text}"),
@@ -309,7 +333,8 @@ pub fn entry_of(args: &Value) -> Option<Entry> {
     };
     let fits = (1..=MOST_ENTRY).contains(&text.chars().count());
     let section = c.get("section").and_then(Value::as_str).unwrap_or_default().trim().trim_start_matches('#').trim();
-    fits.then(|| Entry { section: section.lines().next().unwrap_or_default().to_string(), text })
+    let section = section.lines().next().unwrap_or_default().replace(hidden, "");
+    fits.then_some(Entry { section, text })
 }
 
 /// An entry made of a commit's own words, for a draft: `feat(x): add y` under what is added.
@@ -417,6 +442,15 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_in_a_block_of_code_and_a_title_with_a_version_are_no_headings_of_it() {
+        let text = "# Changelog of x 2.0\n\n## 1.1\n\n### Added\n\n- A way:\n\n```sh\n# build 9.9\nmake\n```\n\n- Last.\n\n## 1.0\n\n- Old.\n";
+        let log = Log::of("CHANGELOG.md", text, &[]).expect("read");
+        let t = log.with(&entry("Added", "New."));
+        assert_eq!(t, text.replace("- Last.\n", "- Last.\n- New.\n"));
+        assert!(!log.ask().contains("| build"), "{}", log.ask());
+    }
+
+    #[test]
     fn what_is_no_changelog_or_has_no_versions_is_left_alone() {
         let d = tempfile::tempdir().expect("temp");
         assert_eq!(Log::find(d.path(), &[]), None);
@@ -437,6 +471,7 @@ mod tests {
         assert_eq!(of(json!({"section": "### Added", "entry": "- A\n  b."})), Some(entry("Added", "A b.")));
         assert_eq!(of(json!({"entry": "**A.** b"})), Some(entry("", "**A.** b")));
         assert_eq!(of(json!({"entry": " "})), None);
+        assert_eq!(of(json!({"entry": "a\u{1b}[2K\u{202e} b"})), Some(entry("", "a[2K b")));
         assert_eq!(of(json!({"entry": "x".repeat(700)})), None);
         assert_eq!(entry_of(&json!({"groups": []})), None);
     }

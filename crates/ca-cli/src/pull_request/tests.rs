@@ -516,6 +516,13 @@ fn a_changelog_with_no_entry_for_the_branch_is_offered_one_and_only_the_word_wri
     assert!(now.ends_with("- A list.\n- A search.\n"), "{now}");
     assert!(w.place().add_entry(&p).contains("has changed since"), "not twice");
     assert_eq!(material().changelog, None, "it has a change that is not committed");
+    // The base ignores it, and the branch adds code.
+    assert!(git(&w.work(), &["rm", "-q", "--cached", "-f", "CHANGELOG.md"]));
+    w.commit(".gitignore", "CHANGELOG.md\n");
+    assert!(git(&w.work(), &["push", "-q", "-f", "origin", "HEAD:main"]));
+    w.gh.says(Of::Branch, json!({"commit": {"sha": git_says(&w.work(), &["rev-parse", "HEAD"])}}));
+    w.commit("src/b.rs", "fn b() {}\n");
+    assert_eq!(material().changelog, None, "git does not keep it");
 }
 
 #[tokio::test]

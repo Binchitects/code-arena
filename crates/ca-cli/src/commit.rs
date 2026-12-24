@@ -43,11 +43,12 @@ pub(crate) fn want_entry(session: &str, wanted: bool) {
 }
 
 /// The repository's changelog, when an entry for these changed files is missing in it: none where it has changes of
-/// its own that are not committed, which are the person's.
+/// its own that are not committed, which are the person's, or where git does not keep it (one that is ignored).
 async fn changelog_for(top: &Path, files: &[&str]) -> Option<Log> {
     let tags = commits::git(top, &["tag", "--list"], None).await.unwrap_or_default();
     let log = Log::find(top, &tags.lines().map(str::to_string).collect::<Vec<_>>())?;
-    let clean = !commits::changed(top).await.ok()?.contains(&log.path);
+    let kept = commits::git(top, &["ls-files", "--", &format!(":(literal){}", log.path)], None).await.ok()?;
+    let clean = !kept.trim().is_empty() && !commits::changed(top).await.ok()?.contains(&log.path);
     (clean && changelog::wants(files, &log)).then_some(log)
 }
 
@@ -295,6 +296,12 @@ mod tests {
         assert!(changelog_for(d.path(), &["tests/a.rs"]).await.is_none());
         assert!(changelog_for(d.path(), &["a.rs", "CHANGELOG.md"]).await.is_none());
         std::fs::write(d.path().join("CHANGELOG.md"), format!("{LOG}- Mine.\n")).expect("write");
+        assert!(changelog_for(d.path(), &["a.rs"]).await.is_none());
+        // One git ignores could not be committed.
+        git(d.path(), &["rm", "-q", "--cached", "CHANGELOG.md"]);
+        std::fs::write(d.path().join(".gitignore"), "CHANGELOG.md\n").expect("write");
+        git(d.path(), &["add", ".gitignore"]);
+        git(d.path(), &["commit", "-qm", "ignored"]);
         assert!(changelog_for(d.path(), &["a.rs"]).await.is_none());
     }
 

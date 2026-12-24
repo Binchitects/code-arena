@@ -345,8 +345,9 @@ impl Tool for Narrowed {
     }
     fn refuses(&self, subject: &str) -> Option<String> {
         // A `*` spans folders, so a path that climbs could match by its start and lead anywhere.
-        let climbs = !matches!(self.tool.def().name.as_str(), "run_shell" | ca_tools::profile::NAME | ca_tools::web::NAME)
-            && subject.split(['/', '\\']).any(|part| part == "..");
+        let climbs =
+            !matches!(self.tool.def().name.as_str(), "run_shell" | ca_tools::profile::NAME | ca_tools::web::NAME)
+                && subject.split(['/', '\\']).any(|part| part == "..");
         // Asked as of a command, since the gate lets every read pass.
         let passes =
             !climbs && self.gate.decide(&self.tool.def().name, Kind::Shell, subject) == crate::policy::Decision::Run;
