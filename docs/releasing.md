@@ -8,14 +8,14 @@ run has failed, naming what is missing (`scripts/release-complete.sh`). So `rele
 
 ## When a job fails
 
-`.github/workflows/release-retry.yml` runs the failed jobs again by itself (`scripts/release-retry.sh`); those that
-succeeded are not built again:
+`.github/workflows/release-retry.yml` runs the failed jobs again by itself (`scripts/release-again.sh`, and
+`scripts/release-retry.sh` for how often); those that succeeded are not built again:
 
 - a job that got no machine: after 10 minutes, then 30, then an hour, and no more;
 - a job that failed at its work: once, after a minute.
 
 A run you cancelled is left alone. Once a later attempt has every file, the release is made public and the package
-repositories (`packages.yml`) follow by themselves. It becomes the latest unless a newer version is public by then.
+repositories (`packages.yml`) follow by themselves, once (`scripts/packages-due.sh`). It becomes the latest unless a newer version is public by then.
 
 When it has stopped trying, the draft stays. `gh run rerun RUN --failed` (or "Re-run failed jobs" on the run's page)
 goes on whenever you like. To give people what there is meanwhile, make the draft a pre-release yourself:
