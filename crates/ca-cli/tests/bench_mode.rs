@@ -172,6 +172,7 @@ async fn a_run_changes_a_notebooks_cell_and_its_trace_has_the_calls_own_times() 
     std::fs::write(folder.path().join("a.ipynb"), &book).expect("notebook");
     let g = MockServer::start().await;
     let calls = vec![
+        ("load_tools", json!({"names": ["notebook_edit"]})),
         ("read_file", json!({"path": "a.ipynb"})),
         ("notebook_edit", json!({"path": "a.ipynb", "action": "replace", "cell": "aa", "source": "x = 2"})),
         ("read_file", json!({"path": "none.txt"})),
@@ -192,6 +193,7 @@ async fn a_run_changes_a_notebooks_cell_and_its_trace_has_the_calls_own_times() 
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     let t = std::fs::read_to_string(&page).expect("the page");
     assert!(t.contains("<b>notebook_edit</b> a.ipynb"), "{t}");
+    assert!(t.contains("<b>load_tools</b>"), "{t}");
     assert!(!t.contains("\"took\">about ") && !t.contains("\"About\""), "each call's own time was kept: {t}");
     assert_eq!(t.matches("<strong>failed</strong>").count(), 1, "{t}");
     assert_ne!(trace(&[]).status.code(), Some(0), "a file that is there is left");
