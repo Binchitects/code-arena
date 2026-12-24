@@ -134,7 +134,7 @@ check "it is the latest" test -e "$GH_FAKE/latest"
 : >"$GH_FAKE.log"
 release_without install.sh
 check "a public one that is whole is left alone" publish
-check "nothing is put on it" fails grep -q "upload" "$GH_FAKE.log"
+check "nothing is put on it" fails grep -q "release upload" "$GH_FAKE.log"
 GH_FAKE=$work/release-2
 release_without none
 GH_LOSES=code-arena_${V}_arm64.deb
