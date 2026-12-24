@@ -129,6 +129,20 @@ async fn a_rename_changes_every_file_keeps_its_line_endings_and_lists_what_is_le
 }
 
 #[tokio::test]
+async fn the_lines_left_are_those_of_the_folders_the_tools_may_use() {
+    let (dir, mut ctx) = context();
+    std::fs::create_dir_all(dir.path().join(".git")).expect("dir");
+    std::fs::create_dir_all(dir.path().join("part")).expect("dir");
+    std::fs::write(dir.path().join("notes.md"), "go, said of another part\n").expect("w");
+    std::fs::write(dir.path().join("part/car.py"), "def go(): pass\n").expect("w");
+    std::fs::write(dir.path().join("part/README.md"), "go\n").expect("w");
+    ctx.workspace = Arc::new(ca_workspace::Workspace::open(&dir.path().join("part"), &[]).expect("workspace"));
+    let left = left_of(&ctx, &Left::Word("go".into()), &[]);
+    assert!(left.starts_with("2 lines still have the name go") && left.contains("README.md:1 go"), "{left}");
+    assert!(!left.contains("notes") && !left.contains("another part"), "{left}");
+}
+
+#[tokio::test]
 async fn the_change_is_undone_with_the_turn() {
     let (_d, mut ctx, root) = project();
     ctx.navigator =

@@ -649,7 +649,12 @@ fn left_of(ctx: &Context, what: &Left, after: &[(PathBuf, String)]) -> String {
         let Some(text) = new.or_else(|| std::fs::read(&file).ok().and_then(|b| String::from_utf8(b).ok())) else {
             continue;
         };
-        for (n, line) in text.lines().enumerate().filter(|(_, l)| holds(l)) {
+        let mut found = text.lines().enumerate().filter(|(_, l)| holds(l)).peekable();
+        // The whole repository is looked through, and the tools may use a folder of it: no line of the rest is shown.
+        if found.peek().is_none() || ctx.workspace.resolve(&file.to_string_lossy()).is_err() {
+            continue;
+        }
+        for (n, line) in found {
             total += 1;
             if rows.len() < LEFT {
                 rows.push(format!("{}:{} {}", ctx.workspace.display(&file), n + 1, short(line)));

@@ -313,9 +313,13 @@ impl Drop for TakenBack<'_> {
 }
 
 /// What a question's title says after its question: why it asks ("You said \"always\" to this before …"), or what to
-/// mind ("It runs outside the sandbox.").
+/// mind ("It runs outside the sandbox."); of a change of several files, those files.
 pub(crate) fn why_asked(title: &str) -> Option<&str> {
-    title.split_once("? ").map(|(_, why)| why.trim()).filter(|why| !why.is_empty())
+    // The title of another question may name a file before its own words, and a file one of these after them: neither
+    // name is to be taken for the question's end.
+    let files = ca_agent::policy::title(ca_tools::code_change::NAME, ca_tools::Kind::Edit);
+    let why = title.strip_prefix(files.as_str()).or_else(|| title.rsplit_once("? ").map(|(_, why)| why));
+    why.map(str::trim).filter(|why| !why.is_empty())
 }
 
 /// A question's subject as the chat shows it. Whole up to 300 characters; past that each line is cut on its own at 300,
@@ -2666,6 +2670,9 @@ mod tests {
         assert_eq!(why_asked("Run this command?"), None);
         let again = "Run this command? You said \"always\" to this before text from outside came into the session.";
         assert!(why_asked(again).is_some_and(|w| w.starts_with("You said \"always\"") && w.ends_with("session.")));
+        // What a file is called is not taken for the reason.
+        let named = "Allow read_file to read a? It is safe.env? It may hold secrets.";
+        assert_eq!(why_asked(named), Some("It may hold secrets."));
         // Every file of a change is shown, whatever one is called.
         let files =
             "Allow code_change to change these files? It changes 2 files:\na.rs (1 change),\nb? c.rs (1 change)";

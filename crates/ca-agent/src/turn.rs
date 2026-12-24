@@ -7040,6 +7040,18 @@ pub(crate) mod tests {
         assert!(run(Mode::Plan, &["b.rs"], none).await.0.is_err());
     }
 
+    /// What was worked out for the question is what the call then does: in a turn, whose files are its own.
+    #[tokio::test]
+    async fn a_change_worked_out_for_the_question_is_the_one_the_turn_makes() {
+        let moves = r#"{"action": "rename_file", "path": "a.txt", "to": "b.txt", "confirm": true}"#;
+        let (_s, mut a, d, _seen) = agent(vec![call("code_change", moves), say("Moved.", "stop")], Mode::Yolo).await;
+        std::fs::write(d.path().join("a.txt"), "x").expect("write");
+        a.tools.push(Arc::new(ca_tools::code_change::CodeChange::default()));
+        a.turn("move it", &mut Quiet).await.expect("turn");
+        assert!(!d.path().join("a.txt").exists());
+        assert_eq!(std::fs::read_to_string(d.path().join("b.txt")).expect("moved"), "x");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_hook_that_guards_edits_guards_every_file_of_a_change() {
