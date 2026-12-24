@@ -201,6 +201,9 @@ default mode, the commands Codex holds safe and the changes it makes in a writab
 tools. A deny rule here stops only a call the app asks about; in yolo, keep to the app's own settings for what it
 must never do.
 
+A run with a tool list (`-p --only-tools`, a schedule's `--tools`) therefore does not work on an app at all: it ends with an
+error that says so, before the app is started.
+
 ## Usage
 
 The usage log (`CODE_ARENA_USAGE_LOG`) gets a line per app turn with `"source": "app:NAME"` and the tokens the app

@@ -120,6 +120,18 @@ fn a_projects_settings_cannot_turn_an_app_on() {
 }
 
 #[test]
+fn a_run_with_a_tool_list_does_not_start_the_app_whose_own_tools_the_list_cannot_hold() {
+    let s = setup(r#"{"apps.enabled": ["copilot"]}"#, None);
+    for list in ["read_file", "read_file,run_shell"] {
+        let out = run(&s, &["-p", "run the tests", "--model", "copilot", "--mode", "yolo", "--only-tools", list]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert!(err.contains("its tool list: read_file") && err.contains("tools of its own"), "{err}");
+        assert_eq!(log(&s), "", "never started");
+    }
+}
+
+#[test]
 fn a_run_taken_up_again_goes_on_in_the_apps_own_session() {
     let s = setup(r#"{"apps.enabled": ["copilot"]}"#, None);
     let out = run(&s, &["-p", "run the tests", "--model", "copilot", "--mode", "yolo", "--output", "json"]);

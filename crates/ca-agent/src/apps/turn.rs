@@ -112,6 +112,14 @@ impl crate::Agent {
         if self.gateway.meter.limited() {
             return Err(TurnError::App(crate::cost::app_refused(kind.product())));
         }
+        // What the app does without asking would not be held to the list.
+        if let Some(list) = self.policy.tool_limit() {
+            return Err(TurnError::App(format!(
+                "{} is not used in a run that may use only some tools (its tool list: {}), which cannot hold a program with tools of its own",
+                kind.product(),
+                list.join(", ")
+            )));
+        }
         // Watched from before the mode is read for the turn, so that no change is missed while the app starts.
         let mut modes: Modes = self.policy.live().map(|l| l.watch());
         let settings = TurnSettings {

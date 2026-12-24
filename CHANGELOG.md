@@ -108,6 +108,8 @@ None of this has been measured with a live model yet, so no gain in results is c
 - VS Code: Revert right after saving a file is no longer refused for unsaved changes.
 - A run whose tool list (`--only-tools`, a schedule's `--tools`) names `code_change` can use it. Before, the list had to
   name `edit_file` and `write_file` too.
+- A run with a tool list does not work on a provider's app any more: the app has tools of its own, which the list never
+  held. The run ends with an error that says so.
 - A very long line in the diff of an edit is shown by its first 2,000 characters, with how many more it has.
 
 ### :boom: Breaking changes & Deprecations

@@ -89,7 +89,8 @@ tools this run may use (its tool list: …)", and the model is told to do the wo
 could not be done. Every call passes this check, including those a program `run_code` runs makes, and the policy given
 to sub-agents is a copy of the run's, made after the list is set. A sub-agent whose file names a program (`app:`) does
 not start in such a run, whatever the list holds: the program has tools of its own
-([outside-agents.md](outside-agents.md)). A tool that is listed works without the tools whose deny rules it is held to:
+([outside-agents.md](outside-agents.md)). For the same reason a run with a list does not work on a provider's app: it
+ends with an error that says so. A tool that is listed works without the tools whose deny rules it is held to:
 `notebook_edit` and `code_change` need no `edit_file` beside them. The list only narrows: a listed tool is still asked
 about, refused or run as its mode and rules say, so `--mode plan` and the list together read and change nothing. With no
 list, nothing changes. A run that waits for a decision, and is taken up again, keeps the list it began with, however the
