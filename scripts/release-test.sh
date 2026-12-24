@@ -77,6 +77,10 @@ release_without none
 check "names on stdin are looked at alike" names
 release_without "code-arena-$V-osx-arm64.tar.gz"
 check "and what is missing there is named" is "$(names || true)" "code-arena-$V-osx-arm64.tar.gz: missing"
+pre=$V-rc1
+made_pre() { printf '%s\n' $FILES SHA256SUMS | grep -vE '\.(deb|rpm)$' | sed "s/$V/$pre/"; }
+check "a pre-release does without the packages that are not made of one" \
+  sh -c 'printf "%s\n" "$1" | sh "$2/release-complete.sh" "$3" - "$4"' - "$(made_pre)" "$here" "$pre" "$work/no-keys"
 check "a version with a v is refused" fails sh "$here/release-complete.sh" "v$V" "$d" 2>/dev/null
 
 # The systems of the build matrix are those of the list.

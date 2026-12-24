@@ -33,10 +33,16 @@ wanted() {
     echo "code-arena-$version-$rid.zip"
   done
   echo "code-arena-vscode-$version.vsix"
-  echo "code-arena_${version}_amd64.deb"
-  echo "code-arena_${version}_arm64.deb"
-  echo "code-arena-$version-1.x86_64.rpm"
-  echo "code-arena-$version-1.aarch64.rpm"
+  # Not of a pre-release (2.10.0-rc1): an .rpm of one is not made, and its .deb has a "~" that GitHub writes otherwise.
+  case $version in
+    *-*) ;;
+    *)
+      echo "code-arena_${version}_amd64.deb"
+      echo "code-arena_${version}_arm64.deb"
+      echo "code-arena-$version-1.x86_64.rpm"
+      echo "code-arena-$version-1.aarch64.rpm"
+      ;;
+  esac
   echo "code-arena-packaging-$version.tar.gz"
   echo install.sh
   echo install.ps1
