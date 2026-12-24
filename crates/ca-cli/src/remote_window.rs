@@ -2137,7 +2137,14 @@ fn settled(
     }
     let dropped = dropped.filter(|_| had)?;
     let took: HashSet<&str> = said["took"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let why = format!("The link to {} dropped before the session read it.", link.target.label());
+    let host = link.target.label();
+    // A session that ended with no word left of it (its process was killed, the host restarted): nobody knows what it
+    // had read, and the words given back say so.
+    let why = if attached || said["ended"].is_string() {
+        format!("The link to {host} dropped before the session read it.")
+    } else {
+        format!("The link to {host} dropped, and its session ended there. It may have read this.")
+    };
     if attached {
         // What waits behind the running turn waits still.
         let queued = std::mem::take(&mut *lock(&link.queued));
@@ -3233,6 +3240,23 @@ done
         says(&w.h, 3, json!({"attached": true, "key": "k-2"}), json!({}));
         w.up();
         waited(&w.h, "hellos", "k-2");
+        w.leave().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_that_left_no_word_of_its_end_gives_the_messages_back_as_ones_it_may_have_read() {
+        let mut w = Window::new().await;
+        w.say(json!({"type": "send", "text": "hello", "key": "w-1"}));
+        w.drop_at("w-2").await;
+        // Its process was killed: the one that takes its place knows nothing of what it read.
+        says(&w.h, 2, json!({"key": "k-2"}), json!({}));
+        w.up();
+        let back = w.all_until(|v| v["type"] == "tasks").await;
+        let refused = kinds(&back, "refused");
+        assert_eq!(refused.iter().map(|v| &v["key"]).collect::<Vec<_>>(), ["w-1", "w-2"], "{back:?}");
+        let words = "The link to dev@box dropped, and its session ended there. It may have read this.";
+        assert!(refused.iter().all(|v| v["reason"] == words), "{refused:?}");
+        assert_eq!(kinds(&back, "term_exit").len(), 1, "{back:?}");
         w.leave().await;
     }
 

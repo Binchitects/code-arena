@@ -203,7 +203,9 @@ takes it up where it is. Nothing is run a second time.
   that the task may still run, with Open, which takes it up. For that the key to it is kept on this computer, in a file
   of `remote-kept/` in the data folder that only you can read, until the session ends with its window or its time is
   past.
-- **Messages** the host had not read go back into the box. Those it had read are not sent again.
+- **Messages** the host had not read go back into the box. Those it had read are not sent again. Where the session's
+  process was killed meanwhile, nobody knows which were read: they go back with the words that it may have read them,
+  and the thread shows whether it did.
 - **On the host**, `code-arena sessions` lists such a session with `goes on by itself`, and
   `code-arena sessions --stop ID` ends it.
 - **Another window** that you open the session in meanwhile keeps it: the first one, connecting again by itself, says so
