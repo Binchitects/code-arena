@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.10.0 (2026-12-25)
+
+- Explain and Fix with Code Arena in the editor and on a problem, Review Changes in the Source Control view, a sign when
+  an answer waits for you, the last answer's edits in one editor, Fork Session, and the backlog as a board. An edit
+  that waits for your answer shows its lines, removed and added.
+- With a folder inside a repository open, a change's file, its diff and Revert are of the right file, and a file with
+  unsaved text is not reverted under you; see the program's changelog.
+
 ## 2.9.0 (2026-12-24)
 
 - `/resolve` in the chat has the agent resolve the conflicts of a merge, a turn's work counts as checked only by a check

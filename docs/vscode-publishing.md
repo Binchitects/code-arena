@@ -24,8 +24,8 @@ equals the release tag (`release.yml` stops when `package.json`'s is not the tag
 Build it (from the repository root; the page is built by `vite build --mode vscode`, which needs `npm ci` in `web/`):
 
 ```
-editors/vscode/scripts/build-vsix.sh --out dist/code-arena-vscode-2.9.0.vsix
-sh scripts/vsix-check.sh dist/code-arena-vscode-2.9.0.vsix
+editors/vscode/scripts/build-vsix.sh --out dist/code-arena-vscode-2.10.0.vsix
+sh scripts/vsix-check.sh dist/code-arena-vscode-2.10.0.vsix
 ```
 
 `build-vsix.sh` refuses `--binary`, `--target`, `--allow-any-target` and `--no-version-check` (exit 2): they belonged to the
@@ -56,7 +56,7 @@ secret is used by either, and nothing is published to a registry.
 
 ```
 export OVSX_PAT=...        # in your shell only
-npx ovsx publish --packagePath code-arena-vscode-2.9.0.vsix -p "$OVSX_PAT"
+npx ovsx publish --packagePath code-arena-vscode-2.10.0.vsix -p "$OVSX_PAT"
 ```
 
 ## Visual Studio Marketplace
@@ -69,7 +69,7 @@ npx ovsx publish --packagePath code-arena-vscode-2.9.0.vsix -p "$OVSX_PAT"
 
 ```
 export VSCE_PAT=...
-npx @vscode/vsce publish --packagePath code-arena-vscode-2.9.0.vsix
+npx @vscode/vsce publish --packagePath code-arena-vscode-2.10.0.vsix
 ```
 
 The Marketplace refuses an SVG icon (the package uses `resources/icon.png`, 256 x 256, from `assets/icon/`) and
