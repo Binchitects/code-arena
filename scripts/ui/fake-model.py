@@ -304,6 +304,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         def call(name, args):
             ev({"tool_calls": [{"index": 0, "id": f"c{n[0]}", "function": {"name": name, "arguments": json.dumps(args)}}]}, "tool_calls")
 
+        if any(t["function"]["name"] == "replace_selection" for t in body.get("tools") or []):
+            # An edit in place (Ctrl+I): each line of the selection said to be changed, with a line put under the
+            # last; "long" puts sixty.
+            time.sleep(1.5)
+            asked, _, words = text.partition("</selection>")
+            chosen = asked.partition("<selection>\n")[2].splitlines()
+            more = 60 if "long" in words else 1
+            lines = [f"{l} // changed" for l in chosen] + [f"\t// new {i + 1}" for i in range(more)]
+            call("replace_selection", {"text": "\n".join(lines) + "\n"})
+            self.wfile.write(b"data: [DONE]\n\n")
+            return
         system = json.dumps(body["messages"][:1])
         lt = None
         if last["role"] == "user" and text.startswith("longturn"):

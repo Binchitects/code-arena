@@ -773,6 +773,7 @@ macro_rules! listed {
             ide_goal,
             ide_harness,
             ide_import,
+            ide_inline,
             ide_jobs,
             ide_legacy,
             ide_lsp,

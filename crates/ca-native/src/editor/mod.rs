@@ -377,6 +377,7 @@ fn body(ui: Ui, shown: groups::Shown) -> impl IntoView {
                 let ed = highlights::follow(ui, ed, &editor, tab.doc.clone(), &tab.path);
                 let ed = crate::merge_inline::follow(ui, ed, &editor, &tab.path);
                 let ed = crate::decor::around(ui, ed, &editor, &tab.path);
+                let ed = crate::inline_edit::follow(ui, ed, &editor, &tab.path);
                 // With the minimap and the sticky scroll over it.
                 minimap::around(ui, ed, &editor, tab.colours.clone(), &tab.path)
             }

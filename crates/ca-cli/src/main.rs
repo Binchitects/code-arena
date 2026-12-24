@@ -56,6 +56,7 @@ mod ide_git;
 mod ide_goal;
 mod ide_harness;
 mod ide_import;
+mod ide_inline;
 mod ide_jobs;
 mod ide_left;
 mod ide_legacy;

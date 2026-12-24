@@ -190,6 +190,18 @@ is changed) and `note`, a sentence for the person where the text was not compare
 listed over all entries, each line cut at 2,000 characters, and `more` counts the changed lines left out. `change` is
 absent where the edit cannot be read: show the arguments then, as before.
 
+## Edit in place
+
+- `inline_edit{id, path, language, instruction, before, text, after}`, face to driver: the person's words about some
+  whole lines (`text`) of a file, with some of what is around them. `id` is a string of the face's own, unlike any other
+  face's.
+- `inline_edited{id, path, text, usage}` or `inline_edited{id, path, error}`, driver to every face: the text to put in
+  the place of `text`, or why there is none, in words for the person. A face passes over an `id` that is not its own.
+- `inline_edit_stop{id}`, face to driver: that request is ended and answered by nothing.
+
+It is answered while a turn runs too. The driver writes no file and nothing of it is in the conversation
+(`docs/edit-in-place.md`).
+
 ## A pull request opened from the chat (`/pr`)
 
 What it does and asks is in `docs/pull-requests.md`. One is worked on at a time, also while a turn runs.

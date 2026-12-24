@@ -108,6 +108,7 @@ const TABLE: &[(&str, &str, &str, Option<&str>)] = &[
     ("shift+f12", "editor.action.goToReferences", "editorTextFocus", None),
     ("f2", "editor.action.rename", "editorTextFocus", None),
     ("ctrl+k ctrl+i", "editor.action.showHover", "editorTextFocus", None),
+    ("ctrl+i", "codeArena.editInPlace", "editorTextFocus", None),
     ("ctrl+space", "editor.action.triggerSuggest", "editorTextFocus", None),
     ("ctrl+shift+space", "editor.action.triggerParameterHints", "editorTextFocus", None),
     ("ctrl+shift+[", "editor.fold", "editorTextFocus", Some("alt+cmd+[")),
