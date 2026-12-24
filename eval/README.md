@@ -9,7 +9,8 @@ settings. It does not produce a public score. Nothing has been measured with it 
     EVAL_MODEL=<model id> EVAL_BASE_URL=<gateway address> EVAL_API_KEY=<key> \
       python3 eval/run.py --binary /path/to/linux/code-arena --runs 3 --out eval-out
 
-- The model and its address come from the environment, never from a task file.
+- The model and its address come from the environment, never from a task file. A run on Arena's models counts for a
+  project: name yours, by its id, in `EVAL_PROJECT`. Any other gateway does not look at it.
 - Each run gets a fresh container (`EVAL_IMAGE`, default `python:3.12-slim`), a copy of the task's `files/`, and
   Code Arena started as `code-arena -p "<instruction>" --mode yolo --output stream-json --model M --max-turns N
   --max-seconds S`. The check command then runs in the same folder in a container with no network.

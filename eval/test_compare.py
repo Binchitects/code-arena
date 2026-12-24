@@ -157,6 +157,26 @@ class ArmsTest(unittest.TestCase):
         self.assertEqual(run.pairs_of(["a=1", "b=true", "c=lines", 'd=["x"]', "e=x=y"]),
                          {"a": 1, "b": True, "c": "lines", "d": ["x"], "e": "x=y"})
 
+    def test_the_agent_is_given_a_project_as_it_refuses_to_run_without_one(self):
+        seen = []
+
+        def fake(cmd, **k):
+            seen.append((cmd, k.get("env")))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        a = mock.Mock(agent_cmd=None, image="python:x", binary="/b", base_url="u", model="m", api_key="k", max_turns=1,
+                      max_seconds=1, benchmark=False)
+        task = {"id": "t", "dir": self.id(), "instruction": "do", "check": "true", "passed_before": set()}
+        for given, passed in (({}, "eval"), ({"EVAL_PROJECT": "p1"}, "p1")):
+            seen.clear()
+            with (tempfile.TemporaryDirectory() as out, mock.patch.object(run.subprocess, "run", fake),
+                  mock.patch.object(run, "lay_out", lambda _: tempfile.mkdtemp()), mock.patch.dict(os.environ, given)):
+                if not given:
+                    os.environ.pop("EVAL_PROJECT", None)
+                run.run_one(task, 1, a, {}, out)
+            cmd, env = seen[0]
+            self.assertIn("ARENA_PROJECT", cmd)
+            self.assertEqual(env["ARENA_PROJECT"], passed)
+
     def test_the_check_keeps_its_container_with_no_network_and_its_own_image(self):
         seen = []
 

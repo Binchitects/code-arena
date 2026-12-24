@@ -9,6 +9,8 @@ The model and its address come from the environment, never from a task:
   EVAL_MODEL     model id (required)
   EVAL_BASE_URL  gateway address, passed to the agent as ARENA_GATEWAY_URL (required)
   EVAL_API_KEY   key for it, passed as ARENA_API_KEY (never written to any output file)
+  EVAL_PROJECT   Arena project the runs count for, by its id, passed as ARENA_PROJECT (default eval, which a gateway that
+                 is not Arena's does not look at)
   EVAL_IMAGE     container image for the tasks (default python:3.12-slim)
   EVAL_IMAGE_RUST, EVAL_IMAGE_GO, EVAL_IMAGE_TYPESCRIPT, EVAL_IMAGE_PYTHON
                  the image for a task of that language (see IMAGES below)
@@ -188,10 +190,11 @@ def run_one(task, n, a, prices, outdir, arm=None):
         ARENA_MODEL=a.model,
         ARENA_API_KEY=a.api_key or "",
         ARENA_URL=env.get("ARENA_URL", "https://arena.invalid"),
+        ARENA_PROJECT=os.environ.get("EVAL_PROJECT") or "eval",
         CODE_ARENA_HOME=home,
     )
     args = agent_args(task, a.model, {"max_turns": a.max_turns, "max_seconds": a.max_seconds}, a.benchmark)
-    names = ["ARENA_GATEWAY_URL", "ARENA_MODEL", "ARENA_API_KEY", "ARENA_URL"]
+    names = ["ARENA_GATEWAY_URL", "ARENA_MODEL", "ARENA_API_KEY", "ARENA_URL", "ARENA_PROJECT"]
     if a.agent_cmd:  # tests and local debugging: the agent runs on this machine in the task's folder
         cmd = [x.replace("{binary}", binary or "") for x in a.agent_cmd.split()] + args
         env["EVAL_TASK"] = task["id"]  # for a stand-in; an agent in its container is not told
