@@ -150,7 +150,8 @@ Answered while a turn runs too, to every face, with the `key` they were asked wi
   last result of each test that has run, by its `id`. Where there is no list, `error` says why in words and `kind` may be
   `unknown` (the program has no command that lists tests) or `not_trusted`.
 - `tests_run{ids, key?}` runs each in turn: `tests_running{ids}`, a `tests_result{id, status, message?, file?, line?,
-  ms?}` as each ends (`status` is `passed`, `failed`, or `error` when it could not be run), then `tests_done{stopped}`.
+  ms?}` as each ends (`status` is `passed`, `failed`, `skipped` when its own mark left it out, new in 2.11, or `error`
+  when it could not be run), then `tests_done{stopped}`.
   One run goes on at a time: another is answered `tests_done{error, kind: "busy"}`.
 - `tests_stop{}` stops the run and what it started.
 

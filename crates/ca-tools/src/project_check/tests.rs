@@ -135,7 +135,7 @@ fn one_test_is_run_by_its_name() {
     );
     let cases = [("tests/test_a.py", "import unittest")];
     assert_eq!(one(&cases, "tests/test_a.py", "TestX::test_y"), "python3 -m unittest tests.test_a.TestX.test_y");
-    assert_eq!(one(&[("go.mod", "")], "p/a_test.go", "TestX"), "go test ./p -count=1 -run '^TestX\\b'");
+    assert_eq!(one(&[("go.mod", "")], "p/a_test.go", "TestX"), "go test ./p -v -count=1 -run '^TestX\\b'");
     assert_eq!(
         one(&[("package.json", JEST)], "a.test.ts", "adds (two)"),
         "npx --no-install jest a.test.ts -t \"adds \\\\(two\\\\)\""

@@ -340,6 +340,49 @@ fn a_python_test_that_is_not_there_or_not_loaded_never_passes() {
     assert!(code == Some(0) && text.contains("passed 3 of 3"), "{text}");
 }
 
+/// By the real cargo and the real unittest: what each says of a skipped test is what is read.
+#[test]
+fn a_test_its_own_mark_leaves_out_is_said_to_be_skipped() {
+    let folder = tempfile::tempdir().expect("folder");
+    let root = std::fs::canonicalize(folder.path()).expect("real");
+    let home = home(&root);
+    let of = |args: &[&str]| said(home.path(), &root, args);
+    put(&root, "Cargo.toml", "[package]\nname = \"small\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    let rust = "#[cfg(test)]\nmod tests {\n    #[test]\n    #[ignore = \"needs a disk\"]\n    fn left_out() {\n        panic!();\n    }\n    #[test]\n    fn left_out_not() {}\n}\n";
+    put(&root, "src/lib.rs", rust);
+    let (code, text) = of(&["tests", "--run", "src/lib.rs::tests::left_out"]);
+    assert!(code == Some(2) && text.contains("skipped: it is skipped by its own mark"), "{code:?} {text}");
+    let (code, text) = of(&["tests", "--run", "src/lib.rs::tests::left_out", "--json"]);
+    let last: Value = text.lines().rev().find_map(|l| serde_json::from_str(l).ok()).expect("json");
+    assert!(code == Some(2) && last["status"] == "skipped", "{code:?} {text}");
+    let (code, text) = of(&["tests", "--run", "src/lib.rs::tests::left_out_not"]);
+    assert_eq!(code, Some(0), "{text}");
+    let (code, text) = of(&["flaky", "src/lib.rs::tests::left_out", "--runs", "3"]);
+    assert!(code == Some(2) && text.contains("skipped by its own mark"), "{code:?} {text}");
+}
+
+#[test]
+fn a_skipped_unittest_is_said_to_be_skipped() {
+    // The machine's own Python; without one there is nothing to read.
+    if !std::process::Command::new("python3").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        println!("skipped: no python3 here");
+        return;
+    }
+    let folder = tempfile::tempdir().expect("folder");
+    let root = std::fs::canonicalize(folder.path()).expect("real");
+    let home = home(&root);
+    let of = |args: &[&str]| said(home.path(), &root, args);
+    let test = "import unittest\nclass T(unittest.TestCase):\n    @unittest.skip('no database')\n    def test_x(self):\n        self.fail()\n    def test_y(self):\n        pass\n@unittest.skip('whole')\nclass W(unittest.TestCase):\n    def test_z(self):\n        self.fail()\n";
+    put(&root, "tests/__init__.py", "");
+    put(&root, "tests/test_calc.py", test);
+    for id in ["tests/test_calc.py::T::test_x", "tests/test_calc.py::W::test_z"] {
+        let (code, text) = of(&["tests", "--run", id]);
+        assert!(code == Some(2) && text.contains("skipped: it is skipped by its own mark"), "{code:?} {text}");
+    }
+    let (code, text) = of(&["tests", "--run", "tests/test_calc.py::T::test_y"]);
+    assert_eq!(code, Some(0), "{text}");
+}
+
 #[test]
 fn a_trusted_projects_own_check_is_the_one_named() {
     let folder = tempfile::tempdir().expect("folder");
