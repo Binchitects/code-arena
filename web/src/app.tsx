@@ -247,7 +247,7 @@ function Changes(props: { tool: Tool }) {
   const id = () => props.tool.id;
   return (
     <div class="changes">
-      <button class="link" title="Open the file" onClick={() => ask(toHost.open(c().path))}>{c().path}</button>
+      <button class="link" title="Open the file" onClick={() => ask(toHost.openFromTop(c().path))}>{c().path}</button>
       <span class="muted">{c().created ? "new file" : ""} +{c().added} −{c().removed}</span>
       <Show when={id()}>
         {(call) => (

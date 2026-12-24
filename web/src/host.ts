@@ -149,7 +149,11 @@ export const toHost = {
   changed: (path: string) => ({ t: "changed", path }),
   /** A button of the message panel: a name the host knows, not a command id. */
   command: (id: string) => ({ t: "command", id }),
+  /** A file named in an answer: from the folder that is open. */
   open: (path: string, line?: number) => (line === undefined ? { t: "open", path } : { t: "open", path, line }),
+  /** A file named by its change or by the program's own lists: from the repository's top, which is another folder than
+   * the open one when that is inside a repository. */
+  openFromTop: (path: string) => ({ t: "open", path, top: true }),
 };
 
 /** The words under a change block for a `diff_reverted` message; none when the message is not one or has no call. */

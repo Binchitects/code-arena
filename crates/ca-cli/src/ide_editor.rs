@@ -29,6 +29,8 @@
 //!   written back only when the file still holds what the call left in it (else `reason: "changed"`), it is not one
 //!   the editor holds unsaved changes in (`"dirty"`), and it is inside the folder (`"outside"`); a file the call made
 //!   is deleted.
+//! - `path` is from the repository's top, and what the editor says (`dirty`, `file`, `open`) from the folder it has open:
+//!   `state.change_prefix` is the way from the first to the second (`pkg/`; empty when they are the same folder).
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -155,6 +157,12 @@ impl Area for Here {
         true
     }
 
+    fn state(sh: &Shared, _p: Option<&crate::session::Prepared>, v: &mut Value) {
+        if crate::remote_face::editor() {
+            v["change_prefix"] = json!(change_prefix(&sh.workspace));
+        }
+    }
+
     fn shape(sh: &Shared, sent: &mut Sent) {
         // A message a running turn reads at its next step has the note its turn began with.
         if sent.meanwhile || !matches!(kind(&sent.msg), "send" | "again") {
@@ -164,6 +172,7 @@ impl Area for Here {
         // `again` is read by the model without the message it repeats (and so without its note): the text goes in.
         let again = kind(&sent.msg) == "again";
         let editor = sh.kept.of::<Editor>();
+        editor.asked_with(&sent.msg["context"], sent.msg["text"].as_str().unwrap_or(""));
         let Some(section) = section(&editor, share, crate::remote_face::editor(), &sent.model, &sh.session, again)
         else {
             return;
@@ -181,6 +190,8 @@ struct Held {
     state: Option<State>,
     diagnostics: Option<Diagnostics>,
     told: Option<Told>,
+    /// The lines the message in hand carries itself (`context`: a file, its first and last line), and its words.
+    with: (Vec<(String, u64, u64)>, String),
 }
 
 impl Editor {
@@ -197,6 +208,14 @@ impl Editor {
 
     fn set_diagnostics(&self, d: Diagnostics) {
         self.with(|h| h.diagnostics = Some(d));
+    }
+
+    /// What the message in hand says already: the note does not say it a second time.
+    fn asked_with(&self, context: &Value, words: &str) {
+        let line = |v: &Value| v.as_u64().unwrap_or(0);
+        let pieces = context.as_array().into_iter().flatten();
+        let pieces = pieces.filter_map(|p| Some((path_of(&p["path"])?, line(&p["start"]), line(&p["end"])))).collect();
+        self.with(|h| h.with = (pieces, words.to_string()));
     }
 
     /// The files the editor holds unsaved changes in.
@@ -338,10 +357,42 @@ fn section(editor: &Editor, share: bool, is_editor: bool, words: &str, session: 
                 Told(session.to_string(), file, sel, fingerprint(state.text.as_deref().unwrap_or("")))
             });
         let repeat = again || h.told != now;
-        let text = note(state, diagnostics, repeat)?;
+        let text = match &h.with.0[..] {
+            [] => note(state, diagnostics, repeat)?,
+            pieces => {
+                let (state, diagnostics) = not_twice(state, diagnostics, pieces, &h.with.1);
+                note(&state, diagnostics.as_ref(), repeat)?
+            }
+        };
         h.told = now;
         Some(text)
     })
+}
+
+/// The state and the problems without what a message with lines of files (`pieces`) says itself: the selected text when
+/// it is among those lines, and the problems its words name.
+fn not_twice(
+    state: &State,
+    diagnostics: Option<&Diagnostics>,
+    pieces: &[(String, u64, u64)],
+    words: &str,
+) -> (State, Option<Diagnostics>) {
+    let mut state = state.clone();
+    if let (Some(file), Some(((first, _), (end, col)))) = (&state.file, state.selection) {
+        let last = if end > first && col == 1 { end - 1 } else { end };
+        if pieces.iter().any(|(path, a, b)| path == file && *a <= first && last <= *b) {
+            state.text = None;
+        }
+    }
+    let named = |p: &Problem| {
+        let start: String = one_line(&p.message, MOST_MESSAGE).chars().take(40).collect();
+        !start.is_empty() && words.contains(&start)
+    };
+    let diagnostics = diagnostics.map(|d| Diagnostics {
+        file: d.file.clone(),
+        items: d.items.iter().filter(|p| !named(p)).cloned().collect(),
+    });
+    (state, diagnostics)
 }
 
 /// `s` with the note's own tags (`<editor_state`, `</editor_state`, in any case) made harmless, so nothing a file, a
@@ -461,6 +512,21 @@ fn note(state: &State, diagnostics: Option<&Diagnostics>, repeat: bool) -> Optio
     Some(out)
 }
 
+/// What a change's path begins with for a file of the folder the editor has open: the way from the repository's top to
+/// that folder, with slashes and one at its end. Empty when they are the same.
+fn change_prefix(ws: &ca_workspace::Workspace) -> String {
+    ca_workspace::name_below(ws.root(), ws.cwd()).map_or_else(String::new, |p| format!("{}/", p.replace('\\', "/")))
+}
+
+/// Whether the editor holds unsaved changes in the edit's file: its names are from the folder it has open, which is not
+/// the folder a change's path is from when a folder inside a repository is open, so the files themselves are compared.
+fn is_dirty(ws: &ca_workspace::Workspace, dirty: &[String], edit: &Edit) -> bool {
+    dirty.iter().any(|d| match ws.resolve(d) {
+        Ok(real) => real == edit.real,
+        Err(_) => d.strip_prefix("./").unwrap_or(d) == edit.shown,
+    })
+}
+
 /// A text of a file as a diff carries it: `Ok(None)` when it is not there.
 fn read_text(real: &std::path::Path) -> Result<Option<String>, &'static str> {
     match std::fs::metadata(real) {
@@ -541,8 +607,7 @@ fn revert(ws: &ca_workspace::Workspace, diffs: &Diffs, dirty: &[String], session
         Ok(found) => found,
         Err(why) => return reply(false, Some(why)),
     };
-    let same = |a: &str, b: &str| a.strip_prefix("./").unwrap_or(a) == b.strip_prefix("./").unwrap_or(b);
-    if dirty.iter().any(|d| same(d, &edit.shown) || m["path"].as_str().is_some_and(|p| same(d, p))) {
+    if is_dirty(ws, dirty, &edit) {
         return reply(false, Some("dirty"));
     }
     match read_text(&real) {
@@ -669,6 +734,23 @@ mod tests {
         assert!(section(&ed, true, true, "x", "s", false).expect("note").contains("Selected text:"));
         ed.set_state(state("src/b.rs"));
         assert!(section(&ed, true, true, "x", "s", false).expect("note").contains("Selected text:"));
+    }
+
+    #[test]
+    fn what_a_message_with_lines_of_the_file_says_itself_is_not_said_again_in_the_note() {
+        let ed = Editor::default();
+        ed.set_state(state("src/a.rs"));
+        ed.set_diagnostics(problems(3));
+        ed.asked_with(&json!([{"path": "src/a.rs", "start": 3, "end": 5}]), "Fix it.\n- line 2: error: problem 1");
+        let n = section(&ed, true, true, "Fix it.", "s", false).expect("a note");
+        assert!(n.contains("Selection: lines 3-5\n") && !n.contains("Selected text"), "{n}");
+        assert!(!n.contains("problem 1") && n.contains("problem 0") && n.contains("(2 of 2)"), "{n}");
+        // Other lines than the selection's: its text is said. A message with none of its own: the note is whole.
+        ed.asked_with(&json!([{"path": "src/a.rs", "start": 4, "end": 9}]), "Look.");
+        let n = section(&ed, true, true, "Look.", "s2", false).expect("a note");
+        assert!(n.contains("Selected text:") && n.contains("(3 of 3)"), "{n}");
+        ed.asked_with(&Value::Null, "problem 1?");
+        assert!(section(&ed, true, true, "problem 1?", "s3", false).expect("a note").contains("(3 of 3)"));
     }
 
     #[test]
@@ -838,6 +920,34 @@ mod tests {
         std::fs::remove_file(dir.path().join("a.txt")).expect("remove");
         assert_eq!(revert(&ws, &diffs, &[], "s", &m)["reason"], "changed");
         assert!(!dir.path().join("a.txt").exists());
+    }
+
+    #[test]
+    fn in_a_folder_inside_a_repository_a_change_is_named_from_the_top_and_unsaved_text_from_the_folder() {
+        let dir = tempfile::tempdir().expect("temp");
+        let root = std::fs::canonicalize(dir.path()).expect("real");
+        std::fs::create_dir_all(root.join(".git")).expect("git");
+        std::fs::create_dir_all(root.join("pkg/src")).expect("pkg");
+        std::fs::write(root.join("pkg/src/a.rs"), "new").expect("write");
+        let ws = ca_workspace::Workspace::open(&root.join("pkg"), &[]).expect("workspace");
+        assert_eq!(change_prefix(&ws), "pkg/");
+        let diffs = Diffs::default();
+        let real = std::fs::canonicalize(root.join("pkg/src/a.rs")).expect("real");
+        diffs.keep_edit(
+            ("s".into(), "c1".into()),
+            Edit { real, shown: "pkg/src/a.rs".into(), before: Some("old".into()), after: fingerprint("new") },
+        );
+        let m = json!({"call": "c1", "path": "pkg/src/a.rs"});
+        assert_eq!(content(&ws, &diffs, "s", &m)["before"], "old");
+        let r = revert(&ws, &diffs, &["src/a.rs".to_string()], "s", &m);
+        assert_eq!((r["ok"].clone(), r["reason"].clone()), (json!(false), json!("dirty")));
+        assert_eq!(std::fs::read_to_string(root.join("pkg/src/a.rs")).expect("read"), "new");
+        // Another file's unsaved text, whose name from the folder is not this one's, holds nothing back.
+        let r = revert(&ws, &diffs, &["pkg/src/a.rs".to_string()], "s", &m);
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(std::fs::read_to_string(root.join("pkg/src/a.rs")).expect("read"), "old");
+        // The repository's top opened: nothing before a change's path.
+        assert_eq!(change_prefix(&ca_workspace::Workspace::open(&root, &[]).expect("workspace")), "");
     }
 
     #[test]

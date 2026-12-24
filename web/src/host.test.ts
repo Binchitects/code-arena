@@ -95,6 +95,7 @@ test("the requests have the contract's shapes", () => {
   assert.deepEqual(toHost.changed("p"), { t: "changed", path: "p" });
   assert.deepEqual(toHost.open("p"), { t: "open", path: "p" });
   assert.deepEqual(toHost.open("p", 3), { t: "open", path: "p", line: 3 });
+  assert.deepEqual(toHost.openFromTop("p"), { t: "open", path: "p", top: true });
 });
 
 test("a tool_end's diff is read, and what is not one is none", () => {

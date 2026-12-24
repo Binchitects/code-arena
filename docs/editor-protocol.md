@@ -92,6 +92,8 @@ person reads them (the first character of a file is line 1, column 1; the editor
   nothing to say, for a message that begins `/` or `!`, and for one a running turn reads at its next step. The thread
   shows the person's words only. The note, the selected text included, is part of the message the model reads, so it
   is saved with the session on disk like the rest of the message; a person who selects secrets turns the setting off.
+  A `send` with `context` (lines of files, `[{path, start, end, text?}]`) says these itself: the note leaves out a
+  selected text that is among those lines and the problems its words name.
   The selected text is told again when the session, the range or the text under it changed, and after `again`. The setting `editor.shareContext` (on by default) turns the note off. There is no new
   model tool.
 - `diff_get{call, path}` is answered with `diff_content{call, path, key, before, after, created}`: the file as it was
@@ -102,8 +104,12 @@ person reads them (the first character of a file is line 1, column 1; the editor
   only when the file still holds what the call left in it (`changed`), the editor holds no unsaved changes in it
   (`dirty`, from the newest `editor_state`, one waiting for a running turn's end counted) and it is inside the folder (`outside`); a file the call made is deleted.
   `gone` and `error` as above. `diff_get` is answered `error: "busy"` when two diff reads are running already. A change is taken back once.
-- A path is read from the folder's top as the page's "Changes to PATH" says it (the repository's root when the folder
-  is inside one).
+- The `path` of these two is read from the folder's top as the page's "Changes to PATH" says it (the repository's root
+  when the folder is inside one), while the paths of `editor_state` and `editor_diagnostics` are from the folder that is
+  open. `state{change_prefix}` is the way from the first to the second, with a slash at its end (`pkg/` when
+  `repo/pkg` is open, empty when the folder is the top): a client takes it off a change's path to have the file in its
+  folder, and a path that does not begin with it is a file outside it. A program before 2.10 does not say it; the top is
+  then the nearest folder upward that holds `.git`.
 
 ## Attached files, pictures and mentions
 
@@ -263,7 +269,7 @@ project the session counts to. The `projects` said after `project_set`, `project
 requests back while `held` writes none of `send`, `again`, `goal_set`, `goal_resume`, `goal_next`, `plan_review` (the
 messages that start a turn: a goal's and a plan review's words are said as the next turn); a client that finds no
 `project` field holds nothing, lets the driver refuse, and lets a hold the refusal made go at the next `state` or
-`status` (a model or session switch). The editor also asks `tool_settings` and reads each tool's `enabled` and `asks`,
+`status` (a model or session switch); `review_start` is held back too, as it asks the model. The editor also asks `tool_settings` and reads each tool's `enabled` and `asks`,
 read only.
 
 ## What the chat page does with the driver's lines
