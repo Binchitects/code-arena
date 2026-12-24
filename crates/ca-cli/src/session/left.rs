@@ -295,6 +295,8 @@ pub fn stop_left(store: &Store, session: &str) -> String {
     }
     let mut said = Vec::new();
     for j in &jobs {
+        // Looked at again as the last step before it is ended: it may have ended while those before it were, and its id
+        // be another process's.
         if j.runs() {
             ca_tools::jobs::kill_group(Some(j.proc.pid));
             said.push(format!("Stopped pid {}: {}", j.proc.pid, j.command));
@@ -385,12 +387,12 @@ mod tests {
         assert_eq!(draft(&store, &id), None);
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_command_left_running_is_named_blocks_a_second_start_and_is_stopped_when_asked() {
-        use std::os::unix::process::CommandExt as _;
         let (store, id) = store();
-        let mut child = std::process::Command::new("sleep").arg("60").process_group(0).spawn().expect("sleep");
+        let mut child = crate::schedules::waiting_child();
+        // Its input is held open here to the end: it ends only by being stopped.
+        let _input = child.stdin.take();
         let store = Arc::new(Mutex::new(store));
         let ledger = Ledger { store: store.clone(), session: id.clone() };
         ca_tools::jobs::Ledger::running(&ledger, &[(child.id(), "npm run dev".into())]);
@@ -398,9 +400,30 @@ mod tests {
         take_up(&store.lock().expect("store"), &id);
         assert_eq!(ca_tools::jobs::Ledger::still_runs(&ledger, "npm run dev"), Some(child.id()));
         assert!(jobs_note(&jobs_left(&store.lock().expect("store"), &id)).expect("note").contains("npm run dev"));
+        let told = notices(&store.lock().expect("store"), &id).join("\n");
+        assert!(told.contains("/jobs stop-left") && !told.contains("if it runs still"), "{told}");
+        assert!(child.try_wait().expect("looked at").is_none(), "taking the session up stops nothing");
         let said = stop_left(&store.lock().expect("store"), &id);
         assert!(said.starts_with("Stopped pid"), "{said}");
         child.wait().expect("ended");
         assert_eq!(ca_tools::jobs::Ledger::still_runs(&ledger, "npm run dev"), None);
+    }
+
+    #[test]
+    fn a_process_that_cannot_be_told_from_a_later_one_is_not_stopped_and_that_is_said() {
+        let (store, id) = store();
+        let mut child = crate::schedules::waiting_child();
+        let _input = child.stdin.take();
+        let began = Proc::of(child.id());
+        let left = |start| Job { proc: Proc { start, ..began.clone() }, command: "npm run dev".into() };
+        // Kept by a version that kept no start, and by one whose process ended: its id is another program's now.
+        write(&store, &id, &left_of(JOBS), &[left(None), left(began.start.map(|s| s + 1))]);
+        assert_eq!(jobs_left(&store, &id), [left(None)], "the other is known to have ended");
+        let said = stop_left(&store, &id);
+        // On Linux a start is always read: a record without one is from no version of it, and is not stopped either.
+        assert!(said.starts_with("Not stopped (it cannot be told"), "{said}");
+        assert!(child.try_wait().expect("looked at").is_none(), "it runs on");
+        child.kill().expect("ended");
+        child.wait().expect("ended");
     }
 }

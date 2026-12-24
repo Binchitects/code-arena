@@ -2,7 +2,7 @@
 //! stopped when the terminal is closed: openpty on Unix, the pseudo console (ConPTY) on Windows ([`conpty`]). And
 //! the little Windows asks of a program that has no console: [`message_box`]. And a program held to limits and
 //! stopped whole ([`contain`]), for `run_code`'s safe mode. And a Windows process's standard input and output taken
-//! for a protocol ([`take_stdio`]).
+//! for a protocol ([`take_stdio`]). And, on macOS and Windows, whether a process runs and since when (`process`).
 //!
 //! The only `unsafe` in Code Arena is here, each with why: the child's new session and controlling terminal (between
 //! fork and exec, where only such calls are safe), the terminal's size, a contained program's limits, and Windows'
@@ -13,6 +13,8 @@ use std::path::Path;
 
 mod conpty;
 pub mod contain;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod process;
 mod stdio_guard;
 
 #[cfg(windows)]

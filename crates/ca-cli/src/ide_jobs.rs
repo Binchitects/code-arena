@@ -561,8 +561,8 @@ fn recorded(dir: &Path) -> Vec<Job> {
         .collect()
 }
 
-/// When a driver starts: the records at work whose runner has ended written interrupted (where processes are not
-/// looked at, every one at work: the IDE before this one ended), and the oldest past the most let go.
+/// When a driver starts: the records at work whose runner has ended, or cannot be told to run, written interrupted, and
+/// the oldest past the most let go.
 fn sweep(dir: &Path) {
     let mut all = records(dir);
     let now = now_ms();
@@ -695,16 +695,15 @@ mod tests {
         j
     }
 
-    /// A process that has ended: a child waited for.
-    #[cfg(target_os = "linux")]
+    /// A process that has ended: a child waited for (which closes its input, and so ends it).
     fn gone() -> Proc {
-        let mut c = std::process::Command::new("true").spawn().expect("runs");
+        let mut c = schedules::waiting_child();
         let p = Proc::of(c.id());
+        assert!(p.start.is_some(), "{p:?}");
         c.wait().expect("ends");
         p
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_record_left_at_work_by_an_ide_that_ended_is_interrupted_and_one_of_a_running_ide_is_not() {
         let d = tempfile::tempdir().expect("temp");
@@ -737,7 +736,6 @@ mod tests {
         assert_eq!(after.iter().find(|r| r.job.id == "sub-agent:s/alive").map(|r| r.job.state), Some(State::Running));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_arena_run_the_ide_started_is_kept_as_arena_tells_it_and_across_an_ide_that_ended() {
         let d = tempfile::tempdir().expect("temp");
@@ -772,7 +770,6 @@ mod tests {
         assert!(j.ended_ms.is_some());
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn arena_runs_are_followed_again_only_when_no_running_ide_follows_them_and_within_a_day() {
         let d = tempfile::tempdir().expect("temp");
@@ -936,7 +933,6 @@ mod tests {
             unstoppable(&schedule_job(&s, &run(Outcome::Ok), 200)).as_deref(),
             Some("That job has ended already.")
         );
-        #[cfg(unix)]
         assert_eq!(schedule_job(&s, &run(Outcome::Running), 200).state, State::Interrupted, "its runner is gone");
     }
 }

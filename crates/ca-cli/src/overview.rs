@@ -138,8 +138,6 @@ impl Running {
         // A program from before there were records: only where its start time tells it from a later one with its id.
         if let Some(p) = s.held.as_deref().and_then(|h| serde_json::from_str::<crate::schedules::Proc>(h).ok())
             && p.start.is_some()
-            // Start times are read on Linux alone.
-            && cfg!(target_os = "linux")
             && p.alive() == Some(true)
         {
             let state = if ended == Some("running") { State::Working } else { State::Idle };
@@ -500,7 +498,6 @@ mod tests {
         // A process with its id that began at another time, or whose start is not known, is another program.
         assert_eq!(state(json!({"pid": me, "start": 1})), State::Interrupted);
         assert_eq!(state(json!({"pid": me})), State::Interrupted);
-        #[cfg(target_os = "linux")]
         assert_eq!(state(serde_json::to_value(crate::schedules::Proc::of(me)).expect("v")), State::Working);
     }
 

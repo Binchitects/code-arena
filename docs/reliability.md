@@ -110,8 +110,10 @@ The window, the web page and the VS Code view show it in the thread; the termina
 - A pull request watch: `/pr watch N` watches again, `/pr stop` drops it. A watch that ended by itself is not offered.
 - Commands run in the background or with no time limit: you and the model are told which processes of before may run
   still. The model is refused a second start of the same command while the first is seen to run. `/jobs stop-left`
-  stops them. Whether a process is still the same one can be told on Linux only; elsewhere it is named and not
-  stopped.
+  stops them; nothing is stopped before you ask. Whether a process is still the same one is told by when it began, on
+  Linux and, since 2.11, on macOS and Windows; one of which that cannot be told is named and not stopped. What was
+  noted by an older version on macOS or Windows has no such time and is only named too. On Windows what the command
+  itself had started goes with it only while the command runs.
 
 ### Text typed and not sent
 
