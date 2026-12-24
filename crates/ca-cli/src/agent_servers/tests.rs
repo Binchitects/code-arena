@@ -231,7 +231,7 @@ async fn a_file_put_in_its_place_with_an_old_date_is_known_to_have_changed() {
     std::fs::File::options().write(true).open(&new).expect("open").set_modified(old).expect("dated");
     std::fs::rename(&new, &user).expect("moved");
     let watch = w.own.servers.watches().remove(0);
-    assert_eq!(watch.stale(std::slice::from_ref(&user)), [user.clone()]);
+    assert_eq!(watch.stale(std::slice::from_ref(&user)), std::slice::from_ref(&user));
     let args = json!({"action": "rename", "symbol": "one", "path": "lib.x", "line": 1, "to": "first"});
     let tool = CodeChange::default();
     tool.touches(&args, &w.ctx).await.expect("files");
