@@ -23,6 +23,8 @@ const AFTER: usize = 2_000;
 /// model may think, which counts against it.
 const ROOM: usize = 4_000;
 const THINKING_ROOM: usize = 12_000;
+/// The most room, whatever its letters: what the longest selection of code has.
+const MOST_ROOM: usize = THINKING_ROOM + MOST_CHARS / 2;
 
 const TOOL: &str = "replace_selection";
 
@@ -99,8 +101,9 @@ fn fenced(content: &str) -> Option<String> {
 }
 
 /// The new text of an answer: its call's, else its one code fence's. A call whose arguments had to be mended is none:
-/// what was missing from them is not known.
-fn text_of(message: &Message) -> Option<String> {
+/// what was missing from them is not known. Nor is a fence of an answer that broke off (`whole` is false): the text may
+/// have fences of its own, and what looks like its end may be one of them.
+fn text_of(message: &Message, whole: bool) -> Option<String> {
     let mut calls = message.tool_calls.iter().filter(|c| c.name == TOOL);
     if let Some(call) = calls.next() {
         let mut mended = vec![];
@@ -110,10 +113,11 @@ fn text_of(message: &Message) -> Option<String> {
             _ => None,
         };
     }
-    fenced(&message.content)
+    if whole { fenced(&message.content) } else { None }
 }
 
-/// The new text with the line ends of what it replaces: its line breaks, and one at its end where the old had one.
+/// The new text with the line ends of what it replaces: its line breaks, and one at its end where the old had one. Where
+/// the old has both kinds, the lines at its start and end that stay keep their own: they are not changed.
 pub fn fitted(new: &str, asked: &Asked) -> String {
     let mut new = new.replace("\r\n", "\n");
     if asked.text.ends_with('\n') {
@@ -124,7 +128,20 @@ pub fn fitted(new: &str, asked: &Asked) -> String {
         new.pop();
     }
     let breaks = if asked.text.contains('\n') { &asked.text } else { &asked.before };
-    if breaks.contains("\r\n") { new.replace('\n', "\r\n") } else { new }
+    if !breaks.contains("\r\n") {
+        return new;
+    }
+    let new = new.replace('\n', "\r\n");
+    let (old, mut lines): (Vec<&str>, Vec<&str>) =
+        (asked.text.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
+    let body = |l: &str| l.trim_end_matches(['\r', '\n']).len();
+    let same = |a: &str, b: &str| a[..body(a)] == b[..body(b)] && a.ends_with('\n') == b.ends_with('\n');
+    let start = old.iter().zip(&lines).take_while(|(a, b)| same(a, b)).count();
+    let end = old[start..].iter().rev().zip(lines[start..].iter().rev()).take_while(|(a, b)| same(a, b)).count();
+    lines[..start].copy_from_slice(&old[..start]);
+    let from = lines.len() - end;
+    lines[from..].copy_from_slice(&old[old.len() - end..]);
+    lines.concat()
 }
 
 /// The model's new text for the selection, or why there is none, in words for the person.
@@ -154,8 +171,8 @@ pub async fn propose(
     let off = gateway.thinking_off_works(&request.model);
     request.thinking = routed.unwrap_or(if off { Thinking::Off } else { Thinking::Default });
     let room = if off && request.thinking == Thinking::Off { ROOM } else { THINKING_ROOM };
-    // Half a token a character is more than code takes.
-    request.max_tokens = Some((room + asked.text.chars().count() / 2) as u32);
+    // Half a token a byte is more than code takes, and as much as text in other letters does.
+    request.max_tokens = Some((room + asked.text.len() / 2).min(MOST_ROOM) as u32);
     let mut used = Usage::default();
     for _ in 0..2 {
         let c = gateway.complete(&request, &mut ca_llm::Quiet).await.map_err(|e| e.to_string())?;
@@ -166,7 +183,7 @@ pub async fn propose(
         if c.finish == Finish::Length {
             return Err("The answer was cut because it was too long. Choose fewer lines.".into());
         }
-        if let Some(new) = text_of(&c.message) {
+        if let Some(new) = text_of(&c.message, c.finish != Finish::Dropped) {
             if let Some(why) = secrets::marker_refused(&new, &asked.text) {
                 return Err(why);
             }
@@ -280,6 +297,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_fence_of_an_answer_that_broke_off_is_not_taken() {
+        // The outer fence never closed: what looks like its end begins one within the text.
+        let event = json!({"choices": [{"delta": {"content": "```markdown\n# Title\n```\ncargo te"}}]});
+        let broken = format!("data: {event}\n\n");
+        let good = call(&json!({"text": NEW}).to_string(), "tool_calls");
+        let (got, seen) = proposed(vec![broken, good], &asked(OLD), Value::Null).await;
+        assert_eq!((got.as_deref(), seen.len()), (Ok(NEW), 2));
+    }
+
+    #[tokio::test]
+    async fn a_text_in_other_letters_has_room_for_its_answer() {
+        let ok = call(&json!({"text": "x\n"}).to_string(), "tool_calls");
+        let text = "سلام دنیا\n".repeat(300);
+        let (_, seen) = proposed(vec![ok.clone()], &asked(&text), Value::Null).await;
+        assert_eq!(seen[0]["max_tokens"], 4000 + text.len() / 2);
+        let (_, seen) = proposed(vec![ok], &asked(&"漢".repeat(MOST_CHARS)), Value::Null).await;
+        assert_eq!(seen[0]["max_tokens"], MOST_ROOM);
+    }
+
+    #[tokio::test]
     async fn an_answer_cut_by_its_length_is_never_a_proposal() {
         let whole = json!({"text": NEW}).to_string();
         for cut in [&whole[..20], &whole] {
@@ -341,6 +378,9 @@ mod tests {
         assert_eq!(of("a\r\nb\r\n", "c\nd"), "c\r\nd\r\n");
         assert_eq!(of("a\r\n", "c\r\nd\r\n"), "c\r\nd\r\n");
         assert_eq!(of("a\n", ""), "", "deleted");
+        // Both kinds: the lines that stay are not changed.
+        assert_eq!(of("a\nb\r\nc\nd\r\ne\n", "a\nb\nC\nD\nd\ne\n"), "a\nb\r\nC\r\nD\r\nd\r\ne\n");
+        assert_eq!(of("a\nb\r\nc", "a\nb\nc"), "a\nb\r\nc");
         assert_eq!(fitted("b\nc", &Asked { before: "x\r\n".into(), ..asked("a") }), "b\r\nc");
     }
 
