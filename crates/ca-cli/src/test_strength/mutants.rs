@@ -71,10 +71,13 @@ impl Tool {
             return Err("no line of the change is there to try".into());
         }
         std::fs::write(top.join(PATCH), &diff).map_err(|e| e.to_string())?;
+        let again = |command: String, time| async move {
+            desk.tell(&format!("Running `{command}`, for {} minutes at most.", time_words(time)));
+            apart.run(&command, time, true, &desk.stop).await
+        };
         let go = |command: String, time| async move {
             may_run(apart.inside(), &command).await.map_err(|why| format!("not run, {why}"))?;
-            desk.tell(&format!("Running `{command}`, for {} minutes at most.", time_words(time)));
-            Ok::<Ran, String>(apart.run(&command, time, true, &desk.stop).await)
+            Ok::<Ran, String>(again(command, time).await)
         };
         match self {
             Tool::CargoMutants => {
@@ -115,9 +118,15 @@ impl Tool {
                     return Err(failed(&ran));
                 };
                 let mut out = Vec::new();
-                for id in ids.split_whitespace().filter(|i| i.chars().all(|c| c.is_ascii_digit())).take(100) {
-                    if let Ran::Passed(shown) = go(format!("mutmut show {id}"), Duration::from_secs(60)).await? {
-                        out.extend(one_change(&shown));
+                let ids = ids.split_whitespace().filter(|i| i.chars().all(|c| c.is_ascii_digit()));
+                for (n, id) in ids.take(100).enumerate() {
+                    // Asked about once: the others differ in the number alone.
+                    let (command, time) = (format!("mutmut show {id}"), Duration::from_secs(60));
+                    let shown = if n == 0 { go(command, time).await? } else { again(command, time).await };
+                    match shown {
+                        Ran::Passed(shown) => out.extend(one_change(&shown)),
+                        Ran::Failed(_) => {}
+                        Ran::Stopped => break,
                     }
                 }
                 Ok((out, !ran.text().starts_with("Stopped after ")))

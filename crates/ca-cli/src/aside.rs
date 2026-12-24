@@ -13,6 +13,7 @@ use ca_llm::money::Money;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::app::App;
+use crate::forge::visible;
 use crate::session::{self, Opts, Prepared, Resume};
 use crate::ui::Ui;
 use crate::{best, test_strength, upgrade};
@@ -203,8 +204,10 @@ pub struct Desk<'a> {
 }
 
 impl Desk<'_> {
+    /// A step on the way, in small print. What a lock file, a check or a tool says may be in it, so nothing of it steers
+    /// the terminal.
     pub fn tell(&self, text: &str) {
-        self.ui.say(&self.ui.dim(text));
+        self.ui.say(&self.ui.dim(&visible(text)));
     }
 
     /// The session as it is now, for work of its own.
@@ -305,13 +308,13 @@ pub async fn command(app: &mut App, a: Alone) -> anyhow::Result<i32> {
     session::say_notices(&p.notices, ui);
     let stop: Arc<Stop> = Arc::default();
     let mut desk = Desk { p: &mut p, app, ui, person, stop: stop.clone(), line: a.line };
-    let ended = attended(run(a.work, &mut desk), put, &stop, ui).await?;
+    let ended = attended(run(a.work, &mut desk), put, &stop, ui, typed).await?;
     if a.json {
         crate::run::print_body(&serde_json::json!({
             "result": ended.said, "is_error": ended.code != 0, "session": p.session, "exit_code": ended.code,
         }));
     } else {
-        println!("{}", ended.said.trim_end());
+        println!("{}", visible(ended.said.trim_end()));
     }
     if let Some(sync) = &p.sync {
         sync.flush(std::time::Duration::from_secs(5)).await;
@@ -320,13 +323,20 @@ pub async fn command(app: &mut App, a: Alone) -> anyhow::Result<i32> {
     Ok(ended.code)
 }
 
-/// `work` to its end, its questions answered with lines of the terminal; Ctrl+C asks it to stop, which it does in
+/// A line typed in the terminal; none at its end (Ctrl+D, or it is gone).
+fn typed() -> Option<String> {
+    let mut line = String::new();
+    matches!(std::io::stdin().read_line(&mut line), Ok(n) if n > 0).then_some(line)
+}
+
+/// `work` to its end, its questions answered with lines of the terminal (`typed`); Ctrl+C asks it to stop, which it does in
 /// order, and a second one ends it where it is.
 async fn attended(
     work: impl Future<Output = Ended>,
     mut put: mpsc::UnboundedReceiver<Put>,
     stop: &Stop,
     ui: Ui,
+    typed: fn() -> Option<String>,
 ) -> anyhow::Result<Ended> {
     let mut signals = crate::run::stop_signals()?;
     let (tx, mut lines) = mpsc::unbounded_channel::<Option<String>>();
@@ -345,7 +355,7 @@ async fn attended(
                 waiting = None;
             }
             Some(q) = put.recv() => {
-                ui.say(&q.text);
+                ui.say(&visible(&q.text));
                 waiting = Some(q);
                 if !reads {
                     reads = true;
@@ -353,9 +363,9 @@ async fn attended(
                     // A thread of its own: a read of the terminal cannot be taken back, and nothing waits for this one.
                     std::thread::spawn(move || {
                         loop {
-                            let mut line = String::new();
-                            let end = !matches!(std::io::stdin().read_line(&mut line), Ok(n) if n > 0);
-                            if tx.send((!end).then_some(line)).is_err() || end {
+                            let line = typed();
+                            let end = line.is_none();
+                            if tx.send(line).is_err() || end {
                                 break;
                             }
                         }
@@ -363,6 +373,8 @@ async fn attended(
                 }
             }
             Some(line) = lines.recv() => {
+                // The reader ended with that: the next question has another.
+                reads &= line.is_some();
                 if let Some(q) = waiting.take() {
                     let _ = q.answer.send(line);
                 }
@@ -426,6 +438,20 @@ mod tests {
             let _ = q.answer.send(l.map(str::to_string));
         }
         asked
+    }
+
+    /// Ctrl+D answers the question that stands; the one after it is asked and answered as any other.
+    #[tokio::test]
+    async fn the_end_of_the_terminals_input_is_no_answer_to_each_question() {
+        let (p, put) = Person::there();
+        let work = async move {
+            let both = (p.yes("One?").await, p.yes("Two?").await);
+            Ended::ok(format!("{both:?}"))
+        };
+        let (_, ui) = Ui::capture();
+        let done = attended(work, put, &Stop::default(), ui, || None);
+        let done = tokio::time::timeout(std::time::Duration::from_secs(30), done).await.expect("it ends");
+        assert_eq!(done.expect("ran").said, "(false, false)");
     }
 
     #[tokio::test]

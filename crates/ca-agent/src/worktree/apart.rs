@@ -169,6 +169,12 @@ impl Apart {
         self.own.tree.start()
     }
 
+    /// These files at the folder's top are in it too, though git ignores them: as if it had begun with them, so that a
+    /// change to one goes the way of any other.
+    pub fn also(&mut self, names: &[&str]) -> Result<(), String> {
+        tokio::task::block_in_place(|| self.own.tree.also(&self.own.root, names))
+    }
+
     /// Its top folder.
     pub fn top(&self) -> &Path {
         self.own.tree.top()

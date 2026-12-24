@@ -159,10 +159,15 @@ def passed_before(task, a):
 def put_tests_back(task, work):
     """The tests as the task has them: what was done to them does not count."""
     for path in task.get("keep", []):
-        at = os.path.join(work, *path.split("/"))
-        os.makedirs(os.path.dirname(at), exist_ok=True)
-        if os.path.islink(at):
-            os.unlink(at)
+        at = work
+        # A link, or a file in a folder's place, would have it written somewhere else, or not at all.
+        for part in path.split("/"):
+            if at != work:
+                os.makedirs(at, exist_ok=True)
+            at = os.path.join(at, part)
+            if os.path.islink(at) or os.path.isfile(at):
+                os.unlink(at)
+        shutil.rmtree(at, ignore_errors=True)
         shutil.copyfile(os.path.join(task["dir"], "files", *path.split("/")), at)
 
 

@@ -403,6 +403,18 @@ impl Tree {
         Ok(())
     }
 
+    /// Files of the folder at `root` that git ignores, by name, made part of what it began with.
+    pub fn also(&mut self, root: &Path, names: &[&str]) -> Result<(), String> {
+        let new: Vec<PathBuf> =
+            names.iter().map(PathBuf::from).filter(|n| files::look(&self.info.tree, n) == Found::Nothing).collect();
+        for n in &new {
+            files::copy(root, &self.info.tree, n).map_err(|e| format!("{}: {e}", git::shown(n)))?;
+        }
+        self.base.extend(entries(&self.info.tree, &self.info.git_dir, Some(&self.own.join(OBJECTS)), new.iter())?);
+        self.info.base = Some(self.base.clone());
+        self.info.write(&self.own)
+    }
+
     /// What it began with.
     pub fn start(&self) -> Start {
         Start {

@@ -15,6 +15,7 @@ use locks::{Package, Program, Read, is_name};
 use crate::aside::{Desk, Ended, flags};
 use crate::best::{Row, columns};
 use crate::cost;
+use crate::forge::visible;
 
 const HOW: &str = "/upgrade [PACKAGE] [--list] [--max-cost N]: what this project depends on and what is out of date or has an advisory; then, without --list, each is upgraded in a copy of the folder with the project's check after it, and you are asked before anything comes into the folder.";
 
@@ -253,7 +254,7 @@ pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
     if let Some(why) = desk.no_model().await {
         return Err(format!("{said}\n\n{why}"));
     }
-    desk.ui.say(&said);
+    desk.ui.say(&visible(&said));
     let _limited = desk.limit(asked.most)?;
     work::run(due, desk).await
 }

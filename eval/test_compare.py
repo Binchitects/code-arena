@@ -126,6 +126,27 @@ class ArmsTest(unittest.TestCase):
         self.assertGreater(c["b"]["tests_broken"], 0)
         self.assertIn("tests broken that passed before", said)
 
+    def test_the_tests_are_put_back_in_the_folder_and_nowhere_else(self):
+        with tempfile.TemporaryDirectory() as root:
+            task, work, other = (os.path.join(root, d) for d in ("task", "work", "other"))
+            for d in (os.path.join(task, "files", "tests"), work, other):
+                os.makedirs(d)
+            names = ["tests/a.py", "b.py"]
+            for n in names:
+                with open(os.path.join(task, "files", *n.split("/")), "w", encoding="utf-8") as f:
+                    f.write("mine")
+            try:
+                os.symlink(other, os.path.join(work, "tests"), target_is_directory=True)
+            except OSError:  # a machine that lets nobody make links
+                with open(os.path.join(work, "tests"), "w", encoding="utf-8"):
+                    pass
+            os.makedirs(os.path.join(work, "b.py", "x"))
+            run.put_tests_back({"dir": task, "keep": names}, work)
+            self.assertEqual(os.listdir(other), [])
+            for n in names:
+                with open(os.path.join(work, *n.split("/")), encoding="utf-8") as f:
+                    self.assertEqual(f.read(), "mine")
+
     def test_what_cannot_be_compared_is_refused(self):
         for args in (["--set-a", "novalue"], ["--compare", "x", "x"], ["--set-a", "k=1", "--set-b", "k=1"],
                      ["--set-a", "k=1", "--windows", "0"]):

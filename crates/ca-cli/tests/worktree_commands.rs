@@ -42,6 +42,11 @@ impl Respond for Model {
             let args = json!({"command": "git commit -qam mine"}).to_string();
             json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "own",
                 "function": {"name": "run_shell", "arguments": args}}]}, "finish_reason": "tool_calls"}]})
+        } else if text.contains("package omega") && results == 1 && last["role"] == "tool" {
+            // It leaves git's lock behind, so that no commit can be made there.
+            let args = json!({"command": "touch \"$(git rev-parse --git-path index.lock)\""}).to_string();
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "own",
+                "function": {"name": "run_shell", "arguments": args}}]}, "finish_reason": "tool_calls"}]})
         } else if last["role"] == "tool" {
             json!({"choices": [{"delta": {"content": "It is done."}, "finish_reason": "stop"}]})
         } else if text.contains("This is try 1.") {
@@ -52,6 +57,8 @@ impl Respond for Model {
             edit("requirements.txt", "alpha==1.0", "alpha==2.0")
         } else if text.contains("package gamma") {
             edit("requirements.txt", "gamma==1.0", "gamma==2.0")
+        } else if text.contains("package omega") {
+            edit("requirements.txt", "omega==1.0", "omega==2.0")
         } else {
             edit("requirements.txt", "beta==1.0", "beta==2.0")
         };
@@ -378,6 +385,59 @@ async fn a_commit_the_agent_made_itself_does_not_come_onto_the_branch() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
+async fn what_an_error_left_half_done_does_not_come_with_the_rest() {
+    let p = Place::new(&[("requirements.txt", "alpha==1.0\nomega==1.0\n"), ("tests/pins.rs", PINS)]).await;
+    auditor(&p, &["alpha", "omega"]);
+    let mut chat = Chat::start(&p, "/upgrade");
+    chat.until("Put it into the folder, as 1 commit on main?");
+    assert!(chat.shown.contains("left as it was: omega: git reset"), "{}", chat.shown);
+    chat.press(b"yes\r");
+    chat.until("The commits are on main");
+    assert_eq!(p.read("requirements.txt"), "alpha==2.0\nomega==1.0\n");
+}
+
+/// A worktree has none of what git ignores: a lock file kept so is there all the same, one package's failure leaves it
+/// as it was for the next, and it comes back with the rest.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lock_file_that_git_ignores_is_there_to_be_upgraded() {
+    let p = Place::new(&[
+        ("requirements.txt", "beta==1.0\ngamma==1.0\n"),
+        (".gitignore", "target\nCargo.lock\nrequirements.txt\n"),
+        ("tests/pins.rs", PINS),
+    ])
+    .await;
+    auditor(&p, &["beta", "gamma"]);
+    let o = p.run(&["-p", "/upgrade"]);
+    let out = said(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("left as it was: beta") && out.contains("failed 3 times"), "{out}");
+    assert!(out.contains("upgraded: gamma 1.0 to 2.0"), "{out}");
+    let [kept] = &p.trees()[..] else { panic!("one is kept: {out}") };
+    assert_eq!(std::fs::read_to_string(kept.join("requirements.txt")).expect("read"), "beta==1.0\ngamma==2.0\n");
+    assert_eq!(p.read("requirements.txt"), "beta==1.0\ngamma==1.0\n");
+    let o = p.command().args(["worktrees", "remove"]).arg(kept).arg("--force").output().expect("runs");
+    assert!(o.status.success(), "{}", said(&o));
+
+    let mut chat = Chat::start(&p, "/upgrade");
+    chat.until("Put it into the folder, not committed");
+    chat.press(b"yes\r");
+    chat.until("It is in the folder (1 file)");
+    assert_eq!(p.read("requirements.txt"), "beta==1.0\ngamma==2.0\n");
+}
+
+/// A lock file comes with the repository: nothing in it steers the terminal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_in_a_lock_file_does_not_steer_the_terminal() {
+    let lock = json!({"lockfileVersion": 3, "packages": {
+        "": {"dependencies": {"left\u{1b}[2Jpad": "1"}}, "node_modules/left\u{1b}[2Jpad": {"version": "1.0.0"}}});
+    let p = Place::new(&[("package-lock.json", &lock.to_string())]).await;
+    let out = said(&p.run(&["upgrade", "--list"]));
+    assert!(out.contains("left[2Jpad") && !out.contains('\u{1b}'), "{out:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
 async fn what_the_person_stages_while_they_are_asked_stays_staged() {
     let p = Place::new(&[("requirements.txt", "alpha==1.0\n"), ("tests/pins.rs", PINS)]).await;
     auditor(&p, &["alpha"]);
@@ -501,4 +561,31 @@ async fn faults_are_put_into_the_changed_lines_only_when_that_is_asked_for() {
         "{diff}"
     );
     assert_eq!(p.trees(), Vec::<PathBuf>::new());
+}
+
+/// Each fault that survived is asked for by its number: the person is asked about the first, not about each.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_faults_that_survived_are_read_with_one_permission() {
+    let p = Place::new(&[("app.py", "x = 1\n")]).await;
+    let rules = ["cargo test", "mutmut --version", "mutmut run*", "mutmut result-ids*", "mutmut show 1"];
+    let settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "tools.sandbox": "off",
+        "memory.autoCapture": false, "browser.enabled": false,
+        "permissions": {"allow": rules.map(|r| format!("run_shell({r})"))}});
+    write(p.home.path(), &[("config/settings.json", settings.to_string().as_str())]);
+    write(p.folder.path(), &[("app.py", "x = 2\ny = 3\n")]);
+    let show = "printf -- '--- app.py\\n+++ app.py\\n@@ -%s +%s @@\\n-old\\n+fault %s\\n' $2 $2 $2";
+    tool(
+        &p,
+        "mutmut",
+        &format!(
+            "case $1 in\n--version) echo 'mutmut version 2.4.4';;\nrun) exit 2;;\nresult-ids) echo '1 2';;\nshow) {show};;\nesac"
+        ),
+    );
+    let o = p.command().args(["test-strength", "--mutants", "-C"]).arg(p.folder.path()).output().expect("runs");
+    let out = said(&o);
+    assert!(
+        out.contains("app.py:1: replaced with fault 1") && out.contains("app.py:2: replaced with fault 2"),
+        "{out}"
+    );
 }

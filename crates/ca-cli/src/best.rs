@@ -10,6 +10,7 @@ use ca_llm::money::Money;
 
 use crate::aside::{Desk, Ended, flags};
 use crate::cost;
+use crate::forge::visible;
 use crate::run::{LIMIT, took_words};
 use crate::ui::short;
 
@@ -134,7 +135,7 @@ pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
     let began = Instant::now();
     desk.ui.say(&asked.what.takes());
     let ui = desk.ui;
-    let round = tries::run(&crew, &asked.what, &desk.stop, &|l| ui.say(&ui.dim(&l))).await?;
+    let round = tries::run(&crew, &asked.what, &desk.stop, &|l| ui.say(&ui.dim(&visible(&l)))).await?;
     if round.stopped {
         return Ok(Ended::failed("Stopped: the tries were thrown away, and the folder is as it was."));
     }
@@ -166,7 +167,7 @@ pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
         for t in round.tries.iter().filter(|t| !t.changed.is_empty()) {
             said.push_str(&format!("\nTry {} is in {} until you pick.", t.number, t.place().display()));
         }
-        ui.say(&said);
+        ui.say(&visible(&said));
         said.clear();
         desk.person.number("Which try goes into the folder?", &some).await
     } else {

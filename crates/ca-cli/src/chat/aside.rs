@@ -7,6 +7,7 @@ use super::pr::line;
 use super::{Keys, Working};
 use crate::app::App;
 use crate::aside::{self, Desk, Person, Put};
+use crate::forge::visible;
 use crate::session::Prepared;
 use crate::ui::{self, Ui};
 
@@ -42,10 +43,10 @@ pub(super) async fn run(
             }
         };
         match keys.while_working(next, working.again()).await {
-            Some(Next::Done(done)) => return ui.say(&done.said),
+            Some(Next::Done(done)) => return ui.say(&visible(&done.said)),
             Some(Next::Asked(q)) => {
                 ui::out("\x07");
-                ui.say(&q.text);
+                ui.say(&visible(&q.text));
                 let said = line(keys.keys, "").await;
                 let _ = q.answer.send(said);
             }

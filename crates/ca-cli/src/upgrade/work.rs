@@ -15,6 +15,7 @@ use ca_tools::untrusted;
 use super::locks;
 use super::{Fact, places};
 use crate::aside::{Desk, Ended};
+use crate::forge::visible;
 use crate::run::LIMIT;
 
 /// How often one package is tried.
@@ -36,12 +37,12 @@ struct Steps {
 
 impl ca_agent::Events for Steps {
     fn notice(&mut self, t: &str) {
-        self.ui.say(&self.ui.dim(&format!("  ↳ {}: {t}", self.name)));
+        self.ui.say(&self.ui.dim(&visible(&format!("  ↳ {}: {t}", self.name))));
     }
     fn tool_end(&mut self, call: &ca_agent::Call<'_>, o: &ca_tools::Output, _: std::time::Duration) {
         let s: String = call.subject.lines().next().unwrap_or("").chars().take(80).collect();
         let failed = if o.is_error { " (failed)" } else { "" };
-        self.ui.say(&self.ui.dim(&format!("  ↳ {}: ● {} {s}{failed}", self.name, call.name)));
+        self.ui.say(&self.ui.dim(&visible(&format!("  ↳ {}: ● {} {s}{failed}", self.name, call.name))));
     }
 }
 
@@ -291,9 +292,14 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
         names.join(", ")
     ));
     let what = format!("/upgrade: {}", names.join(", "));
-    let apart = Apart::make(&crew, &what, None, &desk.stop)
+    let mut apart = Apart::make(&crew, &what, None, &desk.stop)
         .await
         .map_err(|why| format!("Upgrades are made in a git worktree, and there is none: {why}."))?;
+    // One that git ignores would not be there, and the versions held would be others.
+    if let Err(why) = apart.also(&locks::read(crew.ctx.workspace.root()).files) {
+        apart.discard().await;
+        return Err(format!("A lock file could not be copied into the worktree: {why}."));
+    }
     let stopped = |apart: Apart| async move {
         apart.discard().await;
         Ok(Ended::failed("Stopped: nothing was upgraded, and the folder is as it was."))
@@ -332,7 +338,7 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
         return stopped(apart).await;
     }
     if let Some(why) = trouble {
-        desk.ui.say(&why);
+        desk.ui.say(&visible(&why));
         if !desk.person.yes("Go on all the same?").await {
             apart.discard().await;
             return Ok(Ended::failed(format!("{why}\n\nNothing was upgraded.")));
@@ -342,6 +348,8 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
     }
     let (mut done, mut left): (Vec<Done>, Vec<(String, String)>) = (vec![], vec![]);
     let (mut code, mut halted) = (0, false);
+    // What a package left half done could not be taken back: nothing is offered then.
+    let mut half = None;
     let head = apart.head().to_string();
     let mut new = head.clone();
     for f in &due {
@@ -350,7 +358,8 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
             left.push((name, "not begun".into()));
             continue;
         }
-        desk.ui.say(&format!("Upgrading {name}."));
+        desk.ui.say(&visible(&format!("Upgrading {name}.")));
+        let mark = apart.mark();
         match one(f, &apart, &crew, check.as_deref(), &new, desk).await {
             Ok(One::Done(d)) => {
                 desk.tell(&format!("{name}: upgraded to {}.", d.to));
@@ -372,6 +381,9 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
                 (code, halted) = (1, true);
             }
             Err(why) => {
+                if let Err(e) = mark.and_then(|m| apart.back_to(&m)) {
+                    half = Some(format!("what was done for {name} could not be taken back ({e})"));
+                }
                 left.push((name, why));
                 (code, halted) = (1, true);
             }
@@ -391,14 +403,22 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
         code = 1;
     }
     let place = apart.top().to_path_buf();
+    if let Some(why) = half {
+        apart.leave("a package was left half done in it").await;
+        let kept = "Nothing came into the folder";
+        return Ok(Ended::failed(format!("{said}\n\n{kept}: {why}. See {}.", place.display())));
+    }
     let branch = branch_for(&root, &head, &new, &done).await;
     let how = match &branch {
         Some(b) => format!("as {} commit{} on {b}", done.len(), if done.len() == 1 { "" } else { "s" }),
+        None if done.iter().any(|d| d.commit.is_none()) => {
+            "not committed, since git took no commit of all of it".to_string()
+        }
         None => {
             "not committed, since the folder holds changes of yours that are not, or moved on meanwhile".to_string()
         }
     };
-    desk.ui.say(&format!("{said}\n\nIt is in {}.", place.display()));
+    desk.ui.say(&visible(&format!("{said}\n\nIt is in {}.", place.display())));
     let asks = !desk.stop.asked() && desk.person.is_there();
     if !asks || !desk.person.yes(&format!("Put it into the folder, {how}?")).await {
         apart.leave("you did not take it into the folder").await;
@@ -417,7 +437,11 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
     let owner = turn_begins(&mut desk.p.agent, &desk.line);
     let end = match apart.put_back(&owner, &desk.stop).await {
         Back::Done(put) => {
-            let mut end = format!("It is in the folder ({} files). /rewind takes the files back.", put.files.len());
+            let n = put.files.len();
+            let mut end = format!(
+                "It is in the folder ({n} file{}). /rewind takes the files back.",
+                if n == 1 { "" } else { "s" }
+            );
             if let Some(b) = &branch {
                 let on = if still {
                     onto(&root, &head, &new).await

@@ -32,6 +32,7 @@ A package with nothing beside it is not one that is known to be current: look at
    upgrade broke something: you are told, and asked whether to go on. If you do, no check decides.
 3. For each package an agent changes the manifest and the lock file with the project's own package manager, and what the
    new version breaks in the code. Then the check runs. When it fails, the agent is given what it said, three tries in all.
+   A lock file that git ignores is there too, and comes back with the rest, but is in no commit.
 4. A package that passed is a commit of its own. One that did not is taken back, and named with the reason; **the next
    package goes on from there**.
 5. You are asked whether what was upgraded comes into the folder. Where the folder has no changes of yours and the branch
