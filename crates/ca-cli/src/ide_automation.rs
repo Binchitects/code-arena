@@ -32,6 +32,12 @@
 //!   ended}`, where `at` is where the text ends (the next `after`), `cut` that what came before the text was left
 //!   out, and `ended` that the run has ended and all of its output was read; or `{name, run, error}`. Every reply
 //!   says back the `after` it was asked with.
+//! - `kept_runs{key?}` [T]: the runs of `-p --keep-going`: `kept_runs{key, runs: [{id, prompt, folder, session, state,
+//!   alive, log}]}`, where `state` is in words, `log` the file its output goes to once its terminal is gone (null while
+//!   there is none).
+//! - `kept_stop{id}` [T]: it is asked to stop, or, dead, not started again: a `notice`, then `kept_runs`, and once more
+//!   when it is over.
+//! - `kept_log{id}` [T]: the last [`MOST_LOG`] bytes of that file: `kept_log{id, text}`, or `{id, error}`.
 //! - `arena_agents{key?}` [T]: `arena_agents{key, agents: [{id, name, description, enabled, mine, owner, trigger}],
 //!   error?}`; `error` says why there are none to show (not signed in, an Arena without them).
 //! - `arena_agent_run{id, text, name?}` [T]: `arena_agent_run{key, id, run}` (the run's id), or with `error`. `name`,
@@ -143,6 +149,9 @@ impl Area for Here {
         ("schedule_words", Rule::Turn),
         ("schedule_trigger", Rule::Turn),
         ("schedule_confirm", Rule::Turn),
+        ("kept_runs", Rule::Turn),
+        ("kept_stop", Rule::Turn),
+        ("kept_log", Rule::Turn),
         ("arena_agents", Rule::Turn),
         ("arena_agent_run", Rule::Turn),
         ("arena_agent_run_get", Rule::Turn),
@@ -289,6 +298,29 @@ impl Area for Here {
                     send(&out, notice("schedule_stop", &key, stop_one(&config, &name, None)));
                     send(&out, listed(&config, Some(&folder), &Value::Null));
                 });
+            }
+            "kept_runs" => {
+                let data = sh.paths.data.clone();
+                tokio::task::spawn_blocking(move || send(&out, keyed(kept_runs(&data), &key)));
+            }
+            "kept_stop" => {
+                let (data, id) = (sh.paths.data.clone(), m["id"].as_str().unwrap_or("").to_string());
+                tokio::task::spawn_blocking(move || {
+                    let said = crate::keep_going::stop(&data, &id).ok_or("That run is over.".to_string());
+                    send(&out, notice("schedule_kept_stop", &key, said));
+                    let runs = |v: &Value| v["runs"].as_array().is_some_and(|a| a.iter().any(|r| r["id"] == *id));
+                    let now = kept_runs(&data);
+                    let still = runs(&now);
+                    send(&out, now);
+                    // It ends a moment later: the view is told, as nothing else tells it.
+                    if still && crate::keep_going::over_within(&data, &id, STOPS_WITHIN) {
+                        send(&out, kept_runs(&data));
+                    }
+                });
+            }
+            "kept_log" => {
+                let (data, id) = (sh.paths.data.clone(), m["id"].as_str().unwrap_or("").to_string());
+                tokio::task::spawn_blocking(move || send(&out, keyed(kept_log(&data, &id), &key)));
             }
             "arena_agents" | "arena_tasks" => {
                 let (out, paths, arena, k) = (sh.out.clone(), sh.paths.clone(), sh.arena.clone(), kind(m).to_string());
@@ -569,6 +601,9 @@ fn set_on(config: &Path, name: &str, on: bool) -> Result<String, String> {
 /// The most of a run's output one `schedule_log` reply holds: its last part, when there is more.
 const MOST_LOG: u64 = 64 * 1024;
 
+/// How long a run kept going that was asked to stop is watched for its end, for the view's sake.
+const STOPS_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The `schedule_log` reply: the output of the schedule's run `run` from byte `after` on (its last MOST_LOG bytes at
 /// most), found through the run's own record (never a path made of what was asked), cut where a character ends.
 fn log_of(config: &Path, name: &str, run: &str, after: Option<u64>) -> Value {
@@ -599,6 +634,44 @@ fn log_of(config: &Path, name: &str, run: &str, after: Option<u64>) -> Value {
     let (text, end) = text_of(&bytes, start > from, ended);
     json!({"type": "schedule_log", "name": name, "run": run, "after": after, "text": text, "at": start + end as u64,
            "cut": start > from, "ended": ended})
+}
+
+/// The `kept_runs` reply.
+fn kept_runs(data: &Path) -> Value {
+    let one = |g: &crate::keep_going::Going| {
+        let log = crate::keep_going::log_file(g);
+        json!({
+            "id": g.record.id,
+            "prompt": g.record.asked.prompt,
+            "folder": g.record.asked.folder.display().to_string(),
+            "session": g.record.carried.session,
+            "state": crate::keep_going::state_words(g),
+            "alive": g.alive,
+            "log": log.is_file().then(|| log.display().to_string()),
+        })
+    };
+    let runs: Vec<Value> = crate::keep_going::all(data).iter().map(one).collect();
+    json!({"type": "kept_runs", "runs": runs})
+}
+
+/// The `kept_log` reply: the end of the run's output, found by the run's id among those there are, never by a path made
+/// of what was asked.
+fn kept_log(data: &Path, id: &str) -> Value {
+    use std::io::{Read as _, Seek as _};
+    let no = |e: &str| json!({"type": "kept_log", "id": id, "error": e});
+    let Some(g) = crate::keep_going::all(data).into_iter().find(|g| g.record.id == id) else {
+        return no("That run is over.");
+    };
+    let Ok(mut f) = std::fs::File::open(crate::keep_going::log_file(&g)) else {
+        return no("Its output is in the terminal it was started in.");
+    };
+    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = size.saturating_sub(MOST_LOG);
+    let mut bytes = Vec::new();
+    if f.seek(std::io::SeekFrom::Start(start)).is_err() || f.take(MOST_LOG).read_to_end(&mut bytes).is_err() {
+        return no("Its output could not be read.");
+    }
+    json!({"type": "kept_log", "id": id, "text": text_of(&bytes, start > 0, true).0})
 }
 
 /// What of a log's bytes read is said, and where what is said of them ends. Begun inside a character (its first part
@@ -944,6 +1017,42 @@ mod tests {
     fn save_msg(folder: &Path, name: &str, every: &str) -> Value {
         json!({"type": "schedule_save", "name": name, "every": every, "at": "09:00", "mode": "plan",
                "folder": folder.to_string_lossy(), "prompt": "Run the tests."})
+    }
+
+    #[test]
+    fn the_runs_kept_going_are_listed_read_and_stopped() {
+        use crate::keep_going::record::{Asked, Record, run_lock};
+        let d = tempfile::tempdir().expect("dir");
+        assert_eq!(kept_runs(d.path())["runs"], json!([]));
+        let asked: Asked = serde_json::from_value(json!({
+            "prompt": "tidy up", "folder": "/w", "output": "text", "resume": "new"
+        }))
+        .expect("asked");
+        let new = || {
+            let (dir, record) = Record::new(d.path(), asked.clone()).expect("new");
+            record.write(&dir).expect("kept");
+            (dir, record.id)
+        };
+        let ((dir, works), (_, dead)) = (new(), new());
+        let lock = run_lock(&dir).expect("lock").expect("free");
+        let v = kept_runs(d.path());
+        let of = |id: &str| v["runs"].as_array().expect("runs").iter().find(|r| r["id"] == id).expect("there").clone();
+        assert_eq!((of(&works)["alive"].clone(), of(&dead)["alive"].clone()), (json!(true), json!(false)));
+        assert_eq!((of(&works)["prompt"].as_str(), of(&works)["log"].is_null()), (Some("tidy up"), true));
+        assert!(of(&dead)["state"].as_str().is_some_and(|s| s.starts_with("died")));
+        assert!(kept_log(d.path(), &works)["error"].as_str().is_some_and(|e| e.contains("terminal")));
+        std::fs::write(dir.with_extension("log"), format!("{}the end", "x".repeat(MOST_LOG as usize))).expect("log");
+        let text = kept_log(d.path(), &works)["text"].as_str().expect("text").to_string();
+        assert!(text.ends_with("the end") && text.len() as u64 == MOST_LOG);
+        assert!(kept_log(d.path(), "../x")["error"].is_string());
+        assert!(crate::keep_going::stop(d.path(), &dead).is_some_and(|s| s.contains("not started again")));
+        assert_eq!(kept_runs(d.path())["runs"].as_array().map(Vec::len), Some(1));
+        let short = std::time::Duration::from_millis(1);
+        assert!(crate::keep_going::over_within(d.path(), &dead, short));
+        assert!(crate::keep_going::stop(d.path(), &works).is_some_and(|s| s.contains("asked to stop")));
+        assert_eq!(kept_runs(d.path())["runs"][0]["state"], "was asked to stop");
+        assert!(!crate::keep_going::over_within(d.path(), &works, short), "it is at work still");
+        drop(lock);
     }
 
     /// Changes asked for one after another are made in that order, however many workers wait to make them, and the

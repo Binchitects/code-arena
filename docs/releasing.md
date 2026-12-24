@@ -2,6 +2,36 @@
 
 A release is a tag `vX.Y.Z` pushed to GitHub: `.github/workflows/release.yml` builds, packages, signs and publishes it.
 
+It is public only when all its files are there. Until then it is a draft that only the repository's members see, and the
+run has failed, naming what is missing (`scripts/release-complete.sh`). So `releases/latest`, the installers and
+`code-arena update` never meet a version without a build for one system.
+
+## When a job fails
+
+`.github/workflows/release-retry.yml` runs the failed jobs again by itself (`scripts/release-again.sh`, and
+`scripts/release-retry.sh` for how often); those that succeeded are not built again:
+
+- a job that got no machine: after 10 minutes, then 30, then an hour, and no more;
+- a job that failed at its work: once, after a minute.
+
+A run you cancelled is left alone. Once a later attempt has every file, the release is made public and the package
+repositories (`packages.yml`) follow by themselves, once (`scripts/packages-due.sh`). It becomes the latest unless a newer
+version is public by then.
+
+When it has stopped trying, the draft stays. `gh run rerun RUN --failed` (or "Re-run failed jobs" on the run's page)
+goes on whenever you like. To give people what there is meanwhile, make the draft a pre-release yourself:
+
+    gh release edit vVERSION --draft=false --prerelease --latest=false
+
+`releases/latest`, the updater and the package repositories do not take a pre-release. When a later attempt has all
+files, it becomes the ordinary, latest release. While a release is a draft its tag is there, but installing that version
+by its number fails.
+
+What a folder or a release lacks, by hand:
+
+    sh scripts/release-complete.sh VERSION dist
+    gh release view vVERSION --json assets -q '.assets[].name' | sh scripts/release-complete.sh VERSION -
+
 ## Versions to bump (all the same number, before the tag)
 
 - `Cargo.toml` (`[workspace.package] version`) and `Cargo.lock` (the workspace's crates)
@@ -45,12 +75,11 @@ that constant only when the extension needs a newer driver.
 | `code-arena-VERSION-1.x86_64.rpm`, `code-arena-VERSION-1.aarch64.rpm` | 2 |
 | `code-arena-packaging-VERSION.tar.gz` | 1 |
 
-The `packages` job needs only the `build` jobs and does not stop the release when it fails (an archive missing because
-its system failed to build leaves the package assets out; the programs, installers and the extension are released all
-the same). `SHA256SUMS` is made last, over every `code-arena-*` and `code-arena_*` file and the two install scripts.
+`scripts/release-complete.sh` has this list, and `scripts/release-test.sh` holds it against the build matrix: change both
+when a file is added. The `packages` job needs only the `build` jobs; when it fails, the release stays a draft as with
+any other. `SHA256SUMS` is made last, over every `code-arena-*` and `code-arena_*` file and the two install scripts.
 
-The `vsix` job needs no program and no other job: it builds the page and the package once. A system whose build failed
-is missing from the release (its program archive); the extension is not affected. The static Linux builds
+The `vsix` job needs no program and no other job: it builds the page and the package once. The static Linux builds
 (`linux-x64-static`, `linux-arm64-static`) stay: `install.sh` takes them on musl or an older glibc.
 
 Releases up to 1.8.2 had six `code-arena-vscode-VERSION-TARGET.vsix` files; later ones have one, so the asset count
@@ -58,7 +87,8 @@ goes down by five (the program archives, `install.sh`, `install.ps1`, `SHA256SUM
 
 ## The package managers
 
-Nothing is pushed to a package manager by the release. `packaging/TOOL/README.md` says how each is updated and submitted,
+Nothing is pushed to winget, Chocolatey or the AUR by the release; `packages.yml` puts it into the apt, dnf, Homebrew and
+Scoop repositories afterwards, and then installs and upgrades it with each of the four. `packaging/TOOL/README.md` says how each is updated and submitted,
 `docs/packaging-owner-steps.md` what only the owner can do, and `docs/install.md` what users type. By hand, for a
 release `VERSION` whose archives and `SHA256SUMS` are in `dist/`:
 

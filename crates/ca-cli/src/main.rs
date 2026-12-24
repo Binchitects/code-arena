@@ -303,6 +303,9 @@ enum Command {
     /// What Code Arena sees: its folders, the Arena and what that Arena has, feature by feature, and a check of the
     /// folder's skills, sub-agents, commands and instruction files.
     Doctor,
+    /// Trust this folder (or FOLDER): its language servers and the project's own tools may start in the terminal's chat,
+    /// -p, an editor and the window (see docs/trust.md). Without a terminal it needs --yes.
+    Trust(ide_trust::Args),
     /// A conversation in this terminal.
     Chat {
         /// A message to start with.
@@ -356,7 +359,8 @@ enum Command {
     },
     /// Prompts Code Arena runs on its own, on a schedule: add NAME (--every 2h [--at 09:00] | --cron "0 9 * * 1-5") [--mode M] PROMPT…, list,
     /// run NAME, stop NAME (its run, whichever process runs it), on NAME, off NAME, logs NAME [RUN] (a run's output),
-    /// remove NAME, due (what a timer of the system's calls), install, uninstall. The runs of -p --keep-going are listed
+    /// remove NAME, due (what a timer of the system's calls), install (sets that timer up, starts it and says when it
+    /// looks next; --files-only starts nothing, --at-boot lets it run before you log in, on Linux), uninstall. The runs of -p --keep-going are listed
     /// with them, and stopped by their id; due takes up those that died with the machine.
     Schedule {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -883,6 +887,13 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Logout { provider: None }) => account::logout(&app).await.map(|()| 0),
         Some(Command::Models) => account::models(&app).await.map(|()| 0),
         Some(Command::Doctor) => account::doctor(&app, cli_common.cwd.as_deref()).await.map(|()| 0),
+        Some(Command::Trust(args)) => {
+            let cwd = cli_common.cwd.clone().map_or_else(std::env::current_dir, Ok)?;
+            let typed = std::io::IsTerminal::is_terminal(&std::io::stdin());
+            let (said, code) = ide_trust::command(&app.paths.data, &cwd, &args, typed)?;
+            println!("{said}");
+            Ok(code)
+        }
         Some(Command::Stats { args }) => stats::command(&app, &args),
         Some(Command::Sessions { words, json, state, here, limit, open }) => {
             let args = overview::Args { words, json, state, here, limit, open, cwd: cli_common.cwd.clone() };

@@ -37,6 +37,7 @@ fn a_task_with_open_blockers_is_not_completed_until_they_are() {
     let b = add(&mut f, "test it", &[a]);
     let e = f.update(&json!({"id": b, "status": "completed"}), 2_000).expect_err("waits");
     assert!(e.contains("waits for") && e.contains("#1 write the parser"), "{e}");
+    assert!(e.ends_with("do not remove blockedBy to get past this."), "{e}");
     f.update(&json!({"id": a, "status": "completed"}), 2_000).expect("a done");
     f.update(&json!({"id": b, "status": "done"}), 2_001).expect("b done now");
     assert_eq!(f.find(b).map(|t| t.status.as_str()), Some(COMPLETED));

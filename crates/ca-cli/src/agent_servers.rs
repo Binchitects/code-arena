@@ -5,7 +5,7 @@
 //! network, none of the driver's keys), with this file in the window's place: it sends initialize and answers what a
 //! server asks. A server is started at the first edit or question about a file of its language, and
 //!
-//! - only in a folder the person trusts, as it runs the folder's code;
+//! - only in a folder the person trusts (`/trust`, `code-arena trust`, or the window), as it runs the folder's code;
 //! - only one that is installed: nothing is fetched;
 //! - at most [`MOST`] at once, where one for data (JSON, CSS, HTML, YAML, shell) gives way to one for code;
 //! - none with under [`LEAST_FREE`] of free memory, where that is known (Linux says it);
@@ -74,6 +74,8 @@ pub struct Own {
     /// The server chosen for each language and the settings each is answered with.
     chosen: Mutex<HashMap<String, Chosen>>,
     news: Notify,
+    /// A server that only the folder's trust kept from starting ([`Diagnostics::waits_for_trust`]).
+    waits: Mutex<Option<String>>,
     me: Weak<Own>,
 }
 
@@ -150,6 +152,7 @@ impl Own {
             state: Mutex::default(),
             chosen: Mutex::default(),
             news: Notify::new(),
+            waits: Mutex::default(),
             me: me.clone(),
         });
         let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
@@ -213,6 +216,7 @@ impl Own {
             .next()
             .ok_or_else(none)?;
         if !asked.trusted {
+            self.waits.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(id);
             return Err("the folder is not trusted, and a language server runs its code".into());
         }
         if (self.free)().is_some_and(|f| f < LEAST_FREE) {
@@ -238,11 +242,22 @@ impl Own {
             }
             chosen.insert(id.clone(), Chosen { languages: languages.clone(), settings });
         }
+        // Taken back since it was looked at: `trust_changed` may not have seen this server yet.
+        if !(self.setup.ask)().trusted {
+            self.chosen().remove(&id);
+            return Err("the folder is not trusted, and a language server runs its code".into());
+        }
         self.say(&languages, State::Starting);
         let rx = self.out.subscribe();
         let (me, of) = (self.me.clone(), id.clone());
         std::thread::spawn(move || listen(me, rx, &of));
         self.launch(&id);
+        if !self.chosen().contains_key(&id) && !(self.setup.ask)().trusted {
+            // Taken back as it started, before there was a server to stop.
+            self.servers.stop(&id, None, &self.out);
+            let why = "the folder is not trusted, and a language server runs its code";
+            self.say(&languages, State::None(why.into()));
+        }
         Ok(())
     }
 
@@ -436,6 +451,24 @@ impl Diagnostics for Own {
     fn trusted(&self) -> bool {
         (self.setup.ask)().trusted
     }
+
+    fn trust_changed(&self) {
+        if !self.trusted() {
+            // Taken from the list first, so that their end is not heard as a crash and they are not started again.
+            let all: Vec<String> = self.chosen().drain().map(|(id, _)| id).collect();
+            for id in all {
+                self.servers.stop(&id, None, &self.out);
+            }
+        }
+        // Every language is looked at anew when it is next asked about: a server that runs is found running.
+        let running: Vec<String> = self.chosen().values().flat_map(|c| c.languages.clone()).collect();
+        self.states().retain(|l, _| running.contains(l));
+        self.news.notify_waiters();
+    }
+
+    fn waits_for_trust(&self) -> Option<String> {
+        self.waits.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
 }
 
 #[async_trait::async_trait]
@@ -501,7 +534,7 @@ pub fn found(app: &App, root: &Path) -> String {
     let trusted = crate::ide_trust::trusted(&app.paths.data, root);
     let why = match (mode.as_str(), trusted) {
         ("off", _) => " (tools.languageServers is off: used in the window alone)",
-        (_, false) => " (none starts here: the folder is not trusted)",
+        (_, false) => " (none starts here: the folder is not trusted; code-arena trust)",
         _ => "",
     };
     let said = if here.is_empty() { "none installed".to_string() } else { here.join(", ") };

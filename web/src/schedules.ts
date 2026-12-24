@@ -332,6 +332,30 @@ export function stateLine(s: Schedule): string {
   return `next ${s.next_words}`;
 }
 
+/** A run of `-p --keep-going`, as the driver lists it. */
+export type KeptRun = { id: string; prompt: string; folder: string; session: string | null; state: string; alive: boolean; log: string | null };
+
+/** The runs in a `kept_runs` message; none in one that is not whole. */
+export function keptOf(m: { runs?: unknown }): KeptRun[] {
+  const all = Array.isArray(m.runs) ? (m.runs as Partial<KeptRun>[]) : [];
+  return all
+    .filter((r) => typeof r?.id === "string")
+    .map((r) => ({
+      id: r.id!,
+      prompt: (r.prompt ?? "").split("\n")[0],
+      folder: r.folder ?? "",
+      session: r.session ?? null,
+      state: r.state ?? "",
+      alive: r.alive === true,
+      log: r.log ?? null,
+    }));
+}
+
+/** What its button does: a dead one is kept from being started again. */
+export function keptStop(r: KeptRun): string {
+  return r.alive ? "Stop" : "Do not start again";
+}
+
 /** The honest word about when a run starts. */
 export function lateness(resident: boolean): string {
   return resident

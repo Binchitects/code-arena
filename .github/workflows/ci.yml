@@ -60,6 +60,8 @@ jobs:
       - uses: actions/checkout@v7
       # install.sh under dash, and install.ps1 under the runner's pwsh, against a release served on 127.0.0.1.
       - run: sh scripts/install-test.sh
+      # What makes a release public or tries it again, against made-up releases.
+      - run: sh scripts/release-test.sh
       # The action's script (action.yml), with stand-ins for all it runs.
       - run: sh scripts/action-test.sh
       # The package-manager packaging (winget, deb, apt repository, rpm, Homebrew, Scoop, Chocolatey, AUR, Nix) against a

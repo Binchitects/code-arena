@@ -181,3 +181,8 @@
 .sched-foot .danger {
   margin-left: auto;
 }
+
+.sched-kept {
+  margin: 14px 0 6px;
+  font-size: 13px;
+}

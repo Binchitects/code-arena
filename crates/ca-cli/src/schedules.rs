@@ -38,6 +38,7 @@ pub mod given;
 pub mod history;
 pub mod issues;
 pub mod templates;
+pub mod timer;
 pub mod triggers;
 pub mod words;
 
@@ -1405,56 +1406,10 @@ fn interrupted_only(signal: i32, by_ide: bool, down: bool) -> bool {
     }
 }
 
-/// Whether the person's timers run from the start of the computer, without their login. Taken to, where it cannot be
-/// told.
-#[cfg(unix)]
-fn lingers() -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    // This process's own entry is its user's.
-    let Ok(me) = std::fs::metadata("/proc/self") else { return true };
-    std::process::Command::new("loginctl")
-        .args(["show-user", &me.uid().to_string(), "--property=Linger", "--value"])
-        .stderr(std::process::Stdio::null())
-        .output()
-        .map_or(true, |o| String::from_utf8_lossy(&o.stdout).trim() != "no")
-}
-
-#[cfg(not(unix))]
-fn lingers() -> bool {
-    true
-}
-
 /// What is said where no timer of the system's would take anything up after a restart, or only once the person has
 /// logged in; none where one would from the start.
 pub fn timer_words(home: Option<&Path>) -> Option<String> {
-    let home = home?;
-    let installed = if cfg!(windows) {
-        std::process::Command::new("schtasks")
-            .args(["/Query", "/TN", "Code Arena schedules"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    } else if cfg!(target_os = "macos") {
-        home.join("Library/LaunchAgents/dev.code-arena.schedules.plist").exists()
-    } else {
-        home.join(".config/systemd/user/timers.target.wants/code-arena-schedules.timer").exists()
-    };
-    if !installed {
-        return Some(
-            "No system timer is installed: if this computer restarts or loses power, nothing takes a run up again \
-             until `code-arena schedule due` is run. `code-arena schedule install` sets the timer up."
-                .into(),
-        );
-    }
-    if cfg!(any(windows, target_os = "macos")) {
-        return Some("After a restart the system timer takes runs up once you have logged in, not before.".into());
-    }
-    (!lingers()).then(|| {
-        "After a restart the system timer takes runs up once you have logged in, not before (`loginctl enable-linger` \
-         runs it from the start)."
-            .into()
-    })
+    timer::Timer::here(home).words()
 }
 
 /// A run that ended waiting for a decision, as it is taken up: its record, its session, and the call allowed once
@@ -2273,7 +2228,7 @@ pub fn command(
 ) -> anyhow::Result<i32> {
     use std::io::Write as _;
     let exe = std::env::current_exe().context("this program's own path")?;
-    let usage = "code-arena schedule add NAME (--every 2h [--at 09:00] | --cron \"0 9 * * 1-5\" | --template T) [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] [--only-if COMMAND] [--only-if-changes] [--between 09:00-17:00] [--window \"mon-fri 09:00-17:00\"]… [--holiday 2026-12-25]… [--power ac|battery] [--idle 10m] [--if-unmet skip|wait] [--tools read_file,grep,…] [--retries N] [--retry-delay 5m] [--timeout 30m] [--overlap skip|queue] [--catch-up once|skip] [--dry-first] [--issues-per-hour N] [--on TRIGGER]… [--then WHEN:ACTION[:ARG]]… PROMPT…; --when \"every weekday at 9\" instead of --every/--cron; triggers are files:GLOB, git:commit, git:tag, after:NAME, ci:FILE, issue:LABEL, signal; actions are success|failure|always:run:NAME, prompt:TEXT, write:FILE, notify, webhook:URL, pr[:TITLE], chat; trigger NAME; history NAME [--json]; when WORDS…; templates; confirm NAME; list; run NAME [--data FILE]; stop NAME (or the id of a run kept going, as list shows it); on NAME; off NAME; logs NAME [RUN]; remove NAME; due; install; uninstall";
+    let usage = "code-arena schedule add NAME (--every 2h [--at 09:00] | --cron \"0 9 * * 1-5\" | --template T) [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] [--only-if COMMAND] [--only-if-changes] [--between 09:00-17:00] [--window \"mon-fri 09:00-17:00\"]… [--holiday 2026-12-25]… [--power ac|battery] [--idle 10m] [--if-unmet skip|wait] [--tools read_file,grep,…] [--retries N] [--retry-delay 5m] [--timeout 30m] [--overlap skip|queue] [--catch-up once|skip] [--dry-first] [--issues-per-hour N] [--on TRIGGER]… [--then WHEN:ACTION[:ARG]]… PROMPT…; --when \"every weekday at 9\" instead of --every/--cron; triggers are files:GLOB, git:commit, git:tag, after:NAME, ci:FILE, issue:LABEL, signal; actions are success|failure|always:run:NAME, prompt:TEXT, write:FILE, notify, webhook:URL, pr[:TITLE], chat; trigger NAME; history NAME [--json]; when WORDS…; templates; confirm NAME; list; run NAME [--data FILE]; stop NAME (or the id of a run kept going, as list shows it); on NAME; off NAME; logs NAME [RUN]; remove NAME; due; install [--files-only] [--at-boot]; uninstall";
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         [] | ["list"] => {
@@ -2500,7 +2455,7 @@ pub fn command(
                 );
             }
             println!(
-                "It runs when `code-arena schedule due` runs: `code-arena schedule install` sets a timer of the system's for it."
+                "It runs when `code-arena schedule due` runs: `code-arena schedule install` sets up a timer of the system's for it."
             );
             if let Some(words) = timer_words(home) {
                 println!("{words}");
@@ -2660,8 +2615,17 @@ pub fn command(
             }
             Ok(asked().map_or(0, |sig| 128 + sig))
         }
-        ["install"] => install(home, &exe),
-        ["uninstall"] => uninstall(home),
+        ["install", rest @ ..] if timer::Asked::of(rest).is_some() => {
+            let asked = timer::Asked::of(rest).unwrap_or_default();
+            let (said, code) = timer::Timer::here(home).install(&exe, asked)?;
+            println!("{said}");
+            Ok(code)
+        }
+        ["uninstall"] => {
+            let (said, code) = timer::Timer::here(home).uninstall()?;
+            println!("{said}");
+            Ok(code)
+        }
         _ => {
             eprintln!("{usage}");
             Ok(2)
@@ -2756,92 +2720,6 @@ fn due(config: &Path, exe: &Path) -> anyhow::Result<()> {
         let _ = writeln!(std::io::stdout(), "{ran} schedule(s) ran.");
     }
     Ok(())
-}
-
-/// A timer of the system's that runs `code-arena schedule due` every 5 minutes. On Linux and macOS its files are
-/// written and the command that starts it said; on Windows Task Scheduler makes the task.
-fn install(home: Option<&Path>, exe: &Path) -> anyhow::Result<i32> {
-    let exe = exe.display().to_string();
-    if cfg!(windows) {
-        let ok = std::process::Command::new("schtasks")
-            .args([
-                "/Create",
-                "/F",
-                "/SC",
-                "MINUTE",
-                "/MO",
-                "5",
-                "/TN",
-                "Code Arena schedules",
-                "/TR",
-                &format!("\"{exe}\" schedule due"),
-            ])
-            .status()
-            .is_ok_and(|s| s.success());
-        println!(
-            "{}",
-            if ok {
-                "Task Scheduler runs \"code-arena schedule due\" every 5 minutes (task \"Code Arena schedules\")."
-            } else {
-                "schtasks did not make the task."
-            }
-        );
-        return Ok(if ok { 0 } else { 1 });
-    }
-    let home = home.ok_or_else(|| anyhow::anyhow!("no home folder to write the timer into"))?;
-    if cfg!(target_os = "macos") {
-        let plist = home.join("Library/LaunchAgents/dev.code-arena.schedules.plist");
-        std::fs::create_dir_all(plist.parent().unwrap_or(home))?;
-        let esc = exe.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-        std::fs::write(
-            &plist,
-            format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>Label</key><string>dev.code-arena.schedules</string>\n  <key>ProgramArguments</key><array><string>{esc}</string><string>schedule</string><string>due</string></array>\n  <key>StartInterval</key><integer>300</integer>\n</dict></plist>\n"
-            ),
-        )?;
-        println!("Written {}. Load it: launchctl load {}", plist.display(), plist.display());
-        return Ok(0);
-    }
-    let units = home.join(".config/systemd/user");
-    std::fs::create_dir_all(&units)?;
-    std::fs::write(
-        units.join("code-arena-schedules.service"),
-        format!(
-            "[Unit]\nDescription=Code Arena's schedules: those due now\n\n[Service]\nType=oneshot\nExecStart=\"{exe}\" schedule due\n"
-        ),
-    )?;
-    std::fs::write(
-        units.join("code-arena-schedules.timer"),
-        "[Unit]\nDescription=Code Arena's schedules, every 5 minutes\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=5min\n\n[Install]\nWantedBy=timers.target\n",
-    )?;
-    println!(
-        "Written {0}/code-arena-schedules.timer and .service. Start it: systemctl --user daemon-reload && systemctl --user enable --now code-arena-schedules.timer",
-        units.display()
-    );
-    Ok(0)
-}
-
-fn uninstall(home: Option<&Path>) -> anyhow::Result<i32> {
-    if cfg!(windows) {
-        let ok = std::process::Command::new("schtasks")
-            .args(["/Delete", "/F", "/TN", "Code Arena schedules"])
-            .status()
-            .is_ok_and(|s| s.success());
-        return Ok(if ok { 0 } else { 1 });
-    }
-    let home = home.ok_or_else(|| anyhow::anyhow!("no home folder"))?;
-    for f in [
-        home.join("Library/LaunchAgents/dev.code-arena.schedules.plist"),
-        home.join(".config/systemd/user/code-arena-schedules.timer"),
-        home.join(".config/systemd/user/code-arena-schedules.service"),
-    ] {
-        if f.exists() {
-            std::fs::remove_file(&f)?;
-            println!("Removed {}.", f.display());
-        }
-    }
-    println!("On Linux, stop it too: systemctl --user disable --now code-arena-schedules.timer");
-    Ok(0)
 }
 
 #[cfg(test)]

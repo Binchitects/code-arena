@@ -62,7 +62,7 @@ What it does not cover:
 ## A trusted folder
 
 Some programs run a folder's own code just by reading it: language servers, a project's own tools. They start only once
-you trust the folder, which the window asks (a folder in a trusted one is trusted too). Since 2.9 that answer also counts
+you trust the folder, which the window asks (a folder in a trusted one is trusted too). That answer also counts
 in the terminal's chat, `-p` and an editor over ACP. In a trusted folder these start there, unasked:
 
 - a language server that is installed, at the first edit or question about its language, in the sandbox without the
@@ -71,8 +71,23 @@ in the terminal's chat, `-p` and an editor over ACP. In a trusted folder these s
   agent's commands.
 
 In a folder that is not trusted neither starts, and an edit is checked by the parsers installed on the computer; nor
-does the agent's debugger ([agent-debugger.md](agent-debugger.md), off by default). The terminal has no command to trust a
-folder yet. Tasks, debug sessions and test runs of the window hold to the same answer.
+does the agent's debugger ([agent-debugger.md](agent-debugger.md), off by default). Without a window you answer in the
+terminal:
+
+- `/trust` in the chat shows how the folder stands; `/trust yes` trusts it, `/trust parent` the folder it is in with all
+  in it, `/trust no` takes trust back and stops the servers that run. It holds at once.
+- `code-arena trust [FOLDER]` does the same for `-p`, an editor and a server without a window: `--parent`, `--revoke`,
+  `--list` shows every answer kept. A session that is open in another program takes it up when it next looks for a
+  server; one that runs there goes on until that session ends.
+
+The chat says once in each folder when an installed server waits for this. `-p` never asks.
+
+The answer is yours to give, not the agent's: where there is no terminal the command changes nothing without `--yes`. In
+the sandbox the agent's commands cannot write the file with the answers (`trust.json` in the data folder), unless the
+data folder lies in the working folder, as when you work in your home folder. Without the sandbox a command that you
+let run, or that runs unasked in yolo mode, can write it as it can any file of yours, or give `--yes` itself.
+
+Tasks, debug sessions and test runs of the window hold to the same answer.
 
 ## Command rules
 

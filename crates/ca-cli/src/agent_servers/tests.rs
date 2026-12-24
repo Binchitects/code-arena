@@ -87,6 +87,16 @@ fn have_python() -> bool {
 }
 
 fn world(how: &str, trusted: bool, off: &[&str], free: fn() -> Option<u64>) -> World {
+    world_with(how, Arc::new(std::sync::atomic::AtomicBool::new(trusted)), off, free)
+}
+
+/// The same, its trust given and taken back as the test goes.
+fn world_with(
+    how: &str,
+    trusted: Arc<std::sync::atomic::AtomicBool>,
+    off: &[&str],
+    free: fn() -> Option<u64>,
+) -> World {
     let dir = tempfile::tempdir().expect("temp");
     let root = std::fs::canonicalize(dir.path()).expect("real");
     std::fs::write(root.join("server.py"), SERVER).expect("write");
@@ -100,7 +110,10 @@ fn world(how: &str, trusted: bool, off: &[&str], free: fn() -> Option<u64>) -> W
         data: root.join(".data"),
         home: None,
         env: crate::ide_lsp::passed(),
-        ask: Arc::new(move || Asked { setting: setting.clone(), off: off.clone(), trusted, sandbox: Ok(None) }),
+        ask: Arc::new(move || {
+            let trusted = trusted.load(std::sync::atomic::Ordering::SeqCst);
+            Asked { setting: setting.clone(), off: off.clone(), trusted, sandbox: Ok(None) }
+        }),
     };
     let own = Own::new(setup, free);
     let ws = ca_workspace::Workspace::open(&root, &[]).expect("workspace");
@@ -334,6 +347,41 @@ async fn none_starts_untrusted_off_unknown_or_with_little_memory_and_the_answer_
     let w = world("", true, &[], || None);
     assert!(w.own.up(&w.root.join("a.nothing")).await.is_err());
     w.own.up(&w.root.join("a.x")).await.expect("memory that is not known holds nothing back");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_starts_once_the_folder_is_trusted_and_stops_when_that_is_taken_back() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    if !have_python() {
+        return;
+    }
+    let trust = Arc::new(AtomicBool::new(false));
+    let w = world_with("", trust.clone(), &[], plenty);
+    let file = w.root.join("a.x");
+    w.own.up(&w.root.join("a.nothing")).await.expect_err("none");
+    assert_eq!(w.own.waits_for_trust(), None, "nothing is installed for it");
+    w.own.up(&file).await.expect_err("not trusted");
+    assert_eq!(w.own.waits_for_trust().as_deref(), Some("fake"));
+    assert_eq!(w.own.waits_for_trust(), None, "said once");
+    trust.store(true, Ordering::SeqCst);
+    w.own.trust_changed();
+    w.own.up(&file).await.expect("up");
+    let pids = started(&w.root);
+    assert_eq!(pids.len(), 1);
+    w.own.trust_changed();
+    w.own.up(&file).await.expect("up still");
+    assert_eq!(started(&w.root), pids, "a second yes starts nothing again");
+    trust.store(false, Ordering::SeqCst);
+    w.own.trust_changed();
+    assert!(w.own.up(&file).await.expect_err("taken back").contains("not trusted"));
+    for _ in 0..100 {
+        if !alive(pids[0]) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!alive(pids[0]), "it ended");
+    assert_eq!(started(&w.root), pids, "and was not started again");
 }
 
 #[tokio::test(flavor = "multi_thread")]

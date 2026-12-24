@@ -4,6 +4,9 @@ on:
   push:
     tags: ["v*"]
 
+# A release is public only when all its files are there (scripts/release-complete.sh): until then it is a draft, and
+# this run has failed. release-retry.yml then runs the failed jobs again, a few times at most.
+#
 # Only the release job writes (the GitHub release); the builds read.
 permissions:
   contents: read
@@ -18,7 +21,7 @@ jobs:
   build:
     name: Build (${{ matrix.rid }})
     strategy:
-      # One system failing does not stop the others: what builds is released.
+      # One system failing does not stop the others: only that one has to be built again.
       fail-fast: false
       matrix:
         include:
@@ -58,7 +61,7 @@ jobs:
           key: release-${{ matrix.rid }}
       - name: Test
         run: cargo test --workspace --locked --no-fail-fast
-        # CI is the gate; here a failing test is shown but the package is still built, so a release has every system.
+        # CI is the gate; here a failing test is shown but the package is still built.
         continue-on-error: true
       - name: Build
         run: cargo build --release --locked -p ca-cli ${{ matrix.flags }} --target ${{ matrix.target }}
@@ -72,6 +75,8 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
           if-no-files-found: error
+          # As below: a run made again whole would be refused the name.
+          overwrite: true
 
   # The VS Code extension: ONE universal package, code-arena-vscode-VERSION.vsix, with no program inside (it is a view
   # over the code-arena installed on the machine where the folder is), so it needs no build of the program and no other
@@ -108,18 +113,18 @@ jobs:
           name: vsix-universal
           path: vsix/*.vsix
           if-no-files-found: error
+          overwrite: true
 
   # The Linux packages and the package managers' manifests, made from the archives the build jobs made: no compiling.
   # .deb (amd64, arm64) and .rpm (x86_64, aarch64) from the static Linux archives, and the manifests for winget,
   # Homebrew, Scoop, Chocolatey, the AUR and Nix rendered with the archives' hashes into one code-arena-packaging-VERSION
-  # tar.gz. A failure here (an archive missing because its system failed to build, say) leaves these assets out of the
-  # release; the programs, the installers and the extension are released all the same. Nothing is published to a
-  # package manager here: docs/packaging-owner-steps.md says what the owner does with these files.
+  # tar.gz. Each step runs whether or not the one before it failed, so that the draft has what could be made; the job
+  # has failed then, so that it runs again with the jobs that failed. Nothing is published to a package manager here:
+  # docs/packaging-owner-steps.md says what the owner does with these files.
   packages:
     name: Linux packages and manifests
     needs: [build]
     if: ${{ !cancelled() }}
-    continue-on-error: true
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -131,10 +136,10 @@ jobs:
           path: dist
           merge-multiple: true
       - name: rpmbuild
-        continue-on-error: true
         run: sudo apt-get update -qq && sudo apt-get install -y rpm
       # The .deb files first and apart: a failing rpm build must not take them (or the manifests) with it.
       - name: The .deb files
+        if: ${{ !cancelled() }}
         run: |
           version="${GITHUB_REF_NAME#v}"
           mkdir -p packages-out
@@ -144,7 +149,6 @@ jobs:
           CODE_ARENA_DEB_MAINTAINER: ${{ vars.CODE_ARENA_DEB_MAINTAINER }}
       - name: The .rpm files
         if: ${{ !cancelled() }}
-        continue-on-error: true
         run: |
           version="${GITHUB_REF_NAME#v}"
           mkdir -p packages-out
@@ -169,11 +173,13 @@ jobs:
           name: packages-linux
           path: packages-out/*
           if-no-files-found: warn
+          # An attempt before this one may have left its own.
+          overwrite: true
 
   release:
     name: GitHub release
     needs: [build, vsix, packages]
-    # Released with the packages that built, also when a system failed (its package is missing then).
+    # Also when a job before it failed: what was built goes to the draft, which stays one.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     # The signing secret can be kept in this environment (with required reviewers) rather than in the repository, so
@@ -236,8 +242,40 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           scripts/changelog-section.sh "$version" > notes.md
           [ -s notes.md ] || { echo "CHANGELOG.md has no section for $version" >&2; exit 1; }
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" dist/* --title "Code Arena $version" --notes-file notes.md --verify-tag --latest
-          fi
+          sh scripts/release-publish.sh "$GITHUB_REF_NAME" dist notes.md
+
+  # GitHub tells packages.yml and release-retry.yml of this run's end. It may not where the attempt was started by a
+  # workflow (its token starts no workflows, but for the ones asked for by name), so from the second attempt on they are
+  # asked for by name here. Where GitHub tells of it too, the one that follows does nothing: scripts/packages-due.sh
+  # reads what the step "The package repositories" came to, and scripts/release-again.sh whether the attempt is the last.
+  after:
+    name: What follows a later attempt
+    needs: [build, vsix, packages, release]
+    if: ${{ !cancelled() && github.run_attempt > 1 }}
+    # The release stands without it. Where it fails, packages.yml does the work if GitHub tells it of this attempt.
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: The package repositories
+        if: needs.release.result == 'success'
+        run: |
+          for wait in 10 30 60 0; do
+            gh workflow run packages.yml && exit 0
+            sleep "$wait"
+          done
+          echo "::error::The release is public, but its package repositories were not asked for: gh workflow run packages.yml"
+          exit 1
+      - name: One more try
+        if: needs.release.result != 'success'
+        run: |
+          for wait in 10 30 60 0; do
+            gh workflow run release-retry.yml -f run="$GITHUB_RUN_ID" -f attempt="$GITHUB_RUN_ATTEMPT" && exit 0
+            sleep "$wait"
+          done
+          echo "::error::The release is not tried again by itself: gh run rerun $GITHUB_RUN_ID --failed"
+          exit 1

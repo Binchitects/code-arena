@@ -49,4 +49,13 @@ pub trait Diagnostics: std::fmt::Debug + Send + Sync {
     fn trusted(&self) -> bool {
         false
     }
+
+    /// The person answered anew whether they trust the folder: the servers of an untrusted one stop, and one that was
+    /// refused for want of trust is looked for again.
+    fn trust_changed(&self) {}
+
+    /// The server that is installed for a file asked about and did not start for want of trust alone: once.
+    fn waits_for_trust(&self) -> Option<String> {
+        None
+    }
 }

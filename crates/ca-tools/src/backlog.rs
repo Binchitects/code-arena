@@ -340,7 +340,11 @@ impl File {
                     .filter_map(|b| at.find(*b))
                     .map(|b| format!("#{} {}", b.id, cut(&b.subject, 60)))
                     .collect();
-                return Err(format!("task #{id} cannot be completed while it waits for: {}", names.join("; ")));
+                return Err(format!(
+                    "task #{id} cannot be completed while it waits for: {}. Finish those first, or say in notes that \
+                     this one is done and waits; do not remove blockedBy to get past this.",
+                    names.join("; ")
+                ));
             }
         }
         if t.status == IN_PROGRESS

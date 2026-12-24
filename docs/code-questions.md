@@ -25,8 +25,8 @@ may hold secrets is left to `read_file`, which asks you.
 In a terminal's chat, a `-p` run and an editor over ACP there is no window whose servers could be asked. There Code Arena
 starts one itself, at the first edit of a file or question about one of its language:
 
-- only in a folder you trust (docs/trust.md), as a language server runs the folder's code. A folder is trusted in the
-  window; the terminal has no command for it yet;
+- only in a folder you trust (docs/trust.md), as a language server runs the folder's code. `/trust yes` in the
+  chat, `code-arena trust` in a shell, or the window's question trusts it;
 - only a server that is installed on this computer. Nothing is fetched or installed. `code-arena doctor` names those it
   finds;
 - at most two at once. A server for data (JSON, CSS, HTML, YAML, shell) gives way to one for code;
