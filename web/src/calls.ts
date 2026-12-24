@@ -67,6 +67,12 @@ export function noLines(f: FileChange): string | undefined {
   return f.lines.length || f.more ? undefined : "No line changes.";
 }
 
+/** Whether a file's text before the change is kept, so that it can be compared: its lines changed and may be said, also
+ * where none of them is listed because the files before it took all the room. */
+export function comparable(f: FileChange): boolean {
+  return !f.named && (f.lines.length > 0 || f.more > 0);
+}
+
 /** The files whose text on the disk a call changed, each where it is and where it was. */
 export function pathsOf(t: { change?: { path: string }; several?: Several }): string[] {
   if (t.change) return [t.change.path];

@@ -2,7 +2,7 @@
 // the questions the agent asks are cards in the thread. Coding mode (`coder.tsx`) has the same chat in its workbench.
 import { For, Match, Show, Suspense, Switch, createEffect, createMemo, createRoot, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import { produce } from "solid-js/store";
-import { type Command, type FileChange, type Several, aloneCalls, commandWords, commands, groups, lineOf, liveLine, noLines, pinned, severalWords, stateOf, summary, turnCalls, turnHidden, turnSteps } from "./calls";
+import { type Command, type FileChange, type Several, aloneCalls, commandWords, comparable, commands, groups, lineOf, liveLine, noLines, pinned, severalWords, stateOf, summary, turnCalls, turnHidden, turnSteps } from "./calls";
 import { REASONS, footerLine, footerTip, rateRequest, runningWords } from "./answer";
 import { type Change, asks, choices, mark, more, moreLines, riskLine, said, shownArguments, waits } from "./ask";
 import { percentShown, planShown } from "./shown";
@@ -300,7 +300,7 @@ function OneOfSeveral(props: { file: FileChange; call?: string }) {
         </button>
         <Show when={vscode}>
           <button class="link" onClick={() => ask(toHost.openFromTop(f().path))}>Open</button>
-          <Show when={props.call && f().lines.length && !f().named}>
+          <Show when={props.call && comparable(f())}>
             <button class="link" onClick={() => ask(toHost.diff(props.call!, f().path))}>Compare</button>
           </Show>
         </Show>
