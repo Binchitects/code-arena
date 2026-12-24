@@ -448,8 +448,9 @@ mod tests {
             let both = (p.yes("One?").await, p.yes("Two?").await);
             Ended::ok(format!("{both:?}"))
         };
-        let (_, ui) = Ui::capture();
-        let done = attended(work, put, &Stop::default(), ui, || None);
+        let said = Ui::capture();
+        let stop = Stop::default();
+        let done = attended(work, put, &stop, said.ui, || None);
         let done = tokio::time::timeout(std::time::Duration::from_secs(30), done).await.expect("it ends");
         assert_eq!(done.expect("ran").said, "(false, false)");
     }

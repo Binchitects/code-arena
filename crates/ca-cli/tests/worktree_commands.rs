@@ -429,9 +429,8 @@ async fn a_lock_file_that_git_ignores_is_there_to_be_upgraded() {
 /// A lock file comes with the repository: nothing in it steers the terminal.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_name_in_a_lock_file_does_not_steer_the_terminal() {
-    let lock = json!({"lockfileVersion": 3, "packages": {
-        "": {"dependencies": {"left\u{1b}[2Jpad": "1"}}, "node_modules/left\u{1b}[2Jpad": {"version": "1.0.0"}}});
-    let p = Place::new(&[("package-lock.json", &lock.to_string())]).await;
+    let lock = "version = 4\n\n[[package]]\nname = \"sum\"\nversion = \"0.1.0\"\ndependencies = [\n \"left\u{1b}[2Jpad\",\n]\n\n[[package]]\nname = \"left\u{1b}[2Jpad\"\nversion = \"1.0.0\"\nsource = \"registry+https://example.com\"\n";
+    let p = Place::new(&[("Cargo.lock", lock)]).await;
     let out = said(&p.run(&["upgrade", "--list"]));
     assert!(out.contains("left[2Jpad") && !out.contains('\u{1b}'), "{out:?}");
 }
@@ -563,12 +562,12 @@ async fn faults_are_put_into_the_changed_lines_only_when_that_is_asked_for() {
     assert_eq!(p.trees(), Vec::<PathBuf>::new());
 }
 
-/// Each fault that survived is asked for by its number: the person is asked about the first, not about each.
+/// Those that survived are shown by one command, which the rules are asked about as about any other.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn the_faults_that_survived_are_read_with_one_permission() {
+async fn the_faults_that_survived_are_shown_by_one_command() {
     let p = Place::new(&[("app.py", "x = 1\n")]).await;
-    let rules = ["cargo test", "mutmut --version", "mutmut run*", "mutmut result-ids*", "mutmut show 1"];
+    let rules = ["cargo test", "mutmut --version", "mutmut run*", "mutmut result-ids*", "mutmut show 1", "mutmut show 2"];
     let settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "tools.sandbox": "off",
         "memory.autoCapture": false, "browser.enabled": false,
         "permissions": {"allow": rules.map(|r| format!("run_shell({r})"))}});

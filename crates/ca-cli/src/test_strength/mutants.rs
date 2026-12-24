@@ -71,13 +71,10 @@ impl Tool {
             return Err("no line of the change is there to try".into());
         }
         std::fs::write(top.join(PATCH), &diff).map_err(|e| e.to_string())?;
-        let again = |command: String, time| async move {
-            desk.tell(&format!("Running `{command}`, for {} minutes at most.", time_words(time)));
-            apart.run(&command, time, true, &desk.stop).await
-        };
         let go = |command: String, time| async move {
             may_run(apart.inside(), &command).await.map_err(|why| format!("not run, {why}"))?;
-            Ok::<Ran, String>(again(command, time).await)
+            desk.tell(&format!("Running `{command}`, for {} minutes at most.", time_words(time)));
+            Ok::<Ran, String>(apart.run(&command, time, true, &desk.stop).await)
         };
         match self {
             Tool::CargoMutants => {
@@ -117,16 +114,17 @@ impl Tool {
                 let Ran::Passed(ids) = go("mutmut result-ids survived".into(), Duration::from_secs(60)).await? else {
                     return Err(failed(&ran));
                 };
-                let mut out = Vec::new();
+                // All in one command, so that the person is asked once.
                 let ids = ids.split_whitespace().filter(|i| i.chars().all(|c| c.is_ascii_digit()));
-                for (n, id) in ids.take(100).enumerate() {
-                    // Asked about once: the others differ in the number alone.
-                    let (command, time) = (format!("mutmut show {id}"), Duration::from_secs(60));
-                    let shown = if n == 0 { go(command, time).await? } else { again(command, time).await };
-                    match shown {
-                        Ran::Passed(shown) => out.extend(one_change(&shown)),
-                        Ran::Failed(_) => {}
-                        Ran::Stopped => break,
+                let show: Vec<String> = ids.take(100).map(|id| format!("mutmut show {id}")).collect();
+                let mut out = Vec::new();
+                if !show.is_empty() {
+                    match go(show.join(" && "), Duration::from_secs(300)).await? {
+                        Ran::Stopped => return Err("it was stopped".into()),
+                        r => out.extend(patches(r.text()).iter().filter_map(|p| one_change(p))),
+                    }
+                    if out.is_empty() {
+                        return Err(format!("{} faults were not noticed, and it did not show them", show.len()));
                     }
                 }
                 Ok((out, !ran.text().starts_with("Stopped after ")))
@@ -203,6 +201,22 @@ fn stryker(v: &Value) -> Vec<String> {
     out
 }
 
+/// Patches that follow each other, one by one.
+fn patches(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut all: Vec<String> = Vec::new();
+    for (n, l) in lines.iter().enumerate() {
+        if l.starts_with("--- ") && lines.get(n + 1).is_some_and(|l| l.starts_with("+++ ")) {
+            all.push(String::new());
+        }
+        if let Some(p) = all.last_mut() {
+            p.push_str(l);
+            p.push('\n');
+        }
+    }
+    all
+}
+
 /// A patch of one changed line, as a line.
 fn one_change(patch: &str) -> Option<String> {
     let path = patch.lines().find_map(|l| l.strip_prefix("+++ "))?.trim();
@@ -245,6 +259,9 @@ mod tests {
         let shown = "--- a.py\n+++ a.py\n@@ -1,3 +1,3 @@\n def add(a, b):\n-    return a + b\n+    return a - b\n \n";
         assert_eq!(one_change(shown).as_deref(), Some("a.py:2: replaced with return a - b"));
         assert_eq!(one_change("nothing"), None);
+        let two = patches(&format!("a word before\n{shown}\n{}", shown.replace("a.py", "b.py")));
+        let two: Vec<_> = two.iter().filter_map(|p| one_change(p)).collect();
+        assert_eq!(two, ["a.py:2: replaced with return a - b", "b.py:2: replaced with return a - b"]);
         assert_eq!(
             lines("src/lib.rs:2:5: replace add -> i32 with 0\n\n"),
             ["src/lib.rs:2:5: replace add -> i32 with 0"]
