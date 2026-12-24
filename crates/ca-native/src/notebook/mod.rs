@@ -372,21 +372,27 @@ fn dirty(ui: Ui, book: &Book) {
 
 /// A notebook's text read into its cells. One that is not a notebook (not nbformat 4) is opened as text instead.
 fn read(ui: Ui, send: &Send, book: Rc<Book>, text: String, modified: Option<u64>) {
-    book.modified.set(modified);
     book.size.set(text.len());
     if text.len() < SMALL {
         let parsed = model::parse(&text);
-        took(ui, send, &book, parsed);
+        took(ui, send, &book, modified, parsed);
         return;
     }
     let send = send.clone();
     let done = floem::ext_event::create_ext_action(ui.scope, move |parsed: Result<Notebook, String>| {
-        took(ui, &send, &book, parsed);
+        took(ui, &send, &book, modified, parsed);
     });
     std::thread::spawn(move || done(model::parse(&text)));
 }
 
-fn took(ui: Ui, send: &Send, book: &Rc<Book>, parsed: Result<Notebook, String>) {
+fn took(ui: Ui, send: &Send, book: &Rc<Book>, modified: Option<u64>, parsed: Result<Notebook, String>) {
+    // A big one takes a while to read: what was changed in it meanwhile is not taken away.
+    let tab = tab_of(&book.path);
+    if book.load.get_untracked() == Load::Ready && ui.tab(&tab).is_some_and(|t| t.dirty.get_untracked()) {
+        changed_on_disk(ui, &tab, OnDisk::Changed);
+        return;
+    }
+    book.modified.set(modified);
     match parsed {
         Ok(nb) => {
             *book.lang.borrow_mut() = nb.language();
@@ -1927,6 +1933,12 @@ mod tests {
         take_disk(ui, &send, "notebook:a.ipynb");
         assert!(take(ui, &theirs(11), &send));
         assert!(ui.on_disk.get_untracked().is_empty() && b.modified.get() == Some(11));
+        // Changed here while a big one was read again: kept, and a save does not go over what is on disk unasked.
+        let before = b.cells_now()[1].source.clone();
+        dirty(ui, &b);
+        took(ui, &send, &b, Some(12), model::parse(&NB.replace("# A", "# C")));
+        assert_eq!((b.cells_now()[1].source.clone(), b.modified.get()), (before, Some(11)));
+        assert_eq!(ui.on_disk.get_untracked().get("notebook:a.ipynb"), Some(&OnDisk::Changed));
     }
 
     #[test]
