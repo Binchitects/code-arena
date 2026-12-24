@@ -223,6 +223,8 @@ fn value(block: &[&str], key: &str) -> Option<String> {
     let own = block[at][key.len() + 1..].trim();
     if !own.starts_with(['|', '>']) {
         let bare = own.strip_prefix('\'').and_then(|o| o.strip_suffix('\'')).map(|o| o.replace("''", "'"));
+        // Node puts one with an apostrophe in it in double quotes.
+        let bare = bare.or_else(|| serde_json::from_str::<String>(own).ok());
         return Some(bare.unwrap_or_else(|| own.to_string())).filter(|v| !v.is_empty());
     }
     let text = block[at + 1..].iter().take_while(|l| l.starts_with(' ') || l.is_empty());
@@ -456,7 +458,7 @@ mod tests {
     }
 
     /// As Node 22 says them.
-    const TAP: &str = "TAP version 13\n# Subtest: adds two\nnot ok 1 - adds two\n  ---\n  duration_ms: 1.09\n  type: 'test'\n  location: '/w/sum.test.js:3:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    1 !== 2\n    \n  code: 'ERR_ASSERTION'\n  stack: |-\n    TestContext.<anonymous> (/w/sum.test.js:3:28)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n  ...\n# Subtest: Cart\n    # Subtest: takes\n    ok 1 - takes\n      ---\n      duration_ms: 0.5\n      ...\n    # Subtest: takes more\n    not ok 2 - takes more\n      ---\n      location: '/w/sum.test.js:4:49'\n      failureType: 'testCodeFailure'\n      error: 'it''s too many'\n      ...\n    1..2\nnot ok 2 - Cart\n  ---\n  type: 'suite'\n  failureType: 'subtestsFailed'\n  error: '1 subtest failed'\n  ...\n1..2\n# tests 3\n# pass 1\n# fail 2\n";
+    const TAP: &str = "TAP version 13\n# Subtest: adds two\nnot ok 1 - adds two\n  ---\n  duration_ms: 1.09\n  type: 'test'\n  location: '/w/sum.test.js:3:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    1 !== 2\n    \n  code: 'ERR_ASSERTION'\n  stack: |-\n    TestContext.<anonymous> (/w/sum.test.js:3:28)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n  ...\n# Subtest: Cart\n    # Subtest: takes\n    ok 1 - takes\n      ---\n      duration_ms: 0.5\n      ...\n    # Subtest: takes more\n    not ok 2 - takes more\n      ---\n      location: '/w/sum.test.js:4:49'\n      failureType: 'testCodeFailure'\n      error: \"it's too many\"\n      ...\n    1..2\nnot ok 2 - Cart\n  ---\n  type: 'suite'\n  failureType: 'subtestsFailed'\n  error: '1 subtest failed'\n  ...\n1..2\n# tests 3\n# pass 1\n# fail 2\n";
     /// The same, as Node says it where it writes for a person, and everywhere since 23.
     const LISTED: &str = "✖ adds two (1.0224ms)\n▶ Cart\n  ✔ takes (0.16ms)\n  ✖ takes more (0.18ms)\n✖ Cart (0.61ms)\nℹ tests 3\nℹ fail 2\n\n✖ failing tests:\n\ntest at sum.test.js:3:1\n✖ adds two (1.0224ms)\n  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n  \n  1 !== 2\n  \n      at TestContext.<anonymous> (/w/sum.test.js:3:28)\n      at Test.runInAsyncScope (node:async_hooks:214:14) {\n    code: 'ERR_ASSERTION',\n  }\n\ntest at sum.test.js:4:49\n✖ takes more (0.184155ms)\n  AssertionError [ERR_ASSERTION]: it's too many\n";
 
@@ -471,6 +473,8 @@ mod tests {
             ]
         );
         let all: Vec<_> = failures(LISTED).into_iter().map(|f| (f.name, f.message, f.file, f.line)).collect();
+        let quoted = TAP.replace("\"it's too many\"", "'it''s too many'");
+        assert!(quoted != TAP && failures(&quoted)[1].message == "it's too many");
         let said = "AssertionError [ERR_ASSERTION]: ";
         assert_eq!(
             all,

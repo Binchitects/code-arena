@@ -138,7 +138,8 @@ pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
     let ui = desk.ui;
     let round = tries::run(&crew, &asked.what, &desk.stop, &|l| ui.say(&ui.dim(&visible(&l)))).await?;
     if round.stopped {
-        return Ok(Ended::failed("Stopped: the tries were thrown away, and the folder is as it was."));
+        let said = "Stopped: the tries were thrown away, and the folder is as it was.";
+        return Ok(Ended { used: round.reviews.usage, ..Ended::failed(said) });
     }
     let mut said = table(&round, &crew.gateway.meter.currency());
     if let Err(why) = &round.check {

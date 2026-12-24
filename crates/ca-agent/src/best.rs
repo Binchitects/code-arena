@@ -124,7 +124,7 @@ pub struct Round {
     pub short: Option<String>,
     /// What else the person should know of the ranking.
     pub notes: Vec<String>,
-    /// What the reviews took.
+    /// What the reviews took; where the person stopped it, what all of it did.
     pub reviews: Tally,
     /// The person stopped it: no try is left.
     pub stopped: bool,
@@ -229,8 +229,12 @@ pub async fn run(
             }
         };
         start.get_or_insert_with(|| apart.start());
-        let Some(t) = one(crew, asked, number, apart, round.check.as_deref().ok(), stop, tell).await? else {
-            return Ok(round.stop().await);
+        let t = match one(crew, asked, number, apart, round.check.as_deref().ok(), stop, tell).await? {
+            Ok(t) => t,
+            Err(used) => {
+                round.reviews.usage.add(used.usage);
+                return Ok(round.stop().await);
+            }
         };
         let passed = t.check == Check::Passed && !t.changed.is_empty();
         tell(format!("Try {number}: {}.", t.outcome()));
@@ -246,7 +250,7 @@ pub async fn run(
     Ok(round)
 }
 
-/// One try to its end; none when the person stopped it.
+/// One try to its end; what it had used when the person stopped it.
 async fn one(
     crew: &Crew,
     asked: &Asked,
@@ -255,7 +259,7 @@ async fn one(
     check: Option<&str>,
     stop: &Arc<Stop>,
     tell: &(dyn Fn(String) + Send + Sync),
-) -> Result<Option<Try>, String> {
+) -> Result<Result<Try, Tally>, String> {
     let (began, before) = (Instant::now(), crew.gateway.meter.total());
     let tests = check.map(|c| format!(" (the project's check is `{c}`)")).unwrap_or_default();
     let more = format!(
@@ -264,6 +268,7 @@ async fn one(
     );
     let mut agent = apart.agent(&format!("best-{number}"), &more)?;
     let tally: Arc<Mutex<Tally>> = Arc::default();
+    let used = || tally.lock().map(|t| *t).unwrap_or_default();
     agent.gateway.tally = Some(tally.clone());
     // The task is as the person typed it: the files they name with `@` go with it.
     agent.persons_words = true;
@@ -283,7 +288,7 @@ async fn one(
     let Some(ended) = ended else {
         drop(agent);
         apart.discard().await;
-        return Ok(None);
+        return Ok(Err(used()));
     };
     let mut refused = std::mem::take(&mut agent.refused);
     let (said, mut trouble) = match ended {
@@ -310,17 +315,17 @@ async fn one(
             Ran::Failed(text) => Check::Failed(tail(&text, 1500).trim().to_string()),
             Ran::Stopped => {
                 apart.discard().await;
-                return Ok(None);
+                return Ok(Err(used()));
             }
         };
         apart.back_to(&mark)?;
     }
-    Ok(Some(Try {
+    Ok(Ok(Try {
         number,
         check: result,
         lines: lines(&changed),
         changed,
-        used: tally.lock().map(|t| *t).unwrap_or_default(),
+        used: used(),
         took: began.elapsed(),
         cost: spent_since(crew.gateway.meter.total(), &before),
         found: None,
@@ -346,6 +351,7 @@ impl Round {
     /// Every try thrown away.
     async fn stop(mut self) -> Round {
         for t in self.tries.drain(..) {
+            self.reviews.usage.add(t.used.usage);
             t.apart.discard().await;
         }
         self.stopped = true;
@@ -396,7 +402,10 @@ impl Round {
             let reading = reviewer::passes(&reader, run, &hear, &scope, &changes, || stop.asked());
             let r = tokio::select! {
                 biased;
-                () = stop.wait() => return false,
+                () = stop.wait() => {
+                    self.reviews = tally.lock().map(|t| *t).unwrap_or_default();
+                    return false;
+                }
                 r = tokio::time::timeout(crate::review::LIMIT, reading) => r,
             };
             match r.unwrap_or_else(|_| Err("it took too long".into())) {
