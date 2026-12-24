@@ -64,6 +64,14 @@ export class Tracker {
     this.sendDiagnostics();
   }
 
+  /** Says a change of the editor's state that waits for its moment now: what is asked next leans on it. */
+  flush(): void {
+    if (this.timers.state === null) return;
+    this.clock.clearTimeout(this.timers.state);
+    this.timers.state = null;
+    this.sendState();
+  }
+
   dispose(): void {
     this.ready = false;
     this.cancel();

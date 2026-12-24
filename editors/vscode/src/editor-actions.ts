@@ -21,6 +21,8 @@ export interface ActionDeps {
   prefix?(): string | null;
   /** Whether a path is there, for a driver that says no prefix. */
   exists?(path: string): boolean;
+  /** Says the editor's state now, so the driver does not hold a revert back for text that was saved a moment ago. */
+  fresh?(): void;
 }
 
 // The driver reads `call` as a string only, so a number would fail there as "gone".
@@ -208,6 +210,7 @@ export class EditorActions {
       void this.vs.window.showWarningMessage(`${name} has unsaved changes in the editor, so it was not reverted. Save or undo them first.`);
       return;
     }
+    this.d.fresh?.();
     this.d.send({ type: "diff_revert", call, path: c.sent });
   }
 

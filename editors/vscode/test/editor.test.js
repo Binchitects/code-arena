@@ -536,3 +536,19 @@ test("a review's findings are not said to the driver as the file's problems", ()
   clock.tick(400);
   assert.deepEqual(sent.find((m) => m.type === "editor_diagnostics").items.map((i) => i.message), ["real"]);
 });
+
+test("flush says a waiting change of the state at once, and nothing when none waits", () => {
+  const { f, clock, sent, t } = tracker();
+  clock.tick(400);
+  const n = sent.length;
+  t.flush();
+  assert.equal(sent.length, n);
+  f.st.textDocuments = [f.doc("/work/proj/a.ts", "x", { isDirty: true })];
+  f.st.activeTextEditor = { document: f.st.textDocuments[0], selection: sel(0, 0, 0, 0) };
+  f.ev.activeEditor.fire();
+  t.flush();
+  assert.deepEqual(sent.filter((m) => m.type === "editor_state").at(-1).dirty, ["a.ts"]);
+  const m = sent.length;
+  clock.tick(400);
+  assert.equal(sent.filter((x, i) => i >= m && x.type === "editor_state").length, 0, "not twice");
+});

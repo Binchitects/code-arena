@@ -114,28 +114,34 @@
           "id": "codeArena.chat",
           "name": "Chat",
           "icon": "resources/chat.svg",
-          "when": "!codeArena.problem"
+          "when": "!codeArena.problem",
+          "initialSize": 30
         },
         {
           "id": "codeArena.problem",
           "name": "Chat",
           "icon": "resources/chat.svg",
-          "when": "codeArena.problem"
+          "when": "codeArena.problem",
+          "initialSize": 30
         },
         {
           "id": "codeArena.projects",
           "name": "Projects",
-          "when": "codeArena.state == ready"
+          "when": "codeArena.state == ready",
+          "initialSize": 1
         },
         {
           "id": "codeArena.sessions",
           "name": "Sessions",
-          "when": "codeArena.state == ready"
+          "when": "codeArena.state == ready",
+          "initialSize": 2
         },
         {
           "id": "codeArena.tools",
           "name": "Tools",
-          "when": "codeArena.state == ready"
+          "when": "codeArena.state == ready",
+          "initialSize": 1,
+          "visibility": "collapsed"
         }
       ]
     },

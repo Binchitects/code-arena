@@ -196,3 +196,10 @@ test("the page's buttons and commands can show the Sessions and Projects views, 
     assert.ok(views.has(view), view);
   }
 });
+
+test("the views share the side bar by initialSize, the editor's word for it, with the chat first", () => {
+  const views = pkg.contributes.views.codeArena;
+  const by = Object.fromEntries(views.map((v) => [v.id, v.initialSize]));
+  assert.ok(by["codeArena.chat"] > by["codeArena.projects"] + by["codeArena.sessions"] + by["codeArena.tools"]);
+  assert.ok(views.every((v) => !("size" in v)));
+});

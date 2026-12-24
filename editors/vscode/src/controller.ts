@@ -175,7 +175,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     if (view && pageReady) swallow("insert", view.webview.postMessage({ t: "insert", text }));
     else if (pendingInserts.length < 5) pendingInserts.push(text);
   };
-  const actions = new EditorActions(vs, { send: sendLine, log: (t) => log(t), insert: postInsert, prefix: () => views?.model.changePrefix ?? null, exists: deps.exists });
+  const actions = new EditorActions(vs, { send: sendLine, log: (t) => log(t), insert: postInsert, prefix: () => views?.model.changePrefix ?? null, exists: deps.exists, fresh: () => tracker.flush() });
   const isReady = (): boolean => last.state === "ready";
   /** The chat, or the view that says why there is none. */
   const showChat = (): void => exec(isProblem(last.state) ? "codeArena.problem.focus" : "codeArena.chat.focus");
@@ -187,6 +187,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
       refuseRequest(refusal);
       return "held";
     }
+    tracker.flush();
     return sendLine(o) ? "sent" : "off";
   };
   const turn = new TurnState();
