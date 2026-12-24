@@ -213,14 +213,21 @@ impl<'a> Timer<'a> {
         std::fs::write(units.join(UNIT), TIMER)?;
         let mut said = format!("Written {0}/{UNIT} and .service.", units.display());
         let by_hand = format!("systemctl --user daemon-reload && systemctl --user enable --now {UNIT}");
+        // What the person is to type where it is not done here: with the step that lets it run before a login.
+        let all_by_hand = if asked.at_boot { format!("{by_hand} && loginctl enable-linger") } else { by_hand.clone() };
         if asked.files_only {
-            said.push_str(&format!("\nNothing was started. Start it: {by_hand}"));
+            said.push_str(&format!("\nNothing was started. Start it: {all_by_hand}"));
+            if asked.at_boot {
+                said.push_str(
+                    "\nIt runs from the start of the computer only once you have run the last of these, `loginctl enable-linger`.",
+                );
+            }
             return Ok((said, 0));
         }
         for args in [&["--user", "daemon-reload"][..], &["--user", "enable", "--now", UNIT]] {
             let a = (self.ask)("systemctl", args);
             if !a.ok {
-                said.push_str(&format!("\nNot active: {}\nTo start it yourself: {by_hand}", a.err));
+                said.push_str(&format!("\nNot active: {}\nTo start it yourself: {all_by_hand}", a.err));
                 return Ok((said, 1));
             }
         }
@@ -655,7 +662,22 @@ mod tests {
             let (said, code) = timer(os, home.path(), &ask).install(Path::new("/b"), asked).expect("said");
             assert!(code == 0 && said.contains("Nothing was started. Start it: "), "{said}");
             assert!(sys.asked.borrow().iter().all(|l| l.starts_with("id")), "{os:?}");
+            assert!(!said.contains("enable-linger"), "{said}");
         }
+        // What was asked for the start of the computer is not done, and not passed over.
+        let asked = Asked::of(&["--files-only", "--at-boot"]).expect("known");
+        let home = tempfile::tempdir().expect("home");
+        let sys = Fake::new(good_linux);
+        let ask = |p: &str, a: &[&str]| sys.ask(p, a);
+        let (said, code) = timer(Os::Linux, home.path(), &ask).install(Path::new("/b"), asked).expect("said");
+        assert!(code == 0 && said.contains("code-arena-schedules.timer && loginctl enable-linger\n"), "{said}");
+        assert!(sys.asked.borrow().is_empty());
+        // Nor where the timer could not be started.
+        let sys = Fake::new(|_: &str, _| no("Failed to connect to bus"));
+        let ask = |p: &str, a: &[&str]| sys.ask(p, a);
+        let asked = Asked::of(&["--at-boot"]).expect("known");
+        let (said, code) = timer(Os::Linux, home.path(), &ask).install(Path::new("/b"), asked).expect("said");
+        assert!(code == 1 && said.ends_with("&& loginctl enable-linger"), "{said}");
     }
 
     #[test]

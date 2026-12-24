@@ -24,7 +24,8 @@ timer up unless you run this command.
 | macOS | A launchd agent in `~/Library/LaunchAgents`, loaded at once. |
 | Windows | A Task Scheduler task, `Code Arena schedules`. It runs on battery too, makes up a look that was missed, looks when you log in (where Windows lets you have such a task), and runs one look at a time. |
 
-- `--files-only` writes the files and starts nothing. This is what the command did on Linux and macOS before 2.10.
+- `--files-only` writes the files and starts nothing. This is what the command did on Linux and macOS before 2.10. It says
+  the command that starts the timer; with `--at-boot` that has `loginctl enable-linger` in it.
 - `--at-boot` (Linux) also runs `loginctl enable-linger`, so that the timer runs before you log in and after you log
   out. It lets all your user services do so, so it is never set without this option. On macOS and Windows the timer
   runs once you have logged in.
@@ -85,10 +86,14 @@ last.
 tools the schedule's runs may use. It is checked by the run's permission layer, before the mode, a rule, a hook or an
 "always": a tool that is not listed is refused in every mode (yolo too), with the message "run_shell is not one of the
 tools this run may use (its tool list: …)", and the model is told to do the work with the listed ones or to say what
-could not be done. Every call passes this check, including those a program `run_code` runs makes, and the policy given to sub-agents is a copy of the run's, made after the list is set. The list only narrows: a listed
-tool is still asked about, refused or run as its mode and rules say, so `--mode plan` and the list together read and
-change nothing. With no list, nothing changes. A run that waits for a decision, and is taken up again, keeps the list
-it began with, however the schedule is changed meanwhile. The same limit is `code-arena -p --only-tools A,B`.
+could not be done. Every call passes this check, including those a program `run_code` runs makes, and the policy given
+to sub-agents is a copy of the run's, made after the list is set. A sub-agent whose file names a program (`app:`) does
+not start in such a run, whatever the list holds: the program has tools of its own
+([outside-agents.md](outside-agents.md)). A tool that is listed works without the tools whose deny rules it is held to:
+`notebook_edit` and `code_change` need no `edit_file` beside them. The list only narrows: a listed tool is still asked
+about, refused or run as its mode and rules say, so `--mode plan` and the list together read and change nothing. With no
+list, nothing changes. A run that waits for a decision, and is taken up again, keeps the list it began with, however the
+schedule is changed meanwhile. The same limit is `code-arena -p --only-tools A,B`.
 
 ## Retries, time limit, overlap, catch-up
 
