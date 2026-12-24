@@ -70,6 +70,14 @@ test("a card holds its hidden label, which would else make the whole page scroll
   assert.match(css, /\.bl-root \{ position: relative; \}/, "and the panel the line that tells of a move");
 });
 
+test("why a move was refused stays in view where the board is scrolled, over the cards and not mixed with them", async () => {
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("./backlog.css", import.meta.url), "utf8");
+  assert.match(css, /\.bl-said \{ position: sticky; top: 0; z-index: 1; [^}]*background: var\(--panel\); \}/);
+  const view = readFileSync(new URL("./backlog-view.tsx", import.meta.url), "utf8");
+  assert.match(view, /class="problem bl-said" role="alert">\{said\(\)\}/);
+});
+
 test("a move is told where the card stands now, and one that was refused is not told as done", () => {
   const tasks = boardOf(said).tasks;
   assert.equal(movedLine(4, "in_progress", tasks), "Task #4 is in Doing.");

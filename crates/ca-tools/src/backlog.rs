@@ -27,6 +27,16 @@ pub const IN_PROGRESS: &str = "in_progress";
 pub const COMPLETED: &str = "completed";
 const STATES: [&str; 3] = [PENDING, IN_PROGRESS, COMPLETED];
 
+/// What the refusal to complete a task that waits says to the agent alone: a face that shows the person a refusal leaves
+/// it out ([`for_a_person`]).
+const FOR_THE_AGENT: &str =
+    ", or say in notes that this one is done and waits; do not remove blockedBy to get past this";
+
+/// A refusal of the list's as a person is told it.
+pub fn for_a_person(refusal: &str) -> String {
+    refusal.replace(FOR_THE_AGENT, "")
+}
+
 /// The tasks a list holds at most.
 pub const MOST_TASKS: usize = 500;
 /// The tasks one call adds at most.
@@ -343,8 +353,7 @@ impl File {
                     .map(|b| format!("#{} {}", b.id, cut(&b.subject, 60)))
                     .collect();
                 return Err(format!(
-                    "task #{id} cannot be completed while it waits for: {}. Finish those first, or say in notes that \
-                     this one is done and waits; do not remove blockedBy to get past this.",
+                    "task #{id} cannot be completed while it waits for: {}. Finish those first{FOR_THE_AGENT}.",
                     names.join("; ")
                 ));
             }

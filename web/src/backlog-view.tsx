@@ -120,7 +120,7 @@ export function BacklogPanel() {
       <div ref={root} class="bl-root">
         <p class="sr" aria-live="polite">{told()}</p>
         <Show when={said()}>
-          <p class="problem" role="alert">{said()}</p>
+          <p class="problem bl-said" role="alert">{said()}</p>
         </Show>
         <Show when={board.error}>
           <p class="problem" role="status">{board.error}</p>

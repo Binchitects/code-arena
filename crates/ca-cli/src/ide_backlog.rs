@@ -56,7 +56,8 @@ fn answers(handle: &Handle, root: &Path, m: &Value) -> Vec<Value> {
         && let Err(e) = change(handle, root, named, m)
     {
         let list = named.map_or_else(|| handle.list(), str::to_string);
-        out.push(json!({"type": kind(m), "list": list, "id": m["id"], "error": e}));
+        let why = ca_tools::backlog::for_a_person(&e);
+        out.push(json!({"type": kind(m), "list": list, "id": m["id"], "error": why}));
     }
     out.push(said(handle, root, named));
     out
@@ -217,10 +218,16 @@ mod tests {
         assert!(e.expect("why").contains("changed meanwhile"));
         assert_eq!(v["tasks"][0]["status"], "in_progress");
         assert!(to(2, 1_000, "in_progress").0.expect("why").contains("one task at a time"));
+        // The rule is said to the person, without what the tool tells the agent to do and to leave.
+        ask(&h, dir.path(), json!({"type": "backlog_update", "id": 2, "updated": 1_000, "blockedBy": [1]}));
+        assert_eq!(
+            to(2, 1_005, "completed").0.as_deref(),
+            Some("task #2 cannot be completed while it waits for: #1 a. Finish those first.")
+        );
         let remove =
             |updated: Value| ask(&h, dir.path(), json!({"type": "backlog_remove", "id": 2, "updated": updated})).0;
         assert!(remove(Value::Null).is_some(), "a face that does not say what it read changes nothing");
-        assert_eq!(remove(json!(1_000)), None);
+        assert_eq!(remove(json!(1_005)), None);
         assert!(remove(json!(1_000)).expect("why").contains("no more"));
     }
 
