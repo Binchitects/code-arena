@@ -50,7 +50,8 @@ It is given 10 minutes (`--minutes N`), and says when it did not get through. `-
 where nobody can answer it runs only then, and says so when none of the tools is installed. `mutmut` 3 cannot be held to changed lines, so it is not run. A fault that
 survives is a place to look at, not always a missing test: some faults change nothing that anyone could see.
 
-These three were written against the tools' documents from memory, and tested with stand-ins only.
+These three were written against the tools' documents from memory, and tested with stand-ins only. A test that uses the
+real cargo-mutants is there (`crates/ca-cli/tests/real_tools.rs`) and has not run yet: it needs the tool installed.
 
 ## Flags
 

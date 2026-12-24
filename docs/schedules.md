@@ -283,7 +283,8 @@ The native IDE's list does not show it yet.
 ## What was not tried
 
 `schedule install` was tested with stand-ins for `systemctl`, `loginctl`, `launchctl` and `schtasks`, not with the real
-ones on the three systems.
+ones on the three systems. A weekly run of the project's own workflow is to set the real timers up and take them away
+again; it has not run yet.
 
 The trigger `issue:LABEL` was tested with stand-ins for `gh` and `glab` that answer as the two forges document it, not on
 a real repository.

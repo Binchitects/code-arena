@@ -1,0 +1,178 @@
+name: Weekly
+
+# What the tests only have stand-ins for: a real SSH server, the macOS sandbox under attack, and each system's own timer.
+# It runs once a week and when somebody starts it, never on a push, and no release waits for it: what it finds is mended
+# in the next one. It installs no outside tool, only the program's own toolchain. The tests of
+# crates/ca-cli/tests/real_tools.rs run with what a runner has already, and say which tool it has not.
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: weekly-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  program:
+    name: The program (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, exe: code-arena }
+          - { os: macos-15, exe: code-arena }
+          - { os: windows-2025, exe: code-arena.exe }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain (rust-toolchain.toml)
+        shell: bash
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal --no-self-update
+          rustup default "$toolchain"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: weekly-${{ matrix.os }}
+      - run: cargo build --locked -p ca-cli --no-default-features
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program-${{ matrix.os }}
+          path: target/debug/${{ matrix.exe }}
+          retention-days: 3
+
+  ssh:
+    name: A link that drops, with a real sshd
+    needs: program
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: program-ubuntu-24.04
+          path: program
+      - name: scripts/quality/ssh_drop.sh
+        shell: bash
+        run: |
+          script=scripts/quality/ssh_drop.sh
+          if [ ! -f "$script" ]; then
+            echo "::notice::Skipped: $script is not in this version."
+            exit 0
+          fi
+          chmod +x program/code-arena
+          code=0
+          sh "$script" "$PWD/program/code-arena" || code=$?
+          if [ "$code" = 77 ]; then
+            echo "::error::This runner has no sshd: nothing was shown."
+            exit 1
+          fi
+          exit "$code"
+
+  mac-sandbox:
+    name: The macOS sandbox, attacked (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Whether the tests are here
+        id: here
+        shell: bash
+        run: |
+          if [ -f crates/ca-cli/tests/sandbox_hosts_macos.rs ]; then
+            echo "tests=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Skipped: crates/ca-cli/tests/sandbox_hosts_macos.rs is not in this version."
+          fi
+      - name: Toolchain (rust-toolchain.toml)
+        if: steps.here.outputs.tests == 'yes'
+        shell: bash
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal --no-self-update
+          rustup default "$toolchain"
+      - uses: Swatinem/rust-cache@v2
+        if: steps.here.outputs.tests == 'yes'
+        with:
+          key: weekly-mac-${{ matrix.os }}
+      - name: The attack tests
+        id: attack
+        if: steps.here.outputs.tests == 'yes'
+        env:
+          MAC_PROOF: "1"
+        run: cargo test --locked -p ca-cli --test sandbox_hosts_macos -- --nocapture --test-threads 1
+      - name: What the system's sandbox refused
+        if: ${{ failure() && steps.attack.outcome == 'failure' }}
+        run: log show --last 15m --style compact --predicate 'sender == "Sandbox"' | tail -n 400
+
+  timer:
+    name: The system's own timer (${{ matrix.os }})
+    needs: program
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, exe: code-arena }
+          - { os: macos-15, exe: code-arena }
+          - { os: windows-2025, exe: code-arena.exe }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: program-${{ matrix.os }}
+          path: program
+      - name: Set up, seen by doctor, and taken away
+        shell: bash
+        run: sh scripts/quality/timer_check.sh "$PWD/program/${{ matrix.exe }}"
+
+  tools:
+    name: The tools this runner has (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain (rust-toolchain.toml)
+        shell: bash
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal --no-self-update
+          rustup default "$toolchain"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: weekly-tools-${{ matrix.os }}
+      - name: crates/ca-cli/tests/real_tools.rs
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p ca-cli --test real_tools -- --nocapture --test-threads 1 | tee real-tools.txt
+          grep '^skipped: ' real-tools.txt | while read -r line; do echo "::notice::$line"; done || true
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: what-the-tools-said-${{ matrix.os }}
+          path: real-tools.txt
+          if-no-files-found: ignore
+          retention-days: 30
