@@ -1844,6 +1844,7 @@ mod tests {
     }
 
     /// Release `version`'s archive for linux-x64 and its SHA256SUMS, made under `dir`.
+    #[cfg(unix)]
     fn release_files(dir: &Path, version: &str) -> (Vec<u8>, String) {
         let top = format!("code-arena-{version}-linux-x64");
         let src = dir.join(format!("src-{version}"));
@@ -1860,6 +1861,7 @@ mod tests {
     }
 
     /// A fake Arena serving no builds of its own (8.2 on), and a mirror holding release `version` signed by `key`.
+    #[cfg(unix)]
     async fn arena_with_mirror(dir: &Path, key: &signed::Throwaway, version: &str) -> MockServer {
         let server = arena_answering(ResponseTemplate::new(404)).await;
         let (archive, sums) = release_files(dir, version);
@@ -1875,12 +1877,14 @@ mod tests {
         server
     }
 
+    #[cfg(unix)]
     async fn mirror_asked(server: &MockServer) -> usize {
         let all = server.received_requests().await.unwrap_or_default();
         all.iter().filter(|r| r.url.path().starts_with(github::MIRROR)).count()
     }
 
     /// A GitHub that answers 503 to everything.
+    #[cfg(unix)]
     async fn github_down() -> MockServer {
         let server = MockServer::start().await;
         Mock::given(wiremock::matchers::any()).respond_with(ResponseTemplate::new(503)).mount(&server).await;
@@ -1889,6 +1893,7 @@ mod tests {
 
     /// Signed in to `arena`, with GitHub at `gh` and the mirror's release key `key`: what `look` finds, and how often
     /// GitHub and the mirror were asked.
+    #[cfg(unix)]
     async fn look_mirrored(
         arena: &MockServer,
         gh: &str,
@@ -1993,6 +1998,7 @@ mod tests {
     }
 
     /// A program in place, with its IDE beside it, in a folder of its own under `dir`.
+    #[cfg(unix)]
     fn program(dir: &Path, name: &str) -> PathBuf {
         let bin = dir.join(name);
         std::fs::create_dir_all(&bin).expect("bin");

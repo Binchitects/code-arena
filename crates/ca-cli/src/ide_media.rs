@@ -880,6 +880,7 @@ printf '<html><head></head><body>SVG:PHN2Zy8+</body></html>'"#,
     }
 
     /// A drawing of a box and its label, as the library writes one, with a link around it: in a file of the test's.
+    #[cfg(unix)]
     fn boxed(d: &Path) -> PathBuf {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg"><rect width="9" height="9" fill="#000"/><a href="javascript:x"><rect x="1"/><text>A</text></a></svg>"##;
         std::fs::write(d.join("boxed.svg"), svg).expect("w");

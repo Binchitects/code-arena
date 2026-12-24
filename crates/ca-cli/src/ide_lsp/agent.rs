@@ -207,7 +207,7 @@ impl Nav {
         Nav { servers, wait: WAIT }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn waiting(mut self, wait: Duration) -> Nav {
         self.wait = wait;
         self

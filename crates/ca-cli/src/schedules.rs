@@ -2732,7 +2732,7 @@ mod tests {
     /// A program of a test's own. A process of its own writes it: one this program had open could be held by a process
     /// another test is starting, and running it then fails with "Text file busy".
     #[cfg(unix)]
-    fn program(path: &Path, text: &str) {
+    pub(super) fn program(path: &Path, text: &str) {
         let ok = std::process::Command::new("sh")
             .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", text])
             .arg(path)
@@ -3235,7 +3235,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_run_cut_off_with_nothing_in_its_session_begins_again_from_its_prompt() {
-        use std::os::unix::fs::PermissionsExt as _;
         let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
         let c = &home.path().join("config");
         std::fs::create_dir_all(home.path().join("data")).expect("mkdir");
@@ -3245,8 +3244,7 @@ mod tests {
         let dir = runs_folder(c, "n");
         std::fs::create_dir_all(&dir).expect("dir");
         let (exe, said) = (folder.path().join("code-arena"), folder.path().join("asked"));
-        std::fs::write(&exe, format!("#!/bin/sh\necho \"$@\" > '{}'\n", said.display())).expect("write");
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        program(&exe, &format!("#!/bin/sh\necho \"$@\" > '{}'\n", said.display()));
         let prompt = load(c).expect("load").remove(0).prompt;
         let asked = |id: &str| {
             let cut = Run {
@@ -3762,9 +3760,9 @@ mod tests {
         assert_eq!(x(ext(|e| e.idle = 600)).unmet_with(at, &ac), None);
         // The calendar holds first: a holiday on the day of `at` (its local date), and a guard that would leave a mark.
         let local = conditions::local_of(at).expect("local");
-        let date = local.format("%Y-%m-%d").to_string();
         #[cfg(unix)]
         {
+            let date = local.format("%Y-%m-%d").to_string();
             let marker = dir.path().join("ran");
             let held = x(ext(|e| {
                 e.holidays = vec![date.clone()];

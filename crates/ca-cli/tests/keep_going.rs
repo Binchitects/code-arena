@@ -194,6 +194,7 @@ impl Place {
     }
 
     /// The logs of its kept runs, one after the other.
+    #[cfg(unix)]
     fn log(&self) -> String {
         let kept = std::fs::read_dir(self.home.path().join("data").join("kept-runs"));
         let files = kept.into_iter().flatten().flatten().map(|e| e.path());
@@ -264,6 +265,7 @@ async fn the_model_is_told_which_call_gave_no_result() {
 }
 
 /// Waits until the run is over and its record gone.
+#[cfg(unix)]
 async fn until_over(p: &Place) {
     let by = Instant::now() + LONG;
     while !p.records().is_empty() {

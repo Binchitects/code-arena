@@ -32,16 +32,16 @@ fn with(mut s: Schedule, f: impl FnOnce(&mut Ext)) -> Schedule {
 /// A `code-arena` that runs `body` (a shell script; `$2` is the folder it is run in) and says what `-p` says.
 #[cfg(unix)]
 fn fake(at: &Path, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let exe = at.join("fake-code-arena");
     let script = format!("#!/bin/sh\necho '{{\"type\": \"start\", \"session\": \"s1\"}}'\n{body}\n");
-    std::fs::write(&exe, script).expect("write");
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    super::tests::program(&exe, &script);
     exe
 }
 
+#[cfg(unix)]
 const ANSWERS: &str = r###"printf '%s\n' '{"type": "result", "result": "## Two files need a fix\nmore", "is_error": false, "session": "s1", "usage": {"input_tokens": 1200, "cached_tokens": 200, "output_tokens": 300}, "duration_ms": 4000, "exit_reason": "completed"}'"###;
 
+#[cfg(unix)]
 fn git_init(dir: &Path) -> bool {
     std::process::Command::new("git").arg("-C").arg(dir).args(["init", "-q"]).output().is_ok_and(|o| o.status.success())
 }
@@ -276,26 +276,24 @@ fn a_file_a_commit_and_another_schedules_end_each_start_a_run_once_met() {
     assert!(why.contains("start itself"), "{why}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_trigger_met_is_still_held_back_by_a_condition_and_says_why() {
     let (config, dir) = (tempfile::tempdir().expect("c"), tempfile::tempdir().expect("d"));
     let bin = tempfile::tempdir().expect("b");
-    #[cfg(unix)]
-    {
-        let exe = fake(bin.path(), ANSWERS);
-        let x = signalled(config.path(), dir.path(), |s| {
-            s.ext.guard = Some("exit 1".into());
-            None
-        });
-        triggers::signal(config.path(), "n").expect("signal");
-        let how = look(config.path(), &x, now()).expect("met");
-        assert!(run(config.path(), &exe, "n", how, || {}).expect("run").is_none());
-        let x = load(config.path()).expect("load").remove(0);
-        assert!(x.ext.skipped.as_ref().is_some_and(|k| k.why.contains("code 1")), "{:?}", x.ext.skipped);
-        assert_eq!(runs(config.path(), "n").len(), 0);
-        // The event is spent: it does not come again and again every look.
-        assert_eq!(look(config.path(), &x, now()), None);
-    }
+    let exe = fake(bin.path(), ANSWERS);
+    let x = signalled(config.path(), dir.path(), |s| {
+        s.ext.guard = Some("exit 1".into());
+        None
+    });
+    triggers::signal(config.path(), "n").expect("signal");
+    let how = look(config.path(), &x, now()).expect("met");
+    assert!(run(config.path(), &exe, "n", how, || {}).expect("run").is_none());
+    let x = load(config.path()).expect("load").remove(0);
+    assert!(x.ext.skipped.as_ref().is_some_and(|k| k.why.contains("code 1")), "{:?}", x.ext.skipped);
+    assert_eq!(runs(config.path(), "n").len(), 0);
+    // The event is spent: it does not come again and again every look.
+    assert_eq!(look(config.path(), &x, now()), None);
 }
 
 // ---- actions and results --------------------------------------------------------------------------------------
