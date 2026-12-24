@@ -1719,6 +1719,16 @@ fn append_line(log: &Path, line: &str) {
     }
 }
 
+/// Whether a 404's body, a JSON object, says that the model is not there, as OpenAI, vLLM and Ollama word it.
+fn no_such_model(body: &Value, message: &str) -> bool {
+    let code = body.pointer("/error/code").or_else(|| body.pointer("/error/type")).and_then(Value::as_str);
+    let m = message.to_ascii_lowercase();
+    body.is_object()
+        && (code == Some("model_not_found")
+            || (m.contains("model")
+                && ["not found", "does not exist", "no such model", "unknown model"].iter().any(|w| m.contains(w))))
+}
+
 /// A refusal in the words that help: Arena's safeguards and limits as Arena says them, the window's own refusal
 /// as an overflow the agent compacts for.
 fn failure(status: StatusCode, body: &str, url: &str) -> LlmError {
@@ -1748,6 +1758,11 @@ fn failure(status: StatusCode, body: &str, url: &str) -> LlmError {
         StatusCode::UNAUTHORIZED => LlmError::Key,
         // Some answer so where no server of theirs takes a picture for the model.
         StatusCode::NOT_FOUND if message.to_ascii_lowercase().contains("image input") => LlmError::Refused(message),
+        // The address is right and the model's name is not: said in its own words, which name it.
+        StatusCode::NOT_FOUND if no_such_model(&parsed, &message) => LlmError::Status {
+            status: 404,
+            message: format!("{} (`code-arena models` lists those there are)", message.trim().trim_end_matches('.')),
+        },
         StatusCode::NOT_FOUND => LlmError::NoApi { url: url.to_string() },
         s if s == StatusCode::TOO_MANY_REQUESTS || s == StatusCode::BAD_REQUEST || s == StatusCode::FORBIDDEN => {
             LlmError::Refused(message)
@@ -3038,6 +3053,22 @@ mod tests {
     fn the_line_is_full_by_arenas_words() {
         assert_eq!(busy("Qwen3-4B is busy: 2 answers wait. Try again in 30 seconds."), Some(Duration::from_secs(30)));
         assert_eq!(busy("Arena's safeguards refused the request"), None);
+    }
+
+    #[test]
+    fn a_404_that_names_a_model_is_not_told_as_a_wrong_address() {
+        let said = |body: &str| failure(StatusCode::NOT_FOUND, body, "https://gw/v1/chat/completions").to_string();
+        for body in [
+            r#"{"error":{"message":"The model `qwen-x` does not exist.","type":"NotFoundError","code":404}}"#,
+            r#"{"error":{"message":"No access to qwen-x","code":"model_not_found"}}"#,
+            r#"{"error":"model \"qwen-x\" not found, try pulling it first"}"#,
+        ] {
+            let e = said(body);
+            assert!(e.contains("qwen-x") && e.contains("code-arena models") && !e.contains("OpenAI API"), "{e}");
+        }
+        for body in ["", "{}", "<html>model not found</html>", r#"{"detail":"Not Found"}"#] {
+            assert!(said(body).contains("has no OpenAI API (404)"), "{body}");
+        }
     }
 
     #[test]
