@@ -147,9 +147,11 @@ impl Place {
             (Kind::TypeScript, Some(ctx)) if ctx.diagnostics.as_ref().is_some_and(|d| d.trusted()) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 if let Some(package) = typescript_of(path, ctx.workspace.root()) {
+                    // Named as node takes a path on Windows.
+                    let package = ca_workspace::plain(package);
                     let args = ["-e", TYPESCRIPT, &package.to_string_lossy(), &name].map(str::to_string);
                     let (program, args) = ctx.command(node, &args);
-                    place.typescript = Some((program, args, ctx.workspace.cwd().to_path_buf()));
+                    place.typescript = Some((program, args, ca_workspace::plain(ctx.workspace.cwd().to_path_buf())));
                 }
             }
             _ => {}

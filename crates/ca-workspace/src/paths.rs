@@ -229,6 +229,42 @@ fn git_bash_path(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
+/// A path `std::fs::canonicalize` gave, as programs name it: on Windows a drive's path loses the `\\?\` that
+/// canonicalize puts before it, which `cmd` cannot work in (it falls back to the Windows folder) and other programs
+/// may not take. Only where the plain name says the same: a network share's (`\\?\UNC\`), one of `MAX_PATH` or
+/// longer, and one with a part that a plain name would read otherwise (a device's name, `CON`; one ending in a dot
+/// or a space) are kept as they are. Elsewhere the path itself.
+pub fn plain(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(rest) = p.to_str().and_then(plain_name) {
+        return PathBuf::from(rest);
+    }
+    p
+}
+
+/// A Windows path canonicalize gave as [`plain`] names it, where the plain name says the same; `None` elsewhere.
+/// Its text alone, so that it is told on every system.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn plain_name(p: &str) -> Option<&str> {
+    let rest = p.strip_prefix(r"\\?\")?;
+    let b = rest.as_bytes();
+    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+    let devices = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+    let reads_otherwise = |part: &str| {
+        let stem = part.split('.').next().unwrap_or(part).trim_end().to_ascii_uppercase();
+        // COM1 to LPT9, and with a superscript digit (`COM¹`).
+        let numbered = (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.chars().count() == 4
+            && !stem.ends_with(|c: char| c.is_ascii_alphabetic());
+        part.is_empty()
+            || part.ends_with(['.', ' '])
+            || part.contains('/')
+            || devices.contains(&stem.as_str())
+            || numbered
+    };
+    (drive && rest.len() < 260 && !rest[3..].split('\\').filter(|s| !s.is_empty()).any(reads_otherwise)).then_some(rest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,5 +384,26 @@ mod tests {
         let w = Workspace::open(&dir.path().join("pkg/a"), &[]).expect("open");
         assert_eq!(w.root(), std::fs::canonicalize(dir.path()).expect("canon"));
         assert!(w.in_repository());
+    }
+
+    /// A path canonicalize gave is named plainly where the plain name says the same, and kept as it is elsewhere.
+    #[test]
+    fn a_verbatim_path_is_named_plainly_where_that_says_the_same() {
+        let p = |s: &str| plain_name(s).unwrap_or(s).to_string();
+        assert_eq!(p(r"\\?\C:\Users\me\AppData\Local\Temp\x"), r"C:\Users\me\AppData\Local\Temp\x");
+        assert_eq!(p(r"C:\plain"), r"C:\plain");
+        for kept in [
+            r"\\?\UNC\server\share\x",
+            r"\\?\C:\dir\CON",
+            r"\\?\C:\dir\nul.txt",
+            r"\\?\C:\dir\COM1",
+            r"\\?\C:\dir\ends.",
+            r"\\?\C:\dir\ends ",
+            r"\\?\Volume{0}\x",
+        ] {
+            assert_eq!(p(kept), kept);
+        }
+        let long = format!(r"\\?\C:\{}", "a".repeat(300));
+        assert_eq!(p(&long), long);
     }
 }

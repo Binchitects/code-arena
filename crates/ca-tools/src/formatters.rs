@@ -843,7 +843,22 @@ const PASSED: &[&str] = &[
 
 /// What of an environment a formatter is given.
 pub fn passed_env(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
-    vars.filter(|(k, _)| PASSED.iter().any(|p| k.to_str() == Some(*p))).collect()
+    env_of(PASSED, vars)
+}
+
+/// The variables `names` lists, of those given, under the names listed. Windows has them in any case (`Path`,
+/// `SystemRoot`), and there they are the same.
+pub fn env_of(names: &[&str], vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
+    named_env(names, vars, cfg!(windows))
+}
+
+fn named_env(
+    names: &[&str],
+    vars: impl Iterator<Item = (OsString, OsString)>,
+    any_case: bool,
+) -> Vec<(OsString, OsString)> {
+    let listed = |k: &str| names.iter().find(|n| if any_case { n.eq_ignore_ascii_case(k) } else { **n == k });
+    vars.filter_map(|(k, v)| Some((OsString::from(listed(k.to_str()?)?), v))).collect()
 }
 
 /// At most [`AT_ONCE`] formatters running.
@@ -1430,5 +1445,22 @@ mod tests {
         p.args = vec!["-c".into(), "cat .editorconfig > t && tr a-z A-Z < src/A.cs >> t && mv t src/A.cs".into()];
         assert_eq!(r.run(&p, "class a {}").expect("formatted"), "root = true\nCLASS A {}");
         assert!(!folder.exists());
+    }
+
+    /// Windows' own names (`Path`, `SystemRoot`) are found, and passed under the names looked for; elsewhere a name in
+    /// another case is another variable.
+    #[test]
+    fn variables_are_found_in_any_case_on_windows_alone() {
+        let vars = || {
+            [("Path", "a"), ("SystemRoot", "b"), ("Code_Arena_Key", "c"), ("HOME", "d")]
+                .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+                .into_iter()
+        };
+        let told = |any| {
+            let env = named_env(PASSED, vars(), any);
+            env.iter().map(|(k, v)| format!("{}={}", k.display(), v.display())).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(told(true), "PATH=a SYSTEMROOT=b HOME=d");
+        assert_eq!(told(false), "HOME=d");
     }
 }

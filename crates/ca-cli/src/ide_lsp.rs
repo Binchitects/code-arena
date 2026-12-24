@@ -199,7 +199,7 @@ fn own_on(s: &Settings, id: &str) -> bool {
 pub(crate) fn passed() -> Vec<(OsString, OsString)> {
     const MORE: &[&str] = &["GOBIN", "GOMODCACHE", "GOFLAGS", "PYTHONPATH", "JAVA_HOME", "NVM_DIR"];
     let mut env = ca_tools::formatters::passed_env(std::env::vars_os());
-    env.extend(std::env::vars_os().filter(|(k, _)| k.to_str().is_some_and(|k| MORE.contains(&k))));
+    env.extend(ca_tools::formatters::env_of(MORE, std::env::vars_os()));
     env
 }
 

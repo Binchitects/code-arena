@@ -156,7 +156,7 @@ impl Area for Here {
 pub fn passed_env() -> Vec<(OsString, OsString)> {
     const MORE: &[&str] = &["GOBIN", "GOPATH", "VIRTUAL_ENV", "PYTHONPATH"];
     let mut env = ca_tools::formatters::passed_env(std::env::vars_os());
-    env.extend(std::env::vars_os().filter(|(k, _)| k.to_str().is_some_and(|k| MORE.contains(&k))));
+    env.extend(ca_tools::formatters::env_of(MORE, std::env::vars_os()));
     env
 }
 

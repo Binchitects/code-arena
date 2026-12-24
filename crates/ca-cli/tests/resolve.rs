@@ -64,6 +64,8 @@ fn conflicted() -> tempfile::TempDir {
     };
     assert!(git(p, &["init", "-q", "-b", "main"]).0);
     assert!(git(p, &["config", "user.email", "t@example.com"]).0 && git(p, &["config", "user.name", "T"]).0);
+    // Git for Windows would check the files out with its own line ends, which an edit then keeps.
+    assert!(git(p, &["config", "core.autocrlf", "false"]).0);
     commit("base\n");
     assert!(git(p, &["checkout", "-qb", "feature"]).0);
     commit("theirs\n");
