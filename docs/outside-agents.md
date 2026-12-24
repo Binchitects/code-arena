@@ -73,6 +73,8 @@ It has no more rights than a sub-agent of the session's own, and in some places 
   not shown), it is ended with what it started, and nothing of it is put back. A worktree with changes is kept and
   named. Should something it started not end, its change is not put back either.
 - In plan mode it works in a copy that is thrown away.
+- In a run with a tool list (`-p --only-tools`, a schedule's `--tools`) it does not start, also when `task` is listed: it
+  has tools of its own, which the list would not hold.
 - With a limit in money (`--max-cost`) it does not start: the program does not say what it costs.
 - It is told its file's instructions and the task. It does not see the chat, your system prompt or your memory. Pictures
   of the task are not given to it.

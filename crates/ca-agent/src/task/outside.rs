@@ -304,6 +304,12 @@ pub(super) async fn work(tool: &TaskTool, mut crew: Crew, job: Job<'_>, app: &st
             allowed.join(", ")
         ));
     }
+    if let Some(list) = crew.policy.tool_limit() {
+        return not(format!(
+            "this run may use only some tools (its tool list: {}), which cannot hold a program with tools of its own",
+            list.join(", ")
+        ));
+    }
     let free = crew.apps.free;
     let found = crew.apps.ready(app, crew.ctx.workspace.root());
     let ready = match found.and_then(|r| r.held(crew.ctx.sandbox.as_deref(), free)) {

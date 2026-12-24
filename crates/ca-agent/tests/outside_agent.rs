@@ -562,6 +562,21 @@ async fn a_guard_hook_refuses_its_call_and_a_limit_in_money_starts_none() {
     assert_eq!(c.kept("started"), "");
 }
 
+/// It would do with its own tools what the list keeps from the run.
+#[tokio::test]
+async fn a_run_with_a_tool_list_starts_none_and_asks_nobody() {
+    for list in [vec!["task"], vec!["task", "read_file"], vec!["*"]] {
+        // A file that is not the person's: they would be asked first.
+        let mut c = case("outside", Mode::Yolo, "this project (.code-arena)").await;
+        let p = c.person(Answer::Yes);
+        c.crew.policy.limit_tools(list.iter().map(|t| t.to_string()).collect());
+        let o = c.task().await;
+        assert!(o.is_error && o.text.contains(&format!("its tool list: {}", list.join(", "))), "{}", o.text);
+        assert_eq!((c.kept("started"), c.kept("elsewhere"), c.trees()), (String::new(), String::new(), 0));
+        assert!(p.asked.lock().expect("asked").is_empty());
+    }
+}
+
 /// `kill` reaches its group only: what left it is found by the variable it was started with.
 #[cfg(target_os = "linux")]
 #[tokio::test]
