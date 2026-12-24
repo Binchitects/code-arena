@@ -1,8 +1,8 @@
 # eval: a small runner for measuring Code Arena on tasks
 
-This is scaffolding for the benchmark work in the v2.0 plan. It runs a few tiny tasks of our own with one pinned model
-and records what happened. It does not produce a public score: five tasks are a smoke test of the runner, not a
-measurement of the agent. Python 3 standard library only; Docker is needed for real runs.
+It runs tasks of our own with one pinned model and records what happened: five smoke tasks (`eval/tasks`), which test the
+runner and measure nothing, and a suite of 48 small coding tasks (`eval/suite`) for comparing two binaries or two sets of
+settings. It does not produce a public score. Nothing has been measured with it yet. Python 3 standard library only; Docker is needed for real runs.
 
 ## Run
 
@@ -17,6 +17,39 @@ measurement of the agent. Python 3 standard library only; Docker is needed for r
 - `--prices prices.json` (`{"model": {"input": usd_per_million, "output": usd_per_million}}`) turns tokens into
   `cost_usd`. Without it no cost is claimed. `--max-cost-usd` stops starting runs once the suite has cost that much.
 - `--agent-cmd` runs a command on this machine instead of Docker (tests and debugging only).
+
+## Compare two arms
+
+    python3 eval/run.py --suite --compare OLD NEW --runs 3 --out eval-out
+    python3 eval/run.py --suite --binary BINARY --set-a KEY=VALUE --set-b KEY=VALUE --out eval-out
+
+- Every task is done by both, A first at one and B first at the next. `--set-a` and `--set-b` may be given several times,
+  and also with `--compare`. A value that is JSON is read so (`85`, `true`, `["x"]`), any other is text. The settings are
+  written to the `settings.json` of that run's own home.
+- `--windows 16384,32768,full` does it all at each window, by the setting `agent.context`. A window that the gateway names
+  goes before that setting, so the runner asks `/v1/models` first and refuses where the sizes would change nothing.
+- `--max-cost-usd` ends it between pairs, so none is left half done.
+- The report and `comparisons` in `results.json` hold the pass rates, the paired difference with its 95% interval, failed
+  edits by kind, tests broken that passed before, tokens and time. With fewer than 20 tasks, or an interval that holds
+  zero, it says "too small to decide". What the numbers mean is in [`docs/benchmarks.md`](../docs/benchmarks.md).
+
+### Prepared, not run
+
+These cost money and need a pinned model, so they are for a person to start. `tools.editFormat` and `agent.clearAt` must
+be in the binary: see the settings of the version you test.
+
+    # The form of edits: text against lines
+    python3 eval/run.py --suite --binary BINARY --runs 3 --windows 16384,32768,full --out eval-edit-format \
+      --set-a tools.editFormat=text --set-b tools.editFormat=lines
+
+    # When old results are cleared: 85 percent of the window against less, one comparison for each value
+    for at in 50 65; do
+      python3 eval/run.py --suite --binary BINARY --runs 3 --windows 16384,32768 --out eval-clear-$at \
+        --set-a agent.clearAt=85 --set-b agent.clearAt=$at
+    done
+
+The suite's tasks are short. A run may never fill its window, and then the second comparison compares nothing: look at the
+runs' `input_tokens` before reading its verdict.
 
 ## Output
 
@@ -50,11 +83,34 @@ Not there yet: a token cap inside the agent, and the runner passing `--max-cost`
 ## Tasks
 
 `eval/tasks/<id>/task.json` (`id`, `instruction`, `check`, optional `timeout_s`, `max_turns`) and `files/`, the folder
-the agent starts in. All five were written for this repo. A task's check must fail before the work is done (the tests
+the agent starts in. All were written for this repo. A task's check must fail before the work is done (the tests
 check this). Add a task by adding a folder.
+
+### The suite
+
+`eval/suite` is written by `python3 eval/make_tasks.py` from the small programs in `eval/sources`: do not edit it by hand.
+The same seed always gives the same tasks (`--seed N --out DIR` makes others).
+
+| Kind | Number | What is asked |
+|---|---|---|
+| `fault` | 36 | One comparison, operator or number is wrong; the tests fail |
+| `rename` | 8 | A function used in several files gets another name; a part that has the same name keeps it |
+| `second` | 4 | A change whose short way, in a shared function, breaks a test that passed before |
+
+In each, `files/` is what the agent starts with, `solution/` the known fix (never given to the agent), and `keep` in
+`task.json` the tests, which are put back before the check.
+
+- `make_tasks.py --prove` runs every check before and after its fix. It needs the languages' tools (`cargo`, `go`, a
+  `node` that reads TypeScript, `python3`): where one is missing its tasks are reported as not proven. The unit tests do
+  the same. All 48 were proven when the suite was made, those in Go in a `golang:1.27` image.
+- `make_tasks.py --survey` runs every fault the generator could put in, and keeps those that no test notices in
+  `sources/unnoticed.json`, so that no task is made of them. Run it after a change to a program in `sources/`.
+- The images are `rust:1-slim`, `golang:1`, `node:24-slim` and, for Python, `EVAL_IMAGE`; `EVAL_IMAGE_RUST` and so on name
+  others. They must be on the machine or be pulled before.
 
 ## Test
 
     python3 -m unittest discover -s eval
 
-The tests start a fake model server and a fake agent on 127.0.0.1.
+The tests start a fake model server and a fake agent on 127.0.0.1, and use a stand-in that knows the suite's fixes for
+the comparison. No model is asked.

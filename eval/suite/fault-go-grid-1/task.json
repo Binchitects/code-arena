@@ -1,0 +1,14 @@
+{
+  "id": "fault-go-grid-1",
+  "kind": "fault",
+  "lang": "go",
+  "instruction": "The tests in grid_test.go fail: there is one fault in grid.go. Find it and fix it. Do not change the tests.",
+  "check": "go test -v ./...",
+  "keep": [
+    "grid_test.go"
+  ],
+  "note": "go/grid:21:29:==>!=",
+  "tests": true,
+  "timeout_s": 600,
+  "max_turns": 30
+}

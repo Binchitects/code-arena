@@ -88,6 +88,12 @@ you what goes where and you said yes: see [pull-requests.md](pull-requests.md).
 (3), and you are asked before each fix is pushed. `/pr stop` ends it. See
 [Watching its checks](pull-requests.md#watching-its-checks).
 
+## `/best`, `/upgrade` and `/test-strength`
+
+Each works in a git worktree, in the terminal's chat only, and has a page: several tries at one task
+([best.md](best.md)), upgrading dependencies ([upgrades.md](upgrades.md)), and whether the tests notice the change
+([test-strength.md](test-strength.md)).
+
 ## `/resolve [PATH]`
 
 With a merge, a rebase, a cherry-pick or a revert stopped by conflicts (or a stash that did not apply cleanly), the agent

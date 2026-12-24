@@ -1,0 +1,14 @@
+{
+  "id": "second-typescript",
+  "kind": "second",
+  "lang": "typescript",
+  "instruction": "firstDue must leave the caller's list as it was: today it comes back sorted. summary goes on listing by date. tasks.test.ts says so; do not change the tests.",
+  "check": "node --test --test-reporter=tap *.test.ts",
+  "keep": [
+    "tasks.test.ts"
+  ],
+  "note": "byDate() sorts in place and Board relies on it: a copy made there breaks Board",
+  "tests": true,
+  "timeout_s": 600,
+  "max_turns": 30
+}

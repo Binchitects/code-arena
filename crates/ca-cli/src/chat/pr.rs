@@ -185,7 +185,7 @@ async fn ask(ui: Ui, keys: &mut mpsc::UnboundedReceiver<Event>, p: &mut Proposal
 }
 
 /// One line typed, begun with `text` (none: Ctrl+C on an empty line, Ctrl+D, or the terminal is gone).
-async fn line(keys: &mut mpsc::UnboundedReceiver<Event>, text: &str) -> Option<String> {
+pub(super) async fn line(keys: &mut mpsc::UnboundedReceiver<Event>, text: &str) -> Option<String> {
     let (mut ed, mut drawn) = (Editor::default(), Drawn::default());
     ed.set(text);
     draw(&ed, &mut drawn);

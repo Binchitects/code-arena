@@ -1,0 +1,4 @@
+{
+  "instruction": "firstDue must leave the caller's list as it was: today it comes back sorted. summary goes on listing by date. tasks.test.ts says so; do not change the tests.",
+  "note": "byDate() sorts in place and Board relies on it: a copy made there breaks Board"
+}

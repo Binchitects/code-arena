@@ -1,0 +1,14 @@
+{
+  "id": "fault-python-versions-2",
+  "kind": "fault",
+  "lang": "python",
+  "instruction": "The tests in test_versions.py fail: there is one fault in versions.py. Find it and fix it. Do not change the tests.",
+  "check": "python3 -B -m unittest -v",
+  "keep": [
+    "test_versions.py"
+  ],
+  "note": "python/versions:18:38:==>!=",
+  "tests": true,
+  "timeout_s": 600,
+  "max_turns": 30
+}

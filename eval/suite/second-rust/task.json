@@ -1,0 +1,14 @@
+{
+  "id": "second-rust",
+  "kind": "second",
+  "lang": "rust",
+  "instruction": "An invoice must round half a cent up: tax_of(250, 5) is 13 cents. A discount still rounds down, so that nobody is given more than was promised. The tests in tests/money.rs say so; do not change them.",
+  "check": "cargo test --offline",
+  "keep": [
+    "tests/money.rs"
+  ],
+  "note": "percent() is shared: rounding there breaks the discount",
+  "tests": true,
+  "timeout_s": 600,
+  "max_turns": 30
+}

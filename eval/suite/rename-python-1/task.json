@@ -1,0 +1,15 @@
+{
+  "id": "rename-python-1",
+  "kind": "rename",
+  "lang": "python",
+  "instruction": "Rename find_words to notes_with wherever it is used in this folder, comments included. index.py has something of its own by the name find_words: that one keeps its name. The tests already use the new name: do not change them.",
+  "check": "python3 -B -m unittest -v && ! grep -nw find_words report.py seed.py store.py",
+  "keep": [
+    "test_index.py",
+    "test_store.py"
+  ],
+  "note": "find_words>notes_with",
+  "tests": true,
+  "timeout_s": 600,
+  "max_turns": 30
+}

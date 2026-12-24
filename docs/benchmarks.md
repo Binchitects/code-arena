@@ -29,6 +29,29 @@ results table says so, and none will carry a number until a run's raw files can 
 - **Tokens and cost** come from the provider's usage fields, as `code-arena stats` stores them. Cost is claimed only
   with a price list given to the runner (`--prices`); without one the cell says "not claimed".
 
+## Comparing two arms
+
+`eval/run.py --suite --compare A B` (two binaries), or `--binary X --set-a KEY=VALUE --set-b KEY=VALUE` (one binary, two
+sets of settings), has every task done by both, in the same order, turn about.
+
+- **The tasks** are the 48 of `eval/suite`: one mechanical fault in a small Rust, Python, TypeScript or Go file (36),
+  renames over several files (8), and changes whose short way breaks another test (4). A seeded program makes them from
+  code written for this repo, so another seed gives tasks that nobody has seen. Each check was seen to fail before the
+  known fix and to pass with it.
+- **The pair is the unit.** A task's runs count once, as its share of passes, since they are not independent. The report
+  has the difference in pass rate with a 95% interval for paired shares, and which tasks went only one way.
+- **It says when it cannot decide**: with fewer than 20 tasks, and whenever the interval holds zero, the verdict is "too
+  small to decide", with the difference that would have shown. That is not a finding that the two are equal.
+- Also for each arm: failed edits by kind, tests that passed before the run and do not after, tokens and time.
+- **The tests are put back** as they were before the check runs, so a run gains nothing by changing them. The check runs
+  in a container with no network.
+- `--windows 16384,32768,full` repeats the comparison at each window. Looking at several windows is looking several times:
+  one interval of three that leaves zero out is weak evidence.
+
+These tasks are small and mechanical. A difference on them is a difference on such tasks.
+
+Two comparisons are prepared and **have not been run**; the commands are in [`eval/README.md`](../eval/README.md).
+
 ## Pinned model, version, settings
 
 | Item | Value |
@@ -86,6 +109,7 @@ trajectories beside it, the model, the version and the command that made it.
 | Suite | Model | Runs | Pass rate | Median steps | Median tokens out | Median cost (USD) | Median time |
 |---|---|---|---|---|---|---|---|
 | eval/ (five small tasks) | not yet pinned | not yet measured | not yet measured | not yet measured | not yet measured | not yet measured | not yet measured |
+| eval/suite (48 coding tasks, two arms) | not yet pinned | not yet measured | not yet measured | not yet measured | not yet measured | not yet measured | not yet measured |
 | Terminal-style subset (30 tasks, 3 runs each) | not yet pinned | not yet measured | not yet measured | not yet measured | not yet measured | not yet measured | not yet measured |
 | Exercism-style polyglot (first try, final) | not yet pinned | not yet measured | not yet measured | not yet measured | not yet measured | not yet measured | not yet measured |
 | Public board entry via an external-agent adapter | not yet pinned | not yet measured | not yet measured | not yet measured | not yet measured | not yet measured | not yet measured |

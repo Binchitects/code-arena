@@ -1,0 +1,15 @@
+{
+  "id": "rename-python-2",
+  "kind": "rename",
+  "lang": "python",
+  "instruction": "Rename put_note to save_note wherever it is used in this folder, comments included. index.py has something of its own by the name put_note: that one keeps its name. The tests already use the new name: do not change them.",
+  "check": "python3 -B -m unittest -v && ! grep -nw put_note report.py seed.py store.py",
+  "keep": [
+    "test_index.py",
+    "test_store.py"
+  ],
+  "note": "put_note>save_note",
+  "tests": true,
+  "timeout_s": 600,
+  "max_turns": 30
+}

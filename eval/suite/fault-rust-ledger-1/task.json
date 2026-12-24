@@ -1,0 +1,14 @@
+{
+  "id": "fault-rust-ledger-1",
+  "kind": "fault",
+  "lang": "rust",
+  "instruction": "The tests in tests/ledger.rs fail: there is one fault in src/ledger.rs. Find it and fix it. Do not change the tests.",
+  "check": "cargo test --offline",
+  "keep": [
+    "tests/ledger.rs"
+  ],
+  "note": "rust/ledger:19:51:0>1",
+  "tests": true,
+  "timeout_s": 600,
+  "max_turns": 30
+}

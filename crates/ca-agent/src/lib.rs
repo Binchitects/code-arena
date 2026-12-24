@@ -3,6 +3,7 @@
 
 pub mod apps;
 pub mod ask_person;
+pub mod best;
 pub mod builtin_skills;
 pub mod changelog;
 pub mod code_mode;

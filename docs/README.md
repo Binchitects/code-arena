@@ -20,6 +20,9 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [undo.md](undo.md) | `/rewind`, `/plan undo` and **Agent changes**: what goes back, after a restart too, and what does not |
 | [reliability.md](reliability.md) | What survives a power cut, a kill, a full disk or an outage, backup and restore, and what does not |
 | [worktrees.md](worktrees.md) | Sub-agents that change files at the same time, each in a git worktree of its own: asking for it, how the changes come back, what is kept |
+| [best.md](best.md) | `/best N TASK`: a task tried two to four times, each in a git worktree; you pick one or none |
+| [upgrades.md](upgrades.md) | `/upgrade`: which dependencies are out of date or have an advisory, where the code uses them, and upgrading them one at a time with the check after each |
+| [test-strength.md](test-strength.md) | `/test-strength`: whether the tests would notice if the change were wrong |
 | [chat-commands.md](chat-commands.md) | `/compact WORDS`, `/review` and the review after a turn, `/resolve` for merge conflicts, exporting a session as Markdown or HTML, `/share`, and rules by path |
 | [catalogue.md](catalogue.md) | Plugins and skills from a git repository or a folder: adding one, reading what an entry holds, installing and updating it |
 | [notices.md](notices.md) | Being told when a run waits for you, ends or fails: a push to your own server, a notice from the terminal's chat |

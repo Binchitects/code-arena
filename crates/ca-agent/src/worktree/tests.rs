@@ -278,6 +278,25 @@ fn an_ignored_file_comes_back_only_when_its_tools_wrote_it() {
     assert_eq!((c.has("built/by a command"), c.has("built/named").as_deref()), (None, Some("y\n")));
 }
 
+/// One that git ignores, made part of what it began with, is marked, taken back and put back as any other.
+#[test]
+fn an_ignored_file_it_is_given_is_as_any_other_of_it() {
+    let c = Case::new();
+    write(&c.root.join("built/lock"), "1\n");
+    let mut t = c.tree();
+    let at = t.top().join("built/lock");
+    assert!(!at.exists());
+    t.also(&c.root, &["built/lock"]).expect("given");
+    assert!(t.changed(None).expect("changed").is_empty());
+    let mark = t.mark().expect("mark");
+    write(&at, "2\n");
+    t.back_to(&mark).expect("back");
+    assert_eq!(std::fs::read_to_string(&at).expect("read"), "1\n");
+    write(&at, "3\n");
+    assert_eq!(c.put_back(t).files, [PathBuf::from("built/lock")]);
+    assert_eq!(c.has("built/lock").as_deref(), Some("3\n"));
+}
+
 #[test]
 fn what_it_committed_is_put_back_not_committed_and_said() {
     let c = Case::new();

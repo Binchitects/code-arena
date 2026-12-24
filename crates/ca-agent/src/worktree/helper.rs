@@ -24,9 +24,10 @@ static PLACES: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::n
 
 /// A sub-agent's worktree, with its place among those at once.
 pub struct Own {
-    tree: Tree,
-    root: PathBuf,
-    _place: OwnedSemaphorePermit,
+    pub(super) tree: Tree,
+    pub(super) root: PathBuf,
+    /// Its place among those at work.
+    pub(super) place: Option<OwnedSemaphorePermit>,
 }
 
 /// What came of a worktree at its sub-agent's end.
@@ -47,10 +48,27 @@ pub fn place(ctx: &Context) -> PathBuf {
 /// A worktree of the crew's folder for `what`, or why there is none. It waits for the folder, so that it does not start
 /// from another's half-made change.
 pub async fn begin(crew: &Crew, what: &str, stop: &Arc<Stop>) -> Result<Own, String> {
+    begin_like(crew, what, None, stop).await
+}
+
+/// The same, beginning with what another began with where that is given.
+pub(super) async fn begin_like(
+    crew: &Crew,
+    what: &str,
+    like: Option<super::Start>,
+    stop: &Arc<Stop>,
+) -> Result<Own, String> {
     let ended = || "this run is ending".to_string();
-    let place_held = PLACES.clone().acquire_owned().await.map_err(|_| ended())?;
     let root = crew.ctx.workspace.root().to_path_buf();
-    let alone = folder_lock(root.clone()).lock_owned().await;
+    let turn = async {
+        let place = PLACES.clone().acquire_owned().await.map_err(|_| ended())?;
+        Ok::<_, String>((place, folder_lock(root.clone()).lock_owned().await))
+    };
+    let (place_held, alone) = tokio::select! {
+        held = turn => held?,
+        // The person need not wait for others to end to be rid of it.
+        () = async { while !stop.asked() { tokio::time::sleep(std::time::Duration::from_millis(100)).await } } => return Err("it was stopped".into()),
+    };
     let (under, what, say, stop) = (place(&crew.ctx), what.to_string(), crew.say.clone(), stop.clone());
     let made = tokio::task::spawn_blocking(move || {
         // Held until the copy is done, also when the turn is dropped meanwhile.
@@ -58,11 +76,11 @@ pub async fn begin(crew: &Crew, what: &str, stop: &Arc<Stop>) -> Result<Own, Str
         for said in left::sweep(&under, &root) {
             say(said);
         }
-        let tree = Tree::make(&root, &under, &what, &Limits::default(), say, &|| stop.asked())?;
+        let tree = Tree::make_like(&root, &under, &what, &Limits::default(), say, &|| stop.asked(), like.as_ref())?;
         Ok::<_, String>((tree, root))
     });
     let (tree, root) = made.await.map_err(|_| ended())??;
-    Ok(Own { tree, root, _place: place_held })
+    Ok(Own { tree, root, place: Some(place_held) })
 }
 
 /// What a crash left of the folder's worktrees, looked at as a turn that was cut off is gone on with: those with nothing
@@ -211,8 +229,18 @@ impl Own {
         Ok(())
     }
 
-    /// What was changed put back into the folder, under its lock.
+    /// What was changed put back into the folder, under its lock, and what the model is told of it.
     pub async fn put_back(self, crew: &Crew, owner: &Owner, stop: &Stop) -> Ended {
+        let root = self.root.clone();
+        match self.back(crew, owner, stop).await {
+            Back::Nothing => nothing(),
+            Back::Done(put) => done(&put, &root),
+            Back::Kept { why, said } => not_back(&why, &said),
+        }
+    }
+
+    /// What was changed put back into the folder, under its lock.
+    pub(super) async fn back(self, crew: &Crew, owner: &Owner, stop: &Stop) -> Back {
         let alone = tokio::select! {
             // A stop asked for already holds, though the folder is free too.
             biased;
@@ -224,33 +252,36 @@ impl Own {
             return self.not_put_back("the mode changed to plan while it worked").await;
         }
         let (checkpoints, owner) = (crew.ctx.checkpoints.clone(), owner.clone());
-        let Own { tree, root, _place } = self;
+        let Own { tree, place: _place, .. } = self;
         let top = tree.top().to_path_buf();
         let back = tokio::task::spawn_blocking(move || {
             // Held until every file is written, also when the turn is dropped meanwhile.
             let _alone = alone;
             tree.put_back(&checkpoints, &owner)
         });
-        match back.await {
-            Ok(Back::Nothing) => nothing(),
-            Ok(Back::Done(put)) => done(&put, &root),
-            Ok(Back::Kept { why, said }) => not_back(&why, &said),
-            Err(_) => not_back(&["the run is ending".into()], &format!("Its worktree is {}.", top.display())),
-        }
+        back.await.unwrap_or_else(|_| Back::Kept {
+            why: vec!["the run is ending".into()],
+            said: format!("Its worktree is {}.", top.display()),
+        })
     }
 
     /// Its change may not go into the folder: one that changed nothing is done all the same.
-    async fn not_put_back(self, why: &'static str) -> Ended {
+    async fn not_put_back(self, why: &'static str) -> Back {
         match self.leave(why).await {
-            Some(said) => not_back(&[why.to_string()], &said),
-            None => nothing(),
+            Some(said) => Back::Kept { why: vec![why.to_string()], said },
+            None => Back::Nothing,
         }
     }
 
     /// For a sub-agent that did not finish: its worktree goes when nothing was changed in it, else what is said of it.
     pub async fn leave(self, why: &'static str) -> Option<String> {
-        let Own { tree, _place, .. } = self;
+        let Own { tree, place: _place, .. } = self;
         tokio::task::spawn_blocking(move || tree.leave(why)).await.ok().flatten()
+    }
+
+    /// Taken away with whatever was changed in it. It waits for the disk.
+    pub(super) fn discard(self) {
+        self.tree.discard();
     }
 
     /// Its paths in a report as the folder's, since the worktree is gone.
@@ -262,6 +293,11 @@ impl Own {
 /// `text`'s paths in a worktree at `top` that was put back, as those of the folder.
 pub fn as_the_folders(text: &str, top: &Path, root: &Path) -> String {
     moved_all(text, top, &crate::code_mode::plain(root.to_path_buf()))
+}
+
+/// The other way round.
+pub(super) fn as_the_worktrees(text: &str, root: &Path, top: &Path) -> String {
+    moved_all(text, &crate::code_mode::plain(root.to_path_buf()), top)
 }
 
 fn moved_path(p: &Path, root: &Path, top: &Path) -> PathBuf {

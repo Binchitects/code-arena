@@ -795,6 +795,7 @@ fn not_here(line: &str, session: &str) -> String {
                         tests do not run."
                 .into()
         }
+        "/best" | "/upgrade" | "/test-strength" => crate::aside::elsewhere(name).unwrap_or_default().into(),
         "/mode" => "The mode is changed with the editor's own choice of modes, also while a turn runs.".into(),
         _ if crate::ide_chat::builtins::BUILTINS.iter().any(|c| c.name == name) => format!(
             "{name} is a command of the terminal's own, and is not in the editor. Run code-arena chat in this folder \
@@ -865,6 +866,9 @@ mod tests {
             ("/pr main draft", "Nothing was done"),
             ("/review main", "review.afterTurn"),
             ("/docs check", "code-arena docs --changed"),
+            ("/best 3 fix it", "Nothing was started"),
+            ("/upgrade serde", "code-arena upgrade"),
+            ("/test-strength", "code-arena test-strength"),
             ("/mcp login tickets", "code-arena mcp login tickets signs in"),
             ("/mcp", "code-arena mcp login NAME signs in"),
             ("/goal make it work", "/goal is a command of the terminal's own"),

@@ -18,6 +18,7 @@ use std::sync::Arc;
 use ca_tools::checkpoints::Checkpoints;
 use serde::{Deserialize, Serialize};
 
+pub mod apart;
 mod files;
 mod git;
 pub(crate) mod helper;
@@ -111,7 +112,30 @@ pub struct Tree {
     alive: Option<std::fs::File>,
     /// Told where it is, when it is kept with nobody left to report it.
     say: Say,
+    /// One of several tries: dropped before it ended, it is removed with what was changed in it.
+    pub(crate) passing: bool,
     ended: bool,
+}
+
+/// What a worktree began with, so that another may begin with the same though the folder changed since.
+#[derive(Clone)]
+pub struct Start {
+    head: String,
+    base: Files,
+    git_dir: PathBuf,
+    objects: PathBuf,
+}
+
+/// What a worktree held at a moment.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Mark(Files);
+
+/// A file as a worktree began with it and as it is in it: its bytes, or where a link leads; none where it is not there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changed {
+    pub path: PathBuf,
+    pub before: Option<Vec<u8>>,
+    pub after: Option<Vec<u8>>,
 }
 
 /// Why a folder gets no worktree, as it is said after "No worktree: ".
@@ -226,8 +250,24 @@ impl Tree {
         say: Say,
         stop: &dyn Fn() -> bool,
     ) -> Result<Tree, No> {
+        Tree::make_like(root, under, what, limits, say, stop, None)
+    }
+
+    /// The same, beginning with what `like` began with where that is given.
+    pub fn make_like(
+        root: &Path,
+        under: &Path,
+        what: &str,
+        limits: &Limits,
+        say: Say,
+        stop: &dyn Fn() -> bool,
+        like: Option<&Start>,
+    ) -> Result<Tree, No> {
         let repo = repository(root)?;
         let mut files = listed(root)?;
+        if let Some(like) = like {
+            files.extend(like.base.keys().cloned());
+        }
         // Kept inside the folder itself (a portable copy's home there), the other worktrees are not the folder's files.
         let within = std::fs::canonicalize(under).ok().and_then(|u| Some(u.strip_prefix(root).ok()?.to_path_buf()));
         if let Some(within) = within {
@@ -259,14 +299,15 @@ impl Tree {
         let mut t = Tree {
             own,
             info,
-            head: repo.head,
+            head: like.map_or(repo.head, |l| l.head.clone()),
             base: Files::new(),
             wrote: Arc::default(),
             alive: None,
             say,
+            passing: false,
             ended: false,
         };
-        match t.fill(root, &files, &repo.objects, stop) {
+        match t.fill(root, &files, &repo.objects, like, stop) {
             Ok(()) => Ok(t),
             Err(why) => {
                 t.remove();
@@ -280,6 +321,7 @@ impl Tree {
         root: &Path,
         files: &BTreeSet<PathBuf>,
         objects: &Path,
+        like: Option<&Start>,
         stop: &dyn Fn() -> bool,
     ) -> Result<(), No> {
         let io = |e: std::io::Error| format!("its folder could not be written: {e}");
@@ -312,6 +354,13 @@ impl Tree {
         held.push(b'\n');
         std::fs::write(kept.join("info").join("alternates"), held).map_err(io)?;
         self.base = entries(&tree, &self.info.git_dir, Some(&kept), files.iter())?;
+        if let Some(like) = like {
+            self.write_from(&self.base, &like.base, &like.git_dir, &like.objects)?;
+            self.base = entries(&tree, &self.info.git_dir, Some(&kept), files.iter())?;
+            if self.base != like.base {
+                return Err("the folder changed since the first one was made, and what it held then is not kept".into());
+            }
+        }
         self.info.base = Some(self.base.clone());
         self.info.made = true;
         self.info.write(&self.own)
@@ -320,6 +369,108 @@ impl Tree {
     /// The worktree's top folder.
     pub fn top(&self) -> &Path {
         &self.info.tree
+    }
+
+    /// Every file of the worktree made to hold what `wanted` says, from the blobs kept in `objects`; `now` is what
+    /// it holds.
+    fn write_from(&self, now: &Files, wanted: &Files, git_dir: &Path, objects: &Path) -> Result<(), String> {
+        let tree = &self.info.tree;
+        let differs: Vec<(&PathBuf, &Entry)> = wanted.iter().filter(|(p, e)| now.get(*p) != Some(e)).collect();
+        for p in now.keys().filter(|p| wanted.get(*p) != now.get(*p)) {
+            std::fs::remove_file(tree.join(p)).map_err(|e| format!("{}: {e}", git::shown(p)))?;
+            files::clear_empty(tree, p);
+        }
+        // A few at a time: they are held in memory.
+        for some in differs.chunks(64) {
+            let ids: Vec<&str> = some
+                .iter()
+                .filter_map(|(_, e)| match e {
+                    Entry::File { id, .. } => Some(id.as_str()),
+                    Entry::Link(_) => None,
+                })
+                .collect();
+            let mut blobs = git::blobs(git_dir, objects, &ids)?.into_iter();
+            for (p, e) in some {
+                let at = tree.join(p);
+                let wrote = at.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| match e {
+                    Entry::Link(to) => files::link(to, &at),
+                    Entry::File { exec, .. } => std::fs::write(&at, blobs.next().unwrap_or_default())
+                        .and_then(|()| files::set_executable(&at, *exec)),
+                });
+                wrote.map_err(|e| format!("{}: {e}", git::shown(p)))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Files of the folder at `root` that git ignores, by name, made part of what it began with.
+    pub fn also(&mut self, root: &Path, names: &[&str]) -> Result<(), String> {
+        let new: Vec<PathBuf> =
+            names.iter().map(PathBuf::from).filter(|n| files::look(&self.info.tree, n) == Found::Nothing).collect();
+        for n in &new {
+            files::copy(root, &self.info.tree, n).map_err(|e| format!("{}: {e}", git::shown(n)))?;
+        }
+        self.base.extend(entries(&self.info.tree, &self.info.git_dir, Some(&self.own.join(OBJECTS)), new.iter())?);
+        self.info.base = Some(self.base.clone());
+        self.info.write(&self.own)
+    }
+
+    /// What it began with.
+    pub fn start(&self) -> Start {
+        Start {
+            head: self.head.clone(),
+            base: self.base.clone(),
+            git_dir: self.info.git_dir.clone(),
+            objects: self.own.join(OBJECTS),
+        }
+    }
+
+    /// The commit it began at.
+    pub fn head(&self) -> &str {
+        &self.head
+    }
+
+    /// What it holds now, kept so that [`Tree::back_to`] can bring it back.
+    pub fn mark(&self) -> Result<Mark, String> {
+        let mut now = self.base.clone();
+        for (path, _, is) in self.changes()?.files {
+            match is {
+                Some(e) => now.insert(path, e),
+                None => now.remove(&path),
+            };
+        }
+        let new: Vec<PathBuf> =
+            now.iter().filter(|(p, e)| self.base.get(*p) != Some(e)).map(|(p, _)| p.clone()).collect();
+        // Hashed again with their bytes kept beside the worktree.
+        now.extend(entries(&self.info.tree, &self.info.git_dir, Some(&self.own.join(OBJECTS)), new.iter())?);
+        Ok(Mark(now))
+    }
+
+    /// Everything changed since `mark` taken back.
+    pub fn back_to(&self, mark: &Mark) -> Result<(), String> {
+        let now = self.mark()?;
+        self.write_from(&now.0, &mark.0, &self.info.git_dir, &self.own.join(OBJECTS))
+    }
+
+    /// What was changed in it since the start, or since `mark`, with both sides' bytes.
+    pub fn changed(&self, since: Option<&Mark>) -> Result<Vec<Changed>, String> {
+        let was = since.map_or(&self.base, |m| &m.0);
+        let now = self.mark()?.0;
+        let paths: BTreeSet<&PathBuf> = was.keys().chain(now.keys()).filter(|p| was.get(*p) != now.get(*p)).collect();
+        let bytes = |all: &Files, p: &PathBuf| match all.get(p) {
+            None => Ok(None),
+            Some(Entry::Link(to)) => Ok(Some(git::name_of(to))),
+            Some(Entry::File { id, .. }) => {
+                git::blobs(&self.info.git_dir, &self.own.join(OBJECTS), &[id]).map(|mut b| b.pop())
+            }
+        };
+        let side = |p: &PathBuf| Ok(Changed { path: p.clone(), before: bytes(was, p)?, after: bytes(&now, p)? });
+        paths.into_iter().map(side).collect()
+    }
+
+    /// Taken away with whatever was changed in it.
+    pub fn discard(mut self) {
+        self.remove();
     }
 
     /// The paths its tools wrote that are in it, below its top.
@@ -352,6 +503,10 @@ impl Tree {
     }
 
     fn left(&mut self, why: &str) -> Option<String> {
+        if self.passing {
+            self.remove();
+            return None;
+        }
         match self.changes() {
             Ok(c) if c.is_empty() => {
                 self.remove();
@@ -394,6 +549,7 @@ impl Drop for Tree {
             wrote: self.wrote.clone(),
             alive: self.alive.take(),
             say: self.say.clone(),
+            passing: self.passing,
             ended: false,
         };
         self.ended = true;

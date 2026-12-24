@@ -96,6 +96,7 @@ const ALLOWED: &[(&str, &str)] = &[
     // A test's own: it runs another as a process of its own, told where that one writes its usage log.
     ("ca-agent/tests/usage_labels.rs", "std::env::var_os(LOG)"),
     ("ca-cli/tests/first_request.rs", "std::env::var(\"PATH\")"),
+    ("ca-cli/tests/worktree_commands.rs", "std::env::var_os(\"PATH\")"),
     ("ca-cli/tests/first_request.rs", "std::env::var(\"FIRST_REQUEST_OUT\")"),
 ];
 
