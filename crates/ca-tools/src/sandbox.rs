@@ -514,12 +514,23 @@ pub fn never_ran(args: &[String], code: Option<i32>, said: &str) -> bool {
     lines.all(|l| l.starts_with("bwrap: ") && gone.iter().any(|c| l.contains(&format!(" {c}: "))))
 }
 
-/// What `made` starts (a program and arguments of [`Sandbox::wrap`]'s) run to its end, once more where it [`never_ran`].
+/// How often a command is started at most where each start before [`never_ran`]: where sockets come and go (a build or
+/// a test suite beside it), the next start can meet the same. Nothing of it ran before, so no start is one too many.
+pub const STARTS: usize = 4;
+
+/// What `made` starts (a program and arguments of [`Sandbox::wrap`]'s) run to its end, again where it [`never_ran`]
+/// ([`STARTS`] times at most).
 pub fn output_of(made: impl Fn() -> std::process::Command) -> std::io::Result<std::process::Output> {
-    let mut start = made();
-    let out = start.output()?;
-    let args: Vec<String> = start.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-    if never_ran(&args, out.status.code(), &String::from_utf8_lossy(&out.stderr)) { made().output() } else { Ok(out) }
+    let mut left = STARTS;
+    loop {
+        let mut start = made();
+        let out = start.output()?;
+        left -= 1;
+        let args: Vec<String> = start.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        if left == 0 || !never_ran(&args, out.status.code(), &String::from_utf8_lossy(&out.stderr)) {
+            return Ok(out);
+        }
+    }
 }
 
 /// Whether a program runs with its owner's rights, whoever starts it.
@@ -1505,7 +1516,8 @@ mod tests {
             made
         };
         let o = crate::shell::as_commands_run(made, "sh", "look", ctx.shell_timeout, &ctx).await;
-        assert_eq!((o.text.as_str(), starts.get()), ("Exit code 0\nran", 2));
+        // Another test's socket may go under it too: then it is started once more than twice.
+        assert!(o.text == "Exit code 0\nran" && (2..=STARTS).contains(&starts.get()), "{} {}", o.text, starts.get());
     }
 
     /// What is hidden but was not there when the sandbox was made, behind a link that begins at the root
@@ -1523,7 +1535,8 @@ mod tests {
         let kind = find().unwrap_or(Kind::Bubblewrap("/usr/bin/bwrap".into()));
         let s = Sandbox::new(kind, true, &[], &[], None, std::slice::from_ref(&late), None);
         assert!(s.hidden.contains(&late), "not there yet, so as it was named: {:?}", s.hidden);
-        let _listen = std::os::unix::net::UnixListener::bind(base.join("real/late.sock")).expect("bound");
+        // A file stands for the socket: a real one would be found by the other tests' sandboxes, and go under them.
+        std::fs::write(base.join("real/late.sock"), "").expect("written");
         let look = "[ -c real/late.sock ] && echo covered".to_string();
         let (_, a) = s.wrap("sh", &["-c".into(), look.clone()], &base);
         let real = base.join("real/late.sock").display().to_string();

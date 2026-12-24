@@ -961,8 +961,8 @@ impl Runner<'_> {
                 None => (program, plan.args.clone()),
             }
         };
-        // Once more where its sandbox could not be made for a socket that went just then.
-        let ran = self.start(made(), plan, text).or_else(|| self.start(made(), plan, text));
+        // Again where its sandbox could not be made for a socket that went just then.
+        let ran = (0..crate::sandbox::STARTS).find_map(|_| self.start(made(), plan, text));
         ran.unwrap_or_else(|| {
             Err(Failure::new("failed", format!("{} could not be started: its sandbox could not be made.", plan.name)))
         })

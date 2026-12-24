@@ -209,7 +209,7 @@ impl RunShell {
 
 /// What `made` gives (a program and its arguments, as [`Context::command`] makes them) run to its end as [`finish`] does.
 /// Where its sandbox could not be made for a socket that went just then, the command never ran: it is made ready and
-/// started once more.
+/// started again ([`STARTS`](crate::sandbox::STARTS) times at most).
 pub(crate) async fn as_commands_run(
     made: impl Fn() -> (String, Vec<String>),
     shell: &str,
@@ -223,11 +223,14 @@ pub(crate) async fn as_commands_run(
         cmd.args(&args);
         (cmd, args)
     };
-    let (cmd, args) = start();
-    match to_its_end(cmd, &args, shell, command, limit, ctx, None).await {
-        Some(o) => o,
-        None => finish(start().0, shell, command, limit, ctx, None).await,
+    for _ in 1..crate::sandbox::STARTS {
+        let (cmd, args) = start();
+        if let Some(o) = to_its_end(cmd, &args, shell, command, limit, ctx, None).await {
+            return o;
+        }
     }
+    // The last start: what it says is what is told.
+    finish(start().0, shell, command, limit, ctx, None).await
 }
 
 /// A command made ready to run (its program and arguments), run to its end or its time limit in the working
@@ -597,10 +600,31 @@ mod tests {
             }
             assert_eq!(starts(d.path()), 2, "{args}");
         }
+        // Where sockets go at one start after the other it is started again, and not without end: what the last
+        // start says is told then, and the command never ran.
+        use crate::sandbox::{STARTS, fake::sandbox_that_fails};
+        for (times, right) in [(STARTS - 1, "Exit code 0\nran"), (STARTS, "Exit code 1\nbwrap: Can't create file at ")]
+        {
+            for args in [json!({"command": "echo ran"}), json!({"command": "echo ran", "no_time_limit": true})] {
+                let d = tempfile::tempdir().expect("temp");
+                ctx.sandbox = Some(Arc::new(sandbox_that_fails(d.path(), times)));
+                let mut ended = ctx.jobs.as_ref().expect("jobs").listen();
+                let o = RunShell.run(args.clone(), &ctx).await;
+                let said = if args["no_time_limit"] == true {
+                    let e = tokio::time::timeout(Duration::from_secs(60), ended.recv()).await.expect("in time");
+                    let e = e.expect("told");
+                    format!("Exit code {}\n{}", e.exit.unwrap_or(-1), e.tail.trim_end())
+                } else {
+                    o.text
+                };
+                assert!(said.starts_with(right), "{times} {args}: {said}");
+                assert_eq!(starts(d.path()), STARTS, "{times} {args}");
+            }
+        }
         // One that ran and failed is not run again.
         let d = tempfile::tempdir().expect("temp");
         ctx.sandbox = Some(Arc::new(sandbox_that_fails_once(d.path())));
-        std::fs::remove_file(d.path().join("gone.sock")).expect("gone before");
+        std::fs::remove_file(d.path().join("gone0.sock")).expect("gone before");
         let o = RunShell.run(json!({"command": "echo 'bwrap: no' >&2; exit 1"}), &ctx).await;
         assert!(o.text.starts_with("Exit code 1"), "{}", o.text);
         assert_eq!(starts(d.path()), 1);

@@ -196,9 +196,9 @@ impl Jobs {
         self.start_made(command, move || made.clone(), cwd, hidden, background, owner)
     }
 
-    /// [`Jobs::start`] of what `made` gives, a program and its arguments: asked once more, and that started in the job's
+    /// [`Jobs::start`] of what `made` gives, a program and its arguments: asked again, and that started in the job's
     /// place, where its sandbox could not be made for a socket that went just then
-    /// ([`never_ran`](crate::sandbox::never_ran)).
+    /// ([`never_ran`](crate::sandbox::never_ran); [`STARTS`](crate::sandbox::STARTS) times at most).
     pub fn start_made(
         &self,
         command: &str,
@@ -236,7 +236,7 @@ impl Jobs {
             crate::ordinary(cmd.as_std_mut());
             cmd.spawn().map(|child| (child, args))
         };
-        let (mut child, args) = begin()?;
+        let (mut child, mut args) = begin()?;
         let id = self.jobs.lock().map(|j| j.len() as u32 + 1).unwrap_or(1);
         let info = Arc::new(Mutex::new(JobInfo {
             id,
@@ -265,11 +265,15 @@ impl Jobs {
             let mut exit = ended(child, readers).await;
             // Not before it is listed, or it would be kept as running after it ended.
             let _ = listed_rx.await;
-            if !s2.load(std::sync::atomic::Ordering::SeqCst)
+            // Started again where it never ran, and not without end.
+            let mut left = crate::sandbox::STARTS - 1;
+            while left > 0
+                && !s2.load(std::sync::atomic::Ordering::SeqCst)
                 && exit == Some(1)
                 && crate::sandbox::never_ran(&args, exit, &tail_of(&o2, KEPT))
-                && let Ok((mut child, _)) = begin()
+                && let Ok((mut child, again)) = begin()
             {
+                (left, args) = (left - 1, again);
                 if let Ok(mut o) = o2.lock() {
                     o.clear();
                 }
