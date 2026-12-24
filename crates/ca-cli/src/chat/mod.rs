@@ -727,6 +727,11 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             ui.say(&said);
             continue;
         }
+        // The whole test suite: the keys are read beside it, so that it can be stopped.
+        if !carry_on && crate::coverage_cli::is_ours(trimmed, &p.sources) {
+            crate::coverage_cli::in_terminal(&app.paths.data, &p.agent.ctx, trimmed, ui, &mut keys).await;
+            continue;
+        }
         // A sign-in waits for the person: the keys are read beside it.
         if !carry_on && crate::mcp_auth::command::in_terminal(&p.servers, trimmed, ui, &mut keys).await {
             continue;
@@ -2019,9 +2024,6 @@ pub(crate) async fn command(
             let (rest, ix) = (rest.to_string(), p.agent.ctx.index.clone());
             let said = tokio::task::spawn_blocking(move || crate::index_cli::command(&rest, ix.as_ref())).await;
             ui.say(&said.unwrap_or_default());
-        }
-        "/coverage" => {
-            ui.say(&crate::coverage_cli::in_chat(app, &p.agent.ctx, rest).await);
         }
         "/permissions" => {
             let (cmd, rule) = rest.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())).unwrap_or((rest, ""));

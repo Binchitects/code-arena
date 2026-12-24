@@ -167,6 +167,7 @@ async fn run_one(id: &str, ctx: &Context) -> Done {
         });
         let files = files.unwrap_or_default();
         let (file, name) = affected::find(root, &files, &asked)?;
+        sayable(&file)?;
         sayable(&name)?;
         let line = affected::list(root, &files).into_iter().find(|t| t.file == file && t.name == name).map(|t| t.line);
         let command = affected::command_of(root, &from_of(&at), &file, &name).ok_or_else(|| {

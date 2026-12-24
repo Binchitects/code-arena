@@ -14,7 +14,9 @@ ended with exit code 0 and that code was its own:
 |---|---|
 | `cargo test`, `cd web && npm test`, `CI=1 pytest -q 2>&1` | passed or failed |
 | `cargo test \| tail`, `cargo test; echo done`, `cargo test \|\| true` | not known: the code is another command's |
-| `set -o pipefail; cargo test \| tail` | passed or failed |
+| `set -o pipefail; cargo test \| tail`, `cargo test \|\| exit 1` | passed or failed |
+| `if cargo test; then …`, a loop of checks | not known |
+| `pytest --collect-only`, `cargo test -- --list`, a run that found no test (unless it built the code) | no check |
 | a command left running in the background | not passed, until `command_output` says it ended with 0 |
 | `ls`, `git status`, `cat test.py` | no check |
 
@@ -54,14 +56,16 @@ missing you are told how to get it. `--report` reads a report you made (LCOV, Co
 most) and runs nothing. JaCoCo's own XML, which Maven and Gradle make, is not read.
 
 The exit code is 1 when a test failed or fewer than `--min` percent of the changed lines were run, 2 when nothing could be
-measured. In an editor over ACP, `/coverage` says what to run instead.
+measured. In the chat, Esc stops it in the terminal; in the window it runs beside the conversation, and what it found is said
+when it ends. A command or a skill of yours named `coverage` goes on being yours there. In an editor over ACP, `/coverage` says what to run instead.
 
 ## Flaky tests
 
 `code-arena flaky TEST [--runs 10]`, and the agent's tool `flaky_test`, run a test 2 to 50 times with the tests of its file,
 then up to three times alone when it failed: `failed 3 of 10; passes alone`, with each distinct message. A run takes five
 minutes at most and all of them ten. A flaky test is kept for the project in the data folder until as many runs pass, and
-`/pr watch` says when a failed check is one. A run is never repeated to turn it green.
+`/pr watch` says when a failed check is one. A run is never repeated to turn it green. A rule that refuses a command to
+`run_shell` refuses it here too, and nothing is run as root.
 
 ## Proof of a fix
 

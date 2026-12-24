@@ -82,7 +82,7 @@ fn in_json(m: &Measured) -> serde_json::Value {
 }
 
 /// `/coverage [REPORT]`: of what the session changed, or of the branch where it changed nothing.
-pub async fn in_chat(app: &App, ctx: &Context, rest: &str) -> String {
+async fn in_chat(data: &Path, ctx: &Context, rest: &str) -> String {
     let root = ctx.workspace.root().to_path_buf();
     let kept = ctx.checkpoints.clone();
     let at = root.clone();
@@ -103,12 +103,103 @@ pub async fn in_chat(app: &App, ctx: &Context, rest: &str) -> String {
         .collect();
     match of(ctx, changed, &report).await {
         Ok(m) => {
-            let _ = m.covered.keep(&app.paths.data, &root);
+            let _ = m.covered.keep(data, &root);
             let notes: String = m.notes.iter().map(|n| format!("{n}\n")).collect();
             format!("{notes}Changed in {whose}:\n{}", m.covered.text())
         }
         Err(e) => e,
     }
+}
+
+/// Whether a line is `/coverage` of the chat's own: a command or a skill of that name goes on being theirs.
+pub fn is_ours(line: &str, sources: &[ca_agent::library::Source]) -> bool {
+    line.split_whitespace().next() == Some("/coverage") && {
+        let lib = ca_agent::library::load(sources);
+        !lib.commands.iter().any(|c| c.name == "coverage") && !lib.skills.iter().any(|s| s.name == "coverage")
+    }
+}
+
+/// What follows `/coverage` in a line.
+fn rest_of(line: &str) -> &str {
+    line.trim().strip_prefix("/coverage").unwrap_or_default().trim()
+}
+
+/// Said as it begins: the whole suite may take its time.
+const BEGINS: &str = "Measuring what the tests run of the changed lines: this runs the whole suite.";
+
+/// `/coverage` in the terminal's conversation, beside the keys: Esc or Ctrl+C stops it and what it runs.
+pub async fn in_terminal(
+    data: &Path,
+    ctx: &Context,
+    line: &str,
+    ui: crate::ui::Ui,
+    keys: &mut tokio::sync::mpsc::UnboundedReceiver<crossterm::event::Event>,
+) {
+    let rest = rest_of(line);
+    if rest.is_empty() {
+        ui.say(&format!("{BEGINS} Esc stops it."));
+    }
+    ui.say(&until_stopped(in_chat(data, ctx, rest), keys).await);
+}
+
+async fn until_stopped(
+    work: impl Future<Output = String>,
+    keys: &mut tokio::sync::mpsc::UnboundedReceiver<crossterm::event::Event>,
+) -> String {
+    let mut work = std::pin::pin!(work);
+    loop {
+        tokio::select! {
+            said = &mut work => return said,
+            Some(ev) = keys.recv() => if stops(&ev) {
+                return "Stopped: nothing was measured.".into();
+            }
+        }
+    }
+}
+
+fn stops(ev: &crossterm::event::Event) -> bool {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+    let Event::Key(k) = ev else { return false };
+    k.kind != KeyEventKind::Release
+        && (k.code == KeyCode::Esc || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL)))
+}
+
+/// `/coverage` in the window, the page and the editor extension: apart from the session, which goes on meanwhile. What
+/// it found is said when it ends. One at a time.
+pub fn apart(data: PathBuf, ctx: Context, line: &str, say: impl Fn(&str) + Send + 'static) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RUNS: AtomicBool = AtomicBool::new(false);
+    /// Free again however the run ended.
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            RUNS.store(false, Ordering::SeqCst);
+        }
+    }
+    if RUNS.swap(true, Ordering::SeqCst) {
+        return say("Coverage is being measured already: what it finds is said here.");
+    }
+    let done = Done;
+    let rest = rest_of(line).to_string();
+    if rest.is_empty() {
+        say(&format!("{BEGINS} What it finds is said here."));
+    }
+    tokio::spawn(async move {
+        let said = in_chat(&data, &ctx, &rest).await;
+        drop(done);
+        say(&said);
+    });
+}
+
+/// `ctx` with `to` writable: the sandbox's commands have a `/tmp` of their own, where a report would be lost.
+fn writing(ctx: &Context, to: &Path) -> Context {
+    let mut ctx = ctx.clone();
+    if let Some(s) = &ctx.sandbox {
+        let mut s = (**s).clone();
+        s.writable.push(std::fs::canonicalize(to).unwrap_or_else(|_| to.to_path_buf()));
+        ctx.sandbox = Some(std::sync::Arc::new(s));
+    }
+    ctx
 }
 
 /// The coverage of `changed`: from the reports given, or else of the tests of each project changed, run now.
@@ -199,6 +290,7 @@ impl Drop for Reports {
 /// A project's tests run with its coverage tool: the report, and whether a test failed.
 async fn one(ctx: &Context, project: &Project) -> Result<(Report, bool), String> {
     let to = Reports::new().map_err(|e| e.to_string())?;
+    let ctx = &writing(ctx, &to.0);
     let how = measure(project, &to.0)?;
     let here = |c: &str| in_folder(&project.dir, &from_of(ctx), c);
     let get = |said: &str| format!("{said} To get the tool: {}. Nothing is installed for you. {GIVE_ONE}", how.get);
@@ -255,6 +347,54 @@ mod tests {
         // Nothing of the change is in the report: no share of it can be promised.
         let m = of(&ctx, vec![Changed::whole("b.py")], &["cov.info".into()]).await.unwrap_or_else(|e| panic!("{e}"));
         assert_eq!((exit(&m, None), exit(&m, Some(1))), (0, 2));
+    }
+
+    #[test]
+    fn a_report_can_be_written_from_the_sandbox() {
+        let (_d, mut ctx) = context(&[]);
+        assert!(writing(&ctx, Path::new("/x")).sandbox.is_none());
+        ctx.sandbox = Some(Arc::new(ca_tools::sandbox::Sandbox {
+            kind: ca_tools::sandbox::Kind::Bubblewrap("/usr/bin/bwrap".into()),
+            network: true,
+            hosts: None,
+            writable: vec![],
+            hidden: vec![],
+        }));
+        let to = Reports::new().expect("made");
+        let at = std::fs::canonicalize(&to.0).expect("real").display().to_string();
+        let (_, args) = writing(&ctx, &to.0).command("sh", &[]);
+        assert!(args.windows(3).any(|w| w[0] == "--bind" && w[1] == at && w[2] == at), "{args:?}");
+    }
+
+    #[tokio::test]
+    async fn esc_and_ctrl_c_stop_it_and_other_keys_do_not() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        let key = |c, m| Event::Key(KeyEvent::new(c, m));
+        for stop in [key(KeyCode::Esc, KeyModifiers::NONE), key(KeyCode::Char('c'), KeyModifiers::CONTROL)] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            tx.send(key(KeyCode::Char('c'), KeyModifiers::NONE)).expect("sent");
+            tx.send(stop).expect("sent");
+            assert!(until_stopped(std::future::pending(), &mut rx).await.starts_with("Stopped"));
+        }
+        let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        assert_eq!(until_stopped(async { "found".to_string() }, &mut rx).await, "found");
+    }
+
+    #[tokio::test]
+    async fn the_window_is_told_when_it_ends_and_goes_on_meanwhile() {
+        let (d, ctx) = context(&[("cov.info", "SF:a.py\nDA:1,0\n")]);
+        let p = ctx.workspace.root().join("a.py");
+        ctx.checkpoints.begin(1);
+        ctx.checkpoints.before_write(&p, &ca_tools::Owner::Session(Some(1)));
+        std::fs::write(&p, "1\n").expect("write");
+        ctx.checkpoints.wrote(&p);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let data = tempfile::tempdir().expect("temp");
+        apart(data.path().into(), ctx, "/coverage cov.info", move |s| tx.send(s.to_string()).expect("sent"));
+        assert!(rx.try_recv().is_err(), "it does not wait for it");
+        let said = rx.recv().await.expect("said");
+        assert!(said.starts_with("Changed in this session:\na.py: 1 not run"), "{said}");
+        drop(d);
     }
 
     #[tokio::test]
