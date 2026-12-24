@@ -135,11 +135,13 @@ What it does not cover:
 A deny rule keeps a mistake from happening; it does not hold back a program that means to get past it. The boundary is
 the sandbox (`tools.sandbox`): what a command cannot reach or write there, it cannot whatever its line says.
 
-A rule on a file (`read_file`, `edit_file`, `write_file`, `notebook_edit`) is about the file, not about how a call writes
-its path. A deny rule `edit_file(secrets/*)` refuses `secrets/key` also as `./secrets/key`, `a/../secrets/key`, by its
-whole path and through a link that leads there. An allow rule with a pattern does not pass a path that goes up again
-after a folder's name (`lab/../other`), unless it also matches the file that path is. A link inside an allowed folder
-is still followed. The other tools' rules are compared with the words of the call.
+A deny rule on a file (`read_file`, `edit_file`, `write_file`, `notebook_edit`) is about the file, not about how a call
+writes its path: `edit_file(secrets/*)` refuses `secrets/key` also as `./secrets/key`, `a/../secrets/key`, by its whole
+path and through a link that leads there. As the whole path is compared too, a pattern that begins with `*` can match the
+name of a folder above the project. An allow rule is compared with the path as the call wrote it, so `write_file(lab/*)`
+still asks about `./lab/x`; one with a pattern does not pass a path that goes up again after a folder's name
+(`lab/../other`), unless it also matches the file that path is. A link inside an allowed folder is still followed. The
+other tools' rules are compared with the words of the call.
 
 ## The hosts commands may reach
 
