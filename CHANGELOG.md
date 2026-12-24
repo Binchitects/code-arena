@@ -82,7 +82,6 @@ None of this has been measured with a live model yet, so no gain in results is c
   It was tested with a stand-in for a collector. docs/telemetry.md lists all that is sent.
 - `code-arena backup` takes the list of your catalogues with it. A restore on the same computer keeps note of the issues
   that started a run since the backup, so that none starts a second one.
-
 - **What counts as a check.** `ls`, a failing test, an exit code that is hidden (`cargo test | tail`) or a run that only
   lists tests no longer count. The model is sent back once for a check that was not run and once for one that failed, and
   you are told what still fails. The end of a turn names the tests a change reaches first, then the whole suite, for the
