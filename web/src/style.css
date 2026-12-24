@@ -527,6 +527,38 @@ button.link {
   overflow: auto;
 }
 
+/* Several changes scroll as one, so that the answers stay near. */
+.ask-args.many {
+  max-height: 420px;
+  overflow: auto;
+}
+
+.ask-args.many .diff-lines {
+  flex: none;
+  max-height: none;
+  overflow: visible;
+}
+
+/* A change of several files: a row each under its line, and a file's lines under its row. */
+.several-files {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 4px 16px;
+}
+
+.several-file {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.several-file .path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
 .diff-line {
   display: flex;
   min-width: 0;

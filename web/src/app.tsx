@@ -2,7 +2,7 @@
 // the questions the agent asks are cards in the thread. Coding mode (`coder.tsx`) has the same chat in its workbench.
 import { For, Match, Show, Suspense, Switch, createEffect, createMemo, createRoot, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import { produce } from "solid-js/store";
-import { type Command, aloneCalls, commandWords, commands, groups, lineOf, liveLine, pinned, stateOf, summary, turnCalls, turnHidden, turnSteps } from "./calls";
+import { type Command, type FileChange, type Several, aloneCalls, commandWords, commands, groups, lineOf, liveLine, noLines, pinned, severalWords, stateOf, summary, turnCalls, turnHidden, turnSteps } from "./calls";
 import { REASONS, footerLine, footerTip, rateRequest, runningWords } from "./answer";
 import { type Change, asks, choices, mark, more, moreLines, riskLine, said, shownArguments, waits } from "./ask";
 import { percentShown, planShown } from "./shown";
@@ -266,6 +266,54 @@ function Changes(props: { tool: Tool }) {
   );
 }
 
+/** What a change of several files did: folded to how many and its totals, a row for each file, and each file's lines when
+ * it is opened. None is taken back alone, which would break the rest. */
+function SeveralChanges(props: { tool: Tool; several: Several }) {
+  const [open, setOpen] = createSignal(false);
+  return (
+    <div class="several">
+      <button class="tools-line" aria-expanded={open()} onClick={() => setOpen(!open())}>
+        <span class="chevron"><Glyph c={open() ? "▾" : "▸"} /></span>
+        Changes to {severalWords(props.several)}
+      </button>
+      <Show when={open()}>
+        <ul class="several-files">
+          <For each={props.several.files}>{(f) => <OneOfSeveral file={f} call={props.tool.id} />}</For>
+          <Show when={props.several.more}>{(n) => <li class="muted">… and {n()} more {n() === 1 ? "file" : "files"}</li>}</Show>
+          <li class="muted">To take it back, rewind to before its request: all of its files go back together.</li>
+        </ul>
+      </Show>
+    </div>
+  );
+}
+
+function OneOfSeveral(props: { file: FileChange; call?: string }) {
+  const [open, setOpen] = createSignal(false);
+  const f = () => props.file;
+  return (
+    <li>
+      <div class="several-file">
+        <button class="tools-line" aria-expanded={open()} onClick={() => setOpen(!open())}>
+          <span class="chevron"><Glyph c={open() ? "▾" : "▸"} /></span>
+          <span class="path">{f().from ? `${f().from} → ${f().path}` : f().path}</span>
+          <Show when={!f().named}><span class="muted">+{f().added} −{f().removed}</span></Show>
+        </button>
+        <Show when={vscode}>
+          <button class="link" onClick={() => ask(toHost.openFromTop(f().path))}>Open</button>
+          <Show when={props.call && f().lines.length && !f().named}>
+            <button class="link" onClick={() => ask(toHost.diff(props.call!, f().path))}>Compare</button>
+          </Show>
+        </Show>
+      </div>
+      <Show when={open()}>
+        <Show when={noLines(f())} fallback={<DiffLines change={{ ...f(), heads: [] }} />}>
+          {(words) => <span class="muted">{words()}</span>}
+        </Show>
+      </Show>
+    </li>
+  );
+}
+
 /** A small line icon of the question's card: a watch (how a command waits), a shield or a warning (Laya's reading). */
 function AskIcon(props: { name: "watch" | "shield" | "warning" }) {
   const d = {
@@ -353,7 +401,7 @@ function AskAbout(props: { item: Extract<Item, { kind: "ask" }> }) {
       </Show>
       <Show when={props.item.change}>
         {(all) => (
-          <div class="ask-args">
+          <div class="ask-args" classList={{ many: all().length > 1 }}>
             <For each={all()}>{(c) => <DiffLines change={c} />}</For>
           </div>
         )}
@@ -486,6 +534,9 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
       <Show when={vscode}>
         <For each={props.item.tools.filter((t) => t.change)}>{(t) => <Changes tool={t} />}</For>
       </Show>
+      <For each={props.item.tools}>
+        {(t) => <Show when={t.ok !== false && t.several}>{(s) => <SeveralChanges tool={t} several={s()} />}</Show>}
+      </For>
       <Show when={alone().length}>
         <ul class="tools">
           <For each={alone()}>{(t) => <li><CallHead tool={t} running={turn()} /></li>}</For>
