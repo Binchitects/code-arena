@@ -870,7 +870,9 @@ mod tests {
             network: false,
             hosts: None,
             writable: vec![PathBuf::from("/project")],
+            read_only: vec![],
             hidden: vec![],
+            engine: None,
         }));
         let ctx = worker_ctx(&session, &tree).expect("ctx");
         let s = ctx.sandbox.expect("the session's sandbox");

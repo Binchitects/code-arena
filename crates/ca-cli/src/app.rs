@@ -40,13 +40,32 @@ impl App {
 
     /// What the agent's commands never see of Code Arena's: its own settings and data folders, and the paths named in
     /// `CODE_ARENA_SANDBOX_HIDE` (written as `PATH` is; only whole ones count). The variable only ever hides more: a
-    /// run with a home of its own (the quality gate's) names the person's real folders there.
+    /// run with a home of its own (the quality gate's) names the person's real folders there. So is the socket of a
+    /// container engine that `DOCKER_HOST` or `CONTAINER_HOST` names, whatever its name.
     pub fn private_paths(&self) -> Vec<PathBuf> {
         let mut out = vec![self.paths.config.clone(), self.paths.data.clone()];
         if let Some(more) = self.settings.env().get("CODE_ARENA_SANDBOX_HIDE") {
             out.extend(std::env::split_paths(&more).filter(|p| p.is_absolute()));
         }
+        out.extend(
+            self.engines()
+                .filter_map(|e| e.strip_prefix("unix://"))
+                .map(PathBuf::from)
+                // Never a folder: hiding one would take away all that is in it.
+                .filter(|p| p.is_absolute() && p.file_name().is_some() && !p.is_dir()),
+        );
         out
+    }
+
+    /// The address of a container engine that `DOCKER_HOST` or `CONTAINER_HOST` names, without a name and password in it.
+    pub fn engine_address(&self) -> Option<String> {
+        let mut at = self.engines().filter_map(|e| e.split_once("://"));
+        let (how, at) = at.find(|(how, _)| ["tcp", "http", "https"].contains(how))?;
+        Some(format!("{how}://{}", at.rsplit('@').next().unwrap_or(at)))
+    }
+
+    fn engines(&self) -> impl Iterator<Item = &str> {
+        ["DOCKER_HOST", "CONTAINER_HOST"].into_iter().filter_map(|v| self.settings.env().get(v)).map(|e| e.trim())
     }
 
     /// The other agents whose files are read too (`compat.agents`).
@@ -169,6 +188,39 @@ mod tests {
         chat.goes_on();
         assert_eq!(chat.outage_wait, std::time::Duration::from_secs(3600));
         assert!(!chat.is_unattended());
+    }
+
+    #[test]
+    fn a_container_engine_the_environment_names_is_hidden_or_said() {
+        let app = |docker: &str, podman: &str| App {
+            paths: Paths::resolve(Some("/home/me/arena".into()), None, None),
+            settings: Settings::defaults(Env::from_pairs([("DOCKER_HOST", docker), ("CONTAINER_HOST", podman)])),
+            connection: Connection::default(),
+            ui: Ui::new(false, true),
+            home: None,
+        };
+        let a = app("unix:///srv/engine/api", "tcp://me:pw@10.0.0.5:2375");
+        // A socket's path as a Unix writes it, which is none on Windows (where there is no sandbox to hide it from).
+        if cfg!(unix) {
+            assert_eq!(a.private_paths().len(), 3);
+            assert_eq!(a.private_paths()[2], PathBuf::from("/srv/engine/api"));
+        }
+        assert_eq!(a.engine_address().as_deref(), Some("tcp://10.0.0.5:2375"));
+        for none in ["", "unix://", "unix:///", "unix://engine/api", "ssh://me@host", "npipe:////./pipe/docker_engine"]
+        {
+            let a = app(none, "");
+            assert_eq!((a.private_paths().len(), a.engine_address()), (2, None), "{none}");
+        }
+        // A folder named so is not hidden with all that is in it.
+        let folder = tempfile::tempdir().expect("temp");
+        let a = app(&format!("unix://{}", folder.path().display()), "");
+        assert_eq!(a.private_paths().len(), 2);
+        let a = app(&format!("unix://{}", folder.path().join("engine").display()), "");
+        assert_eq!(a.private_paths().len(), 3);
+        // Taken from the process with the others Code Arena reads.
+        for v in ["DOCKER_HOST", "CONTAINER_HOST"] {
+            assert!(ca_settings::env::CONNECTION_VARS.iter().any(|(n, _)| *n == v), "{v}");
+        }
     }
 
     #[test]

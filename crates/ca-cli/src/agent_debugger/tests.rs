@@ -133,6 +133,22 @@ async fn it_stops_shows_the_values_steps_and_ends_with_all_it_started() {
     w.all_gone().await;
 }
 
+/// A debugger whose sandbox could not be made for a socket that went just then never ran: it is started once more.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_debugger_whose_sandbox_could_not_be_made_is_started_once_more() {
+    use ca_tools::sandbox::fake::{sandbox_that_fails_once, starts};
+    if !have("python3") {
+        return;
+    }
+    let mut w = world(Duration::from_secs(20), true);
+    let d = tempfile::tempdir().expect("temp");
+    w.ctx.sandbox = Some(Arc::new(sandbox_that_fails_once(d.path())));
+    let (_p, seen) = w.start("one\ntwo\n", &[1]).await.expect("started");
+    assert!(seen.starts_with("Stopped (breakpoint) at a.py:1"), "{seen}");
+    assert_eq!(starts(d.path()), 2);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_starts_in_a_folder_that_is_not_trusted() {
     let w = world(Duration::from_secs(20), true);

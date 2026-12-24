@@ -31,6 +31,10 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-agent/src/code_mode.rs", "std::env::var(\"SAFE_TESTS_REQUIRED\")"),
     ("ca-cli/tests/sandbox_hide.rs", "std::env::var(\"SAFE_TESTS_REQUIRED\")"),
     ("ca-cli/tests/sandbox_hosts.rs", "std::env::var(\"SAFE_TESTS_REQUIRED\")"),
+    ("ca-cli/tests/sandbox_shut.rs", "std::env::var(\"SAFE_TESTS_REQUIRED\")"),
+    // Whether a Mac's sandbox is tried (a step of CI of its own), in its tests.
+    ("ca-cli/tests/sandbox_hosts.rs", "std::env::var(\"MAC_PROOF\")"),
+    ("ca-cli/tests/sandbox_hosts_macos.rs", "std::env::var(\"MAC_PROOF\")"),
     ("ca-cli/src/ide_files.rs", "std::env::var_os(\"PATH\")"),
     ("ca-cli/src/ide_format.rs", "std::env::var_os(\"PATH\")"),
     // Where the older .NET Code Arena kept its chats: its own variables (XDG_DATA_HOME, LOCALAPPDATA, CODE_ARENA_HOME,

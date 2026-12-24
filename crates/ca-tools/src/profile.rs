@@ -559,6 +559,29 @@ pub struct Profiler {
     pub path: OsString,
 }
 
+/// What a profiler's own reader says of a recording; `None` where it failed and said nothing of it.
+fn read_with(with: With, made: (String, Vec<String>), cwd: &Path) -> Result<Option<Stacks>, String> {
+    let (program, args) = made;
+    let mut c = std::process::Command::new(program);
+    c.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    for v in crate::HIDDEN_VARS {
+        c.env_remove(v);
+    }
+    crate::ordinary(&mut c);
+    let mut child = c.spawn().map_err(|e| e.to_string())?;
+    let out = child.stdout.take().ok_or("its reader said nothing")?;
+    // Read as it comes: a long recording's text is far larger than what is kept of it.
+    let lines = std::io::BufReader::new(out).split(b'\n').map_while(Result::ok);
+    let lines = lines.map(|l| String::from_utf8_lossy(&l).into_owned());
+    let stacks = match with {
+        With::Perf => read_perf(lines),
+        With::CProfile => read_cprofile(lines),
+        _ => read_pprof(&lines.collect::<Vec<_>>().join("\n")),
+    };
+    let ended = child.wait().map_err(|e| e.to_string())?;
+    Ok((ended.success() || !stacks.stacks.is_empty()).then_some(stacks))
+}
+
 impl Profiler {
     /// Recordings in the data folder's `profiles`.
     pub fn new(data: &Path) -> Self {
@@ -657,10 +680,8 @@ impl Profiler {
     /// A program run as the agent's commands are.
     async fn started(&self, program: &str, args: &[String], shown: &str, limit: Duration, ctx: &Context) -> Output {
         let watch = crate::hosts::Watch::of(ctx);
-        let (p, a) = ctx.command(program, args);
-        let mut c = tokio::process::Command::new(&p);
-        c.args(&a);
-        watch.said(crate::shell::finish(c, program, shown, limit, ctx, None).await)
+        let made = || ctx.command(program, args);
+        watch.said(crate::shell::as_commands_run(made, program, shown, limit, ctx).await)
     }
 
     /// What was recorded, read with the profiler's own reader where its file needs one.
@@ -678,35 +699,19 @@ impl Profiler {
             }
             With::PySpy | With::Node => None,
         };
-        let command = reader.map(|a| ctx.command(program, &a));
-        let cwd = ctx.workspace.cwd().to_path_buf();
+        let (ctx, program) = (ctx.clone(), program.to_string());
         let read = tokio::task::spawn_blocking(move || -> Result<Stacks, String> {
-            let Some((p, a)) = command else {
+            let Some(reader) = reader else {
                 let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
                 let lines = text.lines().map(str::to_string);
                 return Ok(if with == With::Node { read_cpuprofile(&text) } else { read_py_spy(lines) });
             };
-            let mut c = std::process::Command::new(p);
-            c.args(a).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-            for v in crate::HIDDEN_VARS {
-                c.env_remove(v);
-            }
-            crate::ordinary(&mut c);
-            let mut child = c.spawn().map_err(|e| e.to_string())?;
-            let out = child.stdout.take().ok_or("its reader said nothing")?;
-            // Read as it comes: a long recording's text is far larger than what is kept of it.
-            let lines = std::io::BufReader::new(out).split(b'\n').map_while(Result::ok);
-            let lines = lines.map(|l| String::from_utf8_lossy(&l).into_owned());
-            let stacks = match with {
-                With::Perf => read_perf(lines),
-                With::CProfile => read_cprofile(lines),
-                _ => read_pprof(&lines.collect::<Vec<_>>().join("\n")),
-            };
-            let ended = child.wait().map_err(|e| e.to_string())?;
-            if stacks.stacks.is_empty() && !ended.success() {
-                return Err("its recording could not be read".into());
-            }
-            Ok(stacks)
+            // Reading changes nothing: where nothing came (its sandbox could not be made for a socket that went just
+            // then) it is read once more.
+            let read = || read_with(with, ctx.command(&program, &reader), ctx.workspace.cwd());
+            let first = read()?;
+            let again = if first.is_none() { read()? } else { first };
+            again.ok_or_else(|| "its recording could not be read".into())
         });
         let stacks = read.await.map_err(|e| e.to_string())??;
         if stacks.total() <= 0.0 {
@@ -949,6 +954,27 @@ mod tests {
         );
         let (r, outside) = rows(root, &read_pprof(&text));
         assert_eq!((r, outside), (vec![("example.com/x.work".to_string(), "x.go".to_string(), 3, 60)], 40));
+    }
+
+    /// A reader whose sandbox could not be made for a socket that went just then is started once more; one that cannot
+    /// read what was recorded is not started without end.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_recording_is_read_though_its_readers_sandbox_could_not_be_made_at_first() {
+        use crate::sandbox::fake::{sandbox_that_fails_once, starts};
+        let (_d, mut ctx) = context();
+        let raw = ctx.workspace.root().join("cpu.pprof");
+        // Its reader is told `tool pprof -top … FILE`: here a shell that runs the file `tool`.
+        std::fs::write(&raw, "").expect("written");
+        let p = Profiler { raw: ctx.workspace.root().into(), path: OsString::new() };
+        for (says, right) in [("echo '10ms 60% 60% 10ms 60% f a.go'", true), ("exit 1", false)] {
+            let d = tempfile::tempdir().expect("temp");
+            ctx.sandbox = Some(std::sync::Arc::new(sandbox_that_fails_once(d.path())));
+            put(ctx.workspace.root(), "tool", &format!("echo 'flat flat% sum% cum cum%'\n{says}\n"));
+            let read = p.read(With::Go, "sh", &raw, &ctx).await;
+            assert_eq!(read.is_ok(), right, "{:?}", read.err());
+            assert_eq!(starts(d.path()), 2);
+        }
     }
 
     #[test]

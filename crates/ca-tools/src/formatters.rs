@@ -949,16 +949,28 @@ impl Runner<'_> {
     }
 
     fn spawn(&self, plan: &Plan, text: &str, writable: Option<&PathBuf>) -> Result<String, Failure> {
-        let program = plan.program.display().to_string();
-        let (program, args) = match &self.sandbox {
-            Some(s) => {
-                let mut s = s.clone();
-                s.network = false;
-                s.writable.extend(writable.cloned());
-                s.wrap_reading(&program, &plan.args, &plan.cwd, &plan.readable)
+        let made = || {
+            let program = plan.program.display().to_string();
+            match &self.sandbox {
+                Some(s) => {
+                    let mut s = s.clone();
+                    s.network = false;
+                    s.writable.extend(writable.cloned());
+                    s.wrap_reading(&program, &plan.args, &plan.cwd, &plan.readable)
+                }
+                None => (program, plan.args.clone()),
             }
-            None => (program, plan.args.clone()),
         };
+        // Again where its sandbox could not be made for a socket that went just then.
+        let ran = (0..crate::sandbox::STARTS).find_map(|_| self.start(made(), plan, text));
+        ran.unwrap_or_else(|| {
+            Err(Failure::new("failed", format!("{} could not be started: its sandbox could not be made.", plan.name)))
+        })
+    }
+
+    /// What `made` names run on the text; `None` where the formatter never ran ([`crate::sandbox::never_ran`]).
+    fn start(&self, made: (String, Vec<String>), plan: &Plan, text: &str) -> Option<Result<String, Failure>> {
+        let (program, args) = made;
         let mut cmd = Command::new(&program);
         cmd.args(&args)
             .current_dir(&plan.cwd)
@@ -982,9 +994,9 @@ impl Runner<'_> {
                     tries += 1;
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-                got => {
-                    break got
-                        .map_err(|e| Failure::new("failed", format!("{} could not be started: {e}", plan.name)))?;
+                Ok(child) => break child,
+                Err(e) => {
+                    return Some(Err(Failure::new("failed", format!("{} could not be started: {e}", plan.name))));
                 }
             }
         };
@@ -1025,10 +1037,10 @@ impl Runner<'_> {
             let _ = child.kill();
             let _ = child.wait();
             let _ = writer.join();
-            return Err(Failure::new(
+            return Some(Err(Failure::new(
                 "timeout",
                 format!("{} took longer than {} s and was stopped.", plan.name, plan.timeout.as_secs()),
-            ));
+            )));
         };
         let _ = writer.join();
         let out = out.join().unwrap_or_default();
@@ -1037,16 +1049,21 @@ impl Runner<'_> {
             // Nothing back for a text that had something is a formatter that wrote elsewhere (a file in place), not
             // an empty file: taken, it would empty the document.
             if out.iter().all(u8::is_ascii_whitespace) && !text.trim().is_empty() && plan.mirror.is_none() {
-                return Err(Failure::new(
+                return Some(Err(Failure::new(
                     "failed",
                     format!("{} wrote nothing back on its standard output.", plan.name),
-                ));
+                )));
             }
-            return String::from_utf8(out)
-                .map_err(|_| Failure::new("failed", format!("{} wrote what is not UTF-8 text.", plan.name)));
+            let text = String::from_utf8(out);
+            return Some(
+                text.map_err(|_| Failure::new("failed", format!("{} wrote what is not UTF-8 text.", plan.name))),
+            );
+        }
+        if out.is_empty() && crate::sandbox::never_ran(&args, status.code(), &String::from_utf8_lossy(&err)) {
+            return None;
         }
         let said = String::from_utf8_lossy(if err.iter().any(|b| !b.is_ascii_whitespace()) { &err } else { &out });
-        Err(failure(&plan.name, &said, status.code()))
+        Some(Err(failure(&plan.name, &said, status.code())))
     }
 }
 
@@ -1398,6 +1415,18 @@ mod tests {
             copies: Vec::new(),
             readable: vec![],
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_formatter_whose_sandbox_could_not_be_made_is_started_once_more() {
+        let d = tempfile::tempdir().expect("temp");
+        let gate = Gate::default();
+        let env = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
+        let r = Runner { sandbox: Some(crate::sandbox::fake::sandbox_that_fails_once(d.path())), env, gate: &gate };
+        let plan = sh_plan("tr a-z A-Z", Duration::from_secs(60));
+        assert_eq!(r.run(&plan, "text\n").map_err(|e| e.message), Ok("TEXT\n".to_string()));
+        assert_eq!(crate::sandbox::fake::starts(d.path()), 2);
     }
 
     #[cfg(unix)]

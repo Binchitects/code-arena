@@ -26,7 +26,11 @@ impl Drop for Kill {
 
 /// The IDE started on a folder, and a page connected to it.
 async fn ide(home: &Path, folder: &Path, gateway: &str) -> (Kill, Page) {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
+    ide_by(Command::new(env!("CARGO_BIN_EXE_code-arena")), home, folder, gateway).await
+}
+
+/// The IDE started by `c`, which is the program, with an environment of its own where a test needs one.
+async fn ide_by(mut c: Command, home: &Path, folder: &Path, gateway: &str) -> (Kill, Page) {
     c.env("CODE_ARENA_HOME", home).env("NO_COLOR", "1").env("NO_PROXY", "127.0.0.1,localhost");
     for v in ["ARENA_MCP_URL", "CODE_ARENA_MODE"] {
         c.env_remove(v);
@@ -259,4 +263,56 @@ async fn the_agent_asks_the_windows_server_and_the_window_never_sees_its_questio
         answer.contains("fake on go (a.rs:1): 1 reference.") && answer.contains("2:13 fn main() { go() }"),
         "{answer}"
     );
+}
+
+/// Bubblewrap could not cover a socket that went just then: the server never ran, and its window starts it again, as
+/// after a crash. A stand-in for bubblewrap says so once, and runs what it is given from then on.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_server_whose_sandbox_could_not_be_made_is_started_again() {
+    let gateway = wiremock::MockServer::start().await;
+    let home = tempfile::tempdir().expect("home");
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).expect("config");
+    let settings = json!({
+        "mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false,
+        "languageServers": {"echo": {"command": ["cat"], "languages": ["plaintext"]}},
+    });
+    std::fs::write(config.join("settings.json"), settings.to_string()).expect("settings");
+    std::fs::write(config.join("credentials.json"), "{}").expect("credentials");
+    let folder = tempfile::tempdir().expect("folder");
+    let root = std::fs::canonicalize(folder.path()).expect("real");
+    let data = home.path().join("data");
+    std::fs::create_dir_all(&data).expect("data");
+    let trust = json!({"folders": {root.display().to_string(): true}}).to_string();
+    std::fs::write(data.join("trust.json"), trust).expect("trust");
+    let gone = root.join("app.sock");
+    let _listen = std::os::unix::net::UnixListener::bind(&gone).expect("bound");
+    let script = r#"#!/bin/sh
+case "$*" in *"--ro-bind /dev/null GONE "*)
+  if [ -e GONE ]; then rm GONE; echo "bwrap: Can't create file at GONE: Read-only file system" >&2; exit 1; fi ;;
+esac
+while [ "$1" != -- ]; do shift; done
+shift
+exec "$@"
+"#;
+    let script = script.replace("GONE", &gone.display().to_string());
+    let bin = tempfile::tempdir().expect("bin");
+    let bwrap = bin.path().join("bwrap");
+    let wrote =
+        Command::new("sh").args(["-c", r#"printf %s "$1" > "$0" && chmod 755 "$0""#]).arg(&bwrap).arg(script).status();
+    assert!(wrote.expect("sh").success());
+    let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
+    c.env("PATH", format!("{}:/usr/local/bin:/usr/bin:/bin", bin.path().display()));
+    let (_child, mut page) = ide_by(c, home.path(), &root, &gateway.uri()).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+    say(page, json!({"type": "lsp_start", "server": "echo", "client": "w"})).await;
+    let ended = until(page, |v| v["type"] == "lsp_msg" && v["msg"]["method"] == "codeArena/ended").await;
+    assert_eq!(ended["msg"]["params"]["restart"], true, "{ended}");
+    assert!(!gone.exists(), "{ended}");
+    say(page, json!({"type": "lsp_start", "server": "echo", "client": "w"})).await;
+    let open = json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///notes.txt"}}});
+    say(page, json!({"type": "lsp_send", "server": "echo", "client": "w", "msg": open})).await;
+    until(page, |v| v["type"] == "lsp_msg" && v["msg"]["method"] == "textDocument/didOpen").await;
 }

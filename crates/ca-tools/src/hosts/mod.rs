@@ -16,7 +16,7 @@
 //! What was refused is kept for a while ([`Hosts::since`]), so that a command's result can name the host: most programs
 //! show no more of a proxy's refusal than its number.
 
-mod filter;
+pub(crate) mod filter;
 mod proxy;
 mod relay;
 
@@ -137,7 +137,7 @@ fn now_ms() -> u64 {
 /// How a command reaches the proxy.
 #[derive(Debug)]
 enum Way {
-    /// A Unix socket and the sandbox's filter, in a folder only the person may enter; and this program, which relays.
+    /// A Unix socket in a folder only the person may enter; and this program, which relays.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Socket { folder: PathBuf, relay: PathBuf },
     /// A port of the loopback.
@@ -185,18 +185,17 @@ impl Hosts {
         let (way, door) = match kind {
             #[cfg(target_os = "linux")]
             Kind::Bubblewrap(bwrap) => {
-                use std::os::unix::fs::PermissionsExt;
-                if std::fs::metadata(bwrap).is_ok_and(|m| m.permissions().mode() & 0o4000 != 0) {
+                if crate::sandbox::setuid(bwrap) {
                     return Err(format!("{SETTING} needs a bubblewrap that is not setuid"));
                 }
-                let filter = filter::sockets().ok_or_else(|| format!("{SETTING} is not made for this processor"))?;
+                if !filter::WRITTEN {
+                    return Err(format!("{SETTING} is not made for this processor"));
+                }
                 let relay = there(relay).ok_or_else(|| {
                     format!("this program is no longer at {} (start Code Arena again)", relay.display())
                 })?;
                 let folder = folder().map_err(failed)?;
-                let made = std::fs::write(folder.join(FILTER), filter)
-                    .and_then(|()| std::os::unix::net::UnixListener::bind(folder.join(SOCKET)));
-                let door = made.inspect_err(|_| {
+                let door = std::os::unix::net::UnixListener::bind(folder.join(SOCKET)).inspect_err(|_| {
                     let _ = std::fs::remove_dir_all(&folder);
                 });
                 (Way::Socket { folder, relay }, proxy::Door::Socket(door.map_err(failed)?))
@@ -221,12 +220,13 @@ impl Hosts {
 
     /// Whether a sandbox with this list can be made here: a program that does nothing is run in it. `Err` says why not.
     pub fn try_out(sandbox: &Sandbox) -> Result<(), String> {
-        let (program, args) = sandbox.wrap("true", &[], Path::new("/"));
-        let out = std::process::Command::new(program)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| format!("the sandbox {SETTING} needs could not start: {e}"))?;
+        let out = crate::sandbox::output_of(|| {
+            let (program, args) = sandbox.wrap("true", &[], Path::new("/"));
+            let mut c = std::process::Command::new(program);
+            c.args(args).stdin(std::process::Stdio::null());
+            c
+        })
+        .map_err(|e| format!("the sandbox {SETTING} needs could not start: {e}"))?;
         if out.status.success() {
             return Ok(());
         }
@@ -391,11 +391,9 @@ const PROXIES: &[&str] = &[
     "YARN_HTTPS_PROXY",
 ];
 
-/// The names in the proxy's folder.
+/// The socket's name in the proxy's folder.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const SOCKET: &str = "s";
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-const FILTER: &str = "filter";
 
 /// Where the relay and the socket stand in the sandbox.
 const INSIDE: &str = "/run/code-arena";
@@ -403,23 +401,23 @@ const INSIDE: &str = "/run/code-arena";
 /// What of `/run` a command still reads: where NixOS has its programs, a graphics driver, and disks put in.
 pub(crate) const RUN_READ: &[&str] = &["/run/current-system", "/run/opengl-driver", "/run/media"];
 
+/// Bubblewrap's arguments for a command whose network is shut or held to a list, before the folders that may be written:
+/// a `/run` of the sandbox's own over the host's, whose services listen there (the system's bus, its resolver,
+/// containers' engines). A socket bound at a path is in no network namespace.
+pub(crate) fn own_run() -> Vec<String> {
+    let mut a = vec!["--tmpfs".to_string(), "/run".into()];
+    for p in RUN_READ.iter().filter(|p| Path::new(p).exists()) {
+        a.extend(["--ro-bind".into(), p.to_string(), p.to_string()]);
+    }
+    a
+}
+
 /// Bubblewrap's arguments, by where they stand among the sandbox's own.
 impl Hosts {
-    /// Before the folders that may be written: a `/run` of the sandbox's own over the host's, whose services listen
-    /// there (the system's bus, its resolver, containers' engines).
-    pub(crate) fn before(&self) -> Vec<String> {
-        let mut a = vec!["--tmpfs".to_string(), "/run".into()];
-        for p in RUN_READ.iter().filter(|p| Path::new(p).exists()) {
-            a.extend(["--ro-bind".into(), p.to_string(), p.to_string()]);
-        }
-        a
-    }
-
-    /// After all that hides: each of the host's sockets a command would still see is covered, then the way to the proxy
-    /// is put in, and the variables are set. Where commands may write in the folder the proxies' own folders are in
-    /// (`/tmp` opened as the project, on a machine with no runtime folder), those are covered too: a command would
-    /// change the filter the next one is started with.
-    pub(crate) fn after(&self, sockets: &[PathBuf], writable: &[PathBuf]) -> Vec<String> {
+    /// After all that hides and what covers the host's sockets: the way to the proxy is put in, and the variables are
+    /// set. Where commands may write in the folder the proxies' own folders are in (`/tmp` opened as the project, on a
+    /// machine with no runtime folder), those are covered whole: a command would take another's way away.
+    pub(crate) fn after(&self, writable: &[PathBuf]) -> Vec<String> {
         let mut a = Vec::new();
         if let Way::Socket { folder, .. } = &self.way
             && let Some(base) = folder.parent()
@@ -428,9 +426,6 @@ impl Hosts {
             for f in proxies(base) {
                 a.extend(["--tmpfs".into(), f.display().to_string()]);
             }
-        }
-        for s in sockets {
-            a.extend(["--ro-bind".into(), "/dev/null".into(), s.display().to_string()]);
         }
         if let Way::Socket { folder, relay } = &self.way {
             a.extend(["--ro-bind".into(), relay.display().to_string(), format!("{INSIDE}/relay")]);
@@ -445,17 +440,6 @@ impl Hosts {
     /// What stands before the command: the relay, which starts it.
     pub(crate) fn first(&self) -> Vec<String> {
         vec![format!("{INSIDE}/relay"), RELAY.into(), format!("{INSIDE}/{SOCKET}"), PORT.to_string()]
-    }
-
-    /// Bubblewrap's descriptor of its filter, and the shell that opens it there: a command is a program and its
-    /// arguments to all who start one, so none of them has to hand it a file.
-    pub(crate) fn filtered(&self, bwrap: &Path, args: Vec<String>) -> (String, Vec<String>) {
-        let Way::Socket { folder, .. } = &self.way else { return (bwrap.display().to_string(), args) };
-        let mut a = vec!["-c".to_string(), r#"exec 9<"$0" && exec "$@""#.into()];
-        a.extend([folder.join(FILTER).display().to_string(), bwrap.display().to_string()]);
-        a.extend(["--seccomp".into(), "9".into()]);
-        a.extend(args);
-        ("/bin/sh".into(), a)
     }
 
     /// macOS's rules for it, last in the profile (the last that matches decides): no network but the proxy's port, and
@@ -542,16 +526,27 @@ fn folder() -> std::io::Result<PathBuf> {
 /// What a failed command is told where its words say it looked for a network past the proxy.
 const NO_OTHER_WAY: &str = "(Commands reach the network only through a proxy for the hosts in tools.sandboxHosts, which the HTTP_PROXY variables name: ssh, DNS, and programs that do not read those have none.)";
 
-/// How programs say that they found no network.
+/// How programs say that they found no network, in lower case.
 const NO_NETWORK: &[&str] = &[
     "could not resolve host",
+    "couldn't resolve host",
     "name resolution",
     "name or service not known",
     "nodename nor servname",
+    "no address associated with hostname",
+    "no such host",
+    "dial tcp: lookup ",
     "network is unreachable",
+    "enetunreach",
     "enotfound",
     "eai_again",
 ];
+
+/// Whether what a failed command said shows that it looked for a network and found none.
+pub fn found_no_network(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    NO_NETWORK.iter().any(|n| text.contains(n))
+}
 
 /// Where the refusals of a sandbox stood when a command began.
 pub struct Watch<'a>(Option<(&'a Hosts, u64)>);
@@ -565,10 +560,9 @@ impl<'a> Watch<'a> {
     /// The command's result, with what the proxy refused meanwhile.
     pub fn said(&self, mut o: crate::Output) -> crate::Output {
         let Some((hosts, mark)) = self.0 else { return o };
-        let note = hosts.note(&hosts.since(mark)).or_else(|| {
-            let text = o.text.to_ascii_lowercase();
-            (o.is_error && NO_NETWORK.iter().any(|n| text.contains(n))).then(|| NO_OTHER_WAY.to_string())
-        });
+        let note = hosts
+            .note(&hosts.since(mark))
+            .or_else(|| (o.is_error && found_no_network(&o.text)).then(|| NO_OTHER_WAY.to_string()));
         if let Some(note) = note {
             for text in std::iter::once(&mut o.text).chain(o.whole.as_mut()) {
                 text.push('\n');

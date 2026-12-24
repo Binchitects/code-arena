@@ -162,7 +162,7 @@ with the words of the call.
   and so does a value that is no list of strings.
 - A project's settings may only take away: what holds is what both lists allow, or the project's alone where you have
   none. A change of the project's file widens nothing in a session that runs. An administrator can lock the list.
-- `tools.sandboxNetwork: false` still means no network at all, whatever is listed.
+- `tools.sandboxNetwork: false` still means no network at all, whatever is listed ([below](#the-network-shut)).
 
 **How it works.** A command has no network but a small proxy inside Code Arena, for HTTP and `CONNECT` (HTTPS). The
 usual variables (`HTTP_PROXY`, `HTTPS_PROXY` and the like) name it. It decides by the host's name before anything is
@@ -211,6 +211,66 @@ What it does not cover:
   that check certificates through the system, such as those written in Go, may fail there. It starts from allowing
   everything else, as the sandbox's profile does. Another program on the Mac can use the proxy's port while a session runs.
 - 32-bit programs have no sockets at all. On processors other than x86-64 and ARM64 the list cannot be held to.
+
+## The network shut
+
+`tools.sandboxNetwork: false` leaves the agent's commands no network. The language servers and formatters Code Arena starts in the
+sandbox run the same way, whatever the setting says.
+
+**On Linux** this holds for the services of this computer too, and the tests try each of these: the network and the
+computer's own loopback, all of the host's `/run`, every Unix socket bound at a path when the command starts, abstract
+Unix sockets, a virtual machine's socket to its host, raw and Bluetooth sockets, io_uring, and the kernel's key service. A
+command that needs a local database, a daemon or an agent through its Unix socket cannot reach it: it needs the network
+left on and no list of hosts, or to be run by you.
+
+What it does not cover:
+
+- Unix sockets bound outside `/run` and `/tmp` **after** a command started, and the others named for the list above.
+- A program that the sandbox does not hold: a command you allow to run as root, MCP servers, your hooks, the browser.
+- A connection that was already open in the program that started Code Arena and was left to it, under a descriptor
+  number of 10 or higher. Lower ones are closed.
+- Files, as above, and folders mounted from the network.
+- 32-bit programs have no sockets at all. Started as root, a command has none of root's rights over other people's files.
+- On processors other than x86-64 and ARM64, and with a bubblewrap that is a setuid program, the virtual machine's
+  socket, io_uring and the kernel's keys stay open. `/sandbox` says so.
+
+**On macOS** the profile denies the network and leaves Unix sockets open, so a service that listens on one can be
+reached. It has not been tried against attacks. **On Windows** there is no sandbox.
+
+## Container engines
+
+Who reaches a container engine controls the computer: it starts containers that see the whole disk, as root. So the
+agent's commands do not reach one through its socket, in the sandbox and with the network left on.
+
+**On Linux** its socket is covered wherever it lies when a command starts. It is known by its path alone, and Code Arena
+never opens or asks one: a file whose name holds `docker`, `podman`, `containerd`, `buildkit` or `crio`, `unix.socket` in a folder
+named `lxd` or `incus`, and the socket that `DOCKER_HOST` or `CONTAINER_HOST` names, whatever its name. `~/.docker` and your
+runtime folder (`/run/user/…`) are hidden whole, as before. A command that uses containers through such a socket fails:
+run it yourself.
+
+What it does not cover:
+
+- An engine that listens at an **address** (`DOCKER_HOST=tcp://…`): commands that reach the network reach it. `/sandbox` names
+  it where the variable does. `tools.sandboxHosts` without that address, or `tools.sandboxNetwork: false`, shuts it off.
+- A socket under another name that no variable gives, one bound after the command started, one bound by a relative name
+  in a folder commands may not write, and one that a container bound in a folder the command sees.
+- Other services of this computer, whose sockets stay open while the network is on: the system bus, a database.
+- Keys to an engine's virtual machine, where the engine keeps them elsewhere than in `~/.ssh` or `~/.docker`.
+- A command you allow to run as root.
+
+**On macOS** the engines' sockets at their usual places are hidden as files. Whether that keeps a command from connecting to
+one was not shown yet, so do not rely on it. **On Windows** there is no sandbox: commands reach Docker as you do.
+
+## When a sandbox cannot be made
+
+A socket is covered by its path. One whose server ends in the moment between the look and the start leaves nothing to
+cover, and bubblewrap makes no sandbox: the command never ran. It is then started again, with the sockets looked for
+anew and nothing left out: up to three more times for commands, jobs and formatters, once more for `run_code`, the
+profiler's reader and `debug_test`, and as after a crash for language servers. Where sockets come and go without end (a
+program beside it that binds and removes one every few milliseconds), every start can meet the same: the command then
+fails with bubblewrap's words (`bwrap: Can't create file at …`), and nothing of it ran. Another coding agent used as an
+app says that it ended, and is started by the next try. Where the socket lay in a folder commands may write, bubblewrap
+makes an empty file in its place instead, which stays when the command has ended.
 
 ## Text from outside
 

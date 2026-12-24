@@ -60,7 +60,8 @@ Safe and full runs each have their own interpreter: what one defines the other d
   `gh`, `gcloud`, browsers' and editors' among them), `~/.qwen`, `~/.local/share` and `~/.local/state`
   (keyrings), `~/.cache` (tools keep tokens there: Hugging Face's), `~/.mozilla`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, Cargo's credentials,
   password stores, shells' histories, the dot-named JSON files in the home folder, Code Arena's own settings and
-  data folders, the person's runtime folder and Docker's and Podman's sockets; on macOS also the keychains,
+  data folders, the person's runtime folder and Docker's and Podman's sockets at their usual places (elsewhere they are
+  covered as any socket in a readable folder is); on macOS also the keychains,
   `~/Library/Application Support`, `~/Library/Caches`, cookies, Mail, Messages and Safari.
 - **No keys in its variables.** It gets only the locale's and the terminal's (`LANG`, `LC_*`, `TZ`, `TERM`) and,
   on Windows, what Python needs to start; never one whose name holds `KEY`, `TOKEN`, `SECRET`, `PASSW`,

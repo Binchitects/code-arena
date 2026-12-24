@@ -372,7 +372,9 @@ mod tests {
             network: true,
             hosts: None,
             writable: vec![],
+            read_only: vec![],
             hidden: vec![],
+            engine: None,
         }));
         let to = Reports::new().expect("made");
         let at = std::fs::canonicalize(&to.0).expect("real").display().to_string();

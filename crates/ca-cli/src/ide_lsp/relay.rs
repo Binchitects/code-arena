@@ -338,6 +338,10 @@ struct Worker {
 struct Run {
     number: u64,
     child: Child,
+    /// What it was started with, its sandbox's arguments among them.
+    args: Vec<String>,
+    /// Whether all it said on its standard error is read.
+    all_said: Arc<AtomicBool>,
     to: mpsc::Sender<Option<Value>>,
     uris: Arc<Uris>,
     client: Option<String>,
@@ -458,7 +462,7 @@ impl Worker {
             ));
         }
         let sandbox = asked.sandbox.map_err(|e| refuse("failed", "failed", e))?;
-        let mut child = spawn(&found, &setup.root, &setup.env, sandbox.as_ref())
+        let (mut child, args) = spawn(&found, &setup.root, &setup.env, sandbox.as_ref())
             .map_err(|e| refuse("failed", "failed", format!("{} could not be started: {e}", found.name)))?;
         self.number += 1;
         let number = self.number;
@@ -469,13 +473,17 @@ impl Worker {
         let name = found.name.clone();
         let said_w = said.clone();
         std::thread::spawn(move || write_all(stdin, written, &name, &said_w));
+        // Whether all it said is read: at once where it says nothing that is kept.
+        let all_said = Arc::new(AtomicBool::new(true));
         if let Some(err) = child.stderr.take() {
-            let said = said.clone();
+            all_said.store(false, Ordering::SeqCst);
+            let (said, all_said) = (said.clone(), all_said.clone());
             std::thread::spawn(move || {
                 for line in BufReader::new(err).split(b'\n').map_while(Result::ok) {
                     let line = String::from_utf8_lossy(&line).trim_end_matches('\r').to_string();
                     said.lock().unwrap_or_else(|e| e.into_inner()).push(line);
                 }
+                all_said.store(true, Ordering::SeqCst);
             });
         }
         let uris = Arc::new(Uris::new(&setup.root));
@@ -496,6 +504,8 @@ impl Worker {
             watch: watch.clone(),
             found,
             child,
+            args,
+            all_said,
         };
         if let Some(stdout) = stdout {
             let reading = Reading {
@@ -583,8 +593,17 @@ impl Worker {
         wait(Duration::from_secs(1), || run.child.try_wait().ok().flatten().is_some());
         let code = finish(&mut run.child);
         run.watch.end();
+        let ready = run.ready.load(Ordering::SeqCst);
+        if !ready && code == Some(1) && run.sandboxed {
+            // Its last words are read beside this: waited for until all are read, which is when it and what it started
+            // have ended (they were killed just now).
+            wait(Duration::from_secs(3), || run.all_said.load(Ordering::SeqCst));
+        }
+        // Its sandbox could not be made for a socket that went just then: it is started again, as after a crash.
+        let all = run.said.lock().unwrap_or_else(|e| e.into_inner()).lines();
+        let never_ran = ca_tools::sandbox::never_ran(&run.args, code, &all.join("\n"));
         let last: Vec<String> = {
-            let said = run.said.lock().unwrap_or_else(|e| e.into_inner()).lines();
+            let said = all;
             said.into_iter()
                 .rev()
                 .filter(|l| !l.trim().is_empty())
@@ -601,7 +620,6 @@ impl Worker {
         if !last.is_empty() {
             reason = format!("{reason} {}", last.join(" "));
         }
-        let ready = run.ready.load(Ordering::SeqCst);
         let again = self.servers.with(&self.id, |i| {
             let now = Instant::now();
             i.crashes.retain(|t| now.duration_since(*t) < RESTARTS.1);
@@ -609,7 +627,7 @@ impl Worker {
             i.running = None;
             i.watch = None;
             i.exit = code;
-            let again = ready && i.crashes.len() <= RESTARTS.0;
+            let again = (ready || never_ran) && i.crashes.len() <= RESTARTS.0;
             if !again {
                 i.failed = Some(reason.clone());
             }
@@ -672,8 +690,13 @@ pub fn initialize(msg: &mut Value, root: &Path, found: &Found, sandboxed: bool) 
 
 /// Starts a server's process in the folder: in the sandbox when there is one (the folder and the build tools'
 /// caches writable, the secrets hidden, no network), with the environment's harmless names and what the server
-/// adds, in a process group of its own.
-fn spawn(found: &Found, root: &Path, env: &[(OsString, OsString)], sandbox: Option<&Sandbox>) -> io::Result<Child> {
+/// adds, in a process group of its own. With it, the arguments it was started with.
+fn spawn(
+    found: &Found,
+    root: &Path,
+    env: &[(OsString, OsString)],
+    sandbox: Option<&Sandbox>,
+) -> io::Result<(Child, Vec<String>)> {
     let program = found.program.display().to_string();
     let (program, args) = match sandbox {
         Some(s) => {
@@ -712,7 +735,7 @@ fn spawn(found: &Found, root: &Path, env: &[(OsString, OsString)], sandbox: Opti
     }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    cmd.spawn()
+    cmd.spawn().map(|child| (child, args))
 }
 
 /// Writes the window's messages to the server, framed, until told to close its input.
