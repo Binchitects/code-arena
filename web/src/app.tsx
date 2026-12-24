@@ -469,6 +469,7 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
               {(t) => (
                 <li>
                   <CallHead tool={t} running={turn()} />
+                  <Show when={t.by}><div class="muted">Decided by: {t.by}</div></Show>
                   <Show when={t.text}>
                     <pre class="result">{t.text}{t.cut ? "\n…" : ""}</pre>
                   </Show>

@@ -14,7 +14,8 @@ use ca_llm::Message;
 use ca_tools::Output;
 
 use super::{AppError, AppKind, Got, Source, TurnSettings, app_model};
-use crate::policy::{Decision, Mode};
+use crate::policy::Mode;
+use crate::policy::why::{Decided, Ground};
 use crate::turn::{Call, Events, TurnError, TurnOutcome};
 
 /// The session's mode as it changes, watched since before the turn began.
@@ -367,6 +368,7 @@ impl crate::Agent {
                     let outside = tool.paths.iter().any(|p| self.ctx.workspace.resolve(p).is_err());
                     let mut asks = !tool.structured || outside;
                     let mut hooked = None;
+                    let mut hook_asks = false;
                     // Where each file is now, before anyone thinks about it: not where a link made meanwhile leads.
                     let places: Vec<PathBuf> = match tool.kind {
                         ca_tools::Kind::Edit if strict.is_some() => {
@@ -390,23 +392,32 @@ impl crate::Agent {
                         // A hook that guards the agent's calls guards these: it may refuse one or have it asked
                         // about. That it would let one pass, or change it, is of the agent's own calls.
                         let pre = Self::pre_tool(&self.hooks.clone(), &tool.name, &own_arguments(&tool), events).await;
-                        hooked = pre.block.map(|why| format!("A hook blocked this call: {why}"));
-                        asks |= pre.permission.as_deref() == Some("ask");
+                        hooked = pre.block.map(|why| (Ground::HookBlocked, format!("A hook blocked this call: {why}")));
+                        hook_asks = pre.permission.as_deref() == Some("ask");
+                        asks |= hook_asks;
                     }
                     asked.insert(tool.id.clone(), tool.kind);
                     let permission = asks.then_some("ask");
-                    let refused = whole.and_then(|w| match self.policy.decide(&tool.name, tool.kind, &w) {
-                        Decision::Refuse(why) => Some(why),
-                        _ => None,
+                    let refused = whole.and_then(|w| {
+                        let ruling = self.policy.rules_on(&tool.name, tool.kind, &w);
+                        let ground = ruling.ground.clone();
+                        ruling.refusal().map(|why| (ground, why))
                     });
-                    let allowed = match refused.or(hooked) {
-                        Some(why) => Err(why),
-                        None => self.allow(tool.kind, &call, permission, events).await,
+                    let mut allowed = match refused.or(hooked) {
+                        Some((ground, why)) => Err(Decided::refused(ground, why)),
+                        None => self.judged(tool.kind, &call, permission, events).await.map(|a| a.decided),
                     };
+                    // `permission` asks for more than a hook: what else asked is not said to be one.
+                    if let Ok(d) | Err(d) = &mut allowed
+                        && d.ground == Ground::HookAsks
+                        && !hook_asks
+                    {
+                        d.ground = Ground::AppCall;
+                    }
                     if let Some(s) = strict.as_deref_mut() {
                         for whole in places {
                             let (to, from) = match &allowed {
-                                Ok(()) => (&mut s.allowed, &mut s.denied),
+                                Ok(_) => (&mut s.allowed, &mut s.denied),
                                 Err(_) => (&mut s.denied, &mut s.allowed),
                             };
                             from.remove(&whole);
@@ -415,15 +426,17 @@ impl crate::Agent {
                     }
                     let said = source.answer(ask, allowed.is_ok()).await;
                     match allowed {
-                        Ok(()) => {
+                        Ok(decided) => {
+                            events.tool_decided(&call, &decided);
                             denied.remove(&tool.id);
                             if begun.insert(tool.id.clone()) {
                                 events.tool_start(&call);
                                 out.tool_calls += 1;
                             }
                         }
-                        Err(why) => {
-                            events.tool_not_run(&call, &why, true);
+                        Err(decided) => {
+                            events.tool_decided(&call, &decided);
+                            events.tool_not_run(&call, &decided.told(), true);
                             denied.insert(tool.id.clone());
                         }
                     }

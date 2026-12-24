@@ -56,6 +56,8 @@ struct Row<'a> {
     /// Its time was not kept: it is told from when the messages were written.
     guessed: bool,
     end: End,
+    /// Who let it run or refused it, already as the page shows it; none: not kept (a session of an older version).
+    decided: Option<String>,
     result: Option<&'a str>,
 }
 
@@ -105,6 +107,7 @@ fn turn_of<'a>(
             asked: 0,
             guessed: false,
             end: End::Well,
+            decided: None,
             result: None,
         };
         rows.push(model);
@@ -136,6 +139,7 @@ fn turn_of<'a>(
                 asked: number("asked_ms").unwrap_or(0),
                 guessed,
                 end,
+                decided: kept["by_words"].as_str().map(|w| line(w, ASKED_CHARS)),
                 result: result.map(|r| r.message.content.as_str()).filter(|r| !r.trim().is_empty()),
             });
         }
@@ -215,13 +219,13 @@ fn row_html(turn: &Turn<'_>, r: &Row<'_>) -> String {
         place(turn, r.from, r.to),
         notes.join(", ")
     );
-    match r.result {
-        Some(result) => format!(
-            "<details><summary class=\"row\">{head}</summary><pre>{}</pre></details>\n",
-            said(result, RESULT_CHARS)
-        ),
-        None => format!("<div class=\"row\">{head}</div>\n"),
+    let decided = r.decided.as_ref().map(|w| format!("<p class=\"about\">Decided by: {w}</p>"));
+    let result = r.result.map(|t| format!("<pre>{}</pre>", said(t, RESULT_CHARS)));
+    if decided.is_none() && result.is_none() {
+        return format!("<div class=\"row\">{head}</div>\n");
     }
+    let opened = decided.unwrap_or_default() + &result.unwrap_or_default();
+    format!("<details><summary class=\"row\">{head}</summary>{opened}</details>\n")
 }
 
 fn tokens(usage: Option<&Value>) -> String {
@@ -463,6 +467,25 @@ mod tests {
     }
 
     #[test]
+    fn an_opened_call_says_who_decided_it_and_one_of_an_older_session_does_not() {
+        let (s, id, at) = store(vec![call("a", "run_shell", "npm test"), call("b", "run_shell", "ls")], "output");
+        let rule = json!({"began": 1, "ms": 5, "by": "allow-rule", "by_words": "your rule run_shell(npm <b>*)"});
+        put(&s, &id, at, rule);
+        let t = page(&s, &id).expect("page");
+        let said = "<p class=\"about\">Decided by: your rule run_shell(npm &lt;b&gt;*)</p>";
+        // In what the click opens, not in the row.
+        let opened = t.split("</summary>").nth(1).expect("a call to open");
+        assert!(opened.starts_with(said), "{t}");
+        assert_eq!(t.matches("Decided by").count(), 1, "{t}");
+        // Also of a call whose result says nothing.
+        let (s, id, at) = store(vec![call("a", "run_shell", "true")], " ");
+        put(&s, &id, at, json!({"began": 1, "ms": 5, "by": "mode", "by_words": "yolo mode"}));
+        assert!(
+            page(&s, &id).expect("page").contains("</summary><p class=\"about\">Decided by: yolo mode</p></details>")
+        );
+    }
+
+    #[test]
     fn a_session_whose_calls_times_were_not_kept_is_drawn_and_said_to_be_about() {
         let (s, id, _) = store(vec![call("a", "run_shell", "ls")], "output");
         let t = page(&s, &id).expect("page");
@@ -478,7 +501,7 @@ mod tests {
     #[test]
     fn nothing_of_the_session_is_read_as_html_and_the_page_loads_nothing() {
         let (s, id, at) = store(vec![call("a", EVIL, EVIL)], EVIL);
-        put(&s, &id, at, json!({"began": 1, "ms": 5, "status": EVIL}));
+        put(&s, &id, at, json!({"began": 1, "ms": 5, "status": EVIL, "by": EVIL, "by_words": EVIL}));
         put(&s, &id, at - 2, json!({"typed": EVIL, "ended": EVIL, "error": EVIL}));
         s.set_usage(&id, at - 2, &json!({"model": EVIL, "prompt": 1, "completion": 2, "ms": 9})).expect("usage");
         s.set_model(&id, EVIL, "ask").expect("model");

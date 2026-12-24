@@ -670,18 +670,7 @@ mod tests {
     #[test]
     fn a_jobs_question_says_laya_s_reading_on_a_line_of_its_own() {
         let args = json!({"command": "rm -rf build"});
-        let mut q = Question {
-            tool: "run_shell",
-            subject: "rm -rf build",
-            title: "Run this command?",
-            arguments: &args,
-            always: None,
-            risk: None,
-            timeless: false,
-            background: false,
-            withdrawn: None,
-            workspace: None,
-        };
+        let mut q = Question::new("run_shell", "rm -rf build", "Run this command?", &args);
         assert_eq!(shown_question(&q), "Run this command? rm -rf build");
         q.risk = Some(ca_agent::Risk { destructive: 0.9, outside: 0.0, network: 0.1 });
         assert_eq!(

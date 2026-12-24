@@ -182,13 +182,7 @@ async fn consent(
         }
         // A check run as root asks every time: a hook's "allow" does not spare it.
         let root = crate::policy::elevates(cmd);
-        let decision = match (policy.decide("run_shell", Kind::Shell, cmd), hook.permission.as_deref()) {
-            (Decision::Ask, Some("allow")) if !root => {
-                policy.unasked("run_shell", cmd).map_or(Decision::Run, Decision::Refuse)
-            }
-            (Decision::Run, Some("ask")) => Decision::Ask,
-            (d, _) => d,
-        };
+        let decision = policy.merged("run_shell", Kind::Shell, cmd, hook.permission.as_deref(), root, None).says;
         let risk = match decision {
             Decision::Refuse(_) => None,
             _ => policy.risk("run_shell", cmd).await,
@@ -237,24 +231,10 @@ async fn consent(
         &asks.iter().filter(|a| crate::policy::elevates(a.1)).map(|a| a.0).collect::<Vec<_>>(),
     );
     let withdrawn = std::sync::OnceLock::new();
-    let q = Question {
-        tool: "run_steps",
-        subject: &subject,
-        title: &title,
-        arguments: &arguments,
-        always: None,
-        risk,
-        timeless: false,
-        background: false,
-        withdrawn: Some(&withdrawn),
-        workspace: None,
-    };
+    let q = Question { risk, withdrawn: Some(&withdrawn), ..Question::new("run_steps", &subject, &title, &arguments) };
     // A mode that refuses the checks now (plan) takes the question back, and none is run.
     let first = asks[0].1;
-    let refuses = |p: &Policy| match p.ruled("run_shell", Kind::Shell, first) {
-        Decision::Refuse(why) => Some(why),
-        _ => None,
-    };
+    let refuses = |p: &Policy| p.ruled("run_shell", Kind::Shell, first).refusal();
     let asking =
         crate::turn::Agent::ask_while(policy, hooks.clone(), approver.clone(), &q, &withdrawn, changes, refuses);
     let answer = policy.within(again, crate::policy::outside::WAIT, &withdrawn, asking).await;
@@ -273,7 +253,7 @@ async fn consent(
             }
             Ok(Some(Answer::No)) => crate::turn::SAID_NO.to_string(),
             Ok(None) => unasked,
-            Err(why) => why.clone(),
+            Err(back) => back.why.clone(),
         };
         c.refused.push((n, format!("Its check `{}` was not run: {why}.", one_line(cmd))));
     }
@@ -817,18 +797,7 @@ mod tests {
         assert!(c.runs.is_empty());
         assert!(c.refused(2).is_some_and(|w| w.contains("this run cannot ask, and run_shell asks in auto-edit mode")));
         // What runs a worker's check is told it only once allowed: with none, it says no.
-        let q = Question {
-            tool: "run_shell",
-            subject: "true",
-            title: "Run this command?",
-            arguments: &Value::Null,
-            always: None,
-            risk: None,
-            timeless: false,
-            background: false,
-            withdrawn: None,
-            workspace: None,
-        };
+        let q = Question::new("run_shell", "true", "Run this command?", &Value::Null);
         assert_eq!(OnlyItsCheck(None).ask(&q).await, Some(Answer::No));
         // A read that asks was put to nobody: not answered for the person.
         let read = Question { tool: "read_file", subject: "x.pem", ..q };
@@ -897,18 +866,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_runs_its_check_only_as_the_person_allowed_it_to_the_letter() {
-        let q = |subject: &'static str| Question {
-            tool: "run_shell",
-            subject,
-            title: "Run this command?",
-            arguments: &Value::Null,
-            always: None,
-            risk: None,
-            timeless: false,
-            background: false,
-            withdrawn: None,
-            workspace: None,
-        };
+        let q = |subject: &'static str| Question::new("run_shell", subject, "Run this command?", &Value::Null);
         let only = OnlyItsCheck(Some("true # rm -rf x".into()));
         assert_eq!(only.ask(&q("true # rm -rf x")).await, Some(Answer::Yes));
         assert_eq!(only.ask(&q(" true # rm -rf x\n")).await, Some(Answer::Yes));

@@ -192,6 +192,8 @@ pub struct Tool {
     pub status: String,
     /// How long it took, in milliseconds (0: not said).
     pub ms: u64,
+    /// Who let it run or refused it, in the session's words (empty: not said).
+    pub decided: String,
     /// Its result was cut to fit.
     pub cut: bool,
     /// What it changed in a file, when it is an edit.
@@ -217,6 +219,7 @@ impl Tool {
             arguments: v["arguments"].clone(),
             status: text_of(v, "status"),
             ms: v["ms"].as_u64().unwrap_or(0),
+            decided: text_of(&v["by"], "words"),
             cut: v["cut"] == true,
             diff: EditDiff::from_json(&v["diff"]).map(Rc::new),
             progress: None,

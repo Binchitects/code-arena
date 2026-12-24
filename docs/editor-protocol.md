@@ -214,6 +214,18 @@ a call: a client that does not know these lines passes over them and can still s
 
 There is no time limit, and the wait is counted in the turn's `wait_ms`, as a permission question's.
 
+## Who let a call run (`by`)
+
+`tool_end`, and each entry of `tool_calls` in a thread read back, may carry `by{word, words}`: who let the call run or
+refused it. `words` is what a face shows on the opened call, after "Decided by" ("your rule run_shell(npm test*)", "you,
+who said yes (asked by ask mode)"): show it as text, on one line. `word` is one of a fixed set, for a program: those that
+[the lines of a run](stream-json.md#who-let-a-call-run) have, and for a call that did not run `deny-rule`, `plan-mode`,
+`tool-list`, `not-now`, `held-back`, `hook-blocked`, `skill-limit`, `secret-marker`, `no-safe-sandbox`, `not-as-given`, and,
+where it was asked about, `person` (you said no), `nobody` (no one can be asked), `timed-out` (no answer came in time) and
+`mode-changed` (the mode changed to one that refuses it while its question waited). Read a word you do not know as
+"something else". No `by`: it is not known (a session of a version before 2.11, a call of a provider's app that it made
+without asking); show nothing then.
+
 ## What an edit would change (`ask`)
 
 An `ask` for `edit_file`, `write_file` or `notebook_edit` (one entry: the cell's text before and after) carries

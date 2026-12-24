@@ -170,18 +170,7 @@ mod tests {
     use ca_agent::ask_person::Choice;
 
     fn question(args: &Value) -> Question<'_> {
-        Question {
-            tool: "write_file",
-            subject: "a.txt",
-            title: "Write this file?",
-            arguments: args,
-            always: Some("Always"),
-            risk: None,
-            timeless: false,
-            background: false,
-            withdrawn: None,
-            workspace: None,
-        }
+        Question { always: Some("Always"), ..Question::new("write_file", "a.txt", "Write this file?", args) }
     }
 
     #[test]

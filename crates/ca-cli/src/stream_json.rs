@@ -4,10 +4,11 @@
 //! every field of it is named here once, a line is said through [`say`] (a result through [`write`]) and nothing else, and a test holds the page to
 //! these names: a kind or a field that is not written down fails it.
 
+use std::collections::HashMap;
 use std::io::Write as _;
 use std::time::Duration;
 
-use ca_agent::{Call, Events};
+use ca_agent::{Call, Decided, Events};
 use ca_tools::Output;
 use serde_json::{Value, json};
 
@@ -47,7 +48,7 @@ kinds! {
     Thinking "thinking" ["text"];
     Notice "notice" ["text"];
     ToolStart "tool_start" ["id", "name", "subject"];
-    ToolEnd "tool_end" ["id", "name", "subject", "is_error", "output", "ms", "old_chars", "new_chars"];
+    ToolEnd "tool_end" ["id", "name", "subject", "is_error", "output", "ms", "by", "old_chars", "new_chars"];
     StepEnd "step_end" [];
     Result "result" ["result", "is_error", "exit_reason", "session", "model", "needs_decision", "unfinished", "usage",
         "duration_ms", "steps", "tool_calls", "cost", "currency", "cost_approx", "benchmark"];
@@ -84,7 +85,31 @@ fn edit_chars(args: &Value) -> (usize, usize) {
 }
 
 /// A turn's events as lines.
-pub struct Lines;
+#[derive(Default)]
+pub struct Lines {
+    /// Who decided each call that has not ended, said with its end.
+    decided: HashMap<String, Value>,
+}
+
+impl Lines {
+    /// A call's last line.
+    fn end(&mut self, call: &Call<'_>, o: &Output, took: Duration) -> Value {
+        let shown: String = ca_tools::untrusted::bare(&o.text).chars().take(MOST_OUTPUT).collect();
+        let mut body = json!({
+            "id": call.id, "name": call.name, "subject": call.subject, "is_error": o.is_error,
+            "output": shown, "ms": took.as_millis() as u64,
+        });
+        if let Some(said) = self.decided.remove(call.id) {
+            body["by"] = said;
+        }
+        if call.name == "edit_file" {
+            let (old, new) = edit_chars(call.arguments);
+            body["old_chars"] = json!(old);
+            body["new_chars"] = json!(new);
+        }
+        line(Kind::ToolEnd, body)
+    }
+}
 
 impl Events for Lines {
     fn text(&mut self, d: &str) {
@@ -96,21 +121,17 @@ impl Events for Lines {
     fn notice(&mut self, t: &str) {
         say(Kind::Notice, json!({"text": t}));
     }
+    fn tool_decided(&mut self, call: &Call<'_>, decided: &Decided) {
+        self.decided.insert(call.id.to_string(), crate::ide::said_by(decided));
+    }
+    fn tool_not_run(&mut self, call: &Call<'_>, _why: &str, _denied: bool) {
+        self.decided.remove(call.id);
+    }
     fn tool_start(&mut self, call: &Call<'_>) {
         say(Kind::ToolStart, json!({"id": call.id, "name": call.name, "subject": call.subject}));
     }
     fn tool_end(&mut self, call: &Call<'_>, o: &Output, took: Duration) {
-        let shown: String = ca_tools::untrusted::bare(&o.text).chars().take(MOST_OUTPUT).collect();
-        let mut body = json!({
-            "id": call.id, "name": call.name, "subject": call.subject, "is_error": o.is_error,
-            "output": shown, "ms": took.as_millis() as u64,
-        });
-        if call.name == "edit_file" {
-            let (old, new) = edit_chars(call.arguments);
-            body["old_chars"] = json!(old);
-            body["new_chars"] = json!(new);
-        }
-        say(Kind::ToolEnd, body);
+        write(&self.end(call, o, took));
     }
     fn step_end(&mut self) {
         say(Kind::StepEnd, json!({}));
@@ -169,6 +190,23 @@ mod tests {
     #[should_panic(expected = "docs/stream-json.md")]
     fn a_field_that_is_not_named_is_told_where_the_program_is_tested() {
         line(Kind::Text, json!({"text": "a", "colour": "red"}));
+    }
+
+    #[test]
+    fn a_calls_end_says_who_let_it_run_and_no_other_calls_does() {
+        use ca_agent::policy::why::Ground;
+        let mut lines = Lines::default();
+        let args = json!({"command": "make"});
+        let call = |id| Call { id, name: "run_shell", subject: "make", arguments: &args };
+        lines.tool_decided(&call("a"), &Decided::runs(Ground::AllowRule("run_shell(make)".into())));
+        // One that did not run has no line, and leaves nothing behind for a call of the same id.
+        lines.tool_decided(&call("b"), &Decided::refused(Ground::PlanMode, "no"));
+        lines.tool_not_run(&call("b"), "no", true);
+        let end = |lines: &mut Lines, id| lines.end(&call(id), &Output::ok("x"), Duration::ZERO);
+        let said = json!({"word": "allow-rule", "words": "your rule run_shell(make)"});
+        assert_eq!(end(&mut lines, "a")["by"], said);
+        assert_eq!(end(&mut lines, "b").get("by"), None);
+        assert_eq!(end(&mut lines, "a").get("by"), None, "said once");
     }
 
     #[test]

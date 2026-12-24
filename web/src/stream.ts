@@ -2,7 +2,7 @@
 // one JSON message at a time; the thread is a store, so a streamed token changes one text node.
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
-import { type Mode as CallsMode, type Tool, callOf, modeOf as callsModeOf } from "./calls.ts";
+import { type Mode as CallsMode, type Tool, callOf, decidedBy, modeOf as callsModeOf } from "./calls.ts";
 import { canRate, endLine, ratingOf, startedHere } from "./answer.ts";
 import { type Item, answerCame, askCame, current, fromStored, lastAnswer, lateCame, questionCame, questionClosed, questionsEnded, rated, request } from "./thread.ts";
 import { attachmentsOf } from "./attach.ts";
@@ -387,7 +387,7 @@ export function onMessage(m: any): void {
       if (change) host?.post(toHost.changed(change.path));
       setItems(
         produce((l) => {
-          const ended = { done: true as const, ok: m.ok, text: m.text, cut: m.cut, status: m.status, ms: m.ms, change };
+          const ended = { done: true as const, ok: m.ok, text: m.text, cut: m.cut, status: m.status, ms: m.ms, by: decidedBy(m.by), change };
           const t = callOf(answers(l), m, true);
           if (t) Object.assign(t, ended);
           else current(l).tools.push({ id: m.id, name: m.name, subject: m.subject ?? "", arguments: m.arguments, ...ended });

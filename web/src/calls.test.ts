@@ -82,6 +82,13 @@ test("the exit code and the job are read as the shell tool writes them", () => {
   assert.equal(jobOf("Job 7 was stopped."), undefined);
 });
 
+test("a kept call has the words of who decided it, and one of an older session has none", () => {
+  const call = (by?: unknown) => ({ id: "a", name: "grep", done: true, ok: true, by });
+  const by = (v?: unknown) => storedCalls({ tool_calls: [call(v)] })[0].by;
+  assert.equal(by({ word: "allow-rule", words: "your rule run_shell(npm test*)" }), "your rule run_shell(npm test*)");
+  for (const none of [undefined, null, "mode", { word: "mode" }, { words: 3 }, { words: "" }]) assert.equal(by(none), undefined);
+});
+
 test("a kept step's calls are read from tool_calls, and by name from an older session", () => {
   const kept = {
     tools: ["run_shell", "read_file"],

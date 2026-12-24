@@ -275,6 +275,69 @@ async fn a_read_outside_the_sessions_folders_asks_whatever_the_mode() {
     assert!(log(work.path()).contains(r#""optionId":"no""#));
 }
 
+/// Who decided each of an app's calls, and whether it ran.
+#[derive(Default)]
+struct Decisions(Vec<String>);
+
+impl Events for Decisions {
+    fn tool_decided(&mut self, c: &Call<'_>, d: &ca_agent::Decided) {
+        self.0.push(format!("{} {}: {}", c.name, d.word(), d.line()));
+    }
+    fn tool_start(&mut self, c: &Call<'_>) {
+        self.0.push(format!("start {}", c.name));
+    }
+    fn tool_not_run(&mut self, c: &Call<'_>, _why: &str, _denied: bool) {
+        self.0.push(format!("not run {}", c.name));
+    }
+}
+
+/// Each ask of an app's is told of once, by what decided it; what asks about an app's calls alone is not said to be a
+/// hook of the person's.
+#[tokio::test]
+async fn an_apps_ask_is_told_of_once_with_who_decided_it() {
+    let deny = || Rules::from_setting(&serde_json::json!({"deny": ["run_shell(cargo *)"]}));
+    let own = "what is held of a coding app's calls: this one is asked about in every mode";
+    let said = |words: &str| format!("{words} (asked by {own})");
+    let cases = [
+        (Mode::Yolo, "run the tests", Rules::default(), None, "run_shell mode: yolo mode".to_string(), "start"),
+        (
+            Mode::Yolo,
+            "run the tests",
+            deny(),
+            None,
+            "run_shell deny-rule: your rule run_shell(cargo *)".to_string(),
+            "not run",
+        ),
+        (
+            Mode::Yolo,
+            "read outside",
+            Rules::default(),
+            Some(Answer::Yes),
+            format!("read_file person: {}", said("you, who said yes")),
+            "start",
+        ),
+        (
+            Mode::Yolo,
+            "read outside",
+            Rules::default(),
+            None,
+            format!("read_file nobody: {}", said("nobody: no one can be asked in this run")),
+            "not run",
+        ),
+    ];
+    for (mode, prompt, rules, answer, decided, then) in cases {
+        let person: Arc<dyn Approver> = match answer {
+            Some(a) => Arc::new(Says(a, Arc::default())),
+            None => Arc::new(ca_agent::NoAsking),
+        };
+        let (mut a, _work, _bin, _kept) = agent_for(mode, person, rules).await;
+        let mut told = Decisions::default();
+        a.turn(prompt, &mut told).await.expect("turn");
+        let tool = decided.split(' ').next().unwrap_or_default().to_string();
+        assert_eq!(told.0, [decided, format!("{then} {tool}")], "{prompt}");
+    }
+}
+
 /// A fake `claude`: its `--help` names the flags that bound it (unless told not to), it keeps its arguments and what
 /// it was sent, and runs `cargo test` when allowed.
 fn fake_claude(bin: &std::path::Path, help: &str) {

@@ -41,6 +41,12 @@ pub fn state(t: &Tool, running: bool) -> State {
     }
 }
 
+/// Who let a call run or refused it, as its opened card says it; none where the session does not say (one of an older
+/// version, a call that has not ended).
+pub fn decided_by(t: &Tool) -> Option<String> {
+    (!t.decided.is_empty()).then(|| format!("Decided by: {}", t.decided))
+}
+
 /// Whether a waiting call's card opens by itself: when it was asked with more than the question under it says (its
 /// subject, and how a command waits), so an edit's text, say, is read before it is allowed. The question is the
 /// question card's alone.
@@ -922,6 +928,19 @@ mod tests {
 
     fn ended(name: &str, subject: &str) -> Tool {
         Tool { subject: subject.into(), ..call(name, json!({})) }
+    }
+
+    #[test]
+    fn an_opened_call_says_who_decided_it_and_one_of_an_older_session_says_nothing() {
+        let end = json!({"id": "c", "name": "run_shell", "subject": "npm test", "ok": true, "text": "ok",
+                         "by": {"word": "allow-rule", "words": "your rule run_shell(npm test*)"}});
+        let t = Tool::from_json(&end, true);
+        assert_eq!(decided_by(&t).as_deref(), Some("Decided by: your rule run_shell(npm test*)"));
+        // On the opened card alone: no line of the thread says it.
+        assert_eq!(summary(&[&t], false, 0).text, "Ran npm test");
+        for old in [json!({"id": "c", "name": "grep", "ok": true}), json!({"id": "c", "by": "mode"})] {
+            assert_eq!(decided_by(&Tool::from_json(&old, true)), None);
+        }
     }
 
     #[test]

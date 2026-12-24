@@ -11,7 +11,7 @@ Two small clients that read it are in [`sdk/`](../sdk/README.md), for TypeScript
 {"type":"text","text":"first."}
 {"type":"step_end"}
 {"type":"tool_start","id":"c1","name":"read_file","subject":"a.txt"}
-{"type":"tool_end","id":"c1","name":"read_file","subject":"a.txt","is_error":false,"output":"hi","ms":2}
+{"type":"tool_end","id":"c1","name":"read_file","subject":"a.txt","is_error":false,"output":"hi","ms":2,"by":{"word":"read-only","words":"no question needed: it only reads"}}
 {"type":"text","text":"It says hi."}
 {"type":"step_end"}
 {"type":"result","result":"It says hi.","is_error":false,"exit_reason":"completed","session":"20261223-…", …}
@@ -101,6 +101,7 @@ A tool call ended. Calls that only read may run at once, so match them by `id`.
 | `is_error` | Whether it failed |
 | `output` | What it gave, its first 2,000 characters |
 | `ms` | How long it ran, in milliseconds |
+| `by` | Who let it run: `{"word", "words"}`. `word` is one of [a fixed set](#who-let-a-call-run), `words` says it to a person and may change. A program from before 2.11 leaves it out, and so does a call that a provider's app made without asking |
 | `old_chars` | Only for `edit_file`: how many characters its edits take away, all together. With an edit by line number, those of the lines it names ([edits.md](edits.md)); with `replace_all`, those of the text once |
 | `new_chars` | Only for `edit_file`: how many characters its edits put in |
 
@@ -129,6 +130,24 @@ How the run ended: the last line. `--output json` prints this object alone, with
 | `currency` | The currency of `cost`. Only with it |
 | `cost_approx` | True where part of `cost` is an estimate. Else left out |
 | `benchmark` | Only with `--benchmark`: what that mode was set to |
+
+## Who let a call run
+
+`by.word` of a [`tool_end`](#tool_end). `by.words` holds more: which rule, which file, what asked. A rule is shown as you
+wrote it. A new version may add a word: read one you do not know as "something else".
+
+| `word` | What let it run |
+| --- | --- |
+| `read-only` | It only reads, and nothing asks about it |
+| `mode` | The mode (`auto-edit`, `yolo`) |
+| `allow-rule` | A rule of yours in `permissions.allow` |
+| `always` | Your "always", said in this session |
+| `set-to-allow` | You set the tool to Allow |
+| `safe-code` | It is a `run_code` program in the safe sandbox |
+| `hook-allows` | A hook's word |
+| `nothing-to-change` | It would change no file, so there was nothing to ask |
+| `person` | You, asked about it. In a run that cannot ask, the call you named with `--allow-once` |
+| `not-as-given` | Nothing: it could not run as the model gave it (a place in a file that is not there), and `is_error` is true |
 
 ## How a run ends
 

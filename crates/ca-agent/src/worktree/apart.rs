@@ -12,7 +12,8 @@ use serde_json::json;
 use super::helper::{self, Own};
 pub use super::{Back, Changed, Mark, Put, Start};
 use crate::Agent;
-use crate::policy::{Answer, Decision, Mode, Question, elevates, weigh};
+use crate::policy::why::Who;
+use crate::policy::{Answer, Decision, Policy, Question, elevates, outside, weigh};
 use crate::task::{Crew, Stop, agent_of, sub_tools};
 
 /// A change a command of the person's makes in the folder, begun as a turn of the session's: what it writes belongs to
@@ -37,9 +38,13 @@ pub fn turn_ends(agent: &mut Agent, said: &str) {
 pub const CHECK_TIME: Duration = Duration::from_secs(30 * 60);
 
 /// Whether the person lets `command` run: their rules, the mode, their hooks, and a question where those would ask.
-/// Asked once, it may be run again for the same work.
+/// Asked once, it may be run again for the same work. It is judged, and its question waits, as a call of `run_shell` in
+/// a turn is: an "always" from before text from outside came in asks once more, and a mode that refuses the command
+/// takes the question back.
 pub async fn may_run(crew: &Crew, command: &str) -> Result<(), String> {
     let policy = &crew.policy;
+    // Watched from before it is decided, so that no change of the mode is missed while it waits.
+    let changes = policy.live().map(|l| l.watch());
     if elevates(command) {
         return Err("it runs as root, which is not done here".into());
     }
@@ -52,39 +57,61 @@ pub async fn may_run(crew: &Crew, command: &str) -> Result<(), String> {
     if let Some(why) = hook.block {
         return Err(format!("a hook blocked it: {why}"));
     }
-    let decision = match (policy.decide("run_shell", Kind::Shell, command), hook.permission.as_deref()) {
-        (Decision::Ask, Some("allow")) => policy.unasked("run_shell", command).map_or(Decision::Run, Decision::Refuse),
-        (Decision::Run, Some("ask")) => Decision::Ask,
-        (d, _) => d,
-    };
-    let risk = match decision {
+    let hooked = hook.permission.as_deref();
+    let decide = || policy.merged("run_shell", Kind::Shell, command, hooked, false, None).says;
+    let risk = match decide() {
         Decision::Refuse(_) => None,
         _ => policy.risk("run_shell", command).await,
     };
-    match weigh(decision, risk.as_ref()) {
-        Decision::Run => return Ok(()),
+    // By the mode in force once Laya has read it.
+    let again = match weigh(decide(), risk.as_ref()) {
         Decision::Refuse(why) => return Err(why),
-        Decision::Ask => {}
-    }
+        Decision::Run
+            if hooked != Some("allow")
+                && crew.approver.has_a_person()
+                && policy.asks_again("run_shell", Kind::Shell, command) =>
+        {
+            true
+        }
+        Decision::Run => return Ok(()),
+        Decision::Ask => false,
+    };
     let title = crate::policy::title("run_shell", Kind::Shell);
-    let always = policy.always_text("run_shell", Kind::Shell, command);
+    let title = if again { format!("{title} {}", outside::WHY) } else { title };
+    // A question that would come back anyway offers no "always".
+    let always = policy
+        .always_text("run_shell", Kind::Shell, command)
+        .filter(|_| hooked != Some("ask") && !risk.is_some_and(|r| r.asks()));
+    let arguments = json!({"command": command});
+    let withdrawn = std::sync::OnceLock::new();
     let q = Question {
-        tool: "run_shell",
-        subject: command,
-        title: &title,
-        arguments: &json!({"command": command}),
         always: always.as_deref(),
         risk,
-        timeless: false,
-        background: false,
-        withdrawn: None,
-        workspace: None,
+        withdrawn: Some(&withdrawn),
+        ..Question::new("run_shell", command, &title, &arguments)
     };
-    match crew.approver.ask(&q).await {
-        // The mode may have changed while the question waited.
-        Some(Answer::Yes | Answer::Always) if policy.mode() == Mode::Plan => Err("the mode changed to plan".into()),
+    let refuses = |p: &Policy| p.ruled("run_shell", Kind::Shell, command).refusal();
+    let (hooks, approver) = (crew.hooks.clone(), crew.approver.clone());
+    let asking = Agent::ask_while(policy, hooks, approver, &q, &withdrawn, changes, refuses);
+    let answer = match policy.within(again, outside::WAIT, &withdrawn, asking).await {
+        Ok(answer) => answer,
+        Err(back) => {
+            return Err(match back.who {
+                Who::ModeChanged => format!("the mode changed to {}", policy.mode().name()),
+                _ => format!("nobody answered. {}", outside::WHY.trim_end_matches('.')),
+            });
+        }
+    };
+    if answer.is_some() && crew.approver.has_a_person() {
+        policy.person_is_here();
+    }
+    match answer {
+        // Nobody can be asked in this run: what was said "always" to holds, as in a turn.
+        None if again => Ok(()),
         Some(Answer::Always) => {
-            policy.remember("run_shell", Kind::Shell, command);
+            if always.is_some() {
+                policy.remember("run_shell", Kind::Shell, command);
+            }
             Ok(())
         }
         Some(Answer::Yes) => Ok(()),

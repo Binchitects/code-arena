@@ -2311,8 +2311,9 @@ impl Agent {
         if let Some(why) = crate::redact::refused(tool.as_ref(), name, &args, &self.ctx) {
             return refused(why);
         }
-        if let Err(why) = self.allow(kind, &said, pre.permission.as_deref(), events).await {
-            return refused(why);
+        // The faces are not told who decided it: it has the id of the run_code call, whose own reason would go.
+        if let Err(no) = self.judged(kind, &said, pre.permission.as_deref(), events).await {
+            return refused(no.told());
         }
         let line: String = subject.lines().next().unwrap_or("").chars().take(70).collect();
         events.tool_progress(call_id, (made + 1) as f64, None, &format!("↳ {name} {line}"));

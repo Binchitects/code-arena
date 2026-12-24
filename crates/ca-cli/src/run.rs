@@ -597,7 +597,7 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         } else {
             p.agent.step_budget = kept_going.as_ref().map_or(args.max_turns, |k| k.turns_left());
         }
-        let mut lines = stream_json::Lines;
+        let mut lines = stream_json::Lines::default();
         let inner: &mut dyn Events = if args.output == OutputFormat::StreamJson { &mut lines } else { &mut progress };
         let mut events = crate::keep_going::record::Counting { inner, kept: kept_going.as_deref(), used: 0 };
         result = p.agent.turn(&prompt, &mut events).await;
@@ -1008,18 +1008,7 @@ mod tests {
     }
 
     fn asked<'a>(tool: &'a str, subject: &'a str, args: &'a serde_json::Value) -> Question<'a> {
-        Question {
-            tool,
-            subject,
-            title: "Allow it?",
-            arguments: args,
-            always: None,
-            risk: None,
-            timeless: false,
-            background: false,
-            withdrawn: None,
-            workspace: None,
-        }
+        Question::new(tool, subject, "Allow it?", args)
     }
 
     #[tokio::test]

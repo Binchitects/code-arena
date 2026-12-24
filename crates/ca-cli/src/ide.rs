@@ -262,6 +262,8 @@ struct PageEvents {
     /// for a compaction's summary).
     live: crate::ide_metrics::Live,
     says_live: bool,
+    /// Who decided each call that has not ended ([`said_by`]), said with its end.
+    decided: HashMap<String, Value>,
 }
 
 impl PageEvents {
@@ -278,6 +280,7 @@ impl PageEvents {
             tool_times: Default::default(),
             live: Default::default(),
             says_live: has_session,
+            decided: HashMap::new(),
         }
     }
 
@@ -321,6 +324,15 @@ impl PageEvents {
         if let Some(sh) = &self.tasks {
             sh.kept.of::<CallFacts>().keep(&sh.session, id, fact);
         }
+    }
+
+    /// Who decided a call that ends: put in its end, and kept as [`PageEvents::keep`] keeps how it ended.
+    fn say_decided(&mut self, id: &str, end: &mut Value) {
+        let Some(said) = self.decided.remove(id) else { return };
+        if let Some(sh) = &self.tasks {
+            sh.kept.of::<CallFacts>().keep_decided(&sh.session, id, &said);
+        }
+        end["by"] = said;
     }
 
     /// What a call was asked about as it was said, kept for the thread a face asks for again (and, at the turn's
@@ -406,6 +418,12 @@ fn ran_safe_as(call: &Call<'_>) -> Option<bool> {
     (call.name == ca_agent::code_mode::RUN_CODE).then(|| call.arguments["safe"].as_bool()).flatten()
 }
 
+/// Who let a call run or refused it, as the faces and the lines of `--output stream-json` are told: a fixed word, and
+/// the words a person reads.
+pub(crate) fn said_by(d: &ca_agent::Decided) -> Value {
+    json!({"word": d.word(), "words": d.line()})
+}
+
 /// How the calls of this run ended, and what each was asked about, by session and call id. The session's store keeps
 /// a call's arguments and its result's text only, so a thread read back after a start says of a call only that it
 /// has a result; what it was about is kept with its result at the turn's end when its arguments alone do not say it
@@ -415,6 +433,8 @@ fn ran_safe_as(call: &Call<'_>) -> Option<bool> {
 struct CallFacts {
     ended: Mutex<HashMap<(String, String), Fact>>,
     subjects: Mutex<HashMap<(String, String), String>>,
+    /// Who decided each ([`said_by`]).
+    decided: Mutex<HashMap<(String, String), Value>>,
 }
 
 impl CallFacts {
@@ -436,6 +456,14 @@ impl CallFacts {
 
     fn of(&self, session: &str, id: &str) -> Option<Fact> {
         self.ended.lock().ok().and_then(|all| all.get(&(session.to_string(), id.to_string())).copied())
+    }
+
+    fn keep_decided(&self, session: &str, id: &str, said: &Value) {
+        Self::put(&self.decided, session, id, said.clone());
+    }
+
+    fn decided(&self, session: &str, id: &str) -> Option<Value> {
+        self.decided.lock().ok().and_then(|all| all.get(&(session.to_string(), id.to_string())).cloned())
     }
 
     fn keep_subject(&self, session: &str, id: &str, subject: &str) {
@@ -525,6 +553,27 @@ fn add_subjects(
             c["subject"] = json!(format!("{mark}{}", without_mark(&subject)));
         } else {
             c["subject"] = json!(subject);
+        }
+    }
+}
+
+/// A kept step's calls with who decided each (`by`), where that is known: as the session kept it with the call's
+/// result at its turn's end, else from this run. A session of an older version says nothing of it.
+fn add_decided(
+    calls: &mut [Value],
+    after: &[ca_session::Stored],
+    details: &HashMap<i64, Value>,
+    of_run: &dyn Fn(&str) -> Option<Value>,
+) {
+    for c in calls {
+        let id = c["id"].as_str().unwrap_or("");
+        let result = after.iter().find(|m| m.message.tool_call_id.as_deref() == Some(id));
+        let kept = result
+            .and_then(|r| details.get(&r.seq))
+            .filter(|d| d["by"].is_string() && d["by_words"].is_string())
+            .map(|d| json!({"word": d["by"], "words": d["by_words"]}));
+        if let Some(said) = kept.or_else(|| of_run(id)) {
+            c["by"] = said;
         }
     }
 }
@@ -689,6 +738,9 @@ impl Events for PageEvents {
         self.asked_subject(call);
         send(&self.out, said_call("tool_waiting", call));
     }
+    fn tool_decided(&mut self, call: &Call<'_>, decided: &ca_agent::Decided) {
+        self.decided.insert(call.id.to_string(), said_by(decided));
+    }
     fn tool_start(&mut self, call: &Call<'_>) {
         self.thought_ends(false);
         self.stopped_writing();
@@ -716,6 +768,7 @@ impl Events for PageEvents {
         if let Some(diff) = self.tasks.as_ref().and_then(|sh| crate::ide_diffs::Diffs::end(sh, call, output)) {
             m["diff"] = diff;
         }
+        self.say_decided(call.id, &mut m);
         send(&self.out, m);
         // The plan, a goal's check or a job changed with it: the bars are told at once.
         if matches!(
@@ -737,6 +790,7 @@ impl Events for PageEvents {
             m[key] = value;
         }
         m["status"] = json!(status);
+        self.say_decided(call.id, &mut m);
         send(&self.out, m);
     }
     fn tool_progress(&mut self, id: &str, progress: f64, total: Option<f64>, message: &str) {
@@ -870,6 +924,7 @@ fn thread_page_told(
     let read = |call: &ca_llm::ToolCall| read_call(call, tools, &schemas);
     let fact = |id: &str| facts.of(session, id);
     let subject_of_run = |id: &str| facts.subject(session, id);
+    let decided_in_run = |id: &str| facts.decided(session, id);
     let Ok(page) = store.page(session, PAGE_TURNS, before_turn) else { return (Vec::new(), 0, 1, 0) };
     let from = page.messages.first().map_or(0, |m| m.seq);
     let used = store.usages(session, from).unwrap_or_default();
@@ -902,6 +957,7 @@ fn thread_page_told(
                 let after = &page.messages[at + 1..];
                 let mut calls = kept_calls(&m.message, after, &read, &fact, &details);
                 add_subjects(&mut calls, after, &details, &subject_of_run);
+                add_decided(&mut calls, after, &details, &decided_in_run);
                 crate::ide_diffs::add_kept(&mut calls, after, &details, of_run);
                 v["tool_calls"] = json!(calls);
             }
@@ -2816,6 +2872,75 @@ mod tests {
             json!([{"tool": "run_shell", "ms": 5000, "calls": 1}, {"tool": "read_file", "ms": 100, "calls": 2}])
         );
         assert!(!used.to_string().contains("\"s\""), "no call's subject: {used}");
+    }
+
+    /// A call's end says who decided it, whether it ran or not; one nobody told of (a provider's app's) says nothing.
+    #[test]
+    fn a_calls_end_says_who_decided_it() {
+        use ca_agent::policy::why::Ground;
+        let (out, mut rx) = broadcast::channel(64);
+        let mut ev = PageEvents::new(out, None);
+        let args = json!({});
+        let call = |id| Call { id, name: "run_shell", subject: "make", arguments: &args };
+        ev.tool_decided(&call("a"), &ca_agent::Decided::runs(Ground::SetToAllow));
+        ev.tool_start(&call("a"));
+        ev.tool_end(&call("a"), &Output::ok("fine"), std::time::Duration::ZERO);
+        ev.tool_decided(&call("b"), &ca_agent::Decided::refused(Ground::PlanMode, "no"));
+        ev.tool_not_run(&call("b"), "no", true);
+        ev.tool_start(&call("c"));
+        ev.tool_end(&call("c"), &Output::ok("fine"), std::time::Duration::ZERO);
+        let mut ends = Vec::new();
+        while let Ok(l) = rx.try_recv() {
+            let v: Value = serde_json::from_str(&l).expect("json");
+            assert!(v["type"] == "tool_end" || v.get("by").is_none(), "{v}");
+            if v["type"] == "tool_end" {
+                ends.push((v["id"].clone(), v["by"].clone()));
+            }
+        }
+        let said = |word: &str, words: &str| json!({"word": word, "words": words});
+        assert_eq!(
+            ends,
+            [
+                (json!("a"), said("set-to-allow", "your setting for this tool (Allow)")),
+                (json!("b"), said("plan-mode", "plan mode")),
+                (json!("c"), Value::Null),
+            ]
+        );
+    }
+
+    /// Read back, a call says who decided it as the session kept it with its result, else as this run knows it; a
+    /// session of an older version says nothing.
+    #[test]
+    fn a_thread_read_back_says_who_decided_its_calls_where_that_is_known() {
+        use ca_llm::{Message, ToolCall};
+        let s = ca_session::Store::in_memory().expect("store");
+        let session = s.create("/w", "m", "ask").expect("create");
+        s.append(&session, &Message::user("go"), true).expect("asked");
+        let mut m = Message::assistant("");
+        let call = |id: &str| ToolCall { id: id.into(), name: "run_shell".into(), arguments: "{}".into() };
+        m.tool_calls = ["kept", "this-run", "older"].map(call).into();
+        s.append(&session, &m, false).expect("calls");
+        for id in ["kept", "this-run", "older"] {
+            let seq = s.append(&session, &Message::tool(id, "ok"), false).expect("result");
+            if id == "kept" {
+                let fields = json!({"by": "always", "by_words": "your \"always\" in this session"});
+                s.merge_details(&session, seq, fields.as_object().expect("fields")).expect("details");
+            }
+        }
+        let facts = CallFacts::default();
+        for id in ["kept", "this-run"] {
+            facts.keep_decided(&session, id, &json!({"word": "mode", "words": "yolo mode"}));
+        }
+        let decided = |facts: &CallFacts| -> Vec<Value> {
+            let (page, _, _) = thread_page(&s, &session, None, &[], facts, &|_| None);
+            page.iter()
+                .flat_map(|m| m["tool_calls"].as_array().cloned().unwrap_or_default())
+                .map(|c| c["by"]["words"].clone())
+                .collect()
+        };
+        let always = json!("your \"always\" in this session");
+        assert_eq!(decided(&facts), [always.clone(), json!("yolo mode"), Value::Null]);
+        assert_eq!(decided(&CallFacts::default()), [always, Value::Null, Value::Null], "after a start");
     }
 
     #[test]

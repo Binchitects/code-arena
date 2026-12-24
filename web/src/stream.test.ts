@@ -22,6 +22,11 @@ test("a call's change is kept and told to the host", () => {
   assert.deepEqual(posted.filter((p) => p.t === "changed"), [{ t: "changed", path: "a.rs" }]);
 });
 
+test("a call's end says who decided it, for its opened card", () => {
+  s.onMessage({ type: "tool_end", id: "by1", name: "run_shell", subject: "make", ok: true, by: { word: "mode", words: "yolo mode" } });
+  assert.equal(calls().find((t) => t.id === "by1")?.by, "yolo mode");
+});
+
 test("a thread read again keeps the change and tells the host only of a change it did not know (c1 was seen live)", () => {
   posted.length = 0;
   const msg = (id: string) => ({ role: "assistant", text: "", tool_calls: [{ id, name: "write_file", subject: "a.rs", done: true, ok: true, diff }] });
