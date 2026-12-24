@@ -255,12 +255,13 @@ one was not shown yet, so do not rely on it. **On Windows** there is no sandbox:
 ## When a sandbox cannot be made
 
 A socket is covered by its path. One whose server ends in the moment between the look and the start leaves nothing to
-cover, and bubblewrap makes no sandbox: the command never ran. It is then started once more, with the sockets looked
-for anew and nothing left out. That holds for commands, jobs, `run_code`, formatters, language servers, the profiler and
-`debug_test`. Where sockets come and go all the time (a program beside it that binds and removes one every few
-milliseconds), the second start can meet the same: the command then fails with bubblewrap's words (`bwrap: Can't create
-file at …`), and nothing of it ran. Another coding agent used as an app says that it ended, and is started by the next try. Where the socket lay in a
-folder commands may write, bubblewrap makes an empty file in its place instead, which stays when the command has ended.
+cover, and bubblewrap makes no sandbox: the command never ran. It is then started again, with the sockets looked for
+anew and nothing left out: up to three more times for commands, jobs and formatters, once more for `run_code`, the
+profiler's reader and `debug_test`, and as after a crash for language servers. Where sockets come and go without end (a
+program beside it that binds and removes one every few milliseconds), every start can meet the same: the command then
+fails with bubblewrap's words (`bwrap: Can't create file at …`), and nothing of it ran. Another coding agent used as an
+app says that it ended, and is started by the next try. Where the socket lay in a folder commands may write, bubblewrap
+makes an empty file in its place instead, which stays when the command has ended.
 
 ## Text from outside
 
