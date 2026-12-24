@@ -475,6 +475,13 @@ async fn a_carriage_return_within_a_line_does_not_shift_the_lines_after_someone_
     let o = edit(&ctx, &tag, json!([{"at": "3", "first": "line three", "new_string": "3"}])).await;
     assert!(!o.is_error, "{}", o.text);
     assert_eq!(now(&d), format!("{text}more\n").replace("line three", "3"));
+    // Changed within the first line: the lines after it are untouched all the same.
+    let tag = file(&d, &ctx, text).await;
+    let theirs = text.replace("b\r", "B\r");
+    std::fs::write(d.path().join("a.rs"), &theirs).expect("write");
+    let o = edit(&ctx, &tag, json!([{"at": "3", "first": "line three", "new_string": "3"}])).await;
+    assert!(!o.is_error, "{}", o.text);
+    assert_eq!(now(&d), theirs.replace("line three", "3"));
 }
 
 #[tokio::test]
