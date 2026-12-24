@@ -174,7 +174,7 @@ fn launch_of(command: &str, cwd: &Path) -> Result<(&'static str, Map<String, Val
 impl Debugger for Here {
     async fn start(&self, ask: &Ask, ctx: &Context) -> Result<(Arc<dyn Debugging>, String), String> {
         if !crate::ide_trust::trusted(&self.data, ctx.workspace.root()) {
-            return Err("the folder is not trusted, and the debugger runs its code: the person can trust it in the window. Use run_shell instead".into());
+            return Err("the folder is not trusted, and the debugger runs its code: the person can trust it with /trust in the chat, `code-arena trust` or in the window. Use run_shell instead".into());
         }
         let (id, configuration) = launch_of(&ask.command, ctx.workspace.cwd())?;
         let (settings, data, versions) = (self.settings.clone(), self.data.clone(), self.versions.clone());
