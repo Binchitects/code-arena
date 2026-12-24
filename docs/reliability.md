@@ -188,35 +188,49 @@ background commands, a question that waits for you, and the terminals with their
 takes it up where it is. Nothing is run a second time.
 
 - **How long.** `remote.keepAfterDrop` on the host, in minutes (60; at most 1440). After that the session ends as when
-  its window closes, and offers Continue. 0 ends it with its connection, as before 2.11. A session that only waits for
-  you or runs nothing ends by itself sooner: once neither a turn, a background command nor a task runs, after a few
-  seconds, or after 30 minutes when terminals are open. A question that nobody answers counts as a running turn.
+  its window closes, and offers Continue. 0 ends it with its connection, as before 2.11. A session with
+  nothing left to do ends sooner: once neither a turn, a background command nor a sub-agent's task runs, after a few
+  seconds, or after 30 minutes when terminals are open, whatever runs in them. A loop does not count as work.
+- **A question** counts as a running turn and is shown again. Nothing is approved by itself. The two kinds that end
+  after 5 minutes without an answer (a command you had allowed before text from outside came, and a host a command wants
+  to reach) end so here too: the call is shown as not run.
 - **It costs meanwhile.** The model goes on working, and using tokens, with nobody at the window, for up to that time.
 - **The window** says that the task goes on there and for how long at most. Stop, pressed while the connection is down,
   is sent once it is back, and ends the turn it was pressed in, never a later one. Closing the window then asks whether
   the task is let go on or stopped. The Stop is brought to the host as soon as it answers, by a process that works on
   after the window has gone, or at the next start of Code Arena here.
+- **After the window is gone** (it crashed, or was closed with the task let go on), a window opened on the same host says
+  that the task may still run, with Open, which takes it up. For that the key to it is kept on this computer, in a file
+  of `remote-kept/` in the data folder that only you can read, until the session ends with its window or its time is
+  past.
 - **Messages** the host had not read go back into the box. Those it had read are not sent again.
 - **On the host**, `code-arena sessions` lists such a session with `goes on by itself`, and
   `code-arena sessions --stop ID` ends it.
-- A connection that says nothing is waited for 60 s while a turn runs before it is taken as dropped (15 s otherwise). The
-  host may think it open for many minutes more; the window's next one takes its place all the same.
+- **Another window** that you open the session in meanwhile keeps it: the first one, connecting again by itself, says so
+  and waits for its Reconnect.
+- A connection that says nothing for 15 s is taken as dropped. The host may think it open for many minutes more; the
+  window's next one takes its place all the same. Where the session ends with its connection, a silence is waited for
+  60 s while a turn runs.
 
 What it does not do:
 
-- Only the window whose connection dropped takes the session up as it is, for as long as it is open: the key for it is in
-  its memory alone. Opened from another window or another computer, the session is taken over: its turn stops and can be
-  continued.
+- Only the computer it was started from takes the session up as it is. Opened from another computer, or picked in the
+  session list of another window, it is taken over: its turn stops and can be continued.
 - Where the host's login service ends what a login started (`KillUserProcesses=yes` of systemd-logind, or a container
   that ends with its connection), the session ends with the connection, as before.
 - A host that restarts, or a Code Arena on it that is killed, ends the turn: Continue is offered.
 - A Windows host ends the session with its connection, as before, and so does the editor extension's. The window may be on
   any system.
 - An Arena key the window lent the host (`remote.sendKey`) stays in the memory of the host's process that much longer.
+  Each new connection brings the key to use from the next turn on, or takes it back.
+- While the host thinks a silent connection open, no [notice](notices.md) is sent for a question
+  that waits.
+- With the sandbox off, a program the agent runs on the host as you is not kept from reading that process's memory, and so
+  the key that takes the session up.
 
 `scripts/quality/ssh_drop.sh` checks this with a real ssh and sshd on one Linux machine: a connection cut during a
 command, one that is silent for 90 seconds, sshd's own process ended, and a window that closes. No connection between two
-computers was tried, and no login service that ends a login's processes.
+computers was tried, no login service that ends a login's processes, and on a macOS host only a stand-in for ssh.
 
 ## Not covered
 
