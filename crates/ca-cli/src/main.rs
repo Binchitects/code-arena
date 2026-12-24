@@ -106,6 +106,8 @@ mod instance;
 mod keep_going;
 mod log;
 mod loops;
+#[cfg(unix)]
+mod lost_output;
 mod mcp_auth;
 mod mcp_serve;
 mod plugins;
@@ -117,6 +119,7 @@ mod pull_review;
 mod push;
 mod remote;
 mod remote_face;
+mod remote_hold;
 // The window's side of a host is the native window's.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 mod remote_window;
@@ -340,6 +343,9 @@ enum Command {
         /// Open this session in a window of its own; where there is no screen, print the command that takes it up.
         #[arg(long, value_name = "ID", conflicts_with_all = ["words", "json", "state", "here", "limit"])]
         open: Option<String>,
+        /// End this session, which goes on by itself on this host since the connection to its window dropped.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["words", "json", "state", "here", "limit", "open"])]
+        stop: Option<String>,
     },
     /// The settings and data folders in one file (sessions, memory, schedules, undo copies, settings), to restore
     /// after a lost disk or on another machine. Keys and tokens are left out unless --with-secrets.
@@ -912,8 +918,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             Ok(code)
         }
         Some(Command::Stats { args }) => stats::command(&app, &args),
-        Some(Command::Sessions { words, json, state, here, limit, open }) => {
-            let args = overview::Args { words, json, state, here, limit, open, cwd: cli_common.cwd.clone() };
+        Some(Command::Sessions { words, json, state, here, limit, open, stop }) => {
+            let args = overview::Args { words, json, state, here, limit, open, stop, cwd: cli_common.cwd.clone() };
             overview::command(&app, &args)
         }
         Some(Command::Worktrees { args }) => worktrees::command(&app, &args),

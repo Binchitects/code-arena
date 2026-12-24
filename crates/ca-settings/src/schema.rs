@@ -680,6 +680,16 @@ pub static REMOTE_SEND_KEY: Setting = Setting {
     section: "Remote",
 };
 
+pub static REMOTE_KEEP_AFTER_DROP: Setting = Setting {
+    key: "remote.keepAfterDrop",
+    kind: Kind::Integer { min: 0, max: 1440 },
+    default: "60",
+    description: "How many minutes a session on an SSH host goes on when the connection to its window drops: the task works on there, unattended and at its usual cost in tokens, and the same window takes it up where it is once it connects again. It ends sooner when nothing is left to do. 0 ends the session and its turn as the connection drops. Read from the host's own settings (not the project's) as a window connects; Linux and macOS hosts only.",
+    scope: Scope::User,
+    env: None,
+    section: "Remote",
+};
+
 pub static ROUTES: Setting = Setting {
     key: "agent.routes",
     kind: Kind::Object,
@@ -1138,6 +1148,7 @@ pub static ALL: &[&Setting] = &[
     &HOOKS,
     &PLUGINS,
     &REMOTE_SEND_KEY,
+    &REMOTE_KEEP_AFTER_DROP,
     &OUTPUT_STYLE,
     &COMPAT_AGENTS,
     &COLOR_THEME,

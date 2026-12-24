@@ -26,6 +26,9 @@
 //! [`TAKEN_UP`]), so the window waits for the person rather than taking the session back by itself. A TERM is
 //! another matter (the host going, sshd stopping): the driver quits, and its window connects again by itself.
 //! What a driver ends with (`quit`, its input's end, a TERM) is never a stop of another's.
+//!
+//! The end of its input ends a driver only when it cannot be held: with a window that can take its session up again it
+//! goes on without a link, and a driver that is shown that window's key joins the new link to it (`remote_hold`).
 
 use std::io::{BufRead, Write};
 
@@ -192,6 +195,23 @@ pub fn forget_forwarded() {
     *forwarded() = None;
 }
 
+/// The Arena key a window that took its session up again sent (`arena`; none: it forwards none any more), kept as its
+/// first hello's was. Whether it is another than before: the session is then to be taken up with it.
+#[cfg(unix)]
+pub fn forwarded_again(arena: &Value) -> bool {
+    let key = arena["key"].as_str().filter(|k| !k.is_empty());
+    let mut now = forwarded();
+    let was = now.as_ref().map_or(&Value::Null, |v| &v["arena"]);
+    let changed = if key.is_some() { was != arena } else { !was.is_null() };
+    if changed {
+        if let Some(k) = key {
+            crate::log::hide(k);
+        }
+        *now = key.map(|_| json!({"arena": arena}));
+    }
+    changed
+}
+
 /// Whether this process is the driver of a window on another computer (`--stdio`).
 static SERVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -254,7 +274,7 @@ pub struct Driving {
 pub const TAKE_OVER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long a driver asked to stop by a take-over is given to end as `quit` ends it, before its process ends.
-const TAKEN_UP_END: std::time::Duration = std::time::Duration::from_secs(25);
+pub(crate) const TAKEN_UP_END: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// What a driver whose session an editor's client had took up says to it as it ends (`remote_refused`).
 pub const TAKEN_UP_EDITOR: &str =
@@ -264,7 +284,7 @@ pub const TAKEN_UP_EDITOR: &str =
 pub const TAKEN_UP: &str = "Another window took this session up on the host: Reconnect takes it back here.";
 
 /// The lock's file of `session`: its id as it is when it is a plain word, else its SHA-256.
-fn driver_file(data: &std::path::Path, session: &str) -> std::path::PathBuf {
+pub(crate) fn driver_file(data: &std::path::Path, session: &str) -> std::path::PathBuf {
     let plain = !session.is_empty()
         && session.len() <= 128
         && session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
@@ -390,7 +410,7 @@ pub fn drive(data: &std::path::Path, session: &str) -> std::io::Result<Option<Dr
 /// The process that holds `session`'s lock, as its file says. Read only while the lock is held by another: a number
 /// left in a free one names nobody.
 #[cfg(unix)]
-fn holder(data: &std::path::Path, session: &str) -> Option<i32> {
+pub(crate) fn holder(data: &std::path::Path, session: &str) -> Option<i32> {
     std::fs::read_to_string(driver_file(data, session)).ok()?.trim().parse().ok().filter(|p| *p > 0)
 }
 
@@ -460,7 +480,7 @@ fn session_of(line: &str) -> Option<String> {
 /// and moved by that writer as the session changes.
 pub type Held = std::sync::Arc<std::sync::Mutex<Vec<Driving>>>;
 
-fn locked(held: &Held) -> std::sync::MutexGuard<'_, Vec<Driving>> {
+pub(crate) fn locked(held: &Held) -> std::sync::MutexGuard<'_, Vec<Driving>> {
     held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -576,16 +596,38 @@ pub fn lines_in(input: impl BufRead, to_driver: tokio::sync::mpsc::UnboundedSend
     let _ = to_driver.send((0, json!({"type": "quit"})));
 }
 
-/// The session's messages (those for this face) become lines, flushed whenever none waits, to its `bye`; a message
-/// the line fell behind on is `behind` (the window asks for the state again). A write that fails (the link went) is
-/// `quit`.
+/// The session's messages written to a window ([`lines_to`]); a write that fails (the link went) is `quit`.
 /// `seen` is shown each message first, and may give a line to say after it.
 pub fn lines_out(
-    mut from_driver: tokio::sync::broadcast::Receiver<String>,
+    from_driver: tokio::sync::broadcast::Receiver<String>,
     out: impl Write,
     to_driver: tokio::sync::mpsc::UnboundedSender<(u64, Value)>,
-    mut seen: impl FnMut(&str) -> Option<String>,
+    seen: impl FnMut(&str) -> Option<String>,
 ) {
+    if lines_to(from_driver, out, || true, seen) == Wrote::Failed {
+        let _ = to_driver.send((0, json!({"type": "quit"})));
+    }
+}
+
+/// How the lines to a window ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wrote {
+    /// With the session's last word (or with the session).
+    All,
+    /// A line could not be written: the link went.
+    Failed,
+    /// The link is not the session's any more (`present`): what is said now is another's.
+    Left,
+}
+
+/// The session's messages (those for this face) become lines, flushed whenever none waits, to its `bye`, for as long
+/// as `present`; a message the line fell behind on is `behind` (the window asks for the state again).
+pub fn lines_to(
+    mut from_driver: tokio::sync::broadcast::Receiver<String>,
+    out: impl Write,
+    present: impl Fn() -> bool,
+    mut seen: impl FnMut(&str) -> Option<String>,
+) -> Wrote {
     use tokio::sync::broadcast::error::RecvError;
     let mut out = std::io::BufWriter::with_capacity(64 * 1024, out);
     loop {
@@ -595,13 +637,15 @@ pub fn lines_out(
             Err(RecvError::Lagged(_)) => json!({"type": "behind"}).to_string(),
             Err(RecvError::Closed) => break,
         };
+        if !present() {
+            return Wrote::Left;
+        }
         let after = seen(&text);
         let wrote = write_line(&mut out, &text)
             .and_then(|()| after.map_or(Ok(()), |a| write_line(&mut out, &a)))
             .and_then(|()| if from_driver.is_empty() { out.flush() } else { Ok(()) });
         if wrote.is_err() {
-            let _ = to_driver.send((0, json!({"type": "quit"})));
-            return;
+            return Wrote::Failed;
         }
         // The session's last word: nothing said after it (the driver's `alive`) is the window's.
         if begins_as(&text, "bye") {
@@ -609,6 +653,7 @@ pub fn lines_out(
         }
     }
     let _ = out.flush();
+    Wrote::All
 }
 
 /// The window is told the driver is there (`alive`, to it alone) every `every`, whatever the session does: by a
@@ -738,6 +783,14 @@ pub async fn serve(
     if let (Some(name), Some(o)) = (client.filter(|c| Client::of(Some(c)).is_ok()), ours.as_object_mut()) {
         o.insert("client".into(), json!(name));
     }
+    // A session that goes on when its link drops, for a window that can take it up again (`remote_hold`).
+    #[cfg(unix)]
+    let limits =
+        if client.is_none() && !folders_only { crate::remote_hold::host::Limits::of(&app.settings) } else { None };
+    #[cfg(unix)]
+    if limits.is_some() {
+        ours["holds"] = json!(true);
+    }
     write_line(&mut output, &ours.to_string()).and_then(|()| output.flush())?;
     // An unknown client is refused right after the hello, with words the other end shows as they are.
     let client = match Client::of(client) {
@@ -781,12 +834,45 @@ pub async fn serve(
     // A session taken up (a link that dropped, the folder's latest) is this driver's alone: the one that runs it is
     // stopped first.
     let data = app.paths.data.clone();
+    #[cfg(unix)]
+    let limits = limits.filter(|_| theirs["holds"] == true);
     let resume = match resume {
         crate::session::Resume::Latest if !folders_only => {
             latest(app, &opts).map_or(crate::session::Resume::Latest, crate::session::Resume::Id)
         }
         r => r,
     };
+    // A Stop brought by a connection of its own takes nothing up, and begins no session.
+    if client == Client::Window && !folders_only && theirs["attach"]["only"] == true {
+        let stopped = match &resume {
+            crate::session::Resume::Id(id) => tokio::task::block_in_place(|| stopped_by(&data, id, &theirs)),
+            _ => json!(false),
+        };
+        let said = json!({"type": "remote_session", "attached": false, "stopped": stopped});
+        write_line(&mut output, &said.to_string()).and_then(|()| output.flush())?;
+        return Ok(0);
+    }
+    // The window that has the key of a session held here takes it up where it is: this process carries its bytes.
+    #[cfg(unix)]
+    let mut word = None;
+    #[cfg(unix)]
+    if let (Some(_), crate::session::Resume::Id(id)) = (&limits, &resume)
+        && let Some(key) = theirs["attach"]["key"].as_str()
+    {
+        use crate::remote_hold::host::{Answer, ask, carry};
+        match tokio::task::block_in_place(|| ask(&data, id, &theirs)) {
+            Answer::Welcome(c) => {
+                tokio::task::block_in_place(|| carry(c, key, input, output))?;
+                return Ok(0);
+            }
+            Answer::Silent => crate::log::line("the session held here did not answer its window: it is taken over"),
+            Answer::Other if theirs["by_itself"] == true => return refuse_with(Box::new(output), TAKEN_UP.into()),
+            Answer::Other => crate::log::line("another window's session is taken over, as the person asked"),
+            Answer::No(why) => crate::log::line(&format!("the session is not held here for this window ({why})")),
+            Answer::Done => {}
+        }
+        word = Some((id.clone(), key.to_string()));
+    }
     let held = match &resume {
         crate::session::Resume::Id(id) if !folders_only => {
             // The driver before may take a while to end: the window hears this one is there meanwhile.
@@ -814,20 +900,61 @@ pub async fn serve(
     let (to_driver, from_ui) = tokio::sync::mpsc::unbounded_channel();
     let (to_ui, _) = tokio::sync::broadcast::channel::<String>(4096);
     let recv = to_ui.subscribe();
-    let quit = to_driver.clone();
-    std::thread::spawn(move || lines_in(input, quit));
-    let quit = to_driver.clone();
     let (wrote, written) = std::sync::mpsc::channel::<()>();
     // The lock is let go once the session has ended here, not when the link's output fails (its writer ends then,
     // while the session is still being stopped): a driver of the next link waits for this one's end.
     let held: Held = std::sync::Arc::new(std::sync::Mutex::new(held));
     let _ = DRIVER.set((data.clone(), held.clone()));
     watch_requests(held.clone(), taken_tx);
-    let seen = follow_session(data, held.clone());
-    std::thread::spawn(move || {
-        lines_out(recv, output, quit, seen);
-        let _ = wrote.send(());
+    // With a window that can take its session up again the links are the holder's to read and write; where the session
+    // cannot be held all the same (no socket can be made there), the window is told so and all is as without.
+    #[cfg(unix)]
+    let hold = limits.and_then(|limits| {
+        use crate::remote_hold::host::{Hold, Wires};
+        let wires = Wires { to_driver: to_driver.clone(), to_ui: to_ui.clone(), wrote: wrote.clone() };
+        Hold::begin(&data, limits, held.clone(), wires, follow_session(data.clone(), held.clone()))
+            .inspect_err(|e| crate::log::line(&format!("a session here ends when its link drops: {e:#}")))
+            .ok()
     });
+    #[cfg(unix)]
+    if limits.is_some() {
+        let mut said = json!({"type": "remote_session", "attached": false, "key": null, "keeps_min": 0, "took": []});
+        if let Some(h) = &hold {
+            let (key, minutes) = h.words();
+            (said["key"], said["keeps_min"]) = (json!(key), json!(minutes));
+        }
+        if let Some(w) = word.and_then(|(id, key)| crate::remote_hold::host::word(&data, &id, &key)) {
+            for k in ["took", "ended", "from", "to"] {
+                said[k] = w[k].clone();
+            }
+        }
+        // A link that dropped already is found so by its reader.
+        let _ = write_line(&mut output, &said.to_string()).and_then(|()| output.flush());
+    }
+    #[cfg(unix)]
+    let holder = hold.clone();
+    #[cfg(not(unix))]
+    let holder = None::<std::convert::Infallible>;
+    match holder {
+        #[cfg(unix)]
+        Some(h) => {
+            let reader = h.clone();
+            std::thread::spawn(move || reader.reads(1, input));
+            std::thread::spawn(move || h.writes(1, recv, output));
+        }
+        #[cfg(not(unix))]
+        Some(never) => match never {},
+        None => {
+            let quit = to_driver.clone();
+            std::thread::spawn(move || lines_in(input, quit));
+            let quit = to_driver.clone();
+            let seen = follow_session(data, held.clone());
+            std::thread::spawn(move || {
+                lines_out(recv, output, quit, seen);
+                let _ = wrote.send(());
+            });
+        }
+    }
     alive(to_ui.downgrade(), ALIVE_EVERY);
     // Another window took the session up (by signal, or by a request file where there is none): this one is told so,
     // then the session ends as `quit` ends it (the process ends by itself a while later all the same, so its lock
@@ -840,6 +967,10 @@ pub async fn serve(
                 return;
             }
             crate::log::line("another window took the session up: this driver ends");
+            #[cfg(unix)]
+            if let Some(h) = crate::remote_hold::host::current() {
+                h.taken();
+            }
             if let Some(t) = told.upgrade() {
                 let _ = t.send(json!({"type": "remote_refused", "error": words}).to_string());
             }
@@ -848,6 +979,10 @@ pub async fn serve(
             }
             std::thread::spawn(|| {
                 std::thread::sleep(TAKEN_UP_END);
+                #[cfg(unix)]
+                if let Some(h) = crate::remote_hold::host::current() {
+                    h.finish();
+                }
                 crate::end_started();
                 std::process::exit(128 + 10);
             });
@@ -857,9 +992,31 @@ pub async fn serve(
     let args = crate::ide::IdeArgs { opts, resume, face: crate::ide::Face::Native { from_ui, to_ui } };
     let code = crate::ide::run(app, args).await;
     // `bye` and what came before it are written before the process ends (the driver's last senders go with it).
-    let _ = tokio::task::block_in_place(|| written.recv_timeout(std::time::Duration::from_secs(2)));
+    #[cfg(unix)]
+    let linked = hold.is_none_or(|h| h.finish());
+    #[cfg(not(unix))]
+    let linked = true;
+    if linked {
+        let _ = tokio::task::block_in_place(|| written.recv_timeout(std::time::Duration::from_secs(2)));
+    }
     locked(&held).clear();
     code
+}
+
+/// What `remote_session`'s `stopped` says to a window's Stop brought here for `session` (see `remote_hold`).
+#[cfg(unix)]
+fn stopped_by(data: &std::path::Path, session: &str, theirs: &Value) -> Value {
+    use crate::remote_hold::host::{Answer, ask};
+    match ask(data, session, theirs) {
+        Answer::Done => json!(true),
+        Answer::No(_) | Answer::Other => json!(false),
+        Answer::Welcome(_) | Answer::Silent => Value::Null,
+    }
+}
+
+#[cfg(not(unix))]
+fn stopped_by(_: &std::path::Path, _: &str, _: &Value) -> Value {
+    json!(false)
 }
 
 /// The folder's latest session on this host (`--continue`), as the session's preparing finds it.

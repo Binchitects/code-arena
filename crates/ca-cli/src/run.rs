@@ -273,7 +273,7 @@ pub fn stop_signals() -> std::io::Result<tokio::sync::mpsc::UnboundedReceiver<i3
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     #[cfg(unix)]
     for sig in [nix::sys::signal::Signal::SIGINT, nix::sys::signal::Signal::SIGTERM, nix::sys::signal::Signal::SIGHUP] {
-        if sig == nix::sys::signal::Signal::SIGHUP && crate::keep_going::outlived() {
+        if sig == nix::sys::signal::Signal::SIGHUP && crate::lost_output::outlived() {
             continue;
         }
         let mut heard = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(sig as i32))?;

@@ -14,6 +14,10 @@ use serde_json::{Value, json};
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+/// A session that goes on when its window's link drops.
+#[path = "ide_stdio/hold.rs"]
+mod hold;
+
 struct Kill(Child);
 
 impl Drop for Kill {
@@ -77,7 +81,8 @@ fn start(home: &Path, folder: &Path, gateway: &str, more: &[&str]) -> Host {
     start_with(home, folder, gateway, more, &[])
 }
 
-fn start_with(home: &Path, folder: &Path, gateway: &str, more: &[&str], vars: &[(&str, String)]) -> Host {
+/// The window's ssh (the fake one) with the driver's command line, to be started.
+fn ssh(home: &Path, folder: &Path, gateway: &str, more: &[&str], vars: &[(&str, String)]) -> Command {
     let ssh_home = home.join("ssh-home");
     std::fs::create_dir_all(&ssh_home).expect("ssh home");
     let mut line =
@@ -105,7 +110,12 @@ fn start_with(home: &Path, folder: &Path, gateway: &str, more: &[&str], vars: &[
     for (k, v) in vars {
         c.env(k, v);
     }
-    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("runs");
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c
+}
+
+fn start_with(home: &Path, folder: &Path, gateway: &str, more: &[&str], vars: &[(&str, String)]) -> Host {
+    let mut child = ssh(home, folder, gateway, more, vars).spawn().expect("runs");
     let stdin = child.stdin.take().expect("stdin");
     let stdout: ChildStdout = child.stdout.take().expect("stdout");
     let stderr = child.stderr.take().expect("stderr");

@@ -486,6 +486,11 @@ impl Side {
         &self.out
     }
 
+    /// How many terminals are open.
+    pub fn terminals(&self) -> usize {
+        self.terms.lock().map_or(0, |t| t.len())
+    }
+
     /// The project's folders.
     #[allow(dead_code)] // For the areas that answer from the project's side.
     pub fn workspace(&self) -> &Arc<ca_workspace::Workspace> {

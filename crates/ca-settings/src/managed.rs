@@ -11,6 +11,7 @@
 //!   sandbox's settings.
 //! - `tools.hideSecrets`: whether secrets in a tool's output are hidden.
 //! - `telemetry.otlp`: there at all (`{}`), nobody's numbers are exported; an address in it is not used.
+//! - `remote.keepAfterDrop`: how long a session on this host goes on without its window (0: not at all).
 //! - `mcp.allowedServers`: the names of the MCP servers that may start (the person's own and a plugin's). The key
 //!   being there at all is the list: `[]` allows none. Arena's and Core Intel's own tools are not in it.
 //!
@@ -49,6 +50,7 @@ pub const LOCKABLE: &[&str] = &[
     "tools.codeSafe",
     "tools.hideSecrets",
     "telemetry.otlp",
+    "remote.keepAfterDrop",
     MCP_ALLOWED,
 ];
 

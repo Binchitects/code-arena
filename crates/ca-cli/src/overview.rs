@@ -33,6 +33,8 @@ pub mod face {
     pub const WINDOW: &str = "window";
     /// The native window on another computer, over ssh.
     pub const REMOTE: &str = "remote window";
+    /// A session of one that goes on by itself, its window's connection dropped (`remote_hold`).
+    pub const HELD: &str = "held window";
     pub const BROWSER: &str = "browser";
     /// A task another agent gave (`code-arena mcp serve`).
     pub const SERVED: &str = "served task";
@@ -43,7 +45,7 @@ pub mod face {
 /// Whether the face of this process may be shown the sessions of every folder: the person's own window. A page and an
 /// editor are shown their folder's, as before.
 pub fn sees_all() -> bool {
-    matches!(live::face().as_str(), face::WINDOW | face::REMOTE)
+    matches!(live::face().as_str(), face::WINDOW | face::REMOTE | face::HELD)
 }
 
 /// How a session stands.
@@ -82,6 +84,8 @@ pub struct Open {
     pub pid: u32,
     /// None for a program from before there were records.
     pub face: Option<String>,
+    /// Since when it goes on without its window (milliseconds since 1970), whose connection dropped.
+    pub held: Option<i64>,
 }
 
 /// A session with how it stands.
@@ -95,14 +99,23 @@ pub struct Row {
     pub cost: Option<Cost>,
 }
 
-/// The sessions running programs have open, by their ids.
+/// The sessions running programs have open, by their ids; and since when a program goes on without its window, by its
+/// process.
 #[derive(Default)]
-pub struct Running(HashMap<String, live::Live>);
+pub struct Running(HashMap<String, live::Live>, HashMap<u32, i64>);
 
 impl Running {
     /// As the records beside the store `sessions.db` of `data` say now.
     pub fn read(data: &Path) -> Running {
-        Running::of(live::read(&live::folder(&data.join("sessions.db"))))
+        #[allow(unused_mut)]
+        let mut r = Running::of(live::read(&live::folder(&data.join("sessions.db"))));
+        #[cfg(unix)]
+        for l in r.0.values().filter(|l| l.face == face::HELD) {
+            if let Some(since) = crate::remote_hold::host::held_since(data, l.pid) {
+                r.1.insert(l.pid, chrono::DateTime::<chrono::Utc>::from(since).timestamp_millis());
+            }
+        }
+        r
     }
 
     /// One open in two programs is as the busier one has it.
@@ -114,7 +127,7 @@ impl Running {
                 _ => drop(by.insert(l.session.clone(), l)),
             }
         }
-        Running(by)
+        Running(by, HashMap::new())
     }
 
     /// How `s` stands, the store asked for the rest.
@@ -132,7 +145,7 @@ impl Running {
                 live::State::Waiting => State::Waiting,
             };
             let face = Some(l.face.clone()).filter(|f| !f.is_empty());
-            return (state, Some(l.since), Some(Open { pid: l.pid, face }));
+            return (state, Some(l.since), Some(Open { pid: l.pid, face, held: self.1.get(&l.pid).copied() }));
         }
         let ended = s.ended.as_deref();
         // A program from before there were records: only where its start time tells it from a later one with its id.
@@ -141,7 +154,7 @@ impl Running {
             && p.alive() == Some(true)
         {
             let state = if ended == Some("running") { State::Working } else { State::Idle };
-            return (state, None, Some(Open { pid: p.pid, face: None }));
+            return (state, None, Some(Open { pid: p.pid, face: None, held: None }));
         }
         let state = if matches!(ended, Some("running" | "interrupted")) { State::Interrupted } else { State::Idle };
         (state, None, None)
@@ -262,6 +275,9 @@ pub fn json_of(r: &Row, now: i64) -> Value {
     }
     if let Some(o) = &r.open {
         v["open"] = json!({"pid": o.pid, "face": o.face});
+        if let Some(since) = o.held {
+            v["open"]["held_since"] = json!(since);
+        }
     }
     if let Some(c) = &r.cost
         && let Some(words) = c.words()
@@ -289,10 +305,41 @@ pub struct Args {
     pub here: bool,
     pub limit: usize,
     pub open: Option<String>,
+    /// The session to end, which goes on without its window.
+    pub stop: Option<String>,
     pub cwd: Option<PathBuf>,
 }
 
+/// `code-arena sessions --stop ID`: on the host, a session that goes on without its window is ended; on the window's
+/// computer, a Stop that has not reached the host is brought there.
+fn stop(app: &crate::app::App, id: &str) -> anyhow::Result<i32> {
+    if let Some(done) = crate::remote_window::deliver_stop(app, id) {
+        println!("{}", done.map_err(anyhow::Error::msg)?);
+        return Ok(0);
+    }
+    #[cfg(unix)]
+    {
+        crate::remote_hold::host::stop(&app.paths.data, id).map_err(anyhow::Error::msg)?;
+        println!("{} has ended. Take it up again: {}", line(id), stopped_command(app, id));
+        Ok(0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = app;
+        anyhow::bail!("{}: {}", line(id), crate::remote_hold::NOT_HELD)
+    }
+}
+
+#[cfg(unix)]
+fn stopped_command(app: &crate::app::App, id: &str) -> String {
+    let known = store(&app.paths.data).ok().and_then(|s| s.summary(id).ok());
+    known.map_or_else(|| format!("code-arena --resume {}", word(id)), |s| line(&resume_command(&s)))
+}
+
 pub fn command(app: &crate::app::App, a: &Args) -> anyhow::Result<i32> {
+    if let Some(id) = &a.stop {
+        return stop(app, id);
+    }
     let store = store(&app.paths.data)?;
     let running = Running::read(&app.paths.data);
     if let Some(id) = &a.open {
@@ -358,6 +405,12 @@ fn text_of(l: &List, now: i64) -> String {
         out.push_str(&crate::ui::term(line.trim_end()));
         out.push('\n');
     }
+    for r in &l.rows {
+        if let Some(since) = r.open.as_ref().and_then(|o| o.held) {
+            out.push_str(&crate::ui::term(&held_words(&r.session.id, now, since)));
+            out.push('\n');
+        }
+    }
     if l.more {
         out.push_str("There are more: --limit N lists them, and words given narrow the list.\n");
     }
@@ -365,6 +418,16 @@ fn text_of(l: &List, now: i64) -> String {
         if l.rows.len() == 1 { resume_command(&first.session) } else { "code-arena -C FOLDER --resume ID".to_string() };
     out.push_str(&format!("Take one up in a terminal: {}\n", crate::ui::term(&line(&command))));
     out
+}
+
+/// What is said of a session that goes on without its window, whose connection dropped at `since`.
+fn held_words(id: &str, now: i64, since: i64) -> String {
+    let ago = match (now - since).max(0) / 60_000 {
+        0 => "just now".to_string(),
+        m => format!("{} ago", crate::remote_hold::minutes_words(m as u64)),
+    };
+    let id = line(id);
+    format!("{id} goes on by itself: its window's connection dropped {ago}. End it: code-arena sessions --stop {id}")
 }
 
 /// Why a session is not opened in another place: a program has it open, which goes on writing it, or its folder went.
@@ -377,6 +440,11 @@ pub fn may_open(r: &Row) -> Result<(), String> {
             Some(face::BROWSER) => "It is open in a browser's page: close it there first".into(),
             Some(face::EDITOR) => "It is open in an editor: close it there first".into(),
             Some(face::REMOTE) => "It is open in a window on another computer: close it there first".into(),
+            Some(face::HELD) => format!(
+                "It goes on by itself since the connection to its window dropped: that window takes it up once it is back, \
+                 and code-arena sessions --stop {} ends it",
+                line(&r.session.id)
+            ),
             Some(face::WINDOW) => "It is open in another window: close it there first".into(),
             _ => "Another Code Arena has it open: close it there first".into(),
         };

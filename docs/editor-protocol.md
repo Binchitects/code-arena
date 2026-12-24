@@ -44,6 +44,33 @@ is the other end's lines; its end is `quit`. Nothing is said after `bye`.
    characters removed and cut to 80 characters.
 5. `{"type":"quit"}` ends the session: the driver says `bye` and exits.
 
+### A session that goes on without its window
+
+A driver for a window on another computer (no `--client`) may go on when its input ends, for that window to take up
+again. An editor's client is never told so, and the end of its input ends the session. The protocol number is the same:
+all of this is there only when both hellos have `"holds":true`.
+
+- The driver's first line after the hellos, but for `alive`, is
+  `{"type":"remote_session","attached":BOOL,"key":K,"keeps_min":N,"took":[KEY],"ended":WHY,"from":MS,"to":MS}`.
+  - `attached`: the session was taken up as it is, its turn, questions and terminals with it. Otherwise it was begun, or
+    begun again from what is kept of it.
+  - `key`: what the window shows at its next connection. It is not to be written to a log.
+  - `keeps_min`: for how many minutes the session goes on without a connection (0: it does not, and there is no `key`).
+  - `took`: the `key`s of the last 256 `send`s the session read. A `send` that is not among them was not read and is not
+    going to be.
+  - `ended`, `from`, `to`: only when the session of the key shown ended meanwhile, and how: `done` (nothing was left to
+    do), `limit`, `stopped` or `taken` (by another window).
+- From its second connection on, the window starts `--resume SESSION` and has in its hello
+  `"attach":{"key":K,"stop":AT}`. `stop` is optional: the turn (`at` of its `turn_start`) that is to be stopped if it
+  still runs. With a key that does not fit, the session is taken over as by any other window. A window that connects
+  again without being asked to adds `"by_itself":true` to its hello: a session that another window has taken up
+  meanwhile is then left to it, and the driver answers `remote_refused`.
+- `"only":true` in `attach` takes nothing up: the driver answers `remote_session` with `attached:false` and
+  `stopped` (`true`: done; `false`: nothing was left to stop; `null`: ask again) and exits. `"end":true` with it ends the
+  whole session.
+- `arena` in the hello is the key to use from then on. A turn at work ends with the one it began with. Without `arena`
+  the driver forgets the one it was lent.
+
 `--folders` (with `--stdio`): no session; only `folders{path,files,key}` and `recent_folders{key}` are answered.
 
 ## `can`
