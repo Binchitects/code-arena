@@ -823,11 +823,13 @@ pub fn remote(
     to_ui: broadcast::Sender<String>,
     guards: Guards,
 ) -> (mpsc::UnboundedSender<Msg>, Arc<Link>, tokio::task::JoinHandle<()>) {
-    // The session may go on since a window before this one: it is shown the key that one was given.
-    let before = resume
+    // The session may go on since a window before this one: it is shown the key that one was given, which is this
+    // window's alone from here on.
+    let (kept, before) = resume
         .as_ref()
         .filter(|_| !start.fork)
-        .and_then(|s| left::on(&ctx.data, &target.label()).into_iter().find(|k| k.session == *s));
+        .and_then(|s| left::Mine::take(&ctx.data, &target.label(), s))
+        .map_or_else(Default::default, |(mine, key)| (mine, Some(key)));
     let link = Arc::new(Link {
         target,
         program: Mutex::new(None),
@@ -844,8 +846,8 @@ pub fn remote(
         bye_heard: AtomicBool::new(false),
         running: AtomicBool::new(false),
         quitting: AtomicBool::new(false),
-        left: Mutex::new(Left { key: before.map(|k| k.key), ..Left::default() }),
-        kept: Mutex::default(),
+        left: Mutex::new(Left { key: before, ..Left::default() }),
+        kept: Mutex::new(kept),
         lets_go: AtomicBool::new(false),
         by_itself: AtomicBool::new(false),
         data: ctx.data.clone(),
@@ -3278,6 +3280,38 @@ done
         assert!(w.told.iter().all(|v| v["type"] != "remote_left"), "{:?}", w.told);
         let _h = w.leave().await;
         assert_eq!(std::fs::read_dir(data.join("remote-kept")).expect("dir").count(), 0, "it ended with its window");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn of_two_windows_opened_with_a_session_that_was_left_one_shows_its_key() {
+        let h = host();
+        // No link is made: what each would show is asked.
+        std::fs::write(h.down(), "").expect("down");
+        let data = h.dir.path().join("data");
+        let mut gone = left::Mine::default();
+        let until = stops::now() + 3_600_000;
+        let kept = left::Kept { host: "dev@box".into(), folder: None, session: "s1".into(), key: "k-1".into(), until };
+        gone.keep(&data, kept);
+        drop(gone);
+        let open = || {
+            let ctx = Arc::new(Ctx::for_test(&data, h.ssh.clone(), vec![]));
+            let (to_ui, rx) = broadcast::channel::<String>(256);
+            let t = Target::parse("dev@box").expect("t");
+            let (send, link, task) =
+                remote(ctx, t, None, Some("s1".into()), Start::default(), to_ui, Guards::default());
+            (send, link, task, rx)
+        };
+        let (first, second) = (open(), open());
+        let keys = [&first, &second].map(|w| lock(&w.1.left).key.clone());
+        // Both with it would take the session from each other, link after link.
+        assert_eq!(keys, [Some("k-1".to_string()), None]);
+        first.2.abort();
+        second.2.abort();
+        // The first is no more (the system lets go what it held): its key is the next window's.
+        *lock(&first.1.kept) = left::Mine::default();
+        let third = open();
+        assert_eq!(lock(&third.1.left).key.as_deref(), Some("k-1"));
+        third.2.abort();
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -51,6 +51,29 @@ fn read(file: &Path) -> Option<Kept> {
 pub struct Mine(Option<(Kept, Instant, Lock)>);
 
 impl Mine {
+    /// The session `session` on `host` that a window which is no more left, taken as this window's from now on: its
+    /// key, and no other window reads it while this one is there. Two windows shown the same key would take the session
+    /// from each other for as long as both are open.
+    pub fn take(data: &Path, host: &str, session: &str) -> Option<(Mine, String)> {
+        let f = file(data, host, session);
+        // Looked for first: the lock's file is made by asking for it.
+        read(&f)?;
+        let lock = lock_of(&f)?;
+        // Read again: it is nobody else's to change from here on.
+        match read(&f).filter(|k| super::stops::now() < k.until && k.host == host && k.session == session) {
+            Some(k) => {
+                let key = k.key.clone();
+                Some((Mine(Some((k, Instant::now(), lock))), key))
+            }
+            None => {
+                let _ = std::fs::remove_file(&f);
+                drop(lock);
+                let _ = std::fs::remove_file(f.with_extension("window"));
+                None
+            }
+        }
+    }
+
     /// `now` is kept: at once when it is another than before, else once in a while.
     pub fn keep(&mut self, data: &Path, now: Kept) {
         let same = |k: &Kept| (&k.host, &k.session) == (&now.host, &now.session);
@@ -145,6 +168,31 @@ mod tests {
         late.keep(data.path(), kept("s2", -1));
         drop(late);
         assert_eq!(on(data.path(), "dev@box").len(), 1);
+        assert!(!file(data.path(), "dev@box", "s2").exists());
+    }
+
+    #[test]
+    fn a_session_left_is_taken_by_one_window_and_is_no_other_windows_while_that_one_is_there() {
+        let data = tempfile::tempdir().expect("data");
+        assert!(Mine::take(data.path(), "dev@box", "s1").is_none(), "none was left");
+        assert_eq!(std::fs::read_dir(data.path().join("remote-kept")).into_iter().flatten().count(), 0);
+        let mut left = Mine::default();
+        left.keep(data.path(), kept("s1", 60));
+        assert!(Mine::take(data.path(), "dev@box", "s1").is_none(), "its window is there");
+        drop(left);
+        let (mut mine, key) = Mine::take(data.path(), "dev@box", "s1").expect("left");
+        assert_eq!(key, "k");
+        assert!(Mine::take(data.path(), "dev@box", "s1").is_none(), "another window took it");
+        assert_eq!(on(data.path(), "dev@box"), [], "and it is offered to none");
+        // The host gave it another key: kept in place of the one before, by the window that has it.
+        mine.keep(data.path(), Kept { key: "k2".into(), ..kept("s1", 60) });
+        drop(mine);
+        assert_eq!(Mine::take(data.path(), "dev@box", "s1").expect("left").1, "k2");
+        // One whose time is past is nobody's, and is taken away.
+        let mut late = Mine::default();
+        late.keep(data.path(), kept("s2", -1));
+        drop(late);
+        assert!(Mine::take(data.path(), "dev@box", "s2").is_none());
         assert!(!file(data.path(), "dev@box", "s2").exists());
     }
 
