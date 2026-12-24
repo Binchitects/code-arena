@@ -108,6 +108,10 @@ None of this has been measured with a live model yet, so no gain in results is c
 - VS Code: Revert right after saving a file is no longer refused for unsaved changes.
 - A run whose tool list (`--only-tools`, a schedule's `--tools`) names `code_change` can use it. Before, the list had to
   name `edit_file` and `write_file` too.
+- A deny rule on a file (`read_file(secrets/*)`, and the same for `edit_file` and `write_file`) holds however the path is
+  written. Before, `./secrets/key`, `a/../secrets/key`, the whole path and a link that leads there were not refused.
+- An allow rule with a pattern (`write_file(lab/*)`) no longer passes a path that goes up again after a folder's name
+  (`lab/../other`), unless it also matches the file that path is.
 - A run with a tool list does not work on a provider's app any more: the app has tools of its own, which the list never
   held. The run ends with an error that says so.
 - A very long line in the diff of an edit is shown by its first 2,000 characters, with how many more it has.

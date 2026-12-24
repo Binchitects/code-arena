@@ -137,11 +137,12 @@ the sandbox (`tools.sandbox`): what a command cannot reach or write there, it ca
 
 A deny rule on a file (`read_file`, `edit_file`, `write_file`, `notebook_edit`) is about the file, not about how a call
 writes its path: `edit_file(secrets/*)` refuses `secrets/key` also as `./secrets/key`, `a/../secrets/key`, by its whole
-path and through a link that leads there. As the whole path is compared too, a pattern that begins with `*` can match the
-name of a folder above the project. An allow rule is compared with the path as the call wrote it, so `write_file(lab/*)`
-still asks about `./lab/x`; one with a pattern does not pass a path that goes up again after a folder's name
-(`lab/../other`), unless it also matches the file that path is. A link inside an allowed folder is still followed. The
-other tools' rules are compared with the words of the call.
+path and through a link that leads there. A pattern is about the project's files: `edit_file(*test*)` says nothing about
+a project that lies in a folder named `test-app`. One that is itself a whole path (`/etc/*`) is compared with the whole
+path. An allow rule is compared with the path as the call wrote it, so `write_file(lab/*)` still asks about `./lab/x`;
+one with a pattern does not pass a path that goes up again after a folder's name (`lab/../other`), unless it also
+matches the file that path is. A link inside an allowed folder is still followed. The other tools' rules are compared
+with the words of the call.
 
 ## The hosts commands may reach
 

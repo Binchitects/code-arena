@@ -1402,6 +1402,29 @@ fn names_a_file(tool: &str) -> bool {
     matches!(tool, "read_file" | "write_file" | "edit_file" | ca_tools::notebook::NAME)
 }
 
+/// The one file a call names, whatever way the call wrote its path.
+struct TheFile {
+    /// From the working folder, with `/`; whole where it lies outside.
+    near: String,
+    whole: String,
+}
+
+impl TheFile {
+    /// Its path in the ways this rule's pattern may mean it. The whole path is only for a pattern that is itself one: a
+    /// pattern such as `*test*` is about the project's files, not about the name of a folder the project lies in.
+    fn as_written_for(&self, rule: &Rule) -> Vec<String> {
+        let Some(p) = &rule.pattern else { return vec![] };
+        let mut ways = vec![self.near.clone()];
+        if p.starts_with(['/', '\\']) || p.get(1..2) == Some(":") {
+            ways.push(self.whole.clone());
+            ways.push(self.whole.replace('\\', "/"));
+        } else if ["./", "*/", "**/"].iter().any(|b| p.starts_with(b)) {
+            ways.push(format!("./{}", self.near));
+        }
+        ways
+    }
+}
+
 /// Whether a path goes up (`..`) after it named a folder: how it begins does not say where it leads.
 fn climbs_after_a_name(path: &str) -> bool {
     let mut named = false;
@@ -1640,28 +1663,23 @@ impl Policy {
         ))
     }
 
-    /// The file a call names, as a rule may write it besides the way the call did: from the working folder, and whole,
-    /// with every `.`, `..` and link on the way followed. None for a tool that names no file, and where the path is
-    /// written so already. `./secrets/key` and a link into `secrets` are the file `edit_file(secrets/*)` is about.
-    fn file_as_it_is(&self, tool: &str, subject: &str) -> Vec<String> {
-        if !names_a_file(tool) {
-            return vec![];
-        }
-        let Some(files) = &self.files else { return vec![] };
-        let Ok(real) = files.resolve(subject) else { return vec![] };
-        let mut forms = vec![files.display(&real), real.display().to_string()];
-        forms.dedup();
-        forms.retain(|f| f != subject);
-        forms
+    /// The file a call names, with every `.`, `..` and link on the way followed: `./secrets/key` and a link into
+    /// `secrets` are the file `edit_file(secrets/*)` is about. None for a tool that names no file.
+    fn file_as_it_is(&self, tool: &str, subject: &str) -> Option<TheFile> {
+        let files = self.files.as_ref().filter(|_| names_a_file(tool))?;
+        let real = files.resolve(subject).ok()?;
+        Some(TheFile { near: files.display(&real), whole: real.display().to_string() })
     }
 
     /// Whether an allow rule passes a call. One with a pattern does not pass a path that goes up again after a name
     /// (`lab/../other`) by how the path begins: only by the file it is.
-    fn rule_allows(&self, tool: &str, subject: &str, as_it_is: &[String]) -> bool {
+    fn rule_allows(&self, tool: &str, subject: &str, file: Option<&TheFile>) -> bool {
         let climbs = names_a_file(tool) && climbs_after_a_name(subject);
         self.rules.allow.iter().any(|r| {
             r.matches_all(tool, subject)
-                && (!climbs || r.pattern.is_none() || as_it_is.iter().any(|f| r.matches_all(tool, f)))
+                && (!climbs
+                    || r.pattern.is_none()
+                    || file.is_some_and(|f| f.as_written_for(r).iter().any(|f| r.matches_all(tool, f))))
         })
     }
 
@@ -1702,12 +1720,12 @@ impl Policy {
             ));
         }
         let reach = OnceCell::new();
-        let as_it_is = self.file_as_it_is(tool, subject);
+        let file = self.file_as_it_is(tool, subject);
         // A command run under the debugger, or a test run many times, is a command: what refuses it to the shell
         // refuses it there. A file is refused by the path the call wrote and by the one it is.
         let refuses = |r: &&Rule| {
             r.matches(tool, subject, &reach)
-                || as_it_is.iter().any(|f| r.matches(tool, f, &reach))
+                || file.as_ref().is_some_and(|f| f.as_written_for(r).iter().any(|f| r.matches(tool, f, &reach)))
                 || (runs_commands(tool) && !runs_its_subject(tool) && r.matches("run_shell", subject, &reach))
         };
         if let Some((rules, why)) = self.not_now.as_deref()
@@ -1767,14 +1785,14 @@ impl Policy {
         // session.
         if self.secret_read(tool, subject) && mode != Mode::Yolo {
             let said = self.approvals.get(tool) == Some(&crate::tool_settings::Approval::Allow)
-                || self.rule_allows(tool, subject, &as_it_is)
+                || self.rule_allows(tool, subject, file.as_ref())
                 || self.always_key(tool, kind, subject).is_some_and(|k| self.always.read().is_ok_and(|a| a.holds(&k)));
             return if said { Decision::Run } else { Decision::Ask };
         }
         if kind == Kind::Read || mode == Mode::Yolo {
             return Decision::Run;
         }
-        if self.rule_allows(tool, subject, &as_it_is)
+        if self.rule_allows(tool, subject, file.as_ref())
             || (always
                 && self.always_key(tool, kind, subject).is_some_and(|k| self.always.read().is_ok_and(|a| a.holds(&k))))
         {
@@ -2987,6 +3005,29 @@ mod tests {
             assert_eq!(p.decide("edit_file", Kind::Edit, path), Decision::Run, "{path}");
         }
         assert_eq!(p.decide("write_file", Kind::Edit, "./secret/key"), Decision::Run, "a rule for another tool");
+    }
+
+    #[test]
+    fn a_rule_on_files_is_not_about_the_folders_the_project_lies_in() {
+        let d = tempfile::tempdir().expect("dir");
+        let project = d.path().join("test-app");
+        std::fs::create_dir_all(project.join("src/secret")).expect("dir");
+        let ws = Arc::new(ca_workspace::Workspace::open(&project, &[]).expect("workspace"));
+        let whole = ws.root().display().to_string();
+        let refused = |rule: &str, path: &str| {
+            let mut p = Policy::new(Mode::Yolo, Rules::from_setting(&json!({"deny": [format!("edit_file({rule})")]})));
+            p.look_in(ws.clone());
+            matches!(p.decide("edit_file", Kind::Edit, path), Decision::Refuse(_))
+        };
+        for path in ["src/a.rs", "./src/a.rs", "src/../b.rs"] {
+            assert!(!refused("*test*", path), "{path}: only the project's folder has that name");
+        }
+        assert!(refused("*test*", "src/a_test.rs") && refused("*test*", "./src/../a_test.rs"));
+        // A pattern that is a whole path means one, and one that begins at any folder means the first one as well.
+        assert!(refused(&format!("{whole}/src/*"), "src/a.rs") && !refused(&format!("{whole}/src/*"), "b.rs"));
+        for rule in ["*/secret/*", "**/secret/*", "./src/secret/*"] {
+            assert!(refused(rule, "src/secret/key") && !refused(rule, "src/a.rs"), "{rule}");
+        }
     }
 
     #[test]
