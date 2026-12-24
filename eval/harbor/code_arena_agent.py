@@ -49,4 +49,5 @@ class CodeArenaAgent(BaseInstalledAgent):
         cmd = RUN.format(instruction=shlex.quote(instruction), model=model, logs=self.LOGS)
         env = {k: os.environ[k] for k in ("ARENA_GATEWAY_URL", "ARENA_API_KEY", "CODE_ARENA_SEED", "CODE_ARENA_TEMPERATURE") if k in os.environ}
         env["CODE_ARENA_BENCHMARK"] = "1"
+        env["ARENA_PROJECT"] = os.environ.get("EVAL_PROJECT") or "eval"
         return [ExecInput(command=f"mkdir -p {self.LOGS} && {cmd}", env=env)]

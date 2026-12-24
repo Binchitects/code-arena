@@ -58,6 +58,7 @@ class Adapter(unittest.TestCase):
         self.assertIn("ARENA_API_KEY", cmd)
         self.assertNotIn("sk-secret-value", " ".join(cmd))
         self.assertIn("CODE_ARENA_BENCHMARK=1", cmd)
+        self.assertIn("ARENA_PROJECT=" + (os.environ.get("EVAL_PROJECT") or "eval"), cmd)
         self.assertIn("/b/code-arena:/usr/local/bin/code-arena:ro", cmd)
         self.assertIn('"$CA_INSTRUCTION"', cmd[-1])
         self.assertEqual(cmd[cmd.index("--network") + 1], "none")
@@ -85,6 +86,7 @@ class Adapter(unittest.TestCase):
         self.assertIn("--benchmark", run.command)
         self.assertIn("'fix '\"'\"'it'\"'\"'; rm -rf /'", run.command)
         self.assertEqual(run.env["CODE_ARENA_BENCHMARK"], "1")
+        self.assertEqual(run.env["ARENA_PROJECT"], os.environ.get("EVAL_PROJECT") or "eval")
 
 
 class DryRun(unittest.TestCase):
