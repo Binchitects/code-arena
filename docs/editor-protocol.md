@@ -406,6 +406,47 @@ something), `idle` or `interrupted` (its last turn was cut off). A client shows 
 - `session_window{id}` opens a session in a window of its own and is answered with `session_window{id, error?}`. A page and
   an editor's client are refused.
 
+## The PET's characters
+
+Fixed for 2.12 and answered so far with no character: `pets` with no items, the others with `error`. All of it is answered
+while a turn runs too, and, but for `pet_now`, to the client that asked alone. A client shows a state it does not know as
+`idle`.
+
+- `pets` answers `pets{items: [{id, name, version, author, license, from, states, palette, looks, error?}], chosen}`; `from`
+  is `"built-in"`, `"yours"` or `"installed"`.
+- `pet_strip{id, state, px, have?, key}` answers `pet_strip{key, id, state, shown, hash, data?, cell: [w, h], frames, ms,
+  play, still}` or `{key, id, state, error}`: one PNG (base64) with a state's frames in a row. `shown` is the state the
+  character has for it, `ms` how long each frame stays, `play` `"loop"`, `"once"` or `"rest"`, `still` the frame shown where
+  nothing moves. There is no `data` when `have` is its `hash`.
+- `pet_import{path}` answers `pet_shown{sha256, report, preview}` or `{error}`: nothing is brought in yet.
+  `pet_install{sha256}` brings in what was shown last, and nothing else, then answers `pets`; `pet_remove{id}` too.
+- `pet_now{state, count, since}`, to every client when it changes: how the work stands, the most urgent first: `asks`,
+  `failed`, `done`, `working`, `thinking`, `idle`, `sleeping`.
+
+## The PET's quick chat
+
+Fixed for 2.12; a question is answered with `error` so far. Beside the session: nothing of it is in the thread.
+
+- `pet_ask{key, text}` answers `pet_taken{key}`, `pet_words{key, delta}` as the words come, `pet_note{key, text}`, and at the
+  end `pet_said{key, text, ms, first_ms}` or `pet_said{key, error}`. What needs no model (what runs, what waits) is answered
+  `pet_rows{key, title, rows: [{text, job?, ask?}]}`.
+- `pet_stop{key}` ends an answer, `pet_new` begins a new chat, `pet_history` answers `pet_history{items}`.
+
+## The scenes in empty places
+
+Fixed for 2.12; every day is answered with no scene so far.
+
+- `scene_ask{day: "2027-03-18", hour, zone, languages}` answers `scene{day, id?, name?, art?}`, all of it the client's own:
+  its day, its hour, its time zone's name and its languages, neither kept nor logged. Without `id` there is no scene.
+- `scene_not_today{day, id}` shows none for the rest of that day; with `until: "told"` none until `until: "now"` is said.
+
+## The page's look
+
+Fixed for 2.12 and not answered yet, as by an older driver: a page has colours of its own until it is.
+
+- `look_ask{dark, high_contrast}` answers `look{theme, type, colors, tokenColors, names}`, and again when a setting changes it.
+- `look_choose{theme}` writes what the window's theme picker writes, then answers `look`.
+
 ## Safety
 
 - Standard output carries the protocol and nothing else; the key in the hello is held in memory and kept out of the log

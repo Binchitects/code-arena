@@ -55,11 +55,13 @@ mod ide_format;
 mod ide_git;
 mod ide_goal;
 mod ide_harness;
+mod ide_helper;
 mod ide_import;
 mod ide_inline;
 mod ide_jobs;
 mod ide_left;
 mod ide_legacy;
+mod ide_look;
 mod ide_lsp;
 mod ide_matchers;
 mod ide_media;
@@ -68,6 +70,7 @@ mod ide_metrics;
 mod ide_notebook;
 mod ide_notify;
 mod ide_overview;
+mod ide_pets;
 mod ide_places;
 mod ide_plan;
 mod ide_pr;
@@ -79,6 +82,8 @@ mod ide_question;
 mod ide_resolve;
 mod ide_review;
 mod ide_root;
+mod ide_scenes;
+mod ide_see;
 mod ide_sessions;
 mod ide_settings;
 mod ide_skills;
@@ -99,6 +104,7 @@ mod index_cli;
 mod installed;
 mod memory_cmds;
 mod overview;
+mod pet_cli;
 mod plan_file;
 // What a native launch claims is not built into an IDE served only to a browser.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
@@ -618,7 +624,11 @@ enum Command {
     Uninstall,
     /// The PET (the IDE's small window of jobs and quick tasks) shown or hidden in the IDE open now: for a key of
     /// the desktop's to call.
-    Pet,
+    #[command(disable_help_subcommand = true)]
+    Pet {
+        #[command(subcommand)]
+        what: Option<pet_cli::PetSub>,
+    },
 }
 
 fn main() {
@@ -626,6 +636,10 @@ fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == ide_media::native::CHILD) {
         std::process::exit(ide_media::native::child(&args[1..]));
+    }
+    // This program run again to check or draw the pictures of one of the PET's characters.
+    if args.first().is_some_and(|a| a == ca_pets::CHILD) {
+        std::process::exit(ca_pets::child(&args[1..]));
     }
     // This program run again inside a command's sandbox, as its way to the hosts the person listed.
     if args.first().is_some_and(|a| a == ca_tools::hosts::RELAY) {
@@ -637,6 +651,12 @@ fn main() {
         return;
     }
     let cli = Cli::parse();
+    // The PET's own processes: a desktop's loop belongs on this thread, the program's first, before any runtime.
+    if let Some(Command::Pet { what: Some(sub) }) = &cli.command
+        && let Some(code) = pet_cli::first_thread(sub)
+    {
+        std::process::exit(code);
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(r) => r,
         Err(e) => {
@@ -1137,7 +1157,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             print!("{said}");
             Ok(code)
         }
-        Some(Command::Pet) => instance::pet(&app.paths.data),
+        Some(Command::Pet { what: None }) => instance::pet(&app.paths.data),
+        Some(Command::Pet { what: Some(sub) }) => Ok(pet_cli::run(&sub)),
         Some(Command::Update { check }) => ide_update::command(&app, check).await,
         Some(Command::Install) => desktop::command(true),
         Some(Command::Uninstall) => desktop::command(false),
