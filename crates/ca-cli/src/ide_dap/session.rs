@@ -611,8 +611,11 @@ impl Session {
 
 #[cfg(unix)]
 fn kill_group(c: &mut Child) {
-    // The adapter was made the leader of its own group: the programs it started go with it.
-    let _ = Command::new("kill").args(["-KILL", &format!("-{}", c.id())]).stderr(Stdio::null()).status();
+    // The adapter was made the leader of its own group: the programs it started go with it. The system is asked itself,
+    // never the `kill` program: not every one reads a group's number (`-1234`) as the group.
+    if let Ok(group @ 2..) = i32::try_from(c.id()) {
+        let _ = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(group), nix::sys::signal::Signal::SIGKILL);
+    }
     let _ = c.kill();
 }
 

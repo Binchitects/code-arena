@@ -112,6 +112,8 @@ None of this has been measured with a live model yet, so no gain in results is c
   written. Before, `./secrets/key`, `a/../secrets/key`, the whole path and a link that leads there were not refused.
 - An allow rule with a pattern (`write_file(lab/*)`) no longer passes a path that goes up again after a folder's name
   (`lab/../other`), unless it also matches the file that path is.
+- Stopping a debugging session on Ubuntu 22.04 could end every program you had running. The debugger is now ended through
+  the system itself, no longer through the `kill` program.
 - The browser tools wait up to 90 seconds for a browser to start, no longer 30, so that a slow or busy machine is enough.
 - A tool call the model wrote as broken JSON no longer stops the session for good. It stays in the chat and went back to the
   server with every later message; servers that check it (newer llama.cpp) refused each one with a 500, and the program
