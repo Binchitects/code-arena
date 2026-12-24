@@ -129,6 +129,20 @@ async fn a_rename_changes_every_file_keeps_its_line_endings_and_lists_what_is_le
 }
 
 #[tokio::test]
+async fn the_lines_left_are_those_of_the_folders_the_tools_may_use() {
+    let (dir, mut ctx) = context();
+    std::fs::create_dir_all(dir.path().join(".git")).expect("dir");
+    std::fs::create_dir_all(dir.path().join("part")).expect("dir");
+    std::fs::write(dir.path().join("notes.md"), "go, said of another part\n").expect("w");
+    std::fs::write(dir.path().join("part/car.py"), "def go(): pass\n").expect("w");
+    std::fs::write(dir.path().join("part/README.md"), "go\n").expect("w");
+    ctx.workspace = Arc::new(ca_workspace::Workspace::open(&dir.path().join("part"), &[]).expect("workspace"));
+    let left = left_of(&ctx, &Left::Word("go".into()), &[]);
+    assert!(left.starts_with("2 lines still have the name go") && left.contains("README.md:1 go"), "{left}");
+    assert!(!left.contains("notes") && !left.contains("another part"), "{left}");
+}
+
+#[tokio::test]
 async fn the_change_is_undone_with_the_turn() {
     let (_d, mut ctx, root) = project();
     ctx.navigator =
@@ -272,8 +286,9 @@ async fn a_fix_is_done_when_there_is_one_to_take_and_listed_otherwise() {
     assert!(o.text.contains("offers 2 fixes for car.py:1") && o.text.contains("- Import os from lib"), "{}", o.text);
     // The whole title goes before a part of one.
     args["title"] = json!("import OS");
-    let (_, o) = call(&CodeChange::default(), &ctx, args.clone()).await;
+    let (files, o) = call(&CodeChange::default(), &ctx, args.clone()).await;
     assert!(o.text.starts_with("Fixed car.py:1: Import os (fake): 1 change in 1 file."), "{}", o.text);
+    assert_eq!(files, ["car.py: 1 change: Import os"], "the question says which fix it is");
     assert!(text(&root, "car.py").starts_with("import os\nclass Car"));
     // The one the server prefers is taken unasked for; one that is a command is said to be.
     let command = Fix { title: "Run it".into(), preferred: true, edits: Err("it is a command".into()) };
@@ -333,4 +348,82 @@ async fn an_edit_by_line_number_follows_the_lines_through_a_change() {
     assert!(text(&root, "car.py").ends_with("    def drive(self):\n        return 1\n"));
     let o = crate::LineEdit.run(edit("3", "def go(self):"), &ctx).await;
     assert!(o.is_error, "the renamed line is not the one that was read: {}", o.text);
+}
+
+/// A plan of one file as it is now, to become `after`.
+fn planned(path: &Path, after: &str) -> Planned {
+    let was = std::fs::read(path).expect("read");
+    let before = String::from_utf8(was.clone()).expect("text");
+    let shown = path.file_name().expect("name").to_string_lossy().into_owned();
+    let (real, after) = (path.to_path_buf(), after.to_string());
+    Planned { real, shown, was, before, after, moved: vec![], enc: Encoding::Utf8, pieces: 1 }
+}
+
+#[tokio::test]
+async fn what_someone_writes_while_the_files_are_written_is_not_written_over() {
+    let (_d, ctx, root) = project();
+    let (car, user) = (root.join("car.py"), root.join("use.py"));
+    // The third is of a text the first, which came before it, has changed by then: as if someone had.
+    let files = vec![planned(&car, "one\n"), planned(&user, "two\n"), planned(&car, "three\n")];
+    let plan = Plan { files, ..Plan::default() };
+    let why = write(&ctx, &plan).await.expect_err("changed meanwhile");
+    assert!(why.contains("car.py: it changed while the others were written"), "{why}");
+    assert!(why.ends_with("were put back."), "{why}");
+    assert_eq!((text(&root, "car.py").as_str(), text(&root, "use.py").as_str()), (CAR, USE));
+
+    // Nor is it when what was written is put back.
+    let f = planned(&car, "after\n");
+    std::fs::write(&car, "someone's\n").expect("w");
+    assert!(put_back(&f).is_err());
+    assert_eq!(text(&root, "car.py"), "someone's\n");
+    std::fs::write(&car, "after\n").expect("w");
+    put_back(&f).expect("back");
+    assert_eq!(text(&root, "car.py"), CAR);
+}
+
+#[tokio::test]
+async fn a_file_is_never_moved_over_another() {
+    let (_d, mut ctx, root) = project();
+    let there = |n: &str| root.join(n);
+    // The server would have two at one place: the second would be put over the first.
+    let moves = vec![(there("car.py"), there("one.py")), (there("use.py"), there("one.py"))];
+    ctx.navigator = Some(fake(Ok(said(Edits { files: vec![], moves: moves.clone() }))));
+    let (files, o) = call(&CodeChange::default(), &ctx, rename()).await;
+    assert!(files.is_empty() && o.is_error && o.text.contains("another file there too"), "{}", o.text);
+    assert_eq!((text(&root, "car.py").as_str(), text(&root, "use.py").as_str()), (CAR, USE));
+
+    // One that is there only once the change is under way: that one stays, and what was moved goes back.
+    ctx.checkpoints.begin(1);
+    ctx.owner = crate::Owner::Session(Some(1));
+    let why = write(&ctx, &Plan { moves, ..Plan::default() }).await.expect_err("taken");
+    assert!(why.contains("something is at its new place by now"), "{why}");
+    assert_eq!((text(&root, "car.py").as_str(), text(&root, "use.py").as_str()), (CAR, USE));
+    assert!(!there("one.py").exists());
+}
+
+#[tokio::test]
+async fn a_change_worked_out_for_one_agent_is_not_made_by_anothers_call_of_the_same_words() {
+    let (_d, mut ctx, root) = project();
+    let tool = CodeChange::default();
+    ctx.navigator = Some(fake(Ok(said(Edits { files: vec![renamed(&root).files.remove(0)], moves: vec![] }))));
+    assert_eq!(tool.touches(&rename(), &ctx).await.map(|t| t.len()), Some(1));
+    let mut other = ctx.clone();
+    other.owner = crate::Owner::Apart("task 1".into());
+    other.navigator = Some(fake(Ok(said(renamed(&root)))));
+    assert_eq!(tool.touches(&rename(), &other).await.map(|t| t.len()), Some(2));
+    // The first was asked about one file, and changes that one.
+    let o = tool.run(rename(), &ctx).await;
+    assert!(o.text.contains("1 change in 1 file."), "{}", o.text);
+    assert_eq!(text(&root, "use.py"), USE);
+}
+
+#[test]
+fn many_places_in_a_long_file_are_found_in_a_moment() {
+    let lines = 60_000;
+    let text = "let go = 1; // a line of some length\n".repeat(lines);
+    let pieces: Vec<Piece> = (0..lines).map(|n| piece(n, 4, 6, "run")).collect();
+    let t = Instant::now();
+    let after = text_of(&text, &pieces, Some("go")).expect("replaced");
+    assert_eq!(after, text.replace("go", "run"));
+    assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
 }

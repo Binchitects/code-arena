@@ -78,6 +78,7 @@ fn world(run: Duration, fake: bool) -> World {
     let settings = Settings::load(&root.join("settings.json"), None, Default::default());
     let ws = ca_workspace::Workspace::open(&root, &[]).expect("workspace");
     let ctx = Context::new(Arc::new(ws), None, Duration::from_secs(30));
+    crate::ide_trust::set(&root.join(".data"), &root, true, false).expect("trusted");
     let here = Here { settings, data: root.join(".data"), sessions: Arc::default(), versions: Arc::default(), run };
     World { _dir: dir, root, ctx, here }
 }
@@ -130,6 +131,32 @@ async fn it_stops_shows_the_values_steps_and_ends_with_all_it_started() {
     let (p, _) = w.start("one\ntwo\n", &[1]).await.expect("started");
     drop(p);
     w.all_gone().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_starts_in_a_folder_that_is_not_trusted() {
+    let w = world(Duration::from_secs(20), true);
+    crate::ide_trust::set(&w.root.join(".data"), &w.root, false, false).expect("kept");
+    let why = w.start("one\n", &[1]).await.map(|(_, s)| s).expect_err("refused");
+    assert!(why.contains("not trusted"), "{why}");
+    assert!(!w.root.join("child").exists() && w.here.sessions.running() == 0);
+}
+
+/// Exit drops nothing, so each place that ends the process ends what was started first.
+#[test]
+fn wherever_the_process_ends_on_a_signal_what_the_agent_started_is_ended() {
+    for (name, text) in [
+        ("main.rs", include_str!("../main.rs")),
+        ("ide.rs", include_str!("../ide.rs")),
+        ("remote_face.rs", include_str!("../remote_face.rs")),
+    ] {
+        let lines: Vec<&str> = text.lines().collect();
+        let ends: Vec<usize> = (0..lines.len()).filter(|n| lines[*n].contains("process::exit(128 +")).collect();
+        assert!(!ends.is_empty(), "{name}");
+        for n in ends {
+            assert!(lines[n.saturating_sub(3)..n].iter().any(|l| l.contains("end_started();")), "{name}:{}", n + 1);
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

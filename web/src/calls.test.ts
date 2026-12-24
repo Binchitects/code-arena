@@ -20,6 +20,7 @@ import {
   turnCalls,
   turnHidden,
   turnSteps,
+  wroteOf,
 } from "./calls.ts";
 
 const done = (name: string, subject: string, more: Partial<Tool> = {}): Tool => ({ name, subject, done: true, ok: true, ...more });
@@ -189,4 +190,13 @@ test("a question to the person reads as what they said, not as how long they too
   const asked: Tool = { name: "ask_person", subject: "Which store?", done: true, ok: true, ms: 61_000, text: "The person answered.\nQ: Which store?\nA: SQLite" };
   assert.equal(summary([asked]), "Asked Which store? · SQLite");
   assert.equal(liveLine([{ ...asked, done: false }], true), "Asking Which store?");
+});
+
+test("the open files a call may have written are read again: all of them after a change that names none", () => {
+  const open = ["a.rs", "src/b.rs"];
+  assert.deepEqual(wroteOf("edit_file", "src/b.rs", true, open), ["src/b.rs"]);
+  assert.deepEqual(wroteOf("write_file", "new.rs", true, open), []);
+  assert.deepEqual(wroteOf("code_change", "go → run", true, open), open);
+  assert.deepEqual(wroteOf("code_change", "go → run", false, open), []);
+  assert.deepEqual(wroteOf("read_file", "a.rs", true, open), []);
 });

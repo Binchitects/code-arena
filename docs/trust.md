@@ -70,8 +70,9 @@ in the terminal's chat, `-p` and an editor over ACP. In a trusted folder these s
 - node with the project's own `typescript` package, to read a TypeScript file after an edit, in the sandbox of the
   agent's commands.
 
-In a folder that is not trusted neither starts, and an edit is checked by the parsers installed on the computer. The
-terminal has no command to trust a folder yet. Tasks, debug sessions and test runs of the window hold to the same answer.
+In a folder that is not trusted neither starts, and an edit is checked by the parsers installed on the computer; nor
+does the agent's debugger ([agent-debugger.md](agent-debugger.md), off by default). The terminal has no command to trust a
+folder yet. Tasks, debug sessions and test runs of the window hold to the same answer.
 
 ## Command rules
 

@@ -25,6 +25,14 @@ export type Tool = {
   change?: { path: string; added: number; removed: number; created: boolean };
 };
 
+/** Which of the page's open files a call that ended may have written, to be read again. One that changes many
+ * (`code_change`) does not name them: all are. */
+export function wroteOf(name: unknown, subject: unknown, ok: unknown, open: readonly string[]): string[] {
+  if (!ok) return [];
+  if (name === "code_change") return [...open];
+  return name === "edit_file" || name === "write_file" ? open.filter((p) => p === subject) : [];
+}
+
 /** How the chat shows its calls: `codeArena.chat.toolCalls`. */
 export type Mode = "collapsed" | "expanded" | "hidden";
 

@@ -2,8 +2,8 @@
 //! window, moved and looked at by the helper's one tool.
 //!
 //! The adapters and their sessions are those of the window's debugger (`ide_dap`). The command is one program with its
-//! arguments, never a shell's line: `python …`, `pytest …`, or a built program. The adapter, and with it the program,
-//! runs in the sandbox of the agent's commands. It ends with the call: after [`STOPS`] stops, [`RUNS`] of running, or
+//! arguments, never a shell's line: `python …`, `pytest …`, or a built program. It starts in a trusted folder only. The
+//! adapter, and with it the program, runs in the sandbox of the agent's commands. It ends with the call: after [`STOPS`] stops, [`RUNS`] of running, or
 //! [`WHOLE`] in all; and with everything it started, on every way out ([`kill_all`] at the end of the process).
 
 use std::collections::BTreeMap;
@@ -83,7 +83,11 @@ pub fn found(app: &App, root: &Path) -> String {
     let look = |id: &str| find(&app.settings, &app.paths.data, root, id, &Versions::default()).ok();
     let one = |f: adapters::Found| format!("{}{}", f.id, f.version.map(|v| format!(" {v}")).unwrap_or_default());
     let here: Vec<String> = ["debugpy", "gdb"].into_iter().filter_map(look).map(one).collect();
-    let on = if app.settings.bool(&schema::DEBUGGER) { "" } else { " (tools.debugger is off)" };
+    let on = match (app.settings.bool(&schema::DEBUGGER), crate::ide_trust::trusted(&app.paths.data, root)) {
+        (false, _) => " (tools.debugger is off)",
+        (_, false) => " (none starts here: the folder is not trusted)",
+        _ => "",
+    };
     format!("debuggers {}{on}", if here.is_empty() { "none installed".into() } else { here.join(", ") })
 }
 
@@ -169,6 +173,9 @@ fn launch_of(command: &str, cwd: &Path) -> Result<(&'static str, Map<String, Val
 #[async_trait::async_trait]
 impl Debugger for Here {
     async fn start(&self, ask: &Ask, ctx: &Context) -> Result<(Arc<dyn Debugging>, String), String> {
+        if !crate::ide_trust::trusted(&self.data, ctx.workspace.root()) {
+            return Err("the folder is not trusted, and the debugger runs its code: the person can trust it in the window. Use run_shell instead".into());
+        }
         let (id, configuration) = launch_of(&ask.command, ctx.workspace.cwd())?;
         let (settings, data, versions) = (self.settings.clone(), self.data.clone(), self.versions.clone());
         let (root, c) = (ctx.workspace.root().to_path_buf(), ctx.clone());

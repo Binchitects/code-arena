@@ -22,6 +22,7 @@ debuggers it finds.
 
 ## What holds it
 
+- It starts only in a folder you trust ([trust.md](trust.md)), as the window's debug sessions do.
 - It asks as a command does, with the exact command, and asks each time: there is no "always" for it. A deny rule for
   `run_shell` refuses the command here too; a rule that allows one is written for `debug_test` itself. A hook written for
   `Bash` sees the command too.
