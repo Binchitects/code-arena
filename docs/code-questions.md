@@ -65,6 +65,12 @@ git's own folder, one that may hold secrets, one with changes in the window that
 you were asked, and a server that is still indexing. Every edit is checked before the first is written, and what was
 written is put back if a later file cannot be. `/rewind` undoes it with the turn.
 
+The question shows the lines that change in each file, under the file's name: 40 files and 200 changed lines at most (24
+lines in all in the terminal), then how many files more. A file that may hold secrets is only named. Once done, the call
+has the same: "Changes to 3 files" with the lines added and removed, a row for each file, and its lines when it is opened;
+a file that moved is one row with both names. An editor that speaks ACP is given a diff of each file. One of the files is
+not taken back alone: rewind to before the request to take all of it back.
+
 A `PreToolUse` hook written for `edit_file` or `write_file` is run for each file before anything is written, with the
 file's path and no text; one that blocks a file blocks the whole. A `PostToolUse` hook written for those does not see the
 change: one that formats files is to name `code_change` too, and is given its arguments and its result, not the files.

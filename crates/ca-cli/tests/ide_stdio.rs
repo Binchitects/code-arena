@@ -852,6 +852,100 @@ async fn the_editor_s_state_reaches_the_model_after_the_words_and_its_change_is_
     host.until(|v| v["type"] == "bye");
 }
 
+/// A model that renames `go_there` to `run_there` where no language server is: `r1` lists the places, `r2` confirms them.
+struct Renamer;
+
+impl wiremock::Respond for Renamer {
+    fn respond(&self, req: &wiremock::Request) -> ResponseTemplate {
+        let body: Value = serde_json::from_slice(&req.body).expect("json");
+        let all = body["messages"].as_array().cloned().unwrap_or_default();
+        let results = all.iter().filter(|m| m["role"] == "tool").count();
+        let mut args = json!({"action": "rename", "symbol": "go_there", "path": "src/a.rs", "to": "run_there"});
+        if results == 1 {
+            args["confirm"] = json!(true);
+        }
+        let event = if results < 2 && body["tools"].is_array() {
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": format!("r{}", results + 1), "function":
+                   {"name": "code_change", "arguments": args.to_string()}}]}, "finish_reason": "tool_calls"}]})
+        } else {
+            json!({"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]})
+        };
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+    }
+}
+
+/// The files of a change, as its call says them.
+fn files_of(call: &Value) -> Vec<String> {
+    let path = |d: &Value| d["path"].as_str().unwrap_or("?").to_string();
+    call["diffs"].as_array().map(|l| l.iter().map(path).collect()).unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_over_three_files_shows_the_lines_of_each_in_its_question_its_end_and_the_session_read_back() {
+    let (home, folder) = home_and_folder();
+    editing_settings(home.path(), json!({"agent.mode": "ask"}));
+    for (name, text) in [
+        ("src/a.rs", "pub fn go_there() {}\n"),
+        ("src/b.rs", "fn b() {\n    go_there();\n}\n"),
+        ("src/c.rs", "// before\nuse a::go_there;\n"),
+    ] {
+        std::fs::write(folder.path().join(name), text).expect("write");
+    }
+    let gw = MockServer::start().await;
+    Mock::given(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "qwen"}]})))
+        .mount(&gw)
+        .await;
+    Mock::given(path("/v1/chat/completions")).respond_with(Renamer).mount(&gw).await;
+    let mut host = start(home.path(), folder.path(), &gw.uri(), &["--client", "vscode"]);
+    host.next().expect("the driver's hello");
+    host.say(code_hello());
+    host.say(json!({"type": "hello"}));
+    let session = host.until(|v| v["type"] == "state")["session"].as_str().expect("a session").to_string();
+    host.say(json!({"type": "send", "text": "rename it"}));
+    let all = ["src/a.rs", "src/b.rs", "src/c.rs"];
+    // The question before the change: each file under its name, with its lines.
+    let ask = host.until(|v| v["type"] == "ask" || (v["type"] == "tool_end" && v["id"] == "r2"));
+    assert_eq!(ask["type"], "ask", "{ask}");
+    let change = ask["change"].as_array().expect("a change");
+    assert_eq!(change.iter().map(|c| c["note"].as_str().expect("a name")).collect::<Vec<_>>(), all, "{ask}");
+    assert_eq!(change[1]["lines"][2], json!(["+", 0, 2, "    run_there();"]), "{ask}");
+    host.say(json!({"type": "answer", "id": ask["id"], "answer": "yes"}));
+    let end = host.until(|v| v["type"] == "tool_end");
+    assert_eq!((&end["id"], &end["ok"]), (&json!("r2"), &json!(true)), "{end}");
+    assert_eq!(files_of(&end), all, "{end}");
+    assert_eq!((&end["more_files"], end.get("diff")), (&json!(0), None), "{end}");
+    host.until(|v| v["type"] == "turn_end");
+    // One of its files is compared, and not taken back alone.
+    host.say(json!({"type": "diff_get", "call": "r2", "path": "src/c.rs"}));
+    let c = host.until(|v| v["type"] == "diff_content");
+    assert_eq!(
+        (&c["before"], &c["after"]),
+        (&json!("// before\nuse a::go_there;\n"), &json!("// before\nuse a::run_there;\n"))
+    );
+    host.say(json!({"type": "diff_revert", "call": "r2", "path": "src/c.rs"}));
+    let r = host.until(|v| v["type"] == "diff_reverted");
+    assert_eq!((&r["ok"], &r["reason"]), (&json!(false), &json!("several")), "{r}");
+    host.say(json!({"type": "quit"}));
+    host.until(|v| v["type"] == "bye");
+    // The session read back by another program has them all the same.
+    let mut again = start(home.path(), folder.path(), &gw.uri(), &["--resume", &session]);
+    let state = begun(&mut again);
+    let calls: Vec<&Value> = state["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .flat_map(|m| m["tool_calls"].as_array().into_iter().flatten())
+        .collect();
+    let kept = calls.iter().find(|c| c["id"] == "r2").expect("the call");
+    assert_eq!(kept["diffs"], end["diffs"]);
+    assert_eq!(files_of(calls.iter().find(|c| c["id"] == "r1").expect("the first")), [""; 0], "it only listed them");
+    again.say(json!({"type": "quit"}));
+    again.until(|v| v["type"] == "bye");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_editor_s_state_is_not_sent_to_the_model_when_the_setting_is_off() {
     let (home, folder) = home_and_folder();

@@ -568,10 +568,7 @@ fn edit_for(
     let call = m["call"].as_str().ok_or("gone")?;
     let path = m["path"].as_str().ok_or("outside")?;
     let real = real_in(ws, path)?;
-    let edit = diffs.edit_of(session, call).ok_or("gone")?;
-    if edit.real != real {
-        return Err("gone");
-    }
+    let edit = diffs.edit_of(session, call, &real).ok_or("gone")?;
     Ok((edit, real))
 }
 
@@ -607,11 +604,13 @@ fn revert(ws: &ca_workspace::Workspace, diffs: &Diffs, dirty: &[String], session
         Ok(found) => found,
         Err(why) => return reply(false, Some(why)),
     };
+    // One file of a change of several: the others would be left with what it no longer has.
+    let Some(after) = edit.after else { return reply(false, Some("several")) };
     if is_dirty(ws, dirty, &edit) {
         return reply(false, Some("dirty"));
     }
     match read_text(&real) {
-        Ok(Some(now)) if fingerprint(&now) == edit.after => {}
+        Ok(Some(now)) if fingerprint(&now) == after => {}
         _ => return reply(false, Some("changed")),
     }
     let done = match &edit.before {
@@ -840,9 +839,10 @@ mod tests {
         let ws = ca_workspace::Workspace::open(&root, &[]).expect("workspace");
         let diffs = Diffs::default();
         let real = std::fs::canonicalize(root.join("a.txt")).expect("real");
-        diffs.keep_edit(
+        let after = Some(fingerprint(after));
+        diffs.keep_edits(
             ("s".into(), "c1".into()),
-            Edit { real, shown: "a.txt".into(), before: before.map(Into::into), after: fingerprint(after) },
+            vec![Edit { real, shown: "a.txt".into(), before: before.map(Into::into), after }],
         );
         (dir, ws, diffs, json!({"type": "diff_get", "call": "c1", "path": "a.txt"}))
     }
@@ -926,6 +926,24 @@ mod tests {
     }
 
     #[test]
+    fn a_file_of_a_change_of_several_is_shown_and_not_taken_back_alone() {
+        let dir = tempfile::tempdir().expect("temp");
+        let ws = ca_workspace::Workspace::open(dir.path(), &[]).expect("workspace");
+        let diffs = Diffs::default();
+        let one = |name: &str| {
+            std::fs::write(dir.path().join(name), "new").expect("write");
+            let real = std::fs::canonicalize(dir.path().join(name)).expect("real");
+            Edit { real, shown: name.into(), before: Some(format!("old {name}").into()), after: None }
+        };
+        diffs.keep_edits(("s".into(), "c1".into()), vec![one("a.txt"), one("b.txt")]);
+        let m = json!({"call": "c1", "path": "b.txt"});
+        assert_eq!(content(&ws, &diffs, "s", &m)["before"], "old b.txt");
+        let r = revert(&ws, &diffs, &[], "s", &m);
+        assert_eq!((r["ok"].clone(), r["reason"].clone()), (json!(false), json!("several")));
+        assert_eq!(std::fs::read_to_string(dir.path().join("b.txt")).expect("read"), "new");
+    }
+
+    #[test]
     fn in_a_folder_inside_a_repository_a_change_is_named_from_the_top_and_unsaved_text_from_the_folder() {
         let dir = tempfile::tempdir().expect("temp");
         let root = std::fs::canonicalize(dir.path()).expect("real");
@@ -936,10 +954,9 @@ mod tests {
         assert_eq!(change_prefix(&ws), "pkg/");
         let diffs = Diffs::default();
         let real = std::fs::canonicalize(root.join("pkg/src/a.rs")).expect("real");
-        diffs.keep_edit(
-            ("s".into(), "c1".into()),
-            Edit { real, shown: "pkg/src/a.rs".into(), before: Some("old".into()), after: fingerprint("new") },
-        );
+        let after = Some(fingerprint("new"));
+        let edit = Edit { real, shown: "pkg/src/a.rs".into(), before: Some("old".into()), after };
+        diffs.keep_edits(("s".into(), "c1".into()), vec![edit]);
         let m = json!({"call": "c1", "path": "pkg/src/a.rs"});
         assert_eq!(content(&ws, &diffs, "s", &m)["before"], "old");
         let r = revert(&ws, &diffs, &["src/a.rs".to_string()], "s", &m);

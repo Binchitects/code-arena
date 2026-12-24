@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use super::prompt::cut;
 use super::wire::Out;
 use crate::ask_change::{self, file_text, secret};
+use crate::ide_diffs::listed;
 
 /// The most characters of a call's output, and of one of its arguments, that are said.
 const MOST_OUTPUT: usize = 20_000;
@@ -132,6 +133,9 @@ fn call_update(ws: &Workspace, id: &str, name: &str, subject: &str, arguments: &
 /// The call that is about to ask, as the turn says it just before its question: the question itself has no id.
 pub type Waiting = Arc<Mutex<Option<(String, String, String)>>>;
 
+/// A file and its text before and after.
+type Texts = (PathBuf, Arc<str>, Arc<str>);
+
 /// A turn as it goes, to the editor.
 pub struct Says {
     to: To,
@@ -141,6 +145,8 @@ pub struct Says {
     open: HashSet<String>,
     /// The files of the edits that run, as they were before.
     before: HashMap<String, (PathBuf, Option<String>)>,
+    /// The files of a change of several, by its call: each with its text before and after, and how many are not shown.
+    files: HashMap<String, (Vec<Texts>, usize)>,
     plan: Arc<PlanBook>,
     planned: u64,
 }
@@ -148,11 +154,13 @@ pub struct Says {
 impl Says {
     pub fn new(to: To, workspace: Arc<Workspace>, waiting: Waiting, plan: Arc<PlanBook>) -> Says {
         let planned = plan.changes();
-        Says { to, workspace, waiting, open: HashSet::new(), before: HashMap::new(), plan, planned }
+        let (open, before, files) = Default::default();
+        Says { to, workspace, waiting, open, before, files, plan, planned }
     }
 
     /// The turn stopped: the calls it leaves open are not shown as running for good.
     pub fn stopped(&mut self) {
+        self.files.clear();
         for id in std::mem::take(&mut self.open) {
             self.to.update(json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "failed"}));
         }
@@ -198,8 +206,21 @@ impl Events for Says {
         self.began(call, "pending");
     }
 
+    fn tool_files(&mut self, call: &Call<'_>, files: &[ca_tools::Touched]) {
+        // An edit of one file is read as it is when it runs.
+        if call.name != ca_tools::code_change::NAME {
+            return;
+        }
+        let (all, more) = listed(files);
+        let hidden = all.iter().filter(|f| f.hidden).count();
+        let shown = all.iter().filter_map(|f| {
+            f.texts.map(|(before, after)| (f.to.unwrap_or(f.path).to_path_buf(), before.clone(), after.clone()))
+        });
+        self.files.insert(call.id.to_string(), (shown.collect(), hidden + more));
+    }
+
     fn tool_start(&mut self, call: &Call<'_>) {
-        // A `code_change` may write more files than the one it names: its words count them all, one diff would not.
+        // A `code_change` may write more files than the one it names: it said them all ([`Events::tool_files`]).
         if kind_of(call.name) == "edit"
             && call.name != ca_tools::code_change::NAME
             && let Some(p) = place(&self.workspace, call.arguments)
@@ -217,8 +238,15 @@ impl Events for Says {
             let new = file_text(&p)??;
             Some(diff_part(&p, old.as_deref(), &new))
         });
-        let content = diff.unwrap_or_else(|| text_part(&cut(&ca_tools::untrusted::bare(&output.text), MOST_OUTPUT)));
-        self.ended(call, output.is_error, vec![content]);
+        let mut content =
+            vec![diff.unwrap_or_else(|| text_part(&cut(&ca_tools::untrusted::bare(&output.text), MOST_OUTPUT)))];
+        // The files of a change of several come after its words, which say more: the lines left with the old name.
+        if let Some((files, more)) = self.files.remove(call.id).filter(|_| !output.is_error) {
+            let wrote = files.iter().filter(|(p, ..)| output.wrote.contains(p));
+            content.extend(wrote.map(|(p, before, after)| diff_part(p, Some(before), after)));
+            content.extend(not_shown(more));
+        }
+        self.ended(call, output.is_error, content);
         let planned = self.plan.changes();
         if planned != self.planned {
             self.planned = planned;
@@ -228,6 +256,7 @@ impl Events for Says {
 
     fn tool_not_run(&mut self, call: &Call<'_>, why: &str, _denied: bool) {
         self.before.remove(call.id);
+        self.files.remove(call.id);
         self.ended(call, true, vec![text_part(&cut(why, MOST_OUTPUT))]);
     }
 }
@@ -287,13 +316,24 @@ fn answer_of(v: &Value, always: bool) -> Answer {
 }
 
 /// What an edit would change, as its question shows it ([`crate::ask_change`]). A file that cannot be compared has no
-/// diff: its new text is among the call's arguments.
+/// diff: its new text is among the call's arguments. Of a change of several files, one diff for each whose lines change.
 fn proposed(ws: &Workspace, q: &Question<'_>) -> Vec<Value> {
     let ws = q.workspace.unwrap_or(ws);
-    let Some(path) = place(ws, q.arguments) else { return vec![] };
     let changes = ask_change::changes(q, Some(ws)).unwrap_or_default();
+    if changes.iter().any(|c| c.file.is_some()) {
+        let more = listed(q.files).1 + changes.iter().filter(|c| c.apart.is_some()).count();
+        let one = |c: &ask_change::Change<'_>| Some(diff_part(c.file?.0, Some(c.old.as_deref()?), c.new));
+        return changes.iter().filter_map(one).chain(not_shown(more)).collect();
+    }
+    let Some(path) = place(ws, q.arguments) else { return vec![] };
     let compared = changes.iter().filter(|c| c.apart != Some(ask_change::Apart::Unread));
     compared.map(|c| diff_part(&path, c.old.as_deref(), c.new)).collect()
+}
+
+/// How many files of a change have no diff beside it, in words.
+fn not_shown(more: usize) -> Option<Value> {
+    let files = if more == 1 { "file whose lines are" } else { "files whose lines are" };
+    (more > 0).then(|| text_part(&format!("{more} more {files} not shown.")))
 }
 
 #[async_trait::async_trait]
@@ -479,11 +519,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_change_of_several_files_is_shown_by_its_words_and_not_as_the_diff_of_one() {
+    async fn a_change_of_several_files_is_shown_by_its_words_and_a_diff_of_each_file() {
         let d = tempfile::tempdir().expect("temp");
         let ws = Arc::new(Workspace::open(d.path(), &[]).expect("ws"));
         let file = ws.root().join("a.rs");
-        let shown = async |name: &str| {
+        let files = [("a.rs", "one", "two", None), ("b.rs", "1", "2", Some("c.rs")), (".env", "KEY=1", "KEY=2", None)];
+        let files = ask_change::tests::rename(ws.root(), &files);
+        // The question says the same files, where they are now.
+        let none = json!({});
+        let q = Question { files: &files, ..ask_change::tests::about("code_change", &none) };
+        let parts = proposed(&ws, &q);
+        let of = |p: &Value| (p["oldText"].as_str().map(str::to_string), p["newText"].as_str().map(str::to_string));
+        assert_eq!(of(&parts[0]), (Some("one".into()), Some("two".into())));
+        assert!(parts[1]["path"].as_str().is_some_and(|p| p.ends_with("b.rs")), "{parts:?}");
+        assert_eq!((parts.len(), parts[2]["type"].as_str()), (3, Some("content")), "one file that is not shown");
+        assert!(!json!(parts).to_string().contains("KEY"));
+        let shown = async |name: &str, fails: bool| {
             std::fs::write(&file, "one").expect("write");
             let written = Written::default();
             let (out, mut over) = Out::new(written.clone());
@@ -491,17 +542,28 @@ mod tests {
             let mut says = Says::new(to, ws.clone(), Waiting::default(), Arc::default());
             let args = json!({"path": "a.rs"});
             let call = Call { id: "c1", name, subject: "a.rs", arguments: &args };
+            says.tool_files(&call, &files);
             says.tool_start(&call);
             std::fs::write(&file, "two").expect("write");
-            let o = Output { wrote: vec![file.clone()], ..Output::ok("a.rs: 1, b.rs: 1") };
+            let wrote = vec![file.clone(), ws.root().join("c.rs")];
+            let o = Output { wrote, is_error: fails, ..Output::ok("a.rs: 1, b.rs: 1") };
             says.tool_end(&call, &o, std::time::Duration::ZERO);
             drop((says, out));
             over.recv().await;
             let text = String::from_utf8(written.0.lock().expect("lock").clone()).expect("utf-8");
-            text.contains("b.rs: 1")
+            let last: Value = serde_json::from_str(text.lines().last().expect("a line")).expect("JSON");
+            let content = last["params"]["update"]["content"].as_array().cloned().unwrap_or_default();
+            let kind = |p: &Value| match p["type"].as_str() {
+                Some("diff") => p["path"].as_str().unwrap_or("").rsplit(['/', '\\']).next().unwrap_or("").to_string(),
+                _ => p["content"]["text"].as_str().unwrap_or("").to_string(),
+            };
+            content.iter().map(kind).collect::<Vec<_>>()
         };
-        assert!(shown("code_change").await);
-        assert!(!shown("edit_file").await, "one file: its diff says it");
+        let words = "a.rs: 1, b.rs: 1";
+        let one = "1 more file whose lines are not shown.";
+        assert_eq!(shown("code_change", false).await, [words, "a.rs", "c.rs", one]);
+        assert_eq!(shown("code_change", true).await, [words], "a change that failed shows none");
+        assert_eq!(shown("edit_file", false).await, ["a.rs"], "one file: its diff says it");
     }
 
     #[tokio::test]

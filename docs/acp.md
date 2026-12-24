@@ -49,7 +49,7 @@ VS Code has an extension of Code Arena's own, which does more than the protocol 
 |---|---|
 | Sessions | New ones, and kept ones loaded with all that was said. Up to 24 open at once, each in the folder the editor names, which must be a whole path. `code-arena --resume ID` takes one up in the terminal |
 | Prompts | Text; links to files and folders, sent as an `@mention` is when they are in the session's folders and only named otherwise; files with their text; pictures (PNG, JPEG, GIF, WebP, 5 MB each, 10 at most) when the model sees them |
-| Answers | Text, thinking, each call with its state and its output, the diff of an edit (not of a file that may hold secrets, such as `.env`), the plan |
+| Answers | Text, thinking, each call with its state and its output, the diff of an edit, and of each file of a change of several (40 at most; not of a file that may hold secrets, such as `.env`), the plan |
 | Questions | Yes, no, and "always for this session" where the terminal offers it. Any other answer is a no |
 | Modes | ask, auto-edit, plan and yolo, also while a turn runs. When your organization's settings hold the mode, only that one |
 | Commands | Your own and the project's commands and skills, as `/NAME`; a skill that runs in a sub-agent does so here too |

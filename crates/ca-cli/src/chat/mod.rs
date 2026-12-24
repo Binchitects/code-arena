@@ -380,7 +380,12 @@ pub(crate) fn asked_change(q: &Question<'_>, most: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut more = 0;
     let mut put = |line: &dyn Fn() -> String| if lines.len() < most { lines.push(line()) } else { more += 1 };
-    for change in crate::ask_change::changes(q, q.workspace).unwrap_or_default() {
+    let changes = crate::ask_change::changes(q, q.workspace).unwrap_or_default();
+    let until = std::time::Instant::now() + crate::ide_diffs::DEADLINE;
+    for (i, change) in changes.iter().enumerate() {
+        if let Some(file) = change.heading(q.workspace) {
+            put(&|| file.clone());
+        }
         if let Some(at) = change.at {
             put(&|| format!("line {at}"));
         }
@@ -391,7 +396,8 @@ pub(crate) fn asked_change(q: &Question<'_>, most: usize) -> Vec<String> {
             put(&|| apart.said().to_string());
         }
         let old = change.old.as_deref().unwrap_or_default();
-        let diff = similar::TextDiff::configure().timeout(Duration::from_millis(200)).diff_lines(old, change.new);
+        let until = crate::ide_diffs::part_of(until, changes.len() - i);
+        let diff = similar::TextDiff::configure().deadline(until).diff_lines(old, change.new);
         for c in diff.iter_all_changes() {
             let sign = match c.tag() {
                 similar::ChangeTag::Delete => '-',
@@ -413,6 +419,7 @@ pub(crate) fn asked_change(q: &Question<'_>, most: usize) -> Vec<String> {
     if more > 0 {
         lines.push(format!("… and {more} more lines"));
     }
+    lines.extend(crate::ask_change::more_files(q).map(|files| format!("… and {files}")));
     lines
 }
 
@@ -2874,6 +2881,16 @@ mod tests {
         assert_eq!(whole(json!({"path": "a.txt", "content": "one\n2\n"})), ["-two", "+2"]);
         let added = whole(json!({"path": "a.txt", "content": "3\n", "append": true}));
         assert_eq!(added, ["Put after what the file has:", "+3"]);
+        // Of a change of several files, each under its name, within the same lines.
+        let names: Vec<String> = (0..50).map(|n| format!("f{n}.rs")).collect();
+        let files: Vec<_> = names.iter().map(|n| (n.as_str(), "go()\n", "run()\n", None)).collect();
+        let files = crate::ask_change::tests::rename(ws.root(), &files);
+        let none = json!({});
+        let asked =
+            |files, most| asked_change(&Question { workspace: Some(&ws), files, ..about("code_change", &none) }, most);
+        assert_eq!(asked(&files[..2], 24), ["f0.rs", "-go()", "+run()", "f1.rs", "-go()", "+run()"]);
+        let said = asked(&files[..], 24);
+        assert_eq!((said.len(), &said[24..]), (26, &["… and 96 more lines".into(), "… and 10 more files".into()][..]));
     }
 
     #[test]

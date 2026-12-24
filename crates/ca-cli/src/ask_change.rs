@@ -1,7 +1,8 @@
 //! What an edit would change, as the question before it shows it: in the terminal, in an editor over the Agent Client
 //! Protocol, and in the window and the page (`change` of an `ask`). An edit is its own words, the text it takes away
 //! and the text it puts in; a file written whole is compared with the file as it is. A file that may hold secrets is
-//! never read for this.
+//! never read for this. The files of a change of several (`code_change`) were worked out with their texts before the
+//! question: each is a change of its own, and nothing is read again.
 
 use std::path::Path;
 use std::time::Instant;
@@ -11,7 +12,7 @@ use ca_tools::text::holds_secrets;
 use ca_workspace::Workspace;
 use serde_json::{Value, json};
 
-use crate::ide_diffs::{DEADLINE, Listing, MOST_LINE, listed_diff};
+use crate::ide_diffs::{AROUND, DEADLINE, Listing, MOST_LINE, changed_lines, listed, listed_diff, not_shown, part_of};
 
 /// A file bigger than this is not compared.
 const MOST_BYTES: u64 = 2 * 1024 * 1024;
@@ -27,6 +28,8 @@ pub enum Apart {
     Secret,
     /// The file cannot be read as text, or is too big.
     Unread,
+    /// Of a change of several files: this one may hold secrets, or has too much text.
+    Hidden,
 }
 
 impl Apart {
@@ -37,6 +40,7 @@ impl Apart {
             Apart::Unread => {
                 "Not compared with the file, which is too big, not text or not readable. All of its text would be:"
             }
+            Apart::Hidden => "Its lines are not shown: it may hold secrets, or is too big.",
         }
     }
 }
@@ -52,6 +56,32 @@ pub struct Change<'a> {
     pub apart: Option<Apart>,
     /// Every place that has the old text is changed.
     pub everywhere: bool,
+    /// Of a change of several files: which one, and where it moves. `old` is none where no line of it is shown.
+    pub file: Option<(&'a Path, Option<&'a Path>)>,
+}
+
+impl Change<'_> {
+    /// The file it is of, as it is written over its lines: "a.rs", or "a.rs → b.rs" for one that moves too.
+    pub fn heading(&self, ws: Option<&Workspace>) -> Option<String> {
+        let (path, to) = self.file?;
+        let shown = |p: &Path| {
+            let name = ws.map_or_else(|| p.display().to_string(), |ws| ws.display(p));
+            name.chars().map(|c| if c.is_control() { '\u{FFFD}' } else { c }).collect::<String>()
+        };
+        let to = to.map(|to| format!(" → {}", shown(to))).unwrap_or_default();
+        Some(format!("{}{to}", shown(path)))
+    }
+}
+
+/// How many files of a question past those [`changes`] has, in words; none when it has them all.
+pub fn more_files(q: &Question<'_>) -> Option<String> {
+    let more = if of_one_file(q.tool) { 0 } else { listed(q.files).1 };
+    (more > 0).then(|| format!("{more} more {}", if more == 1 { "file" } else { "files" }))
+}
+
+/// Whether an edit's arguments say its one file and what becomes of it.
+fn of_one_file(tool: &str) -> bool {
+    matches!(tool, "write_file" | "edit_file" | ca_tools::notebook::NAME)
 }
 
 /// Whether the file at `path`, where every link was followed, may hold secrets: what it has is then never read for a
@@ -72,7 +102,8 @@ pub fn file_text(path: &Path) -> Option<Option<String>> {
 }
 
 /// The changes a question is about, in the call's order. None for a call that is no edit, and for one with an edit
-/// that cannot be read: its arguments are shown as they are then, with nothing left out.
+/// that cannot be read: its arguments are shown as they are then, with nothing left out. Of a change of several files, one
+/// for each (40 at most: [`more_files`]).
 pub fn changes<'a>(q: &Question<'a>, ws: Option<&Workspace>) -> Option<Vec<Change<'a>>> {
     let a: &'a Value = q.arguments;
     match q.tool {
@@ -89,7 +120,7 @@ pub fn changes<'a>(q: &Question<'a>, ws: Option<&Workspace>) -> Option<Vec<Chang
                     None => (None, Some(Apart::Unread)),
                 }
             };
-            Some(vec![Change { at: None, old, new, apart, everywhere: false }])
+            Some(vec![Change { at: None, old, new, apart, everywhere: false, file: None }])
         }
         "edit_file" => {
             let one = |v: &'a Value| {
@@ -99,6 +130,7 @@ pub fn changes<'a>(q: &Question<'a>, ws: Option<&Workspace>) -> Option<Vec<Chang
                     new: v["new_string"].as_str()?,
                     apart: None,
                     everywhere: v["replace_all"] == true,
+                    file: None,
                 })
             };
             match a["edits"].as_array() {
@@ -109,9 +141,19 @@ pub fn changes<'a>(q: &Question<'a>, ws: Option<&Workspace>) -> Option<Vec<Chang
         // The cell's text before and after, as the tool put them beside what it was given.
         ca_tools::notebook::NAME => {
             let (old, new) = (a["old_string"].as_str()?, a["new_string"].as_str()?);
-            Some(vec![Change { at: None, old: Some(old.into()), new, apart: None, everywhere: false }])
+            Some(vec![Change { at: None, old: Some(old.into()), new, apart: None, everywhere: false, file: None }])
         }
-        _ => None,
+        _ => {
+            let files = listed(q.files).0.into_iter().map(|f| Change {
+                at: None,
+                old: f.texts.map(|(before, _)| (&**before).into()),
+                new: f.texts.map_or("", |(_, after)| after),
+                apart: f.hidden.then_some(Apart::Hidden),
+                everywhere: false,
+                file: Some((f.path, f.to)),
+            });
+            Some(files.collect::<Vec<_>>()).filter(|all| !all.is_empty())
+        }
     }
 }
 
@@ -128,7 +170,8 @@ fn before_at(at: &str) -> Option<(usize, bool)> {
 
 /// The changes as the window and the page are told of them: each a diff as `tool_end` carries one, with `at`, `note`
 /// (what the new text is, where it was not compared) and `everywhere`. The numbers are the file's where they are
-/// known, else 0. At most 200 changed lines are listed over all of them, and each says how many more it has.
+/// known, else 0. At most 200 changed lines are listed over all of them, and each says how many more it has. A file of a
+/// change of several is named by its `note`, and has one line around each change, as there may be many.
 pub fn told(q: &Question<'_>, ws: Option<&Workspace>) -> Option<Value> {
     let all = changes(q, ws)?;
     let until = Instant::now() + DEADLINE;
@@ -152,32 +195,45 @@ pub fn told(q: &Question<'_>, ws: Option<&Workspace>) -> Option<Value> {
                     .sum();
                 (Some(before), counted.then(|| before.saturating_add_signed(moved)))
             }
+            _ if c.file.is_some() => (Some(0), Some(0)),
             // A file written whole is compared from its first line.
             _ if q.tool == "write_file" && c.apart != Some(Apart::Appended) => (Some(0), Some(0)),
             _ => (None, None),
         };
         let created = q.tool != ca_tools::notebook::NAME
+            && c.file.is_none()
             && c.apart.is_none()
             && c.at.is_none()
             && c.old.as_deref().is_none_or(str::is_empty);
         let old = if q.tool == "write_file" { c.old.as_deref().or(c.apart.map(|_| "")) } else { c.old.as_deref() };
-        let how = Listing { most: left, until, numbers, longest: MOST_LINE };
-        let mut v = listed_diff(q.subject, old, c.new, how);
-        let listed = v["lines"].as_array().map_or(0, |l| l.iter().filter(|l| l[0] == "+" || l[0] == "-").count());
-        left -= listed.min(left);
+        let around = if c.file.is_some() { 1 } else { AROUND };
+        let how = Listing { most: left, until: part_of(until, all.len() - i), numbers, longest: MOST_LINE, around };
+        let path = c.file.map(|(path, _)| ws.map_or_else(|| path.display().to_string(), |ws| ws.display(path)));
+        let mut v = listed_diff(path.as_deref().unwrap_or(q.subject), old, c.new, how);
+        left -= changed_lines(&v).min(left);
         v["created"] = json!(created && !(q.tool == "write_file" && c.old.is_some()));
         if let Some(at) = c.at {
             v["at"] = json!(at);
         }
-        if let Some(a) = c.apart {
-            v["note"] = json!(a.said());
+        let note = [c.heading(ws), c.apart.map(|a| a.said().to_string())];
+        let note: Vec<String> = note.into_iter().flatten().collect();
+        if !note.is_empty() {
+            v["note"] = json!(note.join("\n"));
+        }
+        if c.apart == Some(Apart::Hidden) {
+            v["lines"] = not_shown();
         }
         if c.everywhere {
             v["everywhere"] = json!(true);
         }
         v
     });
-    Some(told.collect())
+    let mut told: Vec<Value> = told.collect();
+    if let Some(more) = more_files(q) {
+        told.push(json!({"path": "", "added": 0, "removed": 0, "created": false, "lines": not_shown(), "more": 0,
+                         "note": more}));
+    }
+    Some(told.into())
 }
 
 #[cfg(test)]
@@ -294,6 +350,62 @@ pub(crate) mod tests {
         let args = json!({"path": "n.ipynb", "action": "insert", "source": "z", "old_string": "", "new_string": "z"});
         let v = told(&about(ca_tools::notebook::NAME, &args), None).expect("a change");
         assert_eq!((v[0]["created"].as_bool(), lines(&v[0])), (Some(false), vec![row("+", 0, 0, "z")]));
+    }
+
+    /// A question about a change of these files: the path, its text before and after, and where it moves.
+    pub(crate) fn rename(d: &Path, files: &[(&str, &str, &str, Option<&str>)]) -> Vec<ca_tools::Touched> {
+        let one = |(path, before, after, to): &(&str, &str, &str, Option<&str>)| ca_tools::Touched {
+            before: (before != after).then(|| (*before).into()),
+            after: (before != after).then(|| (*after).into()),
+            to: to.map(|t| d.join(t)),
+            ..ca_tools::Touched::new(d.join(path), "1 change")
+        };
+        files.iter().map(one).collect()
+    }
+
+    #[test]
+    fn a_change_of_several_files_is_a_diff_of_each_under_its_name() {
+        let (_d, ws) = folder();
+        let text = "a\nb\ngo()\nc\nd\n";
+        let new = text.replace("go", "run");
+        let mut files = rename(
+            ws.root(),
+            &[
+                ("src/a.rs", text, &new, None),
+                ("b.rs", text, &new, Some("c.rs")),
+                (".env", "go=hidden", "run=hidden", None),
+                ("plain.rs", "", "", Some("new.rs")),
+            ],
+        );
+        // A file is named at its new place too: that is said already.
+        files.push(ca_tools::Touched::new(ws.root().join("c.rs"), "new"));
+        let args = json!({"action": "rename", "symbol": "go", "to": "run"});
+        let v = told(&Question { files: &files, ..about("code_change", &args) }, Some(&ws)).expect("a change");
+        let notes: Vec<_> = v.as_array().expect("a list").iter().map(|c| c["note"].as_str().expect("a name")).collect();
+        let hidden = format!(".env\n{}", Apart::Hidden.said());
+        assert_eq!(notes, ["src/a.rs", "b.rs → c.rs", hidden.as_str(), "plain.rs → new.rs"]);
+        let rows = [row(" ", 2, 2, "b"), row("-", 3, 0, "go()"), row("+", 0, 3, "run()"), row(" ", 4, 4, "c")];
+        assert_eq!((lines(&v[0]), lines(&v[1])), (rows.to_vec(), rows.to_vec()));
+        assert_eq!((v[1]["path"].as_str(), v[1]["created"].as_bool()), (Some("b.rs"), Some(false)));
+        // A line that stands for what is not shown: a face says "No line changes." of a list with none.
+        assert_eq!((lines(&v[2]), lines(&v[3])), (vec![row("…", 0, 0, "")], vec![]));
+        assert!(!v.to_string().contains("hidden\""), "{v}");
+    }
+
+    #[test]
+    fn the_question_about_three_hundred_files_shows_forty_within_its_lines_and_counts_the_rest() {
+        let (_d, ws) = folder();
+        let names: Vec<String> = (0..300).map(|n| format!("f{n}")).collect();
+        let old = "a\n".repeat(10);
+        let new = "b\n".repeat(10);
+        let files: Vec<_> = names.iter().map(|n| (n.as_str(), old.as_str(), new.as_str(), None)).collect();
+        let files = rename(ws.root(), &files);
+        let args = json!({});
+        let v = told(&Question { files: &files, ..about("code_change", &args) }, Some(&ws)).expect("a change");
+        let v = v.as_array().expect("a list");
+        assert_eq!((v.len(), v[40]["note"].as_str()), (41, Some("260 more files")));
+        assert_eq!(v.iter().map(changed_lines).sum::<usize>(), MOST_CHANGED);
+        assert_eq!((v[39]["note"].as_str(), v[39]["more"].as_u64()), (Some("f39"), Some(20)));
     }
 
     #[test]

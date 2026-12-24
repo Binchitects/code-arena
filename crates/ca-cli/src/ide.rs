@@ -689,6 +689,11 @@ impl Events for PageEvents {
         self.asked_subject(call);
         send(&self.out, said_call("tool_waiting", call));
     }
+    fn tool_files(&mut self, call: &Call<'_>, files: &[ca_tools::Touched]) {
+        if let Some(sh) = &self.tasks {
+            crate::ide_diffs::Diffs::files(sh, call, files);
+        }
+    }
     fn tool_start(&mut self, call: &Call<'_>) {
         self.thought_ends(false);
         self.stopped_writing();
@@ -713,8 +718,10 @@ impl Events for PageEvents {
         if !made.is_empty() {
             m["media"] = json!(made);
         }
-        if let Some(diff) = self.tasks.as_ref().and_then(|sh| crate::ide_diffs::Diffs::end(sh, call, output)) {
-            m["diff"] = diff;
+        if let Some(sh) = &self.tasks {
+            for (field, value) in crate::ide_diffs::Diffs::end(sh, call, output) {
+                m[field] = value;
+            }
         }
         send(&self.out, m);
         // The plan, a goal's check or a job changed with it: the bars are told at once.
@@ -727,6 +734,9 @@ impl Events for PageEvents {
         }
     }
     fn tool_not_run(&mut self, call: &Call<'_>, why: &str, denied: bool) {
+        if let Some(sh) = &self.tasks {
+            crate::ide_diffs::Diffs::not_run(sh, call);
+        }
         // A call that never began ends all the same: the faces show it with why it did not run.
         let (text, cut) = shown_result(why);
         let status = if denied { "denied" } else { "failed" };
