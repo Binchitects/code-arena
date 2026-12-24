@@ -54,7 +54,8 @@ impl At {
             _ => return None,
         };
         // Spaces around a number are nothing; within one ("1 4") nobody can tell what is meant.
-        let number = |s: &str| s.trim().bytes().all(|b| b.is_ascii_digit()).then(|| s.trim().parse::<usize>().ok()).flatten();
+        let number =
+            |s: &str| s.trim().bytes().all(|b| b.is_ascii_digit()).then(|| s.trim().parse::<usize>().ok()).flatten();
         if let Some(n) = s.strip_suffix('+') {
             let n = number(n)?;
             return Some(At { from: n, to: n, insert: true });
@@ -146,8 +147,20 @@ fn by_line(args: &Value) -> bool {
 }
 
 /// Names under which a call says a place a second time, or another end of it: none of them is an argument here.
-const OTHER_PLACES: &[&str] =
-    &["line", "lines", "range", "start", "start_line", "end", "end_line", "to", "last", "limit", "count", "insert_line"];
+const OTHER_PLACES: &[&str] = &[
+    "line",
+    "lines",
+    "range",
+    "start",
+    "start_line",
+    "end",
+    "end_line",
+    "to",
+    "last",
+    "limit",
+    "count",
+    "insert_line",
+];
 
 /// The argument beside `at` that says more of the place than `at` does. Left aside it would change fewer lines than
 /// were meant, or others.

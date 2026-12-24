@@ -541,7 +541,11 @@ async fn nothing_is_put_at_an_end_where_someone_else_put_lines() {
     let more = format!("{FIVE}their line\n");
     std::fs::write(d.path().join("a.rs"), &more).expect("write");
     let o = edit(&ctx, &tag, json!([{"at": "5+", "new_string": "mine"}])).await;
-    assert!(o.is_error && o.text.contains("lines were put after line 5") && o.text.contains("their line"), "{}", o.text);
+    assert!(
+        o.is_error && o.text.contains("lines were put after line 5") && o.text.contains("their line"),
+        "{}",
+        o.text
+    );
     assert_eq!(now(&d), more);
     // The last line itself is sure.
     assert!(!edit(&ctx, &tag, json!([{"at": "5", "first": "line five", "new_string": "5"}])).await.is_error);
