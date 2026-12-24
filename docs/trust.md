@@ -228,6 +228,30 @@ What it does not cover:
 **On macOS** the profile denies the network and leaves Unix sockets open, so a service that listens on one can be
 reached. It has not been tried against attacks. **On Windows** there is no sandbox.
 
+## Container engines
+
+Who reaches a container engine controls the computer: it starts containers that see the whole disk, as root. So the
+agent's commands do not reach one through its socket, in the sandbox and with the network left on.
+
+**On Linux** its socket is covered wherever it lies when a command starts. It is known by its path alone, and Code Arena
+never opens or asks one: a file whose name holds `docker`, `podman`, `containerd`, `buildkit` or `crio`, `unix.socket` in a folder
+named `lxd` or `incus`, and the socket that `DOCKER_HOST` or `CONTAINER_HOST` names, whatever its name. `~/.docker` and your
+runtime folder (`/run/user/…`) are hidden whole, as before. A command that uses containers through such a socket fails:
+run it yourself.
+
+What it does not cover:
+
+- An engine that listens at an **address** (`DOCKER_HOST=tcp://…`): commands that reach the network reach it. `/sandbox` names
+  it where the variable does. `tools.sandboxHosts` without that address, or `tools.sandboxNetwork: false`, shuts it off.
+- A socket under another name that no variable gives, one bound after the command started, one bound by a relative name
+  in a folder commands may not write, and one that a container bound in a folder the command sees.
+- Other services of this computer, whose sockets stay open while the network is on: the system bus, a database.
+- Keys to an engine's virtual machine, where the engine keeps them elsewhere than in `~/.ssh` or `~/.docker`.
+- A command you allow to run as root.
+
+**On macOS** the engines' sockets at their usual places are hidden as files. Whether that keeps a command from connecting to
+one was not shown yet, so do not rely on it. **On Windows** there is no sandbox: commands reach Docker as you do.
+
 ## When a sandbox cannot be made
 
 A socket is covered by its path. One whose server ends in the moment between the look and the start leaves nothing to

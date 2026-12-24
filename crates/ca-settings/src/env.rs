@@ -24,6 +24,8 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
     ("XDG_CONFIG_HOME", "where settings go on Linux, as the system says"),
     ("XDG_DATA_HOME", "where data goes on Linux, as the system says"),
     ("XDG_RUNTIME_DIR", "where the person's sockets are (Podman's, Docker's), kept out of the sandbox"),
+    ("DOCKER_HOST", "where Docker's engine is: a socket is kept out of the sandbox, an address is said by /sandbox"),
+    ("CONTAINER_HOST", "where Podman's engine is, for the same"),
     ("CODE_ARENA_SANDBOX_HIDE", "more folders the agent's commands cannot see (a list as PATH is written)"),
     ("NO_COLOR", "no colours in the terminal"),
     ("TERM", "the terminal's kind, for the way it says a notice on the desktop (notify.desktop)"),

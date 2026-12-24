@@ -703,6 +703,8 @@ fn sandbox(app: &App, ws: &Workspace) -> Result<(Option<ca_tools::sandbox::Sandb
         &own,
         runtime.as_deref(),
     );
+    // An engine that is reached at an address is no socket to hide: `/sandbox` says so.
+    let sandbox = ca_tools::sandbox::Sandbox { engine: app.engine_address(), ..sandbox };
     crate::session_hosts::held_to(sandbox, &whole).map(|(s, said)| (Some(s), said))
 }
 

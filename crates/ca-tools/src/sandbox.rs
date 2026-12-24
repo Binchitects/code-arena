@@ -1,8 +1,10 @@
 //! The agent's commands in a sandbox: bubblewrap on Linux, `sandbox-exec` on macOS. They read everything but what
 //! holds secrets (which they cannot see), write only in the folders the tools may use, the build tools' caches and a
-//! `/tmp` of their own, and cannot reach Docker's or Podman's sockets. In bubblewrap they also cannot reach the session
-//! bus or the ssh and gpg agents (their variables are unset and the runtime folder is hidden), see no other processes,
-//! and end with it; on macOS those agents stay reachable. Windows has none Code Arena can use.
+//! `/tmp` of their own. In bubblewrap they also cannot reach a container engine's socket, wherever it lies ([`engine`]),
+//! nor the session bus or the ssh and gpg agents (their variables are unset and the runtime folder is hidden), see no
+//! other processes, and end with it. On macOS the files of the engines' sockets at their usual places are hidden, which
+//! was not shown to keep a command from connecting to one, and those agents stay reachable. Windows has none Code Arena
+//! can use.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -132,8 +134,17 @@ const SESSION_VARS: &[&str] = &["DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "SS
 /// IPC with them, and all end when it ends.
 const NAMESPACES: &[&str] = &["--unshare-pid", "--unshare-ipc", "--unshare-uts"];
 
-/// Container engines' sockets: out of reach.
+/// Container engines' sockets where they usually are: hidden whether they are bound or not.
 const SOCKETS: &[&str] = &["/var/run/docker.sock", "/run/docker.sock", "/run/podman/podman.sock"];
+
+/// Whether a socket is a container engine's, by its path alone: who reaches one controls the computer. Nothing here opens
+/// or asks one.
+fn engine(path: &Path) -> bool {
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_lowercase()) else { return false };
+    let in_folder = |f: &str| path.parent().is_some_and(|p| p.components().any(|c| c.as_os_str() == f));
+    ["docker", "podman", "containerd", "buildkit", "crio"].iter().any(|e| name.contains(e))
+        || name == "unix.socket" && (in_folder("lxd") || in_folder("incus"))
+}
 
 impl Sandbox {
     /// The sandbox for this machine, made of the folders the tools may use, the person's home and Code Arena's own
@@ -261,11 +272,19 @@ impl Sandbox {
         matches!(&self.kind, Kind::Bubblewrap(b) if !setuid(b)) && crate::hosts::filter::WRITTEN
     }
 
-    /// Of the sockets bound at a path (`bound`, where each really is), those a command would still see over the
-    /// `/run` and `/tmp` of its own: not what is hidden, and of those two only what is in a folder put back in them (one
-    /// it may write, or one of `read`).
-    fn seen_sockets(&self, bound: Vec<PathBuf>, read: &[PathBuf]) -> Vec<PathBuf> {
-        let own = |p: &Path| ["/run", "/tmp", "/dev", "/proc"].iter().any(|d| p.starts_with(d));
+    /// The sockets bound at a path that a command would still see and must not reach, each where it really is: with its
+    /// network `shut` every one, else the container engines'. Not what is hidden, nor what lies in the folders the sandbox
+    /// has its own of (`/tmp`, `/dev`, `/proc`, and `/run` where the network is shut), but for what is put back in those:
+    /// a folder it may write, or one of `read`.
+    fn covered(&self, shut: bool, read: &[PathBuf]) -> Vec<PathBuf> {
+        let folders: Vec<&PathBuf> = self.writable.iter().chain(read).collect();
+        let bound = bound_sockets(&folders, if shut { |_| true } else { engine });
+        self.seen(bound, shut, read)
+    }
+
+    fn seen(&self, bound: Vec<PathBuf>, shut: bool, read: &[PathBuf]) -> Vec<PathBuf> {
+        let own =
+            |p: &Path| ["/tmp", "/dev", "/proc"].iter().any(|d| p.starts_with(d)) || shut && p.starts_with("/run");
         let given = |p: &Path| {
             self.writable.iter().chain(read).any(|w| p.starts_with(w))
                 || crate::hosts::RUN_READ.iter().any(|r| p.starts_with(r))
@@ -330,13 +349,10 @@ impl Sandbox {
                         a.extend(["--ro-bind".into(), "/dev/null".into(), p]);
                     }
                 }
-                if shut {
-                    // A socket bound at a path is in no network namespace, and a read-only mount does not keep a program
-                    // from connecting to it.
-                    let folders: Vec<&PathBuf> = self.writable.iter().chain(&read).collect();
-                    for s in self.seen_sockets(bound_sockets(&folders), &read) {
-                        a.extend(["--ro-bind".into(), "/dev/null".into(), s.display().to_string()]);
-                    }
+                // A socket bound at a path is in no network namespace, and a read-only mount does not keep a program from
+                // connecting to it.
+                for s in self.covered(shut, &read) {
+                    a.extend(["--ro-bind".into(), "/dev/null".into(), s.display().to_string()]);
                 }
                 if let Some(h) = hosts {
                     a.extend(h.after(&self.writable));
@@ -450,7 +466,15 @@ impl Sandbox {
                 }
             }
             Some(h) => out.extend(h.describe()),
-            None => out.push("They may reach the network.".into()),
+            None => {
+                out.push("They may reach the network.".into());
+                if let Some(at) = &self.engine {
+                    out.push(format!(
+                        "A container engine is named at {at} (DOCKER_HOST or CONTAINER_HOST): they reach it, and through it what it can do. {} shuts it off.",
+                        crate::hosts::SETTING
+                    ));
+                }
+            }
         }
         out.push("They may write in:".into());
         out.extend(self.writable.iter().filter(|w| w.exists()).map(|w| format!("  {}", w.display())));
@@ -729,7 +753,7 @@ impl Safe {
                     }
                 }
                 // A socket it would see: a read-only mount does not keep a program from connecting to it.
-                for sock in self.seen_sockets(&readable, &bound_sockets(&readable)) {
+                for sock in self.seen_sockets(&readable, &bound_sockets(&readable, |_| true)) {
                     a.extend(["--ro-bind".into(), "/dev/null".into(), s(&sock)]);
                 }
                 // Last, so that nothing hides it (it may be made in Code Arena's own folder, which is hidden).
@@ -882,13 +906,14 @@ pub fn ipc_filter() -> Option<Vec<u8>> {
 /// (a dev server in the project binding `tmp/app.sock`). One given another name since it was bound (ssh's shared
 /// connections are) is listed by the old one: every socket in that one's folder is taken for it. One bound after its
 /// sandbox is made, or in another network namespace (a container's), is not among them, nor one bound by a relative
-/// name in a folder deeper than those.
+/// name in a folder deeper than those. Only those `wanted` by their paths; that is asked first, since a desktop has
+/// hundreds, and each start of a command looks.
 #[cfg(target_os = "linux")]
-fn bound_sockets(readable: &[&PathBuf]) -> Vec<PathBuf> {
+fn bound_sockets(readable: &[&PathBuf], wanted: fn(&Path) -> bool) -> Vec<PathBuf> {
     use std::os::unix::fs::FileTypeExt;
     let Ok(text) = std::fs::read_to_string("/proc/net/unix") else { return Vec::new() };
     let mut found: Vec<PathBuf> = Vec::new();
-    let mut looked = std::collections::HashSet::new();
+    let (mut looked, mut asked) = (std::collections::HashSet::new(), std::collections::HashSet::new());
     let socket = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.file_type().is_socket());
     for line in text.lines().skip(1) {
         // Num RefCount Protocol Flags Type St Inode, then the path where there is one (`@…` is an abstract name).
@@ -898,6 +923,10 @@ fn bound_sockets(readable: &[&PathBuf]) -> Vec<PathBuf> {
             rest = &rest[rest.find(' ').unwrap_or(rest.len())..];
         }
         let path = rest.trim_start();
+        // Every connection to one is listed by its path too.
+        if !asked.insert(path) {
+            continue;
+        }
         let places: Vec<PathBuf> = if path.starts_with('/') {
             vec![PathBuf::from(path)]
         } else if path.is_empty() || path.starts_with('@') {
@@ -906,6 +935,10 @@ fn bound_sockets(readable: &[&PathBuf]) -> Vec<PathBuf> {
             readable.iter().map(|r| r.join(path)).collect()
         };
         for place in places {
+            // One not there by that name may have been given another since, one that is wanted.
+            if !wanted(&place) && std::fs::symlink_metadata(&place).is_ok() {
+                continue;
+            }
             if let Ok(real) = std::fs::canonicalize(&place) {
                 if socket(&real) {
                     found.push(real);
@@ -916,7 +949,7 @@ fn bound_sockets(readable: &[&PathBuf]) -> Vec<PathBuf> {
             {
                 let there = std::fs::read_dir(folder).into_iter().flatten().flatten();
                 let named = there.filter(|e| e.file_type().is_ok_and(|t| t.is_socket()));
-                found.extend(named.filter_map(|e| std::fs::canonicalize(e.path()).ok()));
+                found.extend(named.filter_map(|e| std::fs::canonicalize(e.path()).ok()).filter(|p| wanted(p)));
             }
         }
     }
@@ -926,7 +959,7 @@ fn bound_sockets(readable: &[&PathBuf]) -> Vec<PathBuf> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn bound_sockets(_readable: &[&PathBuf]) -> Vec<PathBuf> {
+fn bound_sockets(_readable: &[&PathBuf], _wanted: fn(&Path) -> bool) -> Vec<PathBuf> {
     Vec::new()
 }
 
@@ -1111,7 +1144,11 @@ mod tests {
             engine: None,
         };
         let w = work.display().to_string();
-        let (program, a) = s.wrap("make", &["all".into()], &work);
+        let (program, mut a) = s.wrap("make", &["all".into()], &work);
+        // A machine with a container engine has its sockets covered besides.
+        while let Some(i) = a.windows(3).position(|w| w[1] == "/dev/null" && engine(Path::new(&w[2]))) {
+            a.drain(i..i + 3);
+        }
         let mut whole: Vec<&str> = "--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --bind".split(' ').collect();
         whole.extend([&w, &w, "--unshare-pid", "--unshare-ipc", "--unshare-uts"]);
         for v in crate::shell::HIDDEN_VARS.iter().chain(SESSION_VARS) {
@@ -1168,6 +1205,110 @@ mod tests {
         let read = [PathBuf::from("/run"), PathBuf::from("/tmp")];
         let (_, a) = s.wrap_reading("true", &[], &work, &read);
         assert!(at(&a, &["--ro-bind", "/run", "/run"]).is_some_and(|r| r > run), "{a:?}");
+    }
+
+    #[test]
+    fn a_container_engines_socket_is_known_by_its_path() {
+        for yes in [
+            "/run/docker.sock",
+            "/home/me/.colima/default/docker.sock",
+            "/run/containerd/containerd.sock",
+            "/run/k3s/containerd/containerd.sock.ttrpc",
+            "/run/cri-dockerd.sock",
+            "/run/buildkit/buildkitd.sock",
+            "/run/crio/crio.sock",
+            "/Users/me/podman/podman-machine-default-api.sock",
+            "/srv/Docker.raw.sock",
+            "/var/lib/incus/unix.socket",
+            "/var/snap/lxd/common/lxd/unix.socket",
+        ] {
+            assert!(engine(Path::new(yes)), "{yes}");
+        }
+        for no in [
+            "/",
+            "/run/postgresql/.s.PGSQL.5432",
+            "/home/me/docker/app.sock",
+            "/run/lxd/other.sock",
+            "/var/lib/unix.socket",
+            "/home/me/microphone.sock",
+        ] {
+            assert!(!engine(Path::new(no)), "{no}");
+        }
+    }
+
+    /// Which sockets are covered: under `/run` an engine's where the host's is seen, and none where the sandbox has its
+    /// own; in `/tmp` only what is put back in it; and never one in what is hidden.
+    #[cfg(unix)]
+    #[test]
+    fn the_sockets_covered_are_those_a_command_would_see() {
+        let s = Sandbox {
+            kind: Kind::Bubblewrap("/usr/bin/bwrap".into()),
+            network: true,
+            hosts: None,
+            writable: vec!["/tmp/mine".into(), "/work".into()],
+            read_only: vec![],
+            hidden: vec!["/run/user/1000".into()],
+            engine: None,
+        };
+        let all = [
+            "/run/containerd/containerd.sock",
+            "/run/user/1000/docker.sock",
+            "/tmp/docker.sock",
+            "/tmp/mine/docker.sock",
+            "/tmp/read/docker.sock",
+            "/work/docker.sock",
+        ];
+        let seen = |shut: bool| {
+            let read = [PathBuf::from("/tmp/read")];
+            let seen = s.seen(all.iter().map(PathBuf::from).collect(), shut, &read);
+            seen.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(seen(false), [all[0], all[3], all[4], all[5]]);
+        assert_eq!(seen(true), [all[3], all[4], all[5]]);
+    }
+
+    /// An engine's socket is found where its folder may be entered and not listed, whatever its rights, and by a name it
+    /// was given since; another's is left alone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_container_engines_socket_is_found_wherever_it_lies() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().expect("temp");
+        let base = std::fs::canonicalize(d.path()).expect("canon");
+        for f in ["closed", "lxd", "moved"] {
+            std::fs::create_dir(base.join(f)).expect("made");
+        }
+        let bind = |p: &str| std::os::unix::net::UnixListener::bind(base.join(p)).expect("bound");
+        let _listen = [bind("closed/podman.sock"), bind("lxd/unix.socket"), bind("moved/new"), bind("app.sock")];
+        std::fs::rename(base.join("moved/new"), base.join("moved/docker.sock")).expect("renamed");
+        let may = |p: &str, mode: u32| {
+            std::fs::set_permissions(base.join(p), std::fs::Permissions::from_mode(mode)).expect("its rights");
+        };
+        may("lxd/unix.socket", 0);
+        may("closed", 0o311);
+        let found = bound_sockets(&[], engine);
+        may("closed", 0o700);
+        for p in ["closed/podman.sock", "lxd/unix.socket", "moved/docker.sock"] {
+            assert!(found.contains(&base.join(p)), "{p}: {found:?}");
+        }
+        assert!(!found.contains(&base.join("app.sock")), "{found:?}");
+    }
+
+    /// An engine named at an address is said, and only where commands reach it.
+    #[test]
+    fn an_engine_named_at_an_address_is_said_where_commands_reach_it() {
+        let s = Sandbox {
+            kind: Kind::Bubblewrap("/usr/bin/bwrap".into()),
+            network: true,
+            hosts: None,
+            writable: vec![],
+            read_only: vec![],
+            hidden: vec![],
+            engine: Some("tcp://10.0.0.5:2375".into()),
+        };
+        let says = |s: &Sandbox| s.describe().iter().any(|l| l.contains("tcp://10.0.0.5:2375"));
+        assert!(says(&s));
+        assert!(!says(&Sandbox { network: false, ..s }));
     }
 
     /// Bubblewrap started by a shell with a filter gains no rights by being setuid: there it goes without, and says so.
@@ -1821,12 +1962,12 @@ mod tests {
             (home.join("proj/run/dev.sock"), home.join(".ssh/agent.sock"), home.join("arena/safe/work/own.sock"));
         let _listening: Vec<std::os::unix::net::UnixListener> =
             [&seen, &hidden, &own].iter().map(|p| std::os::unix::net::UnixListener::bind(p).expect("bind")).collect();
-        assert!(bound_sockets(&[]).contains(&seen), "/proc/net/unix lists it");
+        assert!(bound_sockets(&[], |_| true).contains(&seen), "/proc/net/unix lists it");
         // Given another name since, as ssh does with its shared connections: listed by the old one, open by the new.
         let (old, new) = (home.join("proj/run/shared.tmp"), home.join("proj/run/shared"));
         let _shared = std::os::unix::net::UnixListener::bind(&old).expect("bind");
         std::fs::rename(&old, &new).expect("renamed");
-        assert!(bound_sockets(&[]).contains(&new), "found by its folder");
+        assert!(bound_sockets(&[], |_| true).contains(&new), "found by its folder");
         let safe = Safe::new(
             Kind::Bubblewrap("/usr/bin/bwrap".into()),
             &home.join("arena/safe/work"),
@@ -1862,7 +2003,7 @@ mod tests {
             let out = server.stdout.take().expect("its output");
             std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut up).expect("up");
             assert_eq!(up.trim(), "up");
-            assert!(bound_sockets(&[&home.join("proj")]).contains(&rel), "looked for in a readable folder");
+            assert!(bound_sockets(&[&home.join("proj")], |_| true).contains(&rel), "looked for in a readable folder");
             let (_, a) = safe.wrap("python3", &[]);
             assert!(a.windows(3).any(|x| x[0] == "--ro-bind" && x[2] == rel.display().to_string()), "{a:?}");
             let _ = server.kill();

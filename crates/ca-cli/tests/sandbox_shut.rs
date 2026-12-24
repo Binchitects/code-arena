@@ -212,3 +212,42 @@ fn a_package_manager_that_found_no_network_is_known_by_its_words() {
         eprintln!("{program}: {}", said(&o));
     }
 }
+
+/// Who reaches a container engine controls the computer: its socket is out of reach with the network on too, wherever it
+/// lies, while a database's or a server's beside it answers. With the network shut neither does. No engine is asked: the
+/// sockets are the test's.
+#[test]
+fn a_container_engines_socket_is_out_of_reach_and_another_beside_it_answers() {
+    let _one = alone();
+    let (_d, base) = folder();
+    let work = base.join("work");
+    for f in ["work/engine", "work/other", "beside", "beside/lxd"] {
+        std::fs::create_dir_all(base.join(f)).expect("made");
+    }
+    let engines = ["work/engine/docker.sock", "beside/podman-api.sock", "beside/lxd/unix.socket"];
+    let others = ["work/other/app.sock", "beside/db.sock"];
+    let listen: Vec<UnixListener> =
+        engines.iter().chain(&others).map(|p| UnixListener::bind(base.join(p)).expect("bound")).collect();
+    let tries = r#"
+import os, socket, sys
+for p in sys.argv[1:]:
+    # By a name relative to the folder: a socket's path may have about a hundred bytes.
+    os.chdir(os.path.dirname(p))
+    try:
+        socket.socket(socket.AF_UNIX).connect(os.path.basename(p))
+        print('got', flush=True)
+    except OSError as e:
+        print('no', flush=True)
+"#;
+    let paths: Vec<String> = engines.iter().chain(&others).map(|p| base.join(p).display().to_string()).collect();
+    let args: Vec<&str> = ["-c", tries].into_iter().chain(paths.iter().map(String::as_str)).collect();
+    // Without one each answers.
+    let free = Command::new("python3").args(&args).output().expect("runs");
+    assert_eq!(said(&free).split_whitespace().collect::<Vec<_>>(), ["got"; 5]);
+    for (network, right) in [(true, ["no", "no", "no", "got", "got"]), (false, ["no"; 5])] {
+        let Some(s) = sandbox(network, &work) else { return };
+        let o = run(&s, &work, "python3", &args);
+        assert_eq!(said(&o).split_whitespace().collect::<Vec<_>>(), right, "network {network}: {}", said(&o));
+    }
+    drop(listen);
+}
