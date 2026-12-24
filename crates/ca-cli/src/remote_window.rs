@@ -1442,7 +1442,7 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
         let _ = tx.send(json!({"type": "mode", "mode": mode}).to_string());
     }
     link.bye_heard.store(false, Ordering::SeqCst);
-    let first = {
+    let mut first = {
         let mut wire = lock(&link.wire);
         let first = !wire.ever_up;
         wire.ever_up = true;
@@ -1461,17 +1461,7 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
         return Ok(());
     }
     link.tell(to_ui, "up", json!({}));
-    if first {
-        // What a window before this one left on the host, but for the session this one was opened with.
-        let items: Vec<Value> = left::on(&link.data, &t.label())
-            .into_iter()
-            .filter(|k| Some(&k.session) != session.as_ref())
-            .map(|k| json!({"folder": k.folder, "session": k.session}))
-            .collect();
-        if !items.is_empty() {
-            say(to_ui, json!({"type": "remote_left", "host": t.label(), "items": items}));
-        }
-    } else {
+    if !first {
         // A new driver: the window takes it up as one it fell behind on (its state, its terminals and its language
         // servers asked for again), now that what it says reaches the new one.
         say(to_ui, json!({"type": "behind"}));
@@ -1523,6 +1513,11 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
             }
             Ok(Some(l)) => {
                 follow(link, &l);
+                // Which session this window has is known now (one it goes on with may be one left): not that one.
+                if first && lock(&link.session).is_some() {
+                    first = false;
+                    say_left(link, to_ui);
+                }
                 let shown = begins_as(&l, "tasks");
                 if to_ui.send(l).is_err() {
                     break;
@@ -2003,6 +1998,19 @@ fn stop_later(link: &Link, end: bool) -> bool {
         lock(&link.kept).done(&link.data);
     }
     true
+}
+
+/// What a window before this one left on the host, but for the session this one has.
+fn say_left(link: &Link, to_ui: &broadcast::Sender<String>) {
+    let (host, session) = (link.target.label(), lock(&link.session).clone());
+    let items: Vec<Value> = left::on(&link.data, &host)
+        .into_iter()
+        .filter(|k| Some(&k.session) != session.as_ref())
+        .map(|k| json!({"folder": k.folder, "session": k.session}))
+        .collect();
+    if !items.is_empty() {
+        say(to_ui, json!({"type": "remote_left", "host": host, "items": items}));
+    }
 }
 
 /// The key of the session this window has kept on this computer ([`left`]), once both are known; or not any more.
@@ -3242,6 +3250,15 @@ done
         let items = json!([{"folder": "/work/app", "session": "s1"}]);
         assert_eq!((&offered[0]["host"], &offered[0]["items"]), (&json!("dev@box"), &items));
         assert_eq!(read(&other.h, "hellos").matches("attach").count(), 0);
+        // Its Open starts a window with that folder and session, which the command line takes as said.
+        let open = json!({"type": "remote_open", "host": "dev@box", "folder": "/work/app", "session": "s1"});
+        other.say(open);
+        let started = waited(&other.h, "started", "\n");
+        assert_eq!(started, "ide --ssh dev@box -C /work/app --resume=s1\n");
+        let words = std::iter::once("code-arena").chain(started.split_whitespace());
+        let cli = <crate::Cli as clap::Parser>::try_parse_from(words).expect("a command line");
+        assert_eq!((cli.resume.as_deref(), cli.cwd), (Some("s1"), Some(PathBuf::from("/work/app"))));
+        assert!(matches!(cli.command, Some(crate::Command::Ide { ssh: Some(h), .. }) if h == "dev@box"));
         let h = other.leave().await;
         assert_eq!(left::on(&data, "dev@box").len(), 1, "its own ended with it, and the other is still there");
         // One opened with that session shows the key, and is not told of it.
@@ -3251,6 +3268,14 @@ done
         let hellos = read(&w.h, "hellos");
         assert!(hellos.lines().last().is_some_and(|l| l.contains(r#""attach":{"key":"k-1","stop":null}"#)), "{hellos}");
         assert_eq!(left::on(&data, "dev@box"), [], "it is this window's");
+        // It crashed too. One that goes on with the latest session of the folder has that one, so it is not offered.
+        w.task.abort();
+        *lock(&w.link.kept) = left::Mine::default();
+        let h = w.h;
+        assert_eq!(left::on(&data, "dev@box").len(), 1);
+        says(&h, 4, json!({"key": "k-4"}), json!({}));
+        let w = Window::on(h, None, |_| {}).await;
+        assert!(w.told.iter().all(|v| v["type"] != "remote_left"), "{:?}", w.told);
         let _h = w.leave().await;
         assert_eq!(std::fs::read_dir(data.join("remote-kept")).expect("dir").count(), 0, "it ended with its window");
     }

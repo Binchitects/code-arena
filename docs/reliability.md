@@ -214,8 +214,8 @@ takes it up where it is. Nothing is run a second time.
 
 What it does not do:
 
-- Only the computer it was started from takes the session up as it is. Opened from another computer, or picked in the
-  session list of another window, it is taken over: its turn stops and can be continued.
+- Only the computer it was started from takes the session up as it is. Opened from another computer, picked in the
+  session list of another window, or gone on with by `--continue`, it is taken over: its turn stops and can be continued.
 - Where the host's login service ends what a login started (`KillUserProcesses=yes` of systemd-logind, or a container
   that ends with its connection), the session ends with the connection, as before.
 - A host that restarts, or a Code Arena on it that is killed, ends the turn: Continue is offered.
