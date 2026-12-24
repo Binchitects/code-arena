@@ -145,7 +145,7 @@ terminal's chat has no call to open: use `code-arena trace` there. A coding app'
 window and the page show who decided those it asked about, while the turn is on the screen.
 
 A session keeps this with each call. Sessions of versions before 2.11 have nothing to show. What a `run_code` program calls
-is not listed by itself, nor are the checks of `run_steps`, a goal's check, the hosts a command was let reach, and what
+is not listed by itself, nor are a sub-agent's own calls, the checks of `run_steps`, a goal's check, the hosts a command was let reach, and what
 a coding app or another program did without asking. It is a help for you, not proof: the session's file is yours to change.
 
 The commands that `/best`, `/upgrade` and `test-strength` run are decided as those of the chat are: an "always" from before

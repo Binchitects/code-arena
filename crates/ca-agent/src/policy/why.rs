@@ -9,8 +9,9 @@
 //! Not covered yet, for the audit log to add on these same types: a host a command asked for (`hosts.rs`), a goal's
 //! check run after each turn, the checks of `run_steps` before its workers start (`steps.rs`) and the commands of
 //! `/best`, `/upgrade` and `test-strength` (`worktree/apart.rs`), what a provider's app or another program did
-//! without asking (`apps/turn.rs`, `task/outside.rs`), and what a `run_code` program calls, which is told of nowhere:
-//! those calls share the id of the `run_code` call, and would take the place of its own reason.
+//! without asking (`apps/turn.rs`, `task/outside.rs`), a sub-agent's own calls, which are decided the same way but whose
+//! reason its card leaves out (`task.rs`), and what a `run_code` program calls, which is told of nowhere: those calls
+//! share the id of the `run_code` call, and would take the place of its own reason.
 
 use super::{Decision, Mode};
 
