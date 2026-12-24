@@ -126,6 +126,8 @@ struct Plan {
     left: Option<Left>,
     /// The file whose errors are looked at once it is written.
     main: Option<PathBuf>,
+    /// The fix that was taken, which the call may not name: for the question.
+    fix: Option<String>,
 }
 
 /// What is looked for once the change is made.
@@ -183,10 +185,10 @@ fn read(real: &Path, shown: &str) -> Result<(Vec<u8>, String, Encoding), String>
     Ok((was, text, enc))
 }
 
-/// The byte a line and its UTF-16 units stand at. Past a line's end is its end; past the last line is none, but for
+/// The byte a line and its UTF-16 units stand at, `starts` being where the text's lines begin. Past a line's end is its end; past the last line is none, but for
 /// the text's own end.
-fn at(text: &str, (line, units): (usize, usize)) -> Option<usize> {
-    let start = if line == 0 { 0 } else { text.match_indices('\n').nth(line - 1).map(|(i, _)| i + 1)? };
+fn at(text: &str, starts: &[usize], (line, units): (usize, usize)) -> Option<usize> {
+    let start = *starts.get(line)?;
     let rest = &text[start..];
     let content = rest.split('\n').next().unwrap_or_default();
     let content = content.strip_suffix('\r').unwrap_or(content);
@@ -218,14 +220,17 @@ fn widened(text: &str, from: usize, to: usize) -> &str {
     &text[from..to]
 }
 
-/// A text with pieces of it replaced, and how its lines moved. `word`: what each replaced place must hold, the name being renamed; a place
-/// without it means that the server has another text than the disk.
+/// A text with pieces of it replaced, and how its lines moved. `word`: what each replaced place must hold, the name
+/// being renamed; a place without it means that the server has another text than the disk.
 fn replaced(text: &str, pieces: &[Piece], word: Option<&str>) -> Result<(String, Vec<Splice>), String> {
     let other = "the server has another version of it than the disk: ask again in a moment";
     let crlf = text::uses_crlf(text);
+    let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let mut all = Vec::new();
     for p in pieces {
-        let (Some(from), Some(to)) = (at(text, p.start), at(text, p.end)) else { return Err(other.into()) };
+        let (Some(from), Some(to)) = (at(text, &starts, p.start), at(text, &starts, p.end)) else {
+            return Err(other.into());
+        };
         if from > to {
             return Err("the server's edit ends before it begins".into());
         }
@@ -265,6 +270,13 @@ fn worked_out(ctx: &Context, edits: Edits, word: Option<&str>) -> Result<Plan, S
         }
         if to.exists() {
             return Err(format!("{there} is there already."));
+        }
+        if plan.moves.iter().any(|m| *m == (from.clone(), to.clone())) {
+            continue;
+        }
+        // The second would be put over the first.
+        if plan.moves.iter().any(|(f, t)| *f == from || *t == to) {
+            return Err(format!("The server would move {shown} to {there} and another file there too, or it twice."));
         }
         plan.moves.push((from, to));
     }
@@ -322,8 +334,10 @@ fn kept<T>(list: &Mutex<Vec<T>>, one: T) {
     l.push(one);
 }
 
+/// What a call is kept by until it runs: whose it is too, as another agent's of the same words may have been worked out
+/// from other files.
 fn key_of(ctx: &Context, args: &Value) -> String {
-    format!("{}\n{args}", ctx.workspace.root().display())
+    format!("{}\n{:?}\n{args}", ctx.workspace.root().display(), ctx.owner)
 }
 
 impl CodeChange {
@@ -566,6 +580,7 @@ impl CodeChange {
         let edits = one.edits.clone().map_err(|why| refused(format!("\"{}\": {why}.", short(&one.title))))?;
         let mut plan = Self::planned(ctx, edits, None).await?;
         plan.did = format!("Fixed {place}: {}", short(&one.title));
+        plan.fix = Some(short(&one.title));
         plan.by = said.server.clone();
         plan.note = said.note.clone();
         plan.main = Some(file);
@@ -682,9 +697,20 @@ async fn write(ctx: &Context, plan: &Plan) -> Result<(), String> {
     for f in &plan.files {
         ctx.checkpoints.before_write(&f.real, &ctx.owner);
         let bytes = text::encode(&f.after, f.enc);
-        let wrote = write_held(|| ca_core::durable::write(&f.real, &bytes), held_open).await;
-        ctx.checkpoints.wrote(&f.real);
-        done += 1;
+        // Looked at once more: many files take a while, and what someone wrote meanwhile is not written over.
+        let mut begun = false;
+        let write = || match std::fs::read(&f.real)? == f.was {
+            true => {
+                begun = true;
+                ca_core::durable::write(&f.real, &bytes)
+            }
+            false => Err(std::io::Error::other("it changed while the others were written")),
+        };
+        let wrote = write_held(write, held_open).await;
+        if begun {
+            ctx.checkpoints.wrote(&f.real);
+            done += 1;
+        }
         if let Err(e) = wrote {
             failed = Some(format!("{}: {}", f.shown, io_words(&e)));
             break;
@@ -697,38 +723,58 @@ async fn write(ctx: &Context, plan: &Plan) -> Result<(), String> {
             ctx.checkpoints.before_write(to, &ctx.owner);
             let made = to.parent().map_or(Ok(()), std::fs::create_dir_all);
             let went = match made {
-                Ok(()) => write_held(|| std::fs::rename(from, to), held_open).await,
+                Ok(()) => write_held(|| to_free(from, to), held_open).await,
                 e => e,
             };
-            ctx.checkpoints.wrote(from);
-            ctx.checkpoints.wrote(to);
             if let Err(e) = went {
+                // Nothing moved: what is at the new place is not the agent's.
                 failed = Some(format!("{}: {}", ctx.workspace.display(from), io_words(&e)));
                 break;
             }
+            ctx.checkpoints.wrote(from);
+            ctx.checkpoints.wrote(to);
             moved += 1;
         }
     }
     let Some(why) = failed else { return Ok(()) };
     let mut stuck = Vec::new();
     for (from, to) in &plan.moves[..moved] {
-        if write_held(|| std::fs::rename(to, from), held_open).await.is_err() {
-            stuck.push(ctx.workspace.display(to));
+        match write_held(|| to_free(to, from), held_open).await {
+            Ok(()) => {
+                ctx.checkpoints.wrote(from);
+                ctx.checkpoints.wrote(to);
+            }
+            Err(_) => stuck.push(ctx.workspace.display(to)),
         }
-        ctx.checkpoints.wrote(from);
-        ctx.checkpoints.wrote(to);
     }
     for f in &plan.files[..done] {
-        if write_held(|| ca_core::durable::write(&f.real, &f.was), held_open).await.is_err() {
-            stuck.push(f.shown.clone());
+        match write_held(|| put_back(f), held_open).await {
+            Ok(()) => ctx.checkpoints.wrote(&f.real),
+            Err(_) => stuck.push(f.shown.clone()),
         }
-        ctx.checkpoints.wrote(&f.real);
     }
     Err(if stuck.is_empty() {
         format!("{why}. The files written before it were put back.")
     } else {
         format!("{why}. These could not be put back as they were: {}.", stuck.join(", "))
     })
+}
+
+/// A file moved to a place that is still free: a rename would put it over one that came there meanwhile.
+fn to_free(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.symlink_metadata().is_ok() {
+        return Err(std::io::Error::other("something is at its new place by now"));
+    }
+    std::fs::rename(from, to)
+}
+
+/// A file as it was before the change, where it still holds what the change wrote: anything else there is someone's.
+fn put_back(f: &Planned) -> std::io::Result<()> {
+    match std::fs::read(&f.real)? {
+        now if now == f.was => Ok(()),
+        now if now == text::encode(&f.after, f.enc) => ca_core::durable::write(&f.real, &f.was),
+        _ => Err(std::io::Error::other("it changed since")),
+    }
 }
 
 /// The files a call changed, as its result names them ([`carry_out`]): for the lists of files a summary of the session
@@ -850,7 +896,9 @@ impl Tool for CodeChange {
         let files = match &worked {
             Worked::Say(_) => vec![],
             Worked::Change(p) => {
-                let edited = p.files.iter().map(|f| Touched { path: f.real.clone(), what: count(f.pieces, "change") });
+                let title = p.fix.as_ref().map(|t| format!(": {t}")).unwrap_or_default();
+                let what = |f: &Planned| format!("{}{title}", count(f.pieces, "change"));
+                let edited = p.files.iter().map(|f| Touched { path: f.real.clone(), what: what(f) });
                 let gone = p.moves.iter().map(|(from, to)| Touched {
                     path: from.clone(),
                     what: format!("moves to {}", ctx.workspace.display(to)),
