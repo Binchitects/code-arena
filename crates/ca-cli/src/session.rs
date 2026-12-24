@@ -1875,6 +1875,7 @@ fn keep_call_times(store: &Store, session: &str) {
         return;
     }
     let Ok(page) = store.page(session, 1, None) else { return };
+    let mut kept = Vec::new();
     for m in &page.messages {
         let Some(w) = m.message.tool_call_id.as_ref().and_then(|id| went.get(id)) else { continue };
         let mut fields = serde_json::Map::new();
@@ -1886,8 +1887,9 @@ fn keep_call_times(store: &Store, session: &str) {
         if let Some(s) = w.status {
             fields.insert("status".into(), json!(s));
         }
-        let _ = store.merge_details(session, m.seq, &fields);
+        kept.push((m.seq, fields));
     }
+    let _ = store.merge_details_of(session, &kept);
 }
 
 /// Keeps how the session's last turn ended beside its request, when that turn is open: one that already ended (a
