@@ -85,7 +85,7 @@ export function goalMessage(f: GoalForm, id: number): { ok: true; msg: Record<st
 }
 
 /** The page's messages that start model work: none is sent while an Arena project is held (the editor host keeps the same list). */
-export const MODEL_REQUESTS = ["send", "again", "goal_set", "goal_resume", "goal_next", "plan_review", "loop_add"] as const;
+export const MODEL_REQUESTS = ["send", "again", "goal_set", "goal_resume", "goal_next", "plan_review", "loop_add", "review_start"] as const;
 
 /** The words that hold a request back (the project rule), or null when it may go. */
 export function heldRequest(type: string, gate: { held: boolean; text: string }): string | null {

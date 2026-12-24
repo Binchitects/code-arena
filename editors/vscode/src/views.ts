@@ -330,6 +330,12 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
     const id = idOf(arg, "s");
     if (id && id !== model.session) io.send({ type: "session_resume", id });
   };
+  /** A copy of the session, taken up here: the one it is made of stays as it is. */
+  const forkSession = (arg: unknown): void => {
+    if (!needReady() || busy("fork a session")) return;
+    const id = idOf(arg, "s");
+    if (id) io.send({ type: "session_fork", id });
+  };
   const searchSessions = async (): Promise<void> => {
     if (!needReady()) return;
     const words = (await vs.window.showInputBox({ title: "Search sessions", prompt: "Words that a message of this folder's sessions holds" }))?.trim();
@@ -393,6 +399,7 @@ export function createViews(vs: typeof VS, io: ViewIO, add: (d: { dispose(): unk
     ["refreshProjects", () => needReady() && ask("projects")],
     ["newSession", newSession],
     ["resumeSession", resumeSession],
+    ["forkSession", forkSession],
     ["searchSessions", searchSessions],
     ["refreshSessions", () => needReady() && ask("sessions")],
     [
