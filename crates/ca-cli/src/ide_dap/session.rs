@@ -19,7 +19,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
@@ -53,6 +53,9 @@ const MOST_NAMED: usize = 10_000;
 
 /// The lines of the adapter's standard error kept, said when it ends before the session does.
 const SAID_LINES: usize = 20;
+
+/// How long an adapter that ended as one that failed to start is waited for until all it said is read.
+const LAST_WORDS: Duration = Duration::from_secs(3);
 
 /// Responses that move the program on: it runs once they succeed (an adapter need not say "continued").
 const RESUMES: &[&str] = &["continue", "next", "stepIn", "stepOut", "stepBack", "reverseContinue", "goto"];
@@ -719,8 +722,10 @@ impl Sessions {
             }
         });
         let said = Arc::new(Mutex::new(VecDeque::<String>::new()));
+        // Whether all it said is read: at once where it says nothing that is kept.
+        let all_said = Arc::new(AtomicBool::new(conn.stderr.is_none()));
         if let Some(err) = conn.stderr {
-            let said = said.clone();
+            let (said, all_said) = (said.clone(), all_said.clone());
             std::thread::spawn(move || {
                 for line in BufReader::new(err).lines().map_while(Result::ok) {
                     let mut s = said.lock().unwrap_or_else(|e| e.into_inner());
@@ -729,10 +734,11 @@ impl Sessions {
                         s.pop_front();
                     }
                 }
+                all_said.store(true, Ordering::SeqCst);
             });
         }
         let (s, reader) = (session.clone(), conn.reader);
-        std::thread::spawn(move || read(&s, side.as_deref(), reader, &said));
+        std::thread::spawn(move || read(&s, side.as_deref(), reader, &said, &all_said));
         Ok(session)
     }
 }
@@ -742,7 +748,13 @@ pub fn too_many() -> String {
 }
 
 /// Reads the adapter until its output ends, then ends the session.
-fn read(s: &Arc<Session>, side: Option<&Side>, reader: Box<dyn Read + Send>, said: &Mutex<VecDeque<String>>) {
+fn read(
+    s: &Arc<Session>,
+    side: Option<&Side>,
+    reader: Box<dyn Read + Send>,
+    said: &Mutex<VecDeque<String>>,
+    all_said: &AtomicBool,
+) {
     let mut r = BufReader::new(reader);
     let error = loop {
         match crate::ide_lsp::read_frame(&mut r, MOST_FROM_ADAPTER) {
@@ -789,9 +801,11 @@ fn read(s: &Arc<Session>, side: Option<&Side>, reader: Box<dyn Read + Send>, sai
         drop(c);
         std::thread::sleep(Duration::from_millis(20));
     }
-    // Its last words are read beside this.
+    // Its last words are read beside this: waited for until all are read, which is when it and what it started have
+    // ended. The time is for one that left a program running, which keeps them open.
     let words = || said.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect::<Vec<String>>();
-    while code == Some(1) && words().is_empty() && Instant::now() < until {
+    let until = Instant::now() + LAST_WORDS;
+    while code == Some(1) && !all_said.load(Ordering::SeqCst) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
     }
     let t = s.relay().end(error, code, &words());

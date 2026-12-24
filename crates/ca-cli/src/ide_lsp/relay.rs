@@ -340,6 +340,8 @@ struct Run {
     child: Child,
     /// What it was started with, its sandbox's arguments among them.
     args: Vec<String>,
+    /// Whether all it said on its standard error is read.
+    all_said: Arc<AtomicBool>,
     to: mpsc::Sender<Option<Value>>,
     uris: Arc<Uris>,
     client: Option<String>,
@@ -471,13 +473,17 @@ impl Worker {
         let name = found.name.clone();
         let said_w = said.clone();
         std::thread::spawn(move || write_all(stdin, written, &name, &said_w));
+        // Whether all it said is read: at once where it says nothing that is kept.
+        let all_said = Arc::new(AtomicBool::new(true));
         if let Some(err) = child.stderr.take() {
-            let said = said.clone();
+            all_said.store(false, Ordering::SeqCst);
+            let (said, all_said) = (said.clone(), all_said.clone());
             std::thread::spawn(move || {
                 for line in BufReader::new(err).split(b'\n').map_while(Result::ok) {
                     let line = String::from_utf8_lossy(&line).trim_end_matches('\r').to_string();
                     said.lock().unwrap_or_else(|e| e.into_inner()).push(line);
                 }
+                all_said.store(true, Ordering::SeqCst);
             });
         }
         let uris = Arc::new(Uris::new(&setup.root));
@@ -499,6 +505,7 @@ impl Worker {
             found,
             child,
             args,
+            all_said,
         };
         if let Some(stdout) = stdout {
             let reading = Reading {
@@ -588,8 +595,9 @@ impl Worker {
         run.watch.end();
         let ready = run.ready.load(Ordering::SeqCst);
         if !ready && code == Some(1) && run.sandboxed {
-            // Its last words are read beside this.
-            wait(Duration::from_secs(2), || !run.said.lock().unwrap_or_else(|e| e.into_inner()).0.is_empty());
+            // Its last words are read beside this: waited for until all are read, which is when it and what it started
+            // have ended (they were killed just now).
+            wait(Duration::from_secs(3), || run.all_said.load(Ordering::SeqCst));
         }
         // Its sandbox could not be made for a socket that went just then: it is started again, as after a crash.
         let all = run.said.lock().unwrap_or_else(|e| e.into_inner()).lines();
