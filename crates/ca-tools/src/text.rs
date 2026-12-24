@@ -240,6 +240,14 @@ fn reports_pass(line: &str) -> bool {
     trimmed.ends_with("... ok") || trimmed.starts_with("--- PASS:") || (line.contains("::") && line.contains(" PASSED"))
 }
 
+/// A line of [`command_error_lines`] without its number, for a sentence.
+pub fn without_number(line: &str) -> &str {
+    match line.split_once(": ") {
+        Some((n, rest)) if n.trim_start().parse::<usize>().is_ok() => rest.trim(),
+        _ => line.trim(),
+    }
+}
+
 /// [`error_lines`] for a command's output: the lines that name a failure and say what it compared and where come
 /// first, within `budget`, then the other lines that look like errors, without those that report a pass. They are
 /// listed in the output's order.

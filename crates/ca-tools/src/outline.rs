@@ -4,6 +4,8 @@
 //! failures of a test report (cargo, go, pytest, TAP, JUnit XML) wherever one is in it. Lines are cited by number so
 //! that `read_file` (around) or `grep` goes on from them.
 
+pub mod failures;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::LazyLock;

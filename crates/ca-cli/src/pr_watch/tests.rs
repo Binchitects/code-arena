@@ -166,7 +166,27 @@ fn failure(lines: usize) -> Failure {
         names: vec!["test".into()],
         logs: vec![("test".into(), log), ("other".into(), vec!["x".into()])],
         print: 1,
+        flaky: vec![],
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_known_here_to_be_flaky_is_told_by_the_name_it_is_kept_under() {
+    let (data, root) = (tempfile::tempdir().expect("temp"), std::path::Path::new("/w/x"));
+    let found = ca_tools::flaky::Found { failed: 3, runs: 10, alone_runs: 3, ..Default::default() };
+    ca_tools::flaky::keep(data.path(), root, "src/a.rs::tests::late", &found).expect("kept");
+    let mut f = failure(1);
+    assert!(f.known_flaky(data.path(), root).is_empty());
+    f.logs[0].1 = vec!["test a::tests::late ... FAILED".into(), "test push-it-now::tests::other ... FAILED".into()];
+    f.flaky = f.known_flaky(data.path(), root);
+    assert_eq!(f.flaky, [("src/a.rs::tests::late".to_string(), "failed 3 of 10; passes alone".to_string())]);
+    let w = World::new();
+    let target = tokio::task::spawn_blocking(move || w.place().target().expect("target")).await.expect("ran");
+    let ask = f.ask(&target, &Window::default(), false);
+    assert!(
+        ask.contains("\"src/a.rs::tests::late\" is known to be flaky here (failed 3 of 10; passes alone)"),
+        "{ask}"
+    );
 }
 
 #[test]

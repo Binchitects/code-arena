@@ -27,10 +27,9 @@ const SIDE_TOKENS: u32 = 1_000;
 const CARRY_ON: usize = 8;
 /// Used results are condensed only once the request is past this share of the threshold (percent).
 const CONDENSE_FROM: u64 = 60;
-/// A turn's results are cleared until the request is under this share of the threshold (percent), if that frees at
-/// least a tenth of the window; the newest three results and a quarter of the window are kept, and so is what the
-/// last five steps wrote.
-const CLEAR_TO: u64 = 85;
+/// A turn's results are cleared until the request is under a share of the threshold ([`Window::clear_at`]), if that
+/// frees at least a tenth of the window; the newest three results and a quarter of the window are kept, and so is what
+/// the last five steps wrote.
 const CLEAR_AT_LEAST: u64 = 10;
 const KEEP_RESULTS: usize = 3;
 const KEEP_OF_WINDOW: u64 = 25;
@@ -856,8 +855,9 @@ impl Agent {
             }
             writes += ran.iter().filter(|r| r.wrote).count();
             keep.step(&ran);
+            let commands = self.checks_of_its_own();
             for r in &ran {
-                tracker.call(&r.name, &r.paths);
+                tracker.call(r, &commands);
             }
         }
         loop {
@@ -1181,8 +1181,9 @@ impl Agent {
                             refusal_mark = Some(writes);
                         }
                         keep.step(&ran);
+                        let commands = self.checks_of_its_own();
                         for r in &ran {
-                            tracker.call(&r.name, &r.paths);
+                            tracker.call(r, &commands);
                         }
                     }
                     let again = last_cut.as_ref() == Some(&key);
@@ -1251,8 +1252,9 @@ impl Agent {
                     denial_mark = Some(writes);
                 }
                 keep.step(&ran);
+                let commands = self.checks_of_its_own();
                 for r in &ran {
-                    tracker.call(&r.name, &r.paths);
+                    tracker.call(r, &commands);
                 }
                 // The same calls again and again, two in turn, or a command failing again with nothing changed: the
                 // model is told, three times at most, and the third time it answers with no tool and the turn ends.
@@ -1381,16 +1383,26 @@ impl Agent {
                 apart = true;
                 continue;
             }
-            // Code written and nothing run after it, in a project that has a command to check it: sent back once.
-            let command =
-                tracker.has_pending().then(|| crate::verify::test_command(self.ctx.workspace.root())).flatten();
-            let can_run = self.tools.iter().chain(self.deferred.iter()).any(|t| t.def().name == "run_shell");
-            let planning = self.policy.mode() == crate::policy::Mode::Plan;
-            if let Some(n) = tracker.nudge(command.as_deref(), can_run, planning) {
-                events.notice("The turn wrote code and ran nothing after it: the model is asked to run the tests.");
-                self.note(n);
-                apart = true;
-                continue;
+            // Code written and no check passed after it, in a project that has a command for one: sent back once, and
+            // once more when the last check failed.
+            if tracker.asks() {
+                let can_run = self.tools.iter().chain(self.deferred.iter()).any(|t| t.def().name == "run_shell");
+                let planning = self.policy.mode() == crate::policy::Mode::Plan;
+                let run = if can_run && !planning {
+                    let (ctx, files) = (self.ctx.clone(), tracker.pending().to_vec());
+                    // The code index may look at the folder for it: not on the turn's own thread.
+                    tokio::task::spawn_blocking(move || crate::verify::what_to_run(&ctx, &files))
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    Default::default()
+                };
+                if let Some(back) = tracker.nudge(&run, can_run, planning) {
+                    events.notice(&back.notice);
+                    self.note(back.note);
+                    apart = true;
+                    continue;
+                }
             }
             // A Stop hook may send the model on (three times at most a turn).
             if self.hooks.has("Stop") {
@@ -1556,6 +1568,14 @@ impl Agent {
                 self.note(found);
                 (handed_back, apart) = (true, true);
                 continue;
+            }
+            // What the person should know of the checks: the one that still fails, and whether a fix was shown.
+            for said in tracker.still_fails().into_iter().chain(crate::verify::proofs(
+                &plan_at_start,
+                &self.ctx.plan.get(),
+                !tracker.written().is_empty(),
+            )) {
+                events.notice(&said);
             }
             out.refused = std::mem::take(&mut self.refused);
             return Ok(out);
@@ -1782,7 +1802,7 @@ impl Agent {
         // Each pass rewrites the request from its first result on, which the engine's cache then reads again: in
         // the room above 85% of the threshold a pass waits for a tenth of the window to free, below it for 6,000
         // characters.
-        let batch = if self.context_used() * 100 > self.window.threshold() * CLEAR_TO {
+        let batch = if self.context_used() * 100 > self.window.threshold() * self.window.clear_at {
             6_000
         } else {
             ((self.window.size / 10) as f64 * self.window.chars_per_token) as usize
@@ -1841,6 +1861,14 @@ impl Agent {
         }
         let used = self.context_used();
         if !force && used <= self.window.threshold() {
+            // Cleared earlier than that where `agent.clearAt` says so: nothing is ever summarized here.
+            if self.window.clears_early(used) {
+                let freed = self.clear_old_results() + self.clear_turn_results();
+                if freed > 0 {
+                    let tokens = self.window.tokens(freed);
+                    events.notice(&format!("Cleared earlier tool results (~{tokens} tokens), as agent.clearAt says."));
+                }
+            }
             return;
         }
         // The prefix alone fills what a request may hold: no summary makes room.
@@ -2163,7 +2191,7 @@ impl Agent {
     }
 
     /// The turn's own results cleared, the newest of those that may go first (the older start of the request, which
-    /// the engine has cached, stays as it was), until the request is under [`CLEAR_TO`] percent of the threshold.
+    /// the engine has cached, stays as it was), until the request is under [`Window::clear_at`] percent of the threshold.
     /// Kept: the newest [`KEEP_RESULTS`] results and a [`KEEP_OF_WINDOW`] percent share of the window (at most what a
     /// compaction keeps whole, which in a small window is less), and the
     /// results of the files the last [`WRITTEN_STEPS`] steps wrote. A pass that would free less than a tenth of the
@@ -2174,7 +2202,7 @@ impl Agent {
             return 0;
         }
         let used = self.context_used();
-        let target = self.window.threshold() * CLEAR_TO / 100;
+        let target = self.window.threshold() * self.window.clear_at / 100;
         if used <= target {
             return 0;
         }
@@ -3027,7 +3055,7 @@ impl Agent {
                     crate::tool_watch::ended(&m.name, o.is_error, took);
                     ran.push(crate::keep_plan::Ran {
                         call: calls[idx].id.clone(),
-                        ..crate::keep_plan::Ran::read(&m.name, &o, changed)
+                        ..crate::keep_plan::Ran::read(&m.name, &o, changed).ran_with(&m.args, &o)
                     });
                     let words = self.post_tool(&m.name, &m.args, &o, events).await + &self.rules_for(&m.args, &o);
                     // What a sub-agent changed for the turn is the turn's: a commit of its changes holds it. What a
@@ -3120,9 +3148,12 @@ impl Agent {
                             } else {
                                 crate::keep_plan::Ran::of(&m.name, &o, self.ctx.plan.checks() != checks, changed)
                             };
-                            ran.push(crate::keep_plan::Ran { call: call.id.clone(), ..made });
-                            let words =
-                                self.post_tool(&m.name, &m.args, &o, events).await + &self.rules_for(&m.args, &o);
+                            let made = crate::keep_plan::Ran { call: call.id.clone(), ..made }.ran_with(&m.args, &o);
+                            let checked = self.checked(&made);
+                            ran.push(made);
+                            let words = self.post_tool(&m.name, &m.args, &o, events).await
+                                + &self.rules_for(&m.args, &o)
+                                + &checked;
                             out.has_written(&o.wrote);
                             self.push_result(call, o, &words, mend::note(&m));
                         }
@@ -3667,6 +3698,62 @@ impl Agent {
         let named = named.and_then(|p| ws.resolve(p).ok()).filter(|p| p.is_file());
         let files: Vec<std::path::PathBuf> = o.wrote.iter().cloned().chain(named).collect();
         self.rules_of(&files, "")
+    }
+
+    /// The commands that count as checks here whatever they are: those of the plan's steps, and `verify.command`.
+    fn checks_of_its_own(&self) -> Vec<String> {
+        crate::verify::own_commands(&self.ctx.plan.get(), self.ctx.verify.as_deref())
+    }
+
+    /// A call that ran, as the last good state and the proof of a fix take it: a check that passed marks the files as
+    /// they are, one that failed after it passed says what changed since, and a step's `reproduce` is recorded. Gives
+    /// what the result says besides (nothing for a check that passed).
+    fn checked(&self, made: &crate::keep_plan::Ran) -> String {
+        use ca_tools::project_check::line::Judged;
+        let plan = &self.ctx.plan;
+        let mut said = String::new();
+        if let Some(command) = made.command.as_deref().filter(|_| made.name == "run_shell") {
+            let shows: Vec<String> = plan.get().steps.iter().filter_map(|s| s.reproduce.clone()).collect();
+            for c in shows {
+                let passed = match crate::verify::shows(made, &c) {
+                    Judged::Passed => true,
+                    Judged::Failed => false,
+                    _ => continue,
+                };
+                plan.reproduced(&c, passed);
+                if !passed && plan.get().steps.iter().any(|s| s.still_shows(&c)) {
+                    said.push_str(&format!(
+                        "\n(Code Arena: `{c}` still fails after the change: check whether the test itself is wrong too.)"
+                    ));
+                }
+            }
+            // A sub-agent's checks say nothing of the session's own work.
+            if matches!(self.ctx.owner, ca_tools::Owner::Session(_)) {
+                let kept = &self.ctx.checkpoints;
+                let own = crate::verify::Own { commands: self.checks_of_its_own(), written: kept.written() };
+                match own.of(made) {
+                    Judged::Passed => kept.mark_passing(command),
+                    Judged::Failed => {
+                        if let Some(s) = kept.failed_since(command).filter(|s| s.writes > 1) {
+                            let ws = &self.ctx.workspace;
+                            let mut files: Vec<String> = s.files.iter().take(8).map(|f| ws.display(f)).collect();
+                            if s.files.len() > files.len() {
+                                files.push(format!("{} more", s.files.len() - files.len()));
+                            }
+                            said.push_str(&format!(
+                                "\n(Code Arena: it passed before; changed since: {}. restore_passing can put them back as they were then.)",
+                                files.join(", ")
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if made.paths.iter().any(|p| crate::verify::is_code(p)) {
+            plan.wrote();
+        }
+        said
     }
 
     /// The rules for `files` that neither the conversation nor `text` (a message about to join it) holds.
@@ -7246,6 +7333,30 @@ pub(crate) mod tests {
 
     fn cleared_at(a: &Agent) -> Vec<usize> {
         (0..a.history.len()).filter(|&i| a.history[i].content.starts_with(context::CLEARED)).collect()
+    }
+
+    #[tokio::test]
+    async fn results_are_cleared_early_only_where_the_setting_is_lower_than_it_is_by_default() {
+        for (at, early) in [(85, false), (95, false), (50, true)] {
+            let (_s, mut a, _d, _) = agent(vec![], Mode::Ask).await;
+            a.aside = Some(Box::new(Kept(Arc::new(std::sync::Mutex::new(vec![])))));
+            a.window = Window::new(Some(32_768), Some(4_096), Some(80), 25).clearing_at(at);
+            a.history.push(Message::user("read everything"));
+            a.sync_notes();
+            let mut n = 0;
+            while a.context_used() * 100 < a.window.threshold() * 90 {
+                step_of(&mut a, n, "read_file", &format!("f{n}.rs"), 6_000);
+                n += 1;
+            }
+            assert!(a.context_used() <= a.window.threshold(), "nothing presses yet");
+            a.make_room(&mut Quiet, false, &mut Default::default(), None).await;
+            assert_eq!(!cleared_at(&a).is_empty(), early, "{at}");
+            if early {
+                assert!(a.context_used() * 100 <= a.window.threshold() * 60, "{}", a.context_used());
+            }
+        }
+        assert_eq!(Window::default().clear_at, 85);
+        assert_eq!(Window::new(None, None, None, 25).clear_at, 85);
     }
 
     #[tokio::test]

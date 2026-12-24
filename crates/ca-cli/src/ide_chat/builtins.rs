@@ -74,6 +74,7 @@ pub const BUILTINS: &[Builtin] = &[
     b("/jobs", "Show the commands run in the background; stop N stops one"),
     b("/tools", "Show the tools by group; turn one on or off for this session"),
     b("/index", "Show the code index; off, on or rebuild it"),
+    b("/coverage", "Show which changed lines the tests do not run"),
     b("/permissions", "Show the kept rules; allow or deny one for this session"),
     b("/compact-at", "Set when the session compacts, and what it keeps"),
     b("/sandbox", "Show what commands in the sandbox may do"),
@@ -298,6 +299,8 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
     let theirs = theirs
         || line.split_whitespace().next() == Some("/plugin") && !crate::catalogue::command::is_ours(&ctx.p.sources);
     let theirs = theirs || matches!(route, Route::Resolve(_)) && !crate::conflicts::is_ours(&line, &ctx.p.sources);
+    let coverage = line.split_whitespace().next() == Some("/coverage");
+    let theirs = theirs || coverage && !crate::coverage_cli::is_ours(&line, &ctx.p.sources);
     if route == Route::Leave || theirs {
         return;
     }
@@ -343,6 +346,10 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
         }
         Route::Exit => {
             say(&out, "To leave, close the window (File > Exit). This session is kept: /resume brings it back.")
+        }
+        Route::Text if coverage => {
+            let data = ctx.app.paths.data.clone();
+            crate::coverage_cli::apart(data, ctx.p.agent.ctx.clone(), &line, move |s| say(&out, s));
         }
         Route::Text => terminal(ctx, &line).await,
     }

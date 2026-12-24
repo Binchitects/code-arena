@@ -84,6 +84,7 @@ pub struct EditedStep {
     pub status: &'static str,
     pub title: String,
     pub check: Option<String>,
+    pub reproduce: Option<String>,
     pub files: Vec<String>,
     pub after: Vec<u32>,
     pub notes: Option<String>,
@@ -143,6 +144,9 @@ pub fn render(plan: &Plan, session: &str, updated: &str) -> String {
         if let Some(c) = s.check.as_deref().filter(|c| !c.trim().is_empty()) {
             field(&mut o, "  ", "check", c.trim(), 4);
         }
+        if let Some(c) = s.reproduce.as_deref().filter(|c| !c.trim().is_empty()) {
+            field(&mut o, "  ", "reproduce", c.trim(), 4);
+        }
         if !s.files.is_empty() {
             let files: Vec<String> = s.files.iter().map(|f| f.replace('\\', "/")).collect();
             field(&mut o, "  ", "files", &files.join(", "), 4);
@@ -191,6 +195,7 @@ fn step_row(line: usize, row: &str) -> Result<EditedStep, ParseError> {
         status,
         title: cut(title, 300),
         check: None,
+        reproduce: None,
         files: vec![],
         after: vec![],
         notes: None,
@@ -278,16 +283,19 @@ pub fn parse(text: &str) -> Result<Edited, ParseError> {
     enum In {
         Nothing,
         Check,
+        Reproduce,
         Notes,
     }
     struct Open {
         step: EditedStep,
         check: Option<(String, Vec<String>)>,
+        reproduce: Option<(String, Vec<String>)>,
         notes: Option<(String, Vec<String>)>,
     }
     fn finish(o: Open, into: &mut Vec<EditedStep>) {
         let mut s = o.step;
         s.check = o.check.and_then(|(f, r)| joined(&f, &r)).map(|c| cut(&c, 1000));
+        s.reproduce = o.reproduce.and_then(|(f, r)| joined(&f, &r)).map(|c| cut(&c, 1000));
         s.notes = o.notes.and_then(|(f, r)| joined(&f, &r)).map(|n| cut(&n, 4000));
         into.push(s);
     }
@@ -317,7 +325,7 @@ pub fn parse(text: &str) -> Result<Edited, ParseError> {
             {
                 return bad(no, format!("step {n} is there twice"));
             }
-            open = Some(Open { step, check: None, notes: None });
+            open = Some(Open { step, check: None, reproduce: None, notes: None });
             within = In::Nothing;
             continue;
         }
@@ -326,7 +334,11 @@ pub fn parse(text: &str) -> Result<Edited, ParseError> {
         };
         let indent = l.len() - l.trim_start().len();
         if within != In::Nothing && indent >= 4 {
-            let more = if within == In::Check { o.check.as_mut() } else { o.notes.as_mut() };
+            let more = match within {
+                In::Check => o.check.as_mut(),
+                In::Reproduce => o.reproduce.as_mut(),
+                _ => o.notes.as_mut(),
+            };
             if let Some((_, rest)) = more {
                 for _ in 0..pending {
                     rest.push(String::new());
@@ -338,22 +350,26 @@ pub fn parse(text: &str) -> Result<Edited, ParseError> {
         if indent == 0 {
             return bad(
                 no,
-                "a step is a line like - [ ] 1. title (its check:, files:, after: and notes: are indented)",
+                "a step is a line like - [ ] 1. title (its check:, reproduce:, files:, after: and notes: are indented)",
             );
         }
         let Some((k, v)) = l.trim_start().split_once(':') else {
-            return bad(no, "a step's lines are check:, files:, after: or notes:");
+            return bad(no, "a step's lines are check:, reproduce:, files:, after: or notes:");
         };
         within = In::Nothing;
         let key = k.trim().to_ascii_lowercase();
         match key.as_str() {
-            "check" | "notes" => {
-                let slot = if key == "check" { &mut o.check } else { &mut o.notes };
+            "check" | "reproduce" | "notes" => {
+                let (slot, now) = match key.as_str() {
+                    "check" => (&mut o.check, In::Check),
+                    "reproduce" => (&mut o.reproduce, In::Reproduce),
+                    _ => (&mut o.notes, In::Notes),
+                };
                 if slot.is_some() {
                     return bad(no, format!("{key}: is there twice in step {}", o.step.number.unwrap_or(0)));
                 }
                 *slot = Some((v.trim().to_string(), vec![]));
-                within = if key == "check" { In::Check } else { In::Notes };
+                within = now;
             }
             "files" => {
                 if !o.step.files.is_empty() {
@@ -373,7 +389,12 @@ pub fn parse(text: &str) -> Result<Edited, ParseError> {
                 }
                 o.step.after = numbers(no, v)?;
             }
-            other => return bad(no, format!("\"{other}:\" is not a line of a step (check:, files:, after:, notes:)")),
+            other => {
+                return bad(
+                    no,
+                    format!("\"{other}:\" is not a line of a step (check:, reproduce:, files:, after:, notes:)"),
+                );
+            }
         }
     }
     if let Some(o) = open.take() {
@@ -470,6 +491,7 @@ pub fn apply_edit(plan: &Plan, edited: &Edited, baseline: Option<&Edited>) -> Re
             step.check = e.check.clone();
             step.clear_check();
         }
+        step.show_with(e.reproduce.as_deref());
         step.files = e.files.clone();
         step.depends_on = e.after.clone();
         step.notes = e.notes.clone();

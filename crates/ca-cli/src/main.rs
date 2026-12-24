@@ -15,9 +15,11 @@ mod commit;
 mod conflicts;
 mod core_intel;
 mod cost;
+mod coverage_cli;
 mod desktop;
 mod edition;
 mod export;
+mod flaky_cli;
 mod forge;
 mod goals;
 mod hook_trust;
@@ -120,6 +122,7 @@ mod stats;
 mod statusline;
 mod stream_json;
 mod telemetry;
+mod tests_cli;
 mod trackers;
 mod ui;
 mod undo_store;
@@ -454,6 +457,12 @@ enum Command {
         #[arg(long)]
         rebuild: bool,
     },
+    /// The project's tests: --list them, --run one, or say which ones what the branch --changed reaches.
+    Tests(tests_cli::Args),
+    /// Which of the changed lines the tests do not run, by the project's own coverage tool or a report you give.
+    Coverage(coverage_cli::Args),
+    /// Runs one test many times to tell whether it is flaky, and keeps it for the project when it is.
+    Flaky(flaky_cli::Args),
     /// Finds symbols and files in the folder's code index by words, a name or its initials.
     Search {
         #[arg(required = true, trailing_var_arg = true)]
@@ -870,6 +879,9 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         }
         Some(Command::Notify(c)) => push::command::command(&app, c).await,
         Some(Command::Index { rebuild }) => index_cli::index(&app, cli_common.cwd.as_deref(), rebuild),
+        Some(Command::Tests(args)) => tests_cli::command(&app, cli_common.cwd.as_deref(), args).await,
+        Some(Command::Coverage(args)) => coverage_cli::command(&app, cli_common.cwd.as_deref(), args).await,
+        Some(Command::Flaky(args)) => flaky_cli::command(&app, cli_common.cwd.as_deref(), args).await,
         Some(Command::Search { words, limit }) => {
             index_cli::search(&app, cli_common.cwd.as_deref(), &words.join(" "), limit)
         }

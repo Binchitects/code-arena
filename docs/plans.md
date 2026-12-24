@@ -33,10 +33,16 @@ updated: 2026-12-22T10:00:00Z
 - Front matter: `title`, `goal` (more lines indented by two spaces), `review`, `session`, `updated`.
 - A step: `- [ ] 3. title`. The mark is `[ ]` to do, `[/]` doing, `[x]` done, `[!]` blocked. The number is
   optional when you add a step (it takes the next free one).
-- Under a step, indented by two spaces: `check:` (what done means: a command, or words), `files:` (separated by
-  commas, always written with `/`), `after:` (the steps it waits for, by number) and `notes:`. `check:` and `notes:`
+- Under a step, indented by two spaces: `check:` (what done means: a command, or words), `reproduce:` (a
+  command that shows the fault the step mends), `files:` (separated by
+  commas, always written with `/`), `after:` (the steps it waits for, by number) and `notes:`. `check:`,
+  `reproduce:` and `notes:`
   may go on over more lines, indented by four spaces.
 - What the file does not hold stays with the plan, by step number: a step's symbols, its impact, how its check went.
+- How the command of `reproduce:` went is said with the step: `failed before, passes now`, `failed before, still fails`, or
+  `never shown to fail`. "Before" is the first run that failed, and "now" the last run since the last change the
+  agent's own tools made to code; a run that found no test shows nothing. Another command there starts it again. A version before 2.9 does not know the line
+  and refuses a file that has it.
 - Blank lines and lines starting with `#` between steps are left out when it is read.
 
 The file's name is the plan's title in lowercase letters, digits and dashes. A session keeps its file for the whole
@@ -58,8 +64,8 @@ has the session's in it.
 The plan is changed by what you wrote, as your change:
 
 - steps are matched by number: a step the file lacks is removed (take it out of the `after:` of the steps that waited for it too), a step
-  with a number the plan lacks, or with no number, is added, a renamed step is renamed; `check`, `files`, `after` and
-  `notes` are taken as written. A changed `check` starts again (how it went before is dropped).
+  with a number the plan lacks, or with no number, is added, a renamed step is renamed; `check`, `reproduce`, `files`,
+  `after` and `notes` are taken as written. A changed `check` starts again (how it went before is dropped).
 - A step's status is taken from the file only where you changed it from what the file said when it was written.
   You can mark a step done or blocked by hand. One step is doing at a time: the one you began wins.
 - The review stays as it is: a plan the agent proposed stays proposed until you approve it. The file's `review:` line

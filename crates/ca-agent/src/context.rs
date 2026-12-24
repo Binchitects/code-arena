@@ -17,14 +17,26 @@ pub struct Window {
     pub target: u64,
     /// Characters per token, learned from the gateway's counts.
     pub chars_per_token: f64,
+    /// Earlier results are cleared until the request is under this share of the threshold (percent), and, where it is
+    /// lower than [`CLEAR_AT`], as soon as the request is over it.
+    pub clear_at: u64,
 }
 
 impl Default for Window {
     fn default() -> Self {
-        Window { size: 32_768, reserve: 4_096, compact_at: Some(80), target: 25, chars_per_token: 3.5 }
+        Window {
+            size: 32_768,
+            reserve: 4_096,
+            compact_at: Some(80),
+            target: 25,
+            chars_per_token: 3.5,
+            clear_at: CLEAR_AT,
+        }
     }
 }
 
+/// How far earlier results are cleared when nobody says: to this percent of the threshold.
+pub const CLEAR_AT: u64 = 85;
 /// The threshold is never above this many tokens, whatever the window (no setting).
 pub const MOST_THRESHOLD: u64 = 200_000;
 /// A compaction keeps at most this share of the room above the prefix (percent), and its summary this share.
@@ -78,12 +90,24 @@ impl Window {
     pub fn new(size: Option<u64>, max_output: Option<u64>, compact_at: Option<u64>, target: u64) -> Self {
         let size = size.filter(|s| *s > 0).unwrap_or(32_768);
         let reserve = max_output.unwrap_or(4_096).min(size / 8).max(256);
-        Window { size, reserve, compact_at, target: target.clamp(5, 85), chars_per_token: 3.5 }
+        Window { size, reserve, compact_at, target: target.clamp(5, 85), chars_per_token: 3.5, clear_at: CLEAR_AT }
     }
 
     /// The most the next request may hold: the window less the room for the answer.
     pub fn limit(&self) -> u64 {
         self.size.saturating_sub(self.reserve)
+    }
+
+    /// `agent.clearAt`: a share of the threshold, from 20 to 95 percent.
+    pub fn clearing_at(mut self, percent: i64) -> Self {
+        self.clear_at = percent.clamp(20, 95) as u64;
+        self
+    }
+
+    /// Whether earlier results are cleared at `used` tokens though nothing presses yet: only where the setting is
+    /// lower than it is by default.
+    pub fn clears_early(&self, used: u64) -> bool {
+        self.clear_at < CLEAR_AT && used * 100 > self.threshold() * self.clear_at
     }
 
     /// Where it compacts, in tokens: never above [`MOST_THRESHOLD`], whatever the window.

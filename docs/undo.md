@@ -14,6 +14,15 @@ Before one of the agent's own tools writes a file, what the file held is kept. T
 **What shell commands change is not covered.** Only files that the agent writes with its own tools are kept: what a
 command, a build or a formatter changed stays as it is. Git, or a copy of your own, is what brings that back.
 
+## The last passing state
+
+When a check passes (a test, a build, a lint, a step's check), the files are marked as they are then. When the same check
+fails later, after more than one write, its result names what was written since, and the agent can put that back with its
+tool `restore_passing`. The tool is asked about as any edit is, leaves a file that you changed meanwhile and says so, and
+says plainly when no check has passed. The change is the turn's: `/rewind` takes it back too. The marks are kept in
+memory for the last eight checks, so they end with the run, and `/rewind`, `/plan undo` and **Revert** clear them. What
+commands changed is not covered here either.
+
 ## Files changed since
 
 What the agent left in each file is known by its length and a hash. A file that holds something else when you go back

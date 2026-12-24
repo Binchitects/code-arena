@@ -394,6 +394,7 @@ fn help() -> &'static str {
 /jobs [stop N]        commands run with no time limit or in the background; stop N stops one (stop-left: those from before)\n\
 /tools [on|off NAME]  the tools, by group; turn a tool or a server's tools on or off for this session\n\
 /index [off|on|rebuild] the code index: what it holds; off or on for this session, or read again whole\n\
+/coverage [REPORT]      which lines changed in this session (or on the branch) the tests do not run\n\
 /permissions [allow|deny RULE]  the kept rules, and more for this session\n\
 /compact-at [% [%]]   when the session compacts, and what it keeps; off for only when a request would not fit\n\
 /sandbox              what commands in the sandbox may do\n\
@@ -724,6 +725,11 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 pictures.command(trimmed, &p.agent.ctx.workspace, &p.agent.policy, (&p.agent.model, sees))
         {
             ui.say(&said);
+            continue;
+        }
+        // The whole test suite: the keys are read beside it, so that it can be stopped.
+        if !carry_on && crate::coverage_cli::is_ours(trimmed, &p.sources) {
+            crate::coverage_cli::in_terminal(&app.paths.data, &p.agent.ctx, trimmed, ui, &mut keys).await;
             continue;
         }
         // A sign-in waits for the person: the keys are read beside it.

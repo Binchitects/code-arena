@@ -53,6 +53,12 @@ pub struct Ran {
     /// The id of the call (set by the turn, which pairs it with its result), and the files it wrote.
     pub call: String,
     pub paths: Vec<std::path::PathBuf>,
+    /// The command it ran (`run_shell`), the program (`run_code`), or the job it asked about (`command_output`).
+    pub command: Option<String>,
+    /// What such a call gave, whole; empty for any other.
+    pub output: String,
+    /// The command was left running: what it gave is not how it ended.
+    pub background: bool,
 }
 
 impl Ran {
@@ -68,7 +74,26 @@ impl Ran {
             changed,
             call: String::new(),
             paths: o.wrote.clone(),
+            command: None,
+            output: String::new(),
+            background: false,
         }
+    }
+
+    /// With what it ran and what that gave, where it is a call that runs something (see [`crate::verify`]).
+    pub fn ran_with(mut self, args: &serde_json::Value, o: &ca_tools::Output) -> Ran {
+        let what = match self.name.as_str() {
+            "run_shell" => args["command"].as_str().map(str::to_string),
+            crate::code_mode::RUN_CODE => args["code"].as_str().map(str::to_string),
+            "command_output" => args["job"].as_u64().map(|j| j.to_string()),
+            _ => None,
+        };
+        if what.is_some() {
+            self.command = what;
+            self.output = o.whole.clone().unwrap_or_else(|| o.text.clone());
+            self.background = args["background"] == true || args["no_time_limit"] == true;
+        }
+        self
     }
 
     /// A reading call that ran: never work, whatever files it made (a screenshot, a trace).
@@ -421,6 +446,9 @@ mod tests {
                     check_output: None,
                     checked_at: None,
                     impact: None,
+                    reproduce: None,
+                    proof: None,
+                    shown: None,
                 })
                 .collect(),
             ..Plan::default()
