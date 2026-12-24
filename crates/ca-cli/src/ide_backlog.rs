@@ -1,5 +1,6 @@
 //! The backlog in the IDE's driver (`ide_plan` hands its messages here): the page's board reads it and the person
-//! changes it there, also while a turn runs. The list is the `backlog` tool's own file, changed under its lock and by its rules.
+//! changes it there, also while a turn runs. The list is the `backlog` tool's own file, changed under its lock and by
+//! its rules.
 //!
 //! - `backlog{list?}`: answered by `backlog{list, own, open, total, tasks, more, lists}`. `list` is the one named, else
 //!   the session's (`own`). `tasks` are the open first, those in progress before them, at most 200:

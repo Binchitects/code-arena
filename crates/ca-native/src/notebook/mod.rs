@@ -1887,18 +1887,20 @@ mod tests {
         ui.tabs.with_untracked(|t| assert!(t.iter().all(crate::on_disk_too), "its file is watched"));
         let count = |kind: &str| said.borrow().iter().filter(|m| m["type"] == kind).count();
         let stats = |at: u64| json!({"type": "stats", "items": [{"path": "a.ipynb", "modified": at}]});
+        // Another tab is in front.
+        take(ui, &json!({"type": "file", "path": "b.ipynb", "text": NB, "modified": 1}), &send);
+        assert_eq!(ui.active.get_untracked().as_deref(), Some("notebook:b.ipynb"));
         let asked = count("open");
         take(ui, &stats(7), &send);
         assert_eq!(count("open"), asked, "as it was read");
         // Written by the agent: asked for once, and read without its tab being brought to the front.
-        ui.active.set(Some("other.rs".into()));
         take(ui, &stats(8), &send);
         take(ui, &stats(8), &send);
         assert_eq!(count("open"), asked + 1);
         let theirs =
             |at: u64| json!({"type": "file", "path": "a.ipynb", "text": NB.replace("# A", "# B"), "modified": at});
         assert!(take(ui, &theirs(8), &send));
-        assert_eq!(ui.active.get_untracked().as_deref(), Some("other.rs"));
+        assert_eq!(ui.active.get_untracked().as_deref(), Some("notebook:b.ipynb"));
         assert_eq!(b.cells_now()[1].source, "# B");
         assert!(!tab.dirty.get_untracked() && b.modified.get() == Some(8));
         // Changed here: kept, and said.
