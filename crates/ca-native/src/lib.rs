@@ -139,6 +139,8 @@ mod workbench_mode;
 mod workspaces;
 
 pub use model::summary;
+/// The PET's card, a process of its own.
+pub use pet::face::launch as launch_card;
 use state::{Send, Ui};
 /// The application id every window gives the desktop: the name of the entry `code-arena install` writes.
 pub use window_icon::APP_ID;
