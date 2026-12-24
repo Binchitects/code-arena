@@ -56,27 +56,29 @@ function fakeVscode(opts = {}) {
   };
   const st = {
     activeTextEditor: undefined, textDocuments: [], tabGroups: { all: [], onDidChangeTabs: ev.tabs },
-    diagnostics: new Map(), warnings: [], infos: [], executed: [], shown: [], opened: [], providers: {},
+    edits: [], diagnostics: new Map(), warnings: [], infos: [], executed: [], shown: [], opened: [], providers: {},
     warnAnswer: undefined, config: { ...(opts.config ?? {}) }, mcp: [], isTrusted: true, throwOpen: false, posted: [], cmds: {}, contexts: {},
   };
   const doc = (fsPath, text, extra = {}) => ({
-    lineCount: text.split("\n").length,
+    get lineCount() { return this.text.split("\n").length; },
     async save() { st.saved = (st.saved ?? 0) + 1; if (st.saveFails) return false; this.isDirty = false; return true; },
     uri: mkUri(extra.scheme ?? "file", fsPath), languageId: extra.languageId ?? "typescript", isDirty: !!extra.isDirty,
     text,
     getText(r) {
-      if (!r) return text;
-      const lines = text.split("\n");
-      const at = (p) => lines.slice(0, p.line).reduce((n, l) => n + l.length + 1, 0) + p.character;
-      return text.slice(at(r.start), at(r.end));
+      return r ? this.text.slice(this.offsetAt(r.start), this.offsetAt(r.end)) : this.text;
     },
+    offsetAt(p) { return this.text.split("\n").slice(0, p.line).reduce((n, l) => n + l.length + 1, 0) + p.character; },
+    positionAt(n) { const before = this.text.slice(0, n).split("\n"); return new Position(before.length - 1, before[before.length - 1].length); },
   });
+  // A tab is closed as the editor does it: it is gone, and is said after.
+  st.tabGroups.close = async (tab) => { for (const g of st.tabGroups.all) g.tabs = g.tabs.filter((t) => t !== tab); ev.tabs.fire({ opened: [], closed: [tab], changed: [] }); return true; };
   const problems = problemsApi(st);
   const vs = {
     Position, Range, EventEmitter,
     CodeActionKind: problems.CodeActionKind, CodeAction: problems.CodeAction, Diagnostic: problems.Diagnostic, ProgressLocation: problems.ProgressLocation,
     ...(opts.noMcp ? {} : { McpHttpServerDefinition }),
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
+    WorkspaceEdit: class { constructor() { this.edits = []; } replace(uri, range, text) { this.edits.push({ uri, range, text }); } },
     ThemeColor: class { constructor(id) { this.id = id; } },
     StatusBarAlignment: { Left: 1, Right: 2 },
     Uri: {
@@ -98,6 +100,7 @@ function fakeVscode(opts = {}) {
       showTextDocument: async (d, o) => { st.shown.push({ d, o }); return {}; },
       showWarningMessage: async (m, ...items) => { st.warnings.push({ m, items }); return st.warnAnswer; },
       showInformationMessage: async (m) => { st.infos.push(m); return st.infoAnswer; },
+      showInputBox: async (o) => { (st.boxes ??= []).push(o); return typeof st.words === "function" ? st.words(o) : st.words; },
       showQuickPick: async (items, o) => { (st.picks ??= []).push({ items, o }); return st.pick?.(items); },
       withProgress: problems.withProgress,
     },
@@ -123,6 +126,17 @@ function fakeVscode(opts = {}) {
       onDidSaveTextDocument: ev.save,
       onDidCloseTextDocument: ev.close,
       registerTextDocumentContentProvider: (scheme, p) => { st.providers[scheme] = p; return { dispose() {} }; },
+      applyEdit: async (e) => {
+        st.edits.push(e.edits);
+        if (st.editRefused) return false;
+        for (const { uri, range, text } of e.edits) {
+          const d = st.textDocuments.find((x) => x.uri.fsPath === uri.fsPath);
+          d.text = d.text.slice(0, d.offsetAt(range.start)) + text + d.text.slice(d.offsetAt(range.end));
+          d.isDirty = true;
+          ev.change.fire({ document: d });
+        }
+        return true;
+      },
       openTextDocument: async (u) => { if (st.throwOpen) throw new Error("nope"); st.opened.push(u); return st.textDocuments.find((d) => d.uri.fsPath === u.fsPath) ?? doc(u.fsPath, ""); },
     },
   };

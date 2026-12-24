@@ -65,6 +65,8 @@ function answer(body) {
   const messages = body.messages ?? [];
   const last = messages[messages.length - 1] ?? {};
   const system = textOf(messages[0]);
+  // An edit in place: the lines it was given, with one word another.
+  if (body.tools?.some((t) => t.function?.name === "replace_selection")) return { call: ["replace_selection", { text: /<selection>\n([\s\S]*)<\/selection>/.exec(textOf(last))[1].replace("two", "deux") }] };
   if (/# You (review code changes|check a code review)/.test(system)) return { text: "```json\n" + JSON.stringify(FINDINGS) + "\n```" };
   if (last.role === "tool") return { text: "Done." };
   const said = textOf(last);

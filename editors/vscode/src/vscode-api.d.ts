@@ -32,10 +32,16 @@ declare module "vscode" {
     readonly lineCount: number;
     save(): PromiseLike<boolean>;
     getText(range?: Range): string;
+    offsetAt(p: Position): number;
+    positionAt(offset: number): Position;
   }
   export interface TextEditor {
     readonly document: TextDocument;
     readonly selection: Range;
+    readonly selections: readonly Range[];
+  }
+  export class WorkspaceEdit {
+    replace(uri: Uri, range: Range, newText: string): void;
   }
   export interface TextDocumentContentProvider {
     provideTextDocumentContent(uri: Uri): string;
@@ -231,7 +237,7 @@ declare module "vscode" {
     const activeTextEditor: TextEditor | undefined;
     const onDidChangeActiveTextEditor: Event<unknown>;
     const onDidChangeTextEditorSelection: Event<unknown>;
-    const tabGroups: { readonly all: readonly TabGroup[]; readonly onDidChangeTabs: Event<unknown> };
+    const tabGroups: { readonly all: readonly TabGroup[]; readonly onDidChangeTabs: Event<unknown>; close(tab: Tab): PromiseLike<boolean> };
     function showTextDocument(d: TextDocument, o?: { selection?: Range; preview?: boolean }): PromiseLike<TextEditor>;
     function showWarningMessage(message: string, ...items: (string | { modal?: boolean; detail?: string })[]): PromiseLike<string | undefined>;
     function showInformationMessage(message: string, ...items: (string | { modal?: boolean })[]): PromiseLike<string | undefined>;
@@ -262,6 +268,7 @@ declare module "vscode" {
     const onDidCloseTextDocument: Event<TextDocument>;
     function registerTextDocumentContentProvider(scheme: string, p: TextDocumentContentProvider): Disposable;
     function openTextDocument(u: Uri): PromiseLike<TextDocument>;
+    function applyEdit(e: WorkspaceEdit): PromiseLike<boolean>;
   }
   export namespace languages {
     function getDiagnostics(u: Uri): Diagnostic[];

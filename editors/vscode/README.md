@@ -37,6 +37,7 @@ it, go to the model you chose. Signed in to an Arena, your chats are kept there 
   (it is not run until you press Enter), to open the install page, to choose a program, and to check again.
 - Code Arena **1.8.0 or newer**. An older program is refused with its version, the version needed and how to update it
   (the install command again; `code-arena update` too, from 1.8.0 on). A newer one keeps working.
+  **Edit in Place** needs 2.10.0 or newer, and says so.
 - A trusted workspace with a folder open (the agent reads and changes files in it). Virtual workspaces are not supported.
 - VS Code 1.96 or later.
 - Something to chat with: a model key of your own, or Farzan's Arena (its address and your key). You set these up in
@@ -114,6 +115,8 @@ All are in the Command Palette under "Code Arena".
 | Add File to Chat | Adds the current file. Also in the editor's and the explorer's context menu. |
 | Explain with Code Arena | Asks what the selected lines do, or the problem at the cursor, or the function around it. In the editor's context menu, and in the lightbulb of a problem. It asks for no change. |
 | Fix with Code Arena | The same places; asks for the problems there to be fixed. The change is asked about as your permission mode says. A file with unsaved text is saved first, if you agree. |
+| Edit in Place… | Changes the selected lines, or the cursor's, as you say in a box: the file opens beside what it would be, and you accept it, reject it or say it another way. It is no message of the chat, runs no tool and works while the agent works. In the editor's context menu. Needs Code Arena 2.10.0. |
+| Accept Proposed Edit / Reject Proposed Edit / Change the Words… | The buttons of that editor. Accept is one edit, which one Undo takes back; the file is not saved. |
 | Review Changes… | Reviews the uncommitted changes, this branch over its base, or the uncommitted changes for security faults alone. The findings come in the Problems list, and each has **Fix with Code Arena** and **Dismiss this finding** in its lightbulb. Also a button in the Source Control view. |
 | Show Last Answer's Edits | Opens the files the last answer edited in one editor, before and after. A button on the chat view. Files a command changed are not among them. |
 | Choose Project… / New Project… | Puts the session in one of your Arena projects, or makes one. Buttons on the Projects view. |
