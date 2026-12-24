@@ -26,6 +26,9 @@ const AROUND: usize = 3;
 /// The most changed lines a diff lists; past them it says how many more there are.
 const MOST_CHANGED: usize = 200;
 
+/// The most characters of a line a diff lists.
+const MOST_LINE: usize = 2_000;
+
 /// A file bigger than this is not compared.
 const MOST_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -205,6 +208,14 @@ pub fn add_kept(
     }
 }
 
+/// A line as a diff carries it: a notebook's picture, or a file made small, may be one line of a megabyte.
+fn clipped(line: &str) -> std::borrow::Cow<'_, str> {
+    match line.char_indices().nth(MOST_LINE) {
+        Some((at, _)) => format!("{}…", &line[..at]).into(),
+        None => line.into(),
+    }
+}
+
 /// What changed from `before` (none: the file was not there) to `after`, as `tool_end` carries it: the changed
 /// lines with three around them, each `[op, old, new, text]` (op ' ', '-' or '+'; a line's number in the old and
 /// the new text, 0 when it is not in that one), and how many changed lines more are not listed.
@@ -237,7 +248,7 @@ pub fn edit_diff(path: &str, before: Option<&str>, after: &str) -> Value {
                     ChangeTag::Insert => "+",
                 };
                 let number = |i: Option<usize>| i.map(|i| i + 1).unwrap_or(0);
-                let text = change.value().trim_end_matches(['\n', '\r']);
+                let text = clipped(change.value().trim_end_matches(['\n', '\r']));
                 lines.push(json!([op, number(change.old_index()), number(change.new_index()), text]));
             }
         }
@@ -304,6 +315,14 @@ mod tests {
         assert_eq!(d["more"], 50);
         assert_eq!(d["added"], 250);
         assert_eq!(d["created"], false);
+    }
+
+    #[test]
+    fn a_line_of_a_megabyte_is_said_by_its_beginning() {
+        let d = edit_diff("n.ipynb", Some(&format!("a\n{}\nb\n", "é".repeat(500_000))), "a\nb\n");
+        assert_eq!((d["added"].as_u64(), d["removed"].as_u64()), (Some(0), Some(1)));
+        assert_eq!(d["lines"][1][3].as_str().map(|l| l.chars().count()), Some(MOST_LINE + 1));
+        assert!(d.to_string().len() < 10_000);
     }
 
     fn edit(before: &str) -> Edit {
