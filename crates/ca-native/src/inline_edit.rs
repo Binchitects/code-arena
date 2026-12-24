@@ -17,7 +17,7 @@
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use floem::context::PaintCx;
 use floem::event::EventListener;
@@ -180,6 +180,8 @@ fn set_if<T: PartialEq + 'static>(s: RwSignal<T>, v: T) {
 
 thread_local! {
     static NEXT: Cell<u64> = const { Cell::new(0) };
+    /// When the session was asked last.
+    static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
     /// What tells this window's requests from another's.
     static WINDOW: String = {
         use std::hash::{BuildHasher, Hasher};
@@ -292,6 +294,7 @@ fn ask(ui: Ui, send: &Send, words: &str) {
     let n = next();
     set_if(me.error, String::new());
     me.step.set(Step::Waiting(n));
+    ASKED.with(|at| at.set(Some(Instant::now())));
     send(json!({
         "type": "inline_edit", "id": id_of(n), "path": ui.tab(&open.path).map_or(open.path.clone(), |t| t.file),
         "language": crate::language::id(ui, &open.path), "instruction": words,
@@ -407,11 +410,18 @@ fn answered(ui: Ui, m: &Value) {
 /// Why there is no proposal, over the box with the words as they were. It takes the keys from the file's editor alone:
 /// a person who writes to the agent meanwhile goes on there.
 fn failed(ui: Ui, why: &str) {
-    use crate::keymap::{Focus, focus};
     let me = ui.state::<Me>();
     set_if(me.error, why.to_string());
     let here = ui.live.with_untracked(|l| l.as_ref().is_some_and(|(_, e)| Some(e.id()) == me.host.get_untracked()));
-    open_again(ui, here && matches!(focus(), Focus::Editor | Focus::None));
+    let waited = ASKED.with(Cell::get).map_or(Duration::MAX, |at| at.elapsed());
+    open_again(ui, here && takes_keys(crate::keymap::focus(), waited));
+}
+
+/// Whether the box takes the keys from what has them, that long after it was asked. What has them says so a moment
+/// after it is given them, so an answer that fails at once finds the box still said to have them. Afterwards only the
+/// file's editor gives them up: the chat's box says nothing of itself.
+fn takes_keys(now: crate::keymap::Focus, waited: Duration) -> bool {
+    now == crate::keymap::Focus::Editor || waited < Duration::from_millis(300)
 }
 
 /// Whether the proposal is shown in the text itself, not in a card.
@@ -1092,6 +1102,10 @@ mod tests {
             assert_eq!((me.step.get_untracked(), me.grabs.get_untracked()), (Step::Asking, grabs));
             end(ui, &send);
         }
+        use crate::keymap::Focus;
+        let later = Duration::from_secs(2);
+        assert!(takes_keys(Focus::Editor, later) && takes_keys(Focus::None, Duration::ZERO));
+        assert!([Focus::None, Focus::Input, Focus::Terminal].into_iter().all(|f| !takes_keys(f, later)));
     }
 
     #[test]
