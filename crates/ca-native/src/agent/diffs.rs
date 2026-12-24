@@ -212,7 +212,7 @@ fn change(ui: Ui, send: Send, d: std::rc::Rc<EditDiff>) -> impl IntoView {
 
 /// A diff's lines: numbers in the old and the new text (no room for them where none is known), its mark, and its
 /// text; red removed, green added. With `whole` a long line goes on under itself, else it ends in "…".
-pub(super) fn lines(ui: Ui, send: Send, d: &EditDiff, whole: bool) -> impl IntoView {
+pub(super) fn lines(ui: Ui, send: Send, d: &EditDiff, whole: bool) -> impl IntoView + use<> {
     let t = ui.colors;
     let path = d.path.clone();
     let how = Shown { whole, numbered: d.lines.iter().any(|l| l.old > 0 || l.new > 0) };

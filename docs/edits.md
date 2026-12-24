@@ -110,10 +110,11 @@ editor (ACP), and the hooks, get the old text of the lines as `old_string` besid
 in that same text.
 
 The question shows what would change: the lines taken away in red and the new ones in green, with their numbers in the
-file, in the window, the browser's page and VS Code's panel, for `edit_file` and `write_file` alike. A long change opens
-on a click; past 200 changed lines, how many more there are is said. The terminal shows the first 24 changed lines and
-how many more there are. A file that may hold secrets is not read for this: only the text the call itself has is shown, and
-that it was not compared is said. An edit whose arguments cannot be read is shown as the model gave it.
+file, in the window, the browser's page and VS Code's panel, for `edit_file` and `write_file` alike. An edit by its old
+text has no numbers. A long change scrolls in the question; past 200 changed lines, how many more there are is said. The
+terminal shows the first 24 changed lines and how many more there are. A file that may hold secrets is not read for this:
+only the text the call itself has is shown, and that it was not compared is said. An edit whose arguments cannot be read
+is shown as the model gave it.
 
 ## Limits
 

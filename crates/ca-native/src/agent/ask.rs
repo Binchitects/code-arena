@@ -8,7 +8,7 @@
 
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal};
 use floem::style::{FlexWrap, Style, TextOverflow};
-use floem::views::{Decorators, dyn_container, empty, h_stack, label, v_stack, v_stack_from_iter};
+use floem::views::{Decorators, dyn_container, empty, h_stack, label, scroll, v_stack, v_stack_from_iter};
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
 
@@ -285,6 +285,9 @@ fn about(ui: Ui, send: &Send, asked: &Asked) -> Vec<AnyView> {
     ]
 }
 
+/// How high one change's lines are at most, in pixels.
+const MOST_HIGH: f64 = 420.0;
+
 /// What an edit would change: each change's lines, red out and green in, under what is said of it.
 fn changes(ui: Ui, send: &Send, all: &[Change]) -> AnyView {
     let t = ui.colors;
@@ -300,7 +303,9 @@ fn changes(ui: Ui, send: &Send, all: &[Change]) -> AnyView {
             );
         }
         if !change.diff.lines.is_empty() || change.diff.more > 0 {
-            parts.push(super::diffs::lines(ui, send.clone(), &change.diff, true).into_any());
+            // A long one scrolls: Allow and Deny stay near what is said of it.
+            let lines = super::diffs::lines(ui, send.clone(), &change.diff, true);
+            parts.push(scroll(lines).style(|s| s.max_height(MOST_HIGH).width_full().min_width(0.0)).into_any());
         }
     }
     let none = parts.is_empty();
