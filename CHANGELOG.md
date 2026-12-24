@@ -84,7 +84,8 @@ None of this has been measured with a live model yet, so no gain in results is c
 - Such a program works in a git worktree of its own, one at a time, for at most `apps.taskMinutes` (20 by default), and in
   the sandbox your commands run in. Where there is no sandbox (Windows, for one) it does not start until you set
   `"apps.sandbox": false` in your own settings; it then runs as you. What it changed is put back when it ends, and
-  `/rewind` undoes it.
+  `/rewind` undoes it. It does not start in a run with a tool list (`--only-tools`, a schedule's `--tools`) or a limit in
+  money, since neither holds a program with tools of its own.
 - Its questions come to you with its name, in the terminal and in your Notification hooks too. An "always" or an allow
   rule you gave the session's own agent does not answer them, and files of secrets are asked about in every mode but yolo.
   What it changed without asking is asked about before it goes into your folder, in modes that ask about edits.
@@ -105,6 +106,8 @@ None of this has been measured with a live model yet, so no gain in results is c
 - VS Code: with a folder inside a repository open, a change's file, its diff and Revert are of the right file, and a file
   with unsaved text is no longer reverted under you, also when it is in another folder of the repository.
 - VS Code: Revert right after saving a file is no longer refused for unsaved changes.
+- A run whose tool list (`--only-tools`, a schedule's `--tools`) names `code_change` can use it. Before, the list had to
+  name `edit_file` and `write_file` too.
 - A very long line in the diff of an edit is shown by its first 2,000 characters, with how many more it has.
 
 ### :boom: Breaking changes & Deprecations

@@ -196,7 +196,8 @@ struct Cli {
     /// With -p: when the run's program dies (killed, crashed), it is started again from its session, at most 3 times
     /// with longer and longer pauses, and the model is told which call gave no result. After a restart of the machine,
     /// too, where `code-arena schedule install` set the system's timer. A run that ends by itself, reaches a limit or
-    /// is stopped is never started again, and its limits count over all starts.
+    /// is stopped is never started again, and its limits count over all starts. On Linux and macOS it also goes on when
+    /// its terminal is closed: what it says then goes to a log it names, and `code-arena schedule stop ID` ends it.
     #[arg(long = "keep-going", requires = "print")]
     keep_going: bool,
     /// What --keep-going starts: one start of the run whose record is in that folder.

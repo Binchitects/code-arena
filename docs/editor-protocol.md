@@ -188,13 +188,13 @@ There is no time limit, and the wait is counted in the turn's `wait_ms`, as a pe
 
 ## What an edit would change (`ask`)
 
-An `ask` for `edit_file` or `write_file` carries `change`, a list with one entry an edit, each
-`{path, added, removed, created, lines:[[op, old, new, text]], more}` as a call's end has it: `op` is `+`, `-`, a space
-for a line that stays, or `…` for lines left out; `old` and `new` are line numbers in the file, 0 where they are not
-known. An entry may have `at` (the place, where the edit names it by line), `everywhere` (every place with the old text
-is changed) and `note`, a sentence for the person where the text was not compared with the file. 200 changed lines are
-listed over all entries, each line cut at 2,000 characters, and `more` counts the changed lines left out. `change` is
-absent where the edit cannot be read: show the arguments then, as before.
+An `ask` for `edit_file`, `write_file` or `notebook_edit` (one entry: the cell's text before and after) carries
+`change`, a list with one entry an edit, each `{path, added, removed, created, lines:[[op, old, new, text]], more}` as a
+call's end has it: `op` is `+`, `-`, a space for a line that stays, or `…` for lines left out; `old` and `new` are line
+numbers in the file, 0 where they are not known. An entry may have `at` (the place, where the edit names it by line),
+`everywhere` (every place with the old text is changed) and `note`, a sentence for the person where the text was not
+compared with the file. 200 changed lines are listed over all entries, each line cut at 2,000 characters, and `more`
+counts the changed lines left out. `change` is absent where the edit cannot be read: show the arguments then, as before.
 
 ## Edit in place
 
