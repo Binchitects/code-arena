@@ -269,6 +269,114 @@ async fn a_try_that_failed_is_never_taken_without_a_person() {
     assert_eq!((p.read("src/lib.rs").as_str(), p.trees()), (START, vec![]));
 }
 
+/// The lines a run said, by their kind.
+fn lines(o: &Output) -> Vec<Value> {
+    let out = String::from_utf8_lossy(&o.stdout);
+    out.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"))).collect()
+}
+
+/// What a schedule passes on: its list of tools holds for every try and for the check, and what comes of it is said in
+/// the lines its log is made from.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runs_list_of_tools_holds_for_the_tries_and_the_upgrades() {
+    let p = Place::new(&[("tests/add.rs", TEST), ("requirements.txt", "alpha==1.0\n")]).await;
+    let args = ["-p", "/best --take-best 2 make add add", "--only-tools", "read_file", "--output", "stream-json"];
+    let o = p.run(&args);
+    let all = lines(&o);
+    let (first, last) = (&all[0], all.last().expect("a result"));
+    assert_eq!((first["type"].as_str(), first["format"].as_u64()), (Some("start"), Some(1)), "{first}");
+    assert_eq!((last["type"].as_str(), &last["session"]), (Some("result"), &first["session"]), "{last}");
+    let words = last["result"].as_str().expect("result");
+    assert!(words.contains("run_shell is not one of the tools this run may use"), "the check is a command: {words}");
+    assert_eq!((p.read("src/lib.rs").as_str(), p.trees()), (START, vec![]), "{words}");
+    let o = p.run(&["-p", "/upgrade alpha", "--only-tools", "read_file"]);
+    assert_eq!((p.read("requirements.txt").as_str(), p.trees()), ("alpha==1.0\n", vec![]), "{}", said(&o));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_run_says_as_lines_has_the_answer_once() {
+    let p = Place::new(&[("tests/add.rs", TEST)]).await;
+    let o = p.run(&["-p", "/best 2 make add add", "--output", "stream-json"]);
+    let all = lines(&o);
+    let kinds: Vec<&str> = all.iter().filter_map(|v| v["type"].as_str()).collect();
+    assert_eq!(kinds, ["start", "text", "step_end", "result"], "{}", said(&o));
+    let last = &all[3];
+    assert_eq!(all[1]["text"], last["result"]);
+    assert_eq!((last["exit_reason"].as_str(), last["is_error"].as_bool()), (Some("completed"), Some(false)));
+    assert!(last["usage"]["input_tokens"].as_u64().is_some_and(|n| n > 0), "{last}");
+    let one = p.run(&["-p", "/best 2 make add add", "--output", "json"]);
+    let one: Value = serde_json::from_slice(&one.stdout).expect("one object");
+    let keys = |v: &Value| v.as_object().map(|o| o.keys().filter(|k| *k != "type").cloned().collect::<Vec<_>>());
+    assert_eq!(keys(&one), keys(last));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_option_of_a_run_that_does_not_hold_there_is_refused_before_anything_starts() {
+    let p = Place::new(&[("tests/add.rs", TEST)]).await;
+    let more: [&[&str]; 5] =
+        [&["--max-turns", "3"], &["--keep-going"], &["--goal", "x"], &["--allow-once", "a b"], &["--continue"]];
+    for flags in more {
+        let o = p.run(&[&["-p", "/best 2 make add add"], flags].concat());
+        assert!(
+            !o.status.success() && said(&o).contains(&format!("{} does not go with /best", flags[0])),
+            "{}",
+            said(&o)
+        );
+    }
+    assert_eq!((p.asked(), p.trees()), (0, vec![]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_past_its_time_ends_at_the_limit_and_leaves_nothing() {
+    let p = Place::new(&[("tests/add.rs", TEST)]).await;
+    let o = p.run(&["-p", "/best --all 4 make add add", "--max-seconds", "1", "--output", "json"]);
+    let v: Value = serde_json::from_slice(&o.stdout).expect("json");
+    assert_eq!((o.status.code(), v["exit_reason"].as_str()), (Some(4), Some("max_seconds")), "{v}");
+    assert_eq!((p.read("src/lib.rs").as_str(), p.trees()), (START, vec![]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_on_the_input_is_the_command_it_would_be_as_an_argument() {
+    let p = Place::new(&[("tests/add.rs", TEST)]).await;
+    let mut c = p.command();
+    c.args(["-p", "-", "--mode", "yolo", "-C"]).arg(p.folder.path());
+    c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = c.spawn().expect("starts");
+    child.stdin.take().expect("input").write_all(b"/best 3 make add add\n").expect("written");
+    let o = child.wait_with_output().expect("ends");
+    assert!(said(&o).contains("Nothing is put into the folder: nobody was asked."), "{}", said(&o));
+}
+
+/// A schedule's own prompt is the command; the data a script gives it is data, for each try.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_of_best_gives_its_data_to_each_try_as_text_from_outside() {
+    let p = Place::new(&[("tests/add.rs", TEST), ("secret.txt", "the-secret-words")]).await;
+    let ran = |args: &[&str]| {
+        let o = p.command().args(args).output().expect("runs");
+        let log = said(&o).rsplit_once("its output: ").map(|(_, l)| l.trim().trim_end_matches(')').to_string());
+        let log = log.and_then(|l| std::fs::read_to_string(l).ok()).unwrap_or_default();
+        assert!(o.status.success(), "{}\n{log}", said(&o));
+        said(&o)
+    };
+    let folder = p.folder.path().display().to_string();
+    ran(&[
+        "schedule", "add", "sums", "--every", "1d", "--mode", "yolo", "-C", &folder, "/best", "2", "make", "add", "add",
+    ]);
+    let data = p.home.path().join("data.txt");
+    std::fs::write(&data, "/upgrade @secret.txt it subtracts").expect("write");
+    ran(&["schedule", "run", "sums", "--data", &data.display().to_string()]);
+    let seen = p.seen.lock().expect("seen").clone();
+    let tries: Vec<&String> = seen.iter().filter(|m| m.contains("it subtracts")).collect();
+    assert_eq!(tries.len(), 2, "{seen:?}");
+    assert!(
+        tries.iter().all(|m| m.contains("Given from outside: data") && !m.contains("the-secret-words")),
+        "{tries:?}"
+    );
+    let log = ran(&["schedule", "logs", "sums"]);
+    assert_eq!(log.matches("nobody was asked").count(), 1, "{log}");
+    assert!(p.trees().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn in_the_chat_a_try_is_picked_or_none_and_rewind_takes_it_back() {
     let p = Place::new(&[("tests/add.rs", TEST)]).await;
@@ -535,6 +643,41 @@ async fn what_says_nothing_of_the_tests_is_said_to_be_so() {
     let o = p.run(&["test-strength"]);
     assert!(o.status.code() == Some(5) && said(&o).contains("only text for people"), "{}", said(&o));
     assert_eq!(p.trees(), Vec::<PathBuf>::new());
+}
+
+/// Only 1 says that the tests do not notice: nothing that keeps it from an answer exits so, nor in git's own words.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_keeps_it_from_an_answer_is_not_said_to_be_one() {
+    let p = Place::new(&[]).await;
+    let out = |o: &Output, has: &str| {
+        let text = said(o);
+        assert_eq!(o.status.code(), Some(5), "{text}");
+        assert!(text.contains(has) && !text.contains("usage:") && !text.contains("fatal:"), "{has}: {text}");
+    };
+    out(&p.run(&["test-strength", "--base=--all"]), "--base takes a branch or a commit");
+    assert_eq!(p.run(&["test-strength", "--base", "nope"]).status.code(), Some(5));
+    // Not a question that can be asked here, and not in plan mode either.
+    write(p.folder.path(), &[("src/lib.rs", RIGHT), ("tests/add.rs", TEST)]);
+    let mut c = p.command();
+    let o = c.args(["test-strength", "--mode", "ask", "-C"]).arg(p.folder.path()).output().expect("runs");
+    out(&o, "was not run: nobody can be asked");
+    // With the change in place it fails already: nothing was taken back.
+    write(p.folder.path(), &[("src/lib.rs", WRONG)]);
+    let o = p.run(&["test-strength", "--mutants"]);
+    out(&o, "fails with the change in place");
+    assert!(!said(&o).contains("Taken back"), "{}", said(&o));
+    let elsewhere = tempfile::tempdir().expect("temp");
+    let there = |args: &[&str]| p.command().args(args).arg("-C").arg(elsewhere.path()).output().expect("runs");
+    out(&there(&["test-strength"]), "this folder is not in a git repository");
+    git(elsewhere.path(), &["init", "-q"]);
+    out(&there(&["test-strength"]), "the repository has no commit yet");
+    // Nor are tries promised that cannot be made.
+    let o = there(&["best", "2", "x", "--mode", "yolo"]);
+    assert!(said(&o).contains("no commit yet") && !said(&o).contains("2 tries"), "{}", said(&o));
+    let mut c = p.command();
+    let o = c.args(["best", "2", "x", "--mode", "plan", "-C"]).arg(p.folder.path()).output().expect("runs");
+    assert!(said(&o).contains("Plan mode") && !said(&o).contains("2 tries"), "{}", said(&o));
+    assert_eq!((p.asked(), p.trees()), (0, vec![]));
 }
 
 /// The chat or a command may be started in a folder below the top: the check is the top's all the same.

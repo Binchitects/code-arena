@@ -62,7 +62,7 @@ With nobody to answer (`-p`, or no terminal) nothing comes into the folder: what
 folder is named. A check that is red at the start ends it there. Ctrl+C takes back the package at work and keeps those
 that were finished in their worktree.
 
-The exit code is 0 when all went well, 1 when a package was left or nothing was upgraded, 4 when a limit in money ended it.
+The exit code is 0 when all went well, 1 when a package was left or nothing was upgraded, 4 when a limit in money or time ended it.
 
 In the window's chat, the page and an editor the command answers with where to run it.
 

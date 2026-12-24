@@ -6,17 +6,22 @@ use std::future::Future;
 use std::io::IsTerminal;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ca_agent::policy::{Answer, Approver, Question};
 use ca_agent::task::{Crew, Stop};
 use ca_llm::money::Money;
+use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::app::App;
 use crate::forge::visible;
+use crate::run::{LIMIT, OutputFormat, UNFINISHED};
+use crate::schedules::given::Outside;
 use crate::session::{self, Opts, Prepared, Resume};
+use crate::stream_json::{self, Kind};
 use crate::ui::Ui;
-use crate::{best, test_strength, upgrade};
+use crate::{best, chat, test_strength, upgrade};
 
 /// Said in the window and in an editor.
 pub const ELSEWHERE: [(&str, &str); 3] = [
@@ -91,14 +96,16 @@ pub fn flags(words: &str, mut take: impl FnMut(&str, &str) -> Result<usize, Stri
 pub struct Ended {
     pub said: String,
     pub code: i32,
+    /// The tokens the models took for it.
+    pub used: ca_llm::Usage,
 }
 
 impl Ended {
     pub fn ok(said: impl Into<String>) -> Ended {
-        Ended { said: said.into(), code: 0 }
+        Ended { said: said.into(), ..Ended::default() }
     }
     pub fn failed(said: impl Into<String>) -> Ended {
-        Ended { said: said.into(), code: 1 }
+        Ended { said: said.into(), code: 1, ..Ended::default() }
     }
 }
 
@@ -169,9 +176,16 @@ struct Asks(Person);
 #[async_trait::async_trait]
 impl Approver for Asks {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
-        let mut text = format!("Allow {}? {}", q.tool, q.subject);
+        // What the chat says of it: the lines an edit changes, and why it is asked.
+        let mut text = format!("Allow {}? {}", q.tool, chat::shown_subject(q.subject));
+        for l in chat::asked_change(q.tool, q.arguments) {
+            text.push_str(&format!("\n  {l}"));
+        }
         if let Some(r) = q.risk {
             text.push_str(&format!("\n  {}", r.line()));
+        }
+        if let Some(why) = chat::why_asked(q.title) {
+            text.push_str(&format!("\n  {why}"));
         }
         text.push_str(if q.always.is_some() { "\n  yes, no, or always" } else { "\n  yes or no" });
         loop {
@@ -248,7 +262,7 @@ impl Desk<'_> {
     }
 
     /// What came of a change that went into the folder is kept as a turn of the session's.
-    pub fn kept(&mut self, said: &str, tokens: &ca_llm::Usage, took: std::time::Duration) {
+    pub fn kept(&mut self, said: &str, tokens: &ca_llm::Usage, took: Duration) {
         ca_agent::worktree::apart::turn_ends(&mut self.p.agent, said);
         let model = self.p.agent.model.clone();
         let mut used = session::usage_kept(tokens, took, &model);
@@ -276,7 +290,7 @@ pub async fn run(work: Work, desk: &mut Desk<'_>) -> Ended {
     let done = match work {
         Work::Best(asked) => best::run(asked, desk).await,
         Work::Upgrade(asked) => upgrade::run(asked, desk).await,
-        Work::Strength(asked) => test_strength::run(asked, desk).await,
+        Work::Strength(asked) => return test_strength::run(asked, desk).await,
     };
     done.unwrap_or_else(Ended::failed)
 }
@@ -288,12 +302,27 @@ pub struct Alone {
     pub line: String,
     /// Nobody is asked, though a terminal is there (`-p`).
     pub unattended: bool,
-    pub json: bool,
+    pub output: OutputFormat,
+    /// `--only-tools`: what the work may use, its commands by `run_shell`.
+    pub only_tools: Option<Vec<String>>,
+    /// `--max-seconds`.
+    pub seconds: Option<u64>,
+    /// What people outside wrote that came with the prompt (a schedule's issue, a script's data).
+    pub given: Option<Outside>,
+}
+
+/// How long the work has, once its time is up, to take away what was made for it.
+const TO_END: Duration = Duration::from_secs(30);
+
+fn over(seconds: Option<u64>) -> String {
+    format!("The run was ended after {} seconds (--max-seconds).", seconds.unwrap_or_default())
 }
 
 /// As a command of its own (`code-arena best …`) or `-p "/best …"`: what comes of it on stdout, the rest on stderr.
-pub async fn command(app: &mut App, a: Alone) -> anyhow::Result<i32> {
+pub async fn command(app: &mut App, mut a: Alone) -> anyhow::Result<i32> {
     let ui = app.ui;
+    let began = Instant::now();
+    let until = a.seconds.map(|s| began + Duration::from_secs(s));
     let asks = !a.unattended && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let (person, put) = if asks { Person::there() } else { (Person::nobody(), mpsc::unbounded_channel().1) };
     let approver: Arc<dyn Approver> = if asks { Arc::new(Asks(person.clone())) } else { Arc::new(ca_agent::NoAsking) };
@@ -304,22 +333,102 @@ pub async fn command(app: &mut App, a: Alone) -> anyhow::Result<i32> {
         Work::Strength(_) => true,
     };
     let opts = Opts { interactive: false, modelless: without, kept_account: without, ..a.opts };
-    let mut p = session::prepare(app, &opts, approver, Resume::New).await?;
+    let prepared = session::prepare(app, &opts, approver, Resume::New);
+    let mut p = match until {
+        None => prepared.await?,
+        Some(t) => match tokio::time::timeout_at(t.into(), prepared).await {
+            Ok(p) => p?,
+            Err(_) => {
+                let said = over(a.seconds);
+                if a.output == OutputFormat::Text {
+                    eprintln!("{said}");
+                } else {
+                    let took = Some(began.elapsed().as_millis() as u64);
+                    let none = Default::default();
+                    crate::run::print_result(
+                        a.output,
+                        &said,
+                        true,
+                        None,
+                        None,
+                        none,
+                        took,
+                        &[],
+                        "max_seconds",
+                        None,
+                        None,
+                        None,
+                    );
+                }
+                return Ok(LIMIT);
+            }
+        },
+    };
+    if let Some(tools) = a.only_tools.take() {
+        session::limit_tools(&mut p, tools);
+    }
     session::say_notices(&p.notices, ui);
+    match (&mut a.work, &a.given) {
+        (_, None) => {}
+        (Work::Best(b), Some(given)) => b.what.given = Some(given.fitted(&p.agent.window)),
+        _ => ui.say("What was given with the prompt is not used: this works on the folder alone."),
+    }
+    let (model, meter) = (p.agent.model.clone(), p.agent.gateway.meter.clone());
+    let model = Some(model.as_str()).filter(|m| !m.is_empty() && !without);
+    let lines = a.output == OutputFormat::StreamJson;
+    if lines {
+        stream_json::say(
+            Kind::Start,
+            json!({"format": stream_json::FORMAT, "session": p.session, "model": model.unwrap_or_default(),
+                "edition": app.edition().name()}),
+        );
+    }
     let stop: Arc<Stop> = Arc::default();
     let mut desk = Desk { p: &mut p, app, ui, person, stop: stop.clone(), line: a.line };
-    let ended = attended(run(a.work, &mut desk), put, &stop, ui, typed).await?;
-    if a.json {
-        crate::run::print_body(&serde_json::json!({
-            "result": ended.said, "is_error": ended.code != 0, "session": p.session, "exit_code": ended.code,
-        }));
-    } else {
+    let strength = matches!(a.work, Work::Strength(_));
+    let (ended, late) = attended(run(a.work, &mut desk), put, &stop, ui, typed, until).await?;
+    // Ended where it was: 1 would say something of the tests.
+    let code = if strength { UNFINISHED } else { 1 };
+    let mut ended = ended.unwrap_or_else(|| Ended { code, ..Ended::failed("It was stopped where it was.") });
+    if late {
+        ended = Ended { said: format!("{} {}", over(a.seconds), ended.said), code: LIMIT, ..ended };
+    }
+    if a.output == OutputFormat::Text {
         println!("{}", visible(ended.said.trim_end()));
+    } else {
+        // An error is in the result alone, as a run's is.
+        if lines && ended.code != 1 {
+            stream_json::say(Kind::Text, json!({"text": ended.said}));
+            stream_json::say(Kind::StepEnd, json!({}));
+        }
+        let reason = match ended.code {
+            0 => "completed",
+            LIMIT if late => "max_seconds",
+            LIMIT => "max_cost",
+            UNFINISHED => "unfinished",
+            _ => "error",
+        };
+        let left = (ended.code == UNFINISHED).then_some(ended.said.as_str());
+        let took = Some(began.elapsed().as_millis() as u64);
+        crate::run::print_result(
+            a.output,
+            &ended.said,
+            ended.code == 1,
+            Some(&p.session),
+            model,
+            ended.used,
+            took,
+            &[],
+            reason,
+            None,
+            left,
+            Some(&meter),
+        );
     }
     if let Some(sync) = &p.sync {
-        sync.flush(std::time::Duration::from_secs(5)).await;
+        sync.flush(Duration::from_secs(5)).await;
     }
-    crate::servers::close(&p.servers, std::time::Duration::from_secs(2)).await;
+    crate::servers::close(&p.servers, Duration::from_secs(2)).await;
     Ok(ended.code)
 }
 
@@ -330,25 +439,39 @@ fn typed() -> Option<String> {
 }
 
 /// `work` to its end, its questions answered with lines of the terminal (`typed`); Ctrl+C asks it to stop, which it does in
-/// order, and a second one ends it where it is.
+/// order, and a second one ends it where it is (none). At `until` it is asked to stop too; whether that ended it.
 async fn attended(
     work: impl Future<Output = Ended>,
     mut put: mpsc::UnboundedReceiver<Put>,
     stop: &Stop,
     ui: Ui,
     typed: fn() -> Option<String>,
-) -> anyhow::Result<Ended> {
+    until: Option<Instant>,
+) -> anyhow::Result<(Option<Ended>, bool)> {
+    let at = |t: Option<Instant>| async move {
+        match t {
+            Some(t) => tokio::time::sleep_until(t.into()).await,
+            None => std::future::pending().await,
+        }
+    };
     let mut signals = crate::run::stop_signals()?;
     let (tx, mut lines) = mpsc::unbounded_channel::<Option<String>>();
     let mut waiting: Option<Put> = None;
     let mut reads = false;
+    let mut late = false;
     tokio::pin!(work);
     loop {
         tokio::select! {
-            done = &mut work => return Ok(done),
+            done = &mut work => return Ok((Some(done), late)),
+            () = at(until), if !late => {
+                late = true;
+                stop.ask();
+                waiting = None;
+            }
+            () = at(until.map(|t| t + TO_END)), if late => return Ok((None, true)),
             Some(_) = signals.recv() => {
                 if stop.asked() {
-                    return Ok(Ended::failed("Stopped."));
+                    return Ok((None, late));
                 }
                 ui.say("Stopping: what was made for it is taken away.");
                 stop.ask();
@@ -440,6 +563,27 @@ mod tests {
         asked
     }
 
+    #[tokio::test]
+    async fn a_question_shows_the_lines_of_an_edit_and_why_it_is_asked() {
+        let (p, put) = Person::there();
+        let arguments = json!({"path": "a.py", "old_string": "good = 1", "new_string": "better = 2"});
+        let q = Question {
+            tool: "edit_file",
+            subject: "a.py",
+            title: "Allow edit_file to change this file? A rule asks each time.",
+            arguments: &arguments,
+            always: None,
+            risk: None,
+            timeless: false,
+            background: false,
+            withdrawn: None,
+        };
+        let asks = Asks(p);
+        let (said, asked) = tokio::join!(asks.ask(&q), answers(put, &[Some("yes")]));
+        assert_eq!(said, Some(Answer::Yes));
+        assert_eq!(asked, ["Allow edit_file? a.py\n  -good = 1\n  +better = 2\n  A rule asks each time.\n  yes or no"]);
+    }
+
     /// Ctrl+D answers the question that stands; the one after it is asked and answered as any other.
     #[tokio::test]
     async fn the_end_of_the_terminals_input_is_no_answer_to_each_question() {
@@ -450,9 +594,26 @@ mod tests {
         };
         let said = Ui::capture();
         let stop = Stop::default();
-        let done = attended(work, put, &stop, said.ui, || None);
-        let done = tokio::time::timeout(std::time::Duration::from_secs(30), done).await.expect("it ends");
-        assert_eq!(done.expect("ran").said, "(false, false)");
+        let done = attended(work, put, &stop, said.ui, || None, None);
+        let done = tokio::time::timeout(Duration::from_secs(30), done).await.expect("it ends");
+        assert_eq!(done.expect("ran").0.expect("done").said, "(false, false)");
+    }
+
+    #[tokio::test]
+    async fn work_whose_time_is_up_is_asked_to_stop_and_ends_by_itself() {
+        let (_, put) = Person::there();
+        let (said, stop) = (Ui::capture(), Arc::new(Stop::default()));
+        let asked = stop.clone();
+        let work = async move {
+            while !asked.asked() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Ended::failed("Taken away.")
+        };
+        let done = attended(work, put, &stop, said.ui, || None, Some(Instant::now()));
+        let done = tokio::time::timeout(Duration::from_secs(20), done).await.expect("it ends");
+        let (ended, late) = done.expect("ran");
+        assert_eq!((ended.expect("ended").said.as_str(), late), ("Taken away.", true));
     }
 
     #[tokio::test]

@@ -858,7 +858,7 @@ fn refused_hint(mode: ca_agent::Mode, session: &str) -> String {
 
 /// The run's result on stdout, as JSON ([`result_body`]).
 #[allow(clippy::too_many_arguments)]
-fn print_result(
+pub fn print_result(
     output: OutputFormat,
     result: &str,
     is_error: bool,
@@ -896,7 +896,7 @@ pub fn print_body(body: &serde_json::Value) {
 /// The run's result as JSON: its answer (or error), its session, what it used and how long it took, and the calls that
 /// wait for a decision.
 #[allow(clippy::too_many_arguments)]
-fn result_body(
+pub fn result_body(
     output: OutputFormat,
     result: &str,
     is_error: bool,

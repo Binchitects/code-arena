@@ -159,6 +159,14 @@ pub fn of_session(config: &Path, session: &str) -> Option<Summed> {
     Some((t.prompt, t.cached, t.completion, t.cost.map(|c| c.to_f64()), t.tokens_per_second()))
 }
 
+/// Whether a session has nothing in it to go on with: it was cut off before its first message was kept, or its work was
+/// one of those whose prompt is no message (`/best`).
+pub fn is_empty(config: &Path, session: &str) -> bool {
+    let db = data_dir(config).map(|d| d.join("sessions.db")).filter(|db| db.is_file());
+    let view = db.and_then(|db| ca_session::Store::open(&db).ok()).and_then(|s| s.model_view(session).ok());
+    view.is_some_and(|v| v.messages.is_empty() && v.summary.is_none())
+}
+
 /// The line that says what came of a run: the first line of its answer (160 characters at most); when there is none,
 /// the last line of its output.
 pub fn summary_line(answer: Option<&str>, log: &Path) -> String {

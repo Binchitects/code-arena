@@ -52,6 +52,18 @@ pub async fn git(dir: &Path, args: &[&str], input: Option<&str>) -> Result<Strin
     }
 }
 
+/// Why there is nothing to compare a folder's files with, in a sentence's part: it is in no repository, or in one with
+/// no commit.
+pub async fn has_commit(dir: &Path) -> Result<(), String> {
+    match git(dir, &["rev-parse", "--show-toplevel"], None).await {
+        Ok(_) => {}
+        Err(why) if why.contains("not a git repository") => return Err("this folder is not in a git repository".into()),
+        Err(why) => return Err(why),
+    }
+    let head = git(dir, &["rev-parse", "--verify", "-q", "HEAD"], None).await;
+    head.map(|_| ()).map_err(|_| "the repository has no commit yet".into())
+}
+
 /// The repository's top folder.
 pub async fn top(dir: &Path) -> Option<PathBuf> {
     git(dir, &["rev-parse", "--show-toplevel"], None).await.ok().map(|t| PathBuf::from(t.trim()))

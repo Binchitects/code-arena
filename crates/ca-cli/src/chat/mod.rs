@@ -314,14 +314,14 @@ impl Drop for TakenBack<'_> {
 
 /// What a question's title says after its question: why it asks ("You said \"always\" to this before …"), or what to
 /// mind ("It runs outside the sandbox.").
-fn why_asked(title: &str) -> Option<&str> {
+pub(crate) fn why_asked(title: &str) -> Option<&str> {
     title.split_once("? ").map(|(_, why)| why.trim()).filter(|why| !why.is_empty())
 }
 
 /// A question's subject as the chat shows it. Whole up to 300 characters; past that each line is cut on its own at 300,
 /// so a long one does not hide the next (`run_steps` asks of its checks a line each), the first 8 lines always and more
 /// while they fit in 1200 characters. Nothing is cut without saying how much.
-fn shown_subject(subject: &str) -> String {
+pub(crate) fn shown_subject(subject: &str) -> String {
     const LINE: usize = 300;
     if subject.chars().count() <= LINE {
         return subject.lines().collect::<Vec<_>>().join("\n  ");
@@ -349,7 +349,7 @@ fn shown_subject(subject: &str) -> String {
 
 /// The lines an edit takes away (`-`) and puts in (`+`), for the question before it; a place named by line number is
 /// said above them. The first of them when they are many, with how many more there are. None for any other call.
-fn asked_change(tool: &str, arguments: &serde_json::Value) -> Vec<String> {
+pub(crate) fn asked_change(tool: &str, arguments: &serde_json::Value) -> Vec<String> {
     const MOST: usize = 24;
     const LINE: usize = 160;
     if tool != "edit_file" {

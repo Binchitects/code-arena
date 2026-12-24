@@ -23,7 +23,7 @@ pub const FEWEST: usize = 2;
 pub const MOST: usize = 4;
 
 /// How it is asked for.
-pub const HOW: &str = "/best N [--all] [--max-cost N] TASK: N tries (2 to 4) at the task, one after another, each in a copy of the folder; it stops at the first that passes the project's check, or makes all of them with --all. You pick one, or none.";
+pub const HOW: &str = "/best N [--all] [--take-best] [--max-cost N] TASK: N tries (2 to 4) at the task, one after another, each in a copy of the folder; it stops at the first that passes the project's check, or makes all of them with --all. You pick one, or none; --take-best puts the best in without a question when it did not fail the check.";
 
 /// What the person asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +32,8 @@ pub struct Asked {
     /// All of them are made, though an earlier one passes the check.
     pub all: bool,
     pub task: String,
+    /// What people outside wrote that goes with the task (an issue, a script's data), marked as theirs.
+    pub given: Option<String>,
 }
 
 impl Asked {
@@ -40,7 +42,7 @@ impl Asked {
         if !(FEWEST..=MOST).contains(&tries) || task.is_empty() {
             return Err(HOW.into());
         }
-        Ok(Asked { tries, all, task: task.to_string() })
+        Ok(Asked { tries, all, task: task.to_string(), given: None })
     }
 
     /// What it may take, said before it starts.
@@ -166,6 +168,16 @@ fn spent_since(now: Spent, before: &Spent) -> Spent {
     }
 }
 
+/// Why no try could be made here, before anything is said of them or done for them.
+pub async fn ready(crew: &Crew) -> Result<(), String> {
+    if crew.policy.mode() == Mode::Plan {
+        return Err("Plan mode changes nothing, so no try is made: /mode ask first.".into());
+    }
+    ca_tools::commits::has_commit(crew.ctx.workspace.root())
+        .await
+        .map_err(|why| format!("/best works in git worktrees, and there is none: {why}."))
+}
+
 /// Makes the tries and ranks them. `tell` says to the person how it goes.
 pub async fn run(
     crew: &Crew,
@@ -173,9 +185,7 @@ pub async fn run(
     stop: &Arc<Stop>,
     tell: &(dyn Fn(String) + Send + Sync),
 ) -> Result<Round, String> {
-    if crew.policy.mode() == Mode::Plan {
-        return Err("Plan mode changes nothing, so no try is made: /mode ask first.".into());
-    }
+    ready(crew).await?;
     // It is the person's own turn, tried several times: not a helper's work.
     let crew = &crew.clone().without_team();
     // Asked before the first try, so that the person need not wait for one to answer.
@@ -258,7 +268,13 @@ async fn one(
     // The task is as the person typed it: the files they name with `@` go with it.
     agent.persons_words = true;
     let mut events = Steps::new(&format!("try {number}"), crew.say.clone(), None);
-    let task = apart.paths_in(&asked.task);
+    let mut task = apart.paths_in(&asked.task);
+    if let Some(given) = &asked.given {
+        // It is no word of theirs: no file it names goes with it, and what follows it is held to as after any such text.
+        agent.policy.outside_text();
+        agent.persons_part = Some(task.clone());
+        task.push_str(given);
+    }
     let ended = tokio::select! {
         biased;
         () = stop.wait() => None,

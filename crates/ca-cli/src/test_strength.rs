@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use ca_agent::worktree::apart::{Apart, CHECK_TIME, Ran, may_run, tail};
 use ca_tools::code_index::parse::is_test;
-use ca_tools::commits::git;
+use ca_tools::commits::{git, has_commit};
 
 use crate::aside::{Desk, Ended, flags};
 use crate::run::UNFINISHED;
@@ -206,7 +206,8 @@ fn read_failure(text: &str) -> Verdict {
             .strip_prefix("test ")
             .and_then(|r| r.strip_suffix("... FAILED"))
             .or_else(|| l.strip_prefix("--- FAIL: ").and_then(|r| r.split(' ').next()))
-            .or_else(|| l.strip_prefix("FAILED ").and_then(|r| r.split(" - ").next()))
+            // `FAILED (failures=1)` is unittest's last line, not a test.
+            .or_else(|| l.strip_prefix("FAILED ").filter(|r| !r.starts_with('(')).and_then(|r| r.split(" - ").next()))
             .or_else(|| l.strip_prefix("FAIL: "))
             .or_else(|| l.strip_prefix("ERROR: "))
             .or_else(|| l.strip_prefix("not ok ").and_then(|r| r.split_once("- ").map(|(_, n)| n)))
@@ -260,9 +261,11 @@ async fn next_second(top: &Path, files: &[File]) {
     let second = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let times = files.iter().filter_map(|f| std::fs::symlink_metadata(top.join(&f.path)).ok()?.modified().ok());
     let Some(last) = times.map(second).max() else { return };
+    // A file's time is of a coarser clock than the program's, and may be behind it by a tick (Linux: up to 10 ms).
+    let tick = Duration::from_millis(50);
     // One of a time to come is not waited for.
     for _ in 0..30 {
-        if second(std::time::SystemTime::now()) > last {
+        if second(std::time::SystemTime::now() - tick) > last {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -300,9 +303,24 @@ fn some(all: &[&str]) -> String {
     out.join(", ")
 }
 
-pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
+/// It could not be told, and why.
+fn cannot_tell(said: impl Into<String>) -> Ended {
+    Ended { said: said.into(), code: UNFINISHED, ..Ended::default() }
+}
+
+/// Whatever keeps it from an answer is no answer: 1 says that the tests do not notice, and that alone.
+pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Ended {
+    tests_notice(asked, desk).await.unwrap_or_else(cannot_tell)
+}
+
+async fn tests_notice(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
+    // Git would take it for an option of its own.
+    if let Some(b) = asked.base.as_ref().filter(|b| b.trim().is_empty() || b.starts_with('-')) {
+        return Err(format!("--base takes a branch or a commit, and {b:?} is neither."));
+    }
     let crew = desk.crew()?;
     let root = crew.ctx.workspace.root().to_path_buf();
+    has_commit(&root).await.map_err(|why| format!("Cannot tell what changed: {why}."))?;
     let base = match &asked.base {
         None => "HEAD".to_string(),
         Some(b) => git(&root, &["merge-base", b, "HEAD"], None)
@@ -315,7 +333,7 @@ pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
         asked.base.as_ref().map_or("the changes not committed yet".into(), |b| format!("what this branch adds to {b}"));
     let files = changed(&root, &base).await.map_err(|e| format!("The change could not be read: {e}."))?;
     if files.is_empty() {
-        return Ok(Ended { said: format!("There is nothing to try: {what} are none."), code: UNFINISHED });
+        return Ok(cannot_tell(format!("There is nothing to try: {what} are none.")));
     }
     let taken = names(&files, |p| matches!(p, Part::Whole | Part::Text(_)));
     let mixed = names(&files, |p| *p == Part::Mixed);
@@ -338,13 +356,10 @@ pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
         } else {
             "no code could be taken back alone"
         };
-        return Ok(Ended {
-            said: format!("Cannot tell: {why}, so there is nothing for the tests to notice.{notes}"),
-            code: UNFINISHED,
-        });
+        return Ok(cannot_tell(format!("Cannot tell: {why}, so there is nothing for the tests to notice.{notes}")));
     }
     let Some(check) = ca_agent::verify::whole_check(&crew.ctx) else {
-        return Ok(Ended { said: "Cannot tell: this project has no check that is known.".into(), code: UNFINISHED });
+        return Ok(cannot_tell("Cannot tell: this project has no check that is known."));
     };
     may_run(&crew, &check).await.map_err(|why| format!("The project's check `{check}` was not run: {why}."))?;
     let apart = Apart::make(&crew, "test-strength", None, &desk.stop)
@@ -353,13 +368,16 @@ pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
         .passing();
     let done = tried(&asked, desk, &apart, &files, &base, &check).await;
     apart.discard().await;
-    let mut done = done?;
-    done.said = format!("{}\nTaken back: {}.{notes}", done.said, some(&taken));
+    let (mut done, taken_back) = done?;
+    if taken_back {
+        done.said.push_str(&format!("\nTaken back: {}.{notes}", some(&taken)));
+    }
     Ok(done)
 }
 
 const STOPPED: &str = "Stopped: the folder is as it was.";
 
+/// What came of it, and whether the change's code was taken back for it.
 async fn tried(
     asked: &Asked,
     desk: &Desk<'_>,
@@ -367,7 +385,7 @@ async fn tried(
     files: &[File],
     base: &str,
     check: &str,
-) -> Result<Ended, String> {
+) -> Result<(Ended, bool), String> {
     let start = apart.mark()?;
     desk.tell(&format!("Running `{check}` with the change in place."));
     let with = apart.run(check, CHECK_TIME, true, &desk.stop).await;
@@ -376,10 +394,7 @@ async fn tried(
         Ran::Stopped => return Err(STOPPED.into()),
         Ran::Failed(text) => {
             let said = tail(&text, 1500).trim().to_string();
-            return Ok(Ended {
-                said: format!("Cannot tell: `{check}` fails with the change in place.\n{said}"),
-                code: UNFINISHED,
-            });
+            return Ok((cannot_tell(format!("Cannot tell: `{check}` fails with the change in place.\n{said}")), false));
         }
         Ran::Passed(_) => {}
     }
@@ -408,7 +423,11 @@ async fn tried(
     let minutes = Duration::from_secs(asked.minutes * 60);
     let paths: Vec<&str> =
         files.iter().filter(|f| f.part != Part::Test && f.part != Part::Build).map(|f| f.path.as_str()).collect();
-    for tool in mutants::installed(apart, &desk.p.agent.ctx.workspace, &paths, desk).await {
+    let tools = mutants::installed(apart, &desk.p.agent.ctx.workspace, &paths, desk).await;
+    if asked.mutants && tools.is_empty() && !desk.stop.asked() {
+        said.push_str("\n--mutants tried nothing: for the files that changed, none of cargo-mutants, Stryker and mutmut is installed.");
+    }
+    for tool in tools {
         let name = tool.name();
         if !asked.mutants {
             let q = format!(
@@ -454,7 +473,7 @@ async fn tried(
             }
         }
     }
-    Ok(Ended { said, code })
+    Ok((Ended { said, code, ..Ended::default() }, true))
 }
 
 #[cfg(test)]
@@ -575,6 +594,7 @@ mod tests {
         assert_eq!(noticed("--- FAIL: TestAdd (0.00s)\n"), ["TestAdd"]);
         assert_eq!(noticed("FAILED tests/test_a.py::test_add - assert 1 == 2\n"), ["tests/test_a.py::test_add"]);
         assert_eq!(noticed("FAIL: test_add (test_a.T)\n"), ["test_add (test_a.T)"]);
+        assert_eq!(noticed("FAIL: test_add (test_a.T)\n\nFAILED (failures=1)\n"), ["test_add (test_a.T)"]);
         assert_eq!(noticed("something else"), Vec::<String>::new());
     }
 }

@@ -34,6 +34,12 @@ Two small clients that read it are in [`sdk/`](../sdk/README.md), for TypeScript
   goes to the standard error, in words that may change at any time: do not read them with a program.
 - The lines hold what the tools read and what the model said, whole or in part. Treat them as you treat the project.
 
+A prompt that is `/best`, `/upgrade` or `/test-strength` is work of its own, not one answer of the model
+([best.md](best.md), [upgrades.md](upgrades.md), [test-strength.md](test-strength.md)). It says `start`, its answer in one
+`text` and a `step_end` as it ends, and `result`; the tools its tries call have no lines here. In its `result`, `usage` is
+that of all it asked of models, and `steps` and `tool_calls` are null. How it ended is in `exit_reason` as for a run, and
+the exit code is the one its own page names.
+
 ## The lines
 
 ### `start`

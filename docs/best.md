@@ -49,10 +49,12 @@ In the chat the flags stand before the task: `/best --all 3 TASK`.
 
 `code-arena -p "/best 3 TASK"`, and `code-arena best` with no terminal, print the table and put nothing into the folder,
 unless `--take-best` is given. A command that would ask is not run there, as everywhere under `-p`; one a try needs has to
-be allowed by your rules or the mode.
+be allowed by your rules or the mode. `--only-tools`, `--max-cost`, `--max-seconds` and `--output` hold for all the tries
+together. An option for a single run of the model (`--max-turns`, `--goal`, `--keep-going`, `--allow-once`, `--plan`,
+`--resume`, `--continue`) is refused before anything starts. The same goes for `/upgrade` and `/test-strength`.
 
 The exit code is 0 when a try passed (or, with no check, when tries were made), 1 when none did or the one picked could
-not be put into the folder, 4 when a limit in money ended it with none that passed.
+not be put into the folder, 4 when a limit in money or time ended it with none that passed.
 
 Ctrl+C stops the try that is at work and throws all of them away; the folder stays as it was.
 

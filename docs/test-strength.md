@@ -15,6 +15,9 @@ the change that is not a test is taken back, the tests stay as they are now, and
 | The tests do not notice the change | 1 | Everything still passes without it |
 | Cannot tell | 5 | See below |
 
+Exit code 5 is also given when it could not begin at all: no git repository, a `REF` that is not there, a flag it does not
+know what to do with. So 1 always means that the tests were run and did not notice.
+
 *Cannot tell* is said when the check fails with the change in place, when only tests or text for people (`.md` and the
 like) changed, when there is no check that
 is known, and **when the build fails without the change**. The last is common: a test that calls a new function cannot be
@@ -45,7 +48,7 @@ cargo-mutants: 1 fault that no test noticed:
 ```
 
 It is given 10 minutes (`--minutes N`), and says when it did not get through. `--mutants` runs it without the question;
-where nobody can answer it runs only then. `mutmut` 3 cannot be held to changed lines, so it is not run. A fault that
+where nobody can answer it runs only then, and says so when none of the tools is installed. `mutmut` 3 cannot be held to changed lines, so it is not run. A fault that
 survives is a place to look at, not always a missing test: some faults change nothing that anyone could see.
 
 These three were written against the tools' documents from memory, and tested with stand-ins only.

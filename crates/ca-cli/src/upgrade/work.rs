@@ -397,6 +397,7 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
         return Ok(Ended {
             said: format!("{said}\n\nNothing was upgraded, and the folder is as it was."),
             code: code.max(1),
+            used: before.lock().map(|t| t.usage).unwrap_or_default(),
         });
     }
     if !left.is_empty() && code == 0 {
@@ -430,6 +431,7 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
                 place.display()
             ),
             code,
+            used: before.lock().map(|t| t.usage).unwrap_or_default(),
         });
     }
     // The person may have staged or committed something while the question stood.
@@ -463,7 +465,7 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
     };
     let used = before.lock().map(|t| t.usage).unwrap_or_default();
     desk.kept(&format!("{said}\n\n{end}"), &used, began.elapsed());
-    Ok(Ended { said: format!("{said}\n\n{end}"), code })
+    Ok(Ended { said: format!("{said}\n\n{end}"), code, used })
 }
 
 /// The person's branch moved on to `new`, whose files the folder holds now; only where it is still at `head`.

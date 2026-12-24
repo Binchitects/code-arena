@@ -157,7 +157,7 @@ impl Outside {
     }
 
     /// It, cut to its share of the window.
-    fn fitted(&self, window: &Window) -> String {
+    pub fn fitted(&self, window: &Window) -> String {
         let room = (window.size * SHARE / 100) as f64 * window.chars_per_token.clamp(1.0, 4.0);
         let room = (room as usize).max(FEWEST_CHARS);
         let begin = self.0.find(&format!("\n{BEGIN}\n")).map(|at| at + BEGIN.len() + 2);

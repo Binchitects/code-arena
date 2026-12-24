@@ -133,6 +133,7 @@ pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
     let _limited = desk.limit(asked.most)?;
     let crew = desk.crew()?;
     let began = Instant::now();
+    tries::ready(&crew).await?;
     desk.ui.say(&asked.what.takes());
     let ui = desk.ui;
     let round = tries::run(&crew, &asked.what, &desk.stop, &|l| ui.say(&ui.dim(&visible(&l)))).await?;
@@ -158,7 +159,7 @@ pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
     let some: Vec<usize> = round.tries.iter().filter(|t| !t.changed.is_empty()).map(|t| t.number).collect();
     let mut code = i32::from(!passed && round.check.is_ok());
     if round.short.is_some() && !passed {
-        code = LIMIT;
+        code = if crew.gateway.meter.is_spent().is_some() { LIMIT } else { 1 };
     }
     let best = round.tries.first().filter(|t| !t.changed.is_empty() && !matches!(t.check, Check::Failed(_)));
     let pick = if asked.take_best {
@@ -186,7 +187,7 @@ pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
             "\n\nNothing is put into the folder: nobody was asked. --take-best puts the best in when it did not fail the check."
         };
         said.push_str(none);
-        return Ok(Ended { said: said.trim_start().to_string(), code });
+        return Ok(Ended { said: said.trim_start().to_string(), code, used });
     };
     let owner = turn_begins(&mut desk.p.agent, &desk.line);
     let back = round.take(Some(number), &owner, &desk.stop).await;
@@ -215,7 +216,7 @@ pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
     }
     desk.kept(&turn, &used, began.elapsed());
     said.push_str(&format!("\n\n{end}"));
-    Ok(Ended { said: said.trim_start().to_string(), code: if ok { 0 } else { 1 } })
+    Ok(Ended { said: said.trim_start().to_string(), code: if ok { 0 } else { 1 }, used })
 }
 
 #[cfg(test)]

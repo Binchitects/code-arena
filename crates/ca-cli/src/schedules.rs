@@ -1882,7 +1882,10 @@ fn attempt(
         started: now(),
         ended: None,
         outcome: Outcome::Running,
-        session: waited.map(|w| w.session.clone()).or_else(|| cut.and_then(|r| r.session.clone())),
+        // One cut off with nothing in its session begins again from its prompt.
+        session: waited
+            .map(|w| w.session.clone())
+            .or_else(|| cut.and_then(|r| r.session.clone()).filter(|s| !history::is_empty(config, s))),
         log: dir.join(format!("{id}.log")),
         question: None,
         mode: Some(mode),
@@ -3340,6 +3343,45 @@ mod tests {
         assert_eq!((r.outcome, r.cut, r.taken_up.as_deref()), (Outcome::Interrupted, true, Some(cut.id.as_str())));
         assert_eq!(look(c, &s(), now()), None, "a take-up cut off too is not made again");
         assert_eq!(run(c, &exe, "n", When::Resume(cut.id), || panic!("twice")).expect("looked"), None);
+    }
+
+    /// A session with nothing in it is none to go on with: its work was `/best`, say, whose words are no message.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_cut_off_with_nothing_in_its_session_begins_again_from_its_prompt() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+        let c = &home.path().join("config");
+        std::fs::create_dir_all(home.path().join("data")).expect("mkdir");
+        kept(c, folder.path(), 86_400, 7200);
+        let store = ca_session::Store::open(&home.path().join("data/sessions.db")).expect("store");
+        let session = store.create(&folder.path().to_string_lossy(), "m", "yolo").expect("session");
+        let dir = runs_folder(c, "n");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (exe, said) = (folder.path().join("code-arena"), folder.path().join("asked"));
+        std::fs::write(&exe, format!("#!/bin/sh\necho \"$@\" > '{}'\n", said.display())).expect("write");
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let prompt = load(c).expect("load").remove(0).prompt;
+        let asked = |id: &str| {
+            let cut = Run {
+                id: id.into(),
+                session: Some(session.clone()),
+                outcome: Outcome::Interrupted,
+                cut: true,
+                // As its session was last written, or after.
+                ended: Some(now() + 60),
+                folder: Some(folder.path().into()),
+                ..running(GONE, now() - 60, dir.join("a.log"))
+            };
+            record(&dir, &cut).expect("record");
+            run(c, &exe, "n", When::Resume(cut.id), || {}).expect("run").expect("taken up");
+            std::fs::read_to_string(&said).expect("asked")
+        };
+        let first = asked("20261129-080000.000");
+        assert!(first.contains(&format!("-p {prompt} ")) && !first.contains("--resume"), "{first}");
+        store.append(&session, &ca_llm::Message::user("hi"), true).expect("append");
+        let then = asked("20991129-090000.000");
+        assert!(then.contains(&format!("--resume {session}")), "{then}");
     }
 
     /// Cut off before it said its session: what it was given is in no session, only beside its record.

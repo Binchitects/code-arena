@@ -711,7 +711,35 @@ fn cli_opts(c: &Common) -> session::Opts {
 
 /// One of `/best`, `/upgrade` and `/test-strength` as a command of its own.
 fn alone(c: &Common, work: aside::Work, line: String) -> aside::Alone {
-    aside::Alone { opts: cli_opts(c), work, line, unattended: false, json: false }
+    let output = run::OutputFormat::Text;
+    aside::Alone {
+        opts: cli_opts(c),
+        work,
+        line,
+        unattended: false,
+        output,
+        only_tools: None,
+        seconds: None,
+        given: None,
+    }
+}
+
+/// The options of `-p` that `/best`, `/upgrade` and `/test-strength` cannot hold to, when one of them was given: said,
+/// rather than passed over.
+fn not_for_ours(c: &Common, keep_going: bool, name: &str) -> Option<String> {
+    let given = [
+        (keep_going, "--keep-going"),
+        (c.max_turns.is_some(), "--max-turns"),
+        (c.goal.is_some(), "--goal"),
+        (c.allow_once.is_some(), "--allow-once"),
+        (c.resume.is_some(), "--resume"),
+        (c.continue_last, "--continue"),
+        (c.carry_plan, "--plan"),
+    ];
+    let (_, flag) = given.into_iter().find(|(is, _)| *is)?;
+    Some(format!(
+        "{flag} does not go with {name}, which is no single run of the model: nothing was started. --max-cost, --max-seconds and --only-tools hold there."
+    ))
 }
 
 fn resume_of(c: &Common) -> session::Resume {
@@ -836,7 +864,12 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         }
         Some(Command::TestStrength { base, mutants, minutes }) => {
             let work = aside::Work::Strength(test_strength::Asked { base, mutants, minutes });
-            aside::command(&mut app, alone(&cli_common, work, "/test-strength".into())).await
+            let done = aside::command(&mut app, alone(&cli_common, work, "/test-strength".into())).await;
+            // What kept it from beginning tells nothing of the tests either.
+            done.or_else(|e| {
+                eprintln!("{}", format_error(&e));
+                Ok(run::UNFINISHED)
+            })
         }
         Some(Command::Backup { file, with_secrets }) => backup::backup_command(&app, file, with_secrets).map(|()| 0),
         Some(Command::Restore { file }) => backup::restore_command(&app, &file).map(|()| 0),
@@ -1056,18 +1089,29 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Chat { prompt }) => chat(&mut app, &cli_opts(&cli_common), prompt, &cli_common).await,
         None => match cli_common.print.clone() {
             Some(prompt) => {
+                let prompt = run::read_prompt(&prompt)?;
                 // `/best`, `/upgrade` and `/test-strength` ask as they go; here nobody answers, so they do only what
-                // needs no answer.
-                if let Some((name, words)) = aside::is_ours(&prompt, &aside::sources(&app, cli_common.cwd.as_deref())) {
+                // needs no answer. What a schedule was given is no word of theirs.
+                let (theirs, given) = schedules::given::split(prompt.clone());
+                if let Some((name, words)) = aside::is_ours(&theirs, &aside::sources(&app, cli_common.cwd.as_deref())) {
+                    if let Some(why) = not_for_ours(&cli_common, keep_going, name) {
+                        anyhow::bail!(why);
+                    }
                     let mut work = aside::read(name, words).map_err(anyhow::Error::msg)?;
                     if let aside::Work::Best(best::Asked { most, .. })
                     | aside::Work::Upgrade(upgrade::Asked { most, .. }) = &mut work
                     {
                         *most = most.or(cli_common.max_cost);
                     }
-                    let json = !matches!(cli_common.output, Output::Text);
-                    let line = prompt.trim().to_string();
-                    let a = aside::Alone { unattended: true, json, ..alone(&cli_common, work, line) };
+                    let line = theirs.trim().to_string();
+                    let a = aside::Alone {
+                        unattended: true,
+                        output: run_output(cli_common.output),
+                        only_tools: cli_common.only_tools.clone(),
+                        seconds: cli_common.max_seconds,
+                        given,
+                        ..alone(&cli_common, work, line)
+                    };
                     return aside::command(&mut app, a).await;
                 }
                 let output = run_output(cli_common.output);
