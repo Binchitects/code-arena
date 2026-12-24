@@ -2,6 +2,7 @@
 // Providers and Accounts, MCP servers, Permissions), one shown at a time. It opens from the footer's More menu and, in
 // VS Code, from the commands "Code Arena: Open Settings" and the others. It is made only while it is open.
 import { For, Match, Show, Switch, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { setPanel as setView } from "../panel-store";
 import { session } from "../stream";
 import "./panels.css";
 import { FOCUSABLE, menuStep, trapStep } from "./a11y";
@@ -68,6 +69,9 @@ export function MoreButton() {
               </button>
             )}
           </For>
+          <button role="menuitem" onClick={() => { setOpen(false); setView({ id: "backlog" }); }}>
+            <Icon name="book" /> Backlog
+          </button>
         </div>
       </Show>
     </span>

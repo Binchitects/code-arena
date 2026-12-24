@@ -10,7 +10,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [browser.md](browser.md) | The browser the agent opens, drives, reads and measures, and the Browser view |
 | [web-fetch.md](web-fetch.md) | The `web_fetch` tool: what it reads, which addresses it refuses, how it asks |
 | [code-questions.md](code-questions.md) | The `code_nav` and `code_change` tools: definitions, references and problems, renames and quick fixes from the language servers or the code index, and what is told after an edit |
-| [edits.md](edits.md) | How `edit_file` finds the place to change: by the old text, or by line numbers of what was read; what is refused, and the setting |
+| [edits.md](edits.md) | How `edit_file` finds the place to change: by the old text, or by line numbers of what was read; what is refused, and the setting; notebooks cell by cell |
 | [edit-in-place.md](edit-in-place.md) | Ctrl+I in the window: lines of a file changed where they stand, what is sent, when it ends |
 | [agent-debugger.md](agent-debugger.md) | `debug_test`: a helper that answers a question with a debugger. Off by default |
 | [mentions.md](mentions.md) | What an `@` in a message sends (files, pictures, symbols, pages), and pictures without Arena |
@@ -27,7 +27,7 @@ and start. Each page says what it covers and, where it matters, what it has not 
 | [chat-commands.md](chat-commands.md) | `/compact WORDS`, `/review` and the review after a turn, `/resolve` for merge conflicts, exporting a session as Markdown or HTML, `/share`, and rules by path |
 | [catalogue.md](catalogue.md) | Plugins and skills from a git repository or a folder: adding one, reading what an entry holds, installing and updating it |
 | [notices.md](notices.md) | Being told when a run waits for you, ends or fails: a push to your own server, a notice from the terminal's chat |
-| [sessions.md](sessions.md) | All sessions in one list: `code-arena sessions`, All Folders in the window, and how a session is known to work, wait or be interrupted |
+| [sessions.md](sessions.md) | All sessions in one list: `code-arena sessions`, All Folders in the window, and how a session is known to work, wait or be interrupted; `code-arena trace`, a page of where a session's time went |
 | [stats.md](stats.md) | The speed, time and token numbers, the live line, the Metrics view and the exports |
 | [telemetry.md](telemetry.md) | `telemetry.otlp`: numbers about your turns sent to a collector of your own, off until you name one |
 | [costs.md](costs.md) | Your models' prices, what an answer cost, and a limit in money for a run (`--max-cost`) or a goal (`--cost`) |

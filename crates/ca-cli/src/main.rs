@@ -359,6 +359,18 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// How a session's time went, as one HTML page to open: each turn's steps along a line of time, the model's and the
+    /// tools', with what failed or waited for you. The folder's last session when no ID is given. Nothing is sent.
+    Trace {
+        #[arg(value_name = "SESSION")]
+        session: Option<String>,
+        /// The file to write (trace-SESSION.html here when not given).
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// Write over a file that is there already.
+        #[arg(long)]
+        force: bool,
+    },
     /// Prompts Code Arena runs on its own, on a schedule: add NAME (--every 2h [--at 09:00] | --cron "0 9 * * 1-5") [--mode M] PROMPT…, list,
     /// run NAME, stop NAME (its run, whichever process runs it), on NAME, off NAME, logs NAME [RUN] (a run's output),
     /// remove NAME, due (what a timer of the system's calls), install (sets that timer up, starts it and says when it
@@ -921,6 +933,9 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         }
         Some(Command::Backup { file, with_secrets }) => backup::backup_command(&app, file, with_secrets).map(|()| 0),
         Some(Command::Restore { file }) => backup::restore_command(&app, &file).map(|()| 0),
+        Some(Command::Trace { session, out, force }) => {
+            export::trace::command(&app, cli_common.cwd.as_deref(), session, out, force)
+        }
         Some(Command::Export { args }) => export::command(&app, cli_common.cwd.as_deref(), &args),
         Some(Command::Schedule { args }) => {
             let cwd = std::env::current_dir()?;

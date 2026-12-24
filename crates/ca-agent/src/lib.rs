@@ -5,6 +5,7 @@ pub mod apps;
 pub mod ask_person;
 pub mod best;
 pub mod builtin_skills;
+pub mod call_times;
 pub mod changelog;
 pub mod code_mode;
 pub mod commits;

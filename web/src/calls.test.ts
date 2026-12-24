@@ -195,6 +195,7 @@ test("a question to the person reads as what they said, not as how long they too
 test("the open files a call may have written are read again: all of them after a change that names none", () => {
   const open = ["a.rs", "src/b.rs"];
   assert.deepEqual(wroteOf("edit_file", "src/b.rs", true, open), ["src/b.rs"]);
+  assert.deepEqual(wroteOf("notebook_edit", "a.rs", true, open), ["a.rs"]);
   assert.deepEqual(wroteOf("write_file", "new.rs", true, open), []);
   assert.deepEqual(wroteOf("code_change", "go → run", true, open), open);
   assert.deepEqual(wroteOf("code_change", "go → run", false, open), []);

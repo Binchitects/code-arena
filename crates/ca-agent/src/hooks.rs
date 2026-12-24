@@ -51,7 +51,7 @@ fn common_name(tool: &str) -> Option<&'static str> {
         "run_shell" | ca_tools::profile::NAME | crate::debugger::NAME | ca_tools::flaky::NAME => "Bash",
         "read_file" => "Read",
         "write_file" => "Write",
-        "edit_file" => "Edit",
+        "edit_file" | ca_tools::notebook::NAME => "Edit",
         "glob" => "Glob",
         "grep" => "Grep",
         "list_dir" => "LS",

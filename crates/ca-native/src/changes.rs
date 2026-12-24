@@ -535,7 +535,9 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 refresh(ui, send);
             }
         }
-        Some("tool_end") if matches!(m["name"].as_str(), Some("write_file" | "edit_file" | "code_change")) => {
+        Some("tool_end")
+            if matches!(m["name"].as_str(), Some("write_file" | "edit_file" | "notebook_edit" | "code_change")) =>
+        {
             refresh(ui, send)
         }
         // A start, or another session: the changes are its own, and an answer a session before owed never comes.

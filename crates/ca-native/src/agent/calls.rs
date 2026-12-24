@@ -110,7 +110,7 @@ pub fn status(t: &Tool, state: State, secs: u64) -> String {
 pub fn icon_of(name: &str) -> &'static str {
     match name {
         "read_file" => "file",
-        "edit_file" => "edit",
+        "edit_file" | "notebook_edit" => "edit",
         "write_file" => "new-file",
         "grep" => "search",
         "glob" => "search-fuzzy",
@@ -323,7 +323,7 @@ fn verbs(name: &str) -> Option<[&'static str; 3]> {
         "run_shell" | "run_steps" => ["Ran", "Running", "Run"],
         "profile" => ["Profiled", "Profiling", "Profile"],
         "read_file" => ["Read", "Reading", "Read"],
-        "edit_file" => ["Edited", "Editing", "Edit"],
+        "edit_file" | "notebook_edit" => ["Edited", "Editing", "Edit"],
         "write_file" => ["Wrote", "Writing", "Write"],
         "grep" | "glob" | "code_search" | "search_sessions" | "session_search" => ["Searched", "Searching", "Search"],
         "list_dir" => ["Listed", "Listing", "List"],
@@ -341,6 +341,7 @@ pub fn title(name: &str) -> String {
         "profile" => "Profile",
         "read_file" => "Read",
         "edit_file" => "Edit",
+        "notebook_edit" => "Edit notebook",
         "write_file" => "Write",
         "grep" | "code_search" => "Search",
         "glob" => "Find files",
@@ -429,7 +430,7 @@ fn kind(name: &str) -> usize {
         "read_file" => 0,
         "grep" | "glob" | "list_dir" | "code_search" | "search_sessions" | "session_search" => 1,
         "run_shell" | "run_steps" | "profile" => 2,
-        "edit_file" | "write_file" => 3,
+        "edit_file" | "write_file" | "notebook_edit" => 3,
         _ => 4,
     }
 }
@@ -597,7 +598,7 @@ pub struct Chip {
 
 impl Chip {
     pub fn of(t: &Tool) -> Option<Chip> {
-        if !matches!(t.name.as_str(), "read_file" | "edit_file" | "write_file") {
+        if !matches!(t.name.as_str(), "read_file" | "edit_file" | "write_file" | "notebook_edit") {
             return None;
         }
         let path = t.arguments["path"].as_str().map(str::to_string).unwrap_or_else(|| t.subject.clone());
@@ -607,6 +608,8 @@ impl Chip {
         let n = |k: &str| t.arguments[k].as_u64().map(|n| n as usize);
         let (first, last) = match t.name.as_str() {
             "read_file" if t.arguments["outline"] == true => (0, 0),
+            // Its offset and limit count cells.
+            "read_file" if crate::notebook::is_notebook(&path) => (0, 0),
             // The end of a file, or the lines about one: once read, the lines its result shows (failed, none).
             "read_file" if n("tail").is_some() || n("around").is_some() => match shown_span(&t.text) {
                 Some(span) if t.ok => span,

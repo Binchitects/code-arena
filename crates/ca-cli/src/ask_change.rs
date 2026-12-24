@@ -11,12 +11,10 @@ use ca_tools::text::holds_secrets;
 use ca_workspace::Workspace;
 use serde_json::{Value, json};
 
-use crate::ide_diffs::{DEADLINE, Listing, listed_diff};
+use crate::ide_diffs::{DEADLINE, Listing, MOST_LINE, listed_diff};
 
 /// A file bigger than this is not compared.
 const MOST_BYTES: u64 = 2 * 1024 * 1024;
-/// The most characters of one line that are shown; past them it says how many more there are.
-const LONGEST: usize = 2_000;
 /// The most changed lines a question lists, over all its edits.
 const MOST_CHANGED: usize = 200;
 
@@ -108,6 +106,11 @@ pub fn changes<'a>(q: &Question<'a>, ws: Option<&Workspace>) -> Option<Vec<Chang
                 None => one(a).map(|c| vec![c]),
             }
         }
+        // The cell's text before and after, as the tool put them beside what it was given.
+        ca_tools::notebook::NAME => {
+            let (old, new) = (a["old_string"].as_str()?, a["new_string"].as_str()?);
+            Some(vec![Change { at: None, old: Some(old.into()), new, apart: None, everywhere: false }])
+        }
         _ => None,
     }
 }
@@ -153,9 +156,10 @@ pub fn told(q: &Question<'_>, ws: Option<&Workspace>) -> Option<Value> {
             _ if q.tool == "write_file" && c.apart != Some(Apart::Appended) => (Some(0), Some(0)),
             _ => (None, None),
         };
-        let created = c.apart.is_none() && c.at.is_none() && c.old.as_deref().is_none_or(str::is_empty);
+        let created = q.tool != ca_tools::notebook::NAME
+            && c.apart.is_none() && c.at.is_none() && c.old.as_deref().is_none_or(str::is_empty);
         let old = if q.tool == "write_file" { c.old.as_deref().or(c.apart.map(|_| "")) } else { c.old.as_deref() };
-        let how = Listing { most: left, until, numbers, longest: LONGEST };
+        let how = Listing { most: left, until, numbers, longest: MOST_LINE };
         let mut v = listed_diff(q.subject, old, c.new, how);
         let listed = v["lines"].as_array().map_or(0, |l| l.iter().filter(|l| l[0] == "+" || l[0] == "-").count());
         left -= listed.min(left);
@@ -279,6 +283,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_notebooks_cell_is_shown_as_its_text_before_and_after_and_a_new_cell_is_no_new_file() {
+        let args = json!({"path": "n.ipynb", "action": "replace", "cell": "2", "source": "x = 2\ny = 1",
+                          "old_string": "x = 1\ny = 1", "new_string": "x = 2\ny = 1"});
+        let v = told(&about(ca_tools::notebook::NAME, &args), None).expect("a change");
+        assert_eq!(lines(&v[0]), [row("-", 0, 0, "x = 1"), row("+", 0, 0, "x = 2"), row(" ", 0, 0, "y = 1")]);
+        let args = json!({"path": "n.ipynb", "action": "insert", "source": "z", "old_string": "", "new_string": "z"});
+        let v = told(&about(ca_tools::notebook::NAME, &args), None).expect("a change");
+        assert_eq!((v[0]["created"].as_bool(), lines(&v[0])), (Some(false), vec![row("+", 0, 0, "z")]));
+    }
+
+    #[test]
     fn a_file_written_whole_is_compared_unless_it_may_hold_secrets_is_added_to_or_cannot_be_read() {
         let (d, ws) = folder();
         std::fs::write(d.path().join("a.txt"), "one\ntwo\n").expect("write");
@@ -317,7 +332,7 @@ pub(crate) mod tests {
             (v[0]["more"].as_u64(), v[1]["more"].as_u64(), v[1]["added"].as_u64()),
             (Some(0), Some(102), Some(150))
         );
-        let args = json!({"path": "a", "old_string": "", "new_string": "z".repeat(LONGEST + 7)});
+        let args = json!({"path": "a", "old_string": "", "new_string": "z".repeat(MOST_LINE + 7)});
         let v = told(&about("edit_file", &args), None).expect("a change");
         assert!(lines(&v[0])[0].3.ends_with(" … 7 more characters"));
     }

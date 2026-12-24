@@ -81,7 +81,7 @@ impl Change {
 
 /// The arguments of an edit that its changes show in their stead.
 const IN_CHANGE: &[&str] =
-    &["edits", "old_string", "new_string", "content", "tag", "read_tag", "first", "at", "numbered"];
+    &["edits", "old_string", "new_string", "content", "source", "tag", "read_tag", "first", "at", "numbered"];
 
 /// A question as the driver put it.
 #[derive(Debug, Clone, PartialEq, Default)]

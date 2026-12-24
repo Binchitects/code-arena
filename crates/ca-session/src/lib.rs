@@ -305,6 +305,32 @@ fn writing<T>(db: &Connection, mut f: impl FnMut(&Connection) -> Result<T>) -> R
     })
 }
 
+/// Merges these fields into the details of the message at `seq` ([`Store::merge_details`]).
+fn merge_in(tx: &Connection, id: &str, seq: i64, fields: &serde_json::Map<String, serde_json::Value>) -> Result<()> {
+    let was: Option<Option<String>> = tx
+        .query_row("SELECT details FROM messages WHERE session = ?1 AND seq = ?2", params![id, seq], |r| r.get(0))
+        .optional()?;
+    let Some(was) = was else { return Ok(()) };
+    let mut all = was
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let used = all.get("usage").cloned();
+    for (k, v) in fields {
+        if v.is_null() {
+            all.remove(k);
+        } else {
+            all.insert(k.clone(), v.clone());
+        }
+    }
+    let text = (!all.is_empty()).then(|| serde_json::Value::Object(all).to_string());
+    tx.execute("UPDATE messages SET details = ?3 WHERE session = ?1 AND seq = ?2", params![id, seq, text])?;
+    if let Some(usage) = fields.get("usage").filter(|u| u.is_object()) {
+        across::used(tx, id, used.as_ref(), usage)?;
+    }
+    Ok(())
+}
+
 /// The columns of `ADDED` the store lacks.
 fn missing(db: &Connection) -> Result<Vec<&'static (&'static str, &'static str, &'static str)>> {
     let mut out = Vec::new();
@@ -816,32 +842,16 @@ impl Store {
     /// Merges these fields into what the faces show with a message (`details`): each named field takes the place of
     /// one of the same name, a null one is taken away. A message that is not there is left alone.
     pub fn merge_details(&self, id: &str, seq: i64, fields: &serde_json::Map<String, serde_json::Value>) -> Result<()> {
-        self.write(|tx| {
-            let was: Option<Option<String>> = tx
-                .query_row("SELECT details FROM messages WHERE session = ?1 AND seq = ?2", params![id, seq], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            let Some(was) = was else { return Ok(()) };
-            let mut all = was
-                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                .and_then(|v| v.as_object().cloned())
-                .unwrap_or_default();
-            let used = all.get("usage").cloned();
-            for (k, v) in fields {
-                if v.is_null() {
-                    all.remove(k);
-                } else {
-                    all.insert(k.clone(), v.clone());
-                }
-            }
-            let text = (!all.is_empty()).then(|| serde_json::Value::Object(all).to_string());
-            tx.execute("UPDATE messages SET details = ?3 WHERE session = ?1 AND seq = ?2", params![id, seq, text])?;
-            if let Some(usage) = fields.get("usage").filter(|u| u.is_object()) {
-                across::used(tx, id, used.as_ref(), usage)?;
-            }
-            Ok(())
-        })
+        self.write(|tx| merge_in(tx, id, seq, fields))
+    }
+
+    /// [`Self::merge_details`] for many messages in one write: each write waits for the disk, and the calls of a long
+    /// turn are hundreds.
+    pub fn merge_details_of(&self, id: &str, all: &[(i64, serde_json::Map<String, serde_json::Value>)]) -> Result<()> {
+        if all.is_empty() {
+            return Ok(());
+        }
+        self.write(|tx| all.iter().try_for_each(|(seq, fields)| merge_in(tx, id, *seq, fields)))
     }
 
     /// What the faces show with the messages from `from` on, by their places: only those that have any.
@@ -858,6 +868,13 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    /// When each message from `from` on was written, by its place, in milliseconds since the epoch.
+    pub fn times(&self, id: &str, from: i64) -> Result<std::collections::HashMap<i64, i64>> {
+        let mut q = self.db.prepare("SELECT seq, at FROM messages WHERE session = ?1 AND seq >= ?2")?;
+        let rows = q.query_map(params![id, from], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn set_model(&self, id: &str, model: &str, mode: &str) -> Result<()> {
@@ -2062,15 +2079,18 @@ mod tests {
                     let mut failed = Vec::new();
                     for n in 0..EACH {
                         let text = format!("{who} {n}");
+                        let began = std::time::Instant::now();
                         if let Err(e) = s.append(id, &Message::user(&text), false) {
                             failed.push(format!("append: {e}"));
                         }
                         if let Err(e) = s.keep_result(id, &text) {
                             failed.push(format!("keep_result: {e}"));
                         }
-                        // The one that waits only looks now and then: with no pause at all between two writes it may
-                        // find the store held each time, for longer than a write waits where the disk is slow.
-                        std::thread::sleep(std::time::Duration::from_millis(3));
+                        // The one that waits only looks now and then: with next to no pause between two writes it may
+                        // find the store held each time, for longer than a write waits. So the pause is as long as
+                        // the writes took, which on a slow or busy disk is long.
+                        let ms = std::time::Duration::from_millis;
+                        std::thread::sleep(began.elapsed().clamp(ms(3), ms(100)));
                     }
                     failed
                 })
@@ -2593,6 +2613,27 @@ mod tests {
         s.append("s1", &Message::user("still here"), true).expect("append");
         assert_eq!(s.summary("s1").expect("kept").messages, 1);
         assert_eq!(s.unsent("s1", 5).expect("unsent").len(), 1);
+    }
+
+    #[test]
+    fn the_details_of_many_messages_are_kept_in_one_write() {
+        let dir = tempfile::tempdir().expect("temp");
+        let file = dir.path().join("sessions.db");
+        let s = Store::open(&file).expect("store");
+        let id = s.create("/f", "m", "ask").expect("session");
+        let first = s.append(&id, &Message::user("go"), true).expect("asked");
+        for n in 0..200 {
+            s.append(&id, &Message::tool(format!("c{n}"), "ok"), false).expect("result");
+        }
+        s.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).expect("checkpoint");
+        let fields = serde_json::json!({"began": 1, "ms": 2}).as_object().cloned().expect("fields");
+        // One of them is of no message: it is left alone.
+        let all: Vec<_> = (1..=201).map(|n| (first + n, fields.clone())).collect();
+        s.merge_details_of(&id, &all).expect("kept");
+        assert_eq!(s.details(&id, 0).expect("details").len(), 200);
+        // Each write puts what it touched in the log and waits for the disk: 200 of them would be 200 pages or more.
+        let log = std::fs::metadata(dir.path().join("sessions.db-wal")).expect("log").len();
+        assert!(log < 100 * 4096, "{log} bytes");
     }
 
     #[test]

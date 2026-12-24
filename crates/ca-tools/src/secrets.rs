@@ -261,6 +261,11 @@ pub fn edit_refused(tool: &str, args: &Value, ctx: &crate::Context) -> Option<St
                 marker_refused(&new, &said(e, "old_string"))
             })
         }
+        // A cell is replaced whole: with the line left out, the secret would be gone from the file.
+        crate::notebook::NAME => {
+            marker_refused(&crate::notebook::source_of(args), &said(args, "old_string"))?;
+            Some("Not done: the source holds a mark that stands where Code Arena hid a secret from you. Written, it would take the secret's place. To keep the secret, change the cell's other lines with edit_file, one part at a time, or have the code read the value from its file or variable.".into())
+        }
         "write_file" => {
             let new = said(args, "content");
             marker_refused(&new, "")?;

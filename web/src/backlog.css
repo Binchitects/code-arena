@@ -1,0 +1,17 @@
+/* The backlog's board (backlog-view.tsx): three columns, one under the other where there is no room. The page's own
+   variables only, which follow the theme and, in VS Code, the editor. */
+
+.bl-board { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-top: 8px; align-items: start; }
+.bl-column { border: 1px solid var(--line); border-radius: 4px; padding: 0 6px 6px; min-width: 0; min-height: 60px; }
+.bl-column.over { border-color: var(--accent); background: var(--selection); }
+.view-panel ul.plain > li.bl-card { border: 1px solid var(--line); border-radius: 4px; background: var(--input); padding: 4px 6px; margin-bottom: 6px; }
+/* What is only for a screen reader is placed within the panel. */
+.bl-root { position: relative; }
+/* Its label for a screen reader is placed within it: else it makes the whole page scroll. */
+.view-panel ul.plain > li.bl-card { position: relative; }
+.bl-card[draggable="true"] { cursor: grab; }
+.bl-subject { display: block; width: 100%; padding: 2px 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.bl-facts { margin: 2px 0; font-size: 12px; overflow-wrap: anywhere; }
+.bl-card select, .bl-pick select { font-size: 12px; max-width: 100%; }
+.bl-details { margin-top: 6px; }
+.bl-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; }

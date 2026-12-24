@@ -2729,6 +2729,18 @@ mod second;
 mod tests {
     use super::*;
 
+    /// A program of a test's own. A process of its own writes it: one this program had open could be held by a process
+    /// another test is starting, and running it then fails with "Text file busy".
+    #[cfg(unix)]
+    fn program(path: &Path, text: &str) {
+        let ok = std::process::Command::new("sh")
+            .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", text])
+            .arg(path)
+            .status()
+            .expect("sh");
+        assert!(ok.success());
+    }
+
     fn s(every: u64, at: Option<&str>, added: i64) -> Schedule {
         Schedule {
             name: "n".into(),
@@ -3173,17 +3185,14 @@ mod tests {
     /// A `code-arena` that says its session `s1` goes on, and ends.
     #[cfg(unix)]
     fn says_its_session(at: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         let exe = at.join("code-arena");
-        std::fs::write(&exe, "#!/bin/sh\necho '{\"type\": \"start\", \"session\": \"s1\"}'\n").expect("write");
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        program(&exe, "#!/bin/sh\necho '{\"type\": \"start\", \"session\": \"s1\"}'\n");
         exe
     }
 
     #[cfg(unix)]
     #[test]
     fn a_run_cut_off_is_taken_up_once_as_its_session_and_not_one_the_person_stopped() {
-        use std::os::unix::fs::PermissionsExt as _;
         let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
         let c = config.path();
         // Added two hours ago, run once a day: the next of its own times is far off.
@@ -3213,8 +3222,7 @@ mod tests {
         let exe = folder.path().join("code-arena");
         let said = folder.path().join("asked");
         let script = format!("#!/bin/sh\necho \"$@\" > '{}'\nkill -9 $$\n", said.display());
-        std::fs::write(&exe, script).expect("write");
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        program(&exe, &script);
         let r = run(c, &exe, "n", When::Resume(cut.id.clone()), || {}).expect("run").expect("taken up");
         let asked = std::fs::read_to_string(&said).expect("asked");
         assert!(asked.contains("--resume s1") && asked.contains("--mode plan"), "{asked}");
@@ -3266,15 +3274,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_run_cut_off_before_its_session_is_taken_up_with_what_it_was_given() {
-        use std::os::unix::fs::PermissionsExt as _;
         let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
         let c = config.path();
         kept(c, folder.path(), 86_400, 7200);
         let (exe, said) = (folder.path().join("code-arena"), folder.path().join("asked"));
         let acts = |then: &str| {
             let script = format!("#!/bin/sh\n{{ echo \"$@\"; cat; }} > '{}'\n{then}\n", said.display());
-            std::fs::write(&exe, script).expect("write");
-            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("mode");
+            program(&exe, &script);
         };
         acts("kill -9 $$");
         let alert = folder.path().join("alert.txt");
@@ -3936,8 +3942,7 @@ mod tests {
         {
             let (config, dir) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("dir"));
             let script = dir.path().join("fake");
-            std::fs::write(&script, "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n").expect("script");
-            std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+            program(&script, "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n");
             let x = Schedule { ext: ext(|e| e.timeout = 1), folder: dir.path().into(), ..s(3600, None, 1000) };
             let runs = runs_folder(config.path(), "n");
             std::fs::create_dir_all(&runs).expect("runs");
@@ -3949,7 +3954,7 @@ mod tests {
             let log = std::fs::read_to_string(&r.log).expect("log");
             assert!(log.contains("time limit of 1s"), "{log}");
             // Within the limit, and none.
-            std::fs::write(&script, "#!/bin/sh\nexit 0\n").expect("script");
+            program(&script, "#!/bin/sh\nexit 0\n");
             for secs in [0, 30] {
                 let x = Schedule { ext: ext(|e| e.timeout = secs), ..x.clone() };
                 let outcome = started(&script, &x, "p", &runs, &mut r, None, |_| {}).expect("started");
@@ -3963,12 +3968,10 @@ mod tests {
     fn a_run_is_given_its_tool_list_whole_and_a_run_that_waits_keeps_the_list_it_began_with() {
         let (config, dir) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("dir"));
         let (script, record) = (dir.path().join("fake"), dir.path().join("args"));
-        std::fs::write(
+        program(
             &script,
-            format!("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\n", record.display()),
-        )
-        .expect("script");
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+            &format!("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\n", record.display()),
+        );
         let x = Schedule {
             ext: ext(|e| e.tools = vec!["read_file".into(), "mcp__docs__*".into()]),
             folder: dir.path().into(),

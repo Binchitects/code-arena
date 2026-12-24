@@ -1867,11 +1867,37 @@ pub(crate) fn open_turn(store: &Store, session: &str) -> Option<i64> {
     (details["ended"] == OPEN).then_some(request)
 }
 
+/// How the last turn's calls went, kept with each one's result (`details`: `began`, `ms` and, where there is any,
+/// `asked_ms`, with `status` for one that did not end well): what `code-arena trace` draws. Numbers, and a word.
+fn keep_call_times(store: &Store, session: &str) {
+    let went = ca_agent::call_times::take(session);
+    if went.is_empty() {
+        return;
+    }
+    let Ok(page) = store.page(session, 1, None) else { return };
+    let mut kept = Vec::new();
+    for m in &page.messages {
+        let Some(w) = m.message.tool_call_id.as_ref().and_then(|id| went.get(id)) else { continue };
+        let mut fields = serde_json::Map::new();
+        fields.insert("began".into(), json!(w.began));
+        fields.insert("ms".into(), json!(w.ms));
+        if w.asked_ms > 0 {
+            fields.insert("asked_ms".into(), json!(w.asked_ms));
+        }
+        if let Some(s) = w.status {
+            fields.insert("status".into(), json!(s));
+        }
+        kept.push((m.seq, fields));
+    }
+    let _ = store.merge_details_of(session, &kept);
+}
+
 /// Keeps how the session's last turn ended beside its request, when that turn is open: one that already ended (a
 /// hook blocked the next request before it was kept) or that never was (taken in from Arena) is left as it is.
 /// The request's place when it was open (none: this turn kept no request).
 pub fn end_turn(store: &Store, session: &str, ended: Ended<'_>) -> Option<i64> {
     ca_session::live::working(session, false);
+    keep_call_times(store, session);
     let request = open_turn(store, session)?;
     let mut fields = serde_json::Map::new();
     let (word, error) = match ended {
@@ -2802,6 +2828,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // And what is wanted now and then of checks: a test run many times, the files as at the last passing check.
     agent.deferred.push(Arc::new(ca_tools::flaky::FlakyTest { data: Some(app.paths.data.clone()) }));
     agent.deferred.push(Arc::new(ca_tools::checkpoints::RestorePassing));
+    // Listed too: a notebook's cells changed one at a time (what read_file shows of one names the tool).
+    agent.deferred.push(Arc::new(ca_tools::notebook::NotebookEdit));
     agent.ctx.verify = crate::tests_cli::verify_command(app, agent.ctx.workspace.root());
     agent.deferred.push(Arc::new(ca_tools::code_change::CodeChange::default()));
     crate::agent_servers::attach(app, &mut agent.ctx);
@@ -3050,6 +3078,7 @@ fn own_tool_names(app: &App, root: &std::path::Path, memory: &Arc<ca_memory::Mem
         "flaky_test",
         "restore_passing",
         ca_tools::code_change::NAME,
+        ca_tools::notebook::NAME,
         ca_tools::profile::NAME,
     ];
     // Kept for its own only where it is offered: a server of that name is skipped otherwise.
@@ -4091,6 +4120,30 @@ mod tests {
                 .insert_header("content-type", "text/event-stream")
                 .set_body_string(format!("data: {ev}\n\ndata: [DONE]\n\n"))
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_turns_end_keeps_when_each_call_ran_and_how_long_with_its_result() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(CallsC1Again(Default::default()))
+            .mount(&server)
+            .await;
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/f", "m", "ask").expect("session");
+        let dir = tempfile::tempdir().expect("temp");
+        let window = ca_agent::Window::new(Some(100_000), Some(200), Some(80), 25);
+        let mut agent = kept_agent(&server.uri(), &store, &id, dir.path(), window);
+        agent.gateway.session = Some(id.clone());
+        // The file is not there: the call fails.
+        agent.turn("what do the notes say?", &mut Quiet).await.expect("turn");
+        let s = store.lock().expect("lock");
+        end_turn(&s, &id, Ended::Ok);
+        let kept = s.details(&id, 0).expect("details").into_values().find(|d| !d["ms"].is_null()).expect("a call's");
+        assert_eq!(kept["status"], "failed", "{kept}");
+        assert!(kept["began"].as_i64().is_some_and(|at| at > 1_600_000_000_000), "{kept}");
+        assert!(crate::export::trace::page(&s, &id).expect("page").contains("<strong>failed</strong>"));
     }
 
     // A 3,000-token window: the Windows prompt (shell notes, longer paths) leaves it no room to compact in.

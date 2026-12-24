@@ -146,6 +146,58 @@ async fn export_finds_the_session_a_run_left_in_the_same_folder_and_by_its_id() 
     }
 }
 
+/// Answers with one call after another, then with words.
+struct Calls(Vec<(&'static str, Value)>, std::sync::atomic::AtomicUsize);
+
+impl Respond for Calls {
+    fn respond(&self, _: &Request) -> ResponseTemplate {
+        let n = self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let ev = match self.0.get(n) {
+            Some((name, args)) => json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1",
+                "function": {"name": name, "arguments": args.to_string()}}]}, "finish_reason": "tool_calls"}]}),
+            None => json!({"choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}),
+        };
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {ev}\n\ndata: [DONE]\n\n"))
+    }
+}
+
+/// A notebook's cell changed by a run, and the page of where that run's time went.
+#[tokio::test]
+async fn a_run_changes_a_notebooks_cell_and_its_trace_has_the_calls_own_times() {
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let cell = r#"{"cell_type":"code","execution_count":3,"id":"aa","metadata":{},"outputs":[],"source":["x = 1"]}"#;
+    let book = format!(r#"{{"cells":[{cell}],"metadata":{{"n":NaN}},"nbformat":4,"nbformat_minor":5}}"#);
+    std::fs::write(folder.path().join("a.ipynb"), &book).expect("notebook");
+    let g = MockServer::start().await;
+    let calls = vec![
+        ("read_file", json!({"path": "a.ipynb"})),
+        ("notebook_edit", json!({"path": "a.ipynb", "action": "replace", "cell": "aa", "source": "x = 2"})),
+        ("read_file", json!({"path": "none.txt"})),
+    ];
+    Mock::given(path("/v1/chat/completions")).respond_with(Calls(calls, Default::default())).mount(&g).await;
+    run(home.path(), folder.path(), &g, &["--mode", "yolo"], &[]);
+    let now = std::fs::read_to_string(folder.path().join("a.ipynb")).expect("read");
+    assert_eq!(now, book.replace("x = 1", "x = 2").replace("\"execution_count\":3", "\"execution_count\":null"));
+
+    let page = folder.path().join("t.html");
+    let trace = |more: &[&str]| {
+        let mut c = code_arena(home.path());
+        c.arg("-C").arg(folder.path()).arg("trace").arg("--out").arg(&page).args(more);
+        signed_in(&mut c, &g.uri());
+        c.output().expect("runs")
+    };
+    let out = trace(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let t = std::fs::read_to_string(&page).expect("the page");
+    assert!(t.contains("<b>notebook_edit</b> a.ipynb"), "{t}");
+    assert!(!t.contains("\"took\">about ") && !t.contains("\"About\""), "each call's own time was kept: {t}");
+    assert_eq!(t.matches("<strong>failed</strong>").count(), 1, "{t}");
+    assert_ne!(trace(&[]).status.code(), Some(0), "a file that is there is left");
+    assert_eq!(trace(&["--force"]).status.code(), Some(0));
+}
+
 /// The first request's whole body, for a run whose person keeps one memory line on this machine.
 async fn first_request_with_a_memory_line(extra: &[&str]) -> String {
     let (g, seen) = gateway().await;

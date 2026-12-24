@@ -47,6 +47,8 @@ const NAME_CHARS: usize = 64;
 /// What the listing a call returns holds at most, in characters, whatever the window.
 const MOST_CHARS: usize = 8_000;
 const LEAST_CHARS: usize = 1_500;
+/// The most lists of a project that are named.
+pub const MOST_LISTS: usize = 50;
 
 /// The time as seconds since 1970, which the rules are given.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -678,6 +680,41 @@ impl Handle {
     pub fn store(&self, workspace_root: &Path) -> Store {
         let b = self.bound();
         Store::new(b.root.as_deref().unwrap_or(workspace_root), b.list.as_deref().unwrap_or("main"), b.clock, b.pause)
+    }
+
+    /// The store of another list of the same project, by its name.
+    pub fn store_of(&self, workspace_root: &Path, list: &str) -> Store {
+        Store { list: clean_name(list), ..self.store(workspace_root) }
+    }
+
+    /// Whether the project has a list of this name: the session's own, or one kept in a file.
+    pub fn has_list(&self, workspace_root: &Path, list: &str) -> bool {
+        list == self.list() || (clean_name(list) == list && self.store_of(workspace_root, list).path().is_file())
+    }
+
+    /// The names of the project's lists, sorted, [`MOST_LISTS`] at most (those changed last): those kept in a file, and
+    /// the session's own, which may have none yet.
+    pub fn lists(&self, workspace_root: &Path) -> Vec<String> {
+        let own = self.list();
+        let mut found: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(self.store(workspace_root).dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_str()?.strip_suffix(".json")?.to_string();
+                let at = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                Some((at, name))
+            })
+            // Only what a list of ours is named: another file there is not one.
+            .filter(|(_, n)| clean_name(n) == *n && *n != own)
+            .collect();
+        // Each session has a list of its own, so there may be many: by name, a shared one would be the one left out.
+        found.sort_by(|a, b| b.cmp(a));
+        found.truncate(MOST_LISTS - 1);
+        let mut names: Vec<String> = found.into_iter().map(|(_, n)| n).collect();
+        names.push(own);
+        names.sort();
+        names
     }
 
     /// The list as it stands (a week-old completed task not in it), with its name; nothing is written.

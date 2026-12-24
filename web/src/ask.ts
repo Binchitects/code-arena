@@ -122,7 +122,7 @@ export function waits(a: Asked): string | undefined {
 }
 
 /** The arguments of an edit that its changes show in their stead. */
-const IN_CHANGE = ["edits", "old_string", "new_string", "content", "tag", "read_tag", "first", "at", "numbered"];
+const IN_CHANGE = ["edits", "old_string", "new_string", "content", "source", "tag", "read_tag", "first", "at", "numbered"];
 
 /** What the call was asked with that the question does not say already (its subject, how a command waits): an edit's
  * text where its changes are not shown, a command's other options. None when there is none. */

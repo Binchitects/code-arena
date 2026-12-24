@@ -26,6 +26,10 @@ const AROUND: usize = 3;
 /// The most changed lines a diff lists; past them it says how many more there are.
 const MOST_CHANGED: usize = 200;
 
+/// The most characters of a line a diff lists: a notebook's picture, or a file made small, may be one line of a
+/// megabyte.
+pub(crate) const MOST_LINE: usize = 2_000;
+
 /// A file bigger than this is not compared.
 const MOST_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -56,7 +60,7 @@ pub fn fingerprint(text: &str) -> (usize, u64) {
 
 /// The calls that write one file named by their `path`.
 fn is_edit(name: &str) -> bool {
-    matches!(name, "write_file" | "edit_file")
+    matches!(name, "write_file" | "edit_file" | ca_tools::notebook::NAME)
 }
 
 /// The diffs of this run, and the files of the calls that run now as they were before them.
@@ -210,7 +214,7 @@ pub fn add_kept(
 /// the new text, 0 when it is not in that one), and how many changed lines more are not listed.
 pub fn edit_diff(path: &str, before: Option<&str>, after: &str) -> Value {
     let until = Instant::now() + DEADLINE;
-    let how = Listing { most: MOST_CHANGED, until, numbers: (Some(0), Some(0)), longest: usize::MAX };
+    let how = Listing { most: MOST_CHANGED, until, numbers: (Some(0), Some(0)), longest: MOST_LINE };
     listed_diff(path, before, after, how)
 }
 
@@ -341,6 +345,15 @@ mod tests {
         assert_eq!(d["more"], 50);
         assert_eq!(d["added"], 250);
         assert_eq!(d["created"], false);
+    }
+
+    #[test]
+    fn a_line_of_a_megabyte_is_said_by_its_beginning() {
+        let d = edit_diff("n.ipynb", Some(&format!("a\n{}\nb\n", "é".repeat(500_000))), "a\nb\n");
+        assert_eq!((d["added"].as_u64(), d["removed"].as_u64()), (Some(0), Some(1)));
+        let said = format!("{} … {} more characters", "é".repeat(MOST_LINE), 500_000 - MOST_LINE);
+        assert_eq!(d["lines"][1][3].as_str(), Some(said.as_str()));
+        assert!(d.to_string().len() < 10_000);
     }
 
     fn edit(before: &str) -> Edit {

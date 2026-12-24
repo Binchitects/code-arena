@@ -21,6 +21,7 @@ pub mod git;
 pub mod hosts;
 pub mod jobs;
 mod line_edit;
+pub mod notebook;
 pub mod outline;
 pub mod plan;
 pub mod profile;

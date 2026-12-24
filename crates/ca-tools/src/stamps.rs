@@ -5,7 +5,7 @@
 //! shown: what an edit by line number refers to, followed exactly through our own edits ([`Splice`]).
 
 use std::collections::HashMap;
-use std::hash::{BuildHasher, Hasher};
+use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -48,6 +48,14 @@ struct Seen {
 pub struct ReadStamps {
     files: Mutex<HashMap<PathBuf, Seen>>,
     texts: Mutex<Texts>,
+    /// The sources of notebooks' cells the model was shown or wrote, each by its hash, and whether it had it whole.
+    cells: Mutex<HashMap<PathBuf, HashMap<u64, bool>>>,
+}
+
+fn hash(text: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
 }
 
 /// Lines `first..=last` of a text (none of them, `last` before `first`: a place before `first`) that an edit replaced,
@@ -365,9 +373,34 @@ impl ReadStamps {
     /// Nothing read is before the model any more (its context was started afresh): every file counts as not read.
     pub fn clear(&self) {
         self.files().clear();
+        self.cells().clear();
         let mut t = self.texts();
         t.of.clear();
         t.refused.clear();
+    }
+
+    fn cells(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, HashMap<u64, bool>>> {
+        self.cells.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The model was shown, or wrote, cells of a notebook with these sources, each whole or only its beginning.
+    pub fn knows_cells<'a>(&self, path: &Path, sources: impl IntoIterator<Item = (&'a str, bool)>) {
+        let mut cells = self.cells();
+        let of = cells.entry(path.to_path_buf()).or_default();
+        for (source, whole) in sources {
+            *of.entry(hash(source)).or_default() |= whole;
+        }
+    }
+
+    /// What the model knows of a cell of a notebook as it is now, by its source: all of it (it was shown it whole, or
+    /// knows the whole file), a part, or nothing (one changed since it was shown is another cell).
+    pub fn cell_known(&self, path: &Path, source: &str) -> Read {
+        match self.cells().get(path).and_then(|c| c.get(&hash(source))) {
+            Some(true) => Read::Whole,
+            _ if self.status(path) == Read::Whole => Read::Whole,
+            Some(false) => Read::Part,
+            None => Read::No,
+        }
     }
 
     fn texts(&self) -> std::sync::MutexGuard<'_, Texts> {

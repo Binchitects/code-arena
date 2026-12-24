@@ -26,8 +26,7 @@
 //!   `checklist_delete{id}` [Q]: answered under their own names with the keys they carried (and `error` when they
 //!   could not be done), then by `checklists`. A checklist turned on is said to the model, as `/checklist` does.
 //!
-//! - `backlog` [T]: answered by `backlog{list, open, total, tasks:[{id, subject, status, owner, blockedBy}], more}` (the
-//!   open tasks first, in progress first, at most 200), or `backlog{error}`. The backlog is the `backlog` tool's list.
+//! - `backlog{list?}`, `backlog_add`, `backlog_update`, `backlog_remove` [T]: the backlog, `ide_backlog`'s.
 //!
 //! After each plan request, `tasks` (and `status`, for the mode an approval sets) are said again.
 
@@ -49,6 +48,9 @@ impl Area for Here {
         ("plan_left_dismiss", Rule::Turn),
         ("checklists", Rule::Turn),
         ("backlog", Rule::Turn),
+        ("backlog_add", Rule::Turn),
+        ("backlog_update", Rule::Turn),
+        ("backlog_remove", Rule::Turn),
         ("checklist_on", Rule::Queue),
         ("checklist_off", Rule::Queue),
         ("checklist_tick", Rule::Queue),
@@ -70,8 +72,7 @@ impl Area for Here {
             }
             return true;
         }
-        if crate::ide_ext::kind(m) == "backlog" {
-            send(&sh.out, crate::ide_backlog::said(&sh.backlog, sh.workspace.root()));
+        if crate::ide_backlog::answer(sh, m) {
             return true;
         }
         if crate::ide_ext::kind(m) != "checklists" {

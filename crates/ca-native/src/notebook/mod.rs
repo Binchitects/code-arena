@@ -51,7 +51,7 @@ use crate::editor::{breadcrumbs, kinds};
 use crate::highlight::Colours;
 use crate::icons::icon;
 use crate::prose::{self, Doc};
-use crate::state::{Send, Ui};
+use crate::state::{OnDisk, Send, Ui};
 use crate::widgets::tip::tooltip;
 use crate::widgets::{MONO_FONT, Theme, quick, toast};
 use model::{Change, History, Kind, Notebook};
@@ -61,7 +61,7 @@ pub mod model;
 pub mod outputs;
 
 /// The kind of tab a notebook is (`notebook:<path>`).
-const KIND: &str = "notebook";
+pub const KIND: &str = "notebook";
 
 /// Below this size a notebook is read and written on the window's thread (it takes less than a frame); above it,
 /// off it.
@@ -144,6 +144,8 @@ pub struct Book {
     /// When D was pressed last (D D deletes).
     d_at: Cell<Option<Instant>>,
     saving: Cell<bool>,
+    /// Its file was asked for again because it changed on disk: read where it is, its tab not shown for it.
+    rereading: Cell<bool>,
     lang: RefCell<String>,
 }
 
@@ -231,6 +233,7 @@ fn new_book(ui: Ui, path: &str) -> Rc<Book> {
         focus_wanted: Cell::new(None),
         d_at: Cell::new(None),
         saving: Cell::new(false),
+        rereading: Cell::new(false),
         lang: RefCell::new("python".into()),
     });
     ui.state::<Books>().open.update(|o| {
@@ -369,21 +372,27 @@ fn dirty(ui: Ui, book: &Book) {
 
 /// A notebook's text read into its cells. One that is not a notebook (not nbformat 4) is opened as text instead.
 fn read(ui: Ui, send: &Send, book: Rc<Book>, text: String, modified: Option<u64>) {
-    book.modified.set(modified);
     book.size.set(text.len());
     if text.len() < SMALL {
         let parsed = model::parse(&text);
-        took(ui, send, &book, parsed);
+        took(ui, send, &book, modified, parsed);
         return;
     }
     let send = send.clone();
     let done = floem::ext_event::create_ext_action(ui.scope, move |parsed: Result<Notebook, String>| {
-        took(ui, &send, &book, parsed);
+        took(ui, &send, &book, modified, parsed);
     });
     std::thread::spawn(move || done(model::parse(&text)));
 }
 
-fn took(ui: Ui, send: &Send, book: &Rc<Book>, parsed: Result<Notebook, String>) {
+fn took(ui: Ui, send: &Send, book: &Rc<Book>, modified: Option<u64>, parsed: Result<Notebook, String>) {
+    // A big one takes a while to read: what was changed in it meanwhile is not taken away.
+    let tab = tab_of(&book.path);
+    if book.load.get_untracked() == Load::Ready && ui.tab(&tab).is_some_and(|t| t.dirty.get_untracked()) {
+        changed_on_disk(ui, &tab, OnDisk::Changed);
+        return;
+    }
+    book.modified.set(modified);
     match parsed {
         Ok(nb) => {
             *book.lang.borrow_mut() = nb.language();
@@ -404,6 +413,12 @@ fn took(ui: Ui, send: &Send, book: &Rc<Book>, parsed: Result<Notebook, String>) 
             open_as_text_now(ui, send, &path);
         }
     }
+}
+
+fn changed_on_disk(ui: Ui, tab: &str, how: OnDisk) {
+    ui.on_disk.update(|d| {
+        d.insert(tab.to_string(), how);
+    });
 }
 
 fn forget(ui: Ui, path: &str) {
@@ -463,6 +478,31 @@ fn name_of(path: &str) -> &str {
 
 /// Save: the notebook written as Jupyter writes it. A big one is written off the window's thread.
 fn save(ui: Ui, send: &Send, path: &str) {
+    write(ui, send, path, false);
+}
+
+/// Overwrite, in the notice that a notebook changed on disk: it is saved over what is there.
+pub fn overwrite(ui: Ui, send: &Send, tab: &str) {
+    if let Some((_, path)) = kinds::split(tab) {
+        write(ui, send, path, true);
+    }
+}
+
+/// Revert, in that notice: what is on disk is taken, the notebook's own changes let go of.
+pub fn take_disk(ui: Ui, send: &Send, tab: &str) {
+    let Some((_, path)) = kinds::split(tab) else { return };
+    let (Some(book), Some(t)) = (book(ui, path), ui.tab(tab)) else { return };
+    t.dirty.set(false);
+    reread(send, &book);
+}
+
+fn reread(send: &Send, book: &Book) {
+    if !book.rereading.replace(true) {
+        send(json!({"type": "open", "path": book.path}));
+    }
+}
+
+fn write(ui: Ui, send: &Send, path: &str, force: bool) {
     let Some(book) = book(ui, path) else { return };
     if book.load.get_untracked() != Load::Ready {
         return;
@@ -471,7 +511,13 @@ fn save(ui: Ui, send: &Send, path: &str) {
     book.saving.set(true);
     let modified = book.modified.get();
     let (path, send) = (path.to_string(), send.clone());
-    let out = move |text: String| send(json!({"type": "save", "path": path, "text": text, "modified": modified}));
+    let out = move |text: String| {
+        let mut m = json!({"type": "save", "path": path, "text": text, "modified": modified});
+        if force {
+            m["force"] = json!(true);
+        }
+        send(m)
+    };
     if book.size.get() < SMALL {
         out(model::write(&nb));
         return;
@@ -1650,6 +1696,9 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     match m["type"].as_str().unwrap_or("") {
         // A notebook whose tab waits for its file that could not be read: its tab goes, and the editor says why.
         "file" if is_notebook(path) && !m["error"].is_null() => {
+            if let Some(b) = book(ui, path) {
+                b.rereading.set(false);
+            }
             if book(ui, path).is_some_and(|b| b.load.get_untracked() == Load::Reading) {
                 forget(ui, path);
                 if ui.tab(&tab_of(path)).is_some() {
@@ -1672,6 +1721,19 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             let text = m["text"].as_str().unwrap_or("").to_string();
             let modified = m["modified"].as_u64();
             let id = tab_of(path);
+            // Read again because it changed on disk: taken where it is, unless it was changed here meanwhile.
+            if let Some(b) = book(ui, path).filter(|b| b.rereading.get()) {
+                b.rereading.set(false);
+                match ui.tab(&id) {
+                    Some(t) if t.dirty.get_untracked() => changed_on_disk(ui, &id, OnDisk::Changed),
+                    Some(_) => {
+                        ui.forget_on_disk(&id);
+                        read(ui, send, b, text, modified);
+                    }
+                    None => {}
+                }
+                return true;
+            }
             let b = match book(ui, path) {
                 // Asked again while it has changes of its own: they are kept.
                 Some(_) if ui.tab(&id).is_some_and(|t| t.dirty.get_untracked()) => {
@@ -1686,6 +1748,31 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             // The order of a kept layout's tabs is put right as each file comes (`kinds`).
             kinds::take(ui, m, send);
             true
+        }
+        // One changed on disk (the agent wrote it, or another program) is read again when nothing was changed here;
+        // else the notice above the editor says so, with Revert and Overwrite.
+        "stats" => {
+            for it in m["items"].as_array().into_iter().flatten() {
+                let Some(path) = it["path"].as_str().filter(|p| is_notebook(p)) else { continue };
+                let id = tab_of(path);
+                let (Some(b), Some(tab)) = (book(ui, path), ui.tab(&id)) else { continue };
+                // Its own save is on its way, whose answer says the file's new time; or it is not read yet.
+                if b.saving.get() || b.load.get_untracked() != Load::Ready {
+                    continue;
+                }
+                if it["gone"] == true {
+                    changed_on_disk(ui, &id, OnDisk::Gone);
+                } else if it["modified"].as_u64().is_some_and(|now| b.modified.get().is_some_and(|known| known != now))
+                {
+                    let runs = |l: &Rc<Live>| matches!(l.run.get_untracked(), Run::Queued | Run::Running);
+                    if tab.dirty.get_untracked() || b.cells.with_untracked(|c| c.iter().any(runs)) {
+                        changed_on_disk(ui, &id, OnDisk::Changed);
+                    } else {
+                        reread(send, &b);
+                    }
+                }
+            }
+            false
         }
         "saved" => {
             let books = ui.state::<Books>();
@@ -1711,14 +1798,18 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             match m["error"].as_str() {
                 None => {
                     b.modified.set(m["modified"].as_u64());
+                    ui.forget_on_disk(&tab_of(path));
                     kinds::saved(ui, &tab_of(path));
                 }
                 Some("changed") => {
-                    // Saved again, it is written over what changed.
-                    b.modified.set(m["modified"].as_u64());
+                    // Saving again does not write over what changed: the notice above the editor offers that.
+                    changed_on_disk(ui, &tab_of(path), OnDisk::Changed);
                     toast::warning(
                         ui,
-                        &format!("{} changed on disk since it was read: save again to write over it.", name_of(path)),
+                        &format!(
+                            "{} changed on disk since it was read, so it was not saved: choose Overwrite or Revert above it.",
+                            name_of(path)
+                        ),
                     );
                 }
                 Some(e) => ui.message.set(format!("Could not save {path}: {e}")),
@@ -1792,6 +1883,62 @@ mod tests {
         assert_eq!(b.modified.get(), Some(9));
         // Another's saved is left to the others.
         assert!(!take(ui, &json!({"type": "saved", "path": "a.ipynb", "modified": 10}), &send));
+    }
+
+    #[test]
+    fn a_notebook_changed_on_disk_is_read_again_where_it_is_and_one_changed_here_is_not_lost() {
+        let (ui, send, said) = ui();
+        let b = opened(ui, &send);
+        let tab = ui.tab("notebook:a.ipynb").expect("there");
+        ui.tabs.with_untracked(|t| assert!(t.iter().all(crate::on_disk_too), "its file is watched"));
+        let count = |kind: &str| said.borrow().iter().filter(|m| m["type"] == kind).count();
+        let stats = |at: u64| json!({"type": "stats", "items": [{"path": "a.ipynb", "modified": at}]});
+        // Another tab is in front.
+        take(ui, &json!({"type": "file", "path": "b.ipynb", "text": NB, "modified": 1}), &send);
+        assert_eq!(ui.active.get_untracked().as_deref(), Some("notebook:b.ipynb"));
+        let asked = count("open");
+        take(ui, &stats(7), &send);
+        assert_eq!(count("open"), asked, "as it was read");
+        // Written by the agent: asked for once, and read without its tab being brought to the front.
+        take(ui, &stats(8), &send);
+        take(ui, &stats(8), &send);
+        assert_eq!(count("open"), asked + 1);
+        let theirs =
+            |at: u64| json!({"type": "file", "path": "a.ipynb", "text": NB.replace("# A", "# B"), "modified": at});
+        assert!(take(ui, &theirs(8), &send));
+        assert_eq!(ui.active.get_untracked().as_deref(), Some("notebook:b.ipynb"));
+        assert_eq!(b.cells_now()[1].source, "# B");
+        assert!(!tab.dirty.get_untracked() && b.modified.get() == Some(8));
+        // Changed here: kept, and said.
+        dirty(ui, &b);
+        take(ui, &stats(9), &send);
+        assert_eq!(count("open"), asked + 1);
+        assert_eq!(ui.on_disk.get_untracked().get("notebook:a.ipynb"), Some(&OnDisk::Changed));
+        // A save is refused each time, not only the first.
+        for _ in 0..2 {
+            kinds::save(ui, &send, &tab);
+            let sent = said.borrow().last().cloned().expect("a save");
+            assert_eq!((&sent["modified"], &sent["force"]), (&json!(8), &Value::Null));
+            take(ui, &json!({"type": "saved", "path": "a.ipynb", "error": "changed", "modified": 9}), &send);
+        }
+        overwrite(ui, &send, "notebook:a.ipynb");
+        assert_eq!(said.borrow().last().expect("a save")["force"], true);
+        // While it is on its way, the file's new time is its own.
+        take(ui, &stats(10), &send);
+        take(ui, &json!({"type": "saved", "path": "a.ipynb", "modified": 10}), &send);
+        assert!(ui.on_disk.get_untracked().is_empty() && !tab.dirty.get_untracked());
+        // Revert takes what is on disk.
+        dirty(ui, &b);
+        take(ui, &stats(11), &send);
+        take_disk(ui, &send, "notebook:a.ipynb");
+        assert!(take(ui, &theirs(11), &send));
+        assert!(ui.on_disk.get_untracked().is_empty() && b.modified.get() == Some(11));
+        // Changed here while a big one was read again: kept, and a save does not go over what is on disk unasked.
+        let before = b.cells_now()[1].source.clone();
+        dirty(ui, &b);
+        took(ui, &send, &b, Some(12), model::parse(&NB.replace("# A", "# C")));
+        assert_eq!((b.cells_now()[1].source.clone(), b.modified.get()), (before, Some(11)));
+        assert_eq!(ui.on_disk.get_untracked().get("notebook:a.ipynb"), Some(&OnDisk::Changed));
     }
 
     #[test]

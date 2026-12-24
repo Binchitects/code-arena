@@ -10,7 +10,7 @@ use crate::turn::{Agent, Call, Events};
 /// Why a call that changes something may not run: it holds a marker of ours where it would be written.
 pub(crate) fn refused(tool: &dyn Tool, name: &str, args: &Value, ctx: &Context) -> Option<String> {
     match name {
-        "edit_file" | "write_file" => secrets::edit_refused(name, args, ctx),
+        "edit_file" | "write_file" | ca_tools::notebook::NAME => secrets::edit_refused(name, args, ctx),
         // Any of its text may end in a file: a command's (a virtual machine's too), a program's, a server's that
         // changes something, a memory's or a skill's.
         "vm_run" | "vm_test" | crate::code_mode::RUN_CODE => secrets::marker_in_arguments(args),

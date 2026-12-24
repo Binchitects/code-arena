@@ -525,6 +525,11 @@ fn load_tools_def(listed: &[&Arc<dyn Tool>]) -> ToolDef {
     }
 }
 
+/// The tools that change the one file their `path` names.
+fn writes_a_file(tool: &str) -> bool {
+    matches!(tool, "write_file" | "edit_file" | ca_tools::notebook::NAME)
+}
+
 /// The names a `load_tools` call asks for.
 fn listed_names(arguments: &str) -> Vec<String> {
     mend::parse_args(arguments, &mut vec![])
@@ -646,6 +651,10 @@ impl Agent {
     }
 
     pub async fn turn(&mut self, text: &str, events: &mut dyn Events) -> Result<TurnOutcome, TurnError> {
+        // Its calls' times, kept for the session's own turns (`call_times`): a sub-agent's are its call's.
+        let own = self.recorder.is_some() && self.gateway.agent.is_none();
+        let mut timed = crate::call_times::Timed::new(events, self.gateway.session.clone().filter(|_| own));
+        let events: &mut dyn Events = &mut timed;
         // Taken first: files of a message a hook blocks do not go with the next one.
         let mut attached = std::mem::take(&mut self.attached);
         let persons_part = std::mem::take(&mut self.persons_part);
@@ -2127,8 +2136,7 @@ impl Agent {
                 && b >= last
                 && self.holds_text(j)
                 && !self.history[i + 1..j].iter().flat_map(|m| &m.tool_calls).any(|c| {
-                    matches!(c.name.as_str(), "write_file" | "edit_file")
-                        && call_path(&c.arguments).is_some_and(|w| self.same_file(&w, path))
+                    writes_a_file(&c.name) && call_path(&c.arguments).is_some_and(|w| self.same_file(&w, path))
                 })
         })
     }
@@ -2227,7 +2235,7 @@ impl Agent {
             .filter(|m| m.role == ca_llm::Role::Assistant && !m.tool_calls.is_empty())
             .take(WRITTEN_STEPS);
         for m in last_steps {
-            for c in m.tool_calls.iter().filter(|c| matches!(c.name.as_str(), "write_file" | "edit_file")) {
+            for c in m.tool_calls.iter().filter(|c| writes_a_file(&c.name)) {
                 if let Some(p) = call_path(&c.arguments) {
                     written.insert(p);
                 }
@@ -7089,6 +7097,25 @@ pub(crate) mod tests {
         assert_eq!(run("Edit", &says(r#"{"permissionDecision": "ask"}"#), &["b.rs"]).await, (Ok(()), 1));
         let other = says(r#"{"updatedInput": {"path": "c.rs"}}"#);
         assert!(run("Edit", &other, &["b.rs"]).await.0.expect_err("elsewhere").contains("another file"));
+    }
+
+    #[tokio::test]
+    async fn a_rule_that_keeps_edit_file_or_write_file_from_a_notebook_keeps_its_cells_too() {
+        let args = serde_json::json!({"path": "lab/n.ipynb", "action": "replace", "cell": 1, "source": "x = 2"});
+        let said = Call { id: "c1", name: "notebook_edit", subject: "lab/n.ipynb", arguments: &args };
+        for tool in ["edit_file", "write_file", "notebook_edit"] {
+            let (_s, mut a, d, _seen) = agent(vec![], Mode::Yolo).await;
+            std::fs::create_dir_all(d.path().join("lab")).expect("folder");
+            let cell =
+                r#"{"cell_type": "code", "execution_count": null, "metadata": {}, "outputs": [], "source": ["x = 1"]}"#;
+            let book = format!("{{\"cells\": [{cell}], \"metadata\": {{}}, \"nbformat\": 4, \"nbformat_minor\": 4}}");
+            std::fs::write(d.path().join("lab/n.ipynb"), book).expect("notebook");
+            a.deferred.push(Arc::new(ca_tools::notebook::NotebookEdit));
+            assert_eq!(a.allow(Kind::Edit, &said, None, &mut Quiet).await, Ok(()), "with no rule");
+            let deny = serde_json::json!({"deny": [format!("{tool}(lab/*)")]});
+            a.policy.rules = crate::policy::Rules::from_setting(&deny);
+            assert!(a.allow(Kind::Edit, &said, None, &mut Quiet).await.is_err(), "{tool}");
+        }
     }
 
     /// What a server's tool is given is read for a command run as root whether the tool was sent or only listed (a

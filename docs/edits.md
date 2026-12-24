@@ -117,8 +117,51 @@ waits, in the Automation view, the first 12. A file that may hold secrets is not
 only the text the call itself has is shown, and that it was not compared is said. An edit whose arguments cannot be read
 is shown as the model gave it.
 
+## Notebooks
+
+A Jupyter notebook (`.ipynb`) is JSON, and a model that edits its text by hand breaks it easily. So the agent works with
+its cells.
+
+**Reading.** `read_file` shows a notebook's cells: each with its number, its kind, its id where the notebook has ids
+(nbformat 4.5 and later), its source, and the start and end of its outputs. A picture is named by its type and size.
+`offset`, `limit`, `tail` and `around` count cells. A file that is not a notebook of nbformat 4 is read as the text it is,
+and a program that `run_code` runs always reads the file itself. `grep` searches the file's own text, so its line
+numbers are not cell numbers.
+
+**Changing.** `notebook_edit` changes one cell. It is listed to the model by name and loaded when it is used.
+
+| Argument | |
+|---|---|
+| `action` | `replace`, `insert` or `delete` |
+| `cell` | The cell's id, or its number from 1. For `insert` the new cell comes after it: 0 is the start, left out is the end |
+| `first` | How the cell's source begins, 8 characters or more. Needed to replace or delete a cell named by its number |
+| `kind` | `code`, `markdown` or `raw`: of a new cell, or to change one |
+| `source` | The cell's whole new text |
+
+Only the touched cell is written. Every other byte of the file stays, with its indentation, its line endings and what
+Python writes that is not strict JSON (`NaN`). A changed code cell loses its outputs and its count, since they are of the
+old text; a new cell gets an id where the notebook has them. No cell is run.
+
+A cell is replaced or deleted only when the agent was shown it as it is now. One you changed since, in Jupyter for
+example, is refused, and the agent reads it again. After a session is resumed it reads the cells first too. A cell too
+long to be shown whole is not replaced, since what the agent did not see of it would be lost: it changes a part of it
+with `edit_file`.
+
+It is asked about as an edit is, with the cell's text before and after, and `/rewind` takes it back. A deny rule for
+`edit_file` or `write_file` holds for it too, and a hook written for `Edit` sees it. When the cell changed between the
+question and the answer, nothing is written.
+
+**What is refused.** `edit_file` and `write_file` do not turn a notebook into a file that is none: nothing is written,
+and the error names `notebook_edit`. A file that was not a whole notebook before (a new one, a broken one) may be
+written, and the result says when it is not one yet.
+
+**In the window.** An open notebook is read again when its file changes on disk, as a text file is. One with changes of
+yours is left alone: a notice above it offers Revert and Overwrite, and saving does not write over the file until you
+choose.
+
 ## Limits
 
+- `notebook_edit` does not run cells, and changes nbformat 4 only.
 - A sub-agent shares the session's reads, unless it works in a worktree of its own. So lines that a sub-agent read count
   as shown to the agent that started it. It would need the tag and the beginning of the line to edit them.
 - A sub-agent edits in the session's format, also when it runs on another model.

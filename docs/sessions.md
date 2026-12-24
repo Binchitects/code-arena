@@ -41,6 +41,29 @@ that of all its starts once it has gone on.
 The page in a browser and the editor extension show the states in the list they had, which is their own folder's sessions.
 They are not told of other folders'. Sessions of another computer (an SSH host) are listed by the window that is on it.
 
+## Where a session's time went: `code-arena trace`
+
+```
+code-arena trace                           # this folder's last session, as trace-ID.html here
+code-arena trace ID --out slow.html        # another, by its id (code-arena sessions lists them)
+```
+
+It writes one HTML page to open in a browser. Each turn is a line of time with a bar for every answer of the model's and
+every tool call: how long it took, whether it failed or was not allowed, and how long its question waited for you before
+it ran. A click on a call shows the start of its result. At the top are each tool's calls and times, and the ten slowest
+calls. A file that is there already is not written over without `--force`.
+
+- The model's bar is all the time between two steps, so it has in it what Code Arena did there too (a hook, a
+  compaction).
+- Calls that ran at once overlap, and so a tool's times added up may be more than the turn's.
+- What a sub-agent did is within the bar of the call that began it; its own calls are not drawn.
+- The times of the calls are kept from 2.10 on. In an older session, or for a call that was cut off, they are told from
+  when the messages were written, marked "about", and a call that failed may not be marked as failed.
+
+The page has no script and loads nothing from anywhere. Secrets of the kinds Code Arena knows are hidden in it even where
+`tools.hideSecrets` is off, but not every secret is of a known kind: **look through it before you share it**. The folder's path is
+not in it unless a call or a message names it.
+
 ## How a session's state is known
 
 A running program says it itself. Each has one small file in `live/` beside the session store (`sessions.db` in the data

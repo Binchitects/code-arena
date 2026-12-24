@@ -50,21 +50,25 @@ enum Piece {
 
 /// What a call is about, on one line: the argument that says it, else its arguments as they were sent.
 fn subject(call: &ToolCall) -> String {
+    let line = whole_subject(call).split_whitespace().collect::<Vec<_>>().join(" ");
+    cut(&line, SUBJECT_CHARS, "…")
+}
+
+/// The same as it was sent, whole.
+pub(super) fn whole_subject(call: &ToolCall) -> String {
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or_default();
     let asks = if call.name == ca_agent::ask_person::NAME { ca_agent::ask_person::about(&args) } else { String::new() };
     if !asks.is_empty() {
-        return cut(&asks, SUBJECT_CHARS, "…");
+        return asks;
     }
     let said = ["command", "path", "file_path", "pattern", "query", "url", "description", "name"]
         .iter()
         .find_map(|k| args.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty()));
-    let whole = said.unwrap_or(if call.arguments.trim() == "{}" { "" } else { &call.arguments });
-    let line = whole.split_whitespace().collect::<Vec<_>>().join(" ");
-    cut(&line, SUBJECT_CHARS, "…")
+    said.unwrap_or(if call.arguments.trim() == "{}" { "" } else { &call.arguments }).to_string()
 }
 
 /// `text` with at most `most` characters, `mark` after them when some were left out.
-fn cut(text: &str, most: usize, mark: &str) -> String {
+pub(super) fn cut(text: &str, most: usize, mark: &str) -> String {
     match text.char_indices().nth(most) {
         Some((at, _)) => format!("{}{mark}", &text[..at]),
         None => text.to_string(),
@@ -216,7 +220,7 @@ fn markdown(title: &str, about: &str, pieces: &[Piece]) -> String {
 }
 
 /// Text as HTML shows it, in a page or in an attribute.
-fn escaped(text: &str) -> String {
+pub(super) fn escaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
