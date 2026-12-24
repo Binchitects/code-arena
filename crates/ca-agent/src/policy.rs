@@ -10,8 +10,10 @@ use serde_json::Value;
 mod copy;
 pub(crate) mod outside;
 mod reach;
+pub mod why;
 mod words;
 
+use why::{Ground, Ruling};
 use words::{
     Heredoc, Word, closing_ansi, heredoc, heredoc_end, line_end, shell_words, substitutions, unescaped_ticks, words,
 };
@@ -155,6 +157,14 @@ impl Rule {
                 Some(Rule { tool: tool.trim().to_string(), pattern: Some(pattern.to_string()) })
             }
             None => Some(Rule { tool: t.to_string(), pattern: None }),
+        }
+    }
+
+    /// As it is written in the settings.
+    fn written(&self) -> String {
+        match &self.pattern {
+            Some(p) => format!("{}({p})", self.tool),
+            None => self.tool.clone(),
         }
     }
 
@@ -1091,11 +1101,8 @@ impl Rules {
 
     /// The rules as written: (allow, deny).
     pub fn written(&self) -> (Vec<String>, Vec<String>) {
-        let w = |r: &Rule| match &r.pattern {
-            Some(p) => format!("{}({p})", r.tool),
-            None => r.tool.clone(),
-        };
-        (self.allow.iter().map(w).collect(), self.deny.iter().map(w).collect())
+        let w = |all: &[Rule]| all.iter().map(Rule::written).collect();
+        (w(&self.allow), w(&self.deny))
     }
 
     /// A rule taken away, for this session, from both lists, as it is written (`run_shell(npm test*)`): whether
@@ -1641,14 +1648,51 @@ impl Policy {
     }
 
     pub fn decide(&self, tool: &str, kind: Kind, subject: &str) -> Decision {
-        match self.ruled(tool, kind, subject) {
-            Decision::Run => self.unasked(tool, subject).map_or(Decision::Run, Decision::Refuse),
-            d => d,
+        self.rules_on(tool, kind, subject).says
+    }
+
+    /// [`Policy::decide`], with the check that spoke.
+    pub(crate) fn rules_on(&self, tool: &str, kind: Kind, subject: &str) -> Ruling {
+        let ruling = self.ruled(tool, kind, subject);
+        match ruling.says {
+            Decision::Run => self.unless_held(tool, subject, ruling),
+            _ => ruling,
+        }
+    }
+
+    /// `ruling`, which lets a call run unasked, unless such a call may not for now ([`Policy::only_asked`]).
+    fn unless_held(&self, tool: &str, subject: &str, ruling: Ruling) -> Ruling {
+        self.unasked(tool, subject).map_or(ruling, |why| Ruling::refuse(Ground::HeldBack, why))
+    }
+
+    /// What holds of a call with a hook's word on it (`hook`: allow or ask), the one place where the two meet: the
+    /// calls of a turn, the checks of `run_steps` and the commands of `/best` and its kin are all judged here. A
+    /// hook's "allow" spares the question, never a refusal; its "ask" asks whatever the mode. `root`: the call runs
+    /// something as root, which is asked about past any hook. `one_asks`: what asks about one of the files it would
+    /// change.
+    pub(crate) fn merged(
+        &self,
+        tool: &str,
+        kind: Kind,
+        subject: &str,
+        hook: Option<&str>,
+        root: bool,
+        one_asks: Option<&Ground>,
+    ) -> Ruling {
+        let ruling = self.rules_on(tool, kind, subject);
+        match (&ruling.says, hook, one_asks) {
+            (Decision::Run, h, Some(asks)) if h != Some("allow") => Ruling::ask(asks.clone()),
+            (Decision::Run, ..) if root => Ruling::ask(Ground::Root),
+            (Decision::Ask, Some("allow"), _) if !root => {
+                self.unless_held(tool, subject, Ruling::run(Ground::HookAllows))
+            }
+            (Decision::Run, Some("ask"), _) => Ruling::ask(Ground::HookAsks),
+            _ => ruling,
         }
     }
 
     /// [`Policy::decide`] for a call the person is being asked about, which does not run unasked.
-    pub(crate) fn ruled(&self, tool: &str, kind: Kind, subject: &str) -> Decision {
+    pub(crate) fn ruled(&self, tool: &str, kind: Kind, subject: &str) -> Ruling {
         let written = self.decide_with(tool, kind, subject, true);
         match self.copy_of.as_ref().and_then(|c| c.in_the_folder(subject)) {
             Some(there) => {
@@ -1665,16 +1709,28 @@ impl Policy {
         }
     }
 
+    /// The word of the person's that lets a call run without a question: an allow rule, else (`always`) an "always".
+    fn said_before(&self, tool: &str, kind: Kind, subject: &str, always: bool) -> Option<Ground> {
+        if let Some(r) = self.rules.allow.iter().find(|r| r.matches_all(tool, subject)) {
+            return Some(Ground::AllowRule(r.written()));
+        }
+        (always && self.always_key(tool, kind, subject).is_some_and(|k| self.always.read().is_ok_and(|a| a.holds(&k))))
+            .then_some(Ground::Always)
+    }
+
     /// [`Policy::decide`], or what it would say had the person said no "always" (`always`: false).
-    fn decide_with(&self, tool: &str, kind: Kind, subject: &str, always: bool) -> Decision {
+    fn decide_with(&self, tool: &str, kind: Kind, subject: &str, always: bool) -> Ruling {
         // Before every rule, mode and "always": a tool outside the run's tool list is never called.
         if let Some(list) = &self.only_tools
             && !tool_listed(list, tool)
         {
             let shown = if list.is_empty() { "none".to_string() } else { list.join(", ") };
-            return Decision::Refuse(format!(
-                "{tool} is not one of the tools this run may use (its tool list: {shown}). Do the work with those, or say what could not be done: nobody is here to widen the list."
-            ));
+            return Ruling::refuse(
+                Ground::ToolList,
+                format!(
+                    "{tool} is not one of the tools this run may use (its tool list: {shown}). Do the work with those, or say what could not be done: nobody is here to widen the list."
+                ),
+            );
         }
         let reach = OnceCell::new();
         // A command run under the debugger, or a test run many times, is a command: what refuses it to the shell
@@ -1686,77 +1742,83 @@ impl Policy {
         if let Some((rules, why)) = self.not_now.as_deref()
             && rules.iter().any(|r| refuses(&r))
         {
-            return Decision::Refuse(why.to_string());
+            return Ruling::refuse(Ground::NotNow, *why);
         }
         if let Some(r) = self.rules.deny.iter().find(refuses) {
-            let shown = match &r.pattern {
-                Some(p) => format!("{}({p})", r.tool),
-                None => r.tool.clone(),
-            };
-            if r.pattern.is_some() && reach.get().is_some_and(reach::Reach::too_deep) {
-                return Decision::Refuse(format!(
+            let shown = r.written();
+            let why = if r.pattern.is_some() && reach.get().is_some_and(reach::Reach::too_deep) {
+                format!(
                     "a kept rule refuses it ({shown}): the command is nested too deep to see what it runs. Write it plainly"
-                ));
-            }
-            return Decision::Refuse(format!(
-                "a kept rule refuses it ({shown}): find another way, or ask the person to change the rule"
-            ));
+                )
+            } else {
+                format!("a kept rule refuses it ({shown}): find another way, or ask the person to change the rule")
+            };
+            return Ruling::refuse(Ground::DenyRule(shown), why);
         }
         // It runs the command it is given: what holds for that command in the shell holds for it here, and a rule or
         // an approval of its own can let it pass where the shell would ask.
         if tool == ca_tools::profile::NAME {
             use crate::tool_settings::Approval;
             let own = self.approvals.get(tool);
-            let passes = own == Some(&Approval::Allow) || self.rules.allow.iter().any(|r| r.matches_all(tool, subject));
-            return match self.decide_with("run_shell", kind, subject, always) {
-                Decision::Run if own == Some(&Approval::Ask) => Decision::Ask,
-                Decision::Ask if passes && own != Some(&Approval::Ask) && !elevated(tool, subject) => Decision::Run,
-                d => d,
+            let passes = match own {
+                Some(Approval::Allow) => Some(Ground::SetToAllow),
+                Some(Approval::Ask) => None,
+                None => self.said_before(tool, kind, subject, false),
+            };
+            let as_command = self.decide_with("run_shell", kind, subject, always);
+            return match (&as_command.says, passes) {
+                (Decision::Run, _) if own == Some(&Approval::Ask) => Ruling::ask(Ground::SetToAsk),
+                (Decision::Ask, Some(ground)) if !elevated(tool, subject) => Ruling::run(ground),
+                _ => as_command,
             };
         }
         let mode = self.mode();
         let safe = self.safe(tool, subject);
         // A safe run changes nothing a plan would: it writes only its scratch folder, and reaches no network.
         if mode == Mode::Plan && kind != Kind::Read && !safe {
-            return Decision::Refuse(
-                "plan mode: nothing is changed until the plan is approved. Read with grep/read_file, then call plan."
-                    .into(),
+            return Ruling::refuse(
+                Ground::PlanMode,
+                "plan mode: nothing is changed until the plan is approved. Read with grep/read_file, then call plan.",
             );
         }
         // Stopping a command the person may be relying on asks every time, in every mode.
         if tool == "stop_command" {
-            return Decision::Ask;
+            return Ruling::ask(Ground::EachTime);
         }
         // A command run as root asks every time: no tool set to Allow, mode, kept rule or "always" passes it.
         if elevated(tool, subject) {
-            return Decision::Ask;
+            return Ruling::ask(Ground::Root);
         }
         match self.approvals.get(tool) {
-            Some(crate::tool_settings::Approval::Ask) => return Decision::Ask,
-            Some(crate::tool_settings::Approval::Allow) if kind != Kind::Read => return Decision::Run,
+            Some(crate::tool_settings::Approval::Ask) => return Ruling::ask(Ground::SetToAsk),
+            Some(crate::tool_settings::Approval::Allow) if kind != Kind::Read => {
+                return Ruling::run(Ground::SetToAllow);
+            }
             _ => {}
         }
         // A file that holds secrets is read only with the person's word: what is read goes to the model and into the
         // session.
-        if self.secret_read(tool, subject) && mode != Mode::Yolo {
-            let said = self.approvals.get(tool) == Some(&crate::tool_settings::Approval::Allow)
-                || self.rules.allow.iter().any(|r| r.matches_all(tool, subject))
-                || self.always_key(tool, kind, subject).is_some_and(|k| self.always.read().is_ok_and(|a| a.holds(&k)));
-            return if said { Decision::Run } else { Decision::Ask };
+        let secret = self.secret_read(tool, subject);
+        if secret && mode != Mode::Yolo {
+            if self.approvals.get(tool) == Some(&crate::tool_settings::Approval::Allow) {
+                return Ruling::run(Ground::SetToAllow);
+            }
+            // An "always" for the file holds here also where the question is what holds without one (`always`: false).
+            return self.said_before(tool, kind, subject, true).map_or(Ruling::ask(Ground::SecretFile), Ruling::run);
         }
-        if kind == Kind::Read || mode == Mode::Yolo {
-            return Decision::Run;
+        if kind == Kind::Read {
+            return Ruling::run(if secret { Ground::Mode(mode) } else { Ground::ReadOnly });
         }
-        if self.rules.allow.iter().any(|r| r.matches_all(tool, subject))
-            || (always
-                && self.always_key(tool, kind, subject).is_some_and(|k| self.always.read().is_ok_and(|a| a.holds(&k))))
-        {
-            return Decision::Run;
+        if mode == Mode::Yolo {
+            return Ruling::run(Ground::Mode(mode));
+        }
+        if let Some(said) = self.said_before(tool, kind, subject, always) {
+            return Ruling::run(said);
         }
         match (mode, kind) {
-            (Mode::AutoEdit, Kind::Edit) => Decision::Run,
-            (Mode::AutoEdit | Mode::Plan, _) if safe => Decision::Run,
-            _ => Decision::Ask,
+            (Mode::AutoEdit, Kind::Edit) => Ruling::run(Ground::Mode(mode)),
+            (Mode::AutoEdit | Mode::Plan, _) if safe => Ruling::run(Ground::SafeCode),
+            _ => Ruling::ask(Ground::Mode(mode)),
         }
     }
 

@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::reach::{ONLY_READ, reach};
+use super::why::{TakenBack, Who};
 use super::{Decision, Kind, Mode, Policy, waits};
 
 /// How long the question waits for the person.
@@ -77,7 +78,7 @@ impl Policy {
         self.always.read().is_ok_and(|a| a.before.contains(&key))
             && self.goes_out(tool, subject)
             // A rule of the person's, or a tool they set to Allow, lets it run without the "always".
-            && self.decide_with(tool, kind, subject, false) != Decision::Run
+            && self.decide_with(tool, kind, subject, false).says != Decision::Run
     }
 
     /// Whether a call reaches the network or writes outside the workspace, as far as its words say. A tool of a
@@ -120,8 +121,8 @@ impl Policy {
         again: bool,
         most: Duration,
         withdrawn: &OnceLock<String>,
-        asking: impl Future<Output = Result<T, String>>,
-    ) -> Result<T, String> {
+        asking: impl Future<Output = Result<T, TakenBack>>,
+    ) -> Result<T, TakenBack> {
         if !again {
             return asking.await;
         }
@@ -130,8 +131,9 @@ impl Policy {
                 "Nobody answered. {WHY} It asks once more, and was not run: go on with what does not need it, and say at the end what is left."
             )
         };
+        let nobody = || TakenBack { who: Who::TimedOut, why: why() };
         if self.always.read().is_ok_and(|a| a.unanswered) {
-            return Err(why());
+            return Err(nobody());
         }
         tokio::pin!(asking);
         tokio::select! {
@@ -142,7 +144,7 @@ impl Policy {
                     a.unanswered = true;
                 }
                 let _ = withdrawn.set(why());
-                Err(why())
+                Err(nobody())
             }
         }
     }
@@ -598,9 +600,10 @@ mod tests {
     #[tokio::test]
     async fn a_question_nobody_answers_is_taken_back_and_the_next_does_not_wait() {
         let p = said_before("run_shell", "git fetch origin");
-        let (never, withdrawn) = (std::future::pending::<Result<Option<Answer>, String>>, OnceLock::new());
+        let (never, withdrawn) = (std::future::pending::<Result<Option<Answer>, TakenBack>>, OnceLock::new());
         let why = p.within(true, Duration::from_millis(1), &withdrawn, never()).await.expect_err("not answered");
-        assert!(why.starts_with("Nobody answered.") && withdrawn.get() == Some(&why), "{why}");
+        assert!(why.why.starts_with("Nobody answered.") && withdrawn.get() == Some(&why.why), "{why:?}");
+        assert_eq!(why.who, Who::TimedOut);
         // The next one is refused at once, however long it could wait.
         let long = Duration::from_secs(1_000_000);
         assert_eq!(p.within(true, long, &OnceLock::new(), never()).await, Err(why));

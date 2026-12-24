@@ -182,13 +182,7 @@ async fn consent(
         }
         // A check run as root asks every time: a hook's "allow" does not spare it.
         let root = crate::policy::elevates(cmd);
-        let decision = match (policy.decide("run_shell", Kind::Shell, cmd), hook.permission.as_deref()) {
-            (Decision::Ask, Some("allow")) if !root => {
-                policy.unasked("run_shell", cmd).map_or(Decision::Run, Decision::Refuse)
-            }
-            (Decision::Run, Some("ask")) => Decision::Ask,
-            (d, _) => d,
-        };
+        let decision = policy.merged("run_shell", Kind::Shell, cmd, hook.permission.as_deref(), root, None).says;
         let risk = match decision {
             Decision::Refuse(_) => None,
             _ => policy.risk("run_shell", cmd).await,
@@ -240,10 +234,7 @@ async fn consent(
     let q = Question { risk, withdrawn: Some(&withdrawn), ..Question::new("run_steps", &subject, &title, &arguments) };
     // A mode that refuses the checks now (plan) takes the question back, and none is run.
     let first = asks[0].1;
-    let refuses = |p: &Policy| match p.ruled("run_shell", Kind::Shell, first) {
-        Decision::Refuse(why) => Some(why),
-        _ => None,
-    };
+    let refuses = |p: &Policy| p.ruled("run_shell", Kind::Shell, first).refusal();
     let asking =
         crate::turn::Agent::ask_while(policy, hooks.clone(), approver.clone(), &q, &withdrawn, changes, refuses);
     let answer = policy.within(again, crate::policy::outside::WAIT, &withdrawn, asking).await;
@@ -262,7 +253,7 @@ async fn consent(
             }
             Ok(Some(Answer::No)) => crate::turn::SAID_NO.to_string(),
             Ok(None) => unasked,
-            Err(why) => why.clone(),
+            Err(back) => back.why.clone(),
         };
         c.refused.push((n, format!("Its check `{}` was not run: {why}.", one_line(cmd))));
     }

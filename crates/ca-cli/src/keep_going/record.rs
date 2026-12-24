@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
-use ca_agent::{Call, Events};
+use ca_agent::{Call, Decided, Events};
 use ca_llm::Role;
 use ca_llm::money::{Meter, Money, Spent};
 use ca_session::Store;
@@ -534,6 +534,9 @@ impl Events for Counting<'_> {
     fn tool_waiting(&mut self, c: &Call<'_>) {
         self.inner.tool_waiting(c);
     }
+    fn tool_decided(&mut self, c: &Call<'_>, d: &Decided) {
+        self.inner.tool_decided(c, d);
+    }
     fn tool_start(&mut self, c: &Call<'_>) {
         self.inner.tool_start(c);
     }
@@ -707,5 +710,32 @@ mod tests {
         c.session = Some("none".into());
         assert!(taken_by_another(&store, &c).is_some(), "a session deleted");
         assert_eq!(taken_by_another(&store, &Carried::default()), None, "it had no session yet");
+    }
+
+    /// Every way a turn tells the faces something, as the trait has them: a listener that stands between passes each
+    /// on, or whoever stands behind it is never told.
+    #[test]
+    fn a_listener_between_a_turn_and_its_face_passes_on_all_it_is_told() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let read = |f: &str| std::fs::read_to_string(crates.join(f)).expect(f).replace("\r\n", "\n");
+        let names = |block: &str| -> Vec<String> {
+            let of = |l: &str| l.strip_prefix("    fn ").and_then(|l| l.split('(').next()).map(str::to_string);
+            block.lines().filter_map(of).collect()
+        };
+        let block = |text: &str, start: &str| {
+            let from = text.find(start).unwrap_or_else(|| panic!("no {start}"));
+            text[from..].split("\n}\n").next().unwrap_or_default().to_string()
+        };
+        let all = names(&block(&read("ca-agent/src/turn.rs"), "pub trait Events: Send {"));
+        assert!(all.iter().any(|n| n == "tool_decided") && all.len() > 10, "{all:?}");
+        for (file, start) in [
+            ("ca-agent/src/call_times.rs", "impl Events for Timed<'_> {"),
+            ("ca-cli/src/keep_going/record.rs", "impl Events for Counting<'_> {"),
+        ] {
+            let passed = block(&read(file), start);
+            for name in &all {
+                assert!(passed.contains(&format!(".{name}(")), "{file} does not pass {name} on");
+            }
+        }
     }
 }

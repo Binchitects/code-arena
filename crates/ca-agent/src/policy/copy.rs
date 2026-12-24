@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::why::Ruling;
 use super::{Decision, Policy};
 
 #[derive(Debug)]
@@ -20,12 +21,13 @@ impl CopyOf {
 
 /// What holds of a call judged as it is written and as it would be in the folder. A refusal of either holds. What lets
 /// a file's call pass there lets it pass here (`let_pass`); a command is let pass only as it is written, which is what
-/// the person was shown.
-pub(super) fn both(let_pass: bool, written: Decision, there: Decision) -> Decision {
-    match (written, there) {
-        (Decision::Refuse(why), _) | (_, Decision::Refuse(why)) => Decision::Refuse(why),
-        (_, Decision::Run) if let_pass => Decision::Run,
-        (written, _) => written,
+/// the person was shown. It keeps the check that spoke in the one that holds.
+pub(super) fn both(let_pass: bool, written: Ruling, there: Ruling) -> Ruling {
+    match (&written.says, &there.says) {
+        (Decision::Refuse(_), _) => written,
+        (_, Decision::Refuse(_)) => there,
+        (Decision::Ask, Decision::Run) if let_pass => there,
+        _ => written,
     }
 }
 

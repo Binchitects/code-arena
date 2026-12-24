@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::context::{self, Window};
 use crate::mend::{self, Mended};
+use crate::policy::why::{Allowed, Decided, Ground, Ruling, TakenBack, Who};
 use crate::policy::{self, Answer, Approver, Decision, Policy, Question};
 /// What a `PostToolUse` hook's words add to a result at least before they are cut, in characters, when the result
 /// leaves less of the result budget than this (a read that fills it): past it, the model reads their start, their
@@ -88,6 +89,11 @@ pub trait Events: Send {
     fn tool_start(&mut self, _call: &Call<'_>) {}
     /// A call ended: what it gave and how long it ran (reading calls that ran at once end in order).
     fn tool_end(&mut self, _call: &Call<'_>, _output: &Output, _took: std::time::Duration) {}
+    /// Whether a call runs and who said so ([`Decided`]): once for each call, before its `tool_start` or its
+    /// `tool_not_run`. Not told of what a `run_code` program calls, which has that call's id, nor of what a provider's
+    /// app did without asking; a call such an app began before it asked is told of once it has asked, and again where
+    /// it asks again.
+    fn tool_decided(&mut self, _call: &Call<'_>, _decided: &Decided) {}
     /// A call that did not run, and what the model is told of it: `denied` when the person, the mode or a hook
     /// said no; else it could not run as given (no tool of that name, arguments that cannot be read).
     fn tool_not_run(&mut self, _call: &Call<'_>, _why: &str, _denied: bool) {}
@@ -3002,6 +3008,7 @@ impl Agent {
                     if let Some(why) = pre.block {
                         let why = format!("A hook blocked this call: {why}");
                         let said = Call { id: &calls[idx].id, name: &m.name, subject: "", arguments: &m.args };
+                        events.tool_decided(&said, &Decided::refused(Ground::HookBlocked, &why));
                         events.tool_not_run(&said, &why, true);
                         self.push_result(&calls[idx], Output::error(why), "", None);
                         continue;
@@ -3019,18 +3026,15 @@ impl Agent {
                             events.tool_not_run(&said, &why, true);
                             self.push_result(&calls[idx], Output::error(why), "", None);
                         }
-                        Ok(()) => ready.push((idx, m, t)),
+                        Ok(allowed) => ready.push((idx, m, t, allowed)),
                     }
                 }
                 // Said to start once every one is decided: a question for one holds them all.
-                for (idx, m, t) in &ready {
+                for (idx, m, t, allowed) in &ready {
                     let subject = t.subject(&m.args);
-                    events.tool_start(&Call {
-                        id: &calls[*idx].id,
-                        name: &m.name,
-                        subject: &subject,
-                        arguments: &m.args,
-                    });
+                    let said = Call { id: &calls[*idx].id, name: &m.name, subject: &subject, arguments: &m.args };
+                    events.tool_decided(&said, &allowed.decided);
+                    events.tool_start(&said);
                 }
                 // Reads that run together share one and a half budgets: each is cut to its part of it, so that five
                 // reads of big files do not fill a small window at once.
@@ -3041,7 +3045,7 @@ impl Agent {
                 let ctx = self.ctx.clone();
                 // Each read's own time: they run at once, and end together. Whether the plan changed while each ran
                 // (the plan tool's change is made within one poll, so another read's is not taken for its own).
-                let runs = ready.iter().map(|(idx, m, t)| {
+                let runs = ready.iter().map(|(idx, m, t, _)| {
                     let mut ctx = ctx.clone();
                     ctx.call = Some(calls[*idx].id.clone());
                     ctx.allowed_as = Some(Kind::Read);
@@ -3055,7 +3059,7 @@ impl Agent {
                     }
                 });
                 let results = futures_util::future::join_all(runs).await;
-                for ((idx, m, t), (o, took, changed)) in ready.into_iter().zip(results) {
+                for ((idx, m, t, _), (o, took, changed)) in ready.into_iter().zip(results) {
                     let subject = t.subject(&m.args);
                     let said = Call { id: &calls[idx].id, name: &m.name, subject: &subject, arguments: &m.args };
                     let o = self.hide_secrets(&said, o, events);
@@ -3082,6 +3086,7 @@ impl Agent {
             match mend::mend(&call.name, &call.arguments, &schemas) {
                 Err(why) => {
                     let said = Call { id: &call.id, name: &call.name, subject: "", arguments: &Value::Null };
+                    events.tool_decided(&said, &Decided::refused(Ground::NotAsGiven, &why.0));
                     events.tool_not_run(&said, &why.0, false);
                     self.push_result(call, Output::error(why.0), "", None);
                 }
@@ -3099,6 +3104,7 @@ impl Agent {
                                 let subject = t.subject(&m.args);
                                 let said = Call { id: &call.id, name: &m.name, subject: &subject, arguments: &m.args };
                                 let o = self.hide_secrets(&said, Output::error(why), events);
+                                events.tool_decided(&said, &Decided::refused(Ground::NotAsGiven, &o.text));
                                 events.tool_start(&said);
                                 events.tool_end(&said, &o, std::time::Duration::ZERO);
                                 let made = crate::keep_plan::Ran::of(&m.name, &o, false, false);
@@ -3113,6 +3119,7 @@ impl Agent {
                     if let Some(why) = pre.block {
                         let why = format!("A hook blocked this call: {why}");
                         let said = Call { id: &call.id, name: &m.name, subject: "", arguments: &m.args };
+                        events.tool_decided(&said, &Decided::refused(Ground::HookBlocked, &why));
                         events.tool_not_run(&said, &why, true);
                         self.push_result(call, Output::error(why), "", None);
                         i += 1;
@@ -3124,6 +3131,7 @@ impl Agent {
                     let Some(tool) = self.tool(&m.name) else {
                         let why = format!("There is no tool named {}.", m.name);
                         let said = Call { id: &call.id, name: &m.name, subject: "", arguments: &m.args };
+                        events.tool_decided(&said, &Decided::refused(Ground::NotAsGiven, &why));
                         events.tool_not_run(&said, &why, false);
                         self.push_result(call, Output::error(why), "", None);
                         i += 1;
@@ -3138,10 +3146,19 @@ impl Agent {
                     // A safe run with no sandbox to contain it is refused before anyone is asked.
                     // So is a change that would write a hidden secret's marker.
                     let cannot = not_there
-                        .or_else(|| crate::code_mode::cannot_run(&m.name, &m.args))
-                        .or_else(|| crate::redact::refused(tool.as_ref(), &m.name, &m.args, &self.ctx));
+                        .map(|why| (Ground::NotAsGiven, why))
+                        .or_else(|| {
+                            crate::code_mode::cannot_run(&m.name, &m.args).map(|why| (Ground::NoSafeSandbox, why))
+                        })
+                        .or_else(|| {
+                            crate::redact::refused(tool.as_ref(), &m.name, &m.args, &self.ctx)
+                                .map(|why| (Ground::SecretMarker, why))
+                        });
                     let allowed = match cannot {
-                        Some(why) => Err(why),
+                        Some((ground, why)) => {
+                            events.tool_decided(&said, &Decided::refused(ground, &why));
+                            Err(why)
+                        }
                         None => self.allow(kind, &said, pre.permission.as_deref(), events).await,
                     };
                     match allowed {
@@ -3149,7 +3166,8 @@ impl Agent {
                             events.tool_not_run(&said, &why, true);
                             self.push_result(call, Output::error(why), "", None);
                         }
-                        Ok(()) => {
+                        Ok(allowed) => {
+                            events.tool_decided(&said, &allowed.decided);
                             events.tool_start(&said);
                             let began = std::time::Instant::now();
                             let mut ctx = self.ctx.clone();
@@ -3194,16 +3212,31 @@ impl Agent {
     }
 
     /// Whether a call may run, as the mode, the kept rules and Laya say, with a hook's word (`permission`: allow or
-    /// ask): asks the person when one says to. `Err` holds why it may not.
+    /// ask): asks the person when one says to. `Err` holds why it may not, and the faces are told then who refused it;
+    /// who let one run is told by whoever runs it, as it begins.
     pub(crate) async fn allow(
         &mut self,
         kind: Kind,
         said: &Call<'_>,
         permission: Option<&str>,
         events: &mut dyn Events,
-    ) -> Result<(), String> {
+    ) -> Result<Allowed, String> {
+        self.judged(kind, said, permission, events).await.map_err(|refused| {
+            events.tool_decided(said, &refused);
+            refused.told()
+        })
+    }
+
+    /// [`Agent::allow`] with no face told who refused the call: for one that has another call's id.
+    pub(crate) async fn judged(
+        &mut self,
+        kind: Kind,
+        said: &Call<'_>,
+        permission: Option<&str>,
+        events: &mut dyn Events,
+    ) -> Result<Allowed, Decided> {
         if let Some(why) = self.tool(said.name).and_then(|t| t.refuses(said.subject)) {
-            return Err(why);
+            return Err(Decided::refused(Ground::SkillLimit, why));
         }
         // Watched from before it is decided, so that no change of the mode is missed while it waits.
         let changes = self.policy.live().map(|l| l.watch());
@@ -3230,34 +3263,31 @@ impl Agent {
             }
         };
         if touched.as_ref().is_some_and(Vec::is_empty) {
-            return Ok(());
+            return Ok(Allowed { decided: Decided::runs(Ground::NothingToChange) });
         }
         let changes_files = touched.as_deref().unwrap_or_default();
         let mut one_asks = self.files_ruled(said.name, changes_files)?;
-        one_asks |= self.files_hooked(changes_files, events).await?;
+        let hook_asks = self.files_hooked(changes_files, events).await?;
+        one_asks = one_asks.or(hook_asks);
         // A hook's "allow" spares the question (not a mode's refusal); its "ask" asks whatever the mode.
-        let decide = |policy: &Policy| match (policy.decide(said.name, kind, said.subject), permission) {
-            (Decision::Run, p) if one_asks && p != Some("allow") => Decision::Ask,
-            (Decision::Run, _) if root => Decision::Ask,
-            (Decision::Ask, Some("allow")) if !root => {
-                policy.unasked(said.name, said.subject).map_or(Decision::Run, Decision::Refuse)
-            }
-            (Decision::Run, Some("ask")) => Decision::Ask,
-            (d, _) => d,
-        };
+        let decide =
+            |policy: &Policy| policy.merged(said.name, kind, said.subject, permission, root, one_asks.as_ref());
         let decision = decide(&self.policy);
         let forced = permission == Some("ask");
         // Laya reads a command that is not refused; 60% or more asks whatever the mode. The mode may change while
         // it reads: the call is decided again, by the mode in force once it has.
-        let risk = match decision {
+        let risk = match decision.says {
             Decision::Refuse(_) => None,
             _ => self.policy.risk(said.name, said.subject).await,
         };
-        let decision = match decision {
-            Decision::Refuse(why) => Decision::Refuse(why),
+        let Ruling { says: decision, mut ground } = match decision.says {
+            Decision::Refuse(_) => decision,
             _ => decide(&self.policy),
         };
         let laya_asks = decision == Decision::Run && risk.is_some_and(|r| r.asks());
+        if laya_asks {
+            ground = Ground::Laya;
+        }
         let decision = policy::weigh(decision, risk.as_ref());
         // An "always" from before text of strangers came in asks once more, for what could carry something out.
         let again = decision == Decision::Run
@@ -3266,9 +3296,12 @@ impl Agent {
             && self.policy.asks_again(said.name, kind, said.subject);
         let decision = if again { Decision::Ask } else { decision };
         match decision {
-            Decision::Run => Ok(()),
-            Decision::Refuse(why) => Err(why),
+            Decision::Run => Ok(Allowed { decided: Decided::runs(ground) }),
+            Decision::Refuse(why) => Err(Decided::refused(ground, why)),
             Decision::Ask => {
+                if again {
+                    ground = Ground::BeforeOutsideText;
+                }
                 events.tool_waiting(said);
                 // A question that would come back anyway offers no "always".
                 let always = self
@@ -3294,21 +3327,16 @@ impl Agent {
                 let (timeless, background, _) = policy::waits(said.subject);
                 let withdrawn = std::sync::OnceLock::new();
                 let q = Question {
-                    tool: said.name,
-                    subject: said.subject,
-                    title: &title,
-                    arguments: said.arguments,
                     always: always.as_deref(),
                     risk,
                     timeless,
                     background,
                     withdrawn: Some(&withdrawn),
                     workspace: Some(&self.ctx.workspace),
+                    ..Question::new(said.name, said.subject, &title, said.arguments)
                 };
-                let refuses = |p: &Policy| match p.ruled(said.name, kind, said.subject) {
-                    Decision::Refuse(why) => Some(why),
-                    _ => None,
-                };
+                let refuses = |p: &Policy| p.ruled(said.name, kind, said.subject).refusal();
+                let asked_at = std::time::Instant::now();
                 let asking = Self::ask_while(
                     &self.policy,
                     self.hooks.clone(),
@@ -3318,36 +3346,41 @@ impl Agent {
                     changes,
                     refuses,
                 );
-                let answer = self.policy.within(again, policy::outside::WAIT, &withdrawn, asking).await?;
+                let answer = self.policy.within(again, policy::outside::WAIT, &withdrawn, asking).await;
+                let asked_ms = Some(u64::try_from(asked_at.elapsed().as_millis()).unwrap_or(u64::MAX));
+                let of = |runs, who, why| Decided { runs, ground: ground.clone(), who, asked_ms, why };
+                let answer = answer.map_err(|back| of(false, back.who, Some(back.why)))?;
                 if answer.is_some() && self.approver.has_a_person() {
                     self.policy.person_is_here();
                 }
                 // Nobody can be asked in this run: what was said "always" to holds, as before.
                 if answer.is_none() && again {
-                    return Ok(());
+                    return Ok(Allowed { decided: Decided::runs(Ground::Always) });
                 }
                 if answer.is_none() {
                     self.note_refused(said.name, said.subject, &title);
                 }
-                match answer {
-                    Some(Answer::Yes) => Ok(()),
-                    Some(Answer::Always) if always.is_some() => {
-                        self.policy.remember(said.name, kind, said.subject);
-                        Ok(())
+                let yes = || Ok(Allowed { decided: of(true, Who::Person, None) });
+                let why = match answer {
+                    Some(Answer::Yes) => return yes(),
+                    Some(Answer::Always) => {
+                        if always.is_some() {
+                            self.policy.remember(said.name, kind, said.subject);
+                        }
+                        return yes();
                     }
-                    Some(Answer::Always) => Ok(()),
                     Some(Answer::No) => {
-                        Err(format!("{SAID_NO}: ask what they would like instead, or find another way."))
+                        format!("{SAID_NO}: ask what they would like instead, or find another way.")
                     }
-                    None if root => Err(policy::ROOT_REFUSAL.to_string()),
-                    None if laya_asks => Err(format!(
+                    None if root => policy::ROOT_REFUSAL.to_string(),
+                    None if laya_asks => format!(
                         "This run cannot ask, and Laya reads this command as risky ({}): it was not run. Say what you would have done, or find a safer way.",
                         risk.map(|r| r.line()).unwrap_or_default()
-                    )),
+                    ),
                     None if !forced && self.policy.secret_refusal(said.name, said.subject).is_some() => {
-                        Err(self.policy.secret_refusal(said.name, said.subject).unwrap_or_default())
+                        self.policy.secret_refusal(said.name, said.subject).unwrap_or_default()
                     }
-                    None => Err(format!(
+                    None => format!(
                         "This run cannot ask, and {} asks in {} mode: it was not run. Say what you would have done; {}.",
                         said.name,
                         self.policy.mode().name(),
@@ -3356,25 +3389,31 @@ impl Agent {
                         } else {
                             "the person can allow it or change the mode in this chat, and you can ask them in a plain question"
                         }
-                    )),
-                }
+                    ),
+                };
+                // A no where there is no person is the program's own: a worker is let run its step's check alone.
+                let there = answer.is_some() && self.approver.has_a_person();
+                Err(of(false, if there { Who::Person } else { Who::Nobody }, Some(why)))
             }
         }
     }
 
     /// The files a call would change, each held to the rules of the tools that write files, as it is named in the
-    /// folder and by its whole path: `Err` where one is refused, true where one is to be asked about.
-    fn files_ruled(&self, name: &str, files: &[ca_tools::Touched]) -> Result<bool, String> {
-        let mut asks = false;
+    /// folder and by its whole path: `Err` where one is refused, what asks where one is to be asked about.
+    fn files_ruled(&self, name: &str, files: &[ca_tools::Touched]) -> Result<Option<Ground>, Decided> {
+        let mut asks = None;
         for f in files {
             let shown = self.ctx.workspace.display(&f.path);
             for tool in [name, "edit_file", "write_file"] {
                 for path in [shown.clone(), f.path.display().to_string()] {
-                    match self.policy.decide(tool, Kind::Edit, &path) {
+                    let ruling = self.policy.rules_on(tool, Kind::Edit, &path);
+                    let ground = |of| Ground::File(Box::new(of), shown.clone());
+                    match ruling.says {
                         Decision::Refuse(why) => {
-                            return Err(format!("It would change {shown}, so nothing was changed: {why}"));
+                            let why = format!("It would change {shown}, so nothing was changed: {why}");
+                            return Err(Decided::refused(ground(ruling.ground), why));
                         }
-                        Decision::Ask if path == shown => asks = true,
+                        Decision::Ask if path == shown => asks = asks.or_else(|| Some(ground(ruling.ground))),
                         _ => {}
                     }
                 }
@@ -3384,9 +3423,13 @@ impl Agent {
     }
 
     /// The files a call would change, each shown to the hooks that guard edits, as the edit of it would be (the writing
-    /// of a new one, as `write_file`'s): `Err` where one is blocked, true where a hook has one asked about.
-    async fn files_hooked(&mut self, files: &[ca_tools::Touched], events: &mut dyn Events) -> Result<bool, String> {
-        let mut asks = false;
+    /// of a new one, as `write_file`'s): `Err` where one is blocked, what asks where a hook has one asked about.
+    async fn files_hooked(
+        &mut self,
+        files: &[ca_tools::Touched],
+        events: &mut dyn Events,
+    ) -> Result<Option<Ground>, Decided> {
+        let mut asks = None;
         for f in files {
             let shown = self.ctx.workspace.display(&f.path);
             let tool = if f.path.exists() { "edit_file" } else { "write_file" };
@@ -3394,9 +3437,12 @@ impl Agent {
             // One that has the edit made in another file cannot be followed: the change is of all these files.
             let elsewhere = said.updated_input.is_some_and(|u| u["path"] != shown.as_str());
             if let Some(why) = said.block.or(elsewhere.then(|| "it would have another file written".to_string())) {
-                return Err(format!("It would change {shown}, so nothing was changed: a hook blocked this: {why}"));
+                let why = format!("It would change {shown}, so nothing was changed: a hook blocked this: {why}");
+                return Err(Decided::refused(Ground::File(Box::new(Ground::HookBlocked), shown), why));
             }
-            asks |= said.permission.as_deref() == Some("ask");
+            if said.permission.as_deref() == Some("ask") && asks.is_none() {
+                asks = Some(Ground::File(Box::new(Ground::HookAsks), shown));
+            }
         }
         Ok(asks)
     }
@@ -3429,11 +3475,11 @@ impl Agent {
         withdrawn: &std::sync::OnceLock<String>,
         mut changes: Option<tokio::sync::watch::Receiver<crate::policy::Mode>>,
         refuses: impl Fn(&Policy) -> Option<String>,
-    ) -> Result<Option<Answer>, String> {
+    ) -> Result<Option<Answer>, TakenBack> {
         let taken_back = |why: String| {
             let why = format!("The mode changed while this call waited for the person: {why}");
             let _ = withdrawn.set(why.clone());
-            why
+            TakenBack { who: Who::ModeChanged, why }
         };
         let asking = Self::ask(hooks, approver, q);
         tokio::pin!(asking);
@@ -6097,23 +6143,23 @@ pub(crate) mod tests {
         let given = Value::Null;
         let said = |subject| Call { id: "c1", name: "run_shell", subject, arguments: &given };
         a.approver = Arc::new(Alone);
-        assert_eq!(a.allow(Kind::Shell, &said("git fetch origin"), None, &mut Quiet).await, Ok(()));
+        assert_eq!(a.allow(Kind::Shell, &said("git fetch origin"), None, &mut Quiet).await.map(drop), Ok(()));
         // A person who was away once: refused at once, whatever they would say now.
         let away = async |a: &Agent| {
-            let never = std::future::pending::<Result<Option<Answer>, String>>();
+            let never = std::future::pending::<Result<Option<Answer>, TakenBack>>();
             let _ = a.policy.within(true, Duration::ZERO, &std::sync::OnceLock::new(), never).await;
         };
         a.approver = Arc::new(Here);
         away(&a).await;
-        let r = a.allow(Kind::Shell, &said("git fetch origin"), None, &mut Quiet).await;
+        let r = a.allow(Kind::Shell, &said("git fetch origin"), None, &mut Quiet).await.map(drop);
         assert!(r.is_err_and(|why| why.starts_with("Nobody answered.")));
         // An answer to any other question, to one of the model's own, and a line sent while it works say they are back.
-        assert_eq!(a.allow(Kind::Shell, &said("make"), None, &mut Quiet).await, Ok(()));
-        assert_eq!(a.allow(Kind::Shell, &said("git fetch origin"), None, &mut Quiet).await, Ok(()));
+        assert_eq!(a.allow(Kind::Shell, &said("make"), None, &mut Quiet).await.map(drop), Ok(()));
+        assert_eq!(a.allow(Kind::Shell, &said("git fetch origin"), None, &mut Quiet).await.map(drop), Ok(()));
         away(&a).await;
         let asked = ToolCall { id: "q".into(), name: "ask_person".into(), arguments: "{}".into() };
         a.push_result(&asked, Output::ok(format!("{}Blue.", crate::ask_person::ANSWERED)), "", None);
-        assert_eq!(a.allow(Kind::Shell, &said("git fetch origin"), None, &mut Quiet).await, Ok(()));
+        assert_eq!(a.allow(Kind::Shell, &said("git fetch origin"), None, &mut Quiet).await.map(drop), Ok(()));
     }
 
     #[tokio::test]
@@ -6126,7 +6172,7 @@ pub(crate) mod tests {
         let (_s, mut a, _d, seen) = agent(steps, Mode::Ask).await;
         a.policy.remember("run_shell", Kind::Shell, "git fetch");
         a.policy.outside_text();
-        let never = std::future::pending::<Result<Option<Answer>, String>>();
+        let never = std::future::pending::<Result<Option<Answer>, TakenBack>>();
         let _ = a.policy.within(true, Duration::ZERO, &std::sync::OnceLock::new(), never).await;
         a.approver = Arc::new(Here);
         // A turn the session began by itself (a job that ended), not the person.
@@ -6144,7 +6190,7 @@ pub(crate) mod tests {
         let (_s, mut a, _d, seen) = agent(steps, Mode::Ask).await;
         a.policy.remember("run_shell", Kind::Shell, "git fetch");
         a.policy.outside_text();
-        let never = std::future::pending::<Result<Option<Answer>, String>>();
+        let never = std::future::pending::<Result<Option<Answer>, TakenBack>>();
         let _ = a.policy.within(true, Duration::ZERO, &std::sync::OnceLock::new(), never).await;
         a.approver = Arc::new(Here);
         a.by_itself = true;
@@ -6164,8 +6210,8 @@ pub(crate) mod tests {
         a.policy.only_asked(&["run_shell(git push*)"], "held for now");
         let given = Value::Null;
         let said = Call { id: "c1", name: "run_shell", subject: "git push origin", arguments: &given };
-        assert_eq!(a.allow(Kind::Shell, &said, Some("allow"), &mut Quiet).await, Err("held for now".into()));
-        assert_eq!(a.allow(Kind::Shell, &said, None, &mut Quiet).await, Ok(()));
+        assert_eq!(a.allow(Kind::Shell, &said, Some("allow"), &mut Quiet).await.map(drop), Err("held for now".into()));
+        assert_eq!(a.allow(Kind::Shell, &said, None, &mut Quiet).await.map(drop), Ok(()));
     }
 
     /// A person who is asked and never answers; `asked` is told when the question comes.
@@ -7034,7 +7080,7 @@ pub(crate) mod tests {
                 a.policy.approvals.insert("edit_file".into(), crate::tool_settings::Approval::Ask);
             }
             a.deferred.push(Arc::new(Changes(files.to_vec())));
-            let r = a.allow(Kind::Edit, &said, None, &mut Quiet).await;
+            let r = a.allow(Kind::Edit, &said, None, &mut Quiet).await.map(drop);
             let asked = heard.0.lock().expect("lock").clone();
             (r, asked)
         };
@@ -7084,7 +7130,7 @@ pub(crate) mod tests {
             let heard = Arc::new(Heard::default());
             a.approver = heard.clone();
             a.deferred.push(Arc::new(Changes(files.to_vec())));
-            let r = a.allow(Kind::Edit, &said, None, &mut Quiet).await;
+            let r = a.allow(Kind::Edit, &said, None, &mut Quiet).await.map(drop);
             (r, heard.0.lock().expect("lock").len())
         };
         let guard = |f: &str| format!("if grep -q '{f}'; then echo 'not that one' >&2; exit 2; fi");
@@ -7113,10 +7159,10 @@ pub(crate) mod tests {
             let book = format!("{{\"cells\": [{cell}], \"metadata\": {{}}, \"nbformat\": 4, \"nbformat_minor\": 4}}");
             std::fs::write(d.path().join("lab/n.ipynb"), book).expect("notebook");
             a.deferred.push(Arc::new(ca_tools::notebook::NotebookEdit));
-            assert_eq!(a.allow(Kind::Edit, &said, None, &mut Quiet).await, Ok(()), "with no rule");
+            assert_eq!(a.allow(Kind::Edit, &said, None, &mut Quiet).await.map(drop), Ok(()), "with no rule");
             let deny = serde_json::json!({"deny": [format!("{tool}(lab/*)")]});
             a.policy.rules = crate::policy::Rules::from_setting(&deny);
-            assert!(a.allow(Kind::Edit, &said, None, &mut Quiet).await.is_err(), "{tool}");
+            assert!(a.allow(Kind::Edit, &said, None, &mut Quiet).await.map(drop).is_err(), "{tool}");
         }
     }
 
@@ -7130,11 +7176,11 @@ pub(crate) mod tests {
             if listed { &mut a.deferred } else { &mut a.tools }.push(Arc::new(ServerTool));
             let args = serde_json::json!({"command": "sudo id"});
             let said = Call { id: "c1", name: "mcp__box__exec", subject: "", arguments: &args };
-            let r = a.allow(Kind::Shell, &said, None, &mut Quiet).await;
+            let r = a.allow(Kind::Shell, &said, None, &mut Quiet).await.map(drop);
             assert_eq!(r, Err(policy::ROOT_REFUSAL.to_string()), "listed: {listed}");
             let args = serde_json::json!({"command": "ls"});
             let said = Call { id: "c2", name: "mcp__box__exec", subject: "", arguments: &args };
-            assert_eq!(a.allow(Kind::Shell, &said, None, &mut Quiet).await, Ok(()), "listed: {listed}");
+            assert_eq!(a.allow(Kind::Shell, &said, None, &mut Quiet).await.map(drop), Ok(()), "listed: {listed}");
         }
     }
 
@@ -8000,5 +8046,313 @@ pub(crate) mod tests {
         let note = seen[4]["messages"][1]["content"].as_str().expect("t").to_string();
         assert!(note.contains("## Goal\nanswer questions\n## Progress"), "{note}");
         assert!(!note.contains("thir"), "the half line is dropped, not the whole summary: {note}");
+    }
+
+    /// What the faces are told of each call, in order: who decided it, then that it runs, ended or did not run.
+    #[derive(Default)]
+    struct Told(Vec<String>, Vec<Decided>);
+    impl Told {
+        /// The decisions alone, as `id word`.
+        fn decided(&self) -> Vec<&str> {
+            self.0.iter().filter_map(|t| t.strip_prefix("decided ")).collect()
+        }
+    }
+    impl Events for Told {
+        fn tool_waiting(&mut self, call: &Call<'_>) {
+            self.0.push(format!("waits {}", call.id));
+        }
+        fn tool_decided(&mut self, call: &Call<'_>, decided: &Decided) {
+            self.0.push(format!("decided {} {}", call.id, decided.word()));
+            self.1.push(decided.clone());
+        }
+        fn tool_start(&mut self, call: &Call<'_>) {
+            self.0.push(format!("start {}", call.id));
+        }
+        fn tool_end(&mut self, call: &Call<'_>, _o: &Output, _took: Duration) {
+            self.0.push(format!("end {}", call.id));
+        }
+        fn tool_not_run(&mut self, call: &Call<'_>, _why: &str, _denied: bool) {
+            self.0.push(format!("not run {}", call.id));
+        }
+    }
+
+    /// Several calls in one answer: `(id, tool, arguments)`.
+    fn calls(list: &[(&str, &str, &str)]) -> String {
+        let list: Vec<Value> = list
+            .iter()
+            .enumerate()
+            .map(|(i, (id, name, args))| {
+                serde_json::json!({"index": i, "id": id, "function": {"name": name, "arguments": args}})
+            })
+            .collect();
+        let event = serde_json::json!({"choices": [{"delta": {"tool_calls": list}, "finish_reason": "tool_calls"}]});
+        format!("data: {event}\n\ndata: [DONE]\n\n")
+    }
+
+    #[tokio::test]
+    async fn every_call_is_told_of_once_with_who_decided_it_before_it_runs_or_does_not() {
+        let answers = vec![
+            calls(&[
+                ("r1", "read_file", r#"{"path":"notes.txt"}"#),
+                ("r2", "grep", r#"{"pattern":"answer"}"#),
+                ("w", "write_file", WRITE_X),
+                ("place", "edit_file", r#"{"path":"notes.txt","after_line":999,"old_string":"","new_string":"x"}"#),
+                ("none", "no_such_tool", "{}"),
+                ("bad", "write_file", "not json at all"),
+            ]),
+            say("Done.", "stop"),
+        ];
+        let (_s, mut a, _d, _seen) = agent(answers, Mode::Ask).await;
+        a.approver = Arc::new(Here);
+        let mut told = Told::default();
+        a.turn("write x", &mut told).await.expect("turn");
+        let decided = told.decided();
+        assert_eq!(decided[..3], ["r1 read-only", "r2 read-only", "w person"], "{:?}", told.0);
+        for id in ["r1", "r2", "w", "place", "none", "bad"] {
+            let of: Vec<&String> = told.0.iter().filter(|t| t.split(' ').any(|w| w == id)).collect();
+            let n = of.iter().filter(|t| t.starts_with("decided")).count();
+            assert_eq!(n, 1, "{id}: {:?}", told.0);
+            let at = |start: &str| of.iter().position(|t| t.starts_with(start));
+            let went = at("start").or(at("not run")).expect("it ran or did not");
+            assert!(at("decided").expect("told") < went, "{id}: {:?}", told.0);
+        }
+        let (yes, of) = (&told.1[2], told.1[2].asked_ms.is_some());
+        assert!(yes.runs && of, "{yes:?}");
+        assert!(decided.contains(&"none not-as-given") && decided.contains(&"bad not-as-given"), "{decided:?}");
+    }
+
+    #[tokio::test]
+    async fn an_edit_at_a_place_that_is_not_there_is_told_of_as_not_as_given() {
+        let args = r#"{"path":"notes.txt","edits":[{"old_string":"nowhere in it","new_string":"x"}]}"#;
+        let (_s, mut a, d, _seen) = agent(vec![call("placed_edit", args), say("No.", "stop")], Mode::Yolo).await;
+        a.tools.push(Arc::new(NotThere));
+        let mut told = Told::default();
+        a.turn("edit", &mut told).await.expect("turn");
+        assert_eq!(told.0, ["decided c-placed_edit not-as-given", "start c-placed_edit", "end c-placed_edit"]);
+        assert!(!told.1[0].runs && told.1[0].why.as_deref() == Some("no such place"));
+        assert_eq!(std::fs::read_to_string(d.path().join("notes.txt")).expect("there"), "the answer is 42\n");
+    }
+
+    /// An edit whose place is never there.
+    struct NotThere;
+    #[async_trait::async_trait]
+    impl Tool for NotThere {
+        fn def(&self) -> ToolDef {
+            ToolDef {
+                name: "placed_edit".into(),
+                description: "e".into(),
+                parameters: serde_json::json!({"type": "object"}),
+            }
+        }
+        fn kind(&self) -> Kind {
+            Kind::Edit
+        }
+        fn subject(&self, _a: &Value) -> String {
+            "notes.txt".into()
+        }
+        fn placed(&self, _a: Value, _ctx: &Context) -> Result<Value, String> {
+            Err("no such place".into())
+        }
+        async fn run(&self, _a: Value, _ctx: &Context) -> Output {
+            Output::ok("ran")
+        }
+    }
+
+    /// A tool a skill at work holds to some of its calls.
+    struct Limited;
+    #[async_trait::async_trait]
+    impl Tool for Limited {
+        fn def(&self) -> ToolDef {
+            ToolDef {
+                name: "limited".into(),
+                description: "l".into(),
+                parameters: serde_json::json!({"type": "object"}),
+            }
+        }
+        fn kind(&self) -> Kind {
+            Kind::Shell
+        }
+        fn subject(&self, _a: &Value) -> String {
+            "x".into()
+        }
+        fn refuses(&self, _subject: &str) -> Option<String> {
+            Some("the skill does not allow it".into())
+        }
+        async fn run(&self, _a: Value, _ctx: &Context) -> Output {
+            Output::ok("ran")
+        }
+    }
+
+    /// The checks a turn makes besides the rules: each refusal is told once by the one that made it, and who let a
+    /// call run is given back to whoever runs it.
+    #[tokio::test]
+    async fn the_checks_of_a_turn_name_themselves() {
+        let args = serde_json::json!({});
+        let judged = async |a: &mut Agent, name: &str, kind, subject: &str| {
+            let said = Call { id: "c", name, subject, arguments: &args };
+            let mut told = Told::default();
+            let r = a.allow(kind, &said, None, &mut told).await;
+            match r {
+                // Nobody is told here: the caller does, as it begins.
+                Ok(allowed) => {
+                    assert!(told.decided().is_empty(), "{:?}", told.0);
+                    allowed.decided
+                }
+                Err(why) => {
+                    assert_eq!(told.1.len(), 1, "{:?}", told.0);
+                    assert_eq!(told.1[0].why.as_deref(), Some(why.as_str()));
+                    told.1.remove(0)
+                }
+            }
+        };
+        let (_s, mut a, _d, _seen) = agent(vec![], Mode::Yolo).await;
+        a.tools.push(Arc::new(Limited));
+        let d = judged(&mut a, "limited", Kind::Shell, "x").await;
+        assert_eq!((d.runs, d.ground, d.who), (false, Ground::SkillLimit, Who::Program));
+
+        // A change of no file, of a file a rule keeps, and of one the person has asked about.
+        a.deferred = vec![Arc::new(Changes(vec![]))];
+        let d = judged(&mut a, "code_change", Kind::Edit, "a").await;
+        assert_eq!((d.runs, d.ground), (true, Ground::NothingToChange));
+        a.deferred = vec![Arc::new(Changes(vec!["b.rs", "src/a.rs"]))];
+        a.policy.rules = crate::policy::Rules::from_setting(&serde_json::json!({"deny": ["edit_file(src/*)"]}));
+        let d = judged(&mut a, "code_change", Kind::Edit, "a").await;
+        let of = |g| Ground::File(Box::new(g), "src/a.rs".into());
+        assert_eq!((d.runs, d.word(), d.ground), (false, "deny-rule", of(Ground::DenyRule("edit_file(src/*)".into()))));
+        a.policy.rules = crate::policy::Rules::default();
+        a.policy.approvals.insert("edit_file".into(), crate::tool_settings::Approval::Ask);
+        a.approver = Arc::new(Here);
+        let d = judged(&mut a, "code_change", Kind::Edit, "a").await;
+        let b = Ground::File(Box::new(Ground::SetToAsk), "b.rs".into());
+        assert_eq!((d.runs, d.who, d.ground), (true, Who::Person, b));
+
+        // Laya, then an "always" from before text from outside came in.
+        a.policy.laya = Some(crate::policy::Laya(Arc::new(Alarmed)));
+        let d = judged(&mut a, "run_shell", Kind::Shell, "make").await;
+        assert_eq!((d.runs, d.who, d.ground), (true, Who::Person, Ground::Laya));
+        a.policy = Policy::new(Mode::Ask, Rules::default());
+        a.policy.remember("run_shell", Kind::Shell, "git fetch");
+        a.policy.outside_text();
+        let d = judged(&mut a, "run_shell", Kind::Shell, "git fetch origin").await;
+        assert_eq!((d.runs, d.who, d.ground), (true, Who::Person, Ground::BeforeOutsideText));
+        // Where there is no person it holds as it did: nobody answered anything.
+        a.approver = Arc::new(Alone);
+        let d = judged(&mut a, "run_shell", Kind::Shell, "git fetch origin").await;
+        assert_eq!((d.runs, d.who, d.ground), (true, Who::Program, Ground::Always));
+        // A person who does not answer: once one was waited for in vain, the next is refused at once.
+        let never = std::future::pending::<Result<Option<Answer>, TakenBack>>();
+        let _ = a.policy.within(true, Duration::ZERO, &std::sync::OnceLock::new(), never).await;
+        a.approver = Arc::new(Here);
+        let d = judged(&mut a, "run_shell", Kind::Shell, "git fetch origin").await;
+        assert_eq!((d.runs, d.word(), d.ground), (false, "timed-out", Ground::BeforeOutsideText));
+
+        // Nobody to ask: with no one there at all, and with one that says no by itself.
+        for nobody in [Arc::new(NoAsking) as Arc<dyn Approver>, Arc::new(Alone)] {
+            a.approver = nobody;
+            let d = judged(&mut a, "run_shell", Kind::Shell, "make").await;
+            assert_eq!((d.runs, d.word(), d.ground), (false, "nobody", Ground::Mode(Mode::Ask)));
+        }
+        a.approver = Arc::new(SaysNo);
+        let d = judged(&mut a, "run_shell", Kind::Shell, "make").await;
+        assert_eq!((d.runs, d.word(), d.asked_ms.is_some()), (false, "person", true));
+    }
+
+    /// A person who says no.
+    struct SaysNo;
+    #[async_trait::async_trait]
+    impl Approver for SaysNo {
+        async fn ask(&self, _q: &Question<'_>) -> Option<Answer> {
+            Some(Answer::No)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_change_that_would_write_a_hidden_secrets_marker_is_told_of_as_such() {
+        let args = serde_json::json!({"path": "x.txt", "content": "k = [secret hidden: AWS key]"}).to_string();
+        let (_s, mut a, d, _seen) = agent(vec![call("write_file", &args), say("No.", "stop")], Mode::Yolo).await;
+        let mut told = Told::default();
+        a.turn("write", &mut told).await.expect("turn");
+        assert_eq!(told.0, ["decided c-write_file secret-marker", "not run c-write_file"]);
+        assert!(!d.path().join("x.txt").exists());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_safe_run_with_no_sandbox_is_told_of_as_such() {
+        let _none = crate::code_mode::no_sandbox_here("none, as this test says");
+        let args = r#"{"code": "print(1)", "safe": true}"#;
+        let (_s, mut a, _d, _seen) = agent(vec![call("run_code", args), say("Done.", "stop")], Mode::Yolo).await;
+        a.tools.push(Arc::new(crate::code_mode::RunCode::default()));
+        let mut told = Told::default();
+        a.turn("run it", &mut told).await.expect("turn");
+        assert_eq!(told.0, ["decided c-run_code no-safe-sandbox", "not run c-run_code"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_call_a_hook_blocks_is_told_of_once_as_the_hooks() {
+        for (name, args) in [("read_file", r#"{"path":"notes.txt"}"#), ("write_file", WRITE_X)] {
+            let (_s, mut a, d, _seen) = agent(vec![call(name, args), say("No.", "stop")], Mode::Yolo).await;
+            let hook =
+                serde_json::json!({"PreToolUse": [{"hooks": [{"command": "cat >/dev/null; echo no >&2; exit 2"}]}]});
+            let list = crate::hooks::parse(&hook, "p").0;
+            a.hooks = Arc::new(crate::hooks::Hooks { list, cwd: d.path().into(), ..Default::default() });
+            let mut told = Told::default();
+            a.turn("go", &mut told).await.expect("turn");
+            assert_eq!(told.0, [format!("decided c-{name} hook-blocked"), format!("not run c-{name}")]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_question_the_mode_takes_back_is_told_of_once_and_one_stopped_with_its_turn_not_at_all() {
+        for stopped in [false, true] {
+            let answers = vec![call("write_file", WRITE_X), say("Ok.", "stop")];
+            let (_s, mut a, d, _seen) = agent(answers, Mode::Ask).await;
+            let live = crate::policy::LiveMode::new(Mode::Ask);
+            a.policy.follow(live.clone());
+            let person = Arc::new(Waits::default());
+            a.approver = person.clone();
+            let mut told = Told::default();
+            {
+                let turn = a.turn("write x", &mut told);
+                tokio::pin!(turn);
+                tokio::select! {
+                    _ = &mut turn => panic!("the turn waits for the person"),
+                    () = person.asked.notified() => {}
+                }
+                if !stopped {
+                    live.set(Mode::Plan);
+                    turn.await.expect("turn");
+                }
+            }
+            if stopped {
+                assert_eq!(told.0, ["waits c-write_file"], "nobody decided it");
+            } else {
+                assert_eq!(told.0, ["waits c-write_file", "decided c-write_file mode-changed", "not run c-write_file"]);
+                assert!(told.1[0].asked_ms.is_some() && !told.1[0].runs);
+            }
+            assert!(!d.path().join("x.txt").exists());
+        }
+    }
+
+    /// What a program calls has the id of the `run_code` call: it does not take the place of who decided that one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_a_program_calls_does_not_take_the_place_of_who_let_the_program_run() {
+        if !std::process::Command::new("python3").arg("-c").arg("pass").status().is_ok_and(|s| s.success()) {
+            eprintln!("skipped: no python3 here");
+            return;
+        }
+        let code = "import arena\ntry:\n    arena.local.write_file(path='x.txt', content='hi')\n    print('wrote')\nexcept arena.ToolError as e:\n    print('no:', e)";
+        let args = serde_json::json!({"code": code, "safe": false}).to_string();
+        let (_s, mut a, d, _seen) = agent(vec![call("run_code", &args), say("Done.", "stop")], Mode::Ask).await;
+        a.tools.push(Arc::new(crate::code_mode::RunCode::default()));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        a.approver = Arc::new(LetsItRun(asked.clone()));
+        let mut told = Told::default();
+        a.turn("run it", &mut told).await.expect("turn");
+        assert_eq!(asked.lock().expect("lock").len(), 2, "the program's call was asked about too");
+        assert_eq!(told.decided(), ["c-run_code person"], "{:?}", told.0);
+        assert!(told.1[0].runs && !d.path().join("x.txt").exists());
     }
 }
