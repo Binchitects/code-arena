@@ -407,7 +407,8 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
     if let Some(why) = half {
         apart.leave("a package was left half done in it").await;
         let kept = "Nothing came into the folder";
-        return Ok(Ended::failed(format!("{said}\n\n{kept}: {why}. See {}.", place.display())));
+        let used = before.lock().map(|t| t.usage).unwrap_or_default();
+        return Ok(Ended { used, ..Ended::failed(format!("{said}\n\n{kept}: {why}. See {}.", place.display())) });
     }
     let branch = branch_for(&root, &head, &new, &done).await;
     let how = match &branch {

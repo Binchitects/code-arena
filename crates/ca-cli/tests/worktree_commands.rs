@@ -304,7 +304,9 @@ async fn what_a_run_says_as_lines_has_the_answer_once() {
     assert_eq!(all[1]["text"], last["result"]);
     assert_eq!((last["exit_reason"].as_str(), last["is_error"].as_bool()), (Some("completed"), Some(false)));
     assert!(last["usage"]["input_tokens"].as_u64().is_some_and(|n| n > 0), "{last}");
-    let one = p.run(&["-p", "/best 2 make add add", "--output", "json"]);
+    // A limit further off than any clock goes is none.
+    let far = u64::MAX.to_string();
+    let one = p.run(&["-p", "/best 2 make add add", "--output", "json", "--max-seconds", &far]);
     let one: Value = serde_json::from_slice(&one.stdout).expect("one object");
     let keys = |v: &Value| v.as_object().map(|o| o.keys().filter(|k| *k != "type").cloned().collect::<Vec<_>>());
     assert_eq!(keys(&one), keys(last));
@@ -372,6 +374,22 @@ async fn work_past_its_time_ends_at_the_limit_and_leaves_nothing() {
     let v: Value = serde_json::from_slice(&o.stdout).expect("json");
     assert_eq!((o.status.code(), v["exit_reason"].as_str()), (Some(4), Some("max_seconds")), "{v}");
     assert_eq!((p.read("src/lib.rs").as_str(), p.trees()), (START, vec![]));
+}
+
+/// The tokens of tries that were thrown away were used all the same: a schedule's history is made of this number.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_used_up_to_the_limit_is_in_the_result() {
+    let p = Place::new(&[("tests/add.rs", TEST)]).await;
+    let kept = std::fs::read_to_string(p.home.path().join("config/settings.json")).expect("settings");
+    let mut settings: Value = serde_json::from_str(&kept).expect("json");
+    // A check that ends only after the limit, so that the first try has asked the model by then.
+    settings["verify.command"] = json!(if cfg!(windows) { "ping -n 60 127.0.0.1" } else { "sleep 60" });
+    write(p.home.path(), &[("config/settings.json", settings.to_string().as_str())]);
+    let o = p.run(&["-p", "/best --all 2 make add add", "--max-seconds", "15", "--output", "json"]);
+    let v: Value = serde_json::from_slice(&o.stdout).expect("json");
+    assert_eq!((o.status.code(), v["exit_reason"].as_str()), (Some(4), Some("max_seconds")), "{v}");
+    assert_eq!(v["usage"]["input_tokens"].as_u64(), Some(1000 * p.asked() as u64), "{v}");
+    assert!(p.asked() > 0 && p.trees().is_empty(), "{v}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
