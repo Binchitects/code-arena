@@ -541,6 +541,47 @@ async fn a_window_without_the_key_does_not_attach_and_takes_the_session_over() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_link_nobody_asked_for_leaves_the_session_to_the_window_that_took_it_meanwhile() {
+    let p = Place::new().await;
+    let (mut a, session, key) = p.first("yolo");
+    a.cut();
+    p.held();
+    // The person goes on in another window.
+    let mut b = p.connect(&["--mode", "yolo", "--resume", &session], None);
+    assert_eq!(b.until("remote_session")["attached"], false);
+    b.say(json!({"type": "hello"}));
+    b.until("state");
+    b.say(json!({"type": "send", "text": COUNTED, "key": "x-1"}));
+    waited(|| p.there("began"), "the command runs");
+    let driver = p.driver();
+    let again = |by_itself: bool| {
+        let mut l = Link::start(&p, &["--resume", &session]);
+        l.until("remote_hello");
+        let mut ours = hello(env!("CARGO_PKG_VERSION"));
+        (ours["holds"], ours["attach"]) = (json!(true), json!({"key": key}));
+        if by_itself {
+            ours["by_itself"] = json!(true);
+        }
+        l.say(ours);
+        l
+    };
+    let mut refused = again(true);
+    assert_eq!(refused.until("remote_refused")["error"], TAKEN_UP);
+    refused.ended();
+    assert_eq!(p.driver(), driver);
+    p.go();
+    let ended = b.all_until("turn_end");
+    assert!(of(&ended, "remote_refused").next().is_none(), "nobody disturbed it: {ended:?}");
+    assert_eq!(p.count(), 1);
+    // Asked for by the person, it is taken back; and it hears how its own came to its end.
+    let mut a = again(false);
+    let said = a.until("remote_session");
+    assert_eq!((&said["attached"], &said["ended"]), (&json!(false), &json!("taken")), "{said}");
+    assert_eq!(b.until("remote_refused")["error"], TAKEN_UP);
+    a.quit();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_session_without_a_link_for_its_limit_ends_and_says_so_to_its_window() {
     let p = Place::new().await.with("CODE_ARENA_HOLD_LIMIT_MS", "1000");
     let mut l = p.connect(&["--mode", "yolo"], None);
@@ -701,8 +742,17 @@ async fn a_hangup_is_a_dropped_link_and_a_term_ends_the_session() {
     // As the host's ssh server ends its session's process: the link's input is open still.
     kill(driver, Signal::SIGHUP).expect("HUP");
     p.held();
-    let (again, ..) = p.taken_up(&session, &key);
+    let (mut again, ..) = p.taken_up(&session, &key);
     l.cut();
+    // Once more: that login's end is no news of this link.
+    kill(driver, Signal::SIGHUP).expect("HUP");
+    p.go();
+    again.until("turn_end");
+    for key in ["w-2", "w-3"] {
+        again.say(json!({"type": "send", "text": "hello", "key": key}));
+        again.until("turn_end");
+    }
+    assert_eq!(p.of("held"), Vec::<i32>::new());
     drop(again);
     p.held();
     kill(driver, Signal::SIGTERM).expect("TERM");
@@ -778,4 +828,131 @@ async fn a_stop_kept_by_a_window_that_has_gone_reaches_the_host_once_it_answers_
     let (mut l, said) = p.again(&session, json!({"key": key}));
     assert_eq!((&said["attached"], &said["ended"]), (&json!(false), &json!("stopped")), "{said}");
     l.quit();
+}
+
+/// The question's own limit is minutes long (`ca-agent`'s `policy::outside`, whose test shortens it); here it is taken
+/// back by the other thing that does so, a mode that refuses its call, which the driver read as the link dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_that_ended_while_no_link_was_there_is_shown_as_not_run() {
+    let p = Place::new().await;
+    let (mut l, session, key) = p.first("ask");
+    l.say(json!({"type": "send", "text": "run: echo run >> count", "key": "w-1"}));
+    let asked = l.until("ask");
+    l.silent();
+    l.say(json!({"type": "mode", "mode": "plan"}));
+    l.cut();
+    p.held();
+    // The model has been told what became of its call.
+    while p.gw.received_requests().await.unwrap_or_default().iter().filter(|r| has_result(r)).count() == 0 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (mut l, said) = p.again(&session, json!({"key": key}));
+    assert_eq!(said["attached"], true, "{said}");
+    let state = loop {
+        l.say(json!({"type": "state"}));
+        let shown = l.all_until("state");
+        // Shown again only with how it ended.
+        for q in of(&shown, "ask") {
+            let ended = of(&shown, "answered").find(|a| a["id"] == q["id"]).expect("it waits no more");
+            assert!(ended["why"].is_string(), "{ended}");
+        }
+        if shown.last().expect("state")["running"] == false {
+            break shown.last().expect("state").clone();
+        }
+    };
+    assert_eq!(p.count(), 0, "it was not run");
+    assert!(state["messages"].to_string().contains("plan"), "the thread says why: {state}");
+    // A late yes is for nothing.
+    l.say(json!({"type": "answer", "id": asked["id"], "answer": "yes"}));
+    l.say(json!({"type": "send", "text": "hello", "key": "w-2"}));
+    l.until("turn_end");
+    assert_eq!(p.count(), 0);
+    p.one_result_each().await;
+    l.quit();
+}
+
+/// Whether the model was given a call's result with this request.
+fn has_result(r: &wiremock::Request) -> bool {
+    let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+    body["messages"].as_array().into_iter().flatten().any(|m| m["role"] == "tool")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_link_brings_the_arena_key_its_session_uses_and_one_that_brings_none_takes_it_back() {
+    let p = Place::new().await;
+    let arena = |key: &str| json!({"url": "https://arena.example", "key": key, "gateway": p.gw.uri()});
+    let hello_with = |l: &mut Link, attach: Value, arena: Option<Value>| {
+        l.until("remote_hello");
+        let mut ours = hello(env!("CARGO_PKG_VERSION"));
+        ours["holds"] = json!(true);
+        ours["attach"] = attach;
+        if let Some(a) = arena {
+            ours["arena"] = a;
+        }
+        l.say(ours);
+        l.until("remote_session")
+    };
+    // The key the model was asked with, of one message more.
+    let used = async |l: &mut Link, text: &str| {
+        l.say(json!({"type": "send", "text": text}));
+        l.until("turn_end");
+        let all = p.gw.received_requests().await.unwrap_or_default();
+        let last = all.iter().rfind(|r| r.url.path().ends_with("/chat/completions")).expect("asked");
+        assert!(String::from_utf8_lossy(&last.body).contains(text));
+        last.headers["authorization"].to_str().expect("text").to_string()
+    };
+    let mut l = Link::start(&p, &["--mode", "yolo"]);
+    let said = hello_with(&mut l, Value::Null, Some(arena("sk-first-test-only")));
+    let key = said["key"].as_str().expect("key").to_string();
+    l.say(json!({"type": "hello"}));
+    let session = l.until("state")["session"].as_str().expect("session").to_string();
+    assert_eq!(used(&mut l, "one").await, "Bearer sk-first-test-only");
+    let driver = p.driver();
+    for (forwarded, uses) in [
+        (Some("sk-second-test-only"), "Bearer sk-second-test-only"),
+        (Some("sk-second-test-only"), "Bearer sk-second-test-only"),
+        // The window's computer lends it none any more: the host's own login.
+        (None, "Bearer sk-test-only"),
+    ] {
+        l.cut();
+        p.held();
+        l = Link::start(&p, &["--resume", &session]);
+        let said = hello_with(&mut l, json!({"key": key}), forwarded.map(arena));
+        assert_eq!(said["attached"], true, "{said}");
+        assert_eq!(used(&mut l, &format!("now {uses}")).await, uses);
+    }
+    assert_eq!(p.driver(), driver);
+    l.quit();
+}
+
+/// What a library, a hook or the driver itself prints once its link is gone goes to the driver's log: a write to the
+/// dead pipe would end the thread that prints.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_driver_prints_without_a_link_goes_to_its_own_log_and_ends_nothing() {
+    let p = Place::new().await;
+    let (mut l, session, key) = p.first("yolo");
+    let driver = p.driver();
+    let log = p.home.path().join(format!("data/drivers/{driver}.log"));
+    l.cut();
+    p.held();
+    for fd in [1, 2] {
+        let out = format!("/proc/{driver}/fd/{fd}");
+        waited(|| std::fs::read_link(&out).is_ok_and(|to| to.ends_with(log.file_name().expect("name"))), "moved");
+        // Written as the driver writes: what is at its descriptor.
+        let mut out = std::fs::OpenOptions::new().append(true).open(&out).expect("its output");
+        for n in 0..100 {
+            writeln!(out, "line {fd}.{n}").expect("there is somebody to write to");
+        }
+    }
+    let kept = std::fs::read_to_string(&log).expect("log");
+    assert_eq!(kept.lines().filter(|l| l.starts_with("line ")).count(), 200);
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&log).expect("log").permissions().mode() & 0o777, 0o600);
+    let (mut l, ..) = p.taken_up(&session, &key);
+    l.say(json!({"type": "send", "text": "hello", "key": "w-1"}));
+    l.until("turn_end");
+    assert_eq!(p.driver(), driver);
+    l.quit();
+    p.none_left();
 }

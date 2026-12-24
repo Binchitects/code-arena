@@ -72,12 +72,17 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// The person's `remote.keepAfterDrop`; `None`: a dropped link ends the session. The two variables are the tests'.
+    /// The person's `remote.keepAfterDrop`; `None`: a dropped link ends the session.
     pub fn of(settings: &ca_settings::Settings) -> Option<Limits> {
-        let ms = |name: &str| settings.env().get(name).and_then(|v| v.parse().ok()).map(Duration::from_millis);
+        Limits::with(settings, |name| std::env::var(name).ok())
+    }
+
+    /// The two variables are the tests': the time they give is never longer than the setting's.
+    fn with(settings: &ca_settings::Settings, var: impl Fn(&str) -> Option<String>) -> Option<Limits> {
+        let ms = |name: &str| var(name).and_then(|v| v.parse().ok()).map(Duration::from_millis);
         let minutes = settings.persons(&ca_settings::schema::REMOTE_KEEP_AFTER_DROP).as_u64().unwrap_or(0);
-        let keep = Duration::from_secs(minutes * 60);
-        let keep = if minutes == 0 { keep } else { ms("CODE_ARENA_HOLD_LIMIT_MS").unwrap_or(keep) };
+        let set = Duration::from_secs(minutes * 60);
+        let keep = ms("CODE_ARENA_HOLD_LIMIT_MS").map_or(set, |t| t.min(set));
         (!keep.is_zero()).then(|| Limits { keep, look: ms("CODE_ARENA_HOLD_LOOK_MS").unwrap_or(LOOK) })
     }
 
@@ -110,6 +115,24 @@ struct Links {
     said: Option<Work>,
     idle: u32,
     worked: Instant,
+}
+
+impl Links {
+    /// What the driver said it works on when it was looked at (`None`: it was too busy to say): whether nothing is left
+    /// that the session goes on for. Idle twice in a row, so that the moment between two turns is not its end; and with
+    /// terminals open not before their time ([`TERMINALS`]) is past since it last worked.
+    fn rests(&mut self, said: Option<Work>, now: Instant) -> bool {
+        match said {
+            Some(w) if !w.busy => {
+                self.idle += 1;
+                self.idle >= 2 && (w.terminals == 0 || now.duration_since(self.worked) >= TERMINALS)
+            }
+            _ => {
+                (self.idle, self.worked) = (0, now);
+                false
+            }
+        }
+    }
 }
 
 /// A driver whose session goes on when its link drops.
@@ -219,6 +242,13 @@ fn clear_left(dir: &Path) {
     }
 }
 
+/// This driver's own files taken away as it ends, its socket last: while that is there the others are.
+pub fn clear_own(data: &Path) {
+    for what in ["held", "log", "sock"] {
+        let _ = std::fs::remove_file(own(data, std::process::id(), what));
+    }
+}
+
 /// Since when the driver `pid` of this data folder is without a link, when it is.
 pub fn held_since(data: &Path, pid: u32) -> Option<SystemTime> {
     std::fs::metadata(own(data, pid, "held")).and_then(|m| m.modified()).ok()
@@ -261,8 +291,12 @@ impl Hold {
         clear_left(&dir);
         let path = own(data, std::process::id(), "sock");
         anyhow::ensure!(path.as_os_str().len() <= MOST_PATH, "the path {} is too long for a socket", path.display());
-        let listener = UnixListener::bind(&path).with_context(|| path.display().to_string())?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        // Under its name once it answers: another driver takes away one that refuses ([`clear_left`]).
+        let new = path.with_extension("new");
+        let _ = std::fs::remove_file(&new);
+        let listener = UnixListener::bind(&new).with_context(|| new.display().to_string())?;
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::rename(&new, &path)?;
         let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
         crate::lost_output::outlive();
         let key = new_key()?;
@@ -296,9 +330,10 @@ impl Hold {
         let _ = CURRENT.set(hold.clone());
         let h = hold.clone();
         tokio::spawn(async move {
+            // It says that the login this process was started by has ended, and so the first link; a later one's is
+            // another's.
             while hup.recv().await.is_some() {
-                let n = lock(&h.links).n;
-                h.lost(n);
+                h.lost(1);
             }
         });
         let h = hold.clone();
@@ -403,11 +438,11 @@ impl Hold {
         let _ = write_own(&own(&self.data, std::process::id(), "held"), "");
         drop(l);
         crate::log::line("the link to the window dropped: the session goes on without it");
-        self.output(false);
+        self.output(true);
     }
 
     /// The process's own output goes to `drivers/PID.log` once nobody reads it; `now`: whether anybody does or not
-    /// (the link it goes to is another's, or silent).
+    /// (the link it goes to is gone, another's or silent).
     fn output(&self, now: bool) {
         let log = own(&self.data, std::process::id(), "log");
         for s in lock(&self.output).iter_mut() {
@@ -427,9 +462,11 @@ impl Hold {
         self.leave_word(l, why);
         crate::log::line(&format!("the session that went on without its window ends ({})", why.name()));
         let _ = self.to_driver.send((0, json!({"type": "quit"})));
-        std::thread::spawn(|| {
+        let data = self.data.clone();
+        std::thread::spawn(move || {
             std::thread::sleep(TAKEN_UP_END);
             crate::end_started();
+            clear_own(&data);
             std::process::exit(128 + 15);
         });
     }
@@ -468,9 +505,7 @@ impl Hold {
                 self.leave_word(&l, Why::Stopped);
             }
         }
-        for what in ["sock", "log", "held"] {
-            let _ = std::fs::remove_file(own(&self.data, std::process::id(), what));
-        }
+        clear_own(&self.data);
         l.held.is_none()
     }
 
@@ -533,16 +568,10 @@ impl Hold {
                 continue;
             }
             if l.asked.is_some() {
-                match l.said.take() {
-                    Some(w) if !w.busy => {
-                        l.idle += 1;
-                        if l.idle >= 2 && (w.terminals == 0 || l.worked.elapsed() >= TERMINALS) {
-                            self.end(&mut l, Why::Done);
-                            continue;
-                        }
-                    }
-                    // It works, or it is too busy to say.
-                    _ => (l.idle, l.worked) = (0, Instant::now()),
+                let said = l.said.take();
+                if l.rests(said, Instant::now()) {
+                    self.end(&mut l, Why::Done);
+                    continue;
                 }
             }
             l.asked = Some(Instant::now());
@@ -586,7 +615,8 @@ impl Hold {
         }
         // Told apart by their marks, whose comparing says nothing of the key.
         if m["key"].as_str().is_none_or(|k| mark(k) != mark(&self.key)) {
-            return refused(&mut out, "key");
+            let linked = lock(&self.links).held.is_none();
+            return refused(&mut out, if linked { "other" } else { "key" });
         }
         if !runs(&m["session"]) {
             return refused(&mut out, "session");
@@ -652,6 +682,8 @@ pub enum Answer {
     Done,
     /// It takes nobody up, or not this window; or nothing that holds sessions runs it.
     No(String),
+    /// Another window is at it now.
+    Other,
     /// It is there and did not answer in time.
     Silent,
 }
@@ -695,6 +727,7 @@ pub fn ask(data: &Path, session: &str, theirs: &Value) -> Answer {
     match said["type"].as_str() {
         Some("hold_welcome") => Answer::Welcome(Carried { link, input, said }),
         Some("hold_done") => Answer::Done,
+        _ if said["why"] == "other" => Answer::Other,
         _ => Answer::No(said["why"].as_str().unwrap_or("?").chars().take(20).collect()),
     }
 }
@@ -741,5 +774,68 @@ pub fn stop(data: &Path, session: &str) -> Result<(), String> {
             _ if Instant::now() >= end => return Err("It was asked to end, and has not yet.".into()),
             _ => std::thread::sleep(Duration::from_millis(50)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn links(worked: Instant) -> Links {
+        Links {
+            n: 1,
+            held: None,
+            ended: None,
+            took: VecDeque::new(),
+            queued: Queued::default(),
+            socket: None,
+            asked: None,
+            said: None,
+            idle: 0,
+            worked,
+        }
+    }
+
+    #[test]
+    fn a_held_session_rests_after_two_idle_looks_and_its_terminals_keep_it_half_an_hour() {
+        let began = Instant::now();
+        let at = |minutes: u64| began + Duration::from_secs(minutes * 60);
+        let idle = |terminals| Some(Work { busy: false, terminals });
+        let busy = Some(Work { busy: true, terminals: 0 });
+        let mut l = links(began);
+        assert_eq!([idle(0), busy, idle(0), None, idle(0)].map(|w| l.rests(w, at(0))), [false; 5]);
+        assert!(l.rests(idle(0), at(0)), "twice in a row");
+        // With a terminal open: half an hour after its last work, however often it was idle meanwhile.
+        let mut l = links(began);
+        assert!(!l.rests(busy, at(10)));
+        assert_eq!([11, 20, 39].map(|m| l.rests(idle(1), at(m))), [false; 3]);
+        assert!(l.rests(idle(1), at(40)));
+        let mut l = links(began);
+        assert!(!l.rests(idle(1), at(29)) && !l.rests(idle(1), at(29)));
+        assert!(l.rests(idle(0), at(29)), "the last terminal was closed");
+    }
+
+    #[test]
+    fn the_time_is_the_persons_setting_and_the_tests_variables_only_shorten_it() {
+        let of = |settings: &str, vars: &[(&str, &str)]| {
+            let env = ca_settings::Env::from_pairs(vars.iter().copied());
+            let var = |name: &str| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string());
+            let home = tempfile::tempdir().expect("home");
+            let file = home.path().join("settings.json");
+            std::fs::write(&file, settings).expect("settings");
+            Limits::with(&ca_settings::Settings::load(&file, None, env), var).map(|l| l.keep.as_secs())
+        };
+        assert_eq!(of("{}", &[]), Some(3600));
+        assert_eq!(of(r#"{"remote.keepAfterDrop": 5}"#, &[]), Some(300));
+        assert_eq!(of(r#"{"remote.keepAfterDrop": 0}"#, &[]), None);
+        for (ms, keep) in [("1000", 1), ("99999999", 300)] {
+            assert_eq!(of(r#"{"remote.keepAfterDrop": 5}"#, &[("CODE_ARENA_HOLD_LIMIT_MS", ms)]), Some(keep));
+        }
+        assert_eq!(of(r#"{"remote.keepAfterDrop": 0}"#, &[("CODE_ARENA_HOLD_LIMIT_MS", "1000")]), None);
+        // The host's managed settings are over the person's.
+        let managed = tempfile::NamedTempFile::new().expect("file");
+        std::fs::write(managed.path(), r#"{"remote.keepAfterDrop": 0}"#).expect("managed");
+        let file = managed.path().to_str().expect("path");
+        assert_eq!(of(r#"{"remote.keepAfterDrop": 60}"#, &[(ca_settings::managed::OVERRIDE, file)]), None);
     }
 }

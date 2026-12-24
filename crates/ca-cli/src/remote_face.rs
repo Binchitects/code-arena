@@ -26,6 +26,9 @@
 //! [`TAKEN_UP`]), so the window waits for the person rather than taking the session back by itself. A TERM is
 //! another matter (the host going, sshd stopping): the driver quits, and its window connects again by itself.
 //! What a driver ends with (`quit`, its input's end, a TERM) is never a stop of another's.
+//!
+//! The end of its input ends a driver only when it cannot be held: with a window that can take its session up again it
+//! goes on without a link, and a driver that is shown that window's key joins the new link to it (`remote_hold`).
 
 use std::io::{BufRead, Write};
 
@@ -863,6 +866,8 @@ pub async fn serve(
                 return Ok(0);
             }
             Answer::Silent => crate::log::line("the session held here did not answer its window: it is taken over"),
+            Answer::Other if theirs["by_itself"] == true => return refuse_with(Box::new(output), TAKEN_UP.into()),
+            Answer::Other => crate::log::line("another window's session is taken over, as the person asked"),
             Answer::No(why) => crate::log::line(&format!("the session is not held here for this window ({why})")),
             Answer::Done => {}
         }
@@ -975,6 +980,10 @@ pub async fn serve(
             std::thread::spawn(|| {
                 std::thread::sleep(TAKEN_UP_END);
                 crate::end_started();
+                #[cfg(unix)]
+                if let Some(h) = crate::remote_hold::host::current() {
+                    h.finish();
+                }
                 std::process::exit(128 + 10);
             });
         });
@@ -1000,7 +1009,7 @@ fn stopped_by(data: &std::path::Path, session: &str, theirs: &Value) -> Value {
     use crate::remote_hold::host::{Answer, ask};
     match ask(data, session, theirs) {
         Answer::Done => json!(true),
-        Answer::No(_) => json!(false),
+        Answer::No(_) | Answer::Other => json!(false),
         Answer::Welcome(_) | Answer::Silent => Value::Null,
     }
 }

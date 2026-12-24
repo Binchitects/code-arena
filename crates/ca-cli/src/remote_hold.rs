@@ -13,6 +13,8 @@
 //! - the window's hello carries, from its second link on, `attach{key, stop?, only?, end?}`: the key it was given;
 //!   `stop`, the turn (its `turn_start`'s `at`) to stop if it still runs; `only`, that it takes nothing up (a Stop
 //!   brought by a connection of its own, after the window closed); and `end`, with `only`: the session is to end.
+//!   With `by_itself` beside `attach` (nobody asked for this link: the one before dropped) a session that another
+//!   window took up meanwhile, and is linked to, is not taken from it: `remote_refused`.
 //! - the host's first line after the hellos (but for `alive`): `remote_session{attached, key, keeps_min, took, ended?,
 //!   from?, to?}`. `attached`: the session was taken up as it is, else it was begun again from what is kept of it.
 //!   `key`: what the window shows next time. `keeps_min`: how long the session would go on without a link (0: it does
@@ -24,7 +26,8 @@
 //! Between the relay and the held driver, on its socket (`drivers/PID.sock` of the data folder, its owner's alone), one
 //! line each: `hold_hello{protocol, version, session, key, arena?, stop?, only?, end?}` or, from `code-arena sessions
 //! --stop`, `hold_stop{session}`; answered by `hold_welcome{took, keeps_min}` and then the session's own lines, by
-//! `hold_done`, or by `hold_refused{why}`: `key`, `version`, `session`, `ending`, `linked`.
+//! `hold_done`, or by `hold_refused{why}`: `key` (`other`: not the key either, and the session's own window is linked),
+//! `version`, `session`, `ending`, `linked` (to `hold_stop`: its window is there to stop it).
 
 use ca_core::job::State;
 use serde_json::Value;
@@ -56,7 +59,8 @@ pub struct Here;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(not(unix), allow(dead_code))]
 pub struct Work {
-    /// A turn runs, a command of the agent's, or a task of the person's. (A loop is not work: it never ends.)
+    /// A turn runs, a command of the agent's, or a task given to a sub-agent. (A loop is not work: it never ends. What
+    /// the person runs in a terminal is known by the terminal alone.)
     pub busy: bool,
     /// The terminals that are open.
     pub terminals: usize,
