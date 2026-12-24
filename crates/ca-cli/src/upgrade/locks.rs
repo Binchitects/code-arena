@@ -403,6 +403,7 @@ fn python_lock(text: &str, project: &str) -> Found {
         }
         let lists = match t.head.as_str() {
             "project" => t.keys.iter().filter(|(k, _)| k == "dependencies").collect::<Vec<_>>(),
+            "tool.uv" => t.keys.iter().filter(|(k, _)| k == "dev-dependencies").collect(),
             "project.optional-dependencies" | "dependency-groups" => t.keys.iter().collect(),
             _ => vec![],
         };
@@ -517,10 +518,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         let project = "[tool.poetry.dependencies]\npython = \"^3.9\"\nRequests = \"^2\"\n";
         let r = read(folder(&[("poetry.lock", poetry), ("pyproject.toml", project)]).path());
         assert_eq!(said(&r), ["idna 3.0 (by others)", "requests 2.31.0"]);
-        let uv = "version = 1\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\ndependencies = [\n    { name = \"zope-interface\" },\n]\n\n[[package]]\nname = \"zope-interface\"\nversion = \"6.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n";
-        let project = "[project]\nname = \"app\"\ndescription = \"\"\"two\n[lines]\"\"\"\ndependencies = [\n  \"zope.interface>=5\", # needed\n]\n";
+        let uv = "version = 1\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\ndependencies = [\n    { name = \"zope-interface\" },\n]\n\n[[package]]\nname = \"zope-interface\"\nversion = \"6.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n\n[[package]]\nname = \"dev-tool\"\nversion = \"1.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n";
+        let project = "[project]\nname = \"app\"\ndescription = \"\"\"two\n[lines]\"\"\"\ndependencies = [\n  \"zope.interface>=5\", # needed\n]\n\n[tool.uv]\npackage = false\ndev-dependencies = [\"dev-tool\"]\n";
         let r = read(folder(&[("uv.lock", uv), ("pyproject.toml", project)]).path());
-        assert_eq!(said(&r), ["zope-interface 6.0"]);
+        assert_eq!(said(&r), ["dev-tool 1.0", "zope-interface 6.0"]);
         assert_eq!(r.versions(Program::Python, "Zope.Interface").len(), 1);
     }
 

@@ -220,8 +220,14 @@ async fn facts(asked: &Asked, desk: &mut Desk<'_>, held: &Read) -> Result<(Strin
     if !not.is_empty() {
         out.push_str(&format!("\n\nNot known, since these said nothing:\n  {}", not.join("\n  ")));
     }
-    let due = all.into_iter().filter(|f| asked.package.is_some() || f.is_due() && f.package.direct).collect();
-    Ok((out, due))
+    Ok((out, due(all, asked.package.is_some())))
+}
+
+/// Those to be upgraded: the direct ones that are due, or the one that was `named`. Where others hold a version of that
+/// one too, it is the project's own that is meant.
+fn due(all: Vec<Fact>, named: bool) -> Vec<Fact> {
+    let direct = all.iter().any(|f| f.package.direct);
+    all.into_iter().filter(|f| if named { f.package.direct || !direct } else { f.is_due() && f.package.direct }).collect()
 }
 
 pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
@@ -263,6 +269,19 @@ mod tests {
         }
         assert_eq!(Asked::read("serde tokio"), Err(HOW.into()));
         assert_eq!(Asked::read("--all"), Err(HOW.into()));
+    }
+
+    #[test]
+    fn a_named_package_is_upgraded_once_though_others_hold_another_of_it() {
+        let fact = |version: &str, direct| Fact {
+            package: Package { program: Program::Cargo, name: "rand".into(), version: version.into(), direct },
+            said: tools::Said::default(),
+            files: vec![],
+        };
+        let of = |all, named| due(all, named).into_iter().map(|f| f.package.version).collect::<Vec<_>>();
+        assert_eq!(of(vec![fact("0.8.5", true), fact("0.9.0", false)], true), ["0.8.5"]);
+        assert_eq!(of(vec![fact("0.9.0", false)], true), ["0.9.0"]);
+        assert!(of(vec![fact("0.8.5", true)], false).is_empty());
     }
 
     #[test]

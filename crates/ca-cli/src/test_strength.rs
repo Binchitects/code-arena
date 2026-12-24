@@ -332,7 +332,7 @@ pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
     }
     if taken.iter().all(|p| is_prose(p)) {
         let why = if !taken.is_empty() && mixed.is_empty() {
-            "only text for people changed, and tests"
+            "only text for people and tests changed"
         } else if mixed.is_empty() {
             "only tests and what they are built with changed"
         } else {

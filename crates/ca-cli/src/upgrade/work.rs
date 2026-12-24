@@ -93,6 +93,28 @@ fn task(f: &Fact, root: &std::path::Path) -> (String, bool) {
     (out, outside)
 }
 
+/// Why what the lock files hold now is no upgrade of `p`, and what the agent is told of it; none where it is one.
+fn not_made(p: &super::Package, read: &mut locks::Read) -> Option<(String, String)> {
+    // A manifest that held no version says nothing of one.
+    if p.version.is_empty() {
+        return None;
+    }
+    if read.versions(p.program, &p.name).is_empty() {
+        let why = match read.troubles.first() {
+            Some(t) => t.clone(),
+            None => "no lock file names it any more".to_string(),
+        };
+        let said = format!("{} was to be upgraded, not taken away, and now {why}: the upgrade is not made.", p.name);
+        return Some((why, said));
+    }
+    // Another package may hold the old one still: what the project itself asks for is what counts.
+    read.packages.retain(|q| q.direct || !p.direct);
+    read.versions(p.program, &p.name).contains(&p.version).then(|| {
+        let why = format!("its lock file still holds {}", p.version);
+        (why, format!("The lock file still holds {} {}: the upgrade is not made.", p.name, p.version))
+    })
+}
+
 /// How one package ended.
 enum One {
     Done(Done),
@@ -102,8 +124,16 @@ enum One {
     Stopped,
 }
 
-/// The work on one package, up to its last try. What it changed stays only where it is done.
-async fn one(f: &Fact, apart: &Apart, crew: &Crew, check: Option<&str>, desk: &Desk<'_>) -> Result<One, String> {
+/// The work on one package, up to its last try. What it changed stays only where it is done. `at` is the commit of the
+/// packages before it.
+async fn one(
+    f: &Fact,
+    apart: &Apart,
+    crew: &Crew,
+    check: Option<&str>,
+    at: &str,
+    desk: &Desk<'_>,
+) -> Result<One, String> {
     let (p, root) = (&f.package, crew.ctx.workspace.root());
     let mark = apart.mark()?;
     let mut agent = apart.agent("upgrade", &place_words(crew, check))?;
@@ -147,21 +177,19 @@ async fn one(f: &Fact, apart: &Apart, crew: &Crew, check: Option<&str>, desk: &D
                 .map(|r| format!("; not run, since nobody could be asked: {} {}", r.tool, r.subject));
             return Ok(One::Left(format!("nothing was changed: {}{}", said.trim(), refused.unwrap_or_default())));
         }
-        // Another package may hold the old one still: what the project itself asks for is what counts.
         let mut read = locks::read(apart.top());
-        read.packages.retain(|q| q.direct || !p.direct);
+        let not = not_made(p, &mut read);
         let now = read.versions(p.program, &p.name);
-        let held = !p.version.is_empty() && now.contains(&p.version);
-        let said = if held {
-            why = format!("its lock file still holds {}", p.version);
-            format!("The lock file still holds {} {}: the upgrade is not made.", p.name, p.version)
+        let said = if let Some((short, said)) = not {
+            why = short;
+            said
         } else if let Some(c) = check {
             desk.tell(&format!("{}: running `{c}` (try {n} of {TRIES}).", p.name));
             let as_it_was = apart.mark()?;
             let ran = apart.run(c, CHECK_TIME, false, &desk.stop).await;
             apart.back_to(&as_it_was)?;
             match ran {
-                Ran::Passed(_) => return finish(f, apart, &mark, now, desk).await.map(One::Done),
+                Ran::Passed(_) => return finish(f, apart, &mark, now, at, desk).await.map(One::Done),
                 Ran::Stopped => {
                     apart.back_to(&mark)?;
                     return Ok(One::Stopped);
@@ -174,7 +202,7 @@ async fn one(f: &Fact, apart: &Apart, crew: &Crew, check: Option<&str>, desk: &D
                 }
             }
         } else {
-            return finish(f, apart, &mark, now, desk).await.map(One::Done);
+            return finish(f, apart, &mark, now, at, desk).await.map(One::Done);
         };
         desk.tell(&format!("{}: {why}.", p.name));
         prompt = said;
@@ -189,15 +217,18 @@ async fn finish(
     apart: &Apart,
     mark: &Mark,
     now: std::collections::BTreeSet<String>,
+    at: &str,
     desk: &Desk<'_>,
 ) -> Result<Done, String> {
     let p = &f.package;
     let to = f.said.latest.clone().filter(|v| now.contains(v)).or_else(|| now.into_iter().next_back());
     let to = to.filter(|v| !v.is_empty()).unwrap_or_else(|| "a newer version".into());
     let from = if p.version.is_empty() { "what was there".to_string() } else { p.version.clone() };
+    // What the agent staged or committed itself, against its word, is no part of what is made here.
+    git(apart.top(), &["reset", "-q", at], None).await?;
     for c in apart.changed(Some(mark))? {
         // One that git ignores is in no commit: it is put back with the files all the same.
-        let _ = git(apart.top(), &["add", "-A", "--", &shown(&c.path)], None).await;
+        let _ = git(apart.top(), &["--literal-pathspecs", "add", "-A", "--", &shown(&c.path)], None).await;
     }
     let text = format!(
         "build(deps): upgrade {} from {from} to {to}\n\nCo-Authored-By: Code Arena <noreply@code-arena.dev>\nCode-Arena-Session: {}\n",
@@ -213,8 +244,9 @@ async fn finish(
     Ok(Done { name: p.name.clone(), from, to, commit })
 }
 
-/// The branch the commits can go on: the folder is as the last commit has it, and that is the one they began at.
-async fn branch_for(root: &std::path::Path, head: &str, done: &[Done]) -> Option<String> {
+/// The branch the commits up to `new` can go on: the folder is as the last commit has it, that is the one they began
+/// at, and they bring in no file of the person's that is in no commit of theirs.
+async fn branch_for(root: &std::path::Path, head: &str, new: &str, done: &[Done]) -> Option<String> {
     if done.iter().any(|d| d.commit.is_none()) {
         return None;
     }
@@ -223,6 +255,12 @@ async fn branch_for(root: &std::path::Path, head: &str, done: &[Done]) -> Option
     let clean = ask(&["status", "--porcelain", "--untracked-files=no"]).await?.is_empty();
     let same = ask(&["rev-parse", "HEAD"]).await? == head;
     let branch = ask(&["symbolic-ref", "-q", "--short", "HEAD"]).await?;
+    let theirs = ask(&["ls-files", "-o", "--exclude-standard", "-z"]).await?;
+    let ours = git(root, &["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", head, new], None).await.ok()?;
+    let theirs: std::collections::BTreeSet<&str> = theirs.split('\0').filter(|n| !n.is_empty()).collect();
+    if ours.split('\0').any(|n| theirs.contains(n)) {
+        return None;
+    }
     (clean && same && !branch.is_empty()).then_some(branch)
 }
 
@@ -303,6 +341,8 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
     }
     let (mut done, mut left): (Vec<Done>, Vec<(String, String)>) = (vec![], vec![]);
     let (mut code, mut halted) = (0, false);
+    let head = apart.head().to_string();
+    let mut new = head.clone();
     for f in &due {
         let name = f.package.name.clone();
         if halted {
@@ -310,10 +350,16 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
             continue;
         }
         desk.ui.say(&format!("Upgrading {name}."));
-        match one(f, &apart, &crew, check.as_deref(), desk).await {
+        match one(f, &apart, &crew, check.as_deref(), &new, desk).await {
             Ok(One::Done(d)) => {
                 desk.tell(&format!("{name}: upgraded to {}.", d.to));
+                if d.commit.is_some()
+                    && let Ok(at) = git(apart.top(), &["rev-parse", "HEAD"], None).await
+                {
+                    new = at.trim().to_string();
+                }
                 done.push(d);
+                continue;
             }
             Ok(One::Left(why)) => left.push((name, why)),
             Ok(One::Spent(why)) => {
@@ -329,6 +375,8 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
                 (code, halted) = (1, true);
             }
         }
+        // Nor does a commit of its own stay of one that was left.
+        let _ = git(apart.top(), &["reset", "-q", &new], None).await;
     }
     let said = list(&done, &left);
     if done.is_empty() {
@@ -341,8 +389,8 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
     if !left.is_empty() && code == 0 {
         code = 1;
     }
-    let (place, head) = (apart.top().to_path_buf(), apart.head().to_string());
-    let branch = branch_for(&root, &head, &done).await;
+    let place = apart.top().to_path_buf();
+    let branch = branch_for(&root, &head, &new, &done).await;
     let how = match &branch {
         Some(b) => format!("as {} commit{} on {b}", done.len(), if done.len() == 1 { "" } else { "s" }),
         None => {
@@ -363,13 +411,19 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
             code,
         });
     }
-    let new = git(apart.top(), &["rev-parse", "HEAD"], None).await.map(|h| h.trim().to_string());
+    // The person may have staged or committed something while the question stood.
+    let still = branch.is_some() && branch_for(&root, &head, &new, &done).await == branch;
     let owner = turn_begins(&mut desk.p.agent, &desk.line);
     let end = match apart.put_back(&owner, &desk.stop).await {
         Back::Done(put) => {
             let mut end = format!("It is in the folder ({} files). /rewind takes the files back.", put.files.len());
-            if let (Some(b), Ok(new)) = (&branch, &new) {
-                end.push_str(&match onto(&root, &head, new).await {
+            if let Some(b) = &branch {
+                let on = if still {
+                    onto(&root, &head, &new).await
+                } else {
+                    Err("the folder or its branch changed while you were asked".into())
+                };
+                end.push_str(&match on {
                     Ok(()) => format!(" The commits are on {b}; /rewind leaves them there."),
                     Err(why) => format!(" It is not committed: {why}."),
                 });
@@ -391,5 +445,33 @@ pub async fn run(due: Vec<Fact>, desk: &mut Desk<'_>) -> Result<Ended, String> {
 async fn onto(root: &std::path::Path, head: &str, new: &str) -> Result<(), String> {
     git(root, &["update-ref", "-m", "code-arena upgrade", "HEAD", new, head], None).await?;
     // The index as that commit has it; the files stay as they are.
-    git(root, &["reset", "-q"], None).await.map(|_| ())
+    if let Err(why) = git(root, &["reset", "-q"], None).await {
+        // Not half: the branch goes back too.
+        git(root, &["update-ref", "-m", "code-arena upgrade undone", "HEAD", head, new], None).await?;
+        return Err(why);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::upgrade::{Package, Program};
+
+    #[test]
+    fn a_package_that_was_taken_away_was_not_upgraded() {
+        let was = Package { program: Program::Python, name: "alpha".into(), version: "1.0".into(), direct: true };
+        let after = |files: &[(&str, &str)]| {
+            let d = tempfile::tempdir().expect("temp");
+            for (name, text) in files {
+                std::fs::write(d.path().join(name), text).expect("write");
+            }
+            not_made(&was, &mut locks::read(d.path())).map(|(why, _)| why)
+        };
+        assert_eq!(after(&[("requirements.txt", "alpha==2.0\n")]), None);
+        assert_eq!(after(&[("requirements.txt", "alpha>=2\n")]), None);
+        assert_eq!(after(&[("requirements.txt", "alpha==1.0\n")]), Some("its lock file still holds 1.0".into()));
+        assert_eq!(after(&[("requirements.txt", "beta==1.0\n")]), Some("no lock file names it any more".into()));
+        assert!(after(&[("uv.lock", "[[package]]\n<<<<<<< a\n")]).is_some_and(|w| w.contains("could not be read")));
+    }
 }

@@ -36,7 +36,13 @@ impl Respond for Model {
             json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": format!("c{}", messages.len()),
                 "function": {"name": "edit_file", "arguments": args}}]}, "finish_reason": "tool_calls"}]})
         };
-        let event = if last["role"] == "tool" {
+        let results = messages.iter().filter(|m| m["role"] == "tool").count();
+        let event = if text.contains("package gamma") && results == 1 && last["role"] == "tool" {
+            // It commits by itself, which it was told not to.
+            let args = json!({"command": "git commit -qam mine"}).to_string();
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "own",
+                "function": {"name": "run_shell", "arguments": args}}]}, "finish_reason": "tool_calls"}]})
+        } else if last["role"] == "tool" {
             json!({"choices": [{"delta": {"content": "It is done."}, "finish_reason": "stop"}]})
         } else if text.contains("This is try 1.") {
             edit("src/lib.rs", START, WRONG)
@@ -44,6 +50,8 @@ impl Respond for Model {
             edit("src/lib.rs", START, RIGHT)
         } else if text.contains("package alpha") {
             edit("requirements.txt", "alpha==1.0", "alpha==2.0")
+        } else if text.contains("package gamma") {
+            edit("requirements.txt", "gamma==1.0", "gamma==2.0")
         } else {
             edit("requirements.txt", "beta==1.0", "beta==2.0")
         };
@@ -339,6 +347,67 @@ async fn of_two_packages_the_one_that_passes_becomes_a_commit_on_the_branch() {
         "",
         "the index is as the commit has it"
     );
+}
+
+/// Says that these are due.
+#[cfg(unix)]
+fn auditor(p: &Place, names: &[&str]) {
+    let one = |n: &&str| json!({"name": n, "version": "1.0", "vulns": [{"id": format!("PYSEC-{n}"), "fix_versions": ["2.0"]}]});
+    let answer = json!({"dependencies": names.iter().map(one).collect::<Vec<_>>()});
+    tool(p, "pip-audit", &format!("echo '{answer}'\nexit 1"));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_the_agent_made_itself_does_not_come_onto_the_branch() {
+    let pins = PINS.replace("beta==2", "gamma==2");
+    let p = Place::new(&[("requirements.txt", "alpha==1.0\ngamma==1.0\n"), ("tests/pins.rs", &pins)]).await;
+    auditor(&p, &["alpha", "gamma"]);
+    let mut chat = Chat::start(&p, "/upgrade");
+    chat.until("Put it into the folder, as 1 commit on main?");
+    chat.press(b"yes\r");
+    chat.until("The commits are on main");
+    assert_eq!(p.read("requirements.txt"), "alpha==2.0\ngamma==1.0\n");
+    assert_eq!(
+        git(p.folder.path(), &["log", "--format=%s"]),
+        "build(deps): upgrade alpha from 1.0 to 2.0\nstart",
+        "what was left is not in it"
+    );
+    assert_eq!(git(p.folder.path(), &["status", "--porcelain", "--untracked-files=no"]), "");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_person_stages_while_they_are_asked_stays_staged() {
+    let p = Place::new(&[("requirements.txt", "alpha==1.0\n"), ("tests/pins.rs", PINS)]).await;
+    auditor(&p, &["alpha"]);
+    let mut chat = Chat::start(&p, "/upgrade");
+    chat.until("Put it into the folder, as 1 commit on main?");
+    write(p.folder.path(), &[("mine.txt", "mine\n")]);
+    git(p.folder.path(), &["add", "mine.txt"]);
+    chat.press(b"yes\r");
+    chat.until("It is not committed");
+    assert_eq!(p.read("requirements.txt"), "alpha==2.0\n");
+    assert_eq!(git(p.folder.path(), &["log", "--format=%s"]), "start");
+    assert_eq!(git(p.folder.path(), &["diff", "--cached", "--name-only"]), "mine.txt");
+}
+
+/// The lines of code an upgrade is told of are not the person's words: a file one of them names with `@` is not sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_named_in_a_line_of_code_is_not_sent_with_an_upgrade() {
+    let p = Place::new(&[
+        ("requirements.txt", "alpha==1.0\n"),
+        ("app.py", "import alpha  # see @notes.txt\n"),
+        ("notes.txt", "the answer is 42\n"),
+        ("tests/pins.rs", PINS),
+    ])
+    .await;
+    let o = p.run(&["-p", "/upgrade alpha"]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    let sent: Vec<String> = p.gateway.received_requests().await.expect("recorded").iter()
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned()).collect();
+    assert!(sent.iter().any(|b| b.contains("see @notes.txt")), "the line is told");
+    assert!(!sent.iter().any(|b| b.contains("the answer is 42")), "the file is not");
 }
 
 #[tokio::test(flavor = "multi_thread")]
