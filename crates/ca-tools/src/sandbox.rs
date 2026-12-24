@@ -342,10 +342,15 @@ impl Sandbox {
                     a.extend(["--ro-bind".into(), p.clone(), p]);
                 }
                 for h in &self.hidden {
+                    let there = h.is_dir() || h.exists() || std::fs::symlink_metadata(h).is_ok();
+                    // One that was not there when this was made has its name as it was given.
+                    let Some(h) = there.then(|| in_its_real_folder(h)).filter(|h| !h.starts_with("/dev")) else {
+                        continue;
+                    };
                     let p = h.display().to_string();
                     if h.is_dir() {
                         a.extend(["--tmpfs".into(), p]);
-                    } else if h.exists() || std::fs::symlink_metadata(h).is_ok() {
+                    } else {
                         a.extend(["--ro-bind".into(), "/dev/null".into(), p]);
                     }
                 }
@@ -482,6 +487,15 @@ impl Sandbox {
         out.push("They cannot see:".into());
         out.extend(self.hidden.iter().filter(|h| h.exists()).map(|h| format!("  {}", h.display())));
         out
+    }
+}
+
+/// A path with its folder where that really is: bubblewrap covers nothing behind a link that begins at the root (as
+/// `/var/run` is on many systems) and makes no sandbox then, so no command would start.
+fn in_its_real_folder(path: &Path) -> PathBuf {
+    match (path.parent().and_then(|f| std::fs::canonicalize(f).ok()), path.file_name()) {
+        (Some(folder), Some(name)) => folder.join(name),
+        _ => path.to_path_buf(),
     }
 }
 
@@ -1492,6 +1506,39 @@ mod tests {
         };
         let o = crate::shell::as_commands_run(made, "sh", "look", ctx.shell_timeout, &ctx).await;
         assert_eq!((o.text.as_str(), starts.get()), ("Exit code 0\nran", 2));
+    }
+
+    /// What is hidden but was not there when the sandbox was made, behind a link that begins at the root
+    /// (`/var/run/docker.sock` on a system where Docker is started later): covered where it really is, and commands start.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_is_hidden_behind_a_link_and_came_later_is_covered_where_it_really_is() {
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        std::fs::create_dir_all(&target).expect("target");
+        let d = tempfile::tempdir_in(&target).expect("temp");
+        let base = std::fs::canonicalize(d.path()).expect("canon");
+        std::fs::create_dir(base.join("real")).expect("made");
+        std::os::unix::fs::symlink(base.join("real"), base.join("link")).expect("linked");
+        let late = base.join("link/late.sock");
+        let kind = find().unwrap_or(Kind::Bubblewrap("/usr/bin/bwrap".into()));
+        let s = Sandbox::new(kind, true, &[], &[], None, std::slice::from_ref(&late), None);
+        assert!(s.hidden.contains(&late), "not there yet, so as it was named: {:?}", s.hidden);
+        let _listen = std::os::unix::net::UnixListener::bind(base.join("real/late.sock")).expect("bound");
+        let look = "[ -c real/late.sock ] && echo covered".to_string();
+        let (_, a) = s.wrap("sh", &["-c".into(), look.clone()], &base);
+        let real = base.join("real/late.sock").display().to_string();
+        assert!(at(&a, &["--ro-bind", "/dev/null", &real]).is_some(), "{a:?}");
+        assert!(!a.contains(&late.display().to_string()), "{a:?}");
+        if find().is_ok() {
+            let o = output_of(|| {
+                let (program, args) = s.wrap("sh", &["-c".into(), look.clone()], &base);
+                let mut c = std::process::Command::new(program);
+                c.args(args);
+                c
+            });
+            let o = o.expect("runs");
+            assert_eq!(String::from_utf8_lossy(&o.stdout), "covered\n", "{}", String::from_utf8_lossy(&o.stderr));
+        }
     }
 
     /// Where `run` stands in `args` as consecutive arguments.
