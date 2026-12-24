@@ -92,6 +92,10 @@ async function raw(args, hello, msgs) {
   await until(() => a.lines.some((l) => parse(l)?.type === "state"), 20000);
   ok("page hello -> state", true);
 
+  // What the program says by itself after the state (its tasks among it) comes later on a slow machine: only once it has
+  // been quiet for a second is what follows an answer to what is sent next.
+  const said = () => a.lines.filter((l) => parse(l)?.type !== "alive").length;
+  for (let last = -1, tries = 0; last !== said() && tries < 20; tries++) { last = said(); await sleep(1000); }
   const n0 = a.lines.length;
   a.host.fromPage(JSON.stringify({ type: "editor_state", file: "a.txt", language: "plaintext", selection: { start: { line: 1, col: 1 }, end: { line: 2, col: 4 } }, text: "one\ntwo", dirty: [], open: ["a.txt"] }));
   a.host.fromPage(JSON.stringify({ type: "editor_diagnostics", file: "a.txt", items: [{ line: 1, col: 1, severity: "error", message: "boom", source: "t" }] }));
