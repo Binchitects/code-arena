@@ -210,8 +210,7 @@ fn declared(ix: &CodeIndex, name: &str, searched: impl Fn(&Path) -> bool) -> Vec
             continue;
         }
         let file = ix.root().join(&rel);
-        let known = tools::fresh(ix, &file).is_some_and(|(_, e)| e.symbols.contains(&s));
-        if known && searched(&file) {
+        if searched(&file) && tools::fresh(ix, &file).is_some_and(|(_, e)| e.symbols.contains(&s)) {
             lines.push(tools::line_of(&rel, &s));
         }
     }
@@ -402,12 +401,14 @@ impl Grep {
             if let Some(ix) = index.filter(|_| !hits.is_empty()) {
                 if is_name(&pattern) {
                     first = declared(ix, &pattern, |f| {
-                        let real = std::fs::canonicalize(f).unwrap_or_else(|_| f.to_path_buf());
                         let within = filter.as_ref().is_none_or(|g| {
                             let rel = f.strip_prefix(&target).unwrap_or(f);
                             g.is_match(rel) || rel.file_name().is_some_and(|n| g.is_match(n))
                         });
-                        within && !holds_secrets(&real.to_string_lossy()) && files.iter().any(|o| o == f)
+                        // By name first: a common one is declared in thousands of files, few of them searched here.
+                        within
+                            && files.iter().any(|o| o == f)
+                            && !holds_secrets(&std::fs::canonicalize(f).unwrap_or(f.to_path_buf()).to_string_lossy())
                     });
                 }
                 for h in &mut hits {
