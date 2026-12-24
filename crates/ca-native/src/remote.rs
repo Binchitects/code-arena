@@ -49,6 +49,8 @@ pub struct Link {
     pub retry_in: u64,
     /// Whether it was up once: the banner is for a link that dropped, not one still being made at the start.
     pub was_up: bool,
+    /// Work goes on there while the link is down, for so many minutes at most from the drop (0: nothing does).
+    pub keeps_min: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -214,9 +216,36 @@ pub fn link_down(ui: Ui) -> bool {
     me.host.with_untracked(Option::is_some) && me.link.with_untracked(|l| l.state != "up")
 }
 
+/// While the link is down and work goes on there without this window: the host, and for how many minutes at most.
+pub fn goes_on(ui: Ui) -> Option<(String, u64)> {
+    let me = me(ui);
+    let minutes = me.link.with_untracked(|l| if l.state == "up" { 0 } else { l.keeps_min });
+    me.host.get_untracked().filter(|_| minutes > 0).map(|h| (h, minutes))
+}
+
+/// A number of minutes in words: whole hours from two on.
+pub fn minutes_words(minutes: u64) -> String {
+    match minutes {
+        1 => "1 minute".into(),
+        m if m >= 120 && m % 60 == 0 => format!("{} hours", m / 60),
+        m => format!("{m} minutes"),
+    }
+}
+
 /// The words of the banner of a window whose link is down; none while it is up, or still being made at the start.
 pub fn banner_text(host: &str, l: &Link) -> Option<String> {
     let why = if l.error.is_empty() { String::new() } else { format!(" {}", l.error.trim_end_matches('.')) + "." };
+    if l.keeps_min > 0 {
+        let on = format!("The task goes on there, for up to {}.", minutes_words(l.keeps_min));
+        return match l.state.as_str() {
+            "lost" if l.retry_in > 0 => {
+                Some(format!("The link to {host} dropped. {on} Connecting again in {} s.", l.retry_in))
+            }
+            "lost" | "connecting" => Some(format!("The link to {host} dropped. {on} Connecting again.")),
+            "failed" => Some(format!("Not connected to {host}.{why} {on}")),
+            _ => None,
+        };
+    }
     match l.state.as_str() {
         "lost" if l.retry_in > 0 => {
             Some(format!("The link to {host} dropped.{why} Connecting again in {} s.", l.retry_in))
@@ -570,6 +599,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 error: m["error"].as_str().unwrap_or("").to_string(),
                 retry_in: m["retry_in"].as_u64().unwrap_or(0),
                 was_up,
+                keeps_min: m["keeps_min"].as_u64().unwrap_or(0),
             };
             if me.link.with_untracked(|l| *l != link) {
                 me.link.set(link);
@@ -654,6 +684,7 @@ mod tests {
             error: error.into(),
             retry_in,
             was_up,
+            keeps_min: 0,
         };
         assert_eq!(
             banner_text("dev@box", &l("lost", "dev@box could not be reached: Connection refused", 4, true)).as_deref(),
@@ -673,6 +704,37 @@ mod tests {
         assert_eq!(item_text(Some("b"), &l("connecting", "", 0, false)), "Opening Remote: SSH: b");
         assert_eq!(item_text(Some("b"), &l("lost", "", 1, true)), "SSH: b (disconnected)");
         assert_eq!(item_text(None, &l("", "", 0, false)), "");
+    }
+
+    #[test]
+    fn the_banner_says_that_the_task_goes_on_there_and_for_how_long_at_most() {
+        let l = |state: &str, retry_in: u64, keeps_min: u64| Link {
+            state: state.into(),
+            error: "The link dropped.".into(),
+            retry_in,
+            was_up: true,
+            keeps_min,
+        };
+        let says = |l: Link| banner_text("box", &l).expect("a banner");
+        assert_eq!(
+            says(l("lost", 0, 60)),
+            "The link to box dropped. The task goes on there, for up to 60 minutes. Connecting again."
+        );
+        assert_eq!(
+            says(l("lost", 4, 480)),
+            "The link to box dropped. The task goes on there, for up to 8 hours. Connecting again in 4 s."
+        );
+        assert_eq!(
+            says(l("connecting", 0, 1)),
+            "The link to box dropped. The task goes on there, for up to 1 minute. Connecting again."
+        );
+        assert_eq!(
+            says(l("failed", 0, 90)),
+            "Not connected to box. The link dropped. The task goes on there, for up to 90 minutes."
+        );
+        // Nothing goes on: the words before.
+        assert_eq!(says(l("lost", 0, 0)), "The link to box dropped. The link dropped. Connecting again.");
+        assert_eq!(banner_text("box", &l("up", 0, 60)), None);
     }
 
     #[test]

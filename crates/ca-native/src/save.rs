@@ -71,6 +71,8 @@ pub struct Saves {
     paused: RwSignal<HashSet<String>>,
     /// Exit told the session `quit`: the window goes at its `bye`.
     quitting: RwSignal<bool>,
+    /// Exit was told to stop the task that goes on on the host, whose link is down.
+    stops_there: RwSignal<bool>,
     /// The window was told to go (once).
     left: RwSignal<bool>,
 }
@@ -90,6 +92,7 @@ impl crate::ext::State for Saves {
             auto: ui.scope.create_rw_signal(Quiet::default()),
             paused: ui.scope.create_rw_signal(HashSet::new()),
             quitting: ui.scope.create_rw_signal(false),
+            stops_there: ui.scope.create_rw_signal(false),
             left: ui.scope.create_rw_signal(false),
         }
     }
@@ -377,6 +380,10 @@ fn exit(ui: Ui, send: &Send) {
     if ui.state::<Saves>().quitting.get_untracked() {
         return;
     }
+    if let Some((host, minutes)) = crate::remote::goes_on(ui) {
+        exit_while_down(ui, send, &host, minutes);
+        return;
+    }
     let (running, jobs) = (ui.running.get_untracked(), ui.jobs.with_untracked(Vec::len));
     if !(running || jobs > 0) || crate::banners::session_stopped(ui) {
         exit_saving(ui, send);
@@ -389,6 +396,24 @@ fn exit(ui: Ui, send: &Send) {
         .button("Stop and Exit")
         .open(ui, move |a| {
             if a.button == Some(0) {
+                exit_saving(ui, &send);
+            }
+        });
+}
+
+/// Exit while the link to the host is down and the task goes on there: whether it is left to, or stopped as soon as the
+/// host answers (this computer brings the Stop there once the window has gone).
+fn exit_while_down(ui: Ui, send: &Send, host: &str, minutes: u64) {
+    let send = send.clone();
+    let most = crate::remote::minutes_words(minutes);
+    dialog::ask(&format!("The task on {host} goes on. Open its session there to see it."))
+        .detail(&format!("The link to {host} is down. Without a window the task works on for up to {most}."))
+        .kind(dialog::Kind::Warning)
+        .button("Let It Go On")
+        .button("Stop It as Soon as the Host Answers")
+        .open(ui, move |a| {
+            if let Some(n @ (0 | 1)) = a.button {
+                ui.state::<Saves>().stops_there.set(n == 1);
                 exit_saving(ui, &send);
             }
         });
@@ -494,6 +519,7 @@ fn quit(ui: Ui, send: &Send) {
         return;
     }
     s.quitting.set(true);
+    stop_there(ui);
     if crate::banners::session_stopped(ui) {
         leave(ui);
         return;
@@ -502,10 +528,20 @@ fn quit(ui: Ui, send: &Send) {
     floem::action::exec_after(BYE_WAIT, move |_| leave(ui));
 }
 
+/// The window's process told to bring the host the Stop the person chose, once.
+fn stop_there(ui: Ui) {
+    let s = ui.state::<Saves>();
+    if s.stops_there.get_untracked() {
+        s.stops_there.set(false);
+        tell(ui, |send| send(json!({"type": "remote_stop"})));
+    }
+}
+
 /// The window goes, with every window of the app.
 fn leave(ui: Ui) {
     let s = ui.state::<Saves>();
     if !s.left.get_untracked() {
+        stop_there(ui);
         s.left.set(true);
         floem::quit_app();
     }
@@ -973,6 +1009,34 @@ mod tests {
         ui.take(&json!({"type": "remote_link", "host": "dev@box", "state": "up"}), &send);
         exit(ui, &send);
         assert_eq!(of(&asked, "backup").len(), 1);
+        assert_eq!(of(&asked, "quit").len(), 1);
+    }
+
+    #[test]
+    fn exit_while_the_task_goes_on_without_its_link_leaves_it_or_has_it_stopped_once_the_host_answers() {
+        let down = json!({"type": "remote_link", "host": "dev@box", "state": "lost", "keeps_min": 60});
+        for (button, stops) in [(0, 0), (1, 1)] {
+            let (ui, send, asked) = window();
+            ui.take(&json!({"type": "remote_link", "host": "dev@box", "state": "up"}), &send);
+            ui.running.set(true);
+            ui.take(&down, &send);
+            exit(ui, &send);
+            assert!(dialog::is_open(ui));
+            assert!(of(&asked, "quit").is_empty());
+            dialog::cancel(ui);
+            assert!(of(&asked, "quit").is_empty() && of(&asked, "remote_stop").is_empty(), "cancelled: it stays");
+            exit(ui, &send);
+            dialog::choose(ui, button);
+            assert_eq!(of(&asked, "remote_stop").len(), stops);
+            assert_eq!(of(&asked, "quit").len(), 1);
+            // The process hears of the Stop before it hears that the window goes.
+            assert_eq!(asked.borrow().last().expect("said")["type"], "quit");
+        }
+        // Nothing goes on there: asked as before.
+        let (ui, send, asked) = window();
+        ui.take(&json!({"type": "remote_link", "host": "dev@box", "state": "lost"}), &send);
+        exit(ui, &send);
+        assert!(!dialog::is_open(ui));
         assert_eq!(of(&asked, "quit").len(), 1);
     }
 
