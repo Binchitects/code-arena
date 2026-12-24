@@ -310,7 +310,28 @@ fn target(file: &str) -> Option<Target> {
     Some(Target::Module(if matches!(src, "lib" | "main" | "mod") { String::new() } else { src.replace('/', "::") }))
 }
 
+/// The module of a test file that the file beside it takes in by its path (`#[path = "x_tests.rs"] mod tests;` in
+/// `x.rs`), where `module` is what its own place would say. `file`: from the root.
+fn by_path(root: &Path, file: &str, module: &str) -> Option<String> {
+    let name = file.rsplit('/').next()?;
+    let stem = name.strip_suffix(".rs")?;
+    let of = stem.strip_suffix("_tests").or(stem.strip_suffix("_test"))?;
+    let beside = text(root, parent(file), &format!("{of}.rs"))?;
+    let (_, after) = beside.split_once(&format!("\"{name}\"]"))?;
+    let named = after.split_once("mod ")?.1.split(|c: char| !(c.is_alphanumeric() || c == '_')).next()?;
+    let above = module.strip_suffix(stem)?;
+    Some(if matches!(of, "lib" | "main") { format!("{above}{named}") } else { format!("{above}{of}::{named}") })
+}
+
 impl Project {
+    /// What of its crate a file holds (Cargo).
+    fn target(&self, root: &Path, file: &str) -> Option<Target> {
+        Some(match target(below(&self.own, file))? {
+            Target::Module(m) => Target::Module(by_path(root, file, &m).unwrap_or(m)),
+            t => t,
+        })
+    }
+
     /// The command that runs only the tests of these files (named from the root), for the project's folder. None:
     /// its runner takes no files, or none of them is one it can be given.
     pub fn narrow(&self, root: &Path, files: &[String]) -> Option<String> {
@@ -332,7 +353,7 @@ impl Project {
                 let package = self.package.as_deref()?;
                 let run = format!("cargo test -p {}", quoted(package));
                 let (mut modules, mut tests) = (Vec::new(), Vec::new());
-                for t in files.iter().filter_map(|f| target(below(&self.own, f))) {
+                for t in files.iter().filter_map(|f| self.target(root, f)) {
                     match t {
                         Target::Module(m) => modules.push(m),
                         Target::Test(t) => tests.push(format!("--test {}", quoted(&t))),
@@ -388,7 +409,7 @@ impl Project {
         Some(match self.runner {
             Runner::Cargo => {
                 let run = format!("cargo test -p {}", quoted(self.package.as_deref()?));
-                match target(below(&self.own, file))? {
+                match self.target(root, file)? {
                     Target::Module(m) if m.is_empty() => format!("{run} -- --exact {}", quoted(name)),
                     Target::Module(m) => format!("{run} -- --exact {}", quoted(&format!("{m}::{name}"))),
                     Target::Test(t) => format!("{run} --test {} -- --exact {}", quoted(&t), quoted(name)),

@@ -83,6 +83,16 @@ fn each_runner_is_given_the_files_in_its_own_way() {
         is("cargo test -p a z:: && cargo test -p a --test it")
     );
     assert_eq!(narrow(&ws, &["c/a/tests/common/mod.rs"]), None, "no target of its own");
+    // A test file that the one beside it takes in by its path is a module of that one.
+    let beside = [
+        ("Cargo.toml", "[package]\nname = \"a\""),
+        ("src/x/y.rs", "#[cfg(test)]\n#[path = \"y_tests.rs\"]\nmod tests;\n"),
+        ("src/lib.rs", "#[path = \"lib_tests.rs\"]\nmod checks;\n"),
+    ];
+    assert_eq!(narrow(&beside, &["src/x/y_tests.rs"]), is("cargo test -p a x::y::tests::"));
+    assert_eq!(narrow(&beside, &["src/x/z_tests.rs"]), is("cargo test -p a x::z_tests::"));
+    assert_eq!(one(&beside, "src/x/y_tests.rs", "adds"), "cargo test -p a -- --exact x::y::tests::adds");
+    assert_eq!(one(&beside, "src/lib_tests.rs", "adds"), "cargo test -p a -- --exact checks::adds");
     let web = [("web/package.json", JEST)];
     assert_eq!(narrow(&web, &["web/src/a b.test.ts"]), is("npx --no-install jest \"src/a b.test.ts\""));
     let vite = [("package.json", r#"{"scripts":{"test":"vitest"}}"#)];
