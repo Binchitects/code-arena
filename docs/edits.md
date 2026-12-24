@@ -86,12 +86,16 @@ each other. The tags are gone when the session is compacted to a summary, cleare
 
 **An older tag.** After the agent's own edits the lines are followed exactly, and the edit is made when none of them was
 changed. After a change by someone else (you, a formatter, a command) it is made only when the lines and the one on each
-side are untouched and that text is in the file once.
+side are untouched and that text is in the file once, and was there once before: of two blocks that read the same, one of
+them gone, nobody can tell which is left. Nothing is put after what was the last line, or at the start, when someone else
+has put lines there.
 
 **What is refused.** Nothing is written, and in most cases the error shows the lines as they are now with their tag:
 
 - line `at` does not begin with `first`. When one line the model was shown does, the error names it. The edit is never
   moved there by itself;
+- the place is said in two ways that do not agree or may not: `line`, `end_line` or the like beside `at`, or a `first`
+  pasted with the number of another line;
 - the lines changed since the tag, or cannot be told from others that read the same;
 - lines the model was never shown, whose read was cleared from its context, or that were cut at 2,000 characters;
 - lines that hold what looks like a secret, and any line of a file whose name says that it may hold secrets (`.env`).

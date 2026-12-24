@@ -108,6 +108,20 @@ pub fn follow((a, b): (usize, usize), edit: &[Splice]) -> Option<(usize, usize)>
     Some((a.checked_add_signed(shift)?, b.checked_add_signed(shift)?))
 }
 
+/// [`follow`] for many lines, in order and each on its own, in one pass: a replace_all may have made thousands of
+/// splices in a file of many lines.
+pub fn follow_all(lines: &mut [Option<usize>], edit: &[Splice]) {
+    let (mut next, mut shift) = (edit.iter().peekable(), 0);
+    for line in lines {
+        let Some(n) = *line else { continue };
+        while let Some(s) = next.next_if(|s| s.last < n && s.first <= n) {
+            shift += s.delta;
+        }
+        let changed = next.peek().is_some_and(|s| s.first <= n);
+        *line = if changed { None } else { n.checked_add_signed(shift) };
+    }
+}
+
 /// The lines of `spans` an edit left as they were, where they are after it.
 fn carried(spans: &[(usize, usize)], edit: &[Splice]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
@@ -568,6 +582,19 @@ mod tests {
         assert_eq!(follow((4, 4), &edit), Some((4, 4)));
         assert_eq!(follow((1, 2), &splices(text, &[(2, 2, "x\n")])), None, "a line was put between them");
         assert_eq!(carried(&[(1, 4)], &edit), [(2, 3), (4, 4)]);
+        // Many lines at once, as each alone; and of a big text with a change in every other line.
+        for cuts in [vec![], vec![(0, 0, "x\n"), (4, 6, "")], vec![(2, 2, "x\n"), (2, 4, "y\nz\n"), (7, 7, "\nx")]] {
+            let edit = splices(text, &cuts);
+            let mut all: Vec<Option<usize>> = (1..=4).map(Some).collect();
+            follow_all(&mut all, &edit);
+            let each: Vec<Option<usize>> = (1..=4).map(|n| follow((n, n), &edit).map(|l| l.0)).collect();
+            assert_eq!(all, each, "{cuts:?}");
+        }
+        let edit: Vec<Splice> =
+            (1..=200_000).map(|i| Splice { first: 2 * i, last: 2 * i, delta: 1, whole: true }).collect();
+        let mut all: Vec<Option<usize>> = (1..=400_001).map(Some).collect();
+        follow_all(&mut all, &edit);
+        assert_eq!((all[0], all[1], all[400_000]), (Some(1), None, Some(600_001)));
     }
 
     #[test]

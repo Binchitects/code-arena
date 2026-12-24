@@ -616,14 +616,14 @@ impl Call {
     fn moves(&self) -> Moves {
         let now = self.changed.splices.as_slice();
         let Some(since) = &self.since else { return Moves::Unknown };
+        let mut lines: Vec<Option<usize>> = (1..=self.counted).map(Some).collect();
+        since.iter().map(Vec::as_slice).chain([now]).for_each(|e| stamps::follow_all(&mut lines, e));
         let (mut steps, mut by) = (Vec::new(), 0);
-        for n in 1..=self.counted {
-            let at = since.iter().map(Vec::as_slice).chain([now]).try_fold((n, n), stamps::follow);
-            if let Some((to, _)) = at
-                && to as isize - n as isize != by
-            {
-                by = to as isize - n as isize;
-                steps.push((n - 1, by));
+        for (before, to) in lines.iter().enumerate().filter_map(|(i, to)| Some((i, (*to)?))) {
+            let moved = to as isize - (before + 1) as isize;
+            if moved != by {
+                by = moved;
+                steps.push((before, by));
             }
         }
         Moves::Steps(steps)
