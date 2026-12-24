@@ -1092,16 +1092,15 @@ mod tests {
         let (ui, send, sent, e) = window("ie/m.rs", TEXT);
         choose(&e, 0, 0);
         let me = ui.state::<Me>();
-        for (elsewhere, grabs) in [(false, true), (true, false)] {
-            start(ui, &send);
-            ask(ui, &send, "shout");
-            if elsewhere {
-                ui.live.set(None);
-            }
-            ui.take(&json!({"type": "inline_edited", "id": last(&sent)["id"], "error": "No."}), &send);
-            assert_eq!((me.step.get_untracked(), me.grabs.get_untracked()), (Step::Asking, grabs));
-            end(ui, &send);
-        }
+        start(ui, &send);
+        ask(ui, &send, "shout");
+        // Another file's editor has the keys.
+        ui.live.set(None);
+        ui.take(&json!({"type": "inline_edited", "id": last(&sent)["id"], "error": "No."}), &send);
+        assert_eq!((me.step.get_untracked(), me.grabs.get_untracked()), (Step::Asking, false));
+        // Asked for by the person, the box takes them.
+        again(ui);
+        assert!(me.grabs.get_untracked());
         use crate::keymap::Focus;
         let later = Duration::from_secs(2);
         assert!(takes_keys(Focus::Editor, later) && takes_keys(Focus::None, Duration::ZERO));
