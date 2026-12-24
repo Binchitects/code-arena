@@ -9,6 +9,7 @@ code-arena sessions --state waiting        # working, waiting, idle or interrupt
 code-arena sessions --here                 # this folder's (-C names another)
 code-arena sessions --limit 200 --json     # for a script
 code-arena sessions --open ID              # in a window of its own
+code-arena sessions --stop ID              # end one that goes on without its window
 ```
 
 In the native window it is **All Folders** in the Sessions view (**Show the Sessions of All Folders** in the command
@@ -31,6 +32,12 @@ and have no line of their own.
 A session is not opened in a second place while a program has it open, since both would write it: the list says where it
 is open instead. `--open` prints the command that takes the session up when there is no screen to open a window on (over
 ssh, on a server), or when Code Arena was built without its window.
+
+A session of this machine that was worked with from a window on another computer goes on by itself for a while when that
+window's connection drops ([reliability.md](reliability.md#remote-window-ssh)). The list says so and since when
+(`open.held_since` with `--json`). `--stop ID` ends it, as closing its window would; one whose window is connected is
+stopped there. On the computer of the window, `--stop ID` brings the host a Stop that was pressed while the connection was
+down; Code Arena starts that by itself.
 
 The cost is what the session's turns cost by the prices you wrote ([costs.md](costs.md)): `about` when some of it is an
 estimate, a `+` after it when some turns' cost is not known. It is added up from a session's next turn on, so an older
@@ -68,7 +75,7 @@ not in it unless a call or a message names it.
 
 A running program says it itself. Each has one small file in `live/` beside the session store (`sessions.db` in the data
 folder), which only you can read: its process, what it is worked with (`terminal`, `window`, `browser`, `editor`, `run`,
-`served task`),
+`served task`, `held window`),
 the ids of its sessions and what each does. No title and no text of a session is in it. The file is written when a state
 changes and every 15 seconds, and goes when the program ends.
 
