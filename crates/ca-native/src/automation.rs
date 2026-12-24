@@ -629,11 +629,14 @@ const ASKED_LINES: usize = 12;
 const ASKED_LINE: usize = 200;
 
 /// What the call a run waits on was asked with, as its row shows it under the question (the chat's card shows it
-/// too): each argument by its name, a text on the lines after it, the first ASKED_LINES lines in all. None when it
-/// does not wait, or the driver gave none.
+/// too): of an edit the lines it would change, as the driver has them; else each argument by its name, a text on the
+/// lines after it, the first ASKED_LINES lines in all. None when it does not wait, or the driver gave none.
 pub fn asked_with(j: &Job) -> Option<String> {
     if j.state != "waiting" || j.arguments.is_null() {
         return None;
+    }
+    if !j.change.is_empty() {
+        return Some(j.change.join("\n"));
     }
     let a = crate::agent::calls::asked(&j.arguments);
     let mut lines: Vec<String> = a.short.iter().map(|(k, v)| format!("{k}: {v}")).collect();
@@ -2600,6 +2603,9 @@ mod tests {
         assert_eq!(lines[..3], ["path: notes.md", "content:", "  line 1"]);
         assert_eq!(lines.len(), ASKED_LINES + 1);
         assert_eq!(lines[ASKED_LINES], "… 10 more lines");
+        let change = vec!["line 3".to_string(), "-old".into(), "+new".into()];
+        let by_line = Job { arguments: json!({"edits": [{"at": "3"}]}), change, ..job("sub-agent", "waiting") };
+        assert_eq!(asked_with(&by_line).as_deref(), Some("line 3\n-old\n+new"), "no JSON");
         let minified = Job { arguments: json!({"content": "x".repeat(5000)}), ..job("sub-agent", "waiting") };
         let shown = asked_with(&minified).expect("shown");
         assert_eq!(shown, format!("content:\n  {}…", "x".repeat(ASKED_LINE - 2)), "a long line is cut");

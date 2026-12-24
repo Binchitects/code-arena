@@ -267,7 +267,7 @@ impl Approver for KeyApprover {
             *p = Some(tx);
         }
         let shown = shown_subject(q.subject);
-        let change = asked_change(q);
+        let change = asked_change(q, 24);
         let change: String = change.iter().map(|l| format!("\n  {}", painted_change(self.ui, l))).collect();
         let laya = q.risk.map(|r| format!("\n  {}", self.ui.yellow(&r.line()))).unwrap_or_default();
         let keys = if q.always.is_some() { "[y]es  [n]o  [a]lways for this session" } else { "[y]es  [n]o" };
@@ -347,18 +347,20 @@ fn shown_subject(subject: &str) -> String {
     shown.join("\n  ")
 }
 
-/// The lines an edit takes away (`-`) and puts in (`+`), for the question before it; a place named by line number, and
-/// what a text not compared with its file is, are said above them. The first of them when they are many, with how many
-/// more there are. None for any other call.
-fn asked_change(q: &Question<'_>) -> Vec<String> {
-    const MOST: usize = 24;
+/// The lines an edit takes away (`-`) and puts in (`+`), for the question before it; a place named by line number, that
+/// every place with a text is changed, and what a text not compared with its file is, are said above them. The first
+/// `most` of them when they are many, with how many more there are. None for any other call.
+pub(crate) fn asked_change(q: &Question<'_>, most: usize) -> Vec<String> {
     const LINE: usize = 160;
     let mut lines = Vec::new();
     let mut more = 0;
-    let mut put = |line: &dyn Fn() -> String| if lines.len() < MOST { lines.push(line()) } else { more += 1 };
+    let mut put = |line: &dyn Fn() -> String| if lines.len() < most { lines.push(line()) } else { more += 1 };
     for change in crate::ask_change::changes(q, q.workspace).unwrap_or_default() {
         if let Some(at) = change.at {
             put(&|| format!("line {at}"));
+        }
+        if change.everywhere {
+            put(&|| "In every place that has this text:".to_string());
         }
         if let Some(apart) = change.apart {
             put(&|| apart.said().to_string());
@@ -2777,22 +2779,25 @@ mod tests {
         use crate::ask_change::tests::about;
         use serde_json::json;
         let one = json!({"path": "a.rs", "old_string": "fn a() {\n    1\n}\n", "new_string": "fn a() {\n    2\u{1b}[2J\n}\n"});
-        assert_eq!(asked_change(&about("edit_file", &one)), ["-    1", "+    2\u{FFFD}[2J"]);
+        assert_eq!(asked_change(&about("edit_file", &one), 24), ["-    1", "+    2\u{FFFD}[2J"]);
+        let all = json!({"path": "a.rs", "old_string": "a", "new_string": "b", "replace_all": true});
+        assert_eq!(asked_change(&about("edit_file", &all), 24), ["In every place that has this text:", "-a", "+b"]);
         // By line number, as the turn asks about it: the text of its lines beside them.
         let two = json!({"path": "a.rs", "tag": "k7fd", "edits": [
             {"at": "4-5", "first": "one one", "old_string": "one one\r\ntwo\r\n", "new_string": ""},
             {"at": "9+", "old_string": "", "new_string": "nine\n"},
         ]});
-        assert_eq!(asked_change(&about("edit_file", &two)), ["line 4-5", "-one one", "-two", "line 9+", "+nine"]);
+        assert_eq!(asked_change(&about("edit_file", &two), 24), ["line 4-5", "-one one", "-two", "line 9+", "+nine"]);
         let many = json!({"path": "a.rs", "old_string": "x\n".repeat(30), "new_string": "y".repeat(170)});
-        let said = asked_change(&about("edit_file", &many));
+        let said = asked_change(&about("edit_file", &many), 24);
         assert_eq!((said.len(), said[24].as_str()), (25, "… and 7 more lines"));
-        assert!(asked_change(&about("run_shell", &json!({"command": "ls"}))).is_empty());
+        assert!(asked_change(&about("run_shell", &json!({"command": "ls"})), 24).is_empty());
         // A file written whole is compared with the one there is, and what cannot be compared says so.
         let d = tempfile::tempdir().expect("temp");
         std::fs::write(d.path().join("a.txt"), "one\ntwo\n").expect("write");
         let ws = ca_workspace::Workspace::open(d.path(), &[]).expect("ws");
-        let whole = |v: serde_json::Value| asked_change(&Question { workspace: Some(&ws), ..about("write_file", &v) });
+        let whole =
+            |v: serde_json::Value| asked_change(&Question { workspace: Some(&ws), ..about("write_file", &v) }, 24);
         assert_eq!(whole(json!({"path": "a.txt", "content": "one\n2\n"})), ["-two", "+2"]);
         let added = whole(json!({"path": "a.txt", "content": "3\n", "append": true}));
         assert_eq!(added, ["Put after what the file has:", "+3"]);

@@ -31,6 +31,8 @@ pub struct Job {
     pub ask: Option<u64>,
     /// What the call it waits on was asked with (an edit's text), as the driver cut it; null else.
     pub arguments: Value,
+    /// Of an edit it waits on, the first lines it would change, `-` and `+` before them; none from an older driver.
+    pub change: Vec<String>,
 }
 
 impl Job {
@@ -52,6 +54,10 @@ impl Job {
             question: opt("question"),
             ask: v["ask"].as_u64(),
             arguments: v["arguments"].clone(),
+            change: v["change"]
+                .as_array()
+                .map(|l| l.iter().filter_map(|l| l.as_str().map(str::to_string)).collect())
+                .unwrap_or_default(),
         }
     }
 }
@@ -101,7 +107,7 @@ mod tests {
              "ended_ms": 9, "result": "The IDE that ran it closed before it ended.", "question": null},
             {"id": "arena:r1", "kind": "arena", "title": "Triage", "state": "waiting", "question": "Approve?"},
             {"id": "schedule:n/r", "kind": "schedule", "title": "n", "state": "waiting", "question": "Allow?", "ask": 1,
-             "arguments": {"path": "x.txt", "content": "hi\n"}},
+             "arguments": {"path": "x.txt", "content": "hi\n"}, "change": ["+hi"]},
         ]});
         let all = listed(&m);
         assert_eq!(all.len(), 3);
@@ -122,12 +128,14 @@ mod tests {
                 question: None,
                 ask: None,
                 arguments: Value::Null,
+                change: vec![],
             }
         );
         assert_eq!(all[1].state, "waiting");
         assert_eq!((all[1].mode.as_str(), all[1].question.as_deref()), ("", Some("Approve?")));
         assert_eq!((all[1].ask, all[2].ask), (None, Some(1)), "only one that can be answered here has its number");
         assert_eq!(all[2].arguments, json!({"path": "x.txt", "content": "hi\n"}), "what its call was asked with");
+        assert_eq!((all[2].change.as_slice(), all[1].change.len()), (&["+hi".to_string()][..], 0));
         assert!(listed(&json!({"type": "jobs"})).is_empty());
     }
 }

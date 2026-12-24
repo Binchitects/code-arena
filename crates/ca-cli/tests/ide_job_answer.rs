@@ -235,6 +235,7 @@ async fn a_task_in_ask_mode_waits_on_its_row_and_yes_lets_one_call_run_and_no_fa
     let j = waits_on(page, &id, "notes.txt").await;
     assert_eq!(j["question"], "Allow write_file to change this file? notes.txt", "{j}");
     assert_eq!(j["arguments"]["content"], "hi\n", "what the edit writes is beside its question: {j}");
+    assert_eq!(j["change"], json!(["+hi"]), "and the lines it changes: {j}");
     let first = ask_of(&j);
     assert!(!root.join("notes.txt").exists(), "nothing lands before the answer");
 

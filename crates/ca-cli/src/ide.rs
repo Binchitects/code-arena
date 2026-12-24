@@ -84,6 +84,8 @@ pub(crate) struct JobQuestion {
     pub job: String,
     pub question: String,
     pub arguments: Value,
+    /// Of an edit, the first lines it would change.
+    pub change: Vec<String>,
 }
 
 impl Asks {
@@ -2520,7 +2522,12 @@ mod tests {
     #[test]
     fn a_jobs_question_is_settled_only_by_its_own_jobs_answer() {
         let asks = Asks::default();
-        let q = |job: &str| JobQuestion { job: job.into(), question: format!("Run it? {job}"), arguments: json!({}) };
+        let q = |job: &str| JobQuestion {
+            job: job.into(),
+            question: format!("Run it? {job}"),
+            arguments: json!({}),
+            change: vec![],
+        };
         let (task, mut task_rx) = asks.put(Some(q("sub-agent:s1/yours-1")));
         let (turns, mut turn_rx) = asks.put(None);
         // The turn's answer (an "always" among them) does not reach a job's question.
