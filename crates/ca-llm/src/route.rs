@@ -32,6 +32,7 @@ pub const KINDS: &[(&str, &str)] = &[
     ("review", "a review's reader and its checker, and the sub-agent that checks a result"),
     ("plan", "the session's own steps while the mode is plan"),
     ("subagent", "a helper whose definition names no model"),
+    ("quick", "the PET's quick chat"),
 ];
 
 /// The routes a step of an agent may take: a helper's own route stands in the place of all of them.
