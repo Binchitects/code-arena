@@ -28,7 +28,7 @@ A package with nothing beside it is not one that is known to be current: look at
 ## The upgrades
 
 1. A git worktree is made ([worktrees.md](worktrees.md)). Your folder is not touched until you say yes.
-2. The project's check runs there as things stand. When it fails already, or there is none, nothing could say whether an
+2. The project's check (your `verify.command`, or else the one its files call for) runs there as things stand. When it fails already, or there is none, nothing could say whether an
    upgrade broke something: you are told, and asked whether to go on. If you do, no check decides.
 3. For each package an agent changes the manifest and the lock file with the project's own package manager, and what the
    new version breaks in the code. Then the check runs. When it fails, the agent is given what it said, three tries in all.

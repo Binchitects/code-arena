@@ -5,7 +5,8 @@ Tests that pass say little when they would pass without the change too. `code-ar
 
 ## The change taken back
 
-In a git worktree ([worktrees.md](worktrees.md)) the project's check runs once with your change in place. Then the part of
+In a git worktree ([worktrees.md](worktrees.md)) the project's check (your
+`verify.command`, or else the one its files call for) runs once with your change in place. Then the part of
 the change that is not a test is taken back, the tests stay as they are now, and the check runs again.
 
 | It says | Exit code | It means |

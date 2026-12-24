@@ -100,7 +100,8 @@ None of this has been measured with a live model yet, so no gain in results is c
   gives the tag, the lines and how the first of them begins, instead of the old text. Lines are followed through the
   agent's own edits. After a change by someone else, an edit is made only where the lines are surely the same ones.
   `tools.editFormatByModel` sets it by model. See docs/edits.md.
-- In the old text of an edit, a line with only `…` stands for lines left out: at most 200, and only lines the model was shown.
+- In the old text of an edit, a line with only `…` stands for lines left out: at most 200, and only lines the model was
+  shown.
 - The terminal's question before an edit shows the lines it changes.
 - `edit_file` forgives typographic quotes, dashes and no-break spaces, and a `\n` written out for a line break, where
   exactly one place fits. The result says so.
@@ -121,8 +122,8 @@ None of this has been measured with a live model yet, so no gain in results is c
   style, for you to accept or leave out. `code-arena changelog --since TAG` lists the commits that have none and drafts
   them; it changes the file only with `--write`. See docs/docs-and-changelog.md.
 - **Reviews are given facts:** tests removed or skipped, public names changed and the docs that mention them, files that use
-  them and were not touched, and changed lines no test ran, where a coverage run found some. A `REVIEW.md` in the project's root
-  gives your own rules; for a pull request it is read from the base.
+  them and were not touched, and changed lines no test ran, where a coverage run found some. A `REVIEW.md` in the
+  project's root gives your own rules; for a pull request it is read from the base.
 - **`code-arena profile -- COMMAND`** lists your project's functions by their share of the time, with an installed profiler
   (perf, py-spy or cProfile, Node, Go). `--compare A B` says when a difference is only noise. The agent has it as a tool,
   under the same rules as a shell command. See docs/profile.md.
@@ -130,14 +131,14 @@ None of this has been measured with a live model yet, so no gain in results is c
 - `grep` puts a name's declaration first and says which function a match is in, where the code index is loaded.
 - **A Tests view in the native window:** the project's tests by file, run from their row, with the result there and in the
   editor's margin, Fix with Agent and Debug. It has no names for screen readers.
-- **`/best N TASK`** in the terminal's chat and `code-arena best N "TASK"`: the same task tried two to four times, each in a git
-  worktree. It stops at the first try that passes the project's check (`--all` makes all), shows a table, and puts the one you
-  pick into the folder, or none. `/rewind` takes it back. `--max-cost` covers all tries together. See docs/best.md.
-- **`/upgrade [PACKAGE]`** and `code-arena upgrade`: what is newer or has an advisory, as your installed tools say it, and where
-  your code uses it, with no model asked (`--list` ends there). Then each package is upgraded in a git worktree, with the check
-  after it and one commit each, and you are asked before it comes into the folder. See docs/upgrades.md.
-- **`/test-strength`** and `code-arena test-strength`: takes the code of a change back in a git worktree, keeps its tests, and
-  says whether they notice. An installed cargo-mutants, mutmut 2.x or Stryker can then try small faults in the changed
+- **`/best N TASK`** in the terminal's chat and `code-arena best N "TASK"`: the same task tried two to four times, each in a
+  git worktree. It stops at the first try that passes the project's check (`--all` makes all), shows a table, and puts the
+  one you pick into the folder, or none. `/rewind` takes it back. `--max-cost` covers all tries together. See docs/best.md.
+- **`/upgrade [PACKAGE]`** and `code-arena upgrade`: what is newer or has an advisory, as your installed tools say it, and
+  where your code uses it, with no model asked (`--list` ends there). Then each package is upgraded in a git worktree, with
+  the check after it and one commit each, and you are asked before it comes into the folder. See docs/upgrades.md.
+- **`/test-strength`** and `code-arena test-strength`: takes the code of a change back in a git worktree, keeps its tests,
+  and says whether they notice. An installed cargo-mutants, mutmut 2.x or Stryker can then try small faults in the changed
   lines, only when you ask. See docs/test-strength.md.
 - New setting `agent.clearAt` (85, as before): how far, and when lower how early, older tool results are cleared.
 - `-p --output stream-json`: `tool_end` of `edit_file` has `old_chars` and `new_chars`.

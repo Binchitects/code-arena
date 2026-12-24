@@ -178,7 +178,6 @@ pub async fn run(
     }
     // It is the person's own turn, tried several times: not a helper's work.
     let crew = &crew.clone().without_team();
-    let root = crew.ctx.workspace.root().to_path_buf();
     // Asked before the first try, so that the person need not wait for one to answer.
     let check = match crate::verify::whole_check(&crew.ctx) {
         None => Err("this project has no check command that is known".to_string()),
