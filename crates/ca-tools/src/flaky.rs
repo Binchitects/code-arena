@@ -100,6 +100,17 @@ pub struct Target {
     alone: Option<String>,
 }
 
+impl Target {
+    /// Every command its runs are made of, as one line: what the rules, the hooks and the person are asked about.
+    pub fn commands(&self) -> String {
+        let all: Vec<&str> = [&self.with_others, &self.alone].into_iter().flatten().map(String::as_str).collect();
+        match all[..] {
+            [a, b] if a != b => format!("{a}; {b}"),
+            _ => all.first().copied().unwrap_or_default().to_string(),
+        }
+    }
+}
+
 /// Whether a text is one plain command that checks: no pipe, no second command, nothing a shell puts in.
 fn plain_check(text: &str) -> bool {
     // Never as another user: that is asked about each time, as run_shell's own.
@@ -323,6 +334,8 @@ pub fn known_flaky(data: &Path, root: &Path, names: &[String]) -> Vec<(String, F
 }
 
 pub const NAME: &str = "flaky_test";
+/// The argument the commands of a call are put in, for those who judge it.
+const COMMAND: &str = "command";
 
 /// The `flaky_test` tool: one call that makes every run.
 pub struct FlakyTest {
@@ -345,9 +358,18 @@ impl Tool for FlakyTest {
     fn kind(&self) -> Kind {
         Kind::Shell
     }
+    /// The commands it runs, so that the rules about commands are about them ([`FlakyTest::placed`] finds them).
     fn subject(&self, args: &Value) -> String {
-        let t = arg_str(args, "test").unwrap_or_default();
-        if plain_check(t.trim()) { t.trim().to_string() } else { format!("flaky_test {}", t.trim()) }
+        let of = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        if of(COMMAND).is_empty() { of("test") } else { of(COMMAND) }
+    }
+    /// The commands of the test it names, put beside it: the project's files say them, not the model.
+    fn placed(&self, mut args: Value, ctx: &Context) -> Result<Value, String> {
+        let commands = target(arg_str(&args, "test").unwrap_or_default(), ctx)?.commands();
+        if let Some(o) = args.as_object_mut() {
+            o.insert(COMMAND.into(), commands.into());
+        }
+        Ok(args)
     }
     async fn run(&self, args: Value, ctx: &Context) -> Output {
         let text = arg_str(&args, "test").unwrap_or_default().to_string();
@@ -358,6 +380,10 @@ impl Tool for FlakyTest {
             Ok(Err(e)) => return Output::error(e),
             Err(e) => return Output::error(e.to_string()),
         };
+        // What was allowed is what runs: the project's files may say another command by now.
+        if args.get(COMMAND).and_then(Value::as_str).is_some_and(|asked| asked != t.commands()) {
+            return Output::error("How the project runs this test changed since it was asked about: call it again.");
+        }
         let told = |n: usize, failed: usize| {
             if let (Some(p), Some(call)) = (&ctx.progress, &ctx.call) {
                 (p.0)(call, n as f64, Some(runs as f64), &format!("run {n} of {runs}, {failed} failed"));
@@ -416,7 +442,33 @@ mod tests {
         }
         let t = FlakyTest { data: None };
         assert_eq!(t.subject(&json!({"test": "cargo test x"})), "cargo test x");
-        assert_eq!(t.subject(&json!({"test": "a.rs::x; id"})), "flaky_test a.rs::x; id");
+        assert_eq!(
+            t.subject(&json!({"test": "a.rs::x", "command": "cargo test x; cargo test"})),
+            "cargo test x; cargo test"
+        );
+    }
+
+    /// The rules, the hooks and the question judge a call by its subject: it is what runs, not the test's name.
+    #[tokio::test]
+    async fn a_test_named_by_its_file_is_judged_by_the_commands_it_runs() {
+        let (_d, ctx) = crate::testing::context();
+        let root = ctx.workspace.root();
+        std::fs::write(root.join("build.gradle"), "").expect("write");
+        std::fs::write(root.join("CartTest.java"), "class CartTest {\n  @Test\n  void adds() {\n  }\n}\n")
+            .expect("write");
+        program(&root.join("gradlew"), "#!/bin/sh\necho ran > ran\n");
+        std::fs::write(root.join("gradlew.bat"), "").expect("write");
+        let tool = FlakyTest { data: None };
+        let given = json!({"test": "CartTest::adds", "command": "true"});
+        let args = tool.placed(given, &ctx).expect("found");
+        assert_eq!(
+            tool.subject(&args),
+            "./gradlew test --tests CartTest; ./gradlew cleanTest test --tests CartTest.adds"
+        );
+        assert_eq!(tool.placed(args.clone(), &ctx).expect("again"), args);
+        assert!(tool.placed(json!({"test": "TestNone"}), &ctx).is_err());
+        let o = tool.run(json!({"test": "CartTest::adds", "command": "true"}), &ctx).await;
+        assert!(o.is_error && !root.join("ran").exists(), "{}", o.text);
     }
 
     #[test]

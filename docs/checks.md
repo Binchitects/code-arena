@@ -66,7 +66,8 @@ when it ends. A command or a skill of yours named `coverage` goes on being yours
 then up to three times alone when it failed: `failed 3 of 10; passes alone`, with each distinct message. A run takes five
 minutes at most and all of them ten. A flaky test is kept for the project in the data folder until as many runs pass, and
 `/pr watch` says when a failed check is one. A run is never repeated to turn it green. A rule that refuses a command to
-`run_shell` refuses it here too, and nothing is run as root.
+`run_shell` refuses it here too, also where the test is given by its name: the rules, your hooks for commands and the question
+are about the commands that run. Each call is asked about, and nothing is run as root.
 
 ## Proof of a fix
 

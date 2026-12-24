@@ -382,6 +382,7 @@ impl Hooks {
         let sent_file = input.pointer("/tool_input/file_path").cloned();
         let sent_path = input.pointer("/tool_input/path").cloned();
         let sent_command = input.pointer("/tool_input/command").cloned();
+        let sent_own = own_command.and_then(|k| input.get("tool_input")?.get(k)).cloned();
         // PostToolUse's words are bounded where they join the result, the rest kept by a handle.
         let fit = |text: &str| if event == "PostToolUse" { text.to_string() } else { fit(text) };
         for h in hooks {
@@ -431,9 +432,13 @@ impl Hooks {
                     let mut mine = taken_back(u.clone(), sent_file.as_ref(), sent_path.as_ref());
                     if let (Some(k), Some(o)) = (own_command, mine.as_object_mut())
                         && let Some(c) = o.remove("command")
-                        && (Some(&c) != sent_command.as_ref() || !o.contains_key(k))
                     {
-                        o.insert(k.into(), c);
+                        if Some(&c) != sent_command.as_ref() {
+                            o.insert(k.into(), c);
+                        } else if !o.contains_key(k) {
+                            // Left as it was: what the tool was given, which the command may only stand for.
+                            o.insert(k.into(), sent_own.clone().unwrap_or(c));
+                        }
                     }
                     said.updated_input = Some(mine);
                     if let Some(o) = input.as_object_mut() {
@@ -779,6 +784,17 @@ mod tests {
                     "PreToolUse",
                     "flaky_test",
                     json!({"tool_name": "flaky_test", "tool_input": {"test": "cargo test a"}}),
+                )
+                .await;
+            assert_eq!(s.updated_input, Some(json!({"test": runs, "runs": 5})));
+        }
+        // A test's name stands for a command, which is what the hook reads; one it leaves as it was is not the name.
+        for (command, runs) in [("cargo test a", "a.rs::a"), ("cargo test b", "cargo test b")] {
+            let s = rewrite(json!({"command": command, "runs": 5}))
+                .run(
+                    "PreToolUse",
+                    "flaky_test",
+                    json!({"tool_name": "flaky_test", "tool_input": {"test": "a.rs::a", "command": "cargo test a"}}),
                 )
                 .await;
             assert_eq!(s.updated_input, Some(json!({"test": runs, "runs": 5})));

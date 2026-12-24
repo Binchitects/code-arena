@@ -640,6 +640,9 @@ const SUB_TOOLS_LEFT_OUT: &[&str] = &[
     "plan",
     "run_steps",
     "goal_check",
+    // It puts back files as they were at the session's last passing check, which may take the session's own later
+    // edits, and those of other sub-agents, away.
+    "restore_passing",
     // The person is asked by the session's agent alone.
     crate::ask_person::NAME,
     crate::code_mode::RUN_CODE,
@@ -1333,6 +1336,12 @@ mod tests {
         })];
         let named = crate::library::SubAgent { tools: vec!["ask_person".into()], source: "yours".into(), ..explorer };
         assert!(sub_tools(&asks, None).is_empty() && sub_tools(&asks, Some(&named)).is_empty());
+    }
+
+    #[test]
+    fn a_sub_agent_cannot_put_the_sessions_files_back() {
+        let listed: Vec<Arc<dyn Tool>> = vec![Arc::new(ca_tools::checkpoints::RestorePassing)];
+        assert_eq!(sub_tools(&listed, None).len(), 0);
     }
 
     #[tokio::test]

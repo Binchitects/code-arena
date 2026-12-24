@@ -13,7 +13,8 @@ pub(crate) fn refused(tool: &dyn Tool, name: &str, args: &Value, ctx: &Context) 
         "edit_file" | "write_file" => secrets::edit_refused(name, args, ctx),
         // Any of its text may end in a file: a command's (a virtual machine's too), a program's, a server's that
         // changes something, a memory's or a skill's.
-        "run_shell" | "vm_run" | "vm_test" | crate::code_mode::RUN_CODE => secrets::marker_in_arguments(args),
+        "vm_run" | "vm_test" | crate::code_mode::RUN_CODE => secrets::marker_in_arguments(args),
+        _ if crate::policy::runs_commands(name) => secrets::marker_in_arguments(args),
         _ if tool.kind() == Kind::Edit => secrets::marker_in_arguments(args),
         _ if tool.kind() != Kind::Read && tool.group() != crate::code_mode::OWN => secrets::marker_in_arguments(args),
         _ => None,
@@ -105,5 +106,15 @@ mod tests {
         }
         assert_eq!(why("grep", Kind::Read), None);
         assert_eq!(why("task", Kind::Shell), None);
+        // Each that runs a command of the model's writing, as run_shell does.
+        let flaky = ca_tools::flaky::FlakyTest { data: None };
+        let profiler = ca_tools::profile::Profiler::new(d.path());
+        let marked = "make test KEY='[secret hidden: API key]'";
+        for (tool, field) in [(&flaky as &dyn Tool, "test"), (&profiler, "command")] {
+            let name = tool.def().name;
+            assert!(refused(tool, &name, &json!({field: marked}), &ctx).is_some(), "{name}");
+        }
+        let debugged = Own(crate::debugger::NAME, Kind::Shell);
+        assert!(refused(&debugged, crate::debugger::NAME, &json!({"test_command": marked}), &ctx).is_some());
     }
 }

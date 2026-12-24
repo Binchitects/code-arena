@@ -983,7 +983,7 @@ pub fn code_elevates(code: &str) -> bool {
 pub fn elevated(tool: &str, subject: &str) -> bool {
     match tool {
         "run_shell" | ca_tools::profile::NAME => elevates(waits(subject).2),
-        crate::debugger::NAME => elevates(subject),
+        crate::debugger::NAME | ca_tools::flaky::NAME => elevates(subject),
         // A goal's check: run by itself after every turn once written down, so asked about as it is written.
         "goal_check" => elevates(subject),
         crate::code_mode::RUN_CODE => code_elevates(crate::code_mode::code_of(subject)),
@@ -1360,6 +1360,7 @@ pub fn title(tool: &str, kind: Kind) -> String {
         ("run_shell", _) => "Run this command?".into(),
         ("run_steps", _) => "Run these checks?".into(),
         ("debug_test", _) => "Run this command under a debugger?".into(),
+        ("flaky_test", _) => "Run this command many times?".into(),
         ("stop_command", _) => "Stop this command?".into(),
         ("code_change", _) => "Allow code_change to change these files?".into(),
         (_, Kind::Edit) => format!("Allow {tool} to change this file?"),
@@ -1567,10 +1568,7 @@ impl Policy {
 
     /// Laya's reading of a command; none for other tools, or with no Laya.
     pub async fn risk(&self, tool: &str, subject: &str) -> Option<Risk> {
-        let laya = self
-            .laya
-            .as_ref()
-            .filter(|_| matches!(tool, "run_shell" | ca_tools::profile::NAME | crate::debugger::NAME))?;
+        let laya = self.laya.as_ref().filter(|_| runs_commands(tool))?;
         laya.0.check(waits(subject).2).await
     }
 
@@ -1774,7 +1772,7 @@ impl Policy {
         match (tool, kind) {
             ("stop_command", _) => None,
             // The question is about this one command: an "always" for the tool would let any other run.
-            (crate::debugger::NAME, _) => None,
+            (crate::debugger::NAME | ca_tools::flaky::NAME, _) => None,
             // Root is asked about every time.
             _ if elevated(tool, subject) => None,
             // For this file alone.
@@ -1822,17 +1820,38 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_command_under_the_debugger_is_held_to_the_shells_rules_and_asked_about_each_time() {
+    fn a_command_debugged_or_repeated_is_held_to_the_shells_rules_and_asked_about_each_time() {
         let rules = Rules::from_setting(&json!({"deny": ["run_shell(./danger*)"]}));
         let p = |mode| Policy::new(mode, rules.clone());
-        let ask = |p: &Policy, c: &str| p.decide("debug_test", Kind::Shell, c);
-        assert!(matches!(ask(&p(Mode::Yolo), "./danger --all"), Decision::Refuse(_)));
-        assert_eq!(ask(&p(Mode::Yolo), "pytest a.py"), Decision::Run);
-        assert_eq!(ask(&p(Mode::Yolo), "sudo ./x"), Decision::Ask, "as root it asks in every mode");
-        let one = p(Mode::Ask);
-        assert_eq!(one.always_text("debug_test", Kind::Shell, "pytest a.py"), None);
-        one.remember("debug_test", Kind::Shell, "pytest a.py");
-        assert_eq!(ask(&one, "./other"), Decision::Ask);
+        for tool in ["debug_test", "flaky_test"] {
+            let ask = |p: &Policy, c: &str| p.decide(tool, Kind::Shell, c);
+            assert!(matches!(ask(&p(Mode::Yolo), "./danger --all"), Decision::Refuse(_)));
+            assert!(matches!(ask(&p(Mode::Yolo), "pytest a.py; ./danger"), Decision::Refuse(_)));
+            assert_eq!(ask(&p(Mode::Yolo), "pytest a.py"), Decision::Run);
+            assert_eq!(ask(&p(Mode::Yolo), "sudo ./x"), Decision::Ask, "as root it asks in every mode");
+            let one = p(Mode::Ask);
+            assert_eq!(one.always_text(tool, Kind::Shell, "pytest a.py"), None);
+            one.remember(tool, Kind::Shell, "pytest a.py");
+            assert_eq!(ask(&one, "./other"), Decision::Ask);
+        }
+    }
+
+    #[tokio::test]
+    async fn every_tool_that_runs_a_command_has_its_risk_read() {
+        struct Reads;
+        #[async_trait::async_trait]
+        impl CommandCheck for Reads {
+            async fn check(&self, command: &str) -> Option<Risk> {
+                assert_eq!(command, "make x");
+                Some(Risk::default())
+            }
+        }
+        let mut p = Policy::new(Mode::Yolo, Rules::default());
+        p.laya = Some(Laya(Arc::new(Reads)));
+        for tool in ["run_shell", "profile", "debug_test", "flaky_test"] {
+            assert!(p.risk(tool, "make x").await.is_some(), "{tool}");
+        }
+        assert!(p.risk("grep", "make x").await.is_none());
     }
 
     #[test]
