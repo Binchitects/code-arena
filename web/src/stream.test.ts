@@ -135,3 +135,26 @@ test("earlier turns that are never answered stop loading after the wait, on a fa
   fire({ data: { t: "status", state: "ready", text: "" } });
   t.mock.timers.reset();
 });
+
+const many = {
+  diffs: [
+    { path: "b.rs", from: "a.rs", added: 1, removed: 1, created: false, more: 0, lines: [["-", 1, 0, "go()"], ["+", 0, 1, "run()"]] },
+    { path: ".env", added: 0, removed: 0, created: false, named: true, more: 0, lines: [["…", 0, 0, ""]] },
+  ],
+  more_files: 3,
+};
+
+test("a change of several files is kept with the diff of each, live and read back, and each is told to the host once", () => {
+  s.onMessage({ type: "state", running: false, messages: [] });
+  posted.length = 0;
+  s.onMessage({ type: "tool_end", id: "m1", name: "code_change", subject: "go", ok: true, ...many });
+  assert.deepEqual(calls()[0].several?.files.map((f) => [f.path, f.from, f.named, f.lines.length]), [["b.rs", "a.rs", false, 2], [".env", undefined, true, 1]]);
+  assert.equal(calls()[0].several?.more, 3);
+  assert.equal(calls()[0].change, undefined);
+  const told = () => posted.filter((p) => p.t === "changed").map((p) => p.path);
+  assert.deepEqual(told(), ["b.rs", "a.rs", ".env"]);
+  const kept = { role: "assistant", text: "", tool_calls: [{ id: "m1", name: "code_change", subject: "go", done: true, ok: true, ...many }] };
+  s.onMessage({ type: "state", running: false, messages: [kept] });
+  assert.equal(calls()[0].several?.files.length, 2);
+  assert.equal(told().length, 3);
+});

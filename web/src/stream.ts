@@ -2,7 +2,7 @@
 // one JSON message at a time; the thread is a store, so a streamed token changes one text node.
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
-import { type Mode as CallsMode, type Tool, callOf, decidedBy, modeOf as callsModeOf } from "./calls.ts";
+import { pathsOf, severalOf, type Mode as CallsMode, type Tool, callOf, decidedBy, modeOf as callsModeOf } from "./calls.ts";
 import { canRate, endLine, ratingOf, startedHere } from "./answer.ts";
 import { type Item, answerCame, askCame, current, fromStored, lastAnswer, lateCame, questionCame, questionClosed, questionsEnded, rated, request } from "./thread.ts";
 import { attachmentsOf } from "./attach.ts";
@@ -287,7 +287,7 @@ export function onMessage(m: any): void {
         rating: canRate(m.rating),
       });
       {
-        const known = new Set(items.flatMap((x) => (x.kind === "assistant" ? x.tools.filter((t) => t.change && t.id).map((t) => t.id) : [])));
+        const known = new Set(items.flatMap((x) => (x.kind === "assistant" ? x.tools.filter((t) => pathsOf(t).length && t.id).map((t) => t.id) : [])));
         const next = fromStored(m.messages ?? [], !!m.running, vscode);
         setItems(next);
         if (vscode) {
@@ -296,9 +296,10 @@ export function onMessage(m: any): void {
           for (const x of next) {
             if (x.kind !== "assistant") continue;
             for (const t of x.tools) {
-              if (!t.change) continue;
+              const paths = pathsOf(t);
+              if (!paths.length) continue;
               if (t.id) ids.add(t.id);
-              if (!t.id || !known.has(t.id)) host?.post(toHost.changed(t.change.path));
+              if (!t.id || !known.has(t.id)) for (const p of paths) host?.post(toHost.changed(p));
             }
           }
           for (const k of Object.keys(reverted)) if (!ids.has(k)) setReverted(k, undefined as never);
@@ -384,10 +385,11 @@ export function onMessage(m: any): void {
     case "tool_end": {
       // In the editor: a change shown is told to the host, which warns when the file is open with unsaved changes.
       const change = vscode ? changeOf(m) : undefined;
-      if (change) host?.post(toHost.changed(change.path));
+      const several = severalOf(m);
+      if (vscode) for (const p of pathsOf({ change, several })) host?.post(toHost.changed(p));
       setItems(
         produce((l) => {
-          const ended = { done: true as const, ok: m.ok, text: m.text, cut: m.cut, status: m.status, ms: m.ms, by: decidedBy(m.by), change };
+          const ended = { done: true as const, ok: m.ok, text: m.text, cut: m.cut, status: m.status, ms: m.ms, by: decidedBy(m.by), change, ...(several && { several }) };
           const t = callOf(answers(l), m, true);
           if (t) Object.assign(t, ended);
           else current(l).tools.push({ id: m.id, name: m.name, subject: m.subject ?? "", arguments: m.arguments, ...ended });

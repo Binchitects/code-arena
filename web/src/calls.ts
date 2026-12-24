@@ -2,7 +2,7 @@
 // (crates/ca-native/src/agent/calls.rs and activity.rs): the line they fold into ("Ran 3 commands, read 4 files,
 // edited cart.rs · 1 failed", or one call's own "Ran cargo test · exit 1 · 12.4s"), the call that runs said live, the
 // failures pinned under the line, and the Commands list (the commands run, with the session's jobs).
-import { plain } from "./ask.ts";
+import { type ChangeLine, changeOf as linesOf, plain } from "./ask.ts";
 import { changeOf } from "./host.ts";
 import { saidIn } from "./question.ts";
 
@@ -25,12 +25,66 @@ export type Tool = {
   began?: number;
   /** The change the call made to its file (kept only where the page offers to open or revert it). */
   change?: { path: string; added: number; removed: number; created: boolean };
+  /** What a change of several files did in each (`diffs`), and how many files more it changed. */
+  several?: Several;
 };
 
 /** Who let a call run or refused it, as its end or the session says it (`by{word, words}`). */
 export function decidedBy(v: unknown): string | undefined {
   const words = v && typeof v === "object" ? (v as { words?: unknown }).words : undefined;
   return typeof words === "string" && words ? words : undefined;
+}
+
+/** A file of a change of several. `from`: where it was, when it moved; `named`: its lines are not said. */
+export type FileChange = {
+  path: string;
+  from?: string;
+  named: boolean;
+  added: number;
+  removed: number;
+  created: boolean;
+  lines: ChangeLine[];
+  more: number;
+  numbered: boolean;
+};
+export type Several = { files: FileChange[]; more: number };
+
+/** The files of a change of several, of a `tool_end` or a kept call; none when it has none. */
+export function severalOf(m: unknown): Several | undefined {
+  const v = m as { diffs?: unknown; more_files?: unknown } | null;
+  if (!Array.isArray(v?.diffs)) return undefined;
+  const files = v.diffs.flatMap((d: Record<string, unknown> | null): FileChange[] => {
+    const one = changeOf({ diff: d });
+    const { lines = [], more = 0, numbered = false } = linesOf(d) ?? {};
+    return one ? [{ ...one, from: typeof d?.from === "string" ? d.from : undefined, named: d?.named === true, lines, more, numbered }] : [];
+  });
+  return files.length ? { files, more: typeof v.more_files === "number" ? v.more_files : 0 } : undefined;
+}
+
+/** "3 files", its lines added and removed, and how many files have lines that are not counted. */
+export function severalWords(s: Several): string {
+  const n = s.files.length + s.more;
+  const sum = (k: "added" | "removed") => s.files.reduce((a, f) => a + f[k], 0);
+  const not = s.more + s.files.filter((f) => f.named).length;
+  return `${n} ${n === 1 ? "file" : "files"}, +${sum("added")} −${sum("removed")}${not ? ` · ${not} not counted` : ""}`;
+}
+
+/** What an opened file with no line to show says. */
+export function noLines(f: FileChange): string | undefined {
+  if (f.named) return "Its lines are not shown: it may hold secrets, or is too big.";
+  return f.lines.length || f.more ? undefined : "No line changes.";
+}
+
+/** Whether a file's text before the change is kept, so that it can be compared: its lines changed and may be said, also
+ * where none of them is listed because the files before it took all the room. */
+export function comparable(f: FileChange): boolean {
+  return !f.named && (f.lines.length > 0 || f.more > 0);
+}
+
+/** The files whose text on the disk a call changed, each where it is and where it was. */
+export function pathsOf(t: { change?: { path: string }; several?: Several }): string[] {
+  if (t.change) return [t.change.path];
+  return (t.several?.files ?? []).flatMap((f) => (f.from ? [f.path, f.from] : [f.path]));
 }
 
 /** Which of the page's open files a call that ended may have written, to be read again. One that changes many
@@ -261,6 +315,8 @@ export function storedCalls(m: { tools?: string[]; tool_calls?: Record<string, u
         by: decidedBy(c.by),
         change: withChange ? changeOf(c) : undefined,
       };
+      const several = severalOf(c);
+      if (several) t.several = several;
       return running || t.done ? t : { ...t, done: true, ok: false, status: "skipped" };
     });
   }

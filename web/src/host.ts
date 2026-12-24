@@ -166,6 +166,7 @@ export function revertedNote(m: unknown): { call: string; text: string } | undef
     dirty: "Not reverted: the file has unsaved changes in the editor.",
     outside: "Not reverted: the file is outside the folder.",
     gone: "Not reverted: the earlier text is gone.",
+    several: "Not reverted: it is one file of a change of several. Rewind to before its request to take all of it back.",
   };
   const r = typeof x.reason === "string" ? x.reason : "";
   return { call: x.call, text: why[r] ?? "Not reverted." };

@@ -342,18 +342,17 @@ impl Hooks {
         self.list.iter().any(|h| h.event == event)
     }
 
-    /// Those that a call of `tool` does not reach.
-    pub(crate) fn without_those_for(&self, tool: &str) -> Hooks {
-        let mut rest = self.clone();
-        rest.list.retain(|h| !h.matches(tool));
-        rest
-    }
-
     /// Runs the moment's hooks (those whose matcher takes `subject`: a tool's name), in order, with `payload` (the
     /// common fields added). A block stops the rest.
     pub async fn run(&self, event: &str, subject: &str, payload: Value) -> Said {
+        self.run_except(event, subject, payload, None).await
+    }
+
+    /// [`run`](Self::run), without the hooks that `already` were run for the same by another name.
+    pub async fn run_except(&self, event: &str, subject: &str, payload: Value, already: Option<&str>) -> Said {
         let mut said = Said::default();
-        let hooks: Vec<&Hook> = self.list.iter().filter(|h| h.event == event && h.matches(subject)).collect();
+        let takes = |h: &&Hook| h.event == event && h.matches(subject) && !already.is_some_and(|a| h.matches(a));
+        let hooks: Vec<&Hook> = self.list.iter().filter(takes).collect();
         if hooks.is_empty() {
             return said;
         }

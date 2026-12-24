@@ -7,6 +7,9 @@
 //! The path opens the file at its first change. An answer whose one call is an edit that went well shows only the
 //! diff, not the call's card.
 //!
+//! Under a change of several files: "N files" with its totals, closed, and opened a row for each file, which opens to
+//! its lines the same way ("a.rs → b.rs" for one that moved too), then how many more files it changed.
+//!
 //! Under a finished answer that edited files: "N files changed" with the totals, each file once with its own, and
 //! a file opens the agent's compare of it (the Changes view's), else the file at its first change. What the session
 //! says of a diff is in `model::EditDiff`; the driver works it out as the edit ends. Neither is boxed: each is a
@@ -21,7 +24,7 @@ use serde_json::Value;
 use super::control;
 use super::slots::{self, ItemSlot};
 use crate::icons::icon;
-use crate::model::{DiffLine, EditDiff, Item, Kind, Tool};
+use crate::model::{DiffLine, EditDiff, Item, Kind, Several, Tool};
 use crate::state::{Send, Ui};
 use crate::widgets::MONO_FONT;
 use crate::widgets::look;
@@ -93,19 +96,25 @@ pub struct Total {
     pub removed: usize,
     pub created: bool,
     pub first: usize,
+    /// Not all of its lines are counted: they are not said (it may hold secrets, or is too big).
+    pub uncounted: bool,
 }
 
 /// The files an answer's edits changed, each once in the order first edited.
 pub fn totals<'a>(tools: impl IntoIterator<Item = &'a Tool>) -> Vec<Total> {
-    totals_of(tools.into_iter().filter(|t| t.ok).filter_map(|t| t.diff.as_deref()))
+    totals_of(tools.into_iter().filter(|t| t.ok).flat_map(Tool::diffs))
 }
 
-/// The files edits' diffs changed, each once in the order first edited.
+/// The files edits' diffs changed, each once in the order first edited, by the name it has after them.
 pub fn totals_of<'a>(diffs: impl IntoIterator<Item = &'a EditDiff>) -> Vec<Total> {
     let mut out: Vec<Total> = Vec::new();
     for d in diffs {
-        match out.iter_mut().find(|f| f.path == d.path) {
+        let known = |out: &[Total], path: &str| out.iter().position(|f| f.path == path);
+        let at = known(&out, &d.path).or_else(|| known(&out, d.from.as_deref()?));
+        match at.map(|i| &mut out[i]) {
             Some(f) => {
+                f.path.clone_from(&d.path);
+                f.uncounted |= d.named;
                 f.added += d.added;
                 f.removed += d.removed;
             }
@@ -115,6 +124,7 @@ pub fn totals_of<'a>(diffs: impl IntoIterator<Item = &'a EditDiff>) -> Vec<Total
                 removed: d.removed,
                 created: d.created,
                 first: first_line(d),
+                uncounted: d.named,
             }),
         }
     }
@@ -147,30 +157,101 @@ fn count_labels(ui: Ui, added: usize, removed: usize) -> impl IntoView {
 
 /// The diff under a call: none when it has none. Its chevron is the person's, else open while the turn runs.
 pub(super) fn under(ui: Ui, send: Send, me: Memo<Tool>) -> impl IntoView {
-    let diff = create_memo(move |_| me.with(|m| if m.ok { m.diff.clone() } else { None }));
+    let of = create_memo(move |_| me.with(|m| if m.ok { (m.diff.clone(), m.several.clone()) } else { (None, None) }));
     dyn_container(
-        move || diff.get(),
-        move |d| match d {
-            Some(d) => change(ui, send.clone(), d).into_any(),
-            None => empty().into_any(),
+        move || of.get(),
+        move |of| match of {
+            (Some(d), _) => change(ui, send.clone(), d, None).into_any(),
+            (None, Some(s)) => several(ui, send.clone(), s).into_any(),
+            (None, None) => empty().into_any(),
         },
     )
     .style(|s| s.width_full().min_width(0.0))
 }
 
-/// One edit's "Changes to PATH" and, opened, its lines.
-fn change(ui: Ui, send: Send, d: std::rc::Rc<EditDiff>) -> impl IntoView {
+/// "N files".
+fn files_word(n: usize) -> String {
+    if n == 1 { "1 file".into() } else { format!("{n} files") }
+}
+
+/// "N not counted", after the totals of files whose lines are not all said; empty when they are.
+fn uncounted_words(n: usize) -> String {
+    if n == 0 { String::new() } else { format!("{n} not counted") }
+}
+
+/// What opened files that have no line to show say.
+fn no_lines(d: &EditDiff) -> Option<&'static str> {
+    if d.named {
+        Some("Its lines are not shown: it may hold secrets, or is too big.")
+    } else {
+        (d.lines.is_empty() && d.more == 0).then_some("No line changes.")
+    }
+}
+
+/// How a change of several files is taken back, under its files: one of them alone would break the rest.
+const TAKE_BACK: &str = "To take it back, rewind to before its request: all of its files go back together.";
+
+/// A change of several files: how many and their totals, and opened a row for each.
+fn several(ui: Ui, send: Send, all: std::rc::Rc<Several>) -> impl IntoView {
+    let t = ui.colors;
+    let open = floem::reactive::create_rw_signal(false);
+    let files = files_word(all.files.len() + all.more);
+    let sum = |of: fn(&EditDiff) -> usize| all.files.iter().map(|d| of(d)).sum::<usize>();
+    let (added, removed) = (sum(|d| d.added), sum(|d| d.removed));
+    let uncounted = uncounted_words(all.uncounted());
+    let quiet = move |s: floem::style::Style| s.color(t.get().desc).font_size(12.0).min_width(0.0);
+    let head = h_stack((
+        dyn_container(move || open.get(), |o| icon(if o { "chevron-down" } else { "chevron-right" }, 16.0)),
+        label(|| "Changes to").style(move |s| s.color(t.get().desc).flex_shrink(0.0_f32)),
+        label(move || files.clone()).style(move |s| s.color(t.get().fg).flex_shrink(0.0_f32)),
+        empty().style(|s| s.flex_grow(1.0_f32)),
+        label(move || uncounted.clone()).style(move |s| quiet(s).text_ellipsis()),
+        count_labels(ui, added, removed),
+    ));
+    let head = control(t, head, move || open.update(|o| *o = !*o))
+        .style(move |s| look::quiet_row(s, &t.get()).gap(6.0).width_full().min_width(0.0));
+    let list = dyn_container(
+        move || open.get(),
+        move |o| {
+            if !o {
+                return empty().into_any();
+            }
+            let one = |d: &std::rc::Rc<EditDiff>| change(ui, send.clone(), d.clone(), Some(false)).into_any();
+            let mut rows: Vec<AnyView> = all.files.iter().map(one).collect();
+            let more = (all.more > 0).then(|| format!("\u{2026} and {} more", files_word(all.more)));
+            for words in more.into_iter().chain([TAKE_BACK.to_string()]) {
+                rows.push(
+                    label(move || words.clone())
+                        .style(move |s| quiet(s).padding(4.0).text_overflow(TextOverflow::Wrap))
+                        .into_any(),
+                );
+            }
+            v_stack_from_iter(rows).style(|s| s.width_full().min_width(0.0).padding_left(16.0)).into_any()
+        },
+    )
+    .style(|s| s.width_full().min_width(0.0));
+    v_stack((head, list)).style(|s| s.width_full().min_width(0.0).gap(look::GAP_SM))
+}
+
+/// One edit's "Changes to PATH" and, opened, its lines. `at_first`: whether it is open before the person says (none:
+/// while the turn runs); one of several files has its path alone, as it is under "Changes to N files".
+fn change(ui: Ui, send: Send, d: std::rc::Rc<EditDiff>, at_first: Option<bool>) -> impl IntoView {
     let t = ui.colors;
     let running = ui.running;
     let chosen: RwSignal<Option<bool>> = floem::reactive::create_rw_signal(None);
-    let open = create_memo(move |_| chosen.get().unwrap_or_else(|| running.get()));
-    let path = d.path.clone();
+    let open = create_memo(move |_| chosen.get().or(at_first).unwrap_or_else(|| running.get()));
+    let path = match &d.from {
+        Some(from) => format!("{from} \u{2192} {}", d.path),
+        None => d.path.clone(),
+    };
     let first = first_line(&d);
+    let named = d.named;
     let created = d.created;
     let link_send = send.clone();
     let head = h_stack((
         dyn_container(move || open.get(), |o| icon(if o { "chevron-down" } else { "chevron-right" }, 16.0)),
-        label(|| "Changes to").style(move |s| s.color(t.get().desc).flex_shrink(0.0_f32)),
+        label(|| "Changes to")
+            .style(move |s| s.color(t.get().desc).flex_shrink(0.0_f32).apply_if(at_first.is_some(), |s| s.hide())),
         control(t, label(move || path.clone()), {
             let path = d.path.clone();
             move || ui.open_at(&path, first, &link_send)
@@ -197,13 +278,19 @@ fn change(ui: Ui, send: Send, d: std::rc::Rc<EditDiff>) -> impl IntoView {
                 .apply_if(!created, |s| s.hide())
         }),
         empty().style(|s| s.flex_grow(1.0_f32)),
-        count_labels(ui, d.added, d.removed),
+        count_labels(ui, d.added, d.removed).style(move |s| s.apply_if(named, |s| s.hide())),
     ));
     let head = control(t, head, move || chosen.set(Some(!open.get_untracked())))
         .style(move |s| look::quiet_row(s, &t.get()).gap(6.0).width_full().min_width(0.0));
     let body = dyn_container(
         move || open.get(),
-        move |o| if o { lines(ui, send.clone(), &d, false).into_any() } else { empty().into_any() },
+        move |o| match no_lines(&d) {
+            _ if !o => empty().into_any(),
+            Some(words) if at_first.is_some() => label(move || words)
+                .style(move |s| s.padding(4.0).font_size(12.0).color(t.get().desc).text_overflow(TextOverflow::Wrap))
+                .into_any(),
+            _ => lines(ui, send.clone(), &d, false).into_any(),
+        },
     )
     .style(|s| s.width_full().min_width(0.0));
     // No box: a quiet row, as a step's line, and its lines on the editor's background.
@@ -352,38 +439,48 @@ fn changed(ui: Ui, send: Send, item: &Item) -> AnyView {
             };
             let marks: Vec<Mark> = l.iter().map(mark).collect();
             let Some(span) = l.iter().position(|i| i.id == id).and_then(|at| turn_span(&marks, at)) else {
-                return Vec::new();
+                return (Vec::new(), 0);
             };
             if busy && span.end == l.len() {
-                return Vec::new();
+                return (Vec::new(), 0);
             }
             let mut all: Vec<Tool> = Vec::new();
             for i in &l[span] {
                 if let Kind::Assistant(a) = &i.kind {
-                    a.tools.with(|ts| all.extend(ts.iter().filter(|t| t.diff.is_some()).cloned()));
+                    a.tools.with(|ts| all.extend(ts.iter().filter(|t| t.changed()).cloned()));
                 }
             }
-            totals(&all)
+            (
+                totals(&all),
+                all.iter().filter(|t| t.ok).filter_map(|t| t.several.as_ref()).map(|s| s.more).sum::<usize>(),
+            )
         })
     });
     let open: RwSignal<bool> = floem::reactive::create_rw_signal(true);
     let head = h_stack((
         dyn_container(move || open.get(), |o| icon(if o { "chevron-down" } else { "chevron-right" }, 16.0)),
-        label(move || files.with(|f| files_line(f.len()))),
+        label(move || files.with(|(f, more)| files_line(f.len() + more))),
         dyn_container(
-            move || files.with(|f| (f.iter().map(|f| f.added).sum::<usize>(), f.iter().map(|f| f.removed).sum())),
+            move || files.with(|(f, _)| (f.iter().map(|f| f.added).sum::<usize>(), f.iter().map(|f| f.removed).sum())),
             move |(a, r)| count_labels(ui, a, r).into_any(),
         ),
+        label(move || files.with(|(f, more)| uncounted_words(more + f.iter().filter(|f| f.uncounted).count())))
+            .style(move |s| s.color(t.get().desc).font_size(12.0).text_ellipsis().min_width(0.0)),
     ));
     let head = control(t, head, move || open.update(|o| *o = !*o))
         .style(move |s| look::quiet_row(s, &t.get()).gap(6.0).width_full().min_width(0.0));
     let list = dyn_container(
         move || (open.get(), files.get()),
-        move |(o, fs)| {
+        move |(o, (fs, more))| {
             if !o {
                 return empty().into_any();
             }
-            let rows: Vec<AnyView> = fs.into_iter().map(|f| file_row(ui, send.clone(), f).into_any()).collect();
+            let mut rows: Vec<AnyView> = fs.into_iter().map(|f| file_row(ui, send.clone(), f).into_any()).collect();
+            if more > 0 {
+                let words = format!("\u{2026} and {} more", files_word(more));
+                let look = move |s: floem::style::Style| s.padding_left(26.0).color(t.get().desc).font_size(12.0);
+                rows.push(label(move || words.clone()).style(look).into_any());
+            }
             v_stack_from_iter(rows).style(|s| s.width_full().padding_bottom(4.0)).into_any()
         },
     )
@@ -391,7 +488,7 @@ fn changed(ui: Ui, send: Send, item: &Item) -> AnyView {
     // No box: a quiet row, as a step's line, with its files under it.
     v_stack((head, list))
         .style(move |s| {
-            s.width_full().min_width(0.0).margin_top(8.0).apply_if(files.with(|f| f.is_empty()), |s| s.hide())
+            s.width_full().min_width(0.0).margin_top(8.0).apply_if(files.with(|(f, _)| f.is_empty()), |s| s.hide())
         })
         .into_any()
 }
@@ -403,12 +500,13 @@ fn file_row(ui: Ui, send: Send, f: Total) -> impl IntoView {
     let path = f.path.clone();
     let first = f.first;
     let created = f.created;
+    let unknown = f.uncounted && f.added + f.removed == 0;
     let file = h_stack((
         icon(if created { "new-file" } else { "file" }, 14.0),
         label(move || name.clone()).style(move |s| s.color(t.get().fg).flex_shrink(0.0_f32)),
         label(move || dir.clone()).style(move |s| s.color(t.get().desc).font_size(12.0).text_ellipsis().min_width(0.0)),
         empty().style(|s| s.flex_grow(1.0_f32)),
-        count_labels(ui, f.added, f.removed),
+        count_labels(ui, f.added, f.removed).style(move |s| s.apply_if(unknown, |s| s.hide())),
     ));
     control(t, file, move || open_compare(ui, &send, &path, first)).style(move |s| {
         let c = t.get();
@@ -510,6 +608,33 @@ mod tests {
         assert_eq!(t.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["a.rs", "b.rs"]);
         assert_eq!((t[0].added, t[0].removed, t[0].first), (1, 1, 10));
         assert!(t[1].created && !t[0].created);
+    }
+
+    fn change_of(files: Vec<EditDiff>, more: usize) -> Tool {
+        let several = Some(Rc::new(Several { files: files.into_iter().map(Rc::new).collect(), more }));
+        Tool { name: "code_change".into(), done: true, ok: true, several, ..Tool::default() }
+    }
+
+    #[test]
+    fn a_change_of_several_files_is_counted_by_its_files_and_one_that_moved_by_its_new_name() {
+        let edited = edit(diff("car.py", vec![l('+', 0, 1)]), true);
+        let moved = EditDiff { from: Some("car.py".into()), ..diff("auto.py", vec![l('-', 1, 0), l('+', 0, 1)]) };
+        let env = EditDiff { path: ".env".into(), named: true, ..EditDiff::default() };
+        let tools = [edited, change_of(vec![moved, diff("b.py", vec![l('+', 0, 7)]), env], 3)];
+        let t = totals(&tools);
+        assert_eq!(t.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["auto.py", "b.py", ".env"]);
+        assert_eq!((t[0].added, t[0].removed, t[0].uncounted, t[2].uncounted), (2, 1, false, true));
+        assert_eq!((files_word(1), files_word(5)), ("1 file".into(), "5 files".into()));
+        assert_eq!((uncounted_words(0), uncounted_words(4)), (String::new(), "4 not counted".into()));
+        assert!(!lone(&tools[1..]), "its card says the lines left with the old name");
+    }
+
+    #[test]
+    fn a_file_of_several_that_has_no_line_to_show_says_why() {
+        assert_eq!(no_lines(&EditDiff::default()), Some("No line changes."));
+        assert!(no_lines(&EditDiff { named: true, ..EditDiff::default() }).is_some_and(|w| w.contains("secrets")));
+        assert_eq!(no_lines(&diff("a", vec![l('+', 0, 1)])), None);
+        assert_eq!(no_lines(&EditDiff { more: 2, ..EditDiff::default() }), None);
     }
 
     #[test]

@@ -112,6 +112,9 @@ test("an edit with its change shows lines and none of the arguments they are mad
   assert.deepEqual([a.change![0].numbered, a.change![1].numbered, a.change![1].more], [true, false, 3]);
   assert.deepEqual(a.change![1].heads, ["In every place that has this text:", "Put after what the file has:"]);
   assert.deepEqual(a.change![2].heads, ["New file:", "No line changes."]);
+  // Of a change of several files: its name, and why its lines are not shown.
+  const env = askOf({ tool: "code_change", change: [{ note: ".env\nNot shown.", lines: [["…", 0, 0, ""]], more: 0 }] });
+  assert.deepEqual(env.change![0].heads, [".env", "Not shown."]);
   assert.deepEqual([moreLines(1), moreLines(2)], ["… 1 more changed line", "… 2 more changed lines"]);
 });
 

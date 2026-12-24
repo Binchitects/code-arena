@@ -42,6 +42,8 @@ Each part must be in the file once, whole lines, in that order, at most 200 line
 - the file has a line of `…` of its own among them, or `new_string` has one.
 
 The question before the edit, the hooks and an editor's diff show the lines written out, where they can be told.
+A change of several files (`code_change`) shows the lines of each, in its question and under its call:
+[code-questions.md](code-questions.md#changes-code_change).
 
 **What is forgiven.** When `old_string` is not there as written, these are tried in turn, and one is taken only when
 exactly one place fits. The result always says which: line numbers pasted from a read, whitespace at the ends of lines,

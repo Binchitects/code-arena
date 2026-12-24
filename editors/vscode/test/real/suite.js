@@ -240,6 +240,44 @@ const cases = {
       await until("answer", async () => asked(/^And again/).length === 1);
       assert.deepEqual((await chat()).errors, []);
     });
+    await check("an edit in place opens as a compare with its buttons; Accept is one edit, which is not saved and which Undo takes back", async () => {
+      const uri = file("note.txt");
+      await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+      const doc = (await show(uri, 1)).document;
+      const button = (label) => `[...document.querySelectorAll(".editor-actions .action-label")].find((x) => x.offsetParent && x.getAttribute("aria-label")?.startsWith(${JSON.stringify(label)}))`;
+      const proposed = () => vscode.window.tabGroups.activeTabGroup.activeTab?.input?.modified?.scheme === "code-arena-proposal";
+      const propose = async () => {
+        void run("editSelection");
+        await until("the box", async () => /What to do with line 2 of note\.txt/.test(await screen()));
+        await (await workbench()).eval(`(() => { const i = document.querySelector(".quick-input-widget input[type=text], .quick-input-widget .input"); i.value = "Say it in French."; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+        await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+        await until("the compare", proposed);
+        for (const label of ["Accept Proposed Edit", "Reject Proposed Edit", "Change the Words"]) await until(label, async () => (await workbench()).eval(`!!${button(label)}`));
+      };
+      const pressTitle = async (label) => (await workbench()).eval(`${button(label)}.click()`);
+      await propose();
+      // The boxes alone: what they said stays in the page, unseen, for screen readers.
+      await until("the end of the message that it is asked for", async () => (await workbench()).eval(`![...document.querySelectorAll(".notification-toast")].some((x) => /Code Arena edits line/.test(x.innerText))`));
+      await picture("edit-in-place");
+      const { original, modified } = vscode.window.tabGroups.activeTabGroup.activeTab.input;
+      assert.equal(original.fsPath, uri.fsPath);
+      assert.equal((await vscode.workspace.openTextDocument(modified)).getText(), "one\ndeux\n");
+      assert.equal(doc.isDirty, false, "nothing is changed before the answer");
+      await pressTitle("Reject Proposed Edit");
+      await until("the compare closed", () => !vscode.window.tabGroups.all.some((g) => g.tabs.some((t) => t.input?.modified?.scheme === "code-arena-proposal")));
+      assert.equal(doc.getText(), "one\ntwo\n");
+      await show(uri, 1);
+      await propose();
+      await pressTitle("Accept Proposed Edit");
+      await until("the new line", () => doc.getText() === "one\ndeux\n");
+      await until("the file in front", () => vscode.window.tabGroups.activeTabGroup.activeTab?.input?.uri?.fsPath === uri.fsPath);
+      assert.equal(doc.isDirty, true);
+      assert.equal(disk("note.txt"), "one\ntwo\n", "it is not saved");
+      assert.equal(await (await workbench()).eval(`!!${button("Accept Proposed Edit")}`), false, "the buttons are the proposal's alone");
+      await vscode.commands.executeCommand("undo");
+      await until("the old line", () => doc.getText() === "one\ntwo\n");
+      await doc.save();
+    });
   },
   async nofolder() {
     await check("with no folder the view says to open one", async () => {

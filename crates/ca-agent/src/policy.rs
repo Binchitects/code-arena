@@ -1266,6 +1266,8 @@ pub struct Question<'a> {
     /// The folder the call works in, where a path of its arguments is looked up (a sub-agent may have a worktree of
     /// its own); `None` where the call is about no file.
     pub workspace: Option<&'a ca_workspace::Workspace>,
+    /// The files the call would change, where the tool worked them out before (`Tool::touches`), with their texts.
+    pub files: &'a [ca_tools::Touched],
 }
 
 impl<'a> Question<'a> {
@@ -1283,6 +1285,7 @@ impl<'a> Question<'a> {
             background: false,
             withdrawn: None,
             workspace: None,
+            files: &[],
         }
     }
 }

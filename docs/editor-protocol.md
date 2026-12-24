@@ -125,14 +125,23 @@ person reads them (the first character of a file is line 1, column 1; the editor
   model tool.
 - `diff_get{call, path}` is answered with `diff_content{call, path, key, before, after, created}`: the file as it was
   when the call `call` began and as the disk has it now (2 MiB at most each), or `error`: `big`, `binary` (not UTF-8),
-  `gone` (the call's text before is not kept: only the last 40 edits and 16 MiB of them of the run are, or `path` is
-  not the call's file), `outside` (a `..`, an absolute path, a link, or a path out of the folder). `key` is `call`.
+  `gone` (the call's text before is not kept: only the last 40 calls that edited and 16 MiB of them of the run are, a
+  change of several files being one; or `path` is not the call's file), `outside` (a `..`, an absolute path, a link, or a path out of the folder). `key` is `call`.
 - `diff_revert{call, path}` is answered with `diff_reverted{call, path, ok, reason}`: the text before is written back
   only when the file still holds what the call left in it (`changed`), the editor holds no unsaved changes in it
   (`dirty`, from the newest `editor_state`, one waiting for a running turn's end counted) and it is inside the folder (`outside`); a file the call made is deleted.
-  `gone` and `error` as above. `diff_get` is answered `error: "busy"` when two diff reads are running already. A change is taken back once.
-- The `path` of these two is read from the folder's top as the page's "Changes to PATH" says it (the repository's root
-  when the folder is inside one), while the paths of `editor_state` and `editor_diagnostics` are from the folder that is
+  `gone` and `error` as above, and `several`: one file of a change of several files, whose others would be left with what
+  it no longer has. `diff_get` is answered `error: "busy"` when two diff reads are running already. A change is taken back once.
+- An edit's end (`tool_end`) and its call in the thread read back (`state.messages[].tool_calls[]`) carry what it did to its
+  file: `diff{path, added, removed, created, lines:[[op, old, new, text]], more}`. A change of several files
+  (`code_change`) carries `diffs` instead, one of those for each file (40 at most), and `more_files`, how many more it
+  changed. Such a one may have `from` (the file was there before it moved to `path`) and `named: true` (its lines are not
+  said: it may hold secrets, or is too big; its counts are 0 and `lines` is one row of `…`). At most 200 changed lines of a
+  file and 400 of all are listed; `more` says how many are left out. A change that failed carries none. In its question
+  (`ask{change}`) each file is a change whose `note` begins with the file's path (`a.rs → b.rs` for one that moves), with 200
+  changed lines over all, and a last one says how many files more there are.
+- The `path` of `diff_get`, `diff_revert` and these is read from the folder's top as the page's "Changes to PATH" says it
+  (the repository's root when the folder is inside one), while the paths of `editor_state` and `editor_diagnostics` are from the folder that is
   open. `state{change_prefix}` is the way from the first to the second, with a slash at its end (`pkg/` when
   `repo/pkg` is open, empty when the folder is the top): a client takes it off a change's path to have the file in its
   folder, and a path that does not begin with it is a file outside it. A program before 2.10 does not say it; the top is
@@ -234,7 +243,8 @@ call's end has it: `op` is `+`, `-`, a space for a line that stays, or `…` for
 numbers in the file, 0 where they are not known. An entry may have `at` (the place, where the edit names it by line),
 `everywhere` (every place with the old text is changed) and `note`, a sentence for the person where the text was not
 compared with the file. 200 changed lines are listed over all entries, each line cut at 2,000 characters, and `more`
-counts the changed lines left out. `change` is absent where the edit cannot be read: show the arguments then, as before.
+counts the changed lines left out. An `ask` for `code_change` has an entry for each file, whose `note` begins with
+a line that names it, as told above. `change` is absent where the edit cannot be read: show the arguments then, as before.
 
 ## Edit in place
 

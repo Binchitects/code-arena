@@ -65,9 +65,21 @@ git's own folder, one that may hold secrets, one with changes in the window that
 you were asked, and a server that is still indexing. Every edit is checked before the first is written, and what was
 written is put back if a later file cannot be. `/rewind` undoes it with the turn.
 
+The question shows the lines that change in each file, under the file's name: 40 files and 200 changed lines at most (24
+lines in all in the terminal), then how many files more. A file that may hold secrets is only named. Once done, the call
+has the same: "Changes to 3 files" with the lines added and removed, a row for each file, and its lines when it is opened;
+a file that moved is one row with both names. An editor that speaks ACP is given a diff of each file. One of the files is
+not taken back alone: rewind to before the request to take all of it back.
+
 A `PreToolUse` hook written for `edit_file` or `write_file` is run for each file before anything is written, with the
-file's path and no text; one that blocks a file blocks the whole. A `PostToolUse` hook written for those does not see the
-change: one that formats files is to name `code_change` too, and is given its arguments and its result, not the files.
+file's path and no text; one that blocks a file blocks the whole. Once it is done, a `PostToolUse` hook written for them is
+run for each file that was written, as after an edit of it: `tool_name` is `edit_file` (`write_file` for a file that only
+moved, with its new path), `tool_input` has the file's `path`, `tool_response` the first line of the result, and `part_of`
+says `code_change`. So a formatter that is given edits formats every file, and `/rewind` takes that back too. A hook that takes
+every tool, or names `code_change` as well, is run once for the call and once for each file. The hooks have 120 seconds
+for all files of a change; after that the agent and you are told how many files did not get them. What they say is given
+to the agent once where it is the same, and cut as one. The same is true of `notebook_edit`, which names its one file
+itself: a hook sees that file once.
 
 A server renames code, not words. The lines that still have the old name (comments, strings, docs, settings, or another
 symbol of that name) are listed afterwards, 20 at most with the total.

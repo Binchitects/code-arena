@@ -107,7 +107,7 @@ function named(v: unknown): Named | null {
 export const MODES = ["ask", "auto-edit", "plan", "yolo"] as const;
 
 /** The messages that start a model request; none is written to the driver while a project is held. */
-export const REQUEST_TYPES = new Set(["send", "again", "goal_set", "goal_resume", "goal_next", "plan_review", "loop_add", "review_start"]);
+export const REQUEST_TYPES = new Set(["send", "again", "goal_set", "goal_resume", "goal_next", "plan_review", "loop_add", "review_start", "inline_edit"]);
 
 /** Said when a request is not sent for want of a project. */
 export const GATE_TEXT = "Choose an Arena project first. Nothing is asked of Arena's models until this session is in one.";
@@ -342,7 +342,7 @@ export function dayGroup(days: number): { id: string; label: string } {
 }
 
 /** The commands of the editor's side that ask for an answer, a review or a diff (they too answer after a failed start). */
-export const EDITOR_COMMAND_IDS = ["explain", "fix", "reviewChanges", "fixFinding", "dismissFinding", "showChanges"];
+export const EDITOR_COMMAND_IDS = ["explain", "fix", "reviewChanges", "fixFinding", "dismissFinding", "showChanges", "editSelection", "acceptProposal", "rejectProposal", "changeProposalWords"];
 
 /** The extension's commands for the three views (the fallback after a failed start answers each of them too). */
 export const VIEW_COMMAND_IDS = [

@@ -49,7 +49,8 @@ function riskOf(v: unknown): Risk | undefined {
   return { destructive: f("destructive"), outside: f("outside"), network: f("network") };
 }
 
-function changeOf(v: unknown): Change | undefined {
+/** A change as the session says it (`lines: [[op, old, new, text]]`); none when it cannot be read. */
+export function changeOf(v: unknown): Change | undefined {
   if (!v || typeof v !== "object" || !Array.isArray((v as Record<string, unknown>).lines)) return undefined;
   const o = v as Record<string, unknown>;
   const n = (x: unknown) => (typeof x === "number" ? x : 0);
@@ -69,7 +70,7 @@ function changeOf(v: unknown): Change | undefined {
     typeof o.at === "string" ? `line ${o.at}` : "",
     o.created === true ? "New file:" : "",
     o.everywhere === true ? "In every place that has this text:" : "",
-    typeof o.note === "string" ? o.note : "",
+    ...(typeof o.note === "string" ? o.note.split("\n") : []),
     lines.length || more ? "" : "No line changes.",
   ].filter(Boolean);
   return { heads, lines, more, numbered: lines.some((l) => l.old > 0 || l.new > 0) };

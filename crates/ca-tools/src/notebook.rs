@@ -923,9 +923,17 @@ impl Tool for NotebookEdit {
     async fn touches(&self, args: &Value, ctx: &Context) -> Option<Vec<Touched>> {
         let real = ctx.workspace.resolve(args.get("path")?.as_str()?).ok()?;
         let known = |source: &str| ctx.reads.cell_known(&real, source);
-        let made = load(args, ctx).ok().and_then(|(_, _, text, _)| work(&text, args, known).ok());
-        let what = made.map_or_else(|| "a cell".to_string(), |m| m.will);
-        Some(vec![Touched { path: real, what }])
+        let made = load(args, ctx).ok().and_then(|(_, _, text, _)| {
+            let made = work(&text, args, known).ok()?;
+            let after = format!("{}{}{}", &text[..made.at.start], made.new, &text[made.at.end..]);
+            Some((made.will, text, after))
+        });
+        Some(vec![match made {
+            Some((will, before, after)) => {
+                Touched { before: Some(before.into()), after: Some(after.into()), ..Touched::new(real, will) }
+            }
+            None => Touched::new(real, "a cell"),
+        }])
     }
     /// The cell's source as it is (`old_string`) and as it will be (`new_string`), for the question and the hooks.
     fn placed(&self, args: Value, ctx: &Context) -> Result<Value, String> {

@@ -1,6 +1,7 @@
 // The VS Code glue: view, commands, status, log. The host core does the work; this wires it to the editor.
 import type * as VS from "vscode";
 import { AskActions, Asked } from "./ask-actions";
+import { EditInPlace } from "./edit-in-place";
 import { EditorActions } from "./editor-actions";
 import { Tracker } from "./editor";
 import { Child, Clock, HostCore, HostOptions, Status, realClock } from "./host";
@@ -193,6 +194,15 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   const turn = new TurnState();
   const changes = new TurnChanges();
   const asks = new AskActions(vs, { request, show: showChat, running: () => turn.running });
+  const inPlace = new EditInPlace(vs, {
+    request,
+    send: sendLine,
+    show: showChat,
+    ready: isReady,
+    version: () => seenVersion,
+    updateHint: () => updateHint(deps.platform, seenVersion),
+    context: (k, v) => exec("setContext", k, v),
+  });
   const reviews = new Reviews(vs, { send: sendLine, request, ready: isReady, show: showChat, ask: asks, clock: deps.clock ?? realClock });
 
   const broker = new McpBroker(sendLine, deps.clock ?? realClock, log);
@@ -257,6 +267,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     }
     if (changes.apply(line)) paintChanges();
     reviews.onLine(line);
+    inPlace.onLine(line);
   };
   /** The last state is being said again to a page that loaded: it may be older than the turn that runs. */
   let replaying = false;
@@ -307,6 +318,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
         paintTurn();
         paintChanges();
         reviews.setReady(ready);
+        inPlace.setReady(ready);
       } catch (e) {
         fail("what the editor shows of the session", e);
       }
@@ -570,7 +582,11 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   add(() => reg("codeArena.reviewChanges", () => reviews.start()));
   add(() => reg("codeArena.fixFinding", (index: unknown) => reviews.fix(index)));
   add(() => reg("codeArena.dismissFinding", (index: unknown) => reviews.dismiss(index)));
-  add(() => reg("codeArena.showChanges", () => actions.showAll(changes.list())));
+  add(() => reg("codeArena.showChanges", () => actions.showAll(changes.list(), changes.unlisted())));
+  add(() => reg("codeArena.editSelection", () => inPlace.start()));
+  add(() => reg("codeArena.acceptProposal", () => inPlace.accept()));
+  add(() => reg("codeArena.rejectProposal", () => inPlace.reject()));
+  add(() => reg("codeArena.changeProposalWords", () => inPlace.again()));
   try {
     views = createViews(
       vs,
@@ -589,7 +605,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
     fail("setting up the views", e);
   }
   try {
-    for (const d of [...actions.register(), ...tracker.start(), ...inFront.start(), ...asks.register(), ...reviews.register()]) subs.push(d);
+    for (const d of [...actions.register(), ...tracker.start(), ...inFront.start(), ...asks.register(), ...reviews.register(), ...inPlace.register()]) subs.push(d);
   } catch (e) {
     fail("setting up the editor hooks", e);
   }

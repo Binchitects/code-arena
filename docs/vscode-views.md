@@ -47,10 +47,10 @@ welcome content: an older program ignores a message it does not know).
   tree is then empty, so its welcome content shows with **Choose Project**; the status bar item warns.
 - The page gets `{t:"gate", held, text}`: its box and Send button are off and a line with a **Choose project** button
   shows. The button asks the host for the command by name (`chooseProject`), as the other buttons do.
-- The host does not write a turn-starting line (`send`, `again`, `goal_set`, `goal_resume`, `goal_next`, `plan_review`, `loop_add`, `review_start`:
+- The host does not write a turn-starting line (`send`, `again`, `goal_set`, `goal_resume`, `goal_next`, `plan_review`, `loop_add`, `review_start`, `inline_edit`:
   a goal's and a plan review's words are said as the next turn, `ide_goal.rs`, `ide_plan.rs`) while held: it logs it,
-  tells the page and shows a warning with a **Choose Project** button. Lines such as `stop` and `answer` pass. Explain, Fix and Review Changes go
-  through the same gate.
+  tells the page and shows a warning with a **Choose Project** button. Lines such as `stop` and `answer` pass. Explain, Fix, Review Changes and
+  Edit in Place go through the same gate.
 - A driver that refuses without having said `project` (the field is absent): its `project_needed` holds the gate until
   the next `state` or `status` (a model or session switch), which lets it go; the driver then decides again. The
   driver's own sentence, which names `/project N`, still shows in the thread; the editor's sentence is the one in the

@@ -115,7 +115,9 @@ It proves these:
 6. A problem has both quick fixes; Fix changes the file after Allow; Explain asks for no change.
 7. Review Changes puts its finding on the right line of the Problems list, and Dismiss takes it out.
 8. Restart brings a working chat back.
-9. With no folder, and with a program that is not there, the view says so.
+9. Edit in Place opens the file beside what it would be, with its three buttons; Reject changes nothing; Accept is one
+   edit that is not saved and that Undo takes back.
+10. With no folder, and with a program that is not there, the view says so.
 
 ## To do by hand before publishing
 

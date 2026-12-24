@@ -71,9 +71,11 @@ test("in the editor: the badge, the bar and one message while the chat is hidden
     await until(() => f.posted.some((m) => m.t === "status" && m.state === "ready"));
   } finally { delete process.env.FAKE_VIEWS; }
   const say = async (...lines) => {
-    const n = f.posted.filter((m) => m.t === "in").length;
+    const n = f.posted.length;
+    const last = L(lines[lines.length - 1]);
     f.send({ t: "out", line: JSON.stringify({ type: "fake_say", lines }) });
-    await until(() => f.posted.filter((m) => m.t === "in").length >= n + lines.length);
+    // These lines, not as many of any kind: the program sends others of its own (its start, a list).
+    await until(() => f.posted.slice(n).some((m) => m.t === "in" && m.line === last));
   };
   f.view.visible = false;
   f.answers.info.push("Show");
@@ -121,6 +123,18 @@ test("the last answer's edits: each file with its first call; another session, a
   end("5", "c.ts");
   assert.equal(c.apply(L({ type: "turn_start" })), true);
   assert.equal(c.list().length, 0);
+});
+
+test("a change of several files gives each of them, and counts those whose text before is not to be had", () => {
+  const c = new TurnChanges();
+  const line = [["-", 1, 0, "a"]];
+  c.apply(L({ type: "tool_end", id: "1", name: "edit_file", ok: true, diff: { path: "car.ts", added: 1 } }));
+  const diffs = [{ path: "a.ts", lines: line }, { path: "auto.ts", from: "car.ts", lines: line }, { path: "new.ts", from: "old.ts", lines: line }, { path: ".env", named: true, lines: [["…", 0, 0, ""]] }, { path: "moved.ts", from: "was.ts", lines: [] }];
+  c.apply(L({ type: "tool_end", id: "2", name: "code_change", ok: true, diffs, more_files: 260 }));
+  assert.deepEqual(c.list(), [{ call: "2", path: "a.ts" }, { call: "2", path: "new.ts" }]);
+  assert.equal(c.unlisted(), 262, "260 more, the one named only, and the one edited before it moved");
+  c.apply(L({ type: "turn_start" }));
+  assert.deepEqual([c.list(), c.unlisted()], [[], 0]);
 });
 
 test("an answer said again to a page that loads meanwhile keeps the text before its first edits", () => {

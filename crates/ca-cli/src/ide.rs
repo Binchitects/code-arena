@@ -741,6 +741,11 @@ impl Events for PageEvents {
     fn tool_decided(&mut self, call: &Call<'_>, decided: &ca_agent::Decided) {
         self.decided.insert(call.id.to_string(), said_by(decided));
     }
+    fn tool_files(&mut self, call: &Call<'_>, files: &[ca_tools::Touched]) {
+        if let Some(sh) = &self.tasks {
+            crate::ide_diffs::Diffs::files(sh, call, files);
+        }
+    }
     fn tool_start(&mut self, call: &Call<'_>) {
         self.thought_ends(false);
         self.stopped_writing();
@@ -765,8 +770,10 @@ impl Events for PageEvents {
         if !made.is_empty() {
             m["media"] = json!(made);
         }
-        if let Some(diff) = self.tasks.as_ref().and_then(|sh| crate::ide_diffs::Diffs::end(sh, call, output)) {
-            m["diff"] = diff;
+        if let Some(sh) = &self.tasks {
+            for (field, value) in crate::ide_diffs::Diffs::end(sh, call, output) {
+                m[field] = value;
+            }
         }
         self.say_decided(call.id, &mut m);
         send(&self.out, m);
@@ -780,6 +787,9 @@ impl Events for PageEvents {
         }
     }
     fn tool_not_run(&mut self, call: &Call<'_>, why: &str, denied: bool) {
+        if let Some(sh) = &self.tasks {
+            crate::ide_diffs::Diffs::not_run(sh, call);
+        }
         // A call that never began ends all the same: the faces show it with why it did not run.
         let (text, cut) = shown_result(why);
         let status = if denied { "denied" } else { "failed" };
@@ -3304,6 +3314,7 @@ mod tests {
             background: false,
             withdrawn: None,
             workspace: None,
+            files: &[],
         };
         let m = ask_message(4, &q);
         assert_eq!((&m["type"], &m["id"], &m["tool"]), (&json!("ask"), &json!(4), &json!("run_shell")));

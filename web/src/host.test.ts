@@ -113,6 +113,7 @@ test("a revert's result says what happened", () => {
   assert.deepEqual(revertedNote({ type: "diff_reverted", call: "c", path: "p", ok: true }), { call: "c", text: "Reverted." });
   assert.match(revertedNote({ type: "diff_reverted", call: "c", ok: false, reason: "changed" })!.text, /changed since/);
   assert.match(revertedNote({ type: "diff_reverted", call: "c", ok: false, reason: "dirty" })!.text, /unsaved/);
+  assert.match(revertedNote({ type: "diff_reverted", call: "c", ok: false, reason: "several" })!.text, /Rewind/);
   assert.equal(revertedNote({ type: "diff_reverted", call: "c", ok: false, reason: "zzz" })!.text, "Not reverted.");
   assert.equal(revertedNote({ type: "other", call: "c" }), undefined);
   assert.equal(revertedNote({ type: "diff_reverted" }), undefined);

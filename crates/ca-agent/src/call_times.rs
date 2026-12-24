@@ -135,6 +135,9 @@ impl Events for Timed<'_> {
         }
         self.inner.tool_decided(c, d);
     }
+    fn tool_files(&mut self, c: &Call<'_>, files: &[ca_tools::Touched]) {
+        self.inner.tool_files(c, files);
+    }
     fn tool_start(&mut self, c: &Call<'_>) {
         let waited = self.waited(c.id);
         self.begun.insert(c.id.to_string(), (Instant::now(), now(), waited));
@@ -181,6 +184,9 @@ mod tests {
     impl Events for Counts {
         fn tool_decided(&mut self, call: &Call<'_>, decided: &Decided) {
             self.1.push(format!("{} {}", call.id, decided.word()));
+        }
+        fn tool_files(&mut self, _: &Call<'_>, files: &[ca_tools::Touched]) {
+            self.0 += files.len();
         }
         fn tool_end(&mut self, _: &Call<'_>, _: &Output, _: Duration) {
             self.0 += 1;
@@ -233,6 +239,14 @@ mod tests {
             ("your rule run_shell(make)", "plan mode", 2)
         );
         assert!(take_words("times-2").is_empty());
+    }
+
+    #[test]
+    fn the_files_a_call_would_change_are_passed_on() {
+        let mut inner = Counts::default();
+        let mut t = Timed::new(&mut inner, None);
+        t.tool_files(&call("a"), &[ca_tools::Touched::new("a", "new"), ca_tools::Touched::new("b", "new")]);
+        assert_eq!(inner.0, 2);
     }
 
     #[test]

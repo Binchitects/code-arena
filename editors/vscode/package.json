@@ -70,6 +70,10 @@
     "onCommand:codeArena.fixFinding",
     "onCommand:codeArena.dismissFinding",
     "onCommand:codeArena.showChanges",
+    "onCommand:codeArena.editSelection",
+    "onCommand:codeArena.acceptProposal",
+    "onCommand:codeArena.rejectProposal",
+    "onCommand:codeArena.changeProposalWords",
     "onCommand:codeArena.refreshMcpServers",
     "onCommand:codeArena.chooseProgram",
     "onCommand:codeArena.copyInstallCommand",
@@ -265,6 +269,30 @@
         "title": "Show Last Answer's Edits",
         "category": "Code Arena",
         "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "codeArena.editSelection",
+        "title": "Edit in Place…",
+        "category": "Code Arena",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "codeArena.acceptProposal",
+        "title": "Accept Proposed Edit",
+        "category": "Code Arena",
+        "icon": "$(check)"
+      },
+      {
+        "command": "codeArena.rejectProposal",
+        "title": "Reject Proposed Edit",
+        "category": "Code Arena",
+        "icon": "$(close)"
+      },
+      {
+        "command": "codeArena.changeProposalWords",
+        "title": "Change the Words…",
+        "category": "Code Arena",
+        "icon": "$(edit)"
       },
       {
         "command": "codeArena.chooseProgram",
@@ -532,6 +560,28 @@
           "command": "codeArena.fix",
           "when": "resourceScheme == file && !editorReadonly",
           "group": "codeArena@4"
+        },
+        {
+          "command": "codeArena.editSelection",
+          "when": "resourceScheme == file && !editorReadonly",
+          "group": "codeArena@5"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "codeArena.acceptProposal",
+          "when": "codeArena.proposal && resourceScheme == code-arena-proposal",
+          "group": "navigation@1"
+        },
+        {
+          "command": "codeArena.rejectProposal",
+          "when": "codeArena.proposal && resourceScheme == code-arena-proposal",
+          "group": "navigation@2"
+        },
+        {
+          "command": "codeArena.changeProposalWords",
+          "when": "codeArena.proposal && resourceScheme == code-arena-proposal",
+          "group": "navigation@3"
         }
       ],
       "explorer/context": [
@@ -553,6 +603,22 @@
         {
           "command": "codeArena.fix",
           "when": "editorIsOpen && resourceScheme == file"
+        },
+        {
+          "command": "codeArena.editSelection",
+          "when": "editorIsOpen && resourceScheme == file"
+        },
+        {
+          "command": "codeArena.acceptProposal",
+          "when": "codeArena.proposal"
+        },
+        {
+          "command": "codeArena.rejectProposal",
+          "when": "codeArena.proposal"
+        },
+        {
+          "command": "codeArena.changeProposalWords",
+          "when": "codeArena.proposal"
         },
         {
           "command": "codeArena.fixFinding",
@@ -921,7 +987,7 @@
   },
   "scripts": {
     "build": "tsc -p .",
-    "test": "tsc -p . && node --test --test-timeout=60000 test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js test/views.test.js test/panels.test.js test/states.test.js test/package.test.js test/program.test.js test/ask-actions.test.js test/session-state.test.js",
+    "test": "tsc -p . && node --test --test-timeout=60000 test/host.test.js test/controller.test.js test/editor.test.js test/mcp.test.js test/views.test.js test/panels.test.js test/states.test.js test/package.test.js test/program.test.js test/ask-actions.test.js test/edit-in-place.test.js test/session-state.test.js",
     "test:real": "tsc -p . && node test/real/run.js"
   },
   "qna": false

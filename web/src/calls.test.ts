@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  comparable,
+  noLines,
+  severalOf,
+  severalWords,
   type Tool,
   aloneCalls,
   askedFor,
@@ -207,4 +211,25 @@ test("the open files a call may have written are read again: all of them after a
   assert.deepEqual(wroteOf("code_change", "go → run", true, open), open);
   assert.deepEqual(wroteOf("code_change", "go → run", false, open), []);
   assert.deepEqual(wroteOf("read_file", "a.rs", true, open), []);
+});
+
+test("a change of several files says how many, their lines, and what is not counted", () => {
+  const s = severalOf({ diffs: [{ path: "a", added: 2, removed: 1, lines: [["+", 0, 1, "x"]] }, { path: "b", from: "c", lines: [] }], more_files: 0 })!;
+  assert.equal(severalWords(s), "2 files, +2 −1");
+  assert.deepEqual(s.files.map(noLines), [undefined, "No line changes."]);
+  const env = severalOf({ diffs: [{ path: ".env", named: true, lines: [["…", 0, 0, ""]] }], more_files: 260 })!;
+  assert.equal(severalWords(env), "261 files, +0 −0 · 261 not counted");
+  assert.match(noLines(env.files[0])!, /secrets/);
+  for (const v of [null, {}, { diffs: [] }, { diffs: "x" }, { diffs: [null, { path: "" }] }]) assert.equal(severalOf(v), undefined);
+});
+
+test("a file of several is compared where its text before is kept, also when no line of it is listed", () => {
+  const diffs = [
+    { path: "a", added: 1, removed: 0, lines: [["+", 0, 1, "x"]] },
+    // The files before it took all the lines that are listed: its own are only counted.
+    { path: "late", added: 3, removed: 3, lines: [], more: 6 },
+    { path: "moved", from: "was", lines: [] },
+    { path: ".env", named: true, lines: [["…", 0, 0, ""]] },
+  ];
+  assert.deepEqual(severalOf({ diffs, more_files: 0 })!.files.map(comparable), [true, true, false, false]);
 });

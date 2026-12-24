@@ -310,6 +310,9 @@ async fn the_tool_writes_the_cell_that_was_asked_about_or_nothing() {
     let touched = NotebookEdit.touches(&args, &ctx).await.expect("its file");
     assert_eq!(touched.len(), 1);
     assert_eq!(touched[0].what, "replaces cell 2, code");
+    let (before, after) = touched[0].texts().expect("its texts");
+    assert_eq!(**before, std::fs::read_to_string(&file).expect("read"));
+    assert_eq!(sources(after)[1], "y = 2");
     let placed = NotebookEdit.placed(args.clone(), &ctx).expect("there");
     assert_eq!((&placed["old_string"], &placed["new_string"]), (&json!("x = 1\nprint('hi', x)"), &json!("y = 2")));
     // Someone changes the cell while the question is open.

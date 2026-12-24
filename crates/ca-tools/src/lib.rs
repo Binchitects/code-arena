@@ -259,10 +259,27 @@ impl Context {
 }
 
 /// A file a call would change ([`Tool::touches`]): its whole path, and what becomes of it in a few words.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Touched {
     pub path: PathBuf,
     pub what: String,
+    /// Its text now and as the call would leave it, for who shows the lines that change. None: the tool does not say,
+    /// or no line changes.
+    pub before: Option<Arc<str>>,
+    pub after: Option<Arc<str>>,
+    /// Where the file moves. Of a file named twice (edited, and moved) the first of its two holds this and its texts.
+    pub to: Option<PathBuf>,
+}
+
+impl Touched {
+    pub fn new(path: impl Into<PathBuf>, what: impl Into<String>) -> Touched {
+        Touched { path: path.into(), what: what.into(), ..Touched::default() }
+    }
+
+    /// Its text before and after, where both are known.
+    pub fn texts(&self) -> Option<(&Arc<str>, &Arc<str>)> {
+        self.before.as_ref().zip(self.after.as_ref())
+    }
 }
 
 #[async_trait::async_trait]
