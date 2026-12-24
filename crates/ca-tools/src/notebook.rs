@@ -11,7 +11,8 @@ use ca_llm::ToolDef;
 use serde_json::{Value, json};
 
 use crate::files::{self, Before, Changed, Moves};
-use crate::{Context, Kind, Output, Tool, Touched, arg_str, arg_u64, stamps};
+use crate::stamps::{self, Read};
+use crate::{Context, Kind, Output, Tool, Touched, arg_str, arg_u64};
 
 /// The tool's name.
 pub const NAME: &str = "notebook_edit";
@@ -502,9 +503,15 @@ impl Book<'_> {
     }
 }
 
+/// What a read of a notebook shows, and the sources of the cells in it, each with whether it is shown whole.
+pub(crate) struct View {
+    pub text: String,
+    pub sources: Vec<(String, bool)>,
+}
+
 /// What read_file gives of a notebook: its cells from `offset` on, as many as fit. None: the text is no notebook.
-pub(crate) fn view(text: &str, args: &Value, most: usize) -> Option<Result<String, String>> {
-    let book = Book::read(text).ok()?;
+pub(crate) fn view(text: &str, args: &Value, most: usize) -> Option<Result<View, String>> {
+    let mut book = Book::read(text).ok()?;
     let total = book.cells.len();
     let given = |k: &str| args.get(k).is_some_and(|v| !v.is_null());
     if [given("offset"), given("tail"), given("around")].iter().filter(|g| **g).count() > 1 {
@@ -537,9 +544,9 @@ pub(crate) fn view(text: &str, args: &Value, most: usize) -> Option<Result<Strin
     let mut used = out.chars().count();
     let mut last = first - 1;
     // Room for the line that says where to read on, and for a cell's own line.
-    let room = most.saturating_sub(used + 200);
+    let room = most.saturating_sub(used + 200).saturating_sub(OUTPUT_CHARS + 400);
     for i in first - 1..end {
-        let cell = book.shown(i, room.saturating_sub(OUTPUT_CHARS + 400));
+        let cell = book.shown(i, room);
         let n = cell.chars().count();
         if i + 1 > first && used + n + 200 > most {
             break;
@@ -551,7 +558,12 @@ pub(crate) fn view(text: &str, args: &Value, most: usize) -> Option<Result<Strin
     if last < total {
         out.push_str(&format!("\n… cells {first}-{last} of {total} shown; read on with offset {}.", last + 1));
     }
-    Some(Ok(out))
+    let whole = |s: String| {
+        let whole = s.chars().count() <= room;
+        (s, whole)
+    };
+    let sources = book.cells.drain(first - 1..last).map(|c| whole(c.source)).collect();
+    Some(Ok(View { text: out, sources }))
 }
 
 /// How a file's JSON is laid out.
@@ -651,8 +663,18 @@ fn beginning(source: &str) -> String {
     }
 }
 
-/// What a call would do to the notebook `text`, or why it cannot.
-fn work(text: &str, args: &Value) -> Result<Made, String> {
+/// The text of a call's `source`: a string, or the list of lines a notebook's file has.
+pub(crate) fn source_of(args: &Value) -> String {
+    match args.get("source") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect(),
+        _ => String::new(),
+    }
+}
+
+/// What a call would do to the notebook `text`, or why it cannot. `known`: what the model knows of a cell with this
+/// source. One it does not know was changed since it was read, by the person or a program, or never read.
+fn work(text: &str, args: &Value, known: impl Fn(&str) -> Read) -> Result<Made, String> {
     let book = Book::read(text).map_err(|why| format!("it is not a notebook this tool changes: {why}"))?;
     let given = |k: &str| args.get(k).filter(|v| !v.is_null());
     let words = |k: &str| match given(k) {
@@ -690,6 +712,23 @@ fn work(text: &str, args: &Value) -> Result<Made, String> {
             ));
         }
         _ => {}
+    }
+    if !c.source.trim().is_empty() {
+        match known(&c.source) {
+            Read::Whole => {}
+            // One too long for a read is taken away as asked, or made another kind, but not written over half seen.
+            Read::Part if action == "replace" && given("source").is_some() => {
+                return Err(format!(
+                    "cell {n} is too long to be shown whole, and what you did not see of it would be lost: grep finds its other lines, and edit_file changes a part"
+                ));
+            }
+            Read::Part => {}
+            Read::No | Read::Changed => {
+                return Err(format!(
+                    "cell {n} is not one you were shown as it is now: it changed since you read it, or you did not. read_file it first (offset {n}, limit 1)"
+                ));
+            }
+        }
     }
     let left = book.cells.len();
     match action.as_str() {
@@ -748,6 +787,7 @@ fn replaced(book: &Book<'_>, style: &Style, c: &Cell, kind: &str, source: &str) 
     for m in &c.members {
         let value = match m.name.as_str() {
             "cell_type" => quoted(kind),
+            "source" if source == c.source => text[m.value.clone()].to_string(),
             "source" if book.scan.is(&m.value, b'"') => quoted(source),
             "source" => style.source(source, 3),
             "outputs" | "execution_count" if kind != "code" => continue,
@@ -882,14 +922,16 @@ impl Tool for NotebookEdit {
     /// Its file, held to the rules of `edit_file` and `write_file` too, with what becomes of it.
     async fn touches(&self, args: &Value, ctx: &Context) -> Option<Vec<Touched>> {
         let real = ctx.workspace.resolve(args.get("path")?.as_str()?).ok()?;
-        let made = load(args, ctx).ok().and_then(|(_, _, text, _)| work(&text, args).ok());
+        let known = |source: &str| ctx.reads.cell_known(&real, source);
+        let made = load(args, ctx).ok().and_then(|(_, _, text, _)| work(&text, args, known).ok());
         let what = made.map_or_else(|| "a cell".to_string(), |m| m.will);
         Some(vec![Touched { path: real, what }])
     }
     /// The cell's source as it is (`old_string`) and as it will be (`new_string`), for the question and the hooks.
     fn placed(&self, args: Value, ctx: &Context) -> Result<Value, String> {
-        let (shown, _, text, _) = load(&args, ctx).map_err(|o| o.text)?;
-        let made = work(&text, &args).map_err(|why| format!("{shown}: {why}. Nothing was changed."))?;
+        let (shown, real, text, _) = load(&args, ctx).map_err(|o| o.text)?;
+        let known = |source: &str| ctx.reads.cell_known(&real, source);
+        let made = work(&text, &args, known).map_err(|why| format!("{shown}: {why}. Nothing was changed."))?;
         let mut args = args;
         if let Some(o) = args.as_object_mut() {
             o.insert("old_string".into(), json!(made.old_source));
@@ -905,7 +947,7 @@ impl Tool for NotebookEdit {
             Ok(l) => l,
             Err(o) => return o,
         };
-        let made = match work(&text, &args) {
+        let made = match work(&text, &args, |source| ctx.reads.cell_known(&real, source)) {
             Ok(m) => m,
             Err(why) => return Output::error(format!("{shown}: {why}. Nothing was changed.")),
         };
@@ -927,7 +969,12 @@ impl Tool for NotebookEdit {
         // No tag of the file's lines: they are not what a read of it shows.
         let ctx = Context { line_edits: false, ..ctx.clone() };
         let before = Before { shown: &shown, real: &real, text: &text, enc };
-        files::write_edit(&ctx, before, changed, Moves::Own, true).await
+        let o = files::write_edit(&ctx, before, changed, Moves::Own, true).await;
+        // Its kind alone changed: what the model knows of its text is what it knew.
+        if !o.is_error && args.get("source").is_some_and(|s| !s.is_null()) {
+            ctx.reads.knows_cells(&real, [(made.new_source.as_str(), true)]);
+        }
+        o
     }
 }
 

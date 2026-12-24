@@ -134,6 +134,11 @@ Only the touched cell is written. Every other byte of the file stays, with its i
 Python writes that is not strict JSON (`NaN`). A changed code cell loses its outputs and its count, since they are of the
 old text; a new cell gets an id where the notebook has them. No cell is run.
 
+A cell is replaced or deleted only when the agent was shown it as it is now. One you changed since, in Jupyter for
+example, is refused, and the agent reads it again. After a session is resumed it reads the cells first too. A cell too
+long to be shown whole is not replaced, since what the agent did not see of it would be lost: it changes a part of it
+with `edit_file`.
+
 It is asked about as an edit is, with the cell's text before and after, and `/rewind` takes it back. A deny rule for
 `edit_file` or `write_file` holds for it too, and a hook written for `Edit` sees it. When the cell changed between the
 question and the answer, nothing is written.

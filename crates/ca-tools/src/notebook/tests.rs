@@ -37,7 +37,7 @@ fn files() -> Vec<String> {
 }
 
 fn done(text: &str, args: Value) -> String {
-    let m = work(text, &args).unwrap_or_else(|e| panic!("{args}: {e}\n{text}"));
+    let m = work(text, &args, |_| Read::Whole).unwrap_or_else(|e| panic!("{args}: {e}\n{text}"));
     format!("{}{}{}", &text[..m.at.start], m.new, &text[m.at.end..])
 }
 
@@ -151,12 +151,14 @@ fn a_changed_code_cell_loses_its_outputs_and_a_kind_changes_what_a_cell_has() {
     let code = done(&text, json!({"action": "replace", "cell": "aa", "kind": "code"}));
     let raw = &code[Book::read(&code).expect("read").cells[0].at.clone()];
     assert!(!raw.contains("attachments") && raw.contains("\"outputs\": []"), "{raw}");
+    // Its text was not to be changed: it stands as it was written, escapes too.
+    assert!(raw.contains("\\u00e9"), "{raw}");
 }
 
 #[test]
 fn a_call_that_does_not_fit_the_notebook_is_refused_with_why() {
     let text = python(" ", "\n", true, "\n");
-    let why = |args: Value| work(&text, &args).expect_err("refused");
+    let why = |args: Value| work(&text, &args, |_| Read::Whole).expect_err("refused");
     assert!(
         why(json!({"action": "replace", "cell": 2, "first": "y = 9 oh", "source": ""})).contains("begins \"x = 1\"")
     );
@@ -171,11 +173,18 @@ fn a_call_that_does_not_fit_the_notebook_is_refused_with_why() {
     assert!(why(json!({"action": "replace", "cell": "aa"})).contains("source is missing"));
     assert!(why(json!({"action": "move", "cell": "aa"})).contains("action is"));
     assert!(
-        work(&text.replace("\"nbformat\": 4", "\"nbformat\": 3"), &json!({})).expect_err("old").contains("nbformat 3")
+        work(&text.replace("\"nbformat\": 4", "\"nbformat\": 3"), &json!({}), |_| Read::Whole)
+            .expect_err("old")
+            .contains("nbformat 3")
     );
     // An id of digits goes before a number of that text.
     let digits = text.replace("\"cc\"", "\"1\"");
-    assert!(work(&digits, &json!({"action": "delete", "cell": "1"})).expect("by id").will.contains("cell 3"));
+    assert!(
+        work(&digits, &json!({"action": "delete", "cell": "1"}), |_| Read::Whole)
+            .expect("by id")
+            .will
+            .contains("cell 3")
+    );
 }
 
 #[test]
@@ -297,6 +306,7 @@ async fn the_tool_writes_the_cell_that_was_asked_about_or_nothing() {
     let file = d.path().join("a.ipynb");
     std::fs::write(&file, python("  ", "\r\n", false, "\r\n")).expect("write");
     let args = json!({"path": "a.ipynb", "action": "replace", "cell": 2, "first": "x = 1\nprint", "source": "y = 2"});
+    ReadFile.run(json!({"path": "a.ipynb"}), &ctx).await;
     let touched = NotebookEdit.touches(&args, &ctx).await.expect("its file");
     assert_eq!(touched.len(), 1);
     assert_eq!(touched[0].what, "replaces cell 2, code");
@@ -306,7 +316,8 @@ async fn the_tool_writes_the_cell_that_was_asked_about_or_nothing() {
     let was = std::fs::read_to_string(&file).expect("read");
     std::fs::write(&file, was.replace("('hi', x)", "('ho', x)")).expect("write");
     let o = NotebookEdit.run(placed, &ctx).await;
-    assert!(o.is_error && o.text.contains("changed meanwhile"), "{}", o.text);
+    assert!(o.is_error && o.text.contains("not one you were shown as it is now"), "{}", o.text);
+    ReadFile.run(json!({"path": "a.ipynb"}), &ctx).await;
     let o = NotebookEdit.run(args.clone(), &ctx).await;
     assert!(!o.is_error && o.text.contains("replaced cell 2; its outputs are cleared"), "{}", o.text);
     assert_eq!(o.wrote.len(), 1);
@@ -317,8 +328,89 @@ async fn the_tool_writes_the_cell_that_was_asked_about_or_nothing() {
     assert!(!o.is_error && o.wrote.is_empty(), "{}", o.text);
     // A marker of a hidden secret is not written.
     let hidden = crate::secrets::hide(&format!("k = 'ghp_{}'", "16C7e42F292c6912E7710c838347Ae178B4a")).into_owned();
-    let o = NotebookEdit.run(json!({"path": "a.ipynb", "action": "insert", "source": hidden}), &ctx).await;
-    assert!(o.is_error && o.text.contains("hid a secret"), "{}", o.text);
+    for source in [json!(&hidden), json!(["a = 1\n", &hidden])] {
+        let o = NotebookEdit.run(json!({"path": "a.ipynb", "action": "insert", "source": source}), &ctx).await;
+        assert!(o.is_error && o.text.contains("hid a secret"), "{}", o.text);
+    }
+    // Nor is the model told to leave the line out: a cell is replaced whole, and the secret would be gone from it.
+    let o = NotebookEdit
+        .run(json!({"path": "a.ipynb", "action": "replace", "cell": 2, "first": "y = 2", "source": hidden}), &ctx)
+        .await;
+    assert!(o.is_error && o.text.contains("edit_file") && !o.text.contains("Leave that line out"), "{}", o.text);
     let o = NotebookEdit.run(json!({"path": "none.ipynb", "action": "insert", "source": "x"}), &ctx).await;
     assert!(o.is_error && o.text.contains("write_file makes it"), "{}", o.text);
+}
+
+/// The notebook is open in Jupyter too: a cell the person changed there since the agent read it is not written over,
+/// though its id is the same.
+#[tokio::test]
+async fn a_cell_changed_since_it_was_read_is_not_written_over() {
+    let (d, ctx) = context();
+    let file = d.path().join("a.ipynb");
+    let text = python(" ", "\n", true, "\n");
+    std::fs::write(&file, &text).expect("write");
+    let call = |action: &str, cell: &str| json!({"path": "a.ipynb", "action": action, "cell": cell, "source": "y = 2"});
+    let o = NotebookEdit.run(call("replace", "bb"), &ctx).await;
+    assert!(o.is_error && o.text.contains("offset 2, limit 1"), "never read: {}", o.text);
+    // Only the cells a read showed are known.
+    ReadFile.run(json!({"path": "a.ipynb", "offset": 2, "limit": 1}), &ctx).await;
+    assert!(NotebookEdit.run(call("delete", "aa"), &ctx).await.is_error);
+    let theirs = text.replace("print('hi', x)", "print('mine', x)");
+    std::fs::write(&file, &theirs).expect("write");
+    for action in ["replace", "delete"] {
+        assert!(NotebookEdit.placed(call(action, "bb"), &ctx).is_err(), "nobody is asked");
+        let o = NotebookEdit.run(call(action, "bb"), &ctx).await;
+        assert!(o.is_error && o.text.contains("changed since you read it"), "{}", o.text);
+    }
+    assert_eq!(std::fs::read_to_string(&file).expect("read"), theirs);
+    ReadFile.run(json!({"path": "a.ipynb"}), &ctx).await;
+    let o = NotebookEdit.run(call("replace", "bb"), &ctx).await;
+    assert!(!o.is_error, "{}", o.text);
+    // What it wrote itself it knows, and a run of the notebook, which changes its outputs only, takes nothing away.
+    let was = std::fs::read_to_string(&file).expect("read");
+    std::fs::write(&file, was.replace("\"execution_count\": null", "\"execution_count\": 12")).expect("write");
+    let o = NotebookEdit.run(call("delete", "bb"), &ctx).await;
+    assert!(!o.is_error, "{}", o.text);
+}
+
+#[tokio::test]
+async fn a_cells_change_is_undone_with_the_turn() {
+    let (d, mut ctx) = context();
+    let file = d.path().join("a.ipynb");
+    let text = python(" ", "\n", true, "\n");
+    std::fs::write(&file, &text).expect("write");
+    ctx.checkpoints.begin(1);
+    ctx.owner = crate::Owner::Session(Some(1));
+    ReadFile.run(json!({"path": "a.ipynb"}), &ctx).await;
+    let o = NotebookEdit.run(json!({"path": "a.ipynb", "action": "delete", "cell": "bb"}), &ctx).await;
+    assert!(!o.is_error, "{}", o.text);
+    ctx.checkpoints.rewind(1);
+    assert_eq!(std::fs::read_to_string(&file).expect("read"), text);
+}
+
+#[tokio::test]
+async fn a_cell_shown_in_part_is_not_written_over() {
+    let (d, ctx) = context();
+    let file = d.path().join("a.ipynb");
+    let long = format!("a = 1\n{}", "b = 2\n".repeat(20_000));
+    let text = done(TIGHT, json!({"action": "insert", "source": long}));
+    std::fs::write(&file, &text).expect("write");
+    let call = |action: &str| json!({"path": "a.ipynb", "action": action, "cell": 2, "first": "a = 1\nb = 2"});
+    let o = ReadFile.run(json!({"path": "a.ipynb"}), &ctx).await;
+    assert!(o.text.contains("the cell is cut here"), "{}", o.text);
+    let mut over = call("replace");
+    over["source"] = json!("a = 1\n");
+    let o = NotebookEdit.run(over, &ctx).await;
+    assert!(o.is_error && o.text.contains("edit_file changes a part"), "{}", o.text);
+    assert_eq!(std::fs::read_to_string(&file).expect("read"), text);
+    // Its kind alone, or all of it taken away, loses nothing unasked.
+    let mut kind = call("replace");
+    kind["kind"] = json!("raw");
+    let o = NotebookEdit.run(kind, &ctx).await;
+    assert!(!o.is_error, "{}", o.text);
+    let mut over = call("replace");
+    over["source"] = json!("a = 1\n");
+    assert!(NotebookEdit.run(over, &ctx).await.is_error, "it is not known whole by that");
+    let o = NotebookEdit.run(call("delete"), &ctx).await;
+    assert!(!o.is_error, "{}", o.text);
 }

@@ -308,7 +308,10 @@ impl Tool for ReadFile {
         {
             let (args, most) = (args.clone(), ctx.result_chars);
             match tokio::task::spawn_blocking(move || crate::notebook::view(&text, &args, most)).await {
-                Ok(Some(Ok(cells))) => return Output::ok(cells),
+                Ok(Some(Ok(v))) => {
+                    ctx.reads.knows_cells(&real, v.sources.iter().map(|(s, whole)| (s.as_str(), *whole)));
+                    return Output::ok(v.text);
+                }
                 Ok(Some(Err(why))) => return Output::error(format!("{shown}: {why}")),
                 Ok(None) => {}
                 Err(_) => return Output::error("the read stopped"),
