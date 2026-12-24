@@ -10,8 +10,8 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use ca_tools::hosts::{Hosts, Rules};
 use ca_tools::sandbox::{Sandbox, find};
@@ -75,11 +75,32 @@ fn server(body: &'static str) -> (u16, Arc<AtomicUsize>) {
     (port, came)
 }
 
+/// The folders of the tests that run, and of those that ended while another ran.
+static FOLDERS: Mutex<(usize, Vec<tempfile::TempDir>)> = Mutex::new((0, Vec::new()));
+
+/// A test's folder. It is taken away once no test of this file runs: a sandbox covers every socket it finds by its path,
+/// one of another test's too, and cannot be made when that one goes just then.
+struct Folder;
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        // What a test that failed left is as good.
+        let mut all = FOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+        all.0 -= 1;
+        if all.0 == 0 {
+            all.1.clear();
+        }
+    }
+}
+
 /// Not in a temporary folder: the sandbox's `/tmp` is its own.
-fn folder() -> (tempfile::TempDir, PathBuf) {
+fn folder() -> (Folder, PathBuf) {
     let d = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("temp");
-    let p = std::fs::canonicalize(d.path()).expect("canon");
-    (d, p)
+    let real = std::fs::canonicalize(d.path()).expect("real");
+    let mut all = FOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+    all.0 += 1;
+    all.1.push(d);
+    (Folder, real)
 }
 
 /// Each way tried, a line each: its name, and `got` with what came of it or `no` with why not.
