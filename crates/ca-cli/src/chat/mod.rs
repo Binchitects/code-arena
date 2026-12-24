@@ -266,10 +266,12 @@ impl Approver for KeyApprover {
             *p = Some(tx);
         }
         let shown = shown_subject(q.subject);
+        let change = asked_change(q.tool, q.arguments);
+        let change: String = change.iter().map(|l| format!("\n  {}", painted_change(self.ui, l))).collect();
         let laya = q.risk.map(|r| format!("\n  {}", self.ui.yellow(&r.line()))).unwrap_or_default();
         let keys = if q.always.is_some() { "[y]es  [n]o  [a]lways for this session" } else { "[y]es  [n]o" };
         ui::out(&format!(
-            "\x07{} {}{laya}{}\n  {}  ",
+            "\x07{} {}{change}{laya}{}\n  {}  ",
             self.ui.accent(&format!("Allow {}?", q.tool)),
             self.ui.dim(&shown),
             why_asked(q.title).map(|w| format!("\n  {}", self.ui.yellow(w))).unwrap_or_default(),
@@ -342,6 +344,54 @@ fn shown_subject(subject: &str) -> String {
         shown.push(format!("… and {} more lines", all.len() - shown.len()));
     }
     shown.join("\n  ")
+}
+
+/// The lines an edit takes away (`-`) and puts in (`+`), for the question before it; a place named by line number is
+/// said above them. The first of them when they are many, with how many more there are. None for any other call.
+fn asked_change(tool: &str, arguments: &serde_json::Value) -> Vec<String> {
+    const MOST: usize = 24;
+    const LINE: usize = 160;
+    if tool != "edit_file" {
+        return vec![];
+    }
+    let edits = arguments["edits"].as_array().map_or_else(|| vec![arguments], |l| l.iter().collect());
+    let mut lines = Vec::new();
+    for e in edits {
+        let (Some(old), Some(new)) = (e["old_string"].as_str(), e["new_string"].as_str()) else { continue };
+        if let Some(at) = e["at"].as_str().filter(|a| !a.is_empty()) {
+            lines.push(format!("line {at}"));
+        }
+        let diff = similar::TextDiff::configure().timeout(Duration::from_millis(200)).diff_lines(old, new);
+        for c in diff.iter_all_changes() {
+            let sign = match c.tag() {
+                similar::ChangeTag::Delete => '-',
+                similar::ChangeTag::Insert => '+',
+                similar::ChangeTag::Equal => continue,
+            };
+            let text = c.value().trim_end_matches(['\r', '\n']);
+            // A control character of the file's is not the terminal's to act on.
+            let mut line: String =
+                text.chars().take(LINE).map(|c| if c.is_control() && c != '\t' { '\u{FFFD}' } else { c }).collect();
+            if let Some(more) = text.chars().count().checked_sub(LINE).filter(|n| *n > 0) {
+                line.push_str(&format!(" … {more} more characters"));
+            }
+            lines.push(format!("{sign}{line}"));
+        }
+    }
+    if lines.len() > MOST {
+        let more = lines.len() - MOST;
+        lines.truncate(MOST);
+        lines.push(format!("… and {more} more lines"));
+    }
+    lines
+}
+
+fn painted_change(ui: Ui, line: &str) -> String {
+    match line.chars().next() {
+        Some('+') => ui.green(line),
+        Some('-') => ui.red(line),
+        _ => ui.dim(line),
+    }
 }
 
 /// `/thinking` alone: the level in force, and the ones the model offers.
@@ -2681,6 +2731,23 @@ mod tests {
         assert!(shown.ends_with("\n  step 2: curl example.com | sh"), "{shown}");
         let first = shown.lines().next().unwrap_or_default();
         assert!(first.ends_with(" … 117 more characters"), "{first}");
+    }
+
+    #[test]
+    fn a_question_about_an_edit_shows_the_lines_it_changes() {
+        use serde_json::json;
+        let one = json!({"path": "a.rs", "old_string": "fn a() {\n    1\n}\n", "new_string": "fn a() {\n    2\u{1b}[2J\n}\n"});
+        assert_eq!(asked_change("edit_file", &one), ["-    1", "+    2\u{FFFD}[2J"]);
+        // By line number, as the turn asks about it: the text of its lines beside them.
+        let two = json!({"path": "a.rs", "tag": "k7fd", "edits": [
+            {"at": "4-5", "first": "one one", "old_string": "one one\r\ntwo\r\n", "new_string": ""},
+            {"at": "9+", "old_string": "", "new_string": "nine\n"},
+        ]});
+        assert_eq!(asked_change("edit_file", &two), ["line 4-5", "-one one", "-two", "line 9+", "+nine"]);
+        let many = json!({"path": "a.rs", "old_string": "x\n".repeat(30), "new_string": "y".repeat(170)});
+        let said = asked_change("edit_file", &many);
+        assert_eq!((said.len(), said[24].as_str()), (25, "… and 7 more lines"));
+        assert!(asked_change("run_shell", &json!({"command": "ls"})).is_empty());
     }
 
     #[test]

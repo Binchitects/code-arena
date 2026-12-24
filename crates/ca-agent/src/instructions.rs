@@ -243,6 +243,21 @@ grep {\"pattern\": \"fn main\"}.\n\
 {\"path\": \"src/a.rs\", \"old_string\": \"    let n = 1;\\n    run(n);\", \"new_string\": \"    let n = 2;\\n    run(n);\"}.\n\
 - One call per answer when each depends on the one before; wait for its result.\n";
 
+/// The worked call of [`QWEN_PROFILE`] that changes a file, and the one in its place where edits go by line number.
+const TEXT_EDIT: &str = "- Changing a file: one edit_file with old_string that has enough lines around the change to match once, e.g. \
+{\"path\": \"src/a.rs\", \"old_string\": \"    let n = 1;\\n    run(n);\", \"new_string\": \"    let n = 2;\\n    run(n);\"}.\n";
+const LINE_EDIT: &str = "- Changing a file: read_file it, then one edit_file with the tag the read ended with, e.g. \
+{\"path\": \"src/a.rs\", \"tag\": \"k7fd\", \"edits\": [{\"at\": \"12\", \"first\": \"let n = 1;\", \"new_string\": \"    let n = 2;\"}]}.\n";
+
+/// The worked edit in the system prompt as edit_file takes one (`lines`: by line number). Changed only with the
+/// format, so the requests' start stays the same otherwise; a prompt with no worked edit has none either way.
+pub fn keep_edit_format(system: &mut String, lines: bool) {
+    let (from, to) = if lines { (TEXT_EDIT, LINE_EDIT) } else { (LINE_EDIT, TEXT_EDIT) };
+    if system.contains(from) {
+        *system = system.replacen(from, to, 1);
+    }
+}
+
 /// Whether `model` is a Qwen model, by its id.
 fn is_qwen(model: &str) -> bool {
     model.to_ascii_lowercase().contains("qwen")
@@ -654,6 +669,23 @@ mod tests {
         assert!(QWEN_PROFILE.contains("read_file {\"path\": \"src/a.rs\"}"), "{QWEN_PROFILE}");
         assert!(QWEN_PROFILE.contains("\"old_string\"") && QWEN_PROFILE.contains("\"new_string\""));
         assert!(is_qwen("qwen") && !is_qwen("llama-3.3-70b"));
+    }
+
+    #[test]
+    fn the_worked_edit_is_by_line_only_where_edits_are() {
+        let was = system_prompt(&env_for("qwen3"), &[], None, None, "");
+        let mut s = was.clone();
+        keep_edit_format(&mut s, false);
+        assert_eq!(s, was, "by text: as it always was");
+        keep_edit_format(&mut s, true);
+        assert_eq!(s, was.replacen(TEXT_EDIT, LINE_EDIT, 1));
+        assert!(s.contains("\"tag\": \"k7fd\"") && !s.contains("old_string") && s.len() <= was.len(), "{s}");
+        keep_edit_format(&mut s, false);
+        assert_eq!(s, was);
+        let other = system_prompt(&env_for("gpt-5"), &[], None, None, "");
+        let mut s = other.clone();
+        keep_edit_format(&mut s, true);
+        assert_eq!(s, other);
     }
 
     fn files_in(d: &Path, files: &[(&str, String)]) {

@@ -95,6 +95,8 @@ A tool call ended. Calls that only read may run at once, so match them by `id`.
 | `is_error` | Whether it failed |
 | `output` | What it gave, its first 2,000 characters |
 | `ms` | How long it ran, in milliseconds |
+| `old_chars` | Only for `edit_file`: how many characters its edits take away, all together. With an edit by line number, those of the lines it names ([edits.md](edits.md)); with `replace_all`, those of the text once |
+| `new_chars` | Only for `edit_file`: how many characters its edits put in |
 
 ### `step_end`
 

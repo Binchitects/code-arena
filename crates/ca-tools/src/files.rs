@@ -5,11 +5,11 @@ use std::path::Path;
 use ca_llm::ToolDef;
 use serde_json::{Value, json};
 
-use crate::edit;
+use crate::edit::{self, Found};
 use crate::stamps::Read;
 use crate::syntax;
 use crate::text::{self, Encoding};
-use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
+use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64, stamps};
 
 /// Lines read at once at most (when no range is given, and the most a range gives).
 const PAGE: usize = 2000;
@@ -32,14 +32,16 @@ const LOAD_MOST: u64 = 64 * 1024 * 1024;
 /// Room a read of a file's end leaves for its line on the lines before it.
 const TAIL_ROOM: usize = 160;
 /// A line longer than this is cut, so one minified line does not fill the window.
-const LONG_LINE: usize = 2000;
+pub(crate) const LONG_LINE: usize = 2000;
+/// Room a read leaves for the line with its text's tag, where edits go by line number.
+const TAG_ROOM: usize = 12;
 
-fn path_schema() -> Value {
+pub(crate) fn path_schema() -> Value {
     json!({"type": "string", "description": "Relative to the working directory, or a whole path."})
 }
 
 /// Reads a file as text, refusing what is not a regular file (a pipe, a device) or not text.
-fn read_text(path: &Path, shown: &str) -> Result<(String, Encoding), Output> {
+pub(crate) fn read_text(path: &Path, shown: &str) -> Result<(String, Encoding), Output> {
     read_text_meta(path, shown)?;
     let bytes = std::fs::read(path).map_err(|e| Output::error(format!("{shown}: {}", io_words(&e))))?;
     text::decode(&bytes)
@@ -87,7 +89,7 @@ pub(crate) async fn write_held(
 /// points to. Git runs what is written there (its settings name programs, its hooks are programs) whenever the
 /// IDE or a commit runs it, outside any sandbox. A working tree's top (a folder with a `.git` of its own) ends the
 /// look: what holds it, a bare repository a worktree was made in, is not where the file is written.
-fn in_git_folder(real: &Path) -> bool {
+pub(crate) fn in_git_folder(real: &Path) -> bool {
     for a in real.ancestors() {
         if a.file_name().is_some_and(|n| n.eq_ignore_ascii_case(".git"))
             || (a.join("HEAD").is_file() && (a.join("objects").is_dir() || a.join("commondir").is_file()))
@@ -101,7 +103,7 @@ fn in_git_folder(real: &Path) -> bool {
     false
 }
 
-fn git_folder_refused(shown: &str) -> Output {
+pub(crate) fn git_folder_refused(shown: &str) -> Output {
     Output::error(format!(
         "{shown} is in git's own folder: the file tools do not change it, since git runs what its settings and hooks there name"
     ))
@@ -188,10 +190,14 @@ pub fn window_within<S: AsRef<str>>(
     out + &read_on(first, last, total, by)
 }
 
-/// The last line a read gave: `end`, or where its footer says it stopped when the result budget cut it short.
+/// The last line a read gave: `end`, or where its footer says it stopped when the result budget cut it short (the
+/// line with the text's tag, and any other said after it, aside).
 fn shown_last(out: &str, first: usize, end: usize) -> usize {
+    let numbered = |l: &&str| edit::without_number(l).is_some();
     out.lines()
-        .last()
+        .rev()
+        .take_while(|l| !numbered(l))
+        .find(|l| l.starts_with("… lines ") && l.contains(" shown"))
         .and_then(|l| l.strip_prefix("… lines "))
         .and_then(|l| l.split_once(" of "))
         .and_then(|(range, _)| range.split_once('-'))
@@ -354,13 +360,14 @@ impl Tool for ReadFile {
         if total == 0 {
             return Output::ok(format!("{shown} is empty."));
         }
+        let most = if ctx.line_edits { ctx.result_chars.saturating_sub(TAG_ROOM) } else { ctx.result_chars };
         // A file's end: the last of its lines that fit, not the first.
         let tail = arg_u64(&args, "tail").is_some();
         let mut first = asked_first;
         let mut window: Vec<String> = match &source {
             Source::Whole(_) => whole[first - 1..end].iter().map(|l| l.to_string()).collect(),
             Source::Paged(i) => {
-                let (path, i, most) = (real.clone(), i.clone(), ctx.result_chars);
+                let (path, i) = (real.clone(), i.clone());
                 let read = move || {
                     if tail {
                         crate::bigfile::page_end(&path, &i, (first, end), most)
@@ -382,7 +389,7 @@ impl Tool for ReadFile {
             return Output::error(format!("{shown} changed while it was read: read it again"));
         }
         if tail {
-            first += drop_to_fit(&mut window, first, ctx.result_chars.saturating_sub(TAIL_ROOM));
+            first += drop_to_fit(&mut window, first, most.saturating_sub(TAIL_ROOM));
         }
         // A page stopped once it held more than one result: the read ends where it stopped.
         end = end.min(first + window.len() - 1);
@@ -393,7 +400,7 @@ impl Tool for ReadFile {
         } else {
             (end < total).then(|| format!("… {} more lines: read on with offset {}.", total - end, end + 1))
         };
-        let mut shown_text = window_within(&window, first, total, ctx.result_chars, more, "offset", numbered_line);
+        let mut shown_text = window_within(&window, first, total, most, more, "offset", numbered_line);
         // The first page of a file that takes many reads of this size: older reads are cleared as new ones come in,
         // so a model told early works from it in parts, instead of reading it all and then again.
         if first == 1 && !tail && end < total && arg_u64(&args, "limit").is_none() {
@@ -407,8 +414,21 @@ impl Tool for ReadFile {
         }
         // A line cut at LONG_LINE is not seen whole: a rewrite from this read would lose its tail.
         let last = shown_last(&shown_text, first, end);
-        if !window[..=last - first].iter().any(|l| l.chars().count() > LONG_LINE) {
+        let cut: Vec<usize> = (first..=last).filter(|n| window[n - first].chars().count() > LONG_LINE).collect();
+        if cut.is_empty() {
             ctx.reads.read(&real, (first, last), total);
+        }
+        if let Source::Whole(text) = &source {
+            // What a program of the model's reads (it has no result budget) is not put before the model.
+            let tag = if ctx.result_chars == usize::MAX {
+                ctx.reads.tag(&real, text)
+            } else {
+                ctx.reads.showed(&real, text, (first, last), &cut)
+            };
+            if let Some(tag) = tag.filter(|_| ctx.line_edits) {
+                let end = if shown_text.ends_with('\n') { "" } else { "\n" };
+                shown_text.push_str(&format!("{end}tag {tag}"));
+            }
         }
         Output::ok(shown_text)
     }
@@ -429,7 +449,7 @@ pub fn drop_to_fit<S: AsRef<str>>(window: &mut Vec<S>, first: usize, most: usize
 }
 
 /// The refusal of edit_file and write_file to load a file past [`LOAD_MOST`].
-fn too_big_to_load(real: &Path, shown: &str) -> Option<Output> {
+pub(crate) fn too_big_to_load(real: &Path, shown: &str) -> Option<Output> {
     let len = std::fs::metadata(real).ok().filter(std::fs::Metadata::is_file)?.len();
     (len > LOAD_MOST).then(|| {
         Output::error(format!(
@@ -596,7 +616,7 @@ fn edit_pieces(args: &Value) -> Result<(Vec<(String, String)>, bool), Output> {
 }
 
 /// What a failed match says, for edit `n` of several (`None` for the one of the single form).
-fn miss_words(shown: &str, miss: edit::Miss, n: Option<usize>, replace_all_ok: bool) -> String {
+pub(crate) fn miss_words(shown: &str, miss: edit::Miss, n: Option<usize>, replace_all_ok: bool) -> String {
     let which = n.map(|n| format!("edit {n}: ")).unwrap_or_default();
     let lines = |l: &[usize]| l.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
     match miss {
@@ -613,6 +633,7 @@ fn miss_words(shown: &str, miss: edit::Miss, n: Option<usize>, replace_all_ok: b
                 ),
             }
         }
+        edit::Miss::Elided(why) => format!("{which}{why}. Nothing was changed."),
         edit::Miss::Absent(regions) if regions.is_empty() => format!(
             "{which}old_string was not found in {shown}, and no lines there are close to it: read_file it, or give another piece."
         ),
@@ -635,12 +656,256 @@ fn line_range(first: usize, new: &str) -> String {
     format!("{first}-{}", first + new.lines().count().max(1) - 1)
 }
 
+/// A text with an edit made in it: what is said of it, and which of its lines changed.
+pub(crate) struct Changed {
+    pub text: String,
+    pub said: String,
+    pub splices: Vec<stamps::Splice>,
+}
+
+/// The edits made in `text`, each where it was found (with its number, for what is said of it); none when two of them
+/// want the same place.
+pub(crate) fn apply(text: &str, mut found: Vec<(usize, Found)>, listed: bool) -> Result<Changed, String> {
+    // What is put before a place goes before what replaces it.
+    found.sort_by_key(|(_, f)| (f.start, f.end));
+    if let Some(w) = found.windows(2).find(|w| w[0].1.end > w[1].1.start) {
+        return Err(format!("edits {} and {} overlap: join them into one", w[0].0, w[1].0));
+    }
+    let (mut changed, mut at, mut delta) = (String::with_capacity(text.len()), 0usize, 0isize);
+    let (mut ranges, mut notes) = (Vec::new(), Vec::new());
+    for (n, f) in &found {
+        changed.push_str(&text[at..f.start]);
+        changed.push_str(&f.new);
+        at = f.end;
+        let first = (text[..f.start].matches('\n').count() + 1).saturating_add_signed(delta);
+        // Lines after a last line with no line break of its own begin with that line break.
+        let after = if f.start == f.end && f.start == text.len() && !text.ends_with('\n') {
+            f.new.strip_prefix("\r\n").or_else(|| f.new.strip_prefix('\n'))
+        } else {
+            None
+        };
+        ranges.push(match after {
+            Some(new) => line_range(first + 1, if new.is_empty() { "\n" } else { new }),
+            None => line_range(first, &f.new),
+        });
+        delta += f.new.matches('\n').count() as isize - text[f.start..f.end].matches('\n').count() as isize;
+        if !f.notes.is_empty() {
+            let what = f.notes.join(" and ");
+            notes.push(if listed {
+                format!("edit {n} matched ignoring {what}")
+            } else {
+                format!("matched ignoring {what}")
+            });
+        }
+        for (a, b) in &f.omitted {
+            let which = if listed { format!("edit {n}: ") } else { String::new() };
+            notes.push(format!("{which}… stood for lines {a}-{b}"));
+        }
+    }
+    changed.push_str(&text[at..]);
+    let mut said = if listed {
+        format!("{} edits, lines {}", found.len(), ranges.join(", "))
+    } else {
+        format!("lines {}", ranges[0])
+    };
+    if !notes.is_empty() {
+        said.push_str(&format!("; {}", notes.join("; ")));
+    }
+    let cuts: Vec<(usize, usize, &str)> = found.iter().map(|(_, f)| (f.start, f.end, f.new.as_str())).collect();
+    Ok(Changed { text: changed, said, splices: stamps::splices(text, &cuts) })
+}
+
+/// The most changes of lines' numbers said after an edit.
+const MOVED_MOST: usize = 8;
+
+/// How the lines after each change moved: `lines after 14 moved by +1, after 30 by -2`, or nothing.
+pub(crate) fn moved(steps: &[(usize, isize)]) -> String {
+    let mut out = String::new();
+    for (i, (after, by)) in steps.iter().take(MOVED_MOST).enumerate() {
+        out.push_str(&if i == 0 {
+            format!("; lines after {after} moved by {by:+}")
+        } else {
+            format!(", after {after} by {by:+}")
+        });
+    }
+    if steps.len() > MOVED_MOST {
+        out.push_str(", and more below: read_file those lines before you edit them by number");
+    }
+    out
+}
+
+/// Where the lines after each splice are, in all.
+fn steps(splices: &[stamps::Splice]) -> Vec<(usize, isize)> {
+    let mut by = 0;
+    let each = splices.iter().filter(|s| s.delta != 0).map(|s| {
+        by += s.delta;
+        (s.last, by)
+    });
+    each.collect()
+}
+
+/// How an edit moved the lines after it, as its result says.
+pub(crate) enum Moves {
+    /// By the lines of the text it was made in.
+    Own,
+    /// By those of an older text, which the call counted by.
+    Steps(Vec<(usize, isize)>),
+    /// The call counted by a text that someone else changed since.
+    Unknown,
+}
+
+/// A file as an edit found it.
+pub(crate) struct Before<'a> {
+    pub shown: &'a str,
+    pub real: &'a Path,
+    pub text: &'a str,
+    pub enc: Encoding,
+}
+
+/// What a write says when the file is no longer the one its edit was made for.
+const CHANGED_SINCE: &str = "it changed while the edit was made: nothing was written. read_file it again";
+
+/// Whether the file still holds the text its edit was made in, by what a read of it gave. One another program holds
+/// open (`held`) is that error, so that the write waits for it as any other does: nobody changed the file by that.
+fn still(read: std::io::Result<Vec<u8>>, text: &str, held: impl Fn(&std::io::Error) -> bool) -> std::io::Result<bool> {
+    match read {
+        Ok(b) => Ok(text::decode(&b).is_ok_and(|(now, _)| now == text)),
+        Err(e) if held(&e) => Err(e),
+        Err(_) => Ok(false),
+    }
+}
+
+/// A file's bytes, of a regular one the edit tools load.
+fn bytes_now(real: &Path) -> std::io::Result<Vec<u8>> {
+    let m = std::fs::metadata(real)?;
+    if !m.is_file() || m.len() > LOAD_MOST {
+        return Err(std::io::Error::other("not a file to edit"));
+    }
+    std::fs::read(real)
+}
+
+/// Writes an edited file, and says what was done. `only_as_read`: not written when the file is no longer as it was
+/// when the edit was made in its text.
+pub(crate) async fn write_edit(
+    ctx: &Context,
+    b: Before<'_>,
+    changed: Changed,
+    moves: Moves,
+    only_as_read: bool,
+) -> Output {
+    let Before { shown, real, text, enc } = b;
+    let before = ctx.reads.status(real);
+    ctx.checkpoints.before_write(real, &ctx.owner);
+    let bytes = text::encode(&changed.text, enc);
+    let mut other = false;
+    let written = write_held(
+        || {
+            if only_as_read && !still(bytes_now(real), text, held_open)? {
+                other = true;
+                return Err(std::io::Error::other(CHANGED_SINCE));
+            }
+            ca_core::durable::write(real, &bytes)
+        },
+        held_open,
+    )
+    .await;
+    // Said for a write that failed too: what was done to the file, if anything, is not the person's doing. But for
+    // one not begun, since someone else's change is there.
+    if !other {
+        ctx.checkpoints.wrote(real);
+    }
+    if let Err(e) = written {
+        return Output::error(format!("{shown}: {}", io_words(&e)));
+    }
+    ctx.reads.wrote(real, before == Read::Whole);
+    let tag = ctx.reads.edited(real, text, &changed.text, &changed.splices);
+    let mut o = Output::ok(format!("Edited {shown} ({}).", changed.said));
+    if let Some(tag) = tag.filter(|_| ctx.line_edits) {
+        let how = match moves {
+            Moves::Own => moved(&steps(&changed.splices)),
+            Moves::Steps(s) => moved(&s),
+            Moves::Unknown => "; someone else changed the file too: read_file lines again before you name them".into(),
+        };
+        o.text.push_str(&format!(" tag {tag}{how}."));
+    }
+    if before == Read::Changed {
+        o.text.push_str(" The file changed since you read it: other lines may differ.");
+    }
+    if let Some(p) = feedback(ctx, real, shown, &changed.text, Some(text)).await {
+        o.text.push('\n');
+        o.text.push_str(&p);
+    }
+    o.wrote.push(real.to_path_buf());
+    o
+}
+
+/// Why an edit whose `…` stands for lines the model was not shown is refused.
+pub(crate) fn unseen(ctx: &Context, real: &Path, text: &str, f: &Found) -> Option<String> {
+    if f.omitted.is_empty() {
+        return None;
+    }
+    // A hidden secret was not shown either: it is not taken away unseen, nor written out for the question.
+    let secrets = if ctx.secrets.on() { crate::secrets::lines_with(text) } else { vec![] };
+    if let Some((s, _)) = f.omitted.iter().find_map(|(a, b)| secrets.iter().find(|(s, e)| s <= b && e >= a)) {
+        return Some(format!(
+            "… stands for line {s} too, which holds what looks like a secret: leave that line out of the edit. Nothing was changed."
+        ));
+    }
+    let (a, b) = f.omitted.iter().find(|l| !ctx.reads.has_shown(real, text, **l))?;
+    Some(format!(
+        "… stands for lines {a}-{b}, and you were not shown all of them: read_file them first (offset {a}, limit {}). Nothing was changed.",
+        b - a + 1
+    ))
+}
+
+/// The old and new text of an edit whose old_string leaves lines out, with those lines; none for another, and where
+/// the run would not find the same place by them.
+pub(crate) fn whole_of(text: &str, f: &Found) -> Option<(String, String)> {
+    let whole = &text[f.start..f.end];
+    let same = !text::uses_crlf(text) || text::to_crlf(whole) == whole;
+    (!f.omitted.is_empty() && same && text.matches(whole).count() == 1).then(|| (whole.to_string(), f.new.clone()))
+}
+
+/// The call with each `…` of its old_strings written out as the lines it stands for, so that who is asked about it,
+/// and the hooks, see all it takes away. As it is where that cannot be told: the run says why.
+pub(crate) fn written_out(args: &Value, ctx: &Context) -> Option<Value> {
+    let elides = |v: &Value| v.get("old_string").and_then(Value::as_str).is_some_and(edit::leaves_out);
+    let listed = args.get("edits").and_then(Value::as_array);
+    if !elides(args) && !listed.is_some_and(|l| l.iter().any(elides)) || arg_bool(args, "replace_all") {
+        return None;
+    }
+    let shown = args.get("path").and_then(Value::as_str)?;
+    let real = ctx.workspace.resolve(shown).ok()?;
+    if text::holds_secrets(shown) || text::holds_secrets(&real.to_string_lossy()) {
+        return None;
+    }
+    let text = text_now(&real)?;
+    let crlf = text::uses_crlf(&text);
+    let as_file = |s: &str| if crlf { text::to_crlf(s) } else { s.to_string() };
+    let mut args = args.clone();
+    let write = |v: &mut Value| {
+        let (Some(old), Some(new)) = (v["old_string"].as_str(), v["new_string"].as_str()) else { return };
+        let Ok(f) = edit::locate(&text, &as_file(old), &as_file(new)) else { return };
+        if unseen(ctx, &real, &text, &f).is_some() {
+            return;
+        }
+        let Some((whole, new)) = whole_of(&text, &f) else { return };
+        v["old_string"] = json!(whole);
+        v["new_string"] = json!(new);
+    };
+    match args.get_mut("edits").and_then(Value::as_array_mut) {
+        Some(list) => list.iter_mut().for_each(write),
+        None => write(&mut args),
+    }
+    Some(args)
+}
+
 #[async_trait::async_trait]
 impl Tool for EditFile {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: "edit_file".into(),
-            description: "Replaces text in a file: old_string must match once (or set replace_all); read_file's line numbers and small whitespace slips are forgiven. edits gives several {old_string, new_string}, matched against the file as it is, all applied or none. An empty old_string makes a new file.".into(),
+            description: "Replaces text in a file: old_string must match once (or set replace_all); line numbers and small whitespace slips are forgiven. A line … stands for omitted lines. edits gives several, matched against the file as it is, all applied or none. An empty old_string makes a new file.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -714,10 +979,9 @@ impl Tool for EditFile {
             m => miss_words(&shown, m, n, replace_all_ok),
         };
         let crlf = text::uses_crlf(&text);
-        let before = ctx.reads.status(&real);
-        let (changed, said) = if all {
-            let (old, new) = &pieces[0];
-            let (old, new) = if crlf { (text::to_crlf(old), text::to_crlf(new)) } else { (old.clone(), new.clone()) };
+        let as_file = |s: &str| if crlf { text::to_crlf(s) } else { s.to_string() };
+        let changed = if all {
+            let (old, new) = (as_file(&pieces[0].0), as_file(&pieces[0].1));
             let count = text.matches(&old).count();
             if count == 0 {
                 return Output::error(match edit::locate(&text, &old, &new) {
@@ -733,69 +997,31 @@ impl Tool for EditFile {
             } else {
                 format!("lines {}", line_range(text[..first].matches('\n').count() + 1, &new))
             };
-            (text.replace(&old, &new), said)
+            let cuts: Vec<(usize, usize, &str)> =
+                text.match_indices(&old).map(|(i, _)| (i, i + old.len(), new.as_str())).collect();
+            Changed { text: text.replace(&old, &new), said, splices: stamps::splices(&text, &cuts) }
         } else {
             let mut found = Vec::new();
             for (i, (old, new)) in pieces.iter().enumerate() {
-                let (old, new) =
-                    if crlf { (text::to_crlf(old), text::to_crlf(new)) } else { (old.clone(), new.clone()) };
-                match edit::locate(&text, &old, &new) {
-                    Ok(f) => found.push((i + 1, f)),
+                match edit::locate(&text, &as_file(old), &as_file(new)) {
+                    Ok(f) => {
+                        if let Some(why) = unseen(ctx, &real, &text, &f) {
+                            return Output::error(why);
+                        }
+                        found.push((i + 1, f));
+                    }
                     Err(m) => return Output::error(miss(m, listed.then_some(i + 1), !listed)),
                 }
             }
-            found.sort_by_key(|(_, f)| f.start);
-            if let Some(w) = found.windows(2).find(|w| w[0].1.end > w[1].1.start) {
-                return Output::error(format!("edits {} and {} overlap: join them into one", w[0].0, w[1].0));
+            match apply(&text, found, listed) {
+                Ok(c) => c,
+                Err(why) => return Output::error(why),
             }
-            let (mut changed, mut at, mut delta) = (String::with_capacity(text.len()), 0usize, 0isize);
-            let (mut ranges, mut notes) = (Vec::new(), Vec::new());
-            for (n, f) in &found {
-                changed.push_str(&text[at..f.start]);
-                changed.push_str(&f.new);
-                at = f.end;
-                let first = (text[..f.start].matches('\n').count() + 1).saturating_add_signed(delta);
-                ranges.push(line_range(first, &f.new));
-                delta += f.new.matches('\n').count() as isize - text[f.start..f.end].matches('\n').count() as isize;
-                if !f.notes.is_empty() {
-                    let what = f.notes.join(" and ");
-                    notes.push(if listed {
-                        format!("edit {n} matched ignoring {what}")
-                    } else {
-                        format!("matched ignoring {what}")
-                    });
-                }
-            }
-            changed.push_str(&text[at..]);
-            let mut said = if listed {
-                format!("{} edits, lines {}", found.len(), ranges.join(", "))
-            } else {
-                format!("lines {}", ranges[0])
-            };
-            if !notes.is_empty() {
-                said.push_str(&format!("; {}", notes.join("; ")));
-            }
-            (changed, said)
         };
-        ctx.checkpoints.before_write(&real, &ctx.owner);
-        let bytes = text::encode(&changed, enc);
-        let written = write_held(|| ca_core::durable::write(&real, &bytes), held_open).await;
-        // Said for a write that failed too: what was done to the file, if anything, is not the person's doing.
-        ctx.checkpoints.wrote(&real);
-        if let Err(e) = written {
-            return Output::error(format!("{shown}: {}", io_words(&e)));
-        }
-        ctx.reads.wrote(&real, before == Read::Whole);
-        let mut o = Output::ok(format!("Edited {shown} ({said})."));
-        if before == Read::Changed {
-            o.text.push_str(" The file changed since you read it: other lines may differ.");
-        }
-        if let Some(p) = feedback(ctx, &real, &shown, &changed, Some(&text)).await {
-            o.text.push('\n');
-            o.text.push_str(&p);
-        }
-        o.wrote.push(real);
-        o
+        write_edit(ctx, Before { shown: &shown, real: &real, text: &text, enc }, changed, Moves::Own, false).await
+    }
+    fn placed(&self, args: Value, ctx: &Context) -> Result<Value, String> {
+        Ok(written_out(&args, ctx).unwrap_or(args))
     }
 }
 
@@ -1403,6 +1629,18 @@ mod tests {
         assert!(!WriteFile.run(json!({"path": "fresh.txt", "content": "x"}), &ctx).await.is_error);
         // An append to a file not read does not make it read.
         assert!(WriteFile.run(json!({"path": "a.txt", "content": "all"}), &ctx).await.is_error);
+    }
+
+    #[test]
+    fn a_file_held_open_is_waited_for_and_not_taken_for_changed() {
+        let held = |e: &std::io::Error| e.kind() == std::io::ErrorKind::ResourceBusy;
+        let busy = || Err(std::io::Error::from(std::io::ErrorKind::ResourceBusy));
+        assert!(still(busy(), "a\n", held).is_err_and(|e| held(&e)), "the write is tried again");
+        assert!(!still(busy(), "a\n", |_| false).expect("told"));
+        assert!(still(Ok(b"a\n".to_vec()), "a\n", held).expect("told"));
+        assert!(!still(Ok(b"b\n".to_vec()), "a\n", held).expect("told"));
+        let (d, _ctx) = context();
+        assert!(!still(bytes_now(&d.path().join("gone")), "a\n", held).expect("told"));
     }
 
     #[tokio::test]

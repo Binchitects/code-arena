@@ -412,6 +412,26 @@ pub static TOOL_MODE: Setting = Setting {
     section: "Tools",
 };
 
+pub static EDIT_FORMAT: Setting = Setting {
+    key: "tools.editFormat",
+    kind: Kind::Enum(&["text", "lines", "auto"]),
+    default: r#""auto""#,
+    description: "How the model says where edit_file changes a file: text (the old text, written again) or lines (line numbers of the text it read, by a short tag each read then ends with, and how the first line begins). auto: as is known to be best for the model, which is text for every model until a measurement shows otherwise. Holds from the next session, or the next change of model.",
+    scope: Scope::User,
+    env: None,
+    section: "Tools",
+};
+
+pub static EDIT_FORMAT_BY_MODEL: Setting = Setting {
+    key: "tools.editFormatByModel",
+    kind: Kind::Object,
+    default: "{}",
+    description: "tools.editFormat for some models: a part of a model's id and its format, {\"qwen3-coder\": \"lines\"}. The longest part that is in the id counts, and goes before tools.editFormat.",
+    scope: Scope::User,
+    env: None,
+    section: "Tools",
+};
+
 pub static WEB_FETCH: Setting = Setting {
     key: "tools.webFetch",
     kind: Kind::Enum(&["auto", "native", "off"]),
@@ -1021,6 +1041,8 @@ pub static ALL: &[&Setting] = &[
     &CORE_INTEL_SCOPE,
     &TOOL_CHARS,
     &TOOL_MODE,
+    &EDIT_FORMAT,
+    &EDIT_FORMAT_BY_MODEL,
     &WEB_FETCH,
     &SERVER_WAIT,
     &SYNC_CHATS,

@@ -260,6 +260,15 @@ impl Tool for Configured {
         Some(self.inner.clone())
     }
 
+    fn placed(&self, args: Value, ctx: &Context) -> Result<Value, String> {
+        self.inner.placed(args, ctx)
+    }
+
+    fn made_of(&self, own: Arc<dyn Tool>) -> Option<Arc<dyn Tool>> {
+        let (description, defaults, fixed) = (self.description.clone(), self.defaults.clone(), self.fixed.clone());
+        Some(Arc::new(Configured { inner: own, description, defaults, fixed }))
+    }
+
     /// The person's arguments put in, then the tool's own defaults (run_code's `safe`).
     fn given(&self, args: Value) -> Value {
         self.inner.given(self.args(args))

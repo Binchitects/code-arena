@@ -343,6 +343,9 @@ impl Tool for Narrowed {
     fn given(&self, args: Value) -> Value {
         self.tool.given(args)
     }
+    fn placed(&self, args: Value, ctx: &Context) -> Result<Value, String> {
+        self.tool.placed(args, ctx)
+    }
     fn refuses(&self, subject: &str) -> Option<String> {
         // A `*` spans folders, so a path that climbs could match by its start and lead anywhere.
         let climbs = !matches!(self.tool.def().name.as_str(), "run_shell" | ca_tools::web::NAME)

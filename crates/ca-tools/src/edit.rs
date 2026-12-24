@@ -1,16 +1,25 @@
 //! Where edit_file's old_string is in a file: exactly, or else, when exactly one place fits, with what models get
 //! wrong forgiven (line numbers pasted from read_file, trailing whitespace, indentation, the newline at the end of a
-//! file). Nothing fuzzier: a match that is not unique is an error, and an error shows the nearest lines.
+//! file, typographic characters, a line break written out). Nothing fuzzier: a match that is not unique is an error, and
+//! an error shows the nearest lines. A line holding only `…` in old_string stands for lines left out.
 
 use std::time::Duration;
 
 /// A place to put new text: the bytes it replaces, what goes there, and what was forgiven to find it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub start: usize,
     pub end: usize,
     pub new: String,
     pub notes: Vec<&'static str>,
+    /// The lines of the file that `…` stood for: only what the model was shown may be replaced unseen.
+    pub omitted: Vec<(usize, usize)>,
+}
+
+impl Found {
+    pub fn at(start: usize, end: usize, new: String, notes: Vec<&'static str>) -> Found {
+        Found { start, end, new, notes, omitted: vec![] }
+    }
 }
 
 /// Lines of the file that come close to what was asked for.
@@ -28,7 +37,14 @@ pub enum Miss {
     Many { count: usize, lines: Vec<usize>, ignoring: Option<String> },
     /// None fits: the nearest lines there are.
     Absent(Vec<Region>),
+    /// It leaves lines out with `…`, and not so that one span is meant: why.
+    Elided(String),
 }
+
+/// The line that stands for lines left out.
+const ELISION: &str = "…";
+/// The most lines one `…` stands for.
+const ELIDED_MOST: usize = 200;
 
 /// Lines of a region shown, and its characters.
 const REGION_LINES: usize = 25;
@@ -38,16 +54,16 @@ const SCAN_LINES: usize = 20_000;
 /// What is as close as is worth showing.
 const CLOSE: f32 = 0.6;
 
-struct Row<'a> {
-    start: usize,
+pub(crate) struct Row<'a> {
+    pub start: usize,
     /// Where its text ends, before its line break.
-    end: usize,
+    pub end: usize,
     /// Where the next line starts.
-    next: usize,
-    body: &'a str,
+    pub next: usize,
+    pub body: &'a str,
 }
 
-fn rows(text: &str) -> Vec<Row<'_>> {
+pub(crate) fn rows(text: &str) -> Vec<Row<'_>> {
     let mut at = 0;
     text.split_inclusive('\n')
         .map(|line| {
@@ -69,7 +85,7 @@ fn indent_of(line: &str) -> &str {
 }
 
 /// The text of a line without its `{n:>6}\t` read_file prefix, if it has one.
-fn without_number(line: &str) -> Option<&str> {
+pub(crate) fn without_number(line: &str) -> Option<&str> {
     let rest = line.trim_start_matches(' ');
     let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     (digits > 0).then(|| rest[digits..].strip_prefix('\t')).flatten()
@@ -77,7 +93,7 @@ fn without_number(line: &str) -> Option<&str> {
 
 /// Every line (the empty ones aside) of `text` with its read_file number taken off; `None` when one has none, or
 /// none has any text.
-fn strip_numbers(text: &str) -> Option<String> {
+pub(crate) fn strip_numbers(text: &str) -> Option<String> {
     let mut any = false;
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
@@ -162,7 +178,7 @@ fn reindent(old: &[&str], file: &[&str], new: &str) -> Option<String> {
 pub fn locate(text: &str, old: &str, new: &str) -> Result<Found, Miss> {
     let exact: Vec<usize> = text.match_indices(old).map(|(i, _)| i).collect();
     match exact.len() {
-        1 => return Ok(Found { start: exact[0], end: exact[0] + old.len(), new: new.to_string(), notes: vec![] }),
+        1 => return Ok(Found::at(exact[0], exact[0] + old.len(), new.to_string(), vec![])),
         0 => {}
         n => return Err(many(text, &exact, n, None)),
     }
@@ -174,7 +190,7 @@ pub fn locate(text: &str, old: &str, new: &str) -> Result<Found, Miss> {
         old = o;
         let at: Vec<usize> = text.match_indices(old.as_str()).map(|(i, _)| i).collect();
         match at.len() {
-            1 => return Ok(Found { start: at[0], end: at[0] + old.len(), new, notes }),
+            1 => return Ok(Found::at(at[0], at[0] + old.len(), new, notes)),
             0 => {}
             n => return Err(many(text, &at, n, Some("line-number prefixes".into()))),
         }
@@ -203,13 +219,16 @@ pub fn locate(text: &str, old: &str, new: &str) -> Result<Found, Miss> {
                 if to_eol && last.next == last.end {
                     new = new.strip_suffix('\n').map(|n| n.trim_end_matches('\r').to_string()).unwrap_or(new);
                 }
-                return Ok(Found { start: rows[at[0]].start, end, new, notes });
+                return Ok(Found::at(rows[at[0]].start, end, new, notes));
             }
             n => {
                 let starts: Vec<usize> = at.iter().map(|i| rows[*i].start).collect();
                 return Err(many(text, &starts, n, Some(what.into())));
             }
         }
+    }
+    if leaves_out(&old) {
+        return elided(&rows, &old, &new);
     }
     // A newline the file does not have at its end.
     if let Some(cut) = old.strip_suffix('\n').map(|o| o.trim_end_matches('\r'))
@@ -219,9 +238,179 @@ pub fn locate(text: &str, old: &str, new: &str) -> Result<Found, Miss> {
     {
         notes.push("the missing newline at the end of the file");
         let new = new.strip_suffix('\n').map(|n| n.trim_end_matches('\r').to_string()).unwrap_or(new);
-        return Ok(Found { start: text.len() - cut.len(), end: text.len(), new, notes });
+        return Ok(Found::at(text.len() - cut.len(), text.len(), new, notes));
+    }
+    if let Some(found) = typographic(text, &old, &new).or_else(|| written_out(text, &old, &new)) {
+        return found.map(|mut f| {
+            notes.append(&mut f.notes);
+            Found { notes, ..f }
+        });
     }
     Err(Miss::Absent(closest(&rows, &old_lines)))
+}
+
+/// Whether `old` has a line that stands for lines left out.
+pub(crate) fn leaves_out(old: &str) -> bool {
+    old.contains(ELISION) && old.lines().any(|l| l.trim() == ELISION)
+}
+
+/// The one span whose parts `old` gives, a line of `…` between each and the next: every part once in the file, in
+/// order, trailing whitespace aside.
+fn elided(rows: &[Row<'_>], old: &str, new: &str) -> Result<Found, Miss> {
+    let no = |why: String| Err(Miss::Elided(why));
+    let mut parts = vec![String::new()];
+    for line in old.split_inclusive('\n') {
+        match parts.last_mut() {
+            Some(p) if line.trim() != ELISION => p.push_str(line),
+            _ => parts.push(String::new()),
+        }
+    }
+    if parts.iter().any(|p| p.trim().is_empty()) {
+        return no("a line of … stands between lines: give the first and the last lines to replace, whole".into());
+    }
+    if new.lines().any(|l| l.trim() == ELISION) {
+        return no(
+            "new_string has a line of … too: write all of the new text, as it is put in the file as it is".into()
+        );
+    }
+    let (mut notes, mut new) = (Vec::new(), new.to_string());
+    if let Some(plain) = parts.iter().map(|p| strip_numbers(p)).collect::<Option<Vec<String>>>() {
+        notes.push("line-number prefixes");
+        new = strip_numbers(&new).unwrap_or(new);
+        parts = plain;
+    }
+    let mut at: Vec<(usize, usize)> = Vec::new();
+    let mut omitted = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        let lines: Vec<&str> = part.lines().collect();
+        let fits = windows(rows, &lines, Fit::TrailingSpace);
+        let first = match fits[..] {
+            [one] => one,
+            [] => return no(format!("part {} of old_string (its parts are what … divides) is not there", i + 1)),
+            _ => {
+                let lines: Vec<String> = fits.iter().take(5).map(|f| (f + 1).to_string()).collect();
+                return no(format!(
+                    "part {} of old_string (its parts are what … divides) is there {} times (lines {}): give more lines of it",
+                    i + 1,
+                    fits.len(),
+                    lines.join(", ")
+                ));
+            }
+        };
+        if lines.iter().zip(&rows[first..]).any(|(l, r)| *l != r.body) && !notes.contains(&"trailing whitespace") {
+            notes.push("trailing whitespace");
+        }
+        if let Some(&(_, before)) = at.last() {
+            if first < before {
+                return no(format!("part {} of old_string comes before part {i} in the file", i + 1));
+            }
+            if first - before > ELIDED_MOST {
+                return no(format!(
+                    "… would stand for {} lines ({ELIDED_MOST} at most): make two edits",
+                    first - before
+                ));
+            }
+            if rows[before..first].iter().any(|r| r.body.trim() == ELISION) {
+                return no("the file has a line of … of its own there: write those lines out".into());
+            }
+            if first > before {
+                omitted.push((before + 1, first));
+            }
+        }
+        at.push((first, first + lines.len()));
+    }
+    let (Some(&(first, _)), Some(&(_, end))) = (at.first(), at.last()) else { return Err(Miss::Absent(vec![])) };
+    let last = &rows[end - 1];
+    let to_eol = old.ends_with('\n');
+    if to_eol && last.next == last.end {
+        new = new.strip_suffix('\n').map(|n| n.trim_end_matches('\r').to_string()).unwrap_or(new);
+    }
+    let stop = if to_eol { last.next } else { last.end };
+    Ok(Found { start: rows[first].start, end: stop, new, notes, omitted })
+}
+
+/// A character a keyboard has for a typographic one.
+fn plain(c: char) -> char {
+    match c {
+        '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => '\'',
+        '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' => '"',
+        '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+        '\u{00A0}' | '\u{2007}' | '\u{202F}' => ' ',
+        c => c,
+    }
+}
+
+/// The place that fits when typographic quotes, dashes and spaces are read as a keyboard's, in the file and in `old`.
+/// The lines `new` leaves as `old` has them stay as the file has them.
+fn typographic(text: &str, old: &str, new: &str) -> Option<Result<Found, Miss>> {
+    let has = |s: &str| s.chars().any(|c| plain(c) != c);
+    if !has(old) && !has(text) {
+        return None;
+    }
+    let fold = |s: &str| s.chars().map(plain).collect::<String>();
+    let (flat, want) = (fold(text), fold(old));
+    let at: Vec<usize> = flat.match_indices(want.as_str()).map(|(i, _)| i).collect();
+    // The byte of the text whose character is at a byte of the folded one.
+    let unfold = |to: usize| {
+        let mut seen = 0;
+        text.char_indices()
+            .find(|(_, c)| {
+                let here = seen >= to;
+                seen += plain(*c).len_utf8();
+                here
+            })
+            .map_or(text.len(), |(i, _)| i)
+    };
+    const WHAT: &str = "typographic quotes, dashes or spaces";
+    match at[..] {
+        [] => None,
+        [one] => {
+            let (start, end) = (unfold(one), unfold(one + want.len()));
+            Some(Ok(Found::at(start, end, as_the_file_has(old, &text[start..end], new), vec![WHAT])))
+        }
+        _ => {
+            let places: Vec<usize> = at.iter().take(5).map(|i| unfold(*i)).collect();
+            Some(Err(many(text, &places, at.len(), Some(WHAT.into()))))
+        }
+    }
+}
+
+/// `new` with each line it shares with `old` as the file has it; `old` and `file` have line for line the same.
+fn as_the_file_has(old: &str, file: &str, new: &str) -> String {
+    let lines = |s: &'_ str| s.split_inclusive('\n').map(str::to_string).collect::<Vec<String>>();
+    let (old, file, new) = (lines(old), lines(file), lines(new));
+    let bare = |l: &[String]| l.iter().map(|l| l.trim_end_matches(['\r', '\n']).to_string()).collect::<Vec<String>>();
+    let (was, is) = (bare(&old), bare(&new));
+    let mut out = new;
+    for op in similar::capture_diff_slices(similar::Algorithm::Myers, &was, &is) {
+        if let similar::DiffOp::Equal { old_index, new_index, len } = op {
+            for i in 0..len {
+                let kept = file[old_index + i].trim_end_matches(['\r', '\n']);
+                let end = out[new_index + i][is[new_index + i].len()..].to_string();
+                out[new_index + i] = format!("{kept}{end}");
+            }
+        }
+    }
+    out.concat()
+}
+
+/// The place that fits when a backslash and an n in `old` are read as the line break the file has there. Not where
+/// `new` could mean the two characters (it has them beside a quote), or has another backslash.
+fn written_out(text: &str, old: &str, new: &str) -> Option<Result<Found, Miss>> {
+    const WRITTEN: &str = "\\n";
+    let other = |s: &str| s.replace(WRITTEN, "").contains('\\');
+    if !old.contains(WRITTEN) || other(old) || other(new) || new.contains(WRITTEN) && new.contains(['"', '\'', '`']) {
+        return None;
+    }
+    let brk = if crate::text::uses_crlf(text) { "\r\n" } else { "\n" };
+    let (old, new) = (old.replace(WRITTEN, brk), new.replace(WRITTEN, brk));
+    let at: Vec<usize> = text.match_indices(old.as_str()).map(|(i, _)| i).collect();
+    const WHAT: &str = "a \\n written out for a line break";
+    match at[..] {
+        [] => None,
+        [one] => Some(Ok(Found::at(one, one + old.len(), new, vec![WHAT]))),
+        _ => Some(Err(many(text, &at, at.len(), Some(WHAT.into())))),
+    }
 }
 
 fn many(text: &str, at: &[usize], count: usize, ignoring: Option<String>) -> Miss {
@@ -409,5 +598,88 @@ mod tests {
             Err(Miss::Absent(r)) => assert!(r.is_empty(), "{r:?}"),
             r => panic!("{r:?}"),
         }
+    }
+
+    fn why(text: &str, old: &str, new: &str) -> String {
+        match locate(text, old, new) {
+            Err(Miss::Elided(w)) => w,
+            r => panic!("{r:?}"),
+        }
+    }
+
+    #[test]
+    fn a_line_of_dots_stands_for_the_lines_between() {
+        let text = "fn a() {\n    one();\n    two();\n    three();\n}\nfn b() {\n    one();\n}\n";
+        let f = locate(text, "fn a() {\n…\n    three();\n", "fn a() {\n    three();\n").expect("found");
+        assert_eq!(f.omitted, [(2, 3)]);
+        assert_eq!(format!("{}{}{}", &text[..f.start], f.new, &text[f.end..]).matches("three").count(), 1);
+        assert_eq!(&text[f.end..], "}\nfn b() {\n    one();\n}\n");
+        // Two of them, with pasted numbers.
+        let f = locate(text, "     1\tfn a() {\n…\n     3\t    two();\n   …\n     6\tfn b() {", "x").expect("found");
+        assert_eq!((f.omitted.clone(), f.notes), (vec![(2, 2), (4, 5)], vec!["line-number prefixes"]));
+        // A last line with no line break of its own.
+        let (t, _) = apply("a\nb\nc", "a\n…\nc\n", "z\n").expect("found");
+        assert_eq!(t, "z");
+        let (t, _) = apply("a\r\nb\r\nc\r\n", "a\r\n…\r\nc\r\n", "z\r\n").expect("found");
+        assert_eq!(t, "z\r\n");
+    }
+
+    #[test]
+    fn dots_that_do_not_mean_one_span_are_refused() {
+        let text = "a\nx\nb\nx\nc\n";
+        assert!(
+            why(text, "x\n…\nc\n", "z").contains("part 1 of old_string")
+                && why(text, "x\n…\nc", "z").contains("2 times (lines 2, 4)")
+        );
+        assert!(why(text, "a\n…\nq\n", "z").contains("part 2"));
+        assert!(why(text, "c\n…\na\n", "z").contains("comes before"));
+        assert!(why(text, "a\n…\n", "z").contains("between lines"));
+        assert!(why(text, "a\n…\nc\n", "a\n…\nd\n").contains("new_string has a line of …"));
+        assert!(why("a\n  …\nb\n…\nc\n", "a\n…\nc\n", "z").contains("of its own"));
+        // One the file has where old_string has it is that line.
+        let (t, notes) = apply("a\n…\nc\n", "a\n…\nc\n", "z\n").expect("exact");
+        assert_eq!((t.as_str(), notes.len()), ("z\n", 0));
+        let far = |n: usize| format!("a\n{}c\n", "x\n".repeat(n));
+        assert!(locate(&far(200), "a\n…\nc\n", "z").is_ok());
+        assert!(why(&far(201), "a\n…\nc\n", "z").contains("201 lines"));
+    }
+
+    #[test]
+    fn typographic_characters_are_forgiven_in_one_place_and_unchanged_lines_keep_theirs() {
+        let text = "it’s “one”\nnext – line\na\u{a0}b\n";
+        let (t, notes) =
+            apply(text, "it's \"one\"\nnext - line\n", "it's \"one\"\nnext - thing\nmore\n").expect("found");
+        assert_eq!(t, "it’s “one”\nnext - thing\nmore\na\u{a0}b\n");
+        assert_eq!(notes, ["typographic quotes, dashes or spaces"]);
+        let (t, _) = apply(text, "a b", "a c").expect("found");
+        assert!(t.ends_with("\na c\n"));
+        // The other way: the file has the keyboard's.
+        assert_eq!(apply("say \"hi\" - now\n", "“hi” — now", "\"ho\"").expect("found").0, "say \"ho\"\n");
+        for (text, old) in [
+            ("it’s\nit’s\n", "it's"),
+            ("“a”\n“a”\n", "\"a\""),
+            ("a – b\na — b\n", "a - b"),
+            ("a\u{a0}b\na\u{202f}b\n", "a b"),
+        ] {
+            match locate(text, old, "x") {
+                Err(Miss::Many { count: 2, lines, ignoring: Some(w) }) => {
+                    assert_eq!((lines, w.as_str()), (vec![1, 2], "typographic quotes, dashes or spaces"));
+                }
+                r => panic!("{old}: {r:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_break_written_out_is_forgiven_in_one_place() {
+        let (t, notes) = apply("a();\nb();\nc();\n", "a();\\nb();", "a();\\nd();").expect("found");
+        assert_eq!(t, "a();\nd();\nc();\n");
+        assert_eq!(notes, ["a \\n written out for a line break"]);
+        assert_eq!(apply("a\r\nb\r\n", "a\\nb", "c\\nd").expect("found").0, "c\r\nd\r\n");
+        assert!(matches!(locate("a\nb\na\nb\n", "a\\nb", "x"), Err(Miss::Many { count: 2, ignoring: Some(_), .. })));
+        // The new text may mean the two characters: nothing is guessed.
+        assert!(locate("a\nb\n", "a\\nb", "print(\"x\\n\")").is_err());
+        // Text that has them is matched as it is.
+        assert_eq!(apply("p(\"a\\n\")\n", "\"a\\n\"", "\"b\\n\"").expect("exact").0, "p(\"b\\n\")\n");
     }
 }
