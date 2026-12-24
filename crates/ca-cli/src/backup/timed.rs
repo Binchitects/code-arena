@@ -370,8 +370,10 @@ fn turn_on(config: &Path, data: &Path, to: &Path, every: Option<i64>, now: i64) 
     std::fs::write(&marker, words).with_context(|| format!("{} cannot be written to", folder.display()))?;
     let file = config.join("settings.json");
     ca_settings::settings::keep(&file, schema::BACKUP_FOLDER.key, &text.into())?;
-    if let Some(n) = every {
-        ca_settings::settings::keep(&file, schema::BACKUP_EVERY_DAYS.key, &n.into())?;
+    // Without `--every` it is every 7 days, as the command's help says: not what an earlier `--every` left.
+    match every {
+        Some(n) => ca_settings::settings::keep(&file, schema::BACKUP_EVERY_DAYS.key, &n.into())?,
+        None => ca_settings::settings::forget(&file, schema::BACKUP_EVERY_DAYS.key)?,
     }
     let Some(w) = wanted(&settings_of(config)).filter(|w| w.folder == folder) else {
         bail!("backup.folder is set otherwise by a policy of this computer: the backup stays as it is.");
@@ -507,6 +509,16 @@ mod tests {
         turn_off(&h.config(), &h.data()).expect("off");
         assert_eq!(h.look(T + 100 * DAY), Looked::Off);
         assert_eq!(h.there().len(), 3, "those made stay");
+    }
+
+    #[test]
+    fn turned_on_again_without_its_days_it_is_every_seven() {
+        let h = Home::new();
+        h.on(2);
+        turn_off(&h.config(), &h.data()).expect("off");
+        let said = turn_on(&h.config(), &h.data(), &h.out(), None, T + DAY).expect("on");
+        assert!(said.contains("every 7 days"), "{said}");
+        assert_eq!(wanted(&settings_of(&h.config())).map(|w| w.every_days), Some(7));
     }
 
     #[test]
