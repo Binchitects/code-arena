@@ -570,7 +570,7 @@ export function createExtension(vs: typeof VS, ctx: VS.ExtensionContext, deps: D
   add(() => reg("codeArena.reviewChanges", () => reviews.start()));
   add(() => reg("codeArena.fixFinding", (index: unknown) => reviews.fix(index)));
   add(() => reg("codeArena.dismissFinding", (index: unknown) => reviews.dismiss(index)));
-  add(() => reg("codeArena.showChanges", () => actions.showAll(changes.list())));
+  add(() => reg("codeArena.showChanges", () => actions.showAll(changes.list(), changes.unlisted())));
   try {
     views = createViews(
       vs,

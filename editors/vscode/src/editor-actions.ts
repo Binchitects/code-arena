@@ -172,26 +172,27 @@ export class EditorActions {
     return null;
   }
 
-  /** The edits of the last answer in one editor: each file as it was before the answer, and as it is now. */
-  async showAll(changes: readonly Changed[]): Promise<void> {
+  /** The edits of the last answer in one editor: each file as it was before the answer, and as it is now. `unlisted`: how
+   * many files more it changed. */
+  async showAll(changes: readonly Changed[], unlisted = 0): Promise<void> {
     // Pressed twice, it is on its way already.
     if (this.showing) return;
     this.showing = true;
     try {
-      await this.showEach(changes);
+      await this.showEach(changes, unlisted);
     } finally {
       this.showing = false;
     }
   }
 
-  private async showEach(changes: readonly Changed[]): Promise<void> {
+  private async showEach(changes: readonly Changed[], unlisted: number): Promise<void> {
     const w = this.vs.window;
-    if (changes.length === 0) {
+    if (changes.length === 0 && unlisted === 0) {
       void w.showInformationMessage("The last answer edited no file. What a command changed is not listed.");
       return;
     }
     const rows: { file: string; left: VS.Uri; right: VS.Uri }[] = [];
-    let missing = Math.max(0, changes.length - MOST_FILES);
+    let missing = unlisted + Math.max(0, changes.length - MOST_FILES);
     // One at a time: the driver reads two at most, and the page may ask for one meanwhile.
     for (const c of changes.slice(0, MOST_FILES)) {
       const file = this.change(c.path)?.file ?? null;
@@ -200,7 +201,7 @@ export class EditorActions {
       if (file === null || right === null || before === null) missing++;
       else rows.push({ file, left: this.keep(c.call, file, before), right });
     }
-    if (missing > 0) void w.showInformationMessage(`${missing} ${missing === 1 ? "file" : "files"} of the last answer cannot be shown: outside the open folder, or the earlier text is no longer kept.`);
+    if (missing > 0) void w.showInformationMessage(`${missing} ${missing === 1 ? "file" : "files"} of the last answer cannot be shown: outside the open folder, only moved, too many, or the earlier text is not kept.`);
     if (rows.length === 0) return;
     const title = "Edits of the last answer (Code Arena)";
     try {

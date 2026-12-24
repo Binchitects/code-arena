@@ -123,6 +123,18 @@ test("the last answer's edits: each file with its first call; another session, a
   assert.equal(c.list().length, 0);
 });
 
+test("a change of several files gives each of them, and counts those whose text before is not to be had", () => {
+  const c = new TurnChanges();
+  const line = [["-", 1, 0, "a"]];
+  c.apply(L({ type: "tool_end", id: "1", name: "edit_file", ok: true, diff: { path: "car.ts", added: 1 } }));
+  const diffs = [{ path: "a.ts", lines: line }, { path: "auto.ts", from: "car.ts", lines: line }, { path: "new.ts", from: "old.ts", lines: line }, { path: ".env", named: true, lines: [["…", 0, 0, ""]] }, { path: "moved.ts", from: "was.ts", lines: [] }];
+  c.apply(L({ type: "tool_end", id: "2", name: "code_change", ok: true, diffs, more_files: 260 }));
+  assert.deepEqual(c.list(), [{ call: "2", path: "a.ts" }, { call: "2", path: "new.ts" }]);
+  assert.equal(c.unlisted(), 262, "260 more, the one named only, and the one edited before it moved");
+  c.apply(L({ type: "turn_start" }));
+  assert.deepEqual([c.list(), c.unlisted()], [[], 0]);
+});
+
 test("an answer said again to a page that loads meanwhile keeps the text before its first edits", () => {
   const c = new TurnChanges();
   const end = (id, path) => c.apply(L({ type: "tool_end", id, ok: true, diff: { path }, replay: id === "2" }));
