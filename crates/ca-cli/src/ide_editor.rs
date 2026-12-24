@@ -388,10 +388,8 @@ fn not_twice(
         let start: String = one_line(&p.message, MOST_MESSAGE).chars().take(40).collect();
         !start.is_empty() && words.contains(&start)
     };
-    let diagnostics = diagnostics.map(|d| Diagnostics {
-        file: d.file.clone(),
-        items: d.items.iter().filter(|p| !named(p)).cloned().collect(),
-    });
+    let diagnostics = diagnostics
+        .map(|d| Diagnostics { file: d.file.clone(), items: d.items.iter().filter(|p| !named(p)).cloned().collect() });
     (state, diagnostics)
 }
 

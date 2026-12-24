@@ -196,7 +196,7 @@ const cases = {
       assert.equal(said.match(/The result is no sum/g).length, 1, `the problem is said once:\n${said}`);
       assert.equal(said.match(/return a - b/g).length, 1, `the lines are said once:\n${said}`);
       mine.clear();
-      await until("the end of the answer", async () => !(await chat().then((c) => c.eval(`!![...${FRAME}.querySelectorAll("button")].find((b) => /^Stop/.test(b.getAttribute("aria-label") ?? b.title ?? ""))`))));
+      await until("the end of the answer", async () => (await chat()).eval(`/^Ask Code Arena/.test(${FRAME}.querySelector("textarea").placeholder)`));
     });
     await check("Explain asks about the selection, and says to change nothing", async () => {
       const ed = await show(file("src", "sum.js"));
@@ -208,6 +208,7 @@ const cases = {
       assert.match(said, /change no file/);
       assert.equal(said.match(/return a \+ b/g).length, 1, said);
       await until("answer", async () => ((await chatText()).match(/forty-two/g) ?? []).length >= 2);
+      assert.doesNotMatch(await screen(), /Queued: /, "it was asked on its own, not into the answer before");
     });
     await check("Review Changes puts its finding in the Problems list; Dismiss takes it out", async () => {
       fs.writeFileSync(file("src", "sum.js").fsPath, "export function sum(a, b) {\n  return a - b;\n}\n");
