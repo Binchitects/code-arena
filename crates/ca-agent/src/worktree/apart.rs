@@ -302,7 +302,9 @@ fn own_packages(root: &Path, modules: &Path) -> Vec<(PathBuf, PathBuf)> {
         match kind {
             Ok(k) if k.is_symlink() => look(path, name.into()),
             Ok(k) if k.is_dir() && name.to_string_lossy().starts_with('@') => {
-                for (inner, last, _) in named(&path).into_iter().filter(|(.., k)| k.as_ref().is_ok_and(|k| k.is_symlink())) {
+                for (inner, last, _) in
+                    named(&path).into_iter().filter(|(.., k)| k.as_ref().is_ok_and(|k| k.is_symlink()))
+                {
                     look(inner, Path::new(&name).join(last));
                 }
             }

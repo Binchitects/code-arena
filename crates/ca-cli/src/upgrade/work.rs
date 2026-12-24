@@ -256,7 +256,8 @@ async fn branch_for(root: &std::path::Path, head: &str, new: &str, done: &[Done]
     let same = ask(&["rev-parse", "HEAD"]).await? == head;
     let branch = ask(&["symbolic-ref", "-q", "--short", "HEAD"]).await?;
     let theirs = ask(&["ls-files", "-o", "--exclude-standard", "-z"]).await?;
-    let ours = git(root, &["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", head, new], None).await.ok()?;
+    let ours =
+        git(root, &["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", head, new], None).await.ok()?;
     let theirs: std::collections::BTreeSet<&str> = theirs.split('\0').filter(|n| !n.is_empty()).collect();
     if ours.split('\0').any(|n| theirs.contains(n)) {
         return None;

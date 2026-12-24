@@ -404,8 +404,14 @@ async fn a_file_named_in_a_line_of_code_is_not_sent_with_an_upgrade() {
     .await;
     let o = p.run(&["-p", "/upgrade alpha"]);
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
-    let sent: Vec<String> = p.gateway.received_requests().await.expect("recorded").iter()
-        .map(|r| String::from_utf8_lossy(&r.body).into_owned()).collect();
+    let sent: Vec<String> = p
+        .gateway
+        .received_requests()
+        .await
+        .expect("recorded")
+        .iter()
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
     assert!(sent.iter().any(|b| b.contains("see @notes.txt")), "the line is told");
     assert!(!sent.iter().any(|b| b.contains("the answer is 42")), "the file is not");
 }
@@ -468,7 +474,8 @@ async fn started_below_the_top_the_check_runs_at_the_top() {
     let p = Place::new(&[("Cargo.toml", &top), ("inner/Cargo.toml", &inner), ("inner/src/lib.rs", "")]).await;
     write(p.folder.path(), &[("src/lib.rs", RIGHT), ("tests/add.rs", TEST)]);
     let mut c = p.command();
-    let o = c.args(["test-strength", "--mode", "yolo", "-C"]).arg(p.folder.path().join("inner")).output().expect("runs");
+    let o =
+        c.args(["test-strength", "--mode", "yolo", "-C"]).arg(p.folder.path().join("inner")).output().expect("runs");
     assert!(o.status.code() == Some(0) && said(&o).contains("these fail: adds."), "{}", said(&o));
 }
 

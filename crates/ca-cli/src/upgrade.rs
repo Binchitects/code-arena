@@ -227,7 +227,9 @@ async fn facts(asked: &Asked, desk: &mut Desk<'_>, held: &Read) -> Result<(Strin
 /// one too, it is the project's own that is meant.
 fn due(all: Vec<Fact>, named: bool) -> Vec<Fact> {
     let direct = all.iter().any(|f| f.package.direct);
-    all.into_iter().filter(|f| if named { f.package.direct || !direct } else { f.is_due() && f.package.direct }).collect()
+    all.into_iter()
+        .filter(|f| if named { f.package.direct || !direct } else { f.is_due() && f.package.direct })
+        .collect()
 }
 
 pub async fn run(asked: Asked, desk: &mut Desk<'_>) -> Result<Ended, String> {
