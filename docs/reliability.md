@@ -232,7 +232,8 @@ What it does not do:
 
 `scripts/quality/ssh_drop.sh` checks this with a real ssh and sshd on one Linux machine: a connection cut during a
 command, one that is silent for 90 seconds, sshd's own process ended, and a window that closes. No connection between two
-computers was tried, no login service that ends a login's processes, and on a macOS host only a stand-in for ssh.
+computers was tried, and no login service that ends a login's processes. On a macOS host nothing of it was tried: the
+tests of a session that goes on run on Linux alone, and only small parts of it are tested on macOS.
 
 ## Not covered
 
