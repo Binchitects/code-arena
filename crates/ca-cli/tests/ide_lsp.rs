@@ -149,6 +149,12 @@ async fn a_persons_own_server_is_listed_started_relayed_and_stopped_with_the_tru
     say(page, json!({"type": "lsp_log", "server": "echo"})).await;
     let log = until(page, |v| v["type"] == "lsp_log").await;
     assert_eq!((log["server"].as_str(), log["running"].as_bool()), (Some("echo"), Some(false)), "{log}");
+
+    // Answered in the thread, it is said there, and every face hears it.
+    say(page, json!({"type": "send", "text": "/trust yes"})).await;
+    let said = until(page, |v| v["type"] == "notice" && v["text"].as_str().is_some_and(|t| t.contains("trust"))).await;
+    assert!(said["text"].as_str().is_some_and(|t| t.contains("is trusted.")), "{said}");
+    assert_eq!(until(page, |v| v["type"] == "trust").await["trusted"], true);
 }
 
 /// A language server of a shell's: it answers initialize, and each question about references with one place, twice.

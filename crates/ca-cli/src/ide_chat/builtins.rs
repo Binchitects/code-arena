@@ -212,9 +212,11 @@ pub fn route(line: &str) -> Route {
         "/pr" => Route::Post(crate::ide_pr::typed(rest)),
         "/best" | "/upgrade" | "/test-strength" => Route::Say(crate::aside::elsewhere(name).unwrap_or_default()),
         // As the window's own answer: every face is told, and what runs stops when it is taken back.
-        "/trust" if rest == "yes" => Route::Post(json!({"type": "trust_set", "trusted": true})),
-        "/trust" if rest == "parent" => Route::Post(json!({"type": "trust_set", "trusted": true, "parent": true})),
-        "/trust" if rest == "no" => Route::Post(json!({"type": "trust_set", "trusted": false})),
+        "/trust" if rest == "yes" => Route::Post(json!({"type": "trust_set", "typed": true, "trusted": true})),
+        "/trust" if rest == "parent" => {
+            Route::Post(json!({"type": "trust_set", "typed": true, "trusted": true, "parent": true}))
+        }
+        "/trust" if rest == "no" => Route::Post(json!({"type": "trust_set", "typed": true, "trusted": false})),
         // Off the driver's loop: a catalogue may take a while to fetch.
         "/plugin" => Route::Post(json!({"type": "plugin_line", "line": rest})),
         "/rate" => match super::rating::words(rest) {
@@ -685,7 +687,7 @@ mod tests {
         assert_eq!(route("/pr watch"), Route::Post(json!({"type": "pr_watch_start", "tries": 3})));
         assert_eq!(route("/pr yes"), Route::Post(json!({"type": "pr_answer", "yes": true})));
         assert_eq!(route("/trust"), Route::Text);
-        assert_eq!(route("/trust no"), Route::Post(json!({"type": "trust_set", "trusted": false})));
+        assert_eq!(route("/trust no"), Route::Post(json!({"type": "trust_set", "typed": true, "trusted": false})));
         assert_eq!(route("/review the parser"), Route::Review("the parser".into()));
         for name in ["/best 3 fix it", "/upgrade", "/test-strength --base main"] {
             assert!(matches!(route(name), Route::Say(s) if s.contains("code-arena chat")), "{name}");

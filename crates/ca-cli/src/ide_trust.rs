@@ -3,8 +3,9 @@
 //!
 //! - `trust` [T] is answered with `trust{folder, trusted, asked}`: the folder open now, whether its programs may
 //!   run, and whether the person has answered for it (or for a folder it is in) already, so a face asks only once.
-//! - `trust_set{trusted, parent?}` [T] keeps the answer for the folder (for the folder it is in, with `parent`) and
-//!   says `trust{folder, trusted, asked}` to every face. Taking trust back calls what the areas gave
+//! - `trust_set{trusted, parent?, typed?}` [T] keeps the answer for the folder (for the folder it is in, with
+//!   `parent`) and says `trust{folder, trusted, asked}` to every face, in the thread too when it was `typed` there
+//!   (`/trust`). Taking trust back calls what the areas gave
 //!   [`on_stop`], so the servers the folder's programs run stop. The IDE ending calls them too ([`stop_all`]).
 //!
 //! The other areas ask [`trusted`] before they run anything of the folder's, and refuse with `kind: "not_trusted"`
@@ -22,9 +23,12 @@ use serde_json::{Map, Value, json};
 
 use crate::ide_ext::{Area, Kept, Rule, Shared, kind, send};
 
-/// The file in the data folder the answers are kept in: `{"folders": {"/abs/path": true}}`; with `told`, the folders
-/// whose person was told once what trust would start there ([`tell_once`]).
+/// The file in the data folder the answers are kept in: `{"folders": {"/abs/path": true}}`.
 const FILE: &str = "trust.json";
+
+/// The folders whose person was told once what trust would start there ([`tell_once`]), in the same form. Apart from
+/// the answers: a chat that notes what it said must not write over an answer given elsewhere at that moment.
+const TOLD: &str = "trust-told.json";
 
 /// This area in the driver.
 pub struct Here;
@@ -42,6 +46,7 @@ impl Area for Here {
             "trust_set" => {
                 let on = m["trusted"].as_bool().unwrap_or(false);
                 let parent = m["parent"].as_bool().unwrap_or(false);
+                let typed = m["typed"].as_bool().unwrap_or(false);
                 let sh = sh.clone();
                 tokio::task::spawn_blocking(move || {
                     let was = trusted(&data, &root);
@@ -50,8 +55,11 @@ impl Area for Here {
                         stop_all(&sh, Why::Revoked);
                     }
                     let mut reply = message(&data, &root);
-                    if let Err(e) = kept {
+                    if let Err(e) = &kept {
                         reply["error"] = json!(format!("The folder's trust was not kept: {e}"));
+                    } else if typed {
+                        // Answered in the chat, it is said there as in a terminal's.
+                        crate::ide_ext::say(&sh.out, &answered(&data, &root, on));
                     }
                     send(&sh.out, reply);
                 });
@@ -110,39 +118,34 @@ pub fn stop_all(sh: &Shared, why: Why) {
 
 /// The answers kept, by folder; nothing when the file is not there or not read.
 fn read(data: &Path) -> Map<String, Value> {
-    part(data, "folders")
+    folders_in(data, FILE)
 }
 
-fn part(data: &Path, name: &str) -> Map<String, Value> {
-    std::fs::read_to_string(data.join(FILE))
+fn folders_in(data: &Path, file: &str) -> Map<String, Value> {
+    std::fs::read_to_string(data.join(file))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.get(name).and_then(Value::as_object).cloned())
+        .and_then(|v| v.get("folders").and_then(Value::as_object).cloned())
         .unwrap_or_default()
 }
 
-fn write(data: &Path, folders: &Map<String, Value>, told: &Map<String, Value>) -> std::io::Result<()> {
-    let mut whole = json!({"folders": folders});
-    if !told.is_empty() {
-        whole["told"] = json!(told);
-    }
+fn write(data: &Path, file: &str, folders: &Map<String, Value>) -> std::io::Result<()> {
     std::fs::create_dir_all(data)?;
-    let tmp = data.join(format!("{FILE}.{}", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_string_pretty(&whole)?)?;
-    std::fs::rename(tmp, data.join(FILE))
+    let tmp = data.join(format!("{file}.{}", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_string_pretty(&json!({"folders": folders}))?)?;
+    std::fs::rename(tmp, data.join(file))
 }
 
 /// Whether the person is to be told now what trust would start in this folder: once for each, and never where they
 /// have answered.
 pub fn tell_once(data: &Path, root: &Path) -> bool {
-    let folders = read(data);
-    let mut told = part(data, "told");
-    if decision(&folders, root).is_some() || told.contains_key(&root.display().to_string()) {
+    let mut told = folders_in(data, TOLD);
+    if decision(&read(data), root).is_some() || told.contains_key(&root.display().to_string()) {
         return false;
     }
     told.insert(root.display().to_string(), Value::Bool(true));
     // One that cannot be kept would be said at every start.
-    write(data, &folders, &told).is_ok()
+    write(data, TOLD, &told).is_ok()
 }
 
 /// What trust starts, in the words of the terminal.
@@ -267,7 +270,7 @@ pub(crate) fn set(data: &Path, root: &Path, on: bool, parent: bool) -> std::io::
     if at != root {
         folders.remove(&root.display().to_string());
     }
-    write(data, &folders, &part(data, "told"))
+    write(data, FILE, &folders)
 }
 
 #[cfg(test)]
@@ -352,6 +355,7 @@ mod tests {
         let root = Path::new("/work/repo");
         assert!(tell_once(d.path(), root));
         assert!(!tell_once(d.path(), root));
+        assert!(!d.path().join(FILE).exists(), "what was said is not written where the answers are");
         assert_eq!(message(d.path(), root)["asked"], false, "being told is no answer: the window asks still");
         set(d.path(), Path::new("/work/other"), false, false).expect("set");
         assert!(!tell_once(d.path(), root), "kept beside an answer");
