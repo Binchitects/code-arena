@@ -291,21 +291,46 @@ async fn a_fix_is_done_when_there_is_one_to_take_and_listed_otherwise() {
 #[test]
 fn pieces_are_put_in_by_utf_16_units_and_overlapping_ones_are_refused() {
     let t = "a😀b go\r\nx";
-    assert_eq!(replaced(t, &[piece(0, 5, 7, "run\nit")], Some("go")).as_deref(), Ok("a😀b run\r\nit\r\nx"));
-    assert_eq!(replaced(t, &[piece(1, 1, 1, "!"), piece(0, 0, 0, "<")], None).as_deref(), Ok("<a😀b go\r\nx!"));
+    assert_eq!(text_of(t, &[piece(0, 5, 7, "run\nit")], Some("go")).as_deref(), Ok("a😀b run\r\nit\r\nx"));
+    assert_eq!(text_of(t, &[piece(1, 1, 1, "!"), piece(0, 0, 0, "<")], None).as_deref(), Ok("<a😀b go\r\nx!"));
     assert!(replaced(t, &[piece(0, 2, 3, "")], None).is_err(), "between the halves of a character");
     assert!(replaced(t, &[piece(0, 0, 3, ""), piece(0, 1, 4, "")], None).expect_err("overlap").contains("overlap"));
     assert!(replaced(t, &[piece(9, 0, 0, "")], None).is_err());
     // Two alike put in at one place are two; one replacement said twice is one.
-    assert_eq!(replaced("x", &[piece(0, 0, 0, "("), piece(0, 0, 0, "(")], None).as_deref(), Ok("((x"));
-    assert_eq!(replaced("go", &[piece(0, 0, 2, "run"), piece(0, 0, 2, "run")], Some("go")).as_deref(), Ok("run"));
+    assert_eq!(text_of("x", &[piece(0, 0, 0, "("), piece(0, 0, 0, "(")], None).as_deref(), Ok("((x"));
+    assert_eq!(text_of("go", &[piece(0, 0, 2, "run"), piece(0, 0, 2, "run")], Some("go")).as_deref(), Ok("run"));
     // Off by one, as of a server that counts a mark at the file's start: the name is near, and is not cut.
     assert!(replaced("go fast", &[piece(0, 1, 3, "run")], Some("go")).expect_err("cut").contains("another version"));
     assert!(replaced("go fast", &[piece(0, 0, 1, "run")], Some("go")).is_err());
     // A field written short is given its name before it, and one written long loses it.
-    assert_eq!(replaced("C { go }", &[piece(0, 4, 4, "run: ")], Some("go")).as_deref(), Ok("C { run: go }"));
-    assert_eq!(replaced("C { run: go }", &[piece(0, 4, 9, "")], Some("go")).as_deref(), Ok("C { go }"));
+    assert_eq!(text_of("C { go }", &[piece(0, 4, 4, "run: ")], Some("go")).as_deref(), Ok("C { run: go }"));
+    assert_eq!(text_of("C { run: go }", &[piece(0, 4, 9, "")], Some("go")).as_deref(), Ok("C { go }"));
     assert_eq!(words_on("go(go, goat, ago) go", "go"), [0, 3, 18]);
     assert_eq!(words_on("égo go", "go"), [5]);
     assert!(is_name("naïve_2") && !is_name("2a") && !is_name("a b") && !is_name(""));
+}
+
+fn text_of(text: &str, pieces: &[Piece], word: Option<&str>) -> Result<String, String> {
+    replaced(text, pieces, word).map(|(text, _)| text)
+}
+
+#[tokio::test]
+async fn an_edit_by_line_number_follows_the_lines_through_a_change() {
+    let (_d, mut ctx, root) = project();
+    ctx.line_edits = true;
+    let read = crate::ReadFile.run(json!({"path": "car.py"}), &ctx).await;
+    let tag: String = read.text.rsplit("tag ").next().expect("a tag").chars().take(4).collect();
+    let mut change = renamed(&root);
+    change.files[0].1.push(piece(0, 0, 0, "import os\n\n"));
+    let fixes = vec![Fix { title: "Import os".into(), preferred: true, edits: Ok(change) }];
+    ctx.navigator = Some(Arc::new(Fake { edits: Ok(said(Edits::default())), fixes, wrote: Mutex::default() }));
+    let (_, o) = call(&CodeChange::default(), &ctx, json!({"action": "fix", "path": "car.py", "line": 1})).await;
+    assert!(!o.is_error, "{}", o.text);
+    // Line 4 of what was read is line 6 now, and nobody else changed the file.
+    let edit = |at: &str, first: &str| json!({"path": "car.py", "tag": tag, "edits": [{"at": at, "first": first, "new_string": "        return 1"}]});
+    let o = crate::LineEdit.run(edit("4", "return 'go'"), &ctx).await;
+    assert!(!o.is_error && !o.text.contains("someone else"), "{}", o.text);
+    assert!(text(&root, "car.py").ends_with("    def drive(self):\n        return 1\n"));
+    let o = crate::LineEdit.run(edit("3", "def go(self):"), &ctx).await;
+    assert!(o.is_error, "the renamed line is not the one that was read: {}", o.text);
 }

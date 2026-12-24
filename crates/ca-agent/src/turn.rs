@@ -2877,7 +2877,7 @@ impl Agent {
         ran: &[crate::keep_plan::Ran],
         wrote: &[PathBuf],
     ) -> (Vec<crate::sweep::Read>, bool) {
-        let changed = calls.iter().any(|c| crate::policy::runs_its_subject(&c.name)) || ran.iter().any(|r| r.wrote);
+        let changed = calls.iter().any(|c| crate::policy::runs_commands(&c.name)) || ran.iter().any(|r| r.wrote);
         let reads = calls
             .iter()
             .filter(|c| c.name == "read_file")

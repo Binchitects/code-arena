@@ -28,6 +28,9 @@ use crate::ide_ext::{Area, Rule, Shared, kind, send};
 /// The longest a list, and one test, may take.
 const LIST_LONGEST: Duration = Duration::from_secs(3 * 60);
 const RUN_LONGEST: Duration = Duration::from_secs(10 * 60);
+/// How long a program that is asked to stop may take.
+#[cfg(unix)]
+const STOP_LONGEST: Duration = Duration::from_secs(3);
 /// The most of an output that is read, and of a failure's words that is kept.
 const MOST_OUTPUT: u64 = 64 * 1024 * 1024;
 const MOST_MESSAGE: usize = 20_000;
@@ -382,6 +385,12 @@ async fn ran(place: &Place, args: &[OsString], longest: Duration, stop: &Notify)
         () = stop.notified() => failed(STOPPED.into()),
     };
     if ended.why.is_some() {
+        // Asked first: it stops the test's own processes, which are in a group of their own that only it knows.
+        #[cfg(unix)]
+        if let Some(group) = pid.and_then(|p| i32::try_from(p).ok()) {
+            let _ = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(group), nix::sys::signal::Signal::SIGTERM);
+            let _ = tokio::time::timeout(STOP_LONGEST, child.wait()).await;
+        }
         kill(pid);
     }
     ended

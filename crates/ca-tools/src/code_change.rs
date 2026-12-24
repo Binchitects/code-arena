@@ -23,7 +23,8 @@ use crate::code_index::parse::{Lang, lang_of};
 use crate::code_index::tools as index;
 use crate::code_index::walker;
 use crate::code_nav::{Said, count, declared, file_of, last, on_line, short};
-use crate::files::{held_open, io_words, write_held};
+use crate::files::{held_open, in_git_folder, io_words, write_held};
+use crate::stamps::{Read, Splice, splices};
 use crate::text::{self, Encoding, holds_secrets};
 use crate::{Context, Kind, Output, Tool, Touched, arg_bool, arg_str, arg_u64};
 
@@ -105,6 +106,8 @@ struct Planned {
     was: Vec<u8>,
     before: String,
     after: String,
+    /// How its lines moved, for edits by line number of what was read before.
+    moved: Vec<Splice>,
     enc: Encoding,
     pieces: usize,
 }
@@ -150,21 +153,6 @@ pub struct CodeChange {
 
 fn refused(why: impl std::fmt::Display) -> Output {
     Output::error(format!("{why} Nothing was changed."))
-}
-
-/// Whether a path is in a folder git keeps a repository in, whose settings and hooks name programs: as the file tools
-/// refuse it.
-fn in_git_folder(real: &Path) -> bool {
-    for a in real.ancestors() {
-        let bare = a.join("HEAD").is_file() && (a.join("objects").is_dir() || a.join("commondir").is_file());
-        if bare || a.file_name().is_some_and(|n| n.eq_ignore_ascii_case(".git")) {
-            return true;
-        }
-        if a.join(".git").exists() {
-            return false;
-        }
-    }
-    false
 }
 
 /// A path the change would write, as the workspace has it; or why it may not.
@@ -230,10 +218,11 @@ fn widened(text: &str, from: usize, to: usize) -> &str {
     &text[from..to]
 }
 
-/// A text with pieces of it replaced. `word`: what each replaced place must hold, the name being renamed; a place
+/// A text with pieces of it replaced, and how its lines moved. `word`: what each replaced place must hold, the name being renamed; a place
 /// without it means that the server has another text than the disk.
-fn replaced(text: &str, pieces: &[Piece], word: Option<&str>) -> Result<String, String> {
+fn replaced(text: &str, pieces: &[Piece], word: Option<&str>) -> Result<(String, Vec<Splice>), String> {
     let other = "the server has another version of it than the disk: ask again in a moment";
+    let crlf = text::uses_crlf(text);
     let mut all = Vec::new();
     for p in pieces {
         let (Some(from), Some(to)) = (at(text, p.start), at(text, p.end)) else { return Err(other.into()) };
@@ -246,7 +235,7 @@ fn replaced(text: &str, pieces: &[Piece], word: Option<&str>) -> Result<String, 
         if word.is_some_and(|w| !widened(text, from, to).contains(w) || cuts()) {
             return Err(other.into());
         }
-        all.push((from, to, p.new.as_str()));
+        all.push((from, to, if crlf { text::to_crlf(&p.new) } else { p.new.clone() }));
     }
     // Pieces put in at one place stay in their order.
     all.sort_by_key(|(from, to, _)| (*from, *to));
@@ -255,19 +244,15 @@ fn replaced(text: &str, pieces: &[Piece], word: Option<&str>) -> Result<String, 
     if all.windows(2).any(|w| w[0].1 > w[1].0) {
         return Err("the server's edits overlap".into());
     }
-    let crlf = text::uses_crlf(text);
     let (mut out, mut done) = (String::with_capacity(text.len()), 0);
-    for (from, to, new) in all {
-        out.push_str(&text[done..from]);
-        if crlf {
-            out.push_str(&text::to_crlf(new))
-        } else {
-            out.push_str(new)
-        }
-        done = to;
+    for (from, to, new) in &all {
+        out.push_str(&text[done..*from]);
+        out.push_str(new);
+        done = *to;
     }
     out.push_str(&text[done..]);
-    Ok(out)
+    let cuts: Vec<(usize, usize, &str)> = all.iter().map(|(from, to, new)| (*from, *to, new.as_str())).collect();
+    Ok((out, splices(text, &cuts)))
 }
 
 /// A server's edits checked and worked out, every one before the first is written. Reads files: off the loop.
@@ -295,12 +280,12 @@ fn worked_out(ctx: &Context, edits: Edits, word: Option<&str>) -> Result<Plan, S
     }
     for (real, (shown, pieces)) in files {
         let (was, before, enc) = read(&real, &shown)?;
-        let after = replaced(&before, &pieces, word).map_err(|why| format!("{shown}: {why}."))?;
+        let (after, moved) = replaced(&before, &pieces, word).map_err(|why| format!("{shown}: {why}."))?;
         if let Some(why) = crate::secrets::marker_refused(&after, &before) {
             return Err(format!("{shown}: {why}"));
         }
         if after != before {
-            plan.files.push(Planned { real, shown, was, before, after, enc, pieces: pieces.len() });
+            plan.files.push(Planned { real, shown, was, before, after, moved, enc, pieces: pieces.len() });
         }
     }
     if plan.files.is_empty() && plan.moves.is_empty() {
@@ -767,13 +752,17 @@ pub fn files_in(args: &Value, result: &str) -> Vec<String> {
 
 /// The change made, and what is told of it.
 async fn carry_out(ctx: &Context, plan: Plan) -> Output {
-    let whole: Vec<bool> = plan.files.iter().map(|f| ctx.reads.status(&f.real) == crate::stamps::Read::Whole).collect();
+    let known: Vec<Read> = plan.files.iter().map(|f| ctx.reads.status(&f.real)).collect();
     if let Err(why) = write(ctx, &plan).await {
         return Output::error(format!("Not done. {why}"));
     }
     let mut said: Vec<(PathBuf, Wrote)> = Vec::new();
-    for (f, whole) in plan.files.iter().zip(whole) {
-        ctx.reads.wrote(&f.real, whole);
+    for (f, known) in plan.files.iter().zip(known) {
+        ctx.reads.wrote(&f.real, known == Read::Whole);
+        // Lines the model read are followed through this change as through an edit. Of a file it never read none are.
+        if known != Read::No {
+            ctx.reads.edited(&f.real, &f.before, &f.after, &f.moved);
+        }
         said.push((f.real.clone(), Wrote::Changed));
     }
     for (from, to) in &plan.moves {

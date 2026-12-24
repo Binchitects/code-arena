@@ -52,6 +52,9 @@ impl Tool for Shy {
     fn subject(&self, args: &serde_json::Value) -> String {
         self.0.subject(args)
     }
+    fn placed(&self, args: serde_json::Value, ctx: &Context) -> Result<serde_json::Value, String> {
+        self.0.placed(args, ctx)
+    }
     async fn run(&self, args: serde_json::Value, ctx: &Context) -> Output {
         if let Some(path) = args["path"].as_str()
             && kept_back(ctx, path)

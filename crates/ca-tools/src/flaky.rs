@@ -322,6 +322,8 @@ pub fn known_flaky(data: &Path, root: &Path, names: &[String]) -> Vec<(String, F
     kept(data, root).tests.into_iter().filter(|(id, _)| of(id)).collect()
 }
 
+pub const NAME: &str = "flaky_test";
+
 /// The `flaky_test` tool: one call that makes every run.
 pub struct FlakyTest {
     /// Where what is found is kept; `None` keeps nothing.
@@ -332,7 +334,7 @@ pub struct FlakyTest {
 impl Tool for FlakyTest {
     fn def(&self) -> ToolDef {
         ToolDef {
-            name: "flaky_test".into(),
+            name: NAME.into(),
             description: "Runs one test many times to tell whether it is flaky: how often it failed, each distinct message, and whether it passes alone.".into(),
             parameters: json!({"type": "object", "properties": {
                 "test": {"type": "string", "description": "FILE::NAME, its name, or a test command."},

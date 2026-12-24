@@ -289,6 +289,16 @@ pub fn stop_signals() -> std::io::Result<tokio::sync::mpsc::UnboundedReceiver<i3
     Ok(rx)
 }
 
+/// A command of this program's own that runs the project's, until it ends or this process is asked to stop: what it
+/// started, each in a process group of its own that a terminal's Ctrl+C does not reach, is then stopped with it.
+pub async fn until_stopped(work: impl Future<Output = anyhow::Result<i32>>) -> anyhow::Result<i32> {
+    let mut signals = stop_signals()?;
+    tokio::select! {
+        done = work => done,
+        Some(sig) = signals.recv() => Ok(128 + sig),
+    }
+}
+
 /// One run, and a notice of how it ended when it took long enough (`push`): sent after its result is out, and waited
 /// for a few seconds at most.
 pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {

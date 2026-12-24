@@ -996,9 +996,15 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         }
         Some(Command::Notify(c)) => push::command::command(&app, c).await,
         Some(Command::Index { rebuild }) => index_cli::index(&app, cli_common.cwd.as_deref(), rebuild),
-        Some(Command::Tests(args)) => tests_cli::command(&app, cli_common.cwd.as_deref(), args).await,
-        Some(Command::Coverage(args)) => coverage_cli::command(&app, cli_common.cwd.as_deref(), args).await,
-        Some(Command::Flaky(args)) => flaky_cli::command(&app, cli_common.cwd.as_deref(), args).await,
+        Some(Command::Tests(args)) => {
+            run::until_stopped(tests_cli::command(&app, cli_common.cwd.as_deref(), args)).await
+        }
+        Some(Command::Coverage(args)) => {
+            run::until_stopped(coverage_cli::command(&app, cli_common.cwd.as_deref(), args)).await
+        }
+        Some(Command::Flaky(args)) => {
+            run::until_stopped(flaky_cli::command(&app, cli_common.cwd.as_deref(), args)).await
+        }
         Some(Command::Search { words, limit }) => {
             index_cli::search(&app, cli_common.cwd.as_deref(), &words.join(" "), limit)
         }
@@ -1009,7 +1015,14 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             changelog_cli::command(cli_common.cwd.as_deref(), &since, write, json).await
         }
         Some(Command::Profile { compare, runs, command }) => {
-            profile_cli::command(&app.paths.data, cli_common.cwd.as_deref(), &compare, runs, &command).await
+            run::until_stopped(profile_cli::command(
+                &app.paths.data,
+                cli_common.cwd.as_deref(),
+                &compare,
+                runs,
+                &command,
+            ))
+            .await
         }
         Some(Command::Import { sub: Some(ImportSub::Legacy { from: path, dry_run }), .. }) => {
             let store = session::open_store(&app)?;

@@ -138,6 +138,11 @@ pub(crate) fn runs_its_subject(tool: &str) -> bool {
     matches!(tool, "run_shell" | ca_tools::profile::NAME)
 }
 
+/// Whether a tool runs a command of the project's, which may change files that no result names.
+pub(crate) fn runs_commands(tool: &str) -> bool {
+    runs_its_subject(tool) || matches!(tool, crate::debugger::NAME | ca_tools::flaky::NAME)
+}
+
 impl Rule {
     pub fn parse(text: &str) -> Option<Self> {
         let t = text.trim();
@@ -1562,7 +1567,10 @@ impl Policy {
 
     /// Laya's reading of a command; none for other tools, or with no Laya.
     pub async fn risk(&self, tool: &str, subject: &str) -> Option<Risk> {
-        let laya = self.laya.as_ref().filter(|_| matches!(tool, "run_shell" | ca_tools::profile::NAME))?;
+        let laya = self
+            .laya
+            .as_ref()
+            .filter(|_| matches!(tool, "run_shell" | ca_tools::profile::NAME | crate::debugger::NAME))?;
         laya.0.check(waits(subject).2).await
     }
 
@@ -1637,7 +1645,7 @@ impl Policy {
         // refuses it there.
         let refuses = |r: &&Rule| {
             r.matches(tool, subject, &reach)
-                || (matches!(tool, crate::debugger::NAME | "flaky_test") && r.matches("run_shell", subject, &reach))
+                || (runs_commands(tool) && !runs_its_subject(tool) && r.matches("run_shell", subject, &reach))
         };
         if let Some((rules, why)) = self.not_now.as_deref()
             && rules.iter().any(|r| refuses(&r))

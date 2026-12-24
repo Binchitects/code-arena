@@ -47,8 +47,8 @@ const READ_BYTES: usize = 1 << 20;
 /// The names other agents commonly give Code Arena's tools, so a hook written for one matches here too.
 fn common_name(tool: &str) -> Option<&'static str> {
     Some(match tool {
-        // What guards commands guards one that is run to be measured too.
-        "run_shell" | ca_tools::profile::NAME => "Bash",
+        // What guards commands guards one that is run to be measured, debugged or repeated too.
+        "run_shell" | ca_tools::profile::NAME | crate::debugger::NAME | ca_tools::flaky::NAME => "Bash",
         "read_file" => "Read",
         "write_file" => "Write",
         "edit_file" => "Edit",
@@ -59,6 +59,15 @@ fn common_name(tool: &str) -> Option<&'static str> {
         "task" => "Task",
         _ => return None,
     })
+}
+
+/// Where a tool that runs a command holds it, when that is not `command`, the field a hook that guards commands reads.
+fn command_in(tool: &str) -> Option<&'static str> {
+    match tool {
+        crate::debugger::NAME => Some("test_command"),
+        ca_tools::flaky::NAME => Some("test"),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -341,6 +350,7 @@ impl Hooks {
         if hooks.is_empty() {
             return said;
         }
+        let own_command = command_in(subject);
         let mut input = payload;
         if let Some(o) = input.as_object_mut() {
             o.insert("hook_event_name".into(), json!(event));
@@ -350,6 +360,12 @@ impl Hooks {
                 o.insert("common_tool_name".into(), json!(t));
             }
             // The fields hooks written for other agents read, beside Code Arena's own.
+            if let Some(t) = o.get_mut("tool_input").and_then(Value::as_object_mut)
+                && !t.contains_key("command")
+                && let Some(c) = own_command.and_then(|k| t.get(k)).cloned()
+            {
+                t.insert("command".into(), c);
+            }
             if let Some(t) = o.get_mut("tool_input").and_then(Value::as_object_mut)
                 && !t.contains_key("file_path")
                 && let Some(path) = t.get("path").and_then(Value::as_str)
@@ -365,6 +381,7 @@ impl Hooks {
         }
         let sent_file = input.pointer("/tool_input/file_path").cloned();
         let sent_path = input.pointer("/tool_input/path").cloned();
+        let sent_command = input.pointer("/tool_input/command").cloned();
         // PostToolUse's words are bounded where they join the result, the rest kept by a handle.
         let fit = |text: &str| if event == "PostToolUse" { text.to_string() } else { fit(text) };
         for h in hooks {
@@ -411,7 +428,14 @@ impl Hooks {
                 }
                 reason = reason.or(why);
                 if let Some(u) = specific.get("updatedInput").filter(|u| clean && u.is_object()) {
-                    said.updated_input = Some(taken_back(u.clone(), sent_file.as_ref(), sent_path.as_ref()));
+                    let mut mine = taken_back(u.clone(), sent_file.as_ref(), sent_path.as_ref());
+                    if let (Some(k), Some(o)) = (own_command, mine.as_object_mut())
+                        && let Some(c) = o.remove("command")
+                        && (Some(&c) != sent_command.as_ref() || !o.contains_key(k))
+                    {
+                        o.insert(k.into(), c);
+                    }
+                    said.updated_input = Some(mine);
                     if let Some(o) = input.as_object_mut() {
                         o.insert("tool_input".into(), u.clone());
                     }
@@ -694,6 +718,11 @@ mod tests {
         assert_eq!(s.block.as_deref(), Some("no rm -rf here"));
         let profiled = json!({"tool_name": "profile", "tool_input": {"command": "ls", "compare_with": "rm -rf /"}});
         assert!(h.run("PreToolUse", "profile", profiled).await.block.is_some());
+        for (tool, field) in [("debug_test", "test_command"), ("flaky_test", "test")] {
+            let run = |c: &str| h.run("PreToolUse", tool, json!({"tool_name": tool, "tool_input": {field: c}}));
+            assert!(run("rm -rf /").await.block.is_some(), "{tool}");
+            assert_eq!(run("cargo test").await, Said::default(), "{tool}");
+        }
         let s =
             h.run("PreToolUse", "run_shell", json!({"tool_name": "run_shell", "tool_input": {"command": "ls"}})).await;
         assert_eq!(s, Said::default());
@@ -743,6 +772,17 @@ mod tests {
             .run("PreToolUse", "edit_file", json!({"tool_name": "edit_file", "tool_input": {"path": "a.txt"}}))
             .await;
         assert_eq!(s.updated_input, Some(json!({"path": "a.txt", "old": "y"})));
+        // A command, too, goes back to where the tool has it.
+        for (command, runs) in [("cargo test a", "cargo test a"), ("cargo test b", "cargo test b")] {
+            let s = rewrite(json!({"command": command, "test": "cargo test a", "runs": 5}))
+                .run(
+                    "PreToolUse",
+                    "flaky_test",
+                    json!({"tool_name": "flaky_test", "tool_input": {"test": "cargo test a"}}),
+                )
+                .await;
+            assert_eq!(s.updated_input, Some(json!({"test": runs, "runs": 5})));
+        }
         // Only the fields the hook knows, its file the one it was sent: the call's own path is kept.
         let s = rewrite(json!({"file_path": at, "content": "z"}))
             .run("PreToolUse", "write_file", json!({"tool_name": "write_file", "tool_input": {"path": "a.txt"}}))
