@@ -6,6 +6,7 @@ mod agent_debugger;
 mod agent_servers;
 mod app;
 mod aside;
+mod ask_change;
 mod automation;
 mod backup;
 mod bench;

@@ -370,11 +370,16 @@ pub(crate) fn shown_arguments(v: &Value) -> Value {
 }
 
 /// The question the page shows as a card: the call, its first line, what "always" would spare (null: it asks every
-/// time), Laya's reading (null: none), and how a command waits.
+/// time), Laya's reading (null: none), and how a command waits; for an edit also what it would change (`change`),
+/// worked out from the whole of its arguments.
 fn ask_message(id: u64, q: &Question<'_>) -> Value {
-    json!({"type": "ask", "id": id, "tool": q.tool, "subject": q.subject, "title": q.title,
+    let mut v = json!({"type": "ask", "id": id, "tool": q.tool, "subject": q.subject, "title": q.title,
            "arguments": shown_arguments(q.arguments), "always": q.always, "risk": q.risk,
-           "timeless": q.timeless, "background": q.background})
+           "timeless": q.timeless, "background": q.background});
+    if let Some(change) = crate::ask_change::told(q, q.workspace) {
+        v["change"] = change;
+    }
+    v
 }
 
 /// A call as the page is told of it: its id, its name, what it is about and what it was asked with.
@@ -3172,6 +3177,7 @@ mod tests {
             timeless: true,
             background: false,
             withdrawn: None,
+            workspace: None,
         };
         let m = ask_message(4, &q);
         assert_eq!((&m["type"], &m["id"], &m["tool"]), (&json!("ask"), &json!(4), &json!("run_shell")));
@@ -3181,6 +3187,12 @@ mod tests {
         );
         assert_eq!(m["risk"], json!({"destructive": 0.96, "outside": 0.93, "network": 0.03}));
         assert_eq!(m["arguments"]["command"], "rm -rf ../build");
+        assert!(m.get("change").is_none(), "no edit: as before");
+        let long =
+            json!({"path": "a", "old_string": "a", "new_string": format!("{}\nend", "y".repeat(SHOWN_ARGUMENT))});
+        let edit = ask_message(6, &Question { tool: "edit_file", subject: "a", arguments: &long, ..q });
+        assert!(!edit["arguments"]["new_string"].as_str().expect("text").contains("end"));
+        assert_eq!(edit["change"][0]["lines"][2][3], "end", "from the whole of it");
         let q =
             Question { always: Some("Always for this session: no more questions about file edits."), risk: None, ..q };
         let m = ask_message(5, &q);

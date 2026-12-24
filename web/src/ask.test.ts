@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { askOf, asks, choices, leavesRow, mark, more, plain, riskLine, said, shownArguments, waits } from "./ask.ts";
+import { askOf, asks, choices, leavesRow, mark, more, moreLines, plain, riskLine, said, shownArguments, waits } from "./ask.ts";
 
 test("a risky command says Laya's reading and offers no Always", () => {
   const a = askOf({
@@ -91,4 +91,35 @@ test("Always for this session is offered only where the session says what it wou
   const offered = (always: unknown) => choices(askOf({ tool: "run_shell", subject: "ls", always })).map((c) => c[1]);
   assert.deepEqual(offered("Always for this session: no more questions about ls."), ["yes", "always", "no"]);
   assert.deepEqual(offered(null), ["yes", "no"]);
+});
+
+test("an edit with its change shows lines and none of the arguments they are made of", () => {
+  const args = {
+    path: "a.rs",
+    tag: "k7fd",
+    edits: [{ at: "4-5", first: "one", old_string: "one\ntwo\n", new_string: "one\n2\n" }],
+    replace_all: true,
+  };
+  const change = [
+    { at: "4-5", path: "a.rs", created: false, more: 0, lines: [[" ", 4, 4, "one"], ["-", 5, 0, "two"], ["+", 0, 5, "2"], [" ", 9, 9, "x"]] },
+    { note: "Put after what the file has:", created: false, everywhere: true, more: 3, lines: [["+", 0, 0, "x"]] },
+    { created: true, more: 0, lines: [] },
+  ];
+  const a = askOf({ type: "ask", tool: "edit_file", subject: "a.rs", arguments: args, change });
+  assert.deepEqual(more(a), { replace_all: true });
+  assert.deepEqual(a.change![0].heads, ["line 4-5"]);
+  assert.deepEqual(a.change![0].lines.map((l) => l.op).join(""), " -+… ", "the jump in the numbers is shown");
+  assert.deepEqual([a.change![0].numbered, a.change![1].numbered, a.change![1].more], [true, false, 3]);
+  assert.deepEqual(a.change![1].heads, ["In every place that has this text:", "Put after what the file has:"]);
+  assert.deepEqual(a.change![2].heads, ["New file:", "No line changes."]);
+  assert.deepEqual([moreLines(1), moreLines(2)], ["… 1 more changed line", "… 2 more changed lines"]);
+});
+
+test("without a change that can be read the arguments are shown as before", () => {
+  const args = { path: "a.rs", edits: [{ old_string: "a", new_string: "b" }] };
+  for (const change of [undefined, null, [], "x", [{}], [{ lines: ["x"] }], [{ lines: [] }, null]]) {
+    const a = askOf({ type: "ask", tool: "edit_file", subject: "a.rs", arguments: args, change });
+    assert.equal(a.change, undefined);
+    assert.deepEqual(more(a), { edits: args.edits });
+  }
 });

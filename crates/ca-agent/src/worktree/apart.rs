@@ -78,6 +78,7 @@ pub async fn may_run(crew: &Crew, command: &str) -> Result<(), String> {
         timeless: false,
         background: false,
         withdrawn: None,
+        workspace: None,
     };
     match crew.approver.ask(&q).await {
         // The mode may have changed while the question waited.

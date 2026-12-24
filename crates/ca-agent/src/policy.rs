@@ -1256,6 +1256,9 @@ pub struct Question<'a> {
     /// its asking is dropped: an approver closes its card with it. Unset when its asking is dropped another way (the
     /// turn stopped).
     pub withdrawn: Option<&'a std::sync::OnceLock<String>>,
+    /// The folder the call works in, where a path of its arguments is looked up (a sub-agent may have a worktree of
+    /// its own); `None` where the call is about no file.
+    pub workspace: Option<&'a ca_workspace::Workspace>,
 }
 
 #[async_trait::async_trait]

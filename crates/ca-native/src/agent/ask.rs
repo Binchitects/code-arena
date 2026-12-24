@@ -16,7 +16,7 @@ use super::calls::State;
 use super::control;
 use crate::colors::Colors;
 use crate::icons::icon;
-use crate::model::{Item, Kind, Tool};
+use crate::model::{EditDiff, Item, Kind, Tool};
 use crate::state::{Send, Ui};
 use crate::widgets::{MONO_FONT, bold, button, look};
 
@@ -54,6 +54,35 @@ impl Risk {
     }
 }
 
+/// One change of an edit that is asked about, as the driver worked it out (`change`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Change {
+    /// What is said over its lines: the place where it is named by line, whether it is a new file or every place with
+    /// that text, and what the new text is where it was not compared with the file.
+    pub heads: Vec<String>,
+    pub diff: EditDiff,
+}
+
+impl Change {
+    /// The changes of a question; none when one of them cannot be read (its arguments are shown then).
+    fn all(v: &Value) -> Vec<Change> {
+        let one = |v: &Value| {
+            let diff = EditDiff::from_json(v).filter(|_| v["lines"].is_array())?;
+            let at = v["at"].as_str().map(|at| format!("line {at}"));
+            let made = diff.created.then(|| "New file:".to_string());
+            let everywhere = (v["everywhere"] == true).then(|| "In every place that has this text:".to_string());
+            let note = v["note"].as_str().map(str::to_string);
+            let same = (diff.lines.is_empty() && diff.more == 0).then(|| "No line changes.".to_string());
+            Some(Change { heads: [at, made, everywhere, note, same].into_iter().flatten().collect(), diff })
+        };
+        v.as_array().and_then(|l| l.iter().map(one).collect::<Option<Vec<_>>>()).unwrap_or_default()
+    }
+}
+
+/// The arguments of an edit that its changes show in their stead.
+const IN_CHANGE: &[&str] =
+    &["edits", "old_string", "new_string", "content", "tag", "read_tag", "first", "at", "numbered"];
+
 /// A question as the driver put it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Asked {
@@ -68,6 +97,8 @@ pub struct Asked {
     pub background: bool,
     /// What the call was asked with (null: not said).
     pub arguments: Value,
+    /// What an edit would change (none: no edit, or a driver that does not say it).
+    pub change: Vec<Change>,
     /// The call in the thread that waits on this question: its step's calls and its place there (`waiting_call`;
     /// none: a sub-agent's, which the thread does not show as waiting).
     pub call: Option<(RwSignal<Vec<Tool>>, usize)>,
@@ -87,13 +118,14 @@ impl Asked {
             timeless: m["timeless"] == true,
             background: m["background"] == true,
             arguments: m["arguments"].clone(),
+            change: Change::all(&m["change"]),
             call: None,
             tool,
         }
     }
 
     /// What the call was asked with that the question does not say already (its subject, how a command waits): an
-    /// edit's text, a command's other options. Null when there is none.
+    /// edit's text where its changes are not shown, a command's other options. Null when there is none.
     pub fn more(&self) -> Value {
         match self.arguments.as_object() {
             Some(o) => {
@@ -102,6 +134,7 @@ impl Asked {
                     .filter(|(k, v)| {
                         v.as_str() != Some(self.subject.as_str())
                             && !matches!(k.as_str(), "no_time_limit" | "background")
+                            && (self.change.is_empty() || !IN_CHANGE.contains(&k.as_str()))
                     })
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect();
@@ -204,7 +237,7 @@ pub(super) fn card(ui: Ui, send: Send, id: u64, asked: Asked, answer: RwSignal<O
         move || answered.get(),
         move |done| {
             if done {
-                line(ui, asked.clone(), answer).into_any()
+                line(ui, send.clone(), asked.clone(), answer).into_any()
             } else {
                 whole(ui, send.clone(), id, asked.clone()).into_any()
             }
@@ -214,7 +247,7 @@ pub(super) fn card(ui: Ui, send: Send, id: u64, asked: Asked, answer: RwSignal<O
 }
 
 /// What the question asks about: its title, the subject, how a command waits and Laya's reading of it.
-fn about(ui: Ui, asked: &Asked) -> Vec<AnyView> {
+fn about(ui: Ui, send: &Send, asked: &Asked) -> Vec<AnyView> {
     let t = ui.colors;
     let Asked { title, subject, risk, .. } = asked.clone();
     let more = asked.more();
@@ -248,17 +281,43 @@ fn about(ui: Ui, asked: &Asked) -> Vec<AnyView> {
         .style(move |s| s.gap(6.0).items_center().color(t.get().desc).apply_if(laya.is_none(), |s| s.hide()))
         .into_any(),
         super::tools::arguments(ui, &asked.tool, &more),
+        changes(ui, send, &asked.change),
     ]
+}
+
+/// What an edit would change: each change's lines, red out and green in, under what is said of it.
+fn changes(ui: Ui, send: &Send, all: &[Change]) -> AnyView {
+    let t = ui.colors;
+    let mut parts: Vec<AnyView> = Vec::new();
+    for change in all {
+        for head in change.heads.clone() {
+            parts.push(
+                label(move || head.clone())
+                    .style(move |s| {
+                        s.font_size(look::TEXT_SM).color(t.get().desc).text_overflow(TextOverflow::Wrap).min_width(0.0)
+                    })
+                    .into_any(),
+            );
+        }
+        if !change.diff.lines.is_empty() || change.diff.more > 0 {
+            parts.push(super::diffs::lines(ui, send.clone(), &change.diff, true).into_any());
+        }
+    }
+    let none = parts.is_empty();
+    v_stack_from_iter(parts)
+        .style(move |s| s.gap(6.0).width_full().min_width(0.0).apply_if(none, |s| s.hide()))
+        .into_any()
 }
 
 /// The question that waits.
 fn whole(ui: Ui, send: Send, id: u64, asked: Asked) -> impl IntoView {
     let t = ui.colors;
+    let send_about = send.clone();
     let reply = move |a: &'static str| {
         let send = send.clone();
         move || send(json!({"type": "answer", "id": id, "answer": a}))
     };
-    let mut parts = about(ui, &asked);
+    let mut parts = about(ui, &send_about, &asked);
     let offers_always = asked.always.is_some();
     let always_text = asked.always.unwrap_or_default();
     parts.push(
@@ -293,7 +352,7 @@ pub(super) fn framed(s: Style, c: &Colors) -> Style {
 }
 
 /// The question answered.
-fn line(ui: Ui, asked: Asked, answer: RwSignal<Option<String>>) -> impl IntoView {
+fn line(ui: Ui, send: Send, asked: Asked, answer: RwSignal<Option<String>>) -> impl IntoView {
     let t = ui.colors;
     let open = create_rw_signal(false);
     let now = move || answer.get().unwrap_or_default();
@@ -315,7 +374,7 @@ fn line(ui: Ui, asked: Asked, answer: RwSignal<Option<String>>) -> impl IntoView
                 return empty().into_any();
             }
             // A standing grant says what it spares, as it was offered.
-            let mut parts = about(ui, &asked);
+            let mut parts = about(ui, &send, &asked);
             if let Some(always) = asked.always.clone().filter(|_| now() == "always") {
                 parts.push(label(move || always.clone()).style(move |s| spares(s, &t.get())).into_any());
             }
@@ -374,6 +433,34 @@ mod tests {
         let r = a.risk.expect("a reading");
         assert_eq!(r.line(), "Laya: destructive 96%, outside the workspace 93%, network 3%");
         assert!(r.asks());
+    }
+
+    #[test]
+    fn an_edit_shows_its_changes_as_rows_and_none_of_the_arguments_they_are_made_of() {
+        let mut m = json!({"type": "ask", "id": 5, "tool": "edit_file", "subject": "a.rs",
+            "arguments": {"path": "a.rs", "tag": "k7fd", "replace_all": true,
+                          "edits": [{"at": "4-5", "first": "one", "old_string": "one\ntwo\n", "new_string": "2\n"}]},
+            "change": [{"at": "4-5", "path": "a.rs", "added": 1, "removed": 2, "created": false, "more": 0,
+                        "lines": [["-", 4, 0, "one"], ["-", 5, 0, "two"], ["…", 0, 0, ""], ["+", 0, 4, "2"]]},
+                       {"path": "a.rs", "created": true, "everywhere": true, "note": "Not compared.", "lines": [], "more": 0}]});
+        let a = Asked::of(&m);
+        assert_eq!(a.more(), json!({"replace_all": true}));
+        assert_eq!(a.change[0].heads, ["line 4-5"]);
+        let rows = super::super::diffs::rows(&a.change[0].diff);
+        assert_eq!((rows.len(), &rows[2]), (4, &super::super::diffs::Row::Gap));
+        let heads = ["New file:", "In every place that has this text:", "Not compared.", "No line changes."];
+        assert_eq!(a.change[1].heads, heads);
+        // Drawn in the card that waits, and in the answered row opened again.
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        assert_eq!(about(ui, &send, &a).len(), 6);
+        // An older driver, or a change that cannot be read: the arguments as before.
+        for change in [Value::Null, json!([]), json!([{"lines": []}, 3]), json!("x")] {
+            m["change"] = change;
+            let a = Asked::of(&m);
+            assert!(a.change.is_empty());
+            assert!(a.more()["edits"].is_array() && a.more()["tag"] == "k7fd");
+        }
     }
 
     #[test]

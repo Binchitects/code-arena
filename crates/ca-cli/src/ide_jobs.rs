@@ -674,6 +674,7 @@ mod tests {
             timeless: false,
             background: false,
             withdrawn: None,
+            workspace: None,
         };
         assert_eq!(shown_question(&q), "Run this command? rm -rf build");
         q.risk = Some(ca_agent::Risk { destructive: 0.9, outside: 0.0, network: 0.1 });

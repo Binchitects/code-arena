@@ -517,6 +517,60 @@ button.link {
   max-height: 240px;
 }
 
+/* What an edit would change: a line each, its numbers, its sign and its text, which goes on under itself. */
+.diff-lines {
+  font: 12px/18px var(--mono);
+  background: var(--code);
+  border-radius: var(--r-sm, 4px);
+  padding: 4px 0;
+  max-height: 420px;
+  overflow: auto;
+}
+
+.diff-line {
+  display: flex;
+  min-width: 0;
+}
+
+.diff-line.out {
+  background: color-mix(in srgb, var(--danger) 20%, transparent);
+}
+
+.diff-line.in {
+  background: color-mix(in srgb, var(--ok) 20%, transparent);
+}
+
+.diff-line .n {
+  flex: none;
+  width: 4ch;
+  padding-right: 1ch;
+  text-align: right;
+  color: var(--muted);
+  user-select: none;
+}
+
+.diff-line .op {
+  flex: none;
+  width: 2ch;
+  text-align: center;
+  user-select: none;
+}
+
+.diff-line .text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-line.gap,
+.diff-more {
+  color: var(--muted);
+}
+
+.diff-more {
+  padding: 4px 8px;
+}
+
 .ask-arg {
   display: flex;
   gap: 8px;
