@@ -18,10 +18,16 @@
 //!   another version, ssh missing here; trying again by itself would only sign in again). A Code Arena there of
 //!   this version that speaks another protocol (another build of it) is passed over by the next probe, which offers
 //!   this computer's build (`install`) to take its place, until another is put at its path (by hand: the probe's
-//!   mark of it, its `cksum`, is another), which is taken as it is. A link that drops ends the host's session; the next resumes it (`--resume`, the session the last `state` named, in the mode, model and
-//!   thinking the window last showed), the terminals of the one before ended (`term_exit`), and the window is told
-//!   `behind` (it asks for the state, its terminals, and starts its language servers again; it tells the new
-//!   driver what to watch, and has its open files and folders looked at again).
+//!   mark of it, its `cksum`, is another), which is taken as it is. The link after one that dropped
+//!   resumes its session (`--resume`, the session the last `state` named, in the mode, model and thinking the window
+//!   last showed), and the window is told `behind` (it asks for the state, its terminals, and starts its
+//!   language servers again; it tells the driver what to watch, and has its open files and folders looked at again).
+//! - A host whose driver says `holds` lets the session go on without its link (`remote_hold`), and the next link takes
+//!   it up as it is. At the drop nothing is said of its terminals and of the `send`s not known to be read: the next
+//!   link's `remote_session` decides ([`settled`]), and `remote_link` says meanwhile for how long the work goes on
+//!   there (`keeps_min`). A Stop pressed while the link is down goes with the next one, or is brought to the host once
+//!   the window has gone (`stops`; `remote_stop` is Exit's, the session's end with it). With any other host the session
+//!   ended with its link: its terminals are said ended (`term_exit`), and what follows of the `send`s holds at the drop.
 //! - While the link is down, a `save` is answered `saved{error}`, and a `send` `refused{of: "send", key}` (its words go
 //!   back into the box); the Explorer's (`create`, `rename`, `delete`, `copy`, `restore_deleted`) and Source Control's
 //!   acts are answered in their own replies' shape with an `error` (`git_committed` for a commit, `git_failed` for
@@ -32,9 +38,9 @@
 //!   again for what the window shows, a search still unanswered too). A `save` written to a link that drops before the
 //!   host answered it is answered `saved{error}` at the drop, unless it was written before the host said `behind`
 //!   (which lets go of those: their answers may be among what it did not say).
-//! - A link may drop unheard: what is written to it then is lost until that is noticed, 15 s at most, 60 s while a turn runs (the host's
-//!   driver says `alive` every 5 s, and a link the host says nothing on for that long is taken as dropped, whether ssh
-//!   noticed or not: it does not when it shares a connection the person's own ssh made, `ControlMaster`). So a
+//! - A link may drop unheard: what is written to it then is lost until that is noticed, 15 s at most, 60 s while a turn
+//!   runs that ends with the link (the host's driver says `alive` every 5 s, and a link the host says nothing on for
+//!   that long is taken as dropped, whether ssh noticed or not: it does not when it shares a connection the person's own ssh made, `ControlMaster`). So a
 //!   `send` is kept until the host says it took it (its `user`, `queued`, `took` or `refused` with that key, or one
 //!   of a later `send`'s), one it queued behind a running turn until the turn reads it (`took_in`, or the `user` of
 //!   a turn of its own) or the person takes it back (`queue`), and a link that drops before is answered `refused`
@@ -184,12 +190,16 @@ impl Ctx {
 
     /// The hello this window says to `t`: the Arena key in it only when the person lets it go to that host. It can take
     /// up a session that went on without it (`holds`, see `remote_hold`), and shows `attach` for the one it left.
-    fn our_hello(&self, t: &Target, attach: Option<Value>) -> Value {
+    /// `by_itself`: nobody asked for this link, so it is not to take the session from another window.
+    fn our_hello(&self, t: &Target, attach: Option<Value>, by_itself: bool) -> Value {
         // As the person names the host, whole: `sara@box` is not `box`, which another user's link may name.
         let allowed = self.send_key.iter().any(|h| Target::parse(h).is_ok_and(|h| h == *t));
         let mut more = json!({"holds": true});
         if let Some(a) = attach {
             more["attach"] = a;
+        }
+        if by_itself {
+            more["by_itself"] = json!(true);
         }
         if let (Some((url, key, gateway)), true) = (&self.arena, allowed) {
             more["arena"] = json!({"url": url, "key": key, "gateway": gateway});
@@ -634,6 +644,8 @@ pub struct Link {
     left: Mutex<Left>,
     /// The window closed while the link was down, and the session goes on: no link is made to end it.
     lets_go: AtomicBool,
+    /// The link made now is one nobody asked for: the one before dropped.
+    by_itself: AtomicBool,
     /// This computer's data folder: hot exit's lines kept for a host that did not answer (`remote-kept/`).
     data: PathBuf,
     /// This program, for a Stop brought to the host after the window has gone.
@@ -820,6 +832,7 @@ pub fn remote(
         quitting: AtomicBool::new(false),
         left: Mutex::default(),
         lets_go: AtomicBool::new(false),
+        by_itself: AtomicBool::new(false),
         data: ctx.data.clone(),
         exe: ctx.program.clone(),
         wake: Notify::new(),
@@ -1212,15 +1225,20 @@ async fn keep_up(ctx: Arc<Ctx>, link: Arc<Link>, to_ui: broadcast::Sender<String
                 give_back(&link, &to_ui, &unknown(&link), |_| false);
                 link.tell(&to_ui, "failed", json!({"error": e}));
                 woken.await;
+                link.by_itself.store(false, Ordering::SeqCst);
             }
             Err(Down::Retry(e)) => {
                 link.tell(&to_ui, "lost", json!({"error": e, "retry_in": delay}));
-                let _ = tokio::time::timeout(Duration::from_secs(delay), woken).await;
+                let asked = tokio::time::timeout(Duration::from_secs(delay), woken).await.is_ok();
+                link.by_itself.store(!asked, Ordering::SeqCst);
                 delay = (delay * 2).min(30);
             }
-            Err(Down::Dropped(e)) => link.tell(&to_ui, "lost", json!({"error": e, "retry_in": 0})),
             // It was up, and dropped (or the window quit).
-            Ok(()) => link.tell(&to_ui, "lost", json!({"error": "The link dropped.", "retry_in": 0})),
+            Err(Down::Dropped(_)) | Ok(()) => {
+                let e = if let Err(Down::Dropped(e)) = down { e } else { "The link dropped.".into() };
+                link.by_itself.store(true, Ordering::SeqCst);
+                link.tell(&to_ui, "lost", json!({"error": e, "retry_in": 0}));
+            }
         }
     }
 }
@@ -1360,7 +1378,8 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
         let stop = left.stop.map(|s| s.at);
         (left.key.as_ref().filter(|_| session.is_some()).map(|k| json!({"key": k, "stop": stop})), stop)
     };
-    let hello_line = format!("{}\n", ctx.our_hello(&t, attach));
+    let by_itself = attach.is_some() && link.by_itself.load(Ordering::SeqCst);
+    let hello_line = format!("{}\n", ctx.our_hello(&t, attach, by_itself));
     if stdin.write_all(hello_line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
         let code = tokio::time::timeout(Duration::from_secs(2), child.wait()).await.ok().and_then(|s| s.ok()?.code());
         heard_all(&mut heard).await;
@@ -1383,7 +1402,13 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
     let said_first = if theirs["holds"] == true {
         match session_line(&mut lines, &said, ctx.silent_most).await {
             Ok(v) => v,
-            Err(Ended::Refused(e)) => return Err(Down::Wait(e)),
+            Err(Ended::Refused(e)) => {
+                // It is another window's now, or nobody's to say that it goes on.
+                if let Some(d) = lock(&link.left).dropped.as_mut() {
+                    d.works = false;
+                }
+                return Err(Down::Wait(e));
+            }
             Err(Ended::Gone) => {
                 let code =
                     tokio::time::timeout(Duration::from_secs(2), child.wait()).await.ok().and_then(|s| s.ok()?.code());
@@ -1443,11 +1468,8 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
         // A host that says nothing at all (not even its `alive`) for `silent_most` is taken as gone: ssh may not
         // notice (through a connection it shares with another, whose keep-alive is not this link's). A long line
         // is heard as it comes, byte by byte (waiting for a line is cut short safely: what came of it is kept).
-        let most = if link.running.load(Ordering::Relaxed) {
-            ctx.silent_most.saturating_mul(RUNNING_PATIENCE)
-        } else {
-            ctx.silent_most
-        };
+        let stops = link.running.load(Ordering::Relaxed) && lock(&link.left).key.is_none();
+        let most = if stops { ctx.silent_most.saturating_mul(RUNNING_PATIENCE) } else { ctx.silent_most };
         let next = match tokio::time::timeout(most.saturating_sub(said.quiet()), lines.next_line()).await {
             Ok(next) => next,
             Err(_) if said.quiet() >= most => {
@@ -1551,8 +1573,9 @@ const SHORT_LINK: Duration = Duration::from_secs(10);
 /// A link whose host says nothing for this long is taken as dropped: three of its driver's `alive` missed.
 const SILENT_MOST: Duration = Duration::from_secs(15);
 
-/// While a turn runs on the host a silent link is given this many times as long (60 s): taking it as dropped ends the
-/// host's session and stops the turn, so a network that comes back within that is waited for.
+/// While a turn runs on a host whose sessions end with their links a silent link is given this many times as long
+/// (60 s): taking it as dropped stops the turn, so a network that comes back within that is waited for. Where the
+/// session goes on without its link nothing is lost by a new one.
 const RUNNING_PATIENCE: u32 = 4;
 
 fn quiet_s(most: Duration) -> u64 {
@@ -2429,7 +2452,7 @@ mod tests {
         // A bare host's name is not this user's link to it.
         ctx.send_key = vec!["dev@box".into()];
         let ctx = Arc::new(ctx);
-        assert!(ctx.our_hello(&Target::parse("box").expect("t"), None).get("arena").is_none());
+        assert!(ctx.our_hello(&Target::parse("box").expect("t"), None, false).get("arena").is_none());
         let (to_ui, mut rx) = broadcast::channel::<String>(256);
         let (send, _link, task) =
             remote(ctx, Target::parse("dev@box").expect("t"), None, None, Start::default(), to_ui, Guards::default());
@@ -3007,26 +3030,41 @@ done
         data: PathBuf,
         send: mpsc::UnboundedSender<(u64, Value)>,
         rx: broadcast::Receiver<String>,
+        link: Arc<Link>,
         task: tokio::task::JoinHandle<()>,
     }
 
     impl Window {
         async fn new() -> Window {
-            let h = host();
-            let text = HOLDS.replace("VERSION", ca_core::VERSION).replace("PROTOCOL", &PROTOCOL.to_string());
-            installed(&h, &text);
-            says(&h, 1, json!({}), json!({"running": true, "turn_started_at": 7}));
+            Window::with(|_| {}).await
+        }
+
+        async fn with(set: impl FnOnce(&mut Ctx)) -> Window {
+            Window::on(host(), None, set).await
+        }
+
+        /// A window on `h`, with the session `resume`; a host that is new to the test's windows says its first lines.
+        async fn on(h: Host, resume: Option<String>, set: impl FnOnce(&mut Ctx)) -> Window {
+            if read(&h, "runs").is_empty() {
+                let text = HOLDS.replace("VERSION", ca_core::VERSION).replace("PROTOCOL", &PROTOCOL.to_string());
+                installed(&h, &text);
+                says(&h, 1, json!({}), json!({"running": true, "turn_started_at": 7}));
+            }
             let data = h.dir.path().join("data");
             let mut ctx = Ctx::for_test(&data, h.ssh.clone(), vec![]);
+            set(&mut ctx);
             // What it starts as it goes says so.
             ctx.program = h.dir.path().join("this-program");
             write_program(&ctx.program, &format!("#!/bin/sh\necho \"$*\" >> '{}/started'\n", h.home().display()));
             let (to_ui, mut rx) = broadcast::channel::<String>(256);
             let t = Target::parse("dev@box").expect("t");
-            let (send, _, task) = remote(Arc::new(ctx), t, None, None, Start::default(), to_ui, Guards::default());
-            until(&mut rx, link_is("up")).await;
-            until(&mut rx, |v| v["type"] == "tasks").await;
-            let w = Window { h, data, send, rx, task };
+            let (send, link, task) = remote(Arc::new(ctx), t, None, resume, Start::default(), to_ui, Guards::default());
+            let mut told = Vec::new();
+            while told.last().is_none_or(|v: &Value| v["type"] != "tasks") {
+                told.push(until(&mut rx, |_| true).await);
+            }
+            assert!(told.iter().any(link_is("up")), "{told:?}");
+            let w = Window { h, data, send, rx, link, task };
             w.say(json!({"type": "term_open", "id": 3, "cols": 80, "rows": 24}));
             w
         }
@@ -3035,8 +3073,12 @@ done
             self.send.send((0, v)).expect("send");
         }
 
-        /// The link drops as the host reads this message (`key`); all that was said until the window was told so.
+        /// The link drops as the host reads this message (`key`), and the host is not reached until it is [`up`]; all
+        /// that was said until the window was told so.
+        ///
+        /// [`up`]: Window::up
         async fn drop_at(&mut self, key: &str) -> Vec<Value> {
+            std::fs::write(self.h.down(), "").expect("down");
             self.say(json!({"type": "send", "text": "drop", "key": key}));
             self.all_until(link_is("lost")).await
         }
@@ -3051,10 +3093,16 @@ done
             }
         }
 
+        /// The host is reached again, by the window's next try.
+        fn up(&self) {
+            std::fs::remove_file(self.h.down()).expect("up");
+            self.say(json!({"type": "remote_reconnect"}));
+        }
+
         /// Connected again: all said until the session is shown, and a notice or a message's `took` or `refused` that
         /// follows it.
         async fn back(&mut self) -> Vec<Value> {
-            self.say(json!({"type": "remote_reconnect"}));
+            self.up();
             self.all_until(|v| v["type"] == "notice").await
         }
 
@@ -3064,8 +3112,9 @@ done
         }
 
         async fn leave(self) -> Host {
-            self.say(json!({"type": "quit"}));
-            tokio::time::timeout(Duration::from_secs(30), self.task).await.expect("the link ends").expect("task");
+            tokio::time::timeout(Duration::from_secs(60), gone(&self.link, &self.send, self.task))
+                .await
+                .expect("it goes");
             self.h
         }
     }
@@ -3122,8 +3171,38 @@ done
         let lost = w.drop_at("w-3").await;
         assert!(lost.last().expect("lost")["keeps_min"].is_null(), "{lost:?}");
         says(&w.h, 3, json!({"attached": true, "key": "k-2"}), json!({}));
-        w.say(json!({"type": "remote_reconnect"}));
+        w.up();
         waited(&w.h, "hellos", "k-2");
+        w.leave().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silence_in_a_turn_that_goes_on_there_is_a_drop_as_soon_as_one_at_rest_is() {
+        // The host of these tests says nothing by itself.
+        let mut w = Window::with(|c| c.silent_most = Duration::from_secs(1)).await;
+        let lost = until(&mut w.rx, link_is("lost")).await;
+        assert!(lost["error"].as_str().is_some_and(|e| e.contains("said nothing for 1 s")), "{lost}");
+        assert_eq!(lost["keeps_min"], 60, "{lost}");
+        w.leave().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_link_made_by_itself_says_so_and_waits_for_the_person_when_another_window_has_the_session() {
+        let mut w = Window::new().await;
+        let taken = json!({"type": "remote_refused", "error": crate::remote_face::TAKEN_UP});
+        std::fs::write(w.h.home().join("say.2"), format!("{taken}\n")).expect("say");
+        says(&w.h, 3, json!({}), json!({}));
+        w.drop_at("w-1").await;
+        // Reached by the window's own next try.
+        std::fs::remove_file(w.h.down()).expect("up");
+        let failed = until(&mut w.rx, link_is("failed")).await;
+        assert_eq!(failed["error"], crate::remote_face::TAKEN_UP);
+        assert!(failed["keeps_min"].is_null(), "what goes on there is the other window's: {failed}");
+        w.say(json!({"type": "remote_reconnect"}));
+        until(&mut w.rx, link_is("up")).await;
+        let hellos = read(&w.h, "hellos");
+        let by_itself = |l: &str| serde_json::from_str::<Value>(l).expect("json")["by_itself"].clone();
+        assert_eq!(hellos.lines().map(by_itself).collect::<Vec<_>>(), [Value::Null, json!(true), Value::Null]);
         w.leave().await;
     }
 
@@ -3138,7 +3217,7 @@ done
         let kept = w.stop_file().expect("kept");
         assert_eq!(std::fs::metadata(&kept).expect("file").permissions().mode() & 0o777, 0o600);
         says(&w.h, 2, json!({"attached": true, "took": ["w-1"]}), json!({}));
-        w.say(json!({"type": "remote_reconnect"}));
+        w.up();
         let hellos = waited(&w.h, "hellos", "attach");
         assert!(hellos.contains(r#""attach":{"key":"k-1","stop":7}"#), "{hellos}");
         until(&mut w.rx, |v| v["type"] == "tasks").await;
@@ -3152,6 +3231,11 @@ done
         for stops in [false, true] {
             let mut w = Window::new().await;
             w.drop_at("w-1").await;
+            // No try is made by itself from here on, and the host would answer one.
+            std::fs::write(w.h.deny(), "").expect("deny");
+            std::fs::remove_file(w.h.down()).expect("up");
+            until(&mut w.rx, link_is("failed")).await;
+            std::fs::remove_file(w.h.deny()).expect("up");
             if stops {
                 w.say(json!({"type": "remote_stop"}));
             }
@@ -3160,6 +3244,8 @@ done
             assert_eq!(read(&h, "runs").lines().count(), 1);
             if stops {
                 assert_eq!(waited(&h, "started", "\n"), "sessions --stop s1\n");
+            } else {
+                assert_eq!(read(&h, "started"), "");
             }
         }
     }
@@ -3173,15 +3259,15 @@ done
         until(&mut w.rx, |v| v["type"] == "refused").await;
         let data = w.data.clone();
         let h = w.leave().await;
-        std::fs::write(h.down(), "").expect("down");
         let kept = stops::find(&data, "s1").expect("kept");
         assert_eq!((kept.1.stop, kept.1.end), (Some(7), true));
         let ssh = h.ssh.clone();
+        let tries = || h.runs().lines().filter(|l| l.contains("s1")).count();
+        let before = tries();
         let brought = tokio::spawn(async move { stops::deliver(&ssh, kept).await });
         // It was tried, in vain.
         let end = std::time::Instant::now() + Duration::from_secs(30);
-        let tries = || h.runs().lines().filter(|l| l.contains("--resume s1")).count();
-        while tries() < 1 {
+        while tries() == before {
             assert!(std::time::Instant::now() < end, "never tried");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

@@ -21,6 +21,11 @@ impl Host {
         self.dir.path().join("down")
     }
 
+    /// The file that, while it is there, has the host take no key.
+    pub fn deny(&self) -> PathBuf {
+        self.dir.path().join("deny")
+    }
+
     /// Each ssh run's arguments, one a line.
     pub fn runs(&self) -> String {
         std::fs::read_to_string(self.dir.path().join("ssh.log")).unwrap_or_default()
