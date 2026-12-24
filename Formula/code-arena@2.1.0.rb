@@ -1,4 +1,4 @@
-# Code Arena's formula for the tap Binchitects/homebrew-tap (Formula/code-arena.rb). Made by
+# Code Arena's formula for the tap, which is this repository (Formula/code-arena.rb). Made by
 # scripts/package-manifests.sh from packaging/homebrew/. Linux takes the build with the window (glibc 2.35 or later).
 class CodeArenaAT210 < Formula
   desc "Farzan Arena's coding agent, for the terminal and an IDE"
@@ -38,6 +38,8 @@ class CodeArenaAT210 < Formula
     <<~EOS
       Code Arena was installed by Homebrew: update it with `brew upgrade code-arena`
       (`code-arena update` does not replace Homebrew's files).
+      To add it to your applications (Code Arena.app on macOS; the menu and file managers on Linux), run
+      `code-arena install`: Homebrew may not write in your home. Run `code-arena uninstall` before `brew uninstall`.
       Sign in: code-arena login --url https://YOUR-ARENA
     EOS
   end
