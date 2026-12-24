@@ -106,6 +106,8 @@ mod instance;
 mod keep_going;
 mod log;
 mod loops;
+#[cfg(unix)]
+mod lost_output;
 mod mcp_auth;
 mod mcp_serve;
 mod plugins;
