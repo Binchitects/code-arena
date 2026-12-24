@@ -364,7 +364,7 @@ pub fn page(store: &Store, id: &str) -> anyhow::Result<String> {
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n\
          <meta name=\"viewport\" content=\"width=device-width\">\n<title>{title}</title>\n<style>{STYLE}</style>\n</head>\n\
-         <body>\n<h1>{title}</h1>\n<p class=\"about\">Session {}, {}, model {}. {} turns, {} of work.</p>\n\
+         <body>\n<h1>{title}</h1>\n<p class=\"about\">Session {}, {}, model {}. {} turn{}, {} of work.</p>\n\
          <p class=\"about\">Secrets of known kinds are hidden, not every one: look before sharing it.</p>\n\
          <p class=\"about key\">Each line is a turn's time from its start to its end.<i class=\"model\"></i>the model\
          <i class=\"tool\"></i>a tool<i class=\"bad\"></i>a call that did not end well<i class=\"asked\"></i>waiting for \
@@ -374,6 +374,7 @@ pub fn page(store: &Store, id: &str) -> anyhow::Result<String> {
         clock(s.created),
         line(&s.model, ROW_CHARS),
         turns.len(),
+        if turns.len() == 1 { "" } else { "s" },
         took(working)
     );
     if guessed {

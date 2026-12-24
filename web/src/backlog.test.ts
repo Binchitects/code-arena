@@ -62,3 +62,9 @@ test("what another face asked of another list leaves the one on show", () => {
   const team = boardOf({ ...said, list: "team", own: false });
   assert.deepEqual([isShown(own, null), isShown(team, null), isShown(team, "team"), isShown(own, "team")], [true, false, true, false]);
 });
+
+test("a card holds its hidden label, which would else make the whole page scroll", async () => {
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("./backlog.css", import.meta.url), "utf8");
+  assert.match(css, /li\.bl-card \{ position: relative; \}/);
+});
