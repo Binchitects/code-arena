@@ -38,6 +38,7 @@ use crate::ide_ext::{Area, Ctx, Rule, Shared, kind};
 pub mod host;
 
 /// How many of the keys of the `send`s read a driver keeps.
+#[cfg(unix)]
 pub const MOST_TOOK: usize = 256;
 
 /// What is said of a session that does not go on without a window.
