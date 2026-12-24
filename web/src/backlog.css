@@ -9,6 +9,7 @@
 .bl-root { position: relative; }
 /* Why a move was refused: it stays in view where the board is scrolled to the card. */
 .bl-said { position: sticky; top: 0; z-index: 1; margin: 0; padding: 6px 0; background: var(--panel); }
+:root[data-host="vscode"] .bl-said { background: var(--vscode-sideBar-background, var(--panel)); }
 /* Its label for a screen reader is placed within it: else it makes the whole page scroll. */
 .view-panel ul.plain > li.bl-card { position: relative; }
 .bl-card[draggable="true"] { cursor: grab; }
