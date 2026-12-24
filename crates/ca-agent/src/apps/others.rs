@@ -360,8 +360,7 @@ mod tests {
         };
         let held = |folder: &str, free: bool, sandbox: Option<&Sandbox>| {
             let command = bin.display().to_string();
-            let program =
-                Program { name: "helper".into(), command, args: vec![], folders: vec![home.join(folder)] };
+            let program = Program { name: "helper".into(), command, args: vec![], folders: vec![home.join(folder)] };
             let o = Others {
                 programs: vec![program],
                 env: Some(vec![]),
