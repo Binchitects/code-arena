@@ -152,8 +152,14 @@ mode that does it unasked. What is said of a restart goes to standard error, and
 
 **What is never started again:** a run that finished, failed with an error, reached a limit, needs a decision, or was
 stopped (Ctrl+C, Ctrl+\, `code-arena schedule stop ID`, or on Linux a TERM while the system and your session run on).
-A window that closes or a connection that drops (a HUP) stops nothing: the run's record stays, and the timer below
-takes it up; `schedule stop` keeps it from that. On macOS and Windows a TERM or a shutdown is treated the same way. One that dies after its work, while it sends its messages on and
+
+**A terminal that closes** or a connection that drops (a HUP) stops nothing on Linux and macOS: the run and its parent work
+on. What they would have written to that terminal goes to `kept-runs/ID.log` in the data folder; output that you sent to a
+file stays there, and output into a pipe goes to the log once nobody reads the pipe. The run says so as it starts, with
+its ID. To stop it, press Ctrl+C before you close the terminal, or run `code-arena schedule stop ID` afterwards. On Windows
+the console ends its programs: the run's record stays, and the timer below takes it up. A TERM or a shutdown is treated that
+way too on macOS and Windows, and on Linux when it comes with a HUP, as at the end of a login; `schedule stop` keeps the
+run from being taken up. One that dies after its work, while it sends its messages on and
 closes its servers, is over too: its parent says the result. A `kill -9` of the run is a crash like any other.
 
 **Limits count over all starts:** the steps of `--max-turns`, the seconds of `--max-seconds` (with the pauses, and up to the
@@ -161,6 +167,10 @@ last 5 seconds written down when the machine went down), and the money of `--max
 when the program died is taken to have cost what it might have, since the provider may bill it. A goal's own budget goes on counting too, and the
 goal is not set anew. The call of `--allow-once` is allowed once over all starts. What
 sub-agents spend counts, those in worktrees too. You are told of the run once ([notices.md](notices.md)), at its end.
+
+**Where to see it:** `code-arena schedule list`, and the IDE's Automation view and the page's Schedules, which show
+each such run with its folder, how it stands and Stop. The page also shows the output of a run that has lost its
+terminal; the native window names the file.
 
 **After a restart of the machine** the run is taken up only where you set the system's timer with
 `code-arena schedule install`: `code-arena schedule due`, which it calls, finds the run and gives it a parent again. The time the

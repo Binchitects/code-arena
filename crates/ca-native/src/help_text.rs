@@ -45,7 +45,8 @@ minutes to every week, a day's at a time of day), as a session of its own in the
 you let it edit), its sessions synced to Arena as any. They run while this IDE is open, and with it closed once \
 `code-arena schedule install` has set up an OS timer (systemd, launchd or Task Scheduler); ▶ runs one now, ■ stops \
 one that runs (whoever started it), the pencil changes one, the switch turns one off. A run that could not ask about \
-a change says what waits for a decision. **Agents in Arena**: your Agent Studio agents and those shared with you, each run here with a text, \
+a change says what waits for a decision. Above them stand the runs of `-p --keep-going`, which work on when their \
+terminal closes: how each stands, where its output goes, and ■. **Agents in Arena**: your Agent Studio agents and those shared with you, each run here with a text, \
 how it goes shown step by step. **Scheduled tasks in Arena**: yours, run now with ▶; their answers come to you in \
 Arena. In the terminal: /schedule and /agents.",
     ),

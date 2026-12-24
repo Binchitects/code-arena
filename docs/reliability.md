@@ -128,14 +128,16 @@ prompt, with the issue or the data it was given. Its retries and `--then` action
 It is not taken up when you stopped it, when it is a dry run, when the schedule has `--catch-up skip` or is off, when
 it began more than 7 days ago, when you have gone on with its session, or when it was itself a take-up that was cut
 off. Closing the IDE, pressing Ctrl+C and `code-arena schedule stop` are a stop. A HUP (a terminal closed, a
-connection dropped) is not. A TERM is a stop on Linux unless the service manager says that the system or your session
+connection dropped) is not. (A run with `--keep-going` works on through one, except on Windows; a scheduled run is
+taken up afterwards.) A TERM is a stop on Linux unless the service manager says that the system or your session
 is stopping; on macOS and Windows the two cannot be told apart, so the run is taken up. These are the rules of
 `--keep-going` too.
 
 ### When no system timer is installed
 
 `-p --keep-going` and `schedule add` say when nothing would take a run up after a restart, or only once you have
-logged in. `code-arena schedule install` sets the timer up.
+logged in, or when the timer is there but the system does not run it. `code-arena schedule install` sets the timer up,
+starts it and says when it looks next ([schedules.md](schedules.md)); `code-arena doctor` says how it stands.
 
 ### Editors over ACP
 
@@ -144,8 +146,9 @@ A loaded session whose last turn was cut off says so, and offers `/continue`.
 ## Runs with --keep-going
 
 See [long-tasks.md](long-tasks.md). The record of a run is flushed to the disk at each step. A run is taken up again
-after its program died, after a power cut, and after its window closed or its connection dropped, once something starts
-it: its parent, or the system's timer (`code-arena schedule install`). Ctrl+C, Ctrl+\ and `code-arena schedule stop ID`
+after its program died and after a power cut, once something starts it: its parent, or the system's timer
+(`code-arena schedule install`). When its terminal closes or its connection drops it works on, its output in a log; on
+Windows it is then taken up by the timer. Ctrl+C, Ctrl+\ and `code-arena schedule stop ID`
 end it for good. A TERM does too on Linux, unless the service manager says that the system or your session is stopping;
 on macOS and Windows a TERM or a shutdown cannot be told apart, so the run is kept.
 

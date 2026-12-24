@@ -12,6 +12,7 @@ import {
   WHEN_LABEL,
   type ActionRow,
   type Form,
+  type KeptRun,
   type Past,
   type Schedule,
   type Time,
@@ -19,6 +20,8 @@ import {
   type TriggerRow,
   blank,
   formOf,
+  keptOf,
+  keptStop,
   lateness,
   messageOf,
   pastLine,
@@ -33,6 +36,9 @@ type View = "list" | "form" | "history";
 
 const [state, setState] = createStore<{
   schedules: Schedule[];
+  /** The runs of `-p --keep-going`, and the output of the one opened. */
+  kept: KeptRun[];
+  keptLog: { id: string; text: string };
   resident: boolean;
   /** The driver knows what 2.1 added to a schedule (a 2.0 one would drop those fields without a word). */
   has21: boolean;
@@ -43,6 +49,8 @@ const [state, setState] = createStore<{
   log: { run: string; text: string; error: string };
 }>({
   schedules: [],
+  kept: [],
+  keptLog: { id: "", text: "" },
   resident: false,
   has21: false,
   error: "",
@@ -69,6 +77,12 @@ function hear() {
         setState("has21", m.schedule_2_1 === true);
         setState("error", typeof m.error === "string" ? m.error : "");
         break;
+      case "kept_runs":
+        setState("kept", reconcile(keptOf(m), { key: "id" }));
+        break;
+      case "kept_log":
+        if (m.id === state.keptLog.id) setState("keptLog", "text", m.error ?? m.text ?? "");
+        break;
       case "schedule_words":
         setState("preview", { ok: m.ok === true, words: m.words ?? "", cron: m.cron ?? "", error: m.error ?? "", next: m.next ?? [] });
         break;
@@ -94,7 +108,9 @@ function openIt() {
   setOpen(true);
   setView("list");
   setState("notice", "");
+  setState("keptLog", { id: "", text: "" });
   send({ type: "automation" });
+  send({ type: "kept_runs" });
 }
 
 export function SchedulesButton() {
@@ -238,7 +254,42 @@ function List(props: { edit: (s: Schedule) => void; history: (s: Schedule) => vo
           )}
         </For>
       </ul>
+      <Kept />
     </>
+  );
+}
+
+/** The runs a terminal started with --keep-going: they work on when it closes, so they are seen and stopped here. */
+function Kept() {
+  const openLog = (r: KeptRun) => {
+    if (state.keptLog.id === r.id) return setState("keptLog", { id: "", text: "" });
+    setState("keptLog", { id: r.id, text: "Reading its output…" });
+    send({ type: "kept_log", id: r.id });
+  };
+  return (
+    <Show when={state.kept.length}>
+      <h3 class="sched-kept">Kept going</h3>
+      <ul class="sched-list">
+        <For each={state.kept}>
+          {(r) => (
+            <li class="sched-row">
+              <div class="sched-main">
+                <strong>{r.prompt || r.id}</strong>
+                <span class="muted">{r.folder}</span>
+                <span class="sched-state">{r.state}</span>
+                <Show when={state.keptLog.id === r.id}>
+                  <pre class="sched-log">{state.keptLog.text}</pre>
+                </Show>
+              </div>
+              <div class="sched-acts">
+                <button class="small" aria-expanded={state.keptLog.id === r.id} onClick={() => openLog(r)}>Output</button>
+                <button class="small" onClick={() => send({ type: "kept_stop", id: r.id })}>{keptStop(r)}</button>
+              </div>
+            </li>
+          )}
+        </For>
+      </ul>
+    </Show>
   );
 }
 

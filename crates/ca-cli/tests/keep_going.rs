@@ -193,6 +193,14 @@ impl Place {
         all.filter(|p| p.join("run.json").exists()).collect()
     }
 
+    /// The logs of its kept runs, one after the other.
+    fn log(&self) -> String {
+        let kept = std::fs::read_dir(self.home.path().join("data").join("kept-runs"));
+        let files = kept.into_iter().flatten().flatten().map(|e| e.path());
+        let logs = files.filter(|f| f.extension().is_some_and(|x| x == "log"));
+        logs.map(|f| std::fs::read_to_string(f).unwrap_or_default()).collect()
+    }
+
     /// The process of the run itself, as start number `start`.
     fn child(&self, start: u64) -> u32 {
         let by = Instant::now() + LONG;
@@ -255,28 +263,112 @@ async fn the_model_is_told_which_call_gave_no_result() {
     assert!(answered["content"].to_string().contains("did not end"), "{answered}");
 }
 
-/// A window that closes, or a session that ends, is no stop of the person's: Ctrl+C is.
+/// Waits until the run is over and its record gone.
+async fn until_over(p: &Place) {
+    let by = Instant::now() + LONG;
+    while !p.records().is_empty() {
+        assert!(Instant::now() < by, "the run is not over: {:?}", p.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The terminal it was started in is closed in the middle of a call: the call ends once, the run goes on to its end,
+/// and what it says goes to its log.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_works_on_when_its_terminal_is_closed() {
+    let slow =
+        calls("c1", "run_shell", json!({"command": "echo ran >> ran.txt; touch began; sleep 4; echo end > end.txt"}));
+    let p = Place::new(vec![slow, says("All done, unseen.")]).await;
+    let run = p.run(&[]);
+    // A shell between them, as in life: the terminal's own program ends with it, the run was started by that.
+    let quoted = |s: &std::ffi::OsStr| format!("'{}'", s.to_string_lossy());
+    let words: Vec<String> = std::iter::once(run.get_program()).chain(run.get_args()).map(quoted).collect();
+    let env: Vec<(String, String)> = run
+        .get_envs()
+        .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
+        .collect();
+    let line = format!("{} & wait", words.join(" ").replace("'json'", "'text'"));
+    let gone = &["ARENA_MCP_URL", "CODE_ARENA_MODE"];
+    let sh = Path::new("/bin/sh");
+    let mut pty =
+        ca_pty::Pty::spawn_without(sh, &["-c".into(), line], p.folder.path(), &env, gone, 160, 40).expect("pty");
+    let mut reader = pty.reader().expect("reader");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = std::io::Read::read(&mut reader, &mut buf) {
+            if n == 0 || buf[..n].is_empty() || tx.send(String::from_utf8_lossy(&buf[..n]).into_owned()).is_err() {
+                break;
+            }
+        }
+    });
+    let by = Instant::now() + LONG;
+    while !p.folder.path().join("began").exists() {
+        assert!(Instant::now() < by, "the call did not begin: {}", rx.try_iter().collect::<String>());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    pty.stop();
+    drop(pty);
+    until_over(&p).await;
+    let shown: String = rx.try_iter().collect();
+    assert!(shown.contains("Closing this terminal does not stop the run"), "{shown}");
+    assert_eq!(std::fs::read_to_string(p.folder.path().join("ran.txt")).expect("ran"), "ran\n", "once");
+    assert!(p.folder.path().join("end.txt").exists(), "the call went on to its end");
+    assert_eq!(p.asked().await.len(), 2, "no start again");
+    assert!(p.log().contains("All done, unseen.") && !p.log().contains("started again"), "{}", p.log());
+}
+
+/// A HUP to both, their output a pipe that somebody reads still: they work on, and it goes there.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_window_that_closes_keeps_the_run_for_later_and_ctrl_c_ends_it() {
+async fn a_hup_stops_neither_the_run_nor_its_parent_and_what_is_read_is_still_written_there() {
     use nix::sys::signal::{Signal, kill};
-    let signal = |pid: u32, s: Signal| kill(nix::unistd::Pid::from_raw(pid as i32), s).expect("signalled");
-    for (sent, kept) in [(Signal::SIGHUP, true), (Signal::SIGINT, false)] {
-        let p = Place::new(vec![HANGS.into(), says("All done.")]).await;
-        let run = p.start(&[]);
-        p.until_asked(1).await;
-        // What a terminal sends reaches the run and its parent.
-        signal(p.child(1), sent);
-        signal(run.pid(), sent);
-        let out = run.end();
-        assert_eq!(out.status.code(), Some(128 + sent as i32), "{}", said(&out));
-        assert_eq!(p.records().len(), usize::from(kept), "{sent}: {}", said(&out));
-        if kept {
-            let taken = p.command().args(["-p", "-", "--take-up"]).arg(&p.records()[0]).output().expect("taken up");
-            assert_eq!(result(&taken)["result"], "All done.", "{}", said(&taken));
-            assert!(p.records().is_empty(), "{}", said(&taken));
+    let signal = |pid: u32| kill(nix::unistd::Pid::from_raw(pid as i32), Signal::SIGHUP).expect("signalled");
+    let slow = calls("c1", "run_shell", json!({"command": "sleep 3"}));
+    let p = Place::new(vec![slow, says("All done.")]).await;
+    let run = p.start(&[]);
+    p.until_asked(1).await;
+    signal(p.child(1));
+    signal(run.pid());
+    let out = run.end();
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert_eq!(result(&out)["result"], "All done.");
+    assert!(p.records().is_empty());
+}
+
+/// With the terminal went the program that read its lines of events: the rest of them is in the log.
+#[cfg(unix)]
+#[tokio::test]
+async fn lines_nobody_reads_after_a_hup_go_to_the_log_and_a_stop_still_ends_the_run() {
+    use nix::sys::signal::{Signal, kill};
+    let slow = |s: u32| calls("c1", "run_shell", json!({"command": format!("sleep {s}")}));
+    let p = Place::new(vec![slow(3), says("All done."), slow(100)]).await;
+    let begin = || {
+        let mut c = p.command();
+        c.args(["-p", "look around", "--mode", "yolo", "--output", "stream-json", "--keep-going", "-C"]);
+        Going(Some(c.arg(p.folder.path()).spawn().expect("starts")))
+    };
+    for (stops, requests) in [(false, 1), (true, 3)] {
+        let mut run = begin();
+        p.until_asked(requests).await;
+        let child = p.child(1);
+        drop(run.0.as_mut().expect("at work").stdout.take());
+        for pid in [child, run.pid()] {
+            kill(nix::unistd::Pid::from_raw(pid as i32), Signal::SIGHUP).expect("signalled");
         }
+        if stops {
+            let id = p.records()[0].file_name().expect("name").to_string_lossy().into_owned();
+            let out = p.command().args(["schedule", "stop", &id]).output().expect("stop");
+            assert!(out.status.success(), "{}", said(&out));
+        }
+        let out = run.end();
+        assert_eq!(out.status.code(), Some(if stops { 143 } else { 0 }), "{}", said(&out));
+        // A stop so soon after the terminal's end is the person's still: they said it by name.
+        assert!(p.records().is_empty(), "{}", said(&out));
+        assert!(stops || p.log().contains("\"All done.\""), "{}", p.log());
     }
+    assert_eq!(p.asked().await.len(), 3);
 }
 
 #[tokio::test]

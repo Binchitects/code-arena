@@ -4,6 +4,8 @@ import {
   actionText,
   blank,
   formOf,
+  keptOf,
+  keptStop,
   lateness,
   messageOf,
   parseAction,
@@ -198,4 +200,19 @@ test("what 2.1 added is a field each: a tool list, power, idle time, windows, ho
   assert.match(problem({ ...blank("/w"), name: "n", prompt: "p", triggers: [{ kind: "ci", arg: "" }] }) ?? "", /file/);
   // A run that waits for the computer says why on its row.
   assert.equal(stateLine(sched({ waiting: "the computer is on battery" })), "waiting: the computer is on battery");
+});
+
+test("the runs kept going are listed by their first line, and one that died is only kept from starting again", () => {
+  const runs = keptOf({
+    runs: [
+      { id: "run-1", prompt: "tidy up\nall of it", folder: "/w", state: "runs", alive: true, log: "/d/run-1.log" },
+      { id: "run-2", state: "died; the next `code-arena schedule due` starts it again" },
+      { prompt: "no id" },
+    ],
+  });
+  assert.deepEqual(runs.map((r) => [r.id, r.prompt, keptStop(r), r.log]), [
+    ["run-1", "tidy up", "Stop", "/d/run-1.log"],
+    ["run-2", "", "Do not start again", null],
+  ]);
+  assert.deepEqual(keptOf({}), []);
 });

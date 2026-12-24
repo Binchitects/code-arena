@@ -18,6 +18,8 @@
 //!   minutes to every 7 days), the time of day for a day's, its mode, its folder and what it does; Edit… opens the
 //!   same form on a schedule (its name stays). A note says they run while this IDE is open, and with it closed once
 //!   `code-arena schedule install` set the system's timer.
+//!   First in it are the runs of `-p --keep-going`, which work on when their terminal closes: how each stands, where
+//!   its output goes, and Stop.
 //! - **Agents in Arena**: the person's Agent Studio agents and those shared with them. Run opens a form for what it
 //!   is given, which says it runs in Arena with the agent's own access; the run is then a row of Runs, opened.
 //! - **Scheduled tasks in Arena**: each with its cron, its last run and its next, and Run it now in Arena.
@@ -308,6 +310,38 @@ impl Agent {
             parts.push("Off".into());
         }
         parts.join(" \u{b7} ")
+    }
+}
+
+/// A run of `-p --keep-going`, which works on when its terminal closes: seen and stopped here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct KeptRun {
+    pub id: String,
+    /// Its prompt's first line.
+    pub prompt: String,
+    pub folder: String,
+    pub state: String,
+    pub alive: bool,
+    /// The file its output goes to once its terminal is gone.
+    pub log: Option<String>,
+}
+
+impl KeptRun {
+    pub fn of(v: &Value) -> KeptRun {
+        let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        KeptRun {
+            id: s("id"),
+            prompt: s("prompt").lines().next().unwrap_or("").to_string(),
+            folder: s("folder"),
+            state: s("state"),
+            alive: v["alive"].as_bool().unwrap_or(false),
+            log: v["log"].as_str().map(str::to_string),
+        }
+    }
+
+    /// What its button says: a dead one is kept from being started again.
+    pub fn stop_words(&self) -> &'static str {
+        if self.alive { "Stop it" } else { "Do not start it again" }
     }
 }
 
@@ -849,6 +883,7 @@ pub struct Listed<T> {
 #[derive(Clone, Copy)]
 struct Auto {
     schedules: RwSignal<Option<Vec<Sched>>>,
+    kept: RwSignal<Vec<KeptRun>>,
     /// The session's folder, where a new schedule runs unless another is said.
     folder: RwSignal<String>,
     agents: RwSignal<Option<Listed<Agent>>>,
@@ -931,6 +966,7 @@ impl crate::ext::State for Auto {
         let s = ui.scope;
         Auto {
             schedules: s.create_rw_signal(None),
+            kept: s.create_rw_signal(Vec::new()),
             folder: s.create_rw_signal(String::new()),
             agents: s.create_rw_signal(None),
             tasks: s.create_rw_signal(None),
@@ -1008,6 +1044,7 @@ fn state(ui: Ui) -> Auto {
 fn refresh(send: &Send) {
     send(json!({"type": "jobs"}));
     send(json!({"type": "automation"}));
+    send(json!({"type": "kept_runs"}));
     send(json!({"type": "arena_agents"}));
     send(json!({"type": "arena_tasks"}));
 }
@@ -1404,6 +1441,24 @@ fn schedule_row(ui: Ui, send: Send, s: Sched) -> AnyView {
     item(t, glyph, name_of(t, s.name.clone(), !on).into_any(), acts, lines).into_any()
 }
 
+/// A kept-going run's row.
+fn kept_row(ui: Ui, send: Send, r: KeptRun) -> AnyView {
+    let t = ui.colors;
+    let (id, stops) = (r.id.clone(), r.stop_words());
+    let acts = vec![act(t, "debug-stop", stops, move || send(json!({"type": "kept_stop", "id": id})))];
+    let (state, folder) = (format!("Kept going: {}", r.state), format!("In {}", r.folder));
+    let mut lines = vec![desc(t, move || state.clone()).into_any(), desc(t, move || folder.clone()).into_any()];
+    if let Some(log) = r.log.clone() {
+        lines.push(
+            desc(t, move || format!("Its output: {log}"))
+                .style(|s| s.text_overflow(TextOverflow::Wrap).min_width(0.0))
+                .into_any(),
+        );
+    }
+    let name = if r.prompt.is_empty() { r.id.clone() } else { r.prompt.clone() };
+    item(t, if r.alive { "loading" } else { "warning" }, name_of(t, name, !r.alive).into_any(), acts, lines).into_any()
+}
+
 /// An agent's row.
 fn agent_row(ui: Ui, a: Agent) -> AnyView {
     let t = ui.colors;
@@ -1755,6 +1810,7 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
     let (t, st) = (ui.colors, state(ui));
     st.views.update(|n| *n += 1);
     send(json!({"type": "jobs"}));
+    send(json!({"type": "kept_runs"}));
     if st.schedules.with_untracked(Option::is_none) {
         send(json!({"type": "automation"}));
     }
@@ -1799,7 +1855,14 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
             .style(|s| s.flex_col().width_full())
     };
     let none = create_memo(move |_| st.schedules.with(|s| s.as_ref().is_some_and(Vec::is_empty)));
+    let kept = {
+        let send = send.clone();
+        let rows = create_memo(move |_| st.kept.get());
+        dyn_stack(move || rows.get(), Clone::clone, move |r| kept_row(ui, send.clone(), r))
+            .style(|s| s.flex_col().width_full())
+    };
     let sched_body = v_stack((
+        kept,
         schedules,
         desc(t, || "No schedules yet.".into()).style(move |s| s.padding_left(22.0).apply_if(!none.get(), |s| s.hide())),
         container(crate::widgets::button(t, "New Schedule\u{2026}", true, move || new_schedule(ui)))
@@ -2299,6 +2362,14 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             }
             false
         }
+        "kept_runs" => {
+            let got: Vec<KeptRun> =
+                m["runs"].as_array().map(|a| a.iter().map(KeptRun::of).collect()).unwrap_or_default();
+            if st.kept.with_untracked(|k| *k != got) {
+                st.kept.set(got);
+            }
+            true
+        }
         "automation" => {
             let got: Vec<Sched> =
                 m["schedules"].as_array().map(|a| a.iter().map(Sched::of).collect()).unwrap_or_default();
@@ -2794,6 +2865,14 @@ mod tests {
         let triggers = Sched::of(&json!({"name": "t", "timing": "on triggers", "every": 0, "every_words": "0d",
             "triggers": [{"text": "signal"}]}));
         assert_eq!(triggers.form_fields().0, "1d", "an interval it does not have is not offered as 0d");
+    }
+
+    #[test]
+    fn a_run_kept_going_shows_its_first_line_and_a_dead_one_is_only_kept_from_starting_again() {
+        let r = KeptRun::of(&json!({"id": "run-1", "prompt": "tidy up\nall", "folder": "/w", "state": "runs",
+                                    "alive": true, "log": null}));
+        assert_eq!((r.prompt.as_str(), r.stop_words(), r.log.clone()), ("tidy up", "Stop it", None));
+        assert_eq!(KeptRun::of(&json!({"id": "run-2"})).stop_words(), "Do not start it again");
     }
 
     #[test]

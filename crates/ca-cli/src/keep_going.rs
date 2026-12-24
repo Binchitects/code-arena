@@ -14,10 +14,16 @@
 //! Two copies never work at once: the run holds a lock while it lives, whatever became of its parent, and nobody
 //! starts it while that lock is held. A session the person opened since, or has open, is theirs: the run is let go.
 //!
+//! A terminal that is closed ends neither of them (`keep_going/terminal.rs`): they work on, and what they say goes to
+//! the run's log.
+//!
 //! Ctrl+C reaches parent and run alike, since both are of the terminal's process group (on Windows, its console); the
 //! parent waits for the run to end, passes the request on where it was asked alone, and ends what does not listen.
 
 pub mod record;
+mod terminal;
+
+pub use terminal::outlived;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -62,11 +68,13 @@ fn as_the_machine_asks(code: i32) -> bool {
 const HUP: i32 = 1;
 
 /// Whether a run that ends with this code was interrupted rather than stopped by the person, so that its record stays
-/// and it is taken up again. A HUP is a window closed, a connection dropped or a session ended. A TERM is a person's
-/// stop only where it can be told from the machine's: on Linux, while the service manager does not say that it stops.
+/// and it is taken up again. A HUP is a window closed, a connection dropped or a session ended; so is a TERM that comes
+/// with one. Any other TERM is a person's stop only where it can be told from the machine's: on Linux, while the service
+/// manager does not say that it stops.
 /// Ctrl+C, Ctrl+\ and `schedule stop` are the person's stop everywhere.
 pub async fn only_interrupted(code: i32) -> bool {
-    as_the_machine_asks(code) && (code == 128 + HUP || !cfg!(target_os = "linux") || going_down().await)
+    as_the_machine_asks(code)
+        && (code == 128 + HUP || terminal::gone_lately() || !cfg!(target_os = "linux") || going_down().await)
 }
 
 /// The pause before start number `n + 1`, after `n` starts. The variable is for the tests, which do not wait.
@@ -86,6 +94,9 @@ pub async fn start(app: &App, mut args: RunArgs) -> anyhow::Result<i32> {
     // Said before the work starts: whether anything would take it up after a restart of the computer.
     if let Some(words) = crate::schedules::timer_words(app.home.as_deref()) {
         say(app, &record, &words);
+    }
+    if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        say(app, &record, &terminal::words(&record.id, &log_of(&dir)));
     }
     let done = match record.write(&dir) {
         Ok(()) => supervise(app, &dir, record, lock, false).await,
@@ -109,6 +120,7 @@ pub async fn take_up(app: &App, dir: &Path) -> anyhow::Result<i32> {
 
 /// `--kept-run DIR`: the run itself, one start of it.
 pub async fn child(app: &mut App, dir: &Path) -> anyhow::Result<i32> {
+    terminal::outlive(&log_of(dir));
     let (kept, args) = Kept::begin(dir)?;
     if let Ok(store) = crate::session::open_store(app) {
         // Looked at by the parent too, but this program took a moment to start: its parent looks again, and says it.
@@ -134,7 +146,7 @@ pub async fn child(app: &mut App, dir: &Path) -> anyhow::Result<i32> {
     if let Err(e) = &result
         && kept.may_yet()
     {
-        eprintln!("The run could not go on yet: {}", crate::format_error(e));
+        app.ui.say(&format!("The run could not go on yet: {}", crate::format_error(e)));
         return Ok(1);
     }
     result
@@ -265,6 +277,7 @@ async fn supervise(
     lock: crate::schedules::Claim,
     found: bool,
 ) -> anyhow::Result<i32> {
+    terminal::outlive(&log_of(dir));
     let mut asks = Asks::listen(dir);
     let exe = std::env::current_exe().context("this program's own path")?;
     let took = Instant::now();
@@ -518,7 +531,8 @@ fn ended_by_the_person(s: &ExitStatus) -> Option<i32> {
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt as _;
-        s.signal().filter(|n| matches!(*n, 1 | 2 | QUIT | TERM))
+        // A terminal closed as it was just starting, before it could outlive that, is no stop: it starts again.
+        s.signal().filter(|n| matches!(*n, 2 | QUIT | TERM) || (*n == HUP && !outlived()))
     }
     #[cfg(not(unix))]
     {
@@ -599,28 +613,36 @@ pub fn dead(data: &Path) -> Vec<Going> {
     all(data).into_iter().filter(|g| !g.alive).collect()
 }
 
-/// Where the output of a run found dead goes, since nobody holds the terminal it was started in.
+/// Where the output of a run found dead goes, or of one whose terminal was closed, since nobody holds that terminal.
 pub fn log_file(g: &Going) -> PathBuf {
-    g.dir.with_extension("log")
+    log_of(&g.dir)
 }
 
-/// A parent for a run found dead, its output added to its log. The logs of the last ones are kept.
-pub fn give_parent(g: &Going, exe: &Path) -> anyhow::Result<std::process::Child> {
-    let mut old: Vec<PathBuf> = std::fs::read_dir(g.dir.parent().unwrap_or(&g.dir))?
+fn log_of(dir: &Path) -> PathBuf {
+    dir.with_extension("log")
+}
+
+/// A run's log, to be added to. The logs of the last ones are kept.
+fn open_log(log: &Path) -> anyhow::Result<std::fs::File> {
+    let mut old: Vec<PathBuf> = std::fs::read_dir(log.parent().unwrap_or(log))?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "log"))
+        .filter(|p| p != log && p.extension().is_some_and(|x| x == "log"))
         .collect();
     old.sort();
     for f in &old[..old.len().saturating_sub(KEEP_LOGS)] {
         let _ = std::fs::remove_file(f);
     }
-    let log = log_file(g);
     let mut open = std::fs::OpenOptions::new();
     open.create(true).append(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-    let out = open.open(&log).with_context(|| format!("{}", log.display()))?;
+    open.open(log).with_context(|| format!("{}", log.display()))
+}
+
+/// A parent for a run found dead, its output added to its log.
+pub fn give_parent(g: &Going, exe: &Path) -> anyhow::Result<std::process::Child> {
+    let out = open_log(&log_file(g))?;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["-p", "-", "--take-up"]).arg(&g.dir);
     cmd.stdin(std::process::Stdio::null()).stderr(out.try_clone()?).stdout(out);
@@ -650,14 +672,19 @@ pub fn stop(data: &Path, id: &str) -> Option<String> {
     }
 }
 
-/// The line of it in `code-arena schedule list`.
-pub fn line(g: &Going) -> String {
-    let what: String = g.record.asked.prompt.lines().next().unwrap_or("").chars().take(60).collect();
-    let stands = match (g.alive, g.record.starts) {
+/// How it stands, in words.
+pub fn state_words(g: &Going) -> String {
+    match (g.alive, g.record.starts) {
         (true, 0 | 1) => "runs".to_string(),
         (true, n) => format!("runs, started {n} times"),
         (false, _) => "died; the next `code-arena schedule due` starts it again".to_string(),
-    };
+    }
+}
+
+/// The line of it in `code-arena schedule list`.
+pub fn line(g: &Going) -> String {
+    let what: String = g.record.asked.prompt.lines().next().unwrap_or("").chars().take(60).collect();
+    let stands = state_words(g);
     let session = g.record.carried.session.as_deref().map(|s| format!(", session {s}")).unwrap_or_default();
     format!("{} (kept going: {stands}{session}, {}) {what}", g.record.id, g.record.asked.folder.display())
 }

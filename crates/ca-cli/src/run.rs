@@ -267,12 +267,15 @@ pub fn read_prompt(prompt: &str) -> anyhow::Result<String> {
     Ok(s)
 }
 
-/// What asks this process to stop (INT, TERM and HUP; on Windows Ctrl+C and Ctrl+Break, taken as INT), heard from
-/// now on in its place: each one, by its number, as it comes. Listened for on the runtime this is called on.
+/// What asks this process to stop (INT, TERM and, but for a run that is kept going, HUP; on Windows Ctrl+C and
+/// Ctrl+Break, taken as INT), heard from now on in its place: each one, by its number, as it comes. Listened for on the runtime this is called on.
 pub fn stop_signals() -> std::io::Result<tokio::sync::mpsc::UnboundedReceiver<i32>> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     #[cfg(unix)]
     for sig in [nix::sys::signal::Signal::SIGINT, nix::sys::signal::Signal::SIGTERM, nix::sys::signal::Signal::SIGHUP] {
+        if sig == nix::sys::signal::Signal::SIGHUP && crate::keep_going::outlived() {
+            continue;
+        }
         let mut heard = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(sig as i32))?;
         let tx = tx.clone();
         tokio::spawn(async move { while heard.recv().await.is_some() && tx.send(sig as i32).is_ok() {} });
@@ -346,6 +349,7 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
 /// that the command it runs, in a process group of its own, is ended with it; and it ends as the signal would have
 /// ended it (128 and the signal's number).
 async fn stoppable(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
+    let ui = app.ui;
     let mut asked = stop_signals().ok();
     let asked = async {
         match asked.as_mut() {
@@ -370,7 +374,7 @@ async fn stoppable(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         () = late => {
             let said = format!("the run was ended after {} seconds (--max-seconds)", limit.unwrap_or_default());
             if output == OutputFormat::Text {
-                eprintln!("{said}");
+                ui.say(&said);
             } else {
                 print_result(output, &said, true, None, None, Default::default(), limit.map(|s| s * 1000), &[], "max_seconds", None, None, meter.lock().ok().and_then(|m| m.clone()).as_ref());
             }
@@ -443,7 +447,7 @@ async fn run(app: &mut App, args: RunArgs, metered: &Metered) -> anyhow::Result<
         let words = prompt.trim_start().trim_start_matches("/pr").to_string();
         let said = tokio::task::spawn_blocking(move || crate::pull_request::unattended(&place, words.trim())).await?;
         match args.output {
-            OutputFormat::Text => println!("{said}"),
+            OutputFormat::Text => ui::out(&format!("{said}\n")),
             _ => print_result(
                 args.output,
                 &said,
