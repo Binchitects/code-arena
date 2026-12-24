@@ -163,18 +163,7 @@ async fn agreed(crew: &Crew, job: &Job<'_>, ready: &Ready) -> Result<(), String>
         "instructions": def.instructions, "prompt": job.prompt,
     });
     let always = format!("Always for this session: {product}, for this agent as its file is now.");
-    let q = Question {
-        tool: "task",
-        subject: &job.description,
-        title: &title,
-        arguments: &arguments,
-        always: Some(&always),
-        risk: None,
-        timeless: false,
-        background: false,
-        withdrawn: None,
-        workspace: None,
-    };
+    let q = Question { always: Some(&always), ..Question::new("task", &job.description, &title, &arguments) };
     match Agent::ask(crew.hooks.clone(), crew.approver.clone(), &q).await {
         Some(Answer::Yes) => Ok(()),
         Some(Answer::Always) => {
@@ -263,18 +252,7 @@ async fn may_put_back(
         listed(&asks)
     );
     let arguments = json!({"files": asks, "worktree": top.display().to_string()});
-    let q = Question {
-        tool: "task",
-        subject: name,
-        title: &title,
-        arguments: &arguments,
-        always: None,
-        risk: None,
-        timeless: false,
-        background: false,
-        withdrawn: None,
-        workspace: None,
-    };
+    let q = Question::new("task", name, &title, &arguments);
     match Agent::ask(sub.hooks.clone(), sub.approver.clone(), &q).await {
         Some(Answer::Yes | Answer::Always) => Ok(()),
         Some(Answer::No) => Err("the person said no to it".into()),

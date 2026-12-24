@@ -185,18 +185,7 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn about<'a>(tool: &'a str, args: &'a Value) -> Question<'a> {
-        Question {
-            tool,
-            subject: args["path"].as_str().unwrap_or(""),
-            title: "Allow it?",
-            arguments: args,
-            always: None,
-            risk: None,
-            timeless: false,
-            background: false,
-            withdrawn: None,
-            workspace: None,
-        }
+        Question::new(tool, args["path"].as_str().unwrap_or(""), "Allow it?", args)
     }
 
     fn folder() -> (tempfile::TempDir, Workspace) {

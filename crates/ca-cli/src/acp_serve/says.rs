@@ -430,18 +430,7 @@ mod tests {
         }
         let ws = Workspace::open(d.path(), &[]).expect("ws");
         let old_of = |tool: &str, args: Value| {
-            let q = Question {
-                tool,
-                subject: args["path"].as_str().unwrap_or(""),
-                title: "Allow it?",
-                arguments: &args,
-                always: None,
-                risk: None,
-                timeless: false,
-                background: false,
-                withdrawn: None,
-                workspace: None,
-            };
+            let q = Question::new(tool, args["path"].as_str().unwrap_or(""), "Allow it?", &args);
             proposed(&ws, &q).iter().map(|d| d["oldText"].clone()).collect::<Vec<_>>()
         };
         assert_eq!(old_of("write_file", json!({"path": "a.txt", "content": "x"})), [json!("KEY=1")]);
@@ -511,18 +500,7 @@ mod tests {
         let asks = Asks::new(To { out: out.clone(), session: Arc::new(OnceLock::from("s".to_string())) });
         let _ = asks.workspace.set(Arc::new(Workspace::open(d.path(), &[]).expect("ws")));
         let args = json!({"command": "ls"});
-        let q = Question {
-            tool: "run_shell",
-            subject: "ls",
-            title: "Run this command?",
-            arguments: &args,
-            always: None,
-            risk: None,
-            timeless: false,
-            background: false,
-            withdrawn: None,
-            workspace: None,
-        };
+        let q = Question::new("run_shell", "ls", "Run this command?", &args);
         for (n, (option, answer)) in [("yes", Answer::Yes), ("no", Answer::No)].into_iter().enumerate() {
             let said = json!({"outcome": {"outcome": "selected", "optionId": option}});
             let (got, ()) = tokio::join!(asks.ask(&q), async { out.answered(&json!(n), Ok(said)) });

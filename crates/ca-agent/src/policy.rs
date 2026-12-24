@@ -1261,6 +1261,25 @@ pub struct Question<'a> {
     pub workspace: Option<&'a ca_workspace::Workspace>,
 }
 
+impl<'a> Question<'a> {
+    /// The question about a call, with nothing more to say of it: what else there is, is set on it
+    /// (`Question { always, ..Question::new(…) }`), so that a new field is filled in here alone.
+    pub fn new(tool: &'a str, subject: &'a str, title: &'a str, arguments: &'a Value) -> Question<'a> {
+        Question {
+            tool,
+            subject,
+            title,
+            arguments,
+            always: None,
+            risk: None,
+            timeless: false,
+            background: false,
+            withdrawn: None,
+            workspace: None,
+        }
+    }
+}
+
 /// Between the name of another program whose question a title is and what it asks ([`Question::by`]).
 pub const ASKS: &str = " asks: ";
 

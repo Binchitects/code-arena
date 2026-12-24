@@ -1008,18 +1008,7 @@ mod tests {
     }
 
     fn asked<'a>(tool: &'a str, subject: &'a str, args: &'a serde_json::Value) -> Question<'a> {
-        Question {
-            tool,
-            subject,
-            title: "Allow it?",
-            arguments: args,
-            always: None,
-            risk: None,
-            timeless: false,
-            background: false,
-            withdrawn: None,
-            workspace: None,
-        }
+        Question::new(tool, subject, "Allow it?", args)
     }
 
     #[tokio::test]

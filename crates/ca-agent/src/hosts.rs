@@ -56,18 +56,7 @@ impl Agent {
             let title =
                 "Let commands reach this host? A command was refused it; a yes holds for the rest of this session.";
             let arguments = json!({});
-            let q = Question {
-                tool: NAME,
-                subject: host,
-                title,
-                arguments: &arguments,
-                always: None,
-                risk: None,
-                timeless: false,
-                background: false,
-                withdrawn: Some(&withdrawn),
-                workspace: None,
-            };
+            let q = Question { withdrawn: Some(&withdrawn), ..Question::new(NAME, host, title, &arguments) };
             let asking = Self::ask(self.hooks.clone(), self.approver.clone(), &q);
             tokio::pin!(asking);
             let answer = tokio::select! {

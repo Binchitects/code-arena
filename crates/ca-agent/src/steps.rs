@@ -237,18 +237,7 @@ async fn consent(
         &asks.iter().filter(|a| crate::policy::elevates(a.1)).map(|a| a.0).collect::<Vec<_>>(),
     );
     let withdrawn = std::sync::OnceLock::new();
-    let q = Question {
-        tool: "run_steps",
-        subject: &subject,
-        title: &title,
-        arguments: &arguments,
-        always: None,
-        risk,
-        timeless: false,
-        background: false,
-        withdrawn: Some(&withdrawn),
-        workspace: None,
-    };
+    let q = Question { risk, withdrawn: Some(&withdrawn), ..Question::new("run_steps", &subject, &title, &arguments) };
     // A mode that refuses the checks now (plan) takes the question back, and none is run.
     let first = asks[0].1;
     let refuses = |p: &Policy| match p.ruled("run_shell", Kind::Shell, first) {
@@ -817,18 +806,7 @@ mod tests {
         assert!(c.runs.is_empty());
         assert!(c.refused(2).is_some_and(|w| w.contains("this run cannot ask, and run_shell asks in auto-edit mode")));
         // What runs a worker's check is told it only once allowed: with none, it says no.
-        let q = Question {
-            tool: "run_shell",
-            subject: "true",
-            title: "Run this command?",
-            arguments: &Value::Null,
-            always: None,
-            risk: None,
-            timeless: false,
-            background: false,
-            withdrawn: None,
-            workspace: None,
-        };
+        let q = Question::new("run_shell", "true", "Run this command?", &Value::Null);
         assert_eq!(OnlyItsCheck(None).ask(&q).await, Some(Answer::No));
         // A read that asks was put to nobody: not answered for the person.
         let read = Question { tool: "read_file", subject: "x.pem", ..q };
@@ -895,18 +873,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_runs_its_check_only_as_the_person_allowed_it_to_the_letter() {
-        let q = |subject: &'static str| Question {
-            tool: "run_shell",
-            subject,
-            title: "Run this command?",
-            arguments: &Value::Null,
-            always: None,
-            risk: None,
-            timeless: false,
-            background: false,
-            withdrawn: None,
-            workspace: None,
-        };
+        let q = |subject: &'static str| Question::new("run_shell", subject, "Run this command?", &Value::Null);
         let only = OnlyItsCheck(Some("true # rm -rf x".into()));
         assert_eq!(only.ask(&q("true # rm -rf x")).await, Some(Answer::Yes));
         assert_eq!(only.ask(&q(" true # rm -rf x\n")).await, Some(Answer::Yes));

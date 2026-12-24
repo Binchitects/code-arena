@@ -568,18 +568,12 @@ mod tests {
     async fn a_question_shows_the_lines_of_an_edit_and_why_it_is_asked() {
         let (p, put) = Person::there();
         let arguments = json!({"path": "a.py", "old_string": "good = 1", "new_string": "better = 2"});
-        let q = Question {
-            tool: "edit_file",
-            subject: "a.py",
-            title: "Allow edit_file to change this file? A rule asks each time.",
-            arguments: &arguments,
-            always: None,
-            risk: None,
-            timeless: false,
-            background: false,
-            withdrawn: None,
-            workspace: None,
-        };
+        let q = Question::new(
+            "edit_file",
+            "a.py",
+            "Allow edit_file to change this file? A rule asks each time.",
+            &arguments,
+        );
         let asks = Asks(p);
         let (said, asked) = tokio::join!(asks.ask(&q), answers(put, &[Some("yes")]));
         assert_eq!(said, Some(Answer::Yes));
