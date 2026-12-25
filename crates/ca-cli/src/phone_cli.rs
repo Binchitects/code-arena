@@ -312,7 +312,9 @@ impl Talk {
         self.said += 1;
         let n = self.said;
         self.say(&json!({"type": "phones", "n": n}))?;
-        self.until(|m| (m["type"] == "phones" && m["n"] == n).then(|| m["phones"].as_array().cloned().unwrap_or_default()))
+        self.until(|m| {
+            (m["type"] == "phones" && m["n"] == n).then(|| m["phones"].as_array().cloned().unwrap_or_default())
+        })
     }
 
     /// Hands on what is typed, a line at a time.

@@ -698,15 +698,19 @@ mod tests {
         let wait = Duration::from_secs(60);
         out.write_all(b"{\"type\":\"phone_hello\",\"low\":1,\"high\":1,\"app\":\"x\"}\n").await.expect("said");
         let m: Value = serde_json::from_slice(&read.next(wait).await.expect("answered")).expect("json");
-        let nonce = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, m["nonce"].as_str().expect("it"));
+        let nonce =
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, m["nonce"].as_str().expect("it"));
         let nonce: [u8; 32] = nonce.expect("base64").try_into().expect("32 bytes");
         let text = texts::who(&house.own().hash, &nonce, &id);
         let sign = house::base64(key.sign(&random, &text).expect("signed").as_ref());
-        let two = format!("{}\n{}\n", json!({"type": "phone_proof", "id": id, "sign": sign}), json!({"type": "phone_list"}));
+        let two =
+            format!("{}\n{}\n", json!({"type": "phone_proof", "id": id, "sign": sign}), json!({"type": "phone_list"}));
         out.write_all(two.as_bytes()).await.expect("said");
 
         let Some(Came::In(line, Right::Work)) = hears.recv().await else { panic!("it is in") };
-        assert!(matches!(hears.recv().await, Some(Came::Said(n, what, _)) if n == line.number && what.name == "phone_list"));
+        assert!(
+            matches!(hears.recv().await, Some(Came::Said(n, what, _)) if n == line.number && what.name == "phone_list")
+        );
         let (to, _says) = std::sync::mpsc::channel();
         let me = house.local_in(to);
         house.local(me, &json!({"type": "phone_rights", "id": id, "rights": ["look"]}).to_string());
