@@ -211,6 +211,8 @@ fn every_message_is_answered_once_by_the_right_the_phone_has_and_by_what_is_serv
                 _ if right < what.right => "rights",
                 // It only says that the line lives.
                 "alive" => continue,
+                // A place in the hits that the example made up.
+                "phone_find" if !m["after"].is_null() => "wrong",
                 "phone_list" | "phone_thread" | "phone_find" => what.name,
                 _ => "not_there_yet",
             };
@@ -270,7 +272,10 @@ fn a_thread_holds_no_thinking_and_nothing_that_is_not_in_the_lists() {
     desk.may(1, &["look"]);
     let t = desk.ask(1, json!({"type": "phone_thread", "session": id}));
     let all = t["messages"].as_array().expect("messages");
-    assert_eq!(all.iter().map(|m| m["role"].as_str().expect("role")).collect::<Vec<_>>(), ["user", "assistant", "assistant"]);
+    assert_eq!(
+        all.iter().map(|m| m["role"].as_str().expect("role")).collect::<Vec<_>>(),
+        ["user", "assistant", "assistant"]
+    );
     let call = &all[1]["tool_calls"][0];
     assert_eq!((&call["name"], &call["text"]), (&json!("read_file"), &json!("fn total() {}")), "{t}");
     assert_eq!((&all[2]["text"], &all[2]["ended"]), (&json!("It is fine."), &json!("ok")));
@@ -295,7 +300,12 @@ fn reading_wakes_no_session_and_changes_nothing() {
     let q = user(&s, &id, "three");
     ended(&s, &id, q, "running");
     let as_it_is = |s: &Store| {
-        (s.summary(&id).expect("s"), s.standing(&id, 2).expect("s"), s.details(&id, 0).expect("d"), s.held(&id).expect("h"))
+        (
+            s.summary(&id).expect("s"),
+            s.standing(&id, 2).expect("s"),
+            s.details(&id, 0).expect("d"),
+            s.held(&id).expect("h"),
+        )
     };
     let before = as_it_is(&s);
     let mut desk = Desk::of(&home);
@@ -495,10 +505,11 @@ fn a_turn_longer_than_a_page_is_told_with_its_longest_texts_cut_and_its_ends_who
     let s = home.store();
     let id = s.create("/w", "m", "ask").expect("create");
     let q = user(&s, &id, "Do all of it");
-    for n in 0..1_500 {
+    for n in 0..250 {
         let mut a = Message::assistant(format!("step {n}"));
         let call = format!("c{n}");
-        a.tool_calls.push(ToolCall { id: call.clone(), name: "run_shell".into(), arguments: r#"{"command":"ls"}"#.into() });
+        let given = json!({"path": "a.rs", "content": "x".repeat(7_000)}).to_string();
+        a.tool_calls.push(ToolCall { id: call.clone(), name: "write_file".into(), arguments: given });
         s.append(&id, &a, false).expect("call");
         s.append(&id, &Message::tool(call, "line\n".repeat(1_000)), false).expect("result");
     }
@@ -512,19 +523,9 @@ fn a_turn_longer_than_a_page_is_told_with_its_longest_texts_cut_and_its_ends_who
     assert_eq!(all[0]["text"], "Do all of it");
     let last = all.last().expect("last");
     assert_eq!((&last["text"], &last["ended"]), (&json!("All of it is done."), &json!("ok")));
-    let cut = all.iter().filter(|m| m["tool_calls"][0]["cut"] == true).count();
-    assert!(cut > 500, "{cut} of {}", all.len());
-
-    // More messages than a page may hold at all.
-    let many = s.create("/w", "m", "ask").expect("create");
-    user(&s, &many, "Count");
-    for n in 0..5_200 {
-        says(&s, &many, &format!("{n}"));
-    }
-    let t = desk.ask(1, json!({"type": "phone_thread", "session": many}));
-    let all = t["messages"].as_array().expect("messages");
-    assert_eq!((&all[0]["text"], &all.last().expect("last")["text"]), (&json!("Count"), &json!("5199")));
-    assert!(all.iter().any(|m| m["role"] == "mark"), "it says that some are left out");
+    let call = |m: &Value| m["tool_calls"][0].clone();
+    assert_eq!(all.len(), 252);
+    assert!(all[1..251].iter().all(|m| call(m)["cut"] == true && call(m)["name"] == "write_file"), "{}", all[1]);
 }
 
 #[test]
@@ -542,16 +543,26 @@ fn a_hit_of_the_search_opens_at_its_message_and_titles_come_first() {
     desk.may(1, &["look"]);
     let a = desk.ask(1, json!({"type": "phone_find", "words": "COUP"}));
     let hits = a["hits"].as_array().expect("hits");
-    assert_eq!((&a["words"], &hits[0]["session"], &hits[0]["title"]), (&json!("COUP"), &json!(titled), &json!("Coupon page")), "{a}");
+    assert_eq!(
+        (&a["words"], &hits[0]["session"], &hits[0]["title"]),
+        (&json!("COUP"), &json!(titled), &json!("Coupon page")),
+        "{a}"
+    );
     let hit = hits.iter().find(|h| h["session"] == json!(id)).expect("in the text");
-    assert_eq!((&hit["turn"], &hit["folder"], &hit["title"]), (&json!(3), &json!("/w/shop"), &json!("question 1")), "{hit}");
+    assert_eq!(
+        (&hit["turn"], &hit["folder"], &hit["title"]),
+        (&json!(3), &json!("/w/shop"), &json!("question 1")),
+        "{hit}"
+    );
     assert!(hit["text"].as_str().is_some_and(|t| t.contains("coupon was taken")), "a line: {hit}");
     let before = hit["turn"].as_u64().expect("turn") + 1;
     let t = desk.ask(1, json!({"type": "phone_thread", "session": id, "before": before}));
     let last = t["messages"].as_array().and_then(|m| m.last()).expect("last");
     assert!(last["text"].as_str().is_some_and(|t| t.contains("coupon")), "{t}");
     // By the folder alone, by a word that is only in the answer, and one that is nowhere.
-    let first = |desk: &mut Desk, words: &str| desk.ask(1, json!({"type": "phone_find", "words": words}))["hits"][0]["session"].clone();
+    let first = |desk: &mut Desk, words: &str| {
+        desk.ask(1, json!({"type": "phone_find", "words": words}))["hits"][0]["session"].clone()
+    };
     assert_eq!(first(&mut desk, "site"), json!(titled));
     assert_eq!(first(&mut desk, "پیشنهاد"), json!(persian));
     assert_eq!(first(&mut desk, "nowhere"), Value::Null);

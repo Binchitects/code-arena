@@ -1,3 +1,255 @@
-//! A page of a session's thread for a phone (`phone_thread`), from the store alone: no driver need run the session.
-//! `ide::kept_page` reads it as the faces' own pages are read; the thinking is left out by `wire::shape::tell`. No phone
-//! asks yet.
+//! A page of a session's thread for a phone (`phone_thread`), from the store alone: no driver need run the session, and
+//! none is woken. `ide::kept_page` reads it as the faces' own pages are read; the thinking is left out by
+//! `wire::shape::tell`.
+//!
+//! A page is `limits::PAGE_TURNS` turns, fewer when they are longer than `limits::PAGE` together. One turn alone that is
+//! longer has its longest texts cut, those of its calls first, and when that is not enough the steps in its middle are
+//! left out: what was asked and how it ended are always there.
+
+use ca_phone::wire::limits::{PAGE, PAGE_TURNS};
+use ca_phone::wire::names::Way;
+use ca_phone::wire::shape;
+use ca_session::{SessionError, Store};
+use serde_json::{Value, json};
+
+/// The most messages a page holds (`names::PAGE_OF_THREAD`): of more, the last ones would be lost.
+const MESSAGES: usize = 5000;
+/// Room for what a page holds beside its messages (a title, a folder, their names) at their longest, each letter of
+/// them one that JSON writes with six.
+const HEAD: usize = 32 * 1024;
+/// A text is cut down to this, and no further.
+const SHORTEST: usize = 256;
+
+/// The answer to `phone_thread{session, before?}`. `live`: some program has the session open.
+pub fn page(store: &Store, session: &str, before: Option<u64>, live: bool) -> Value {
+    let none =
+        |why: &str| json!({"type": "phone_thread", "session": session, "messages": [], "earlier": 0, "error": why});
+    let s = match store.summary(session) {
+        Ok(s) => s,
+        Err(SessionError::NotFound(_)) => return none("This session is not there any more."),
+        Err(e) => {
+            crate::log::line(&format!("A phone's page of {session} could not be read: {e}"));
+            return none("This session could not be read just now.");
+        }
+    };
+    let link = store.chat_link(session).ok().filter(|l| !l.off).and_then(|l| l.chat);
+    let upto = link.as_ref().and_then(|_| store.last_sent(session).ok().flatten()).map(|(_, id)| id);
+    let (messages, earlier, first) = fitting(store, session, before, s.turns, live);
+    json!({
+        "type": "phone_thread", "session": session, "title": s.title, "folder": crate::overview::shown(&s.folder),
+        "mode": s.mode, "messages": messages, "earlier": earlier, "first_turn": first, "chat": link, "upto": upto,
+    })
+}
+
+/// The turns before `before` (the last ones without it) that fit a page, how many come before them, and the first of
+/// them.
+fn fitting(store: &Store, session: &str, before: Option<u64>, turns: i64, live: bool) -> (Vec<Value>, i64, i64) {
+    // Past its end is its end.
+    let before = before.map(|b| i64::try_from(b).unwrap_or(i64::MAX).min(turns + 1));
+    let read = |most: usize| {
+        let (messages, earlier, first, _) = crate::ide::kept_page(store, session, most as i64, before);
+        (shown(messages, live), earlier, first)
+    };
+    let (messages, earlier, first) = read(PAGE_TURNS);
+    let most = last_that_fit(&messages);
+    if most == PAGE_TURNS {
+        return (messages, earlier, first);
+    }
+    // Read again, not cut out of what was read: where a page begins says how its messages are told.
+    drop(messages);
+    let (mut messages, earlier, first) = read(most);
+    if size(&messages) > PAGE - HEAD || messages.len() > MESSAGES {
+        cut(&mut messages);
+    }
+    (messages, earlier, first)
+}
+
+/// How many of the last turns fit a page: [`PAGE_TURNS`] when all do, and one at least.
+fn last_that_fit(messages: &[Value]) -> usize {
+    let (mut bytes, mut count, mut whole, mut turn) = (0, 0, 0, None);
+    for m in messages.iter().rev() {
+        // The mark of a compaction is no turn's: it goes with the messages after it.
+        if m["turn"].is_i64() && m["turn"].as_i64() != turn {
+            whole += usize::from(turn.is_some());
+            turn = m["turn"].as_i64();
+        }
+        bytes += length(m);
+        count += 1;
+        if bytes > PAGE - HEAD || count > MESSAGES {
+            return whole.max(1);
+        }
+    }
+    PAGE_TURNS
+}
+
+/// Its bytes on the line, with the comma after it.
+fn length(m: &Value) -> usize {
+    m.to_string().len() + 1
+}
+
+fn size(messages: &[Value]) -> usize {
+    messages.iter().map(length).sum()
+}
+
+/// The messages as a phone is told them (`names::THREAD`), without what its page has no use for: a call's result stands
+/// with its call.
+fn shown(messages: Vec<Value>, live: bool) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(messages.len());
+    for mut m in messages {
+        // An open turn is somebody's who runs it, or was cut off.
+        if m["ended"] == "running" {
+            m["ended"] = if live { Value::Null } else { json!("interrupted") };
+        }
+        if m["role"] == "tool" {
+            // How its turn ended is said with the turn's last message, which this may be.
+            if let Some(last) = out.last_mut().filter(|l| l["turn"] == m["turn"]) {
+                for k in ["ended", "error", "usage"] {
+                    if last[k].is_null() && !m[k].is_null() {
+                        last[k] = m[k].take();
+                    }
+                }
+            }
+            continue;
+        }
+        if m["role"] == "mark" {
+            m["text"] = m["summary"].take();
+        }
+        out.extend(told(&m));
+    }
+    out
+}
+
+/// One message made anew as the protocol has it: what is counted is what will be sent.
+fn told(m: &Value) -> Option<Value> {
+    let page = json!({"type": "phone_thread", "session": "", "messages": [m], "earlier": 0});
+    let mut page = shape::tell(Way::ComputerToPhone, &page)?;
+    page["messages"].as_array_mut()?.pop()
+}
+
+/// One turn that is too long: its texts cut shorter and shorter until it fits, first what its calls were given and gave,
+/// then what was said; then the steps in its middle left out.
+fn cut(messages: &mut Vec<Value>) {
+    for calls in [true, false] {
+        let mut most = 16 * 1024;
+        while size(messages) > PAGE - HEAD && most >= SHORTEST {
+            for m in messages.iter_mut() {
+                if calls {
+                    for c in m.get_mut("tool_calls").and_then(Value::as_array_mut).into_iter().flatten() {
+                        cut_call(c, most);
+                    }
+                } else {
+                    for k in ["text", "typed", "error"] {
+                        cut_text(m, k, most);
+                    }
+                }
+            }
+            most /= 2;
+        }
+    }
+    let (mut from, mut left) = (messages.len(), PAGE - HEAD);
+    // The first message is what was asked. Then from the end back as many as there is room for.
+    let first = messages.first().map_or(0, length);
+    left = left.saturating_sub(first + 256);
+    while from > 1 && messages.len() - from + 2 < MESSAGES {
+        let bytes = length(&messages[from - 1]);
+        if bytes > left {
+            break;
+        }
+        left -= bytes;
+        from -= 1;
+    }
+    if from > 1 {
+        let n = from - 1;
+        let words = format!("{n} messages of this turn are left out here: it is too long for the phone.");
+        messages.splice(1..from, [json!({"role": "mark", "text": words, "turn": messages[0]["turn"]})]);
+    }
+}
+
+fn cut_call(c: &mut Value, most: usize) {
+    if cut_text(c, "text", most) {
+        c["cut"] = json!(true);
+    }
+    cut_text(c, "subject", most);
+    // Not cut inside: half of what a call was given is not what it was given. And of many files their list goes whole.
+    if let Some(o) = c.as_object_mut() {
+        o.retain(|k, v| !matches!(k.as_str(), "arguments" | "diffs") || v.to_string().len() <= most);
+    }
+}
+
+/// Whether the text `k` of `v` was longer.
+fn cut_text(v: &mut Value, k: &str, most: usize) -> bool {
+    match v.get(k).and_then(Value::as_str) {
+        Some(t) if t.len() > most => {
+            v[k] = json!(shape::cut(t, most));
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn says(turn: i64, text: &str) -> Value {
+        json!({"role": "assistant", "text": text, "turn": turn})
+    }
+
+    #[test]
+    fn as_many_of_the_last_turns_go_as_fit_and_one_always_does() {
+        let fat = "x".repeat(PAGE / 3);
+        let turns = |all: &[(i64, &str)]| all.iter().map(|(t, w)| says(*t, w)).collect::<Vec<_>>();
+        assert_eq!(last_that_fit(&turns(&[(1, "a"), (2, "b")])), PAGE_TURNS);
+        assert_eq!(last_that_fit(&turns(&[(1, &fat), (2, &fat), (2, "b"), (3, &fat)])), 2);
+        assert_eq!(last_that_fit(&turns(&[(1, "a"), (2, &fat), (2, &fat), (2, &fat)])), 1);
+        assert_eq!(last_that_fit(&turns(&[(1, &fat), (2, &fat), (3, &fat), (4, "b")])), 3);
+        assert_eq!(last_that_fit(&[]), PAGE_TURNS);
+    }
+
+    #[test]
+    fn a_result_goes_with_its_call_and_how_the_turn_ended_with_the_last_that_is_left() {
+        let all = vec![
+            json!({"role": "user", "text": "go", "turn": 1}),
+            json!({"role": "assistant", "text": "", "turn": 1, "tool_calls": [{"name": "ls", "text": "a"}], "reasoning": "x"}),
+            json!({"role": "tool", "text": "a", "turn": 1, "ended": "stopped", "error": "why", "usage": {"ms": 1}}),
+        ];
+        let told = shown(all.clone(), false);
+        assert_eq!(told.len(), 2);
+        assert_eq!(
+            (&told[1]["ended"], &told[1]["error"], &told[1]["usage"]),
+            (&json!("stopped"), &json!("why"), &json!({"ms": 1}))
+        );
+        assert!(told[1].get("reasoning").is_none());
+        // One that is open: at work, or cut off.
+        let open = |live| {
+            shown(vec![json!({"role": "user", "text": "go", "turn": 1, "ended": "running"})], live)[0]["ended"].clone()
+        };
+        assert_eq!((open(true), open(false)), (Value::Null, json!("interrupted")));
+    }
+
+    #[test]
+    fn a_turn_too_long_loses_its_calls_texts_before_its_words() {
+        let mut all = vec![json!({"role": "user", "text": "q".repeat(20_000), "turn": 1})];
+        for _ in 0..100 {
+            let call = json!({"name": "write", "text": "r".repeat(9_000), "arguments": {"content": "c".repeat(8_000)}});
+            all.push(json!({"role": "assistant", "text": "s".repeat(3_000), "turn": 1, "tool_calls": [call]}));
+        }
+        let mut told = all.clone();
+        cut(&mut told);
+        assert!(size(&told) <= PAGE - HEAD, "{}", size(&told));
+        assert_eq!((told.len(), &told[0]["text"], &told[7]["text"]), (all.len(), &all[0]["text"], &all[7]["text"]));
+        let call = &told[7]["tool_calls"][0];
+        assert_eq!((&call["cut"], call.get("arguments")), (&json!(true), None), "{call}");
+        // What is said is cut when that is not enough.
+        let mut told: Vec<Value> = (0..40).map(|_| says(1, &"s".repeat(100_000))).collect();
+        cut(&mut told);
+        assert!(size(&told) <= PAGE - HEAD && told.len() == 40);
+        // And when nothing can be cut any more, the middle goes and is said to.
+        let mut told: Vec<Value> = (0..20_000).map(|n| says(1, &format!("{n} {}", "s".repeat(150)))).collect();
+        cut(&mut told);
+        assert!(size(&told) <= PAGE - HEAD && told.len() <= MESSAGES, "{} {}", size(&told), told.len());
+        assert!(told[0]["text"].as_str().is_some_and(|t| t.starts_with("0 ")));
+        assert_eq!(told[1]["role"], "mark");
+        assert!(told.last().expect("last")["text"].as_str().is_some_and(|t| t.starts_with("19999 ")));
+    }
+}

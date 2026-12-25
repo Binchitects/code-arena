@@ -101,11 +101,13 @@ pub struct Row {
     pub since: Option<i64>,
     pub open: Option<Open>,
     pub cost: Option<Cost>,
+    /// How its last turn ended, as it is kept (`ok`, `failed`, `stopped`, `interrupted`, `running` while nothing said).
+    pub ended: Option<String>,
 }
 
 /// The sessions running programs have open, by their ids; and since when a program goes on without its window, by its
 /// process.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Running(HashMap<String, live::Live>, HashMap<u32, i64>);
 
 impl Running {
@@ -134,11 +136,17 @@ impl Running {
         Running(by, HashMap::new())
     }
 
+    /// The sessions they have open.
+    #[allow(dead_code)]
+    pub fn sessions(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
     /// How `s` stands, the store asked for the rest.
     pub fn row(&self, store: &Store, session: Summary) -> ca_session::Result<Row> {
         let standing = store.standing(&session.id, session.turns)?;
         let (state, since, open) = self.stands(&session.id, &standing);
-        Ok(Row { session, state, since, open, cost: standing.cost })
+        Ok(Row { session, state, since, open, cost: standing.cost, ended: standing.ended })
     }
 
     fn stands(&self, id: &str, s: &Standing) -> (State, Option<i64>, Option<Open>) {
