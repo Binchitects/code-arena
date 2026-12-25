@@ -769,7 +769,7 @@ impl Stay {
         if let Some(at) = self.folder.as_ref().filter(|f| f.is_dir() && ide_trust::trusted(data, f)) {
             return Ok(at.clone());
         }
-        let own = data.join("pet");
+        let own = self.person.own_folder();
         std::fs::create_dir_all(&own).map_err(|e| format!("{}: {e}", own.display()))?;
         Ok(own)
     }

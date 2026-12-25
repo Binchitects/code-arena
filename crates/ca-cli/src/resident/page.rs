@@ -29,9 +29,15 @@ impl Person {
         Settings::load(&self.paths.settings_file(), None, Env::from_process())
     }
 
+    /// The folder its own tasks work in when no other is meant: beside Code Arena's data, never inside. What holds the
+    /// folder a session works in is not hidden from its commands (`Sandbox::new`), and the data is.
+    pub fn own_folder(&self) -> PathBuf {
+        self.paths.data.with_file_name("code-arena-pet")
+    }
+
     /// The `settings` the card's parts read theirs from.
     pub fn settings_message(&self) -> Value {
-        let none = self.paths.data.join("pet");
+        let none = self.own_folder();
         ide_settings::message(&self.settings(), &ide_settings::Files::of(&self.paths, &none))
     }
 
@@ -45,7 +51,7 @@ impl Person {
                 "places": ide_places::kept(&self.paths.data)}),
             "settings" => self.settings_message(),
             "themes" => {
-                let none = self.paths.data.join("pet");
+                let none = self.own_folder();
                 let folders = ide_themes::folders(&self.paths.config, self.home.as_deref(), &none);
                 json!({"type": "themes", "items": ide_themes::all(&folders)})
             }
@@ -55,5 +61,25 @@ impl Person {
             }
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_folder_of_its_own_leaves_code_arenas_data_hidden_from_its_commands() {
+        let d = tempfile::tempdir().expect("temp");
+        let paths = Paths { config: d.path().join("config"), data: d.path().join("data") };
+        let own = Person { paths: paths.clone(), home: None }.own_folder();
+        for p in [&paths.config, &paths.data, &own] {
+            std::fs::create_dir_all(p).expect("made");
+        }
+        let private = [paths.config.clone(), paths.data.clone()];
+        let kind = ca_tools::sandbox::Kind::SandboxExec;
+        let s = ca_tools::sandbox::Sandbox::new(kind, true, &[own], &[], None, &private, None);
+        let real = std::fs::canonicalize(&paths.data).expect("there");
+        assert!(s.hidden.contains(&real), "{:?}", s.hidden);
     }
 }

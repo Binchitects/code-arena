@@ -971,7 +971,9 @@ mod tests {
             j.as_object_mut().expect("a job").extend(more.as_object().expect("more").clone());
             json!({"type": "jobs", "items": [j]})
         };
-        for (more, asks) in [(json!({}), true), (json!({"state": "waiting"}), true), (json!({"elsewhere": true}), false)] {
+        for (more, asks) in
+            [(json!({}), true), (json!({"state": "waiting"}), true), (json!({"elsewhere": true}), false)]
+        {
             let (ui, send, _) = window();
             ui.take(&task(more.clone()), &send);
             exit(ui, &send);

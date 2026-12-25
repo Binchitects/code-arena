@@ -39,10 +39,10 @@ it goes on when the last one closes, until its Quit. There is one of it, however
 ## Its own tasks
 
 A quick task started from the PET works in a session of the PET's own: in the folder `pet.folder` names, else in the
-trusted folder an IDE had last, else in an empty folder of its own. A folder you have not trusted is refused: open it in
-the IDE first. That session is there while there is work, and ends half a minute after. It has the tool servers of your
-settings only for a task. A task that asks shows its question; Open shows it whole in a window of its own, with Allow
-once and Deny.
+trusted folder an IDE had last, else in an empty folder of its own (`code-arena-pet`, beside Code Arena's data folder). A
+folder you have not trusted is refused: open it in the IDE first. That session is there while there is work, and ends half
+a minute after. It has the tool servers of your settings only for a task. A task that asks shows its question; Open shows
+it whole in a window of its own, with Allow once and Deny. How a task ended stands at the foot of the card.
 
 The PET can never say "always", change the mode, trust a folder or change a setting.
 

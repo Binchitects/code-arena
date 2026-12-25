@@ -257,7 +257,8 @@ pub fn toggle(app: &App) -> anyhow::Result<i32> {
         return Ok(0);
     }
     let wanted = app.settings.ide("pet.enabled", None) == true
-        && app.settings.ide("pet.background", None) == true && cfg!(feature = "native");
+        && app.settings.ide("pet.background", None) == true
+        && cfg!(feature = "native");
     if wanted && crate::instance::signal(data, crate::instance::Verb::Ping).is_err() {
         return Ok(comes(data, true));
     }

@@ -345,7 +345,8 @@ async fn its_own_tasks_question_is_answered_in_its_own_window_alone_and_no_other
             last["items"].as_array()?.iter().find(|j| j["state"] == "waiting").cloned()
         };
         let job = wait("its question", waits);
-        let own = home.data().join("pet");
+        // Beside the data folder, never in it: the sandbox hides nothing that holds the folder a session works in.
+        let own = home.at("code-arena-pet");
         // From the card's own window, which any program can press keys in: no answer. Nor is anything else taken.
         let yes = json!({"type": "job_answer", "id": job["id"], "ask": job["ask"], "answer": "yes"});
         home.card_says(&yes);
