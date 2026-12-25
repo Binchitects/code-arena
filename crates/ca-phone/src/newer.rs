@@ -130,7 +130,9 @@ async fn ask(whom: impl FnOnce() -> Option<Asks> + Send + 'static, app: &str) ->
     let (client, latest) = made.await.ok()??;
     let request = client.head(&latest).header("user-agent", format!("code-arena-app/{app}"));
     let answer = tokio::time::timeout(ANSWER, request.send()).await.ok()?.ok()?;
-    let to = answer.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or("");
+    // Written whole or from the server's root: either is held against the same place.
+    let to = answer.headers().get("location").and_then(|l| answer.url().join(l.to_str().ok()?).ok());
+    let to = to.as_ref().map_or("", |t| t.as_str());
     let tag = format!("{}/tag/v", latest.strip_suffix("/latest").unwrap_or(&latest));
     let version = to.strip_prefix(&tag).filter(|v| answer.status().is_redirection() && parts(v).is_some());
     Some(version.map(str::to_string))
@@ -249,6 +251,13 @@ mod tests {
         assert_eq!(g.asked(), 3);
         // Once the app is that version, nothing is newer.
         assert_eq!(look(&k, NOW, "2.14.0", g.whom()).await, None);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_leads_on_from_the_servers_root_is_understood() {
+        let answer = "HTTP/1.1 302 Found\r\nlocation: /o/r/releases/tag/v2.14.0\r\ncontent-length: 0\r\n\r\n";
+        let (dir, g) = (tempfile::tempdir().unwrap(), GitHub::that_says(answer.into()).await);
+        assert_eq!(look(&keep(&dir), NOW, "2.13.0", g.whom()).await.as_deref(), Some("2.14.0"));
     }
 
     #[tokio::test]

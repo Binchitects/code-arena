@@ -75,14 +75,14 @@ async fn ready(core: &Arc<Core>) {
 
 /// How things stand, told to the page when it is not what it was told last.
 pub(crate) fn state(core: &Core) {
-    let mut m = json!({
-        "type": "app_state", "arena": arena(core), "can": [], "rights": [], "version": core.setup.app,
-        "newer": core.line.held().newer,
-    });
-    core.line.tells(&mut m, core.clock.now());
+    let arena = arena(core);
+    // One look at all of it, held until it is told: of two who tell it at once none tells the older one last.
     let mut line = core.line.held();
+    let mut m = json!({
+        "type": "app_state", "arena": arena, "can": [], "rights": [], "version": core.setup.app, "newer": line.newer,
+    });
+    line.tells(&mut m, core.clock.now());
     if line.said.as_ref() != Some(&m) {
-        // Under the lock, so that two who tell it at once do not tell the older one last.
         core.calls.page(&m);
         line.said = Some(m);
     }

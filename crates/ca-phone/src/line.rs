@@ -232,19 +232,20 @@ impl Line {
         }
         Ok(n)
     }
+}
 
+impl State {
     /// How the computer stands, as `app_state` has it.
-    pub(crate) fn tells(&self, m: &mut Value, now: i64) {
-        let state = self.held();
-        let computers = state.paired.as_ref().map(|p| p.computers.as_slice()).unwrap_or_default();
-        let Some(shown) = state.paired.as_ref().and_then(Paired::shown) else {
+    pub fn tells(&self, m: &mut Value, now: i64) {
+        let computers = self.paired.as_ref().map(|p| p.computers.as_slice()).unwrap_or_default();
+        let Some(shown) = self.paired.as_ref().and_then(Paired::shown) else {
             m["computer"] = json!({"known": false});
             m["computers"] = json!([]);
             return;
         };
         let name = words::line::named(&shown.name);
         let mut side = json!({"known": true, "name": name});
-        match &state.stands {
+        match &self.stands {
             Stands::Unknown => {}
             Stands::Up => side["away"] = json!(false),
             Stands::Asks => m["top"] = json!(words::line::asks(&name)),
@@ -259,7 +260,7 @@ impl Line {
             .iter()
             .map(|c| json!({"id": c.id, "name": words::line::named(&c.name), "shown": c.id == shown.id}))
             .collect();
-        if let Some(up) = &state.up {
+        if let Some(up) = &self.up {
             m["can"] = json!(up.can);
             m["rights"] = json!(up.rights);
         }

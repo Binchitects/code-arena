@@ -5,13 +5,14 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ca_phone::wire::names::{self, Way};
 use ca_phone::wire::{limits, texts};
-use ca_phone::{Clock, Engine, Key, Setup};
+use ca_phone::{Clock, Engine, Key, Setup, Shell};
 use serde_json::{Value, json};
 
 #[path = "stand_in/computer.rs"]
@@ -519,19 +520,18 @@ fn a_second_code_ends_the_first_pairing() {
     assert_eq!(p.up()["computers"].as_array().unwrap().len(), 1);
 }
 
-/// Paired with a second one while the first does not answer: the new line is taken up at once, not after the first's.
+/// Paired with a second one while the first still asks its person: the new line is taken up, and the other sign-in ends.
 #[test]
 fn a_line_that_pairing_made_does_not_wait_for_another_computer() {
     let (a, b) = (Computer::start(), Computer::other(([127, 0, 0, 1], 0).into()));
     let p = Phone::paired(&a);
-    a.lets(Lets::Silent);
+    // Nobody presses anything there, so that sign-in would go on for as long as this test.
+    a.lets(Lets::Asks);
     a.cut();
-    a.heard_so_many(1, is("phone_proof"));
-    let asked = Instant::now();
+    a.heard(is("phone_proof"));
     p.reads(&b.code(), "allow");
     b.heard(is("phone_list"));
-    // A silent line is given up after 15 seconds.
-    assert!(asked.elapsed() < Duration::from_secs(12), "{:?}", asked.elapsed());
+    a.ended(2);
     assert_eq!(b.connections(), 1);
 }
 
@@ -692,6 +692,30 @@ fn a_phone_long_away_waits_for_the_person_at_the_computer() {
     p.up();
 }
 
+/// The computer's version says that a newer app is out, where GitHub is out of reach; the switch is over that too.
+#[test]
+fn a_newer_version_the_computer_has_is_said_unless_that_is_switched_off() {
+    let c = Computer::start();
+    c.welcome(json!({"version": "2.14.0"}));
+    let p = Phone::paired(&c);
+    let newer = p.shell.shell(is("show_newer"));
+    assert_eq!(newer["version"], "2.14.0");
+    assert_eq!(newer["url"], "https://github.com/Binchitects/code-arena/releases/latest");
+    p.shell.page(|m| m["type"] == "app_state" && m["newer"] == "2.14.0");
+    p.shell.forget();
+    p.says(json!({"type": "shell_setting", "name": "newer", "on": false}));
+    p.shell.page(|m| m["type"] == "app_state" && m.get("newer").is_none());
+    assert_eq!(p.shell.shell(is("show_settings"))["newer"], false);
+    p.shell.forget();
+    c.cut();
+    c.signed_in(2);
+    p.up();
+    p.page(json!({"type": "phone_flows"}));
+    c.heard(is("phone_flows"));
+    assert!(p.shell.pages().iter().all(|m| m.get("newer").is_none()));
+    assert!(!p.shell.shells().iter().any(|m| m["type"] == "show_newer"));
+}
+
 #[test]
 fn rights_changed_on_the_computer_are_told_to_the_page() {
     let c = Computer::start();
@@ -835,4 +859,47 @@ fn a_draft_is_told_when_its_row_is_opened() {
         p.shell.page(is("app_state"));
         assert_eq!(p.shell.pages().iter().filter(|m| m["type"] == "app_draft").count(), 1);
     }
+}
+
+/// A shell whose page breaks once, where it is told to: the engine's parts have a fault and start once more.
+struct Breaks(Arc<StandIn>, AtomicBool);
+
+impl Shell for Breaks {
+    fn to_page(&self, lines: &str) {
+        self.0.to_page(lines);
+    }
+    fn to_shell(&self, line: &str) {
+        self.0.to_shell(line);
+        assert!(!self.1.swap(false, Ordering::SeqCst), "asked for by the test");
+    }
+    fn sign(&self, ask: u64, key: Key, sheet: u64, text: &[u8]) {
+        self.0.sign(ask, key, sheet, text);
+    }
+    fn wrap(&self, ask: u64, open: bool, bytes: &[u8]) {
+        self.0.wrap(ask, open, bytes);
+    }
+}
+
+/// After a fault the line is there again once the shell said its keys and where the app is, as after a start: the
+/// engine's new parts know neither.
+#[test]
+fn after_a_fault_the_line_comes_back_when_the_shell_says_its_keys_again() {
+    let c = Computer::start();
+    let (folder, shell) = (Arc::new(tempfile::tempdir().unwrap()), StandIn::new());
+    let breaks = Arc::new(Breaks(shell.clone(), AtomicBool::new(false)));
+    let setup = json!({"folder": folder.path(), "name": "Pixel 8", "app": "2.13.0"}).to_string();
+    let engine = Arc::new(Engine::start(setup.as_bytes(), breaks.clone()).unwrap());
+    shell.give_to(&engine);
+    shell.say_keys(&engine);
+    shell.front(&engine, true);
+    let p = Phone { engine, shell, folder }.pairs(&c);
+    p.shell.forget();
+    breaks.1.store(true, Ordering::SeqCst);
+    p.page(json!({"type": "page_open", "what": "about"}));
+    assert_eq!(p.shell.shell(is("show_fault"))["down"], false);
+    c.ended(1);
+    p.shell.say_keys(&p.engine);
+    p.shell.front(&p.engine, true);
+    c.signed_in(2);
+    p.up();
 }
