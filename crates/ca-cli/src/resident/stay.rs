@@ -75,12 +75,13 @@ pub fn stay(login: bool) -> i32 {
         return 1;
     }
     let data = person.paths.data.clone();
+    // One that stayed on from a desktop that is no more is told so, and goes.
     let here = |t: guard::There| t.version == ca_core::VERSION && t.say(Verb::Ping).is_ok();
-    if guard::there(&data).is_some_and(here) {
+    if guard::here(&data).is_some_and(here) {
         println!("The PET is here already.");
         return 0;
     }
-    // One of another version is ending.
+    // One of another version, or of another desktop, is ending.
     let lock = match guard::lock(&data, Duration::from_secs(5)) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
@@ -240,6 +241,9 @@ struct Stay {
     alone: bool,
     /// The person quit it in its card, which asks first while a task of its own is at work: that stops with it.
     quit: bool,
+    /// It was told that the person is on another desktop now, and nothing of its own was in sight on this one: no
+    /// question of its own can be seen here any more.
+    moved: bool,
     /// Its program was not there when last looked for: one that is being put in place anew is away for a moment.
     missing: bool,
     /// Whether it starts at login; none where it cannot.
@@ -293,6 +297,7 @@ impl Stay {
             leaves: None,
             alone: false,
             quit: false,
+            moved: false,
             missing: false,
             at_login: None,
             told: Value::Null,
@@ -369,7 +374,9 @@ impl Stay {
             return Some(0);
         }
         if let Some(newer) = self.leaves {
-            if works {
+            // A question that nobody can be shown is waited for by nobody: its task ends with this.
+            let unseen = self.moved && self.asks();
+            if works && !unseen {
                 return None;
             }
             if newer && let Err(e) = super::start(&self.program.path, !self.shown()) {
@@ -412,6 +419,16 @@ impl Stay {
 
     fn take(&mut self, event: Event) {
         match event {
+            Event::Word(Verb::Moved, s) => {
+                let goes = self.left_behind();
+                if goes && !std::mem::replace(&mut self.moved, true) {
+                    crate::log::line("the person is on another desktop than the PET was started on: it ends");
+                    self.leaves.get_or_insert(false);
+                }
+                let mut said = self.status();
+                said["goes"] = json!(goes);
+                answer(&s, &said);
+            }
             Event::Word(verb, s) => {
                 self.bell.ring();
                 if verb == Verb::Pet {
@@ -464,6 +481,17 @@ impl Stay {
                 let _ = to.send(Event::Unsaid);
             }
         });
+    }
+
+    /// Whether nothing of its own is in sight on the desktop it was started on: a window that is there shows that the
+    /// desktop is, and then one who says it is elsewhere is on a second desktop, and this one stays.
+    fn left_behind(&self) -> bool {
+        self.card.is_none() && self.question.is_none() && self.ides.is_empty()
+    }
+
+    /// Its own task waits for the person's answer.
+    fn asks(&self) -> bool {
+        self.driver.as_ref().and_then(|d| d.now).is_some_and(|n| n.state == State::Asks)
     }
 
     fn status(&self) -> Value {
@@ -667,8 +695,7 @@ impl Stay {
         }
         let now = self.now();
         // Asked here, and nobody sees it: the card comes, without the keys.
-        let asks = self.driver.as_ref().and_then(|d| d.now).is_some_and(|n| n.state == State::Asks);
-        if asks && !self.shown() && !self.seen && self.fault.is_none() {
+        if self.asks() && !self.shown() && !self.seen && self.fault.is_none() {
             self.show();
         }
         let told = json!([

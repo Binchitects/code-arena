@@ -72,6 +72,11 @@ agent in `~/Library/LaunchAgents` on macOS, a value under your `Run` key on Wind
 no tray has answered after 15 seconds, the character does. `code-arena uninstall` takes the entry away. With a
 `CODE_ARENA_HOME` there is no start at login: the desktop does not know the variable.
 
+Logging out ends the PET on most desktops. Where it lives on (another login of yours is open, or you log in again within
+seconds), it belongs to a desktop that is no more. The first Code Arena you start on the new desktop, or the start at login,
+tells it so: it ends once nothing is at work in it, and a new one comes in its place. A task of its own that waited for an
+answer there ends with it, as nobody could be shown the question.
+
 ## Updates
 
 The PET runs the program's file for as long as it stays. On Linux and macOS a new version takes its place when the PET is

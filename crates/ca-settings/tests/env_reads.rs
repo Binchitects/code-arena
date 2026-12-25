@@ -35,6 +35,9 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/resident/desk.rs", "std::env::var_os(\"CODE_ARENA_PET_CARD\")"),
     ("ca-cli/src/resident/desk.rs", "std::env::var_os(\"CODE_ARENA_PET_QUESTION\")"),
     ("ca-cli/src/resident/stay.rs", "std::env::var_os(\"CODE_ARENA_PET_SOON\")"),
+    // Which desktop the PET that stays was started on, so that one left behind by a logout makes room: the names of
+    // its displays, of X11's key and of its bus, compared and never used.
+    ("ca-cli/src/resident/guard.rs", "std::env::var_os(name)"),
     // An app's variables: every one goes through `scrubbed_env`, which keeps the system's and the locale's alone.
     ("ca-agent/src/apps/mod.rs", "scrubbed_env(std::env::vars_os()"),
     // A safe run's variables: every one goes through `safe_env`, which keeps the locale's and the system's alone.

@@ -178,7 +178,8 @@ impl Link {
         let begun = Instant::now();
         let (mut until, mut started) = (begun + COMES, false);
         loop {
-            match guard::there(&data).map(|t| t.join(&self.folder)) {
+            // One left behind on a desktop that is no more goes, and the one started here takes its place.
+            match guard::here(&data).map(|t| t.join(&self.folder)) {
                 Some(Ok(Ok(link))) => {
                     self.joined(link);
                     return true;

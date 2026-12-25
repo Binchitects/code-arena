@@ -1,13 +1,18 @@
 //! One process stays for a person: it holds the data folder's `pet.lock` for as long as it runs, and says in
 //! `pet.instance` (which only the person may read) where it listens on 127.0.0.1 and with which key it is spoken to.
 //!
-//! - One word a connection, a line of at most [`MOST`] bytes: `{"key", "verb": "pet" | "stop" | "ping"}`, answered
-//!   `{"ok": true, "version", …}`. A key that is not its own is not answered.
+//! - One word a connection, a line of at most [`MOST`] bytes: `{"key", "verb": "pet" | "stop" | "ping" | "moved"}`,
+//!   answered `{"ok": true, "version", …}`. A key that is not its own is not answered.
 //! - An IDE joins with `{"key", "verb": "join", "protocol", "version", "pid", "folder"}` and is answered `{"ok": true}`,
 //!   or `{"ok": false, "why": "version"}` by one of another version; lines go both ways after it (`ides.rs`).
 //!
 //! The lock tells whether one is there (the system lets it go when a process ends, however it ends); the file is only
 //! how to reach it.
+//!
+//! One can outlive the desktop it was started on: the person logs out, and their programs' bus goes on (another login
+//! of theirs is open, or the new one comes within seconds). What it starts then goes to displays that are no more. So
+//! the file says which desktop it is on ([`desk`]), and whoever finds it from another one tells it `moved` ([`here`]):
+//! it ends as soon as nothing is at work in it, and the one that asked starts its own. No word hands it a display.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -38,6 +43,8 @@ pub enum Verb {
     Stop,
     /// How it is.
     Ping,
+    /// The one who says it is on another desktop than the one this was started on.
+    Moved,
 }
 
 impl Verb {
@@ -46,11 +53,12 @@ impl Verb {
             Verb::Pet => "pet",
             Verb::Stop => "stop",
             Verb::Ping => "ping",
+            Verb::Moved => "moved",
         }
     }
 
     fn of(word: &str) -> Option<Verb> {
-        [Verb::Pet, Verb::Stop, Verb::Ping].into_iter().find(|v| v.word() == word)
+        [Verb::Pet, Verb::Stop, Verb::Ping, Verb::Moved].into_iter().find(|v| v.word() == word)
     }
 }
 
@@ -93,6 +101,41 @@ pub struct There {
     port: u16,
     key: String,
     pub version: String,
+    /// The desktop it was started on.
+    desk: Option<Vec<String>>,
+}
+
+/// What names a desktop for the programs started on it: its displays, the key to X11's, and the session's bus.
+const DESK: [&str; 4] = ["WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"];
+
+/// The desktop this process is on, as what it starts would reach it; none where there is no display (a terminal from
+/// afar), and on Windows and macOS, where a session's end takes its programs with it.
+pub fn desk() -> Option<Vec<String>> {
+    if !cfg!(all(unix, not(target_os = "macos"))) {
+        return None;
+    }
+    desk_of(|name| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned()))
+}
+
+fn desk_of(var: impl Fn(&str) -> Option<String>) -> Option<Vec<String>> {
+    let all: Vec<String> = DESK.iter().map(|name| var(name).unwrap_or_default()).collect();
+    all[..2].iter().any(|display| !display.is_empty()).then_some(all)
+}
+
+/// Whether one started on `theirs` is of no use to a process on `mine`: only one that has a desktop can say so.
+fn moved(theirs: Option<&[String]>, mine: Option<&[String]>) -> bool {
+    mine.is_some() && theirs != mine
+}
+
+/// The one the file names, where what it starts comes to this process' desktop. One from another desktop is told so
+/// and not given when it answers that it goes: the caller starts its own then.
+pub fn here(data: &Path) -> Option<There> {
+    let there = there(data)?;
+    if moved(there.desk.as_deref(), desk().as_deref()) && there.say(Verb::Moved).is_ok_and(|said| said["goes"] == true)
+    {
+        return None;
+    }
+    Some(there)
 }
 
 /// The one the file names; it may have ended since.
@@ -102,6 +145,7 @@ pub fn there(data: &Path) -> Option<There> {
         port: u16::try_from(v["port"].as_u64()?).ok()?,
         key: v["key"].as_str()?.to_string(),
         version: v["version"].as_str().unwrap_or_default().to_string(),
+        desk: serde_json::from_value::<Option<Vec<String>>>(v["desk"].clone()).ok().flatten(),
     })
 }
 
@@ -176,7 +220,8 @@ pub fn open(
     let port = listener.local_addr()?.port();
     let key = ca_server::new_key()?;
     let file = data.join(FILE);
-    let text = json!({"format": 1, "port": port, "key": key, "pid": std::process::id(), "version": ca_core::VERSION});
+    let text = json!({"format": 1, "port": port, "key": key, "pid": std::process::id(), "version": ca_core::VERSION,
+        "desk": desk()});
     write_private(&file, &text.to_string())?;
     let (expected, heard) = (Arc::new(key.clone()), Arc::new(heard));
     std::thread::Builder::new().name("pet-words".into()).spawn(move || {
@@ -231,6 +276,26 @@ mod tests {
     }
 
     #[test]
+    fn a_desktop_is_its_displays_their_key_and_its_bus_and_only_one_that_has_a_desktop_calls_another_moved() {
+        let of =
+            |set: &[(&str, &str)]| desk_of(|name| set.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string()));
+        let first = of(&[("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0"), ("XAUTHORITY", "/run/user/1/.auth.A")]);
+        assert_eq!(first.as_ref().map(Vec::len), Some(4));
+        // The same names after a new login, and another key to X11.
+        let again = of(&[("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0"), ("XAUTHORITY", "/run/user/1/.auth.B")]);
+        assert!(moved(first.as_deref(), again.as_deref()) && !moved(first.as_deref(), first.as_deref()));
+        assert!(moved(first.as_deref(), of(&[("DISPLAY", ":1")]).as_deref()));
+        // One started with no desktop cannot show a card on this one.
+        assert!(moved(None, first.as_deref()));
+        // A terminal with no display (from afar) has no desktop, and so no say; neither has one with only a bus.
+        for none in [of(&[]), of(&[("WAYLAND_DISPLAY", ""), ("DISPLAY", "")]), of(&[("DBUS_SESSION_BUS_ADDRESS", "x")])]
+        {
+            assert_eq!(none, None);
+            assert!(!moved(first.as_deref(), none.as_deref()));
+        }
+    }
+
+    #[test]
     fn it_hears_its_own_words_with_its_own_key_and_nothing_else() {
         let data = tempfile::tempdir().expect("data");
         let (tx, said) = mpsc::channel();
@@ -261,6 +326,7 @@ mod tests {
         assert!(at.join("/w").expect("heard").is_ok());
         assert_eq!(said.recv(), Ok("/w".to_string()));
         // Another key, an unknown word, too long a line, no message at all: each connection ends unanswered.
+        assert_eq!(at.desk, desk(), "the desktop it is on is in its file");
         let other = There { key: "0".repeat(at.key.len()), ..at.clone() };
         assert!(other.say(Verb::Stop).is_err());
         let long = "x".repeat(2000);

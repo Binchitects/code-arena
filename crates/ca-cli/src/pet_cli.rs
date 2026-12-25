@@ -222,7 +222,7 @@ pub fn comes(data: &Path, quiet: bool) -> i32 {
     if !cfg!(feature = "native") {
         return crate::resident::stay(false);
     }
-    if guard::there(data).is_some_and(|t| t.say(guard::Verb::Ping).is_ok()) {
+    if guard::here(data).is_some_and(|t| t.say(guard::Verb::Ping).is_ok()) {
         if !quiet {
             println!("The PET is here already.");
         }
@@ -253,7 +253,7 @@ pub fn comes(data: &Path, quiet: bool) -> i32 {
 /// where it is wanted.
 pub fn toggle(app: &App) -> anyhow::Result<i32> {
     let data = &app.paths.data;
-    if guard::there(data).is_some_and(|t| t.say(guard::Verb::Pet).is_ok()) {
+    if guard::here(data).is_some_and(|t| t.say(guard::Verb::Pet).is_ok()) {
         return Ok(0);
     }
     let wanted = app.settings.ide("pet.enabled", None) == true

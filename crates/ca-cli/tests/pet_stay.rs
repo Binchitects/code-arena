@@ -59,6 +59,8 @@ def says():
 threading.Thread(target=says, daemon=True).start()
 with open(at + "card.pids", "a") as f:
     f.write(f"{os.getpid()}\n")
+with open(at + "card.desk", "a") as f:
+    f.write(os.environ.get("DISPLAY", "none") + "\n")
 with open(at + "told", "a") as told:
     for line in sys.stdin:
         told.write(line)
@@ -89,7 +91,7 @@ impl Home {
             std::fs::write(&at, text).expect("a stand-in");
             std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).expect("may run");
         }
-        for name in ["says", "told", "card.pids", "question.told"] {
+        for name in ["says", "told", "card.pids", "card.desk", "question.told"] {
             std::fs::write(dir.path().join(name), "").expect("a file");
         }
         Home { dir, pids: Default::default() }
@@ -152,6 +154,11 @@ impl Home {
     fn cards(&self) -> Vec<u32> {
         let text = std::fs::read_to_string(self.at("card.pids")).unwrap_or_default();
         text.lines().filter_map(|l| l.parse().ok()).collect()
+    }
+
+    /// The display each card was started for, in their order.
+    fn desks(&self) -> Vec<String> {
+        std::fs::read_to_string(self.at("card.desk")).unwrap_or_default().lines().map(str::to_string).collect()
     }
 
     /// Joined as an IDE: what it reads through, and what was answered.
@@ -349,14 +356,21 @@ async fn writer() -> wiremock::MockServer {
 impl Home {
     /// One that stays, with a task of its own begun from its card that waits for an answer: the process, and the job.
     fn asks(&self, gateway: &str) -> (Value, Value) {
+        self.asks_on(gateway, &[])
+    }
+
+    /// The same, started with `more` set: on a desktop of that name.
+    fn asks_on(&self, gateway: &str, more: &[(&str, &str)]) -> (Value, Value) {
         std::fs::write(self.at("answer"), "").expect("no answer yet");
-        let there = self.stays(&[
+        let mut set = vec![
             ("ARENA_URL", "https://arena.example"),
             ("ARENA_API_KEY", "sk-test-only"),
             ("ARENA_PROJECT", "p-test"),
             ("ARENA_GATEWAY_URL", gateway),
             ("ARENA_MODEL", "qwen"),
-        ]);
+        ];
+        set.extend_from_slice(more);
+        let there = self.stays(&set);
         assert_eq!(there["driver"], false, "a card that lies there has no session");
         self.card_says(&json!({"type": "agent_task_new", "prompt": "Make it", "edits": true, "key": "pet:1"}));
         let started =
@@ -624,6 +638,65 @@ async fn quit_in_the_card_ends_it_with_a_task_of_its_own_that_waits_for_an_answe
         home
     });
     work.await.expect("done");
+}
+
+/// A logout that the process outlives (the person's bus goes on) leaves it on a desktop that is no more: what it starts
+/// goes to the old displays. Whoever comes from the new desktop is not told "here already": the old one goes, also with
+/// a question that nobody could be shown any more, and the new one's card is started for the new display.
+#[tokio::test(flavor = "multi_thread")]
+async fn left_behind_by_a_logout_it_makes_room_for_the_new_desktops_own_and_with_its_card_in_sight_it_stays() {
+    let gateway = writer().await;
+    let uri = gateway.uri();
+    let work = tokio::task::spawn_blocking(move || {
+        let home = Home::new(json!({}));
+        let (first, _) = home.asks_on(&uri, &[("DISPLAY", ":71")]);
+        let pid = first["pid"].as_u64().expect("pid") as u32;
+        assert_eq!(home.desks(), [":71"]);
+        let comes = |display: Option<&str>| {
+            let mut c = home.program();
+            c.args(["pet", "stay", "--login"]).env("CODE_ARENA_PET_SOON", "1").envs(display.map(|d| ("DISPLAY", d)));
+            c.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            c
+        };
+        let here = |c: &mut Command| {
+            let out = c.output().expect("runs");
+            assert!(String::from_utf8_lossy(&out.stdout).contains("here already"), "{out:?}");
+            assert_eq!(home.status().expect("there")["pid"], first["pid"]);
+        };
+        // Its card is in sight, so its desktop is there: one who comes from another display is on a second one.
+        here(&mut comes(Some(":72")));
+        // The desktop goes, and the card with it, also the one that is started once more. The task that waits keeps
+        // the process.
+        for n in 0..2 {
+            assert!(signal(wait("a card", || home.cards().get(n).copied()), "KILL"));
+        }
+        wait("no card", || home.status().filter(|s| s["card"] == "none" && s["why"].is_string()));
+        // Who has no display (a terminal from afar) has no say in it, and neither has one on the same desktop.
+        here(&mut comes(None));
+        here(&mut comes(Some(":71")));
+        assert_eq!(home.logged("another desktop"), 0);
+        // The new login. However long the old one takes to end, one that is started after it comes.
+        let mut coming: Option<std::process::Child> = None;
+        let next = wait("the new desktop's own", || {
+            if coming.as_mut().is_none_or(|c| c.try_wait().ok().flatten().is_some()) {
+                coming = Some(comes(Some(":72")).stdout(std::process::Stdio::null()).spawn().expect("starts"));
+            }
+            home.status().filter(|s| s["pid"] != first["pid"])
+        });
+        home.pids.borrow_mut().push(next["pid"].as_u64().expect("pid") as u32);
+        wait("the old one ends", || gone(pid).then_some(()));
+        assert_eq!(home.logged("another desktop"), 1);
+        assert_eq!(next["driver"], false, "the question nobody could see went with it");
+        wait("its card, for the new display", || {
+            (home.desks().last().map(String::as_str) == Some(":72")).then_some(())
+        });
+        assert_eq!(home.desks(), [":71", ":71", ":72"]);
+        if let Some(mut c) = coming {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    });
+    work.await.expect("the test");
 }
 
 #[test]
