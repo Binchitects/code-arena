@@ -2,7 +2,7 @@
 
 The repository holds every recipe (`packaging/`), the scripts that render and build them and the release job that makes
 the .deb, .rpm and manifest assets. What follows needs an account, a key or a repository that the owner has. No
-signing key is made by any script here: the owner makes the keys and gives the repository the secrets.
+workflow makes a signing key: the owner makes the keys, with the two scripts for it, on a computer of their own.
 
 The version below is 2.1.0 as an example. "Render" means `sh scripts/package-manifests.sh 2.1.0 SHA256SUMS`
 (or take them from the release's `code-arena-packaging-2.1.0.tar.gz`).
@@ -13,7 +13,8 @@ The version below is 2.1.0 as an example. "Render" means `sh scripts/package-man
   Secrets and variables, Actions, Variables), or edit the default in `scripts/build-deb.sh`.
 - Maintainer in the rpm changelog and the AUR file: `packagers@example.invalid` in `packaging/rpm/code-arena.spec.in`
   and `packaging/aur/PKGBUILD.in` becomes the real name and address.
-- The release's own signing key (`CODE_ARENA_RELEASE_SIGNING_KEY`, `keys/release-keys.pem`) is `docs/releasing.md`'s.
+- The release's own signing key (`CODE_ARENA_RELEASE_SIGNING_KEY`, `keys/release-keys.pem`) is made by `scripts/make-release-key.sh`:
+  `docs/releasing.md`, "The release key".
 
 ## 1. winget
 
