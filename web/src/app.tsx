@@ -8,6 +8,7 @@ import { type Change, asks, choices, mark, more, moreLines, riskLine, said, show
 import { percentShown, planShown } from "./shown";
 import { openAsks, showsRow } from "./thread";
 import { editorStatus } from "./editor-status";
+import { EmptyChat, FirstCards } from "./empty-view";
 import { Glyph } from "./glyph";
 import { InFront } from "./in-front";
 import { allThemes, choice, custom, pickerOpen, setChoice, setPickerOpen, setPreview } from "./theme-store";
@@ -68,6 +69,9 @@ import { MoreButton, PanelsHost } from "./panels/view";
 import { wirePanelCommands } from "./panels/store";
 
 const MODES = ["ask", "auto-edit", "plan", "yolo"];
+
+/** The page in a browser, not the editor's build of the chat, which leaves out what stands behind this. */
+const BROWSER = import.meta.env.MODE !== "vscode";
 
 /** What the box holds: Edit puts a question back in it. */
 const [draft, setDraft] = createSignal("");
@@ -925,10 +929,14 @@ function Thread() {
           </div>
         </Show>
         <Show when={!items.length}>
-          <div class="empty">
-            <h1>Code Arena</h1>
-            <p>Ask about this project, or ask for a change. The agent reads, edits and runs commands as your mode allows.</p>
-          </div>
+          {BROWSER ? (
+            <EmptyChat />
+          ) : (
+            <div class="empty">
+              <h1>Code Arena</h1>
+              <p>Ask about this project, or ask for a change. The agent reads, edits and runs commands as your mode allows.</p>
+            </div>
+          )}
         </Show>
         <For each={items}>
           {(item, i) => (
@@ -1187,6 +1195,7 @@ function Agent() {
             <MetricsPanel />
           </Show>
           <Box />
+          {BROWSER && <FirstCards />}
         </div>
       </div>
     </>

@@ -1,0 +1,125 @@
+/* The page in a browser, drawn as the window draws the same parts. Every rule stands under :root[data-host="browser"],
+   and the editor extension's build leaves this sheet out (vite.config.ts), so its chat stays as it is. */
+
+/* The two empty pages (empty-view.tsx). The scene's box fills the place; the words are over it. */
+:root[data-host="browser"] .scene-place {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+:root[data-host="browser"] .empty-words {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  color: var(--muted);
+}
+
+:root[data-host="browser"] .empty-words h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+:root[data-host="browser"] .empty-words p {
+  margin: 0;
+}
+
+:root[data-host="browser"] .empty-editor {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+:root[data-host="browser"] .empty-editor .empty-words {
+  gap: 10px;
+}
+
+:root[data-host="browser"] .empty-editor .empty-words p {
+  margin: -4px 0 2px;
+}
+
+:root[data-host="browser"] .empty-editor .empty-words button {
+  margin-bottom: 14px;
+}
+
+:root[data-host="browser"] .empty-editor dl {
+  margin: 0;
+  display: grid;
+  gap: 10px;
+}
+
+:root[data-host="browser"] .empty-editor dl > div {
+  display: grid;
+  grid-template-columns: 170px 170px;
+  gap: 12px;
+  align-items: center;
+}
+
+:root[data-host="browser"] .empty-editor dt {
+  text-align: right;
+}
+
+:root[data-host="browser"] .empty-editor dd {
+  margin: 0;
+  display: flex;
+  gap: 3px;
+}
+
+:root[data-host="browser"] .empty-editor kbd {
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.3;
+  padding: 2px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--code);
+}
+
+/* Nothing said yet: the words end right over the box, the cards are right under it, and the box is in the middle. */
+:root[data-host="browser"] .thread:has(.empty-chat) {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+
+/* Only words: a press beside them, or on them, is the scene's behind. */
+:root[data-host="browser"] .empty-chat .empty-words {
+  pointer-events: none;
+  padding-bottom: 10px;
+  gap: 8px;
+}
+
+:root[data-host="browser"] .thread:has(.empty-chat) + .bottom {
+  flex: 1 1 auto;
+  border-top: 0;
+  overflow-y: auto;
+}
+
+:root[data-host="browser"] .first-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+:root[data-host="browser"] .first-cards button {
+  border: 0;
+  border-radius: 8px;
+  padding: 10px;
+  text-align: left;
+  line-height: 1.4;
+}
