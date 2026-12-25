@@ -15,12 +15,13 @@ code-arena pet login on       it comes when you log in; login off, login status
 ## What you see
 
 - At rest: the character and its badge, no more. Drag it where you want it; it comes back there. Press it, and the rest
-  opens: the jobs at work, a quick task, the IDEs that are open. The arrow at its foot closes that again, and it closes by
+  opens: what waits, the jobs at work, the [quick chat](quick-chat.md), the IDEs that are open. The arrow at its foot closes that again, and it closes by
   itself when nobody touched it for two minutes. From then on the character moves only when the state of the work changes.
 - A line for each IDE that is open, with how its work stands, and a button that brings its window to the front.
 - The tray's icon, where the desktop has a tray: what waits, show or hide, open Code Arena, start at login, quit.
   GNOME has none without an extension (Ubuntu brings one).
-- With no tray, hiding the PET ends it, and it says so first: `code-arena pet` brings it back.
+- With no tray, hiding the PET ends it, and it says so first: `code-arena pet` brings it back. A reminder whose time comes
+  meanwhile is told at the next start of the PET or the IDE.
 
 ## It stays when the IDE closes
 
@@ -32,13 +33,13 @@ it goes on when the last one closes, until its Quit. There is one of it, however
   window back.
 - With `pet.background` off the PET is a window of the IDE's and goes with it. While it is shown, closing the main window
   hides that window and the IDE goes on, until the PET's Quit.
-- What it costs: at rest it waits, without a timer. Measured on Linux: 25 MB for the process that stays and 52 MB for the
+- What it costs: at rest it waits, without a timer; while a reminder waits it looks at the clock once a minute. Measured on Linux: 25 MB for the process that stays and 52 MB for the
   character's window, and neither did anything for a minute (`scripts/pet-budget.sh` measures it on your machine). The
   window's process ends two minutes after it was hidden.
 
 ## Its own tasks
 
-A quick task started from the PET works in a session of the PET's own: in the folder `pet.folder` names, else in the
+A quick question and a task started from the PET work in a session of the PET's own: in the folder `pet.folder` names, else in the
 trusted folder an IDE had last, else in an empty folder of its own (`code-arena-pet`, beside Code Arena's data folder). A
 folder you have not trusted is refused: open it in the IDE first. That session is there while there is work, and ends half
 a minute after. It has the tool servers of your settings only for a task. A task that asks shows its question; Open shows
@@ -55,13 +56,13 @@ The PET can never say "always", change the mode, trust a folder or change a sett
 | Linux with Wayland | The same through XWayland, which nearly every desktop has. On a scaled screen it may look a little soft. Without XWayland it is an ordinary window: others may cover it, and the desktop puts it where it likes |
 
 - **On X11, and so through XWayland too, any program of yours can press keys in another's window** and read what is typed
-  there. So the character's window has no Allow and no Deny on Linux: it has Open, and the question's window takes the
-  pointer only on X11. Return never starts a task that may change files: Start
-  does, and only the pointer presses it.
+  there. So the window of the PET that stays has no Allow and no Deny, on any system: it has Open, and the question has a
+  window of its own. That one takes the pointer only where the desktop is X11. Return starts no task: Start does, and only
+  the pointer presses it.
 - **A minimized window on Wayland.** The desktop lets no program bring it back. The PET says so when you ask for one:
   press Code Arena's picture in the dock, or choose the window in the overview.
 - Full-screen programs: the character lies over them where it stays on top. Hide it for a film.
-- The PET's window is drawn by the processor, never by the graphics card, whose driver would hold hundreds of MB and never
+- Every window of the PET's is drawn by the processor, never by the graphics card, whose driver would hold hundreds of MB and never
   rest. When it cannot be drawn, it ends with a word in the log and `code-arena pet status` says why; the tray's icon stays.
 
 ## Start at login

@@ -43,11 +43,19 @@ nothing is sent. A file whose name says that it may hold secrets (`.env`, a key)
 The PET of a window that works on another computer takes no files: the chat's box does. On Wayland nothing can be dropped on the
 window, so the paper clip is the way there.
 
+## With the IDE closed
+
+The PET that [stays when the IDE closes](pet.md) has the same chat. It works in a session of the PET's own, which starts with
+your question and ends half a minute after there is nothing more to do, so the first answer comes a little later. Go on in
+the IDE, Tell the agent, and Save on a block of code are in the IDE's own PET alone. Copy is in both.
+
 ## What waits for you
 
 Questions stand at the top: a call to allow, the agent's own questions, a virtual machine's sign-in, a fix to be pushed, a
 job's question. Open shows each in the window. Allow once and Deny are there as well when all of these hold:
 
+- the PET is the IDE's own window (`pet.background` off). The PET that stays has Open alone, and a question of its own task is
+  answered in a window of its own;
 - all of what would run is shown on the card, with nothing cut (a long call is scrolled through to its buttons);
 - the desktop is not X11. There, and under XWayland, any program can press a button in another's window;
 - you press with the pointer, and the questions have stood still for a little more than half a second.
@@ -56,8 +64,10 @@ There is never an "always" on the PET.
 
 ## Reminders
 
-A reminder is told once, as a notice on the desktop and on the PET, by whichever of your windows is open at its time. With none
-open it is told at the next start, and says that it is late. After the machine slept it may come up to a minute late. A window
+A reminder is told once, as a notice on the desktop and on the PET, by the PET that stays or by whichever of your windows is
+open at its time: no IDE has to be open. On the PET it stands over the talk until you press Done. With nothing of Code Arena's
+there (the PET off, quit, or hidden on a desktop with no tray) it is told at the next start, and says that it is late. After the
+machine slept it may come up to a minute late. With no PET that stays, a window
 learns of a reminder that another window kept when you go to its PET's box or when an answer of its agent ends: kept in one
 window that you then close, it is told late by a second window that you did not touch meanwhile. They are
 in `reminders.json` in the data folder; at most 100, of 300 characters each. No model makes one, and nothing is kept before you

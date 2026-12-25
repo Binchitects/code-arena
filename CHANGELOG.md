@@ -15,6 +15,129 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v2.12.0 (unreleased)
+
+### :rocket: Epics and highlights
+
+- **The PET is a character now, and it stays when the IDE closes.** Its look and its words say whether something waits
+  for you, runs, is done or failed.
+- **A quick chat on the PET.** Ask a short question and get a short answer there, without touching your session's chat,
+  while the agent works and with no IDE open. It also tells you what runs and what waits, and reminds you.
+- **The page in the browser looks like the window**, with the same theme, colours and icons.
+- **Small scenes of the season** in the empty editor and the empty chat.
+
+The PET is off until you turn it on with `code-arena pet on` or `pet.enabled` in the settings.
+
+### :sparkles: New features & Enhancements
+
+The PET's character
+
+- Choose Anar the pomegranate, Pebble the mossy stone or Fanoos the brass lantern with View: Choose PET Character..., or
+  none. You can change its look, colours, name, size and how much it moves. Each change shows on the PET as you try it, and
+  nothing is kept until you save.
+- It stands still while nothing happens. It never moves by itself when you ask for less motion in Code Arena, or in the
+  system's settings on a GNOME desktop, on macOS or on Windows. On other Linux desktops, and in a folder whose own settings
+  file sets `workbench.reduceMotion`, it moves only when its state changes.
+- You can bring in characters other people drew (`.capet` files or folders). You see who made one, its licence, its files
+  and its picture first. Nothing in a character runs, and one with very many or very wide frames is shown with fewer of
+  them.
+- `code-arena pet list`, `use`, `import`, `remove`, `check` and `new` do the same in a terminal; `new` starts a character of
+  your own. docs/pets.md says how to draw one. The format is a draft for now.
+
+The PET that stays
+
+- With the PET on, a small process of its own keeps it on the desktop after the last IDE window closes, until its Quit.
+  `pet.background: false` keeps it a window of the IDE's, as before. While it stays, closing the IDE's window is File >
+  Exit; without it, the IDE goes on hidden while the PET is shown, as before.
+- At rest it shows only the character and its badge. A press opens the rest, and the character comes back to where you put
+  it. After two minutes without a touch it closes again.
+- When you exit while an answer is written or a job runs, a third button, Keep Working in the Background, closes the window
+  and lets the work go on. The PET brings the window back.
+- A task you start on the PET with no IDE open works in the folder `pet.folder` names, else in the trusted folder an IDE had
+  last, else in an empty folder of its own. A question it has is asked in a window of its own, with Allow once and Deny.
+- The PET can never say "always", change the mode, trust a folder or change a setting. The character's window of the PET
+  that stays has no Allow and no Deny; it has Open. Only a press of the pointer starts a task: Return only asks.
+- An icon in the system tray, where the desktop has a tray: what waits, show or hide the PET, open Code Arena, start at
+  login, quit. The icon shows by its shape, not by colour alone, how the work stands. It never answers a question for you.
+- `code-arena pet login on` has it come when you log in, `code-arena pet status` says how it stands, `code-arena pet stop`
+  ends it, `code-arena pet off` turns it off.
+- Measured on Linux: 25 MB of memory for the process that stays and 52 MB for the character's window, and at rest no
+  processor time. See docs/pet.md.
+
+The quick chat
+
+- Write in the box at the PET's foot and press Return. The answer is a few sentences. It has no tools: it reads no file by
+  itself, runs nothing and changes nothing. A talk goes on for twelve hours; New begins another.
+- `what is running`, `what waits`, `stop npm run dev`, `remind me in 20 minutes to look at the build` and `reminders` are
+  answered by the program itself, in English or Persian, with no model.
+- A reminder is told once, on the desktop and on the PET, also with no IDE open while the PET stays. One whose time passed
+  with nothing of Code Arena's there is told at the next start, and says that it is late.
+- Make it a task gives your own words to the agent as a background task, once you have seen them and pressed Start.
+- Drop files on the PET or press its paper clip to ask about them. On Wayland only the paper clip works. A file whose name
+  says that it may hold secrets is never sent.
+- `agent.routes` has a new kind, `quick`, for a small, fast model of its own. What is sent and what not is in
+  docs/quick-chat.md.
+
+Scenes of the season
+
+- A small scene stands in the empty editor, or under the first messages of an empty chat when the editor has no room: a
+  snowman in winter, fireworks at the new year, the Nowruz table, the fires of Chaharshanbe Suri, kites on Sizdah Bedar, the
+  night of Yalda, plum blossom and lanterns at the Lunar New Year, and lanterns under the full moon. Which one comes depends
+  on the day and on where your computer says you are.
+- Press the scene to play it one step at a time: build the snowman, light the candles, let the kites fly. It moves only
+  while the pointer is on it or just after a press, stops when you type, and makes no sound.
+- Don't want it? Right-click the scene: Not Today, Not Until I Say or Scenes Off. "Scene: Choose a Scene" in the Command
+  Palette picks one yourself, on any day.
+- If you ask for less motion, in Code Arena or in your system, or use a high contrast theme, no scene comes by itself. One
+  you chose still shows; with less motion it stands still.
+- In the window, your time zone, region and languages are read on your computer and sent nowhere. A page in a browser tells
+  its day, time zone and languages to the Code Arena that serves it, which keeps none of it.
+- New settings: `codeArena.scenes.show`, `codeArena.scenes.region`, `codeArena.scenes.days` and `codeArena.scenes.pick`. See
+  docs/scenes.md. VS Code shows no scenes.
+
+The page in the browser
+
+- It shows the theme your window shows and follows your system's dark and light when the window does. Its picker (the Theme
+  button at the top, or the palette icon at the foot of the activity bar) offers every theme by name with a preview, and a
+  theme chosen there is the window's too.
+- It takes its colours, corners, text sizes, scroll bars, focus ring and icons from the window's own.
+- With no file open, its editor shows the most used keys and a button to open a file. An empty chat offers three first
+  messages.
+- Its activity bar has icons for Sessions, Memory, Skills, Projects and Automation, a count of the files the agent changed,
+  and at its foot the terminal, colour theme, accounts and settings.
+- It follows the settings for less motion, more contrast, stronger focus rings and colours for colour blindness.
+
+### :bug: Bugs fixed
+
+- **The IDE no longer crashes when a second window of it closes on Wayland with NVIDIA's driver.** Hiding the PET, or
+  putting an editor or a view that had a window of its own back into the main one, could end the whole program at once,
+  with everything in it. (Seen with driver 595 and version 2.10.0; the same steps done over a hundred times now leave it
+  running.)
+- When no graphics card can draw the window, the window is drawn by the processor. Before, the program ended.
+- Exit asks first when a background task runs, not only when a command does.
+- A table in a narrow place shares its width among its columns instead of being cut at the edge, and its scroll bar no
+  longer lies on its last row.
+- A file between 1 and 5 MB can be saved from the page in the browser, and its unsaved changes are kept aside. Before,
+  saving one closed the page's connection.
+- The hint in the PET's box, and in the boxes of a view in a window of its own, could hardly be read. It has the theme's
+  colour now, also after another theme is chosen.
+- On Linux and macOS, the shells of the IDE's terminals end with it, also when it was ended by a signal or crashed. Before,
+  they stayed behind.
+
+### Known limits
+
+- The PET, its tray icon and its start at login are new on Windows and macOS, and nobody has looked at them on a real
+  machine yet. Windows 11 may put the icon among the hidden ones; you can drag it out.
+- GNOME shows tray icons only with an extension (Ubuntu brings one). With no tray, hiding the PET ends it, and it says so
+  first; a reminder is then told at the next start.
+- On Wayland the desktop lets no program bring a minimized window back: press Code Arena's picture in the dock. On a scaled
+  screen the PET may look a little soft there. The PET lies over full-screen programs: hide it for a film.
+- How quick the quick chat is depends on the model and its server. A server that answers one request at a time makes it wait
+  for the agent's answer; a `quick` route to another model helps.
+- A page cannot save a file that grew past 5 MB, and says so. It shows Code Arena Dark or Light for a theme that an editor
+  extension brings. Most browsers keep Ctrl+T for a new tab, so Ctrl+K Ctrl+T opens its theme picker only where the browser
+  lets it.
+
 ## v2.11.0 (2026-12-25)
 
 ### :rocket: Epics and highlights
