@@ -160,15 +160,21 @@ struct Driver {
 impl Driver {
     /// When it goes; none while something is at work in it.
     fn goes(&self, wait: Duration) -> Option<Instant> {
-        if self.now.is_some_and(|n| matches!(n.state, State::Asks | State::Working | State::Thinking)) {
-            return None;
-        }
-        Some(self.open.values().max().map_or(self.last + wait, |asked| *asked + NO_ANSWER))
+        goes(self.now, self.open.values().max().copied(), self.last, wait)
     }
 
     fn busy(&self) -> bool {
         self.goes(Duration::ZERO).is_none_or(|at| at > Instant::now())
     }
+}
+
+/// When a session goes whose work stands as `now`, that was asked something at `asked` which it has not answered, and
+/// did anything last at `last`: `wait` after that; none while it works or waits for the person's answer, however long.
+fn goes(now: Option<Now>, asked: Option<Instant>, last: Instant, wait: Duration) -> Option<Instant> {
+    if now.is_some_and(|n| matches!(n.state, State::Asks | State::Working | State::Thinking)) {
+        return None;
+    }
+    Some(asked.map_or(last + wait, |asked| asked + NO_ANSWER))
 }
 
 struct Stay {
@@ -195,6 +201,8 @@ struct Stay {
     leaves: Option<bool>,
     /// Hidden with no icon to bring it back: it ends once nothing is at work.
     alone: bool,
+    /// The person quit it in its card, which asks first while a task of its own is at work: that stops with it.
+    quit: bool,
     /// Whether it starts at login; none where it cannot.
     at_login: Option<bool>,
     /// What the card was told of the work last.
@@ -239,6 +247,7 @@ impl Stay {
             folder,
             leaves: None,
             alone: false,
+            quit: false,
             at_login: None,
             told: Value::Null,
             _open: open,
@@ -304,6 +313,9 @@ impl Stay {
 
     /// Whether it is to end now, and how.
     fn over(&mut self) -> Option<i32> {
+        if self.quit {
+            return Some(0);
+        }
         let works = self.driver.as_ref().is_some_and(Driver::busy);
         if self.alone && !works {
             return Some(0);
@@ -688,7 +700,7 @@ impl Stay {
         let kind = m["type"].as_str().unwrap_or_default();
         match kind {
             "card_hide" => self.hide(),
-            "card_quit" => self.leaves = Some(false),
+            "card_quit" => self.quit = true,
             "card_open" => match m["id"].as_str() {
                 Some(id) => self.open_ide(id),
                 None => self.show_or(Asked::Open),
@@ -892,4 +904,26 @@ const OWN: &str = "own";
 
 fn answer(s: &BufReader<TcpStream>, m: &Value) {
     let _ = s.get_ref().write_all(format!("{m}\n").as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_that_works_or_waits_for_an_answer_stays_and_an_idle_one_goes_after_its_wait() {
+        let (last, wait) = (Instant::now(), Duration::from_secs(30));
+        let of = |state| Some(Now { state, count: 1, since: 0 });
+        // A question may wait for as long as the person reads it: nothing that was asked is open by then.
+        for state in [State::Asks, State::Working, State::Thinking] {
+            assert_eq!(goes(of(state), None, last, wait), None, "{state:?}");
+            assert_eq!(goes(of(state), Some(last), last, wait), None, "{state:?}");
+        }
+        for state in [State::Idle, State::Done, State::Failed, State::Sleeping] {
+            assert_eq!(goes(of(state), None, last, wait), Some(last + wait), "{state:?}");
+        }
+        assert_eq!(goes(None, None, last, wait), Some(last + wait));
+        // Asked and not answered: kept for the answer, but not for ever.
+        assert_eq!(goes(None, Some(last), last, wait), Some(last + NO_ANSWER));
+    }
 }

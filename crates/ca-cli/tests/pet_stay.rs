@@ -314,8 +314,8 @@ fn a_new_program_in_its_place_is_started_once_it_is_asked_for_anything() {
     let _ = child.wait();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn its_own_tasks_question_is_answered_in_its_own_window_alone_and_no_other_word_reaches_the_session() {
+/// A model that writes `made.txt` and says "Done." once it has that call's answer.
+async fn writer() -> wiremock::MockServer {
     let gateway = wiremock::MockServer::start().await;
     let call = json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function",
         "function": {"name": "write_file", "arguments": "{\"path\": \"made.txt\", \"content\": \"hi\\n\"}"}}]},
@@ -334,46 +334,148 @@ async fn its_own_tasks_question_is_answered_in_its_own_window_alone_and_no_other
         if done { then.clone() } else { first.clone() }
     };
     wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions")).respond_with(answers).mount(&gateway).await;
-    let uri = gateway.uri();
-    let work = tokio::task::spawn_blocking(move || {
-        let home = Home::new(json!({}));
-        std::fs::write(home.at("answer"), "").expect("no answer yet");
-        let there = home.stays(&[
-            ("CODE_ARENA_PET_X11", "1"),
+    gateway
+}
+
+impl Home {
+    /// One that stays, with a task of its own begun from its card that waits for an answer: the process, and the job.
+    fn asks(&self, gateway: &str, x11: bool) -> (Value, Value) {
+        std::fs::write(self.at("answer"), "").expect("no answer yet");
+        let mut set = vec![
             ("ARENA_URL", "https://arena.example"),
             ("ARENA_API_KEY", "sk-test-only"),
             ("ARENA_PROJECT", "p-test"),
-            ("ARENA_GATEWAY_URL", &uri),
+            ("ARENA_GATEWAY_URL", gateway),
             ("ARENA_MODEL", "qwen"),
-        ]);
+        ];
+        if x11 {
+            set.push(("CODE_ARENA_PET_X11", "1"));
+        }
+        let there = self.stays(&set);
         assert_eq!(there["driver"], false, "a card that lies there has no session");
-        home.card_says(&json!({"type": "agent_task_new", "prompt": "Make it", "edits": true, "key": "pet:1"}));
+        self.card_says(&json!({"type": "agent_task_new", "prompt": "Make it", "edits": true, "key": "pet:1"}));
         let started =
-            wait("the driver's word", || home.told("told").into_iter().find(|m| m["type"] == "agent_task_new"));
+            wait("the driver's word", || self.told("told").into_iter().find(|m| m["type"] == "agent_task_new"));
         assert_eq!((&started["key"], &started["error"]), (&json!("pet:1"), &Value::Null), "{started}");
-        let waits = || {
-            let all = home.told("told");
-            let last = all.into_iter().rev().find(|m| m["type"] == "jobs")?;
-            last["items"].as_array()?.iter().find(|j| j["state"] == "waiting").cloned()
-        };
-        let job = wait("its question", waits);
-        // Beside the data folder, never in it: the sandbox hides nothing that holds the folder a session works in.
-        let own = home.at("code-arena-pet");
+        let job = wait("its question", || self.waits());
+        (there, job)
+    }
+
+    /// The job that waits for an answer, as the card was told last.
+    fn waits(&self) -> Option<Value> {
+        let last = self.told("told").into_iter().rev().find(|m| m["type"] == "jobs")?;
+        last["items"].as_array()?.iter().find(|j| j["state"] == "waiting").cloned()
+    }
+
+    /// How often the log has `words`.
+    fn logged(&self, words: &str) -> usize {
+        std::fs::read_to_string(self.data().join("logs/code-arena.log")).unwrap_or_default().matches(words).count()
+    }
+
+    /// Asks the session for its jobs through the card, and gives the list that comes after: all the card said before
+    /// has been taken in by then.
+    fn jobs_now(&self) -> Value {
+        let before = self.told("told").iter().filter(|m| m["type"] == "jobs").count();
+        self.card_says(&json!({"type": "jobs"}));
+        wait("its jobs", || {
+            let all: Vec<Value> = self.told("told").into_iter().filter(|m| m["type"] == "jobs").collect();
+            (all.len() > before).then(|| all.last().cloned()).flatten()
+        })
+    }
+
+    /// The PET's own folder: beside the data folder, never in it (the sandbox hides nothing that holds the folder a
+    /// session works in).
+    fn own(&self) -> PathBuf {
+        self.at("code-arena-pet")
+    }
+}
+
+/// The processes `pid` started that still run.
+fn children(pid: u64) -> Vec<u32> {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else { return Vec::new() };
+    let of = |t: std::fs::DirEntry| std::fs::read_to_string(t.path().join("children")).unwrap_or_default();
+    tasks.flatten().flat_map(|t| of(t).split_whitespace().filter_map(|p| p.parse().ok()).collect::<Vec<u32>>()).collect()
+}
+
+const NOT_ON_X11: &str = "an answer from the PET's card on X11 is not taken";
+const MAY_NOT: &str = "the PET's card said what it may not";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn its_own_tasks_question_is_answered_in_its_own_window_alone_and_no_other_word_reaches_the_session() {
+    let gateway = writer().await;
+    let uri = gateway.uri();
+    let work = tokio::task::spawn_blocking(move || {
+        let home = Home::new(json!({}));
+        let (_, job) = home.asks(&uri, true);
         // From the card's own window, which any program can press keys in: no answer. Nor is anything else taken.
-        let yes = json!({"type": "job_answer", "id": job["id"], "ask": job["ask"], "answer": "yes"});
-        home.card_says(&yes);
+        home.card_says(&json!({"type": "job_answer", "id": job["id"], "ask": job["ask"], "answer": "yes"}));
         home.card_says(&json!({"type": "mode", "mode": "full"}));
         home.card_says(&json!({"type": "job_answer", "id": job["id"], "ask": job["ask"], "answer": "always"}));
-        // Taken in in their order: the question's window is asked for after them, and the question still waits.
+        // Each was looked at and dropped, said in the log; and the session, asked after them, has the question still.
+        wait("both answers dropped", || (home.logged(NOT_ON_X11) == 2).then_some(()));
+        wait("the mode dropped", || (home.logged(MAY_NOT) == 1).then_some(()));
+        let jobs = home.jobs_now();
+        assert_eq!((&jobs["items"][0]["state"], &jobs["items"][0]["ask"]), (&json!("waiting"), &job["ask"]), "{jobs}");
+        assert!(!home.own().join("made.txt").exists());
+        // The question's window says yes, as soon as it is shown the question.
         std::fs::write(home.at("answer"), format!("{}\n", json!({"type": "question_answer", "yes": true})))
             .expect("yes");
-        assert!(!own.join("made.txt").exists());
-        assert!(waits().is_some());
         home.card_says(&json!({"type": "card_question", "id": job["id"]}));
-        wait("its file", || own.join("made.txt").exists().then_some(()));
+        wait("its file", || home.own().join("made.txt").exists().then_some(()));
         let shown = home.told("question.told");
         let jobs: Vec<&Value> = shown.iter().filter(|m| m["type"] == "jobs").collect();
         assert_eq!((jobs.len(), &jobs[0]["items"][0]["id"]), (1, &job["id"]), "the one it was opened for");
+        home
+    });
+    work.await.expect("done");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_whose_keys_no_other_program_can_press_answers_yes_or_no_and_never_always() {
+    let gateway = writer().await;
+    let uri = gateway.uri();
+    let work = tokio::task::spawn_blocking(move || {
+        let home = Home::new(json!({}));
+        let (_, job) = home.asks(&uri, false);
+        for word in [
+            json!({"type": "job_answer", "id": job["id"], "ask": job["ask"], "answer": "always"}),
+            json!({"type": "mode", "mode": "full"}),
+            json!({"type": "trust_set", "trusted": true}),
+            json!({"type": "save_user", "name": "settings.json", "text": "{\"agent.mode\": \"full\"}"}),
+        ] {
+            home.card_says(&word);
+        }
+        wait("all four dropped", || (home.logged(MAY_NOT) == 4).then_some(()));
+        let jobs = home.jobs_now();
+        assert_eq!((&jobs["items"][0]["state"], &jobs["items"][0]["ask"]), (&json!("waiting"), &job["ask"]), "{jobs}");
+        assert!(!home.own().join("made.txt").exists());
+        let settings = std::fs::read_to_string(home.at("config/settings.json")).expect("settings");
+        assert!(!settings.contains("full"), "{settings}");
+        assert_eq!(home.logged(NOT_ON_X11), 0);
+        // Yes to that one call is taken here.
+        home.card_says(&json!({"type": "job_answer", "id": job["id"], "ask": job["ask"], "answer": "yes"}));
+        wait("its file", || home.own().join("made.txt").exists().then_some(()));
+        home
+    });
+    work.await.expect("done");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn quit_in_the_card_ends_it_with_a_task_of_its_own_that_waits_for_an_answer() {
+    let gateway = writer().await;
+    let uri = gateway.uri();
+    let work = tokio::task::spawn_blocking(move || {
+        let home = Home::new(json!({}));
+        let (there, _job) = home.asks(&uri, true);
+        let pid = there["pid"].as_u64().expect("pid");
+        // Its card and its session.
+        let its = wait("two of its own", || Some(children(pid)).filter(|c| c.len() == 2));
+        // The card has asked the person ("Stop it and quit?") before it says this.
+        home.card_says(&json!({"type": "card_quit"}));
+        wait("it ends", || gone(pid as u32).then_some(()));
+        wait("and all it started", || its.iter().all(|p| gone(*p)).then_some(()));
+        assert!(!home.own().join("made.txt").exists(), "nothing was allowed");
+        assert!(!home.data().join("pet.instance").exists());
         home
     });
     work.await.expect("done");
