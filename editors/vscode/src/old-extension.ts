@@ -16,6 +16,8 @@ export function besideOld<T>(vs: typeof VS, ctx: VS.ExtensionContext, start: () 
   const old = (): VS.Extension<unknown> | undefined => vs.extensions.getExtension(OLD_ID);
   let running = false;
   let told = false;
+  /** The old one is taken out, and runs on in this window until it is loaded anew. */
+  let removed = false;
   let bar: VS.StatusBarItem | null = null;
   const go = (): void => {
     if (running) return;
@@ -28,16 +30,32 @@ export function besideOld<T>(vs: typeof VS, ctx: VS.ExtensionContext, start: () 
     });
   };
   const remove = async (): Promise<void> => {
+    // Asked a second time, VS Code would say that it is not installed: what is left to do is to load the window anew.
+    if (removed) return reload();
     try {
       if (old()) await vs.commands.executeCommand("workbench.extensions.uninstallExtension", OLD_ID);
     } catch (e) {
+      // Taken out in another window it is not installed any more, and still runs in this one: VS Code refuses then too.
       const why = oneLine(String((e as Error)?.message ?? e)) || "no reason given";
-      const c = await vs.window.showErrorMessage(`VS Code did not remove the old Code Arena extension (${why}). Uninstall it in the Extensions view: it is the one with the identifier ${OLD_ID}.`, VIEW);
-      if (c === VIEW) void vs.commands.executeCommand("workbench.extensions.search", `@installed ${OLD_ID}`);
+      const c = await vs.window.showErrorMessage(
+        `VS Code did not remove the old Code Arena extension (${why}). If it was removed in another window, reload this one. If not, uninstall it in the Extensions view: it is the one with the identifier ${OLD_ID}.`,
+        RELOAD,
+        VIEW,
+      );
+      if (c === RELOAD) void vs.commands.executeCommand("workbench.action.reloadWindow");
+      else if (c === VIEW) void vs.commands.executeCommand("workbench.extensions.search", `@installed ${OLD_ID}`);
       return;
     }
     // One that has run stays until the window is loaded anew; one that has not is gone at once, and `look` was told.
-    if (old() || !running) reload();
+    if (!old() && running) return;
+    if (old()) {
+      removed = true;
+      if (bar) {
+        bar.text = "$(warning) Code Arena: reload the window";
+        bar.tooltip = "The old Code Arena extension is removed. Click to reload the window and go on with the new one.";
+      }
+    }
+    reload();
   };
   const look = (): void => {
     const o = old();

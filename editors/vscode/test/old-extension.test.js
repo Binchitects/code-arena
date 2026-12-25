@@ -85,6 +85,32 @@ test("one that has run stays until the window is loaded anew: that is offered, a
   assert.deepEqual(e.ran.map((x) => x[0]), ["workbench.extensions.uninstallExtension", "workbench.action.reloadWindow"]);
 });
 
+test("asked again where the window was not loaded anew, it offers that and does not ask VS Code a second time", async () => {
+  const e = editor({ there: [OLD_ID], out: "at the next load", answers: [undefined, undefined, "Reload Window"] });
+  e.start();
+  await e.cmds[REMOVE_COMMAND]();
+  await turn();
+  assert.match(e.bars[0].text, /reload the window/);
+  assert.match(e.bars[0].tooltip, /is removed\. Click to reload/);
+  await e.cmds[REMOVE_COMMAND]();
+  await turn();
+  assert.deepEqual(e.said.map((x) => x[0]), ["warning", "info", "info"], "no error is shown");
+  assert.match(e.said[2][1], /is removed\. Reload the window/);
+  assert.deepEqual(e.ran.map((x) => x[0]), ["workbench.extensions.uninstallExtension", "workbench.action.reloadWindow"]);
+  assert.equal(e.started, 0);
+});
+
+test("one that was removed in another window is refused by VS Code: loading this one anew is offered too", async () => {
+  const e = editor({ there: [OLD_ID], out: "refused", answers: [undefined, "Reload Window"] });
+  e.start();
+  await e.cmds[REMOVE_COMMAND]();
+  await turn();
+  assert.match(e.said[1][1], /If it was removed in another window, reload this one\. If not, uninstall it in the Extensions view/);
+  assert.deepEqual(e.said[1][2], ["Reload Window", "Show Extensions"]);
+  assert.deepEqual(e.ran.at(-1), ["workbench.action.reloadWindow"]);
+  assert.match(e.bars[0].text, /two extensions/, "it is not known to be out");
+});
+
 test("where VS Code does not remove it, it is said how to do it by hand", async () => {
   const e = editor({ there: [OLD_ID], out: "refused", answers: [undefined, "Show Extensions"] });
   e.start();
