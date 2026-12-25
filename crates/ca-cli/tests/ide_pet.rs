@@ -255,6 +255,52 @@ async fn a_page_is_given_the_characters_and_their_frames_and_told_how_the_work_s
     assert_eq!(now["state"], "idle", "{now}");
 }
 
+/// A model that, asked "write NAME", writes NAME, and says "Done." after the call's result.
+struct Writes;
+
+impl wiremock::Respond for Writes {
+    fn respond(&self, req: &wiremock::Request) -> wiremock::ResponseTemplate {
+        let body: Value = serde_json::from_slice(&req.body).expect("json");
+        let last = body["messages"].as_array().and_then(|m| m.last()).cloned().unwrap_or_default();
+        let event = match last["content"].as_str().unwrap_or("").split_once("write ") {
+            Some((_, name)) if last["role"] == "user" => {
+                let args = json!({"path": name.trim(), "content": "hi\n"}).to_string();
+                json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "w1", "function":
+                       {"name": "write_file", "arguments": args}}]}, "finish_reason": "tool_calls"}]})
+            }
+            _ => json!({"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]}),
+        };
+        wiremock::ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+    }
+}
+
+#[tokio::test]
+async fn a_turn_of_the_session_itself_is_said_as_it_asks_and_ends_and_no_more_once_it_was_seen() {
+    let gateway = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions")).respond_with(Writes).mount(&gateway).await;
+    let (home, folder) = setting_up();
+    let (_child, url) = ide(home.path(), folder.path(), &gateway.uri());
+    let mut page = page(&url).await;
+    until(&mut page, |v| v["type"] == "state").await;
+    let now = |state: &'static str| move |v: &Value| v["type"] == "pet_now" && v["state"] == state;
+    say(&mut page, json!({"type": "pets"})).await;
+    until(&mut page, now("idle")).await;
+
+    // The driver's own messages of a real turn, not ones written for the test: its question is said at once.
+    say(&mut page, json!({"type": "send", "text": "write no.txt"})).await;
+    let ask = until(&mut page, |v| v["type"] == "ask").await;
+    assert_eq!(until(&mut page, now("asks")).await["count"], 1);
+    say(&mut page, json!({"type": "answer", "id": ask["id"], "answer": "no"})).await;
+    // Answered, the turn goes on to its end, and that it ended well is said until the person saw it.
+    let done = until(&mut page, now("done")).await;
+    assert!(done["since"].as_u64().is_some_and(|ms| ms > 0), "{done}");
+    say(&mut page, json!({"type": "pet_seen"})).await;
+    until(&mut page, now("idle")).await;
+    assert!(!folder.path().join("no.txt").exists());
+}
+
 #[test]
 fn a_character_is_made_checked_brought_in_chosen_and_taken_away_on_the_command_line() {
     let (home, folder) = setting_up();
