@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<!-- Code Arena in the tray. Made by scripts/make-tray-icons.py -->
+<defs>
+<linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1c263a"/><stop offset="1" stop-color="#0b0e15"/></linearGradient>
+</defs>
+<rect x="24" y="24" width="976" height="976" rx="200" fill="url(#g)" stroke="#3e4e6c" stroke-width="24"/><polyline points="420,280 210,512 420,744" fill="none" stroke="#4c94ec" stroke-width="128" stroke-linecap="round" stroke-linejoin="round"/><polyline points="604,280 814,512 604,744" fill="none" stroke="#4c94ec" stroke-width="128" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

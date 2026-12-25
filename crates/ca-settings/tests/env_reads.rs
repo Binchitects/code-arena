@@ -89,6 +89,9 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/schedules/timer.rs", "std::env::var(v).ok()"),
     // A schedule's idle condition asks the login manager about the session the person is in.
     ("ca-cli/src/schedules/conditions.rs", "std::env::var_os(\"XDG_SESSION_ID\")"),
+    // Where the person's session bus is, which the desktop's tray is told of the icon by: the system's to say.
+    ("ca-desk/src/bus.rs", "std::env::var(\"DBUS_SESSION_BUS_ADDRESS\")"),
+    ("ca-desk/src/bus.rs", "std::env::var(\"XDG_RUNTIME_DIR\")"),
     // A test's own: it runs itself as the program that starts a browser, told the folder to start it in.
     ("ca-tools/src/browser/launch.rs", "std::env::var_os(\"CA_BROWSER_PARENT\")"),
     // A test's own: it runs itself as a process with a limit on file sizes, told the folder to write in.
