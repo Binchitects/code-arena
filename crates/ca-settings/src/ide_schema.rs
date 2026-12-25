@@ -1298,6 +1298,30 @@ pub static ALL: &[&Setting] = &[
         "With pet.background: the folder the PET's own tasks and questions work in; it must be trusted (open it in the IDE once). Empty: the trusted folder an IDE had last, else an empty one of the PET's own.",
     ),
     &row(
+        "phone.enabled",
+        Kind::Bool,
+        "false",
+        Scope::User,
+        "Code Arena",
+        "Whether paired phones can connect to this computer with the Android app. Not there yet: in this version it does nothing, and nothing listens for a phone.",
+    ),
+    &row(
+        "phone.listen",
+        Kind::StringList,
+        "[]",
+        Scope::User,
+        "Code Arena",
+        "The addresses of this computer phones are answered on. Empty: its private ones, at home and in a VPN. Not there yet: in this version it does nothing.",
+    ),
+    &row(
+        "phone.atLogin",
+        Kind::Bool,
+        "true",
+        Scope::User,
+        "Code Arena",
+        "With phone.enabled: phones are answered from the moment you log in, whether the IDE is open or not. Not there yet: in this version it does nothing.",
+    ),
+    &row(
         "codeArena.scenes.show",
         Kind::Enum(&["on", "still", "off"]),
         "\"on\"",
@@ -1487,7 +1511,7 @@ mod tests {
         for key in OLD {
             assert!(find(key).is_some(), "{key} is not in the schema");
         }
-        assert_eq!(ALL.len(), 168, "a row added here is added to the count; tests/settings_read.rs wants it read");
+        assert_eq!(ALL.len(), 171, "a row added here is added to the count; tests/settings_read.rs wants it read");
         for s in ALL {
             assert!(SECTIONS.contains(&s.section), "{} is under {:?}, which is no section", s.key, s.section);
             assert!(s.env.is_none(), "{} is not read from the environment", s.key);
