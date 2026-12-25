@@ -465,8 +465,9 @@ pub type Keep = Rc<dyn Fn()>;
 /// every part of it and has the pointer first), with `body` in it: for a menu opened at a place and for a dialog.
 /// The layer has the keys while it is there, each given to `key` and none going on to the workbench's own; a press
 /// that no part of the body takes is a press outside it, and calls `outside` (each solid part of the body is made
-/// with `solid`, which takes the press). `size` is the window's. It is outside the workbench's own view, so it
-/// sets its font and colours itself. Removed with Floem's `remove_overlay` and the id this gives.
+/// with `solid`, which takes the press). `size` is the window's, and the layer goes with the main window when that
+/// is given another size ([`cover_size`]). It is outside the workbench's own view, so it sets its font and colours
+/// itself. Removed with Floem's `remove_overlay` and the id this gives.
 pub fn cover(
     ui: Ui,
     size: Size,
@@ -476,6 +477,7 @@ pub fn cover(
     body: impl FnOnce(Keep) -> AnyView + 'static,
 ) -> ViewId {
     let t = ui.colors;
+    let then = ui.window.get_untracked();
     add_overlay(Point::ZERO, move |_| {
         let me = Rc::new(Cell::new(None::<ViewId>));
         let keep: Keep = {
@@ -502,6 +504,7 @@ pub fn cover(
             .on_event_stop(EventListener::PointerWheel, |_| {})
             .style(move |s| {
                 let c = t.get();
+                let size = cover_size(size, then, ui.window.get());
                 // A little short of the window: an overlay that reaches the window's edge is drawn moved.
                 s.width(size.width - 6.0)
                     .height(size.height - 6.0)
@@ -513,6 +516,15 @@ pub fn cover(
     })
 }
 
+/// The size of a cover made at `made` while the main window was `then` and is `now`. One made over the main window
+/// goes with it: a desktop gives a window just opened another size (GNOME fills the screen with one nearly as large),
+/// and the first start's question is open by then. Left at its first size it did not dim the whole window, and where
+/// it was higher than the window it was drawn moved, so that no press met what it showed. A cover in a view's own
+/// window keeps the size it was made with.
+fn cover_size(made: Size, then: (f64, f64), now: (f64, f64)) -> Size {
+    if made == Size::new(then.0, then.1) && now.0 > 0.0 && now.1 > 0.0 { Size::new(now.0, now.1) } else { made }
+}
+
 /// A solid part of a cover's body (a menu, a dialog's box): a press on it is not a press outside, and the cover
 /// keeps its keys.
 pub fn solid(part: impl IntoView + 'static, keep: Keep) -> impl IntoView {
@@ -522,6 +534,18 @@ pub fn solid(part: impl IntoView + 'static, keep: Keep) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cover_over_the_main_window_goes_with_it_and_one_in_a_views_own_window_keeps_its_size() {
+        let asked = (1280.0, 800.0);
+        // The first start's question: open before the desktop gave the window its size.
+        assert_eq!(cover_size(Size::new(1280.0, 800.0), asked, (1366.0, 736.0)), Size::new(1366.0, 736.0));
+        assert_eq!(cover_size(Size::new(1280.0, 800.0), asked, asked), Size::new(1280.0, 800.0));
+        // A view in a window of its own: the main window's size is not its own.
+        assert_eq!(cover_size(Size::new(640.0, 480.0), asked, (1366.0, 736.0)), Size::new(640.0, 480.0));
+        // A window not laid out says nothing.
+        assert_eq!(cover_size(Size::new(1280.0, 800.0), asked, (0.0, 0.0)), Size::new(1280.0, 800.0));
+    }
 
     #[test]
     fn a_colour_between_two_is_nearer_the_one_it_is_mixed_towards() {

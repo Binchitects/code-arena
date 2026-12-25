@@ -647,6 +647,26 @@ mod tests {
         assert_eq!(read(from), r#"{"catalogues": []}"#);
     }
 
+    /// What 2.12 keeps of the person in the data folder: each of those is in a backup, and the pictures made from
+    /// the characters are not.
+    #[test]
+    fn the_scenes_put_away_and_the_characters_brought_in_are_put_back_and_their_made_pictures_are_not_kept() {
+        let home = tempfile::tempdir().expect("dir");
+        let (config, data) = (home.path().join("config"), home.path().join("data"));
+        put(config.join("settings.json"), "{}");
+        put(data.join("scenes.json"), r#"{"until": "told"}"#);
+        put(data.join("pets/mina/pet.json"), r#"{"id": "mina"}"#);
+        put(data.join("pets-made/mina/idle.png"), "drawn again");
+        let zip = home.path().join("b.zip");
+        backup(&config, &data, &zip, false).expect("backup");
+        assert!(!all_of(&zip).contains("drawn again"));
+        put(data.join("scenes.json"), "{}");
+        std::fs::remove_dir_all(data.join("pets")).expect("lost");
+        restore(&config, &data, &zip).expect("restore");
+        assert_eq!(read(data.join("scenes.json")), r#"{"until": "told"}"#);
+        assert_eq!(read(data.join("pets/mina/pet.json")), r#"{"id": "mina"}"#);
+    }
+
     #[test]
     fn a_name_that_leaves_the_folders_is_refused() {
         let (c, d) = (Path::new("/c"), Path::new("/d"));
