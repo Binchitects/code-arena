@@ -231,7 +231,7 @@ pub fn comes(data: &Path, quiet: bool) -> i32 {
     if !cfg!(feature = "native") {
         return crate::resident::stay(false);
     }
-    if guard::here(data).is_some_and(|t| t.say(guard::Verb::Ping).is_ok()) {
+    if guard::PET.here(data).is_some_and(|t| t.say(guard::Verb::Ping).is_ok()) {
         if !quiet {
             println!("The PET is here already.");
         }
@@ -243,7 +243,7 @@ pub fn comes(data: &Path, quiet: bool) -> i32 {
     }
     let until = Instant::now() + SOON;
     while Instant::now() < until {
-        if let Some(said) = guard::there(data).and_then(|t| t.say(guard::Verb::Ping).ok()) {
+        if let Some(said) = guard::PET.there(data).and_then(|t| t.say(guard::Verb::Ping).ok()) {
             return match said["why"].as_str() {
                 Some(why) => {
                     eprintln!("{why}");
@@ -262,7 +262,7 @@ pub fn comes(data: &Path, quiet: bool) -> i32 {
 /// where it is wanted.
 pub fn toggle(app: &App) -> anyhow::Result<i32> {
     let data = &app.paths.data;
-    if guard::here(data).is_some_and(|t| t.say(guard::Verb::Pet).is_ok()) {
+    if guard::PET.here(data).is_some_and(|t| t.say(guard::Verb::Pet).is_ok()) {
         return Ok(0);
     }
     let wanted = app.settings.ide("pet.enabled", None) == true
@@ -322,11 +322,11 @@ fn returns(data: &Path, mark: &str) {
 
 /// Ends the process that stays, and waits until its program's file is nobody's.
 pub fn stop(data: &Path) -> i32 {
-    let there = guard::there(data).is_some_and(|t| t.say(guard::Verb::Stop).is_ok());
+    let there = guard::PET.there(data).is_some_and(|t| t.say(guard::Verb::Stop).is_ok());
     if !data.is_dir() {
         return 0;
     }
-    match guard::lock(data, if there { SOON } else { Duration::ZERO }) {
+    match guard::PET.lock(data, if there { SOON } else { Duration::ZERO }) {
         Ok(Some(_)) => 0,
         Ok(None) => {
             eprintln!("The PET's process does not end.");
@@ -341,7 +341,7 @@ pub fn stop(data: &Path) -> i32 {
 
 fn status(app: &App, as_json: bool) -> i32 {
     let on = app.settings.ide("pet.enabled", None) == true;
-    let said = guard::there(&app.paths.data).and_then(|t| t.say(guard::Verb::Ping).ok());
+    let said = guard::PET.there(&app.paths.data).and_then(|t| t.say(guard::Verb::Ping).ok());
     let login = crate::pet_login::is_on();
     if as_json {
         let all = json!({"on": on, "background": app.settings.ide("pet.background", None) == true,
