@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+# See ca-phone-jni's.
+for-test = []
+
 [dependencies]
 # Never ca-sync, ca-session, ca-agent, ca-tools, ca-pty or ca-workspace (scripts/phone-tree.sh looks): they are written
 # around the computer's own store and programs.

@@ -666,8 +666,6 @@ version = "2.12.0"
 dependencies = [
  "ca-phone",
  "jni",
- "serde_json",
- "zeroize",
 ]
 
 [[package]]

@@ -2,7 +2,8 @@
 //! program's and the page's tests read the same files, so a message changed on one side fails on the others. And the
 //! lists in docs/phone-protocol.md held against both: `PHONE_DOC=write cargo test -p ca-phone --test protocol` writes
 //! them anew.
-#![allow(clippy::unwrap_used)]
+// A test is a program with an environment, which the engine is not.
+#![allow(clippy::unwrap_used, clippy::disallowed_methods)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
