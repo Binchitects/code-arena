@@ -1,0 +1,266 @@
+{
+  "format": 1,
+  "id": "pebble",
+  "publisher": "codearena",
+  "version": "1.0.0",
+  "name": {
+    "en": "Pebble",
+    "fa": "سنگ‌ریزه"
+  },
+  "description": {
+    "en": "A stone with moss on it. It hardly moves; while it works it piles up small stones.",
+    "fa": "سنگی با کمی خزه. کم تکان می‌خورد و وقتی کار می‌کند سنگ‌های کوچک را روی هم می‌چیند."
+  },
+  "author": {
+    "name": "Code Arena",
+    "url": "https://github.com/Binchitects/code-arena"
+  },
+  "license": "MIT",
+  "credits": "Drawn for Code Arena.",
+  "canvas": {
+    "width": 192,
+    "height": 192,
+    "ground": 184
+  },
+  "palette": [
+    {
+      "id": "stone",
+      "name": {
+        "en": "Stone",
+        "fa": "سنگ"
+      },
+      "color": "#929aa3"
+    },
+    {
+      "id": "moss",
+      "name": {
+        "en": "Moss",
+        "fa": "خزه"
+      },
+      "color": "#6d9a43"
+    },
+    {
+      "id": "leaf",
+      "name": {
+        "en": "Leaf",
+        "fa": "برگ"
+      },
+      "color": "#a3cf57"
+    }
+  ],
+  "looks": [
+    {
+      "id": "river",
+      "name": {
+        "en": "River",
+        "fa": "رودخانه"
+      },
+      "colors": {}
+    },
+    {
+      "id": "slate",
+      "name": {
+        "en": "Slate",
+        "fa": "لوح"
+      },
+      "colors": {
+        "stone": "#5f6f86",
+        "moss": "#4f8f7a",
+        "leaf": "#8fd0b0"
+      }
+    },
+    {
+      "id": "sand",
+      "name": {
+        "en": "Sand",
+        "fa": "شن"
+      },
+      "colors": {
+        "stone": "#c4a67c",
+        "moss": "#8a9440",
+        "leaf": "#c3cf5a"
+      }
+    },
+    {
+      "id": "autumn",
+      "name": {
+        "en": "Autumn",
+        "fa": "پاییز"
+      },
+      "colors": {
+        "stone": "#8b8580",
+        "moss": "#b5702c",
+        "leaf": "#e0a33a"
+      }
+    }
+  ],
+  "states": {
+    "idle": {
+      "frames": [
+        "idle/1.svg",
+        "idle/2.svg",
+        "idle/1.svg",
+        "idle/4.svg",
+        "idle/1.svg"
+      ],
+      "ms": [
+        700,
+        160,
+        600,
+        900,
+        500
+      ],
+      "play": "rest",
+      "still": 0
+    },
+    "thinking": {
+      "frames": [
+        "thinking/1.svg",
+        "thinking/2.svg",
+        "thinking/3.svg",
+        "thinking/2.svg"
+      ],
+      "ms": [
+        900,
+        700,
+        900,
+        700
+      ],
+      "play": "loop",
+      "still": 0
+    },
+    "working": {
+      "frames": [
+        "working/1.svg",
+        "working/2.svg",
+        "working/3.svg",
+        "working/4.svg",
+        "working/5.svg",
+        "working/6.svg",
+        "working/7.svg"
+      ],
+      "ms": [
+        300,
+        300,
+        300,
+        300,
+        300,
+        300,
+        700
+      ],
+      "play": "loop",
+      "still": 4
+    },
+    "asks": {
+      "frames": [
+        "asks/1.svg",
+        "asks/2.svg",
+        "asks/3.svg",
+        "asks/4.svg",
+        "asks/5.svg"
+      ],
+      "ms": [
+        200,
+        220,
+        260,
+        260,
+        400
+      ],
+      "play": "once",
+      "still": 2
+    },
+    "done": {
+      "frames": [
+        "done/1.svg",
+        "done/2.svg",
+        "done/3.svg",
+        "done/4.svg"
+      ],
+      "ms": [
+        200,
+        200,
+        260,
+        500
+      ],
+      "play": "once",
+      "still": 2
+    },
+    "failed": {
+      "frames": [
+        "failed/1.svg",
+        "failed/2.svg",
+        "failed/3.svg",
+        "failed/4.svg"
+      ],
+      "ms": [
+        220,
+        200,
+        220,
+        500
+      ],
+      "play": "once",
+      "still": 3
+    },
+    "sleeping": {
+      "frames": [
+        "sleeping/1.svg",
+        "sleeping/2.svg",
+        "sleeping/1.svg"
+      ],
+      "ms": [
+        1500,
+        1700,
+        1500
+      ],
+      "play": "rest",
+      "still": 0
+    },
+    "greets": {
+      "frames": [
+        "greets/1.svg",
+        "greets/2.svg",
+        "greets/3.svg",
+        "greets/4.svg"
+      ],
+      "ms": [
+        240,
+        260,
+        260,
+        400
+      ],
+      "play": "once",
+      "still": 1
+    },
+    "held": {
+      "frames": [
+        "held/1.svg",
+        "held/2.svg"
+      ],
+      "ms": 400,
+      "play": "loop",
+      "still": 0
+    },
+    "listening": {
+      "frames": [
+        "listening/1.svg",
+        "listening/2.svg"
+      ],
+      "ms": [
+        1000,
+        700
+      ],
+      "play": "loop",
+      "still": 0
+    },
+    "speaking": {
+      "frames": [
+        "idle/1.svg",
+        "speaking/2.svg",
+        "speaking/3.svg"
+      ],
+      "ms": 240,
+      "play": "loop",
+      "still": 1
+    }
+  }
+}

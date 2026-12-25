@@ -1168,7 +1168,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             Ok(code)
         }
         Some(Command::Pet { what: None }) => instance::pet(&app.paths.data),
-        Some(Command::Pet { what: Some(sub) }) => Ok(pet_cli::run(&sub)),
+        Some(Command::Pet { what: Some(sub) }) => Ok(pet_cli::run(&app, &sub)),
         Some(Command::Update { check }) => ide_update::command(&app, check).await,
         Some(Command::Install) => desktop::command(true),
         Some(Command::Uninstall) => desktop::command(false),

@@ -92,6 +92,14 @@ async fn say(page: &mut Page, m: Value) {
     page.send(Message::text(m.to_string())).await.expect("send");
 }
 
+/// A character's folder made by the program itself, and brought in: its id.
+fn brought_in(home: &Path, folder: &Path) {
+    let new = program(home).args(["pet", "new"]).arg(folder).output().expect("runs");
+    assert!(new.status.success(), "{new:?}");
+    let import = program(home).args(["pet", "import", "--yes"]).arg(folder).output().expect("runs");
+    assert!(import.status.success(), "{import:?}");
+}
+
 /// A folder and a home for the IDE: settings that keep it to itself.
 fn setting_up() -> (tempfile::TempDir, tempfile::TempDir) {
     let home = tempfile::tempdir().expect("home");
@@ -178,13 +186,202 @@ fn the_words_after_pet_that_do_nothing_yet_say_so_and_the_help_names_none_of_the
     let help = program(home.path()).args(["pet", "--help"]).output().expect("runs");
     let text = String::from_utf8_lossy(&help.stdout).into_owned();
     assert!(help.status.success(), "{text}");
-    for word in ["stay", "card", "import", "login"] {
+    for word in ["stay", "card", "status", "login"] {
         assert!(!text.contains(word), "{word} in {text}");
     }
-    for words in [&["pet", "list"][..], &["pet", "status", "--json"], &["pet", "stay", "--login"], &["pet", "card"]] {
+    for words in [&["pet", "on"][..], &["pet", "status", "--json"], &["pet", "stay", "--login"], &["pet", "card"]] {
         let said = program(home.path()).args(words).output().expect("runs");
         assert_eq!(said.status.code(), Some(2), "{words:?}");
         assert!(String::from_utf8_lossy(&said.stderr).contains("cannot do that yet"), "{words:?}: {said:?}");
         assert!(said.stdout.is_empty(), "{words:?}: {said:?}");
     }
+}
+
+#[tokio::test]
+async fn a_page_is_given_the_characters_and_their_frames_and_told_how_the_work_stands_but_brings_nothing_in() {
+    let gateway = wiremock::MockServer::start().await;
+    let (home, folder) = setting_up();
+    let own = folder.path().join("my-cat");
+    brought_in(home.path(), &own);
+    // A project's folder is never looked in, and one put beside the settings has to be looked at first.
+    let beside = home.path().join("config").join("pets").join("new-one");
+    std::fs::create_dir_all(beside.parent().expect("a parent")).expect("made");
+    let made = program(home.path()).args(["pet", "new"]).arg(&beside).output().expect("runs");
+    assert!(made.status.success(), "{made:?}");
+    let (_child, url) = ide(home.path(), folder.path(), &gateway.uri());
+    let mut page = page(&url).await;
+
+    say(&mut page, json!({"type": "pets"})).await;
+    let all = until(&mut page, |v| v["type"] == "pets").await;
+    let ids: Vec<_> = all["items"].as_array().expect("items").iter().map(|i| i["id"].clone()).collect();
+    assert_eq!(ids, ["anar", "pebble", "fanoos", "new-one", "my-cat"], "{all}");
+    assert_eq!(
+        (&all["chosen"], &all["items"][3]["new"], &all["items"][4]["new"]),
+        (&json!("anar"), &json!(true), &Value::Null)
+    );
+
+    let ask = |id: &str, key: &str, have: &Value| json!({"type": "pet_strip", "id": id, "state": "sleeping", "px": 96, "key": key, "have": have});
+    say(&mut page, ask("anar", "1", &Value::Null)).await;
+    let first = until(&mut page, |v| v["type"] == "pet_strip" && v["key"] == "1").await;
+    assert_eq!(
+        (&first["shown"], &first["cell"], &first["play"]),
+        (&json!("sleeping"), &json!([96, 96]), &json!("rest")),
+        "{first}"
+    );
+    assert_eq!(first["ms"].as_array().map(Vec::len), first["frames"].as_u64().map(|n| n as usize));
+    assert!(first["data"].as_str().is_some_and(|d| d.starts_with("iVBORw0KGgo")), "a PNG: {first}");
+    // Once drawn it is kept, and a face that has it is not sent it again.
+    say(&mut page, ask("anar", "2", &first["hash"])).await;
+    let again = until(&mut page, |v| v["type"] == "pet_strip" && v["key"] == "2").await;
+    assert_eq!((&again["hash"], &again["data"]), (&first["hash"], &Value::Null));
+    // A state the pack has not is another's; one nobody looked at is not drawn.
+    say(&mut page, ask("my-cat", "3", &Value::Null)).await;
+    assert_eq!(until(&mut page, |v| v["key"] == "3").await["shown"], "idle");
+    say(&mut page, ask("new-one", "4", &Value::Null)).await;
+    let refused = until(&mut page, |v| v["key"] == "4").await;
+    assert!(refused["error"].as_str().is_some_and(|e| e.contains("look at what it holds first")), "{refused}");
+
+    say(&mut page, json!({"type": "pet_import", "path": own})).await;
+    let shown = until(&mut page, |v| v["type"] == "pet_shown").await;
+    assert!(shown["error"].as_str().is_some_and(|e| e.contains("Only the window")), "{shown}");
+    say(&mut page, json!({"type": "pet_remove", "id": "my-cat"})).await;
+    let kept = until(&mut page, |v| v["type"] == "pets").await;
+    assert!(kept["error"].is_string() && kept["items"].as_array().map(Vec::len) == Some(5), "{kept}");
+
+    // The work is said to every face once one asked for the characters, and at once to one that comes later.
+    let mut late = self::page(&url).await;
+    say(&mut late, json!({"type": "pets"})).await;
+    let now = until(&mut late, |v| v["type"] == "pet_now").await;
+    assert_eq!(now["state"], "idle", "{now}");
+}
+
+/// A model that, asked "write NAME", writes NAME, and says "Done." after the call's result.
+struct Writes;
+
+impl wiremock::Respond for Writes {
+    fn respond(&self, req: &wiremock::Request) -> wiremock::ResponseTemplate {
+        let body: Value = serde_json::from_slice(&req.body).expect("json");
+        let last = body["messages"].as_array().and_then(|m| m.last()).cloned().unwrap_or_default();
+        let event = match last["content"].as_str().unwrap_or("").split_once("write ") {
+            Some((_, name)) if last["role"] == "user" => {
+                let args = json!({"path": name.trim(), "content": "hi\n"}).to_string();
+                json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "w1", "function":
+                       {"name": "write_file", "arguments": args}}]}, "finish_reason": "tool_calls"}]})
+            }
+            _ => json!({"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]}),
+        };
+        wiremock::ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+    }
+}
+
+#[tokio::test]
+async fn a_turn_of_the_session_itself_is_said_as_it_asks_and_ends_and_no_more_once_it_was_seen() {
+    let gateway = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions")).respond_with(Writes).mount(&gateway).await;
+    let (home, folder) = setting_up();
+    let (_child, url) = ide(home.path(), folder.path(), &gateway.uri());
+    let mut page = page(&url).await;
+    until(&mut page, |v| v["type"] == "state").await;
+    let now = |state: &'static str| move |v: &Value| v["type"] == "pet_now" && v["state"] == state;
+    say(&mut page, json!({"type": "pets"})).await;
+    until(&mut page, now("idle")).await;
+
+    // The driver's own messages of a real turn, not ones written for the test: its question is said at once.
+    say(&mut page, json!({"type": "send", "text": "write no.txt"})).await;
+    let ask = until(&mut page, |v| v["type"] == "ask").await;
+    assert_eq!(until(&mut page, now("asks")).await["count"], 1);
+    say(&mut page, json!({"type": "answer", "id": ask["id"], "answer": "no"})).await;
+    // Answered, the turn goes on to its end, and that it ended well is said until the person saw it.
+    let done = until(&mut page, now("done")).await;
+    assert!(done["since"].as_u64().is_some_and(|ms| ms > 0), "{done}");
+    say(&mut page, json!({"type": "pet_seen"})).await;
+    until(&mut page, now("idle")).await;
+    assert!(!folder.path().join("no.txt").exists());
+}
+
+#[test]
+fn a_character_is_made_checked_brought_in_chosen_and_taken_away_on_the_command_line() {
+    let (home, folder) = setting_up();
+    let run = |words: &[&str]| {
+        let out = program(home.path()).args(words).stdin(std::process::Stdio::null()).output().expect("runs");
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    };
+    let own = folder.path().join("my-cat");
+    let at = own.to_str().expect("text");
+    assert_eq!(run(&["pet", "new", at]).0, Some(0));
+    let (code, said, _) = run(&["pet", "check", at]);
+    assert!(code == Some(0) && said.contains("No fault was found") && said.contains("sha256"), "{said}");
+    // With nobody to ask nothing is brought in unless it was said that it may be.
+    let (code, said, why) = run(&["pet", "import", at]);
+    assert!(code == Some(1) && said.contains("my-cat") && why.contains("--yes"), "{said}{why}");
+    assert_eq!(run(&["pet", "use", "my-cat"]).0, Some(1));
+    assert_eq!(run(&["pet", "import", at, "--yes"]).0, Some(0));
+    assert_eq!(run(&["pet", "use", "my-cat"]).0, Some(0));
+    let settings = std::fs::read_to_string(home.path().join("config").join("settings.json")).expect("read");
+    assert!(settings.contains("\"pet.character\": \"my-cat\""), "{settings}");
+    let (_, listed, _) = run(&["pet", "list"]);
+    assert!(listed.lines().any(|l| l.starts_with("* my-cat")), "{listed}");
+    assert_eq!(run(&["pet", "remove", "anar"]).0, Some(1));
+    assert_eq!(run(&["pet", "remove", "my-cat"]).0, Some(0));
+    let (_, listed, _) = run(&["pet", "list"]);
+    assert!(listed.contains("my-cat, is not here: anar is shown"), "{listed}");
+    // The person's own folder is as it was, and every fault is said with its place.
+    std::fs::write(own.join("idle").join("1.svg"), "<svg><script/></svg>").expect("written");
+    let (code, _, why) = run(&["pet", "check", at]);
+    assert!(code == Some(1) && why.contains("idle/1.svg: Line 1"), "{why}");
+}
+
+#[test]
+fn a_hostile_character_is_refused_with_its_fault_and_harms_nothing() {
+    let (home, folder) = setting_up();
+    let own = folder.path().join("my-cat");
+    let at = own.to_str().expect("text");
+    let run = |words: &[&str]| {
+        let out = program(home.path()).args(words).stdin(std::process::Stdio::null()).output().expect("runs");
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    assert_eq!(run(&["pet", "new", at]).0, Some(0));
+    let art = own.join("idle").join("1.svg");
+    let good = std::fs::read_to_string(&art).expect("read");
+    // Drawings that would be millions of shapes, run something, or name a file.
+    let mut many = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\"><g id=\"a0\"><path d=\"M0 0h1\"/></g>");
+    for i in 1..20 {
+        many.push_str(&format!("<g id=\"a{i}\">{}</g>", format!("<use href=\"#a{}\"/>", i - 1).repeat(8)));
+    }
+    many.push_str("</svg>");
+    let around = |inside: &str| format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{inside}</svg>");
+    for bad in [
+        many,
+        around("<g id=\"a\"><use href=\"#a\"/></g>"),
+        around("<image href=\"file:///etc/passwd\"/>"),
+        around("<rect onload=\"x()\"/>"),
+        "<!DOCTYPE svg [<!ENTITY a \"b\">]><svg/>".to_string(),
+        "<svg".to_string(),
+    ] {
+        std::fs::write(&art, &bad).expect("written");
+        let (code, why) = run(&["pet", "import", at, "--yes"]);
+        assert!(code == Some(1) && why.contains("idle/1.svg"), "{}: {why}", &bad[..bad.len().min(80)]);
+    }
+    std::fs::write(&art, good).expect("written");
+    // A picture that says it is far larger than its bytes: refused by what it says, before any of it is unpacked.
+    let png = image_of_60000();
+    std::fs::write(own.join("idle").join("big.png"), png).expect("written");
+    let json = std::fs::read_to_string(own.join("pet.json")).expect("read");
+    std::fs::write(own.join("pet.json"), json.replacen("idle/1.svg", "idle/big.png", 1)).expect("written");
+    let (code, why) = run(&["pet", "import", at, "--yes"]);
+    assert!(code == Some(1) && why.contains("idle/big.png"), "{why}");
+    assert!(!home.path().join("data").join("pets").join("my-cat").exists());
+}
+
+/// The beginning of a PNG of 60000 by 60000, with no picture after it.
+fn image_of_60000() -> Vec<u8> {
+    let mut out = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    out.extend(60_000_u32.to_be_bytes());
+    out.extend(60_000_u32.to_be_bytes());
+    out.extend([8, 6, 0, 0, 0]);
+    out.extend([0; 4]);
+    out
 }

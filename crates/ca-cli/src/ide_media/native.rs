@@ -200,7 +200,7 @@ pub enum Drawn {
 
 /// This program as it can be run again: on Linux the running file itself, which an update may have replaced or
 /// removed since; elsewhere its path as it was first asked.
-fn own_program() -> Option<PathBuf> {
+pub fn own_program() -> Option<PathBuf> {
     static FIRST: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     let linux = Path::new("/proc/self/exe");
     if cfg!(target_os = "linux") && linux.exists() {

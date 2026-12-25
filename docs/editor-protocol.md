@@ -458,20 +458,28 @@ something), `idle` or `interrupted` (its last turn was cut off). A client shows 
 
 ## The PET's characters
 
-Fixed for 2.12 and answered so far with no character: `pets` with no items, the others with `error`. All of it is answered
-while a turn runs too, and, but for `pet_now`, to the client that asked alone. A client shows a state it does not know as
-`idle`.
+All of it is answered while a turn runs too, and, but for `pet_now`, to the client that asked alone. A client shows a state it
+does not know as `idle`. A character's words are a stranger's: show them as plain text. What a pack is: [pets.md](pets.md).
 
-- `pets` answers `pets{items: [{id, name, version, author, license, from, states, palette, looks, error?}], chosen}`; `from`
-  is `"built-in"`, `"yours"` or `"installed"`.
-- `pet_strip{id, state, px, have?, key}` answers `pet_strip{key, id, state, shown, hash, data?, cell: [w, h], frames, ms,
-  play, still}` or `{key, id, state, error}`: one PNG (base64) with a state's frames in a row. `shown` is the state the
-  character has for it, `ms` how long each frame stays, `play` `"loop"`, `"once"` or `"rest"`, `still` the frame shown where
-  nothing moves. There is no `data` when `have` is its `hash`.
-- `pet_import{path}` answers `pet_shown{sha256, report, preview}` or `{error}`: nothing is brought in yet.
-  `pet_install{sha256}` brings in what was shown last, and nothing else, then answers `pets`; `pet_remove{id}` too.
-- `pet_now{state, count, since}`, to every client when it changes: how the work stands, the most urgent first: `asks`,
-  `failed`, `done`, `working`, `thinking`, `idle`, `sleeping`.
+- `pets` answers `pets{items, chosen, installed?, error?}`. An item has `id`, `name`, `names?` (the name by language),
+  `description?`, `version`, `author`, `license`, `from` (`"built-in"`, `"yours"` or `"installed"`), `at?` (its folder), `states`,
+  `palette: [{id, name, color}]`, `looks: [{id, name, colors}]`, `new?` (its page was not shown yet: it is not drawn before
+  `pet_import` with `at`, and `pet_install`) and `error?` (it cannot be used). `chosen` is the id chosen, whether it is there or
+  not, the first character's when none was, and `"none"` for no character. `installed` is the id just brought in, `error` why
+  one was not taken away.
+- `pet_strip{id, state, px, have?, key, colors?, outline?}` answers `pet_strip{key, id, state, shown, hash, data?, cell: [w, h],
+  frames, ms, play, still}` or `{key, id, state, error}`: one PNG (base64) with a state's frames in a row, each `px` high (16 to
+  512). `shown` is the state the character has for it, `ms` how long each frame stays, `play` `"loop"`, `"once"` or `"rest"`,
+  `still` the frame shown where nothing moves. There is no `data` when `have` is its `hash`. `colors` are ones being tried
+  (`{"look": "night", "skin": "#b3202a"}`), else the settings' own (`pet.colors`); `outline` (`"#rrggbb"`) draws a line around the
+  character, for a high contrast theme.
+- `pet_import{path}` (a whole path, or one after `~/`) answers `pet_shown{sha256, report, preview: {data, cell, still} | null}` or
+  `{error, faults?: [{file, why}]}`: nothing is brought in yet. `pet_install{sha256}` brings in what was shown last, and nothing
+  else, then answers `pets`, or `pet_shown{sha256, error}`; `pet_remove{id}` answers `pets`. The window alone may send these three:
+  a page and an editor's client are refused.
+- `pet_now{state, count, since}`, to every client when it changes, once one has asked for `pets`, and to each that asks for them:
+  how the work stands, the most urgent first: `asks`, `failed`, `done`, `working`, `thinking`, `idle`, `sleeping`.
+- `pet_seen`, with no answer: the person saw what failed or is done, so it need not be said longer.
 
 ## The PET's quick chat
 

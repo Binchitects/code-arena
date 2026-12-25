@@ -33,6 +33,8 @@ const DATA: &[&str] = &[
     "workspaces",
     "recent-folders.json",
     "plugins",
+    // The PET's characters that were brought in, and which were.
+    "pets",
     // Which plugins are from a catalogue: those are held back whole until they are trusted.
     "catalogues/catalogues.json",
     "trust.json",

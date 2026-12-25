@@ -1,0 +1,273 @@
+{
+  "format": 1,
+  "id": "anar",
+  "publisher": "codearena",
+  "version": "1.0.0",
+  "name": {
+    "en": "Anar",
+    "fa": "انار"
+  },
+  "description": {
+    "en": "A pomegranate with its crown for hair. Its seeds light up one by one while it works.",
+    "fa": "اناری که تاجش موی اوست. وقتی کار می‌کند دانه‌هایش یکی‌یکی روشن می‌شوند."
+  },
+  "author": {
+    "name": "Code Arena",
+    "url": "https://github.com/Binchitects/code-arena"
+  },
+  "license": "MIT",
+  "credits": "Drawn for Code Arena.",
+  "canvas": {
+    "width": 192,
+    "height": 192,
+    "ground": 184
+  },
+  "palette": [
+    {
+      "id": "skin",
+      "name": {
+        "en": "Skin",
+        "fa": "پوست"
+      },
+      "color": "#d1343f"
+    },
+    {
+      "id": "crown",
+      "name": {
+        "en": "Crown",
+        "fa": "تاج"
+      },
+      "color": "#f0803c"
+    },
+    {
+      "id": "seeds",
+      "name": {
+        "en": "Seeds",
+        "fa": "دانه‌ها"
+      },
+      "color": "#8f1236"
+    }
+  ],
+  "looks": [
+    {
+      "id": "ruby",
+      "name": {
+        "en": "Ruby",
+        "fa": "یاقوتی"
+      },
+      "colors": {}
+    },
+    {
+      "id": "night",
+      "name": {
+        "en": "Night",
+        "fa": "شب"
+      },
+      "colors": {
+        "skin": "#5c4a9e",
+        "crown": "#e8a24a",
+        "seeds": "#c2316b"
+      }
+    },
+    {
+      "id": "honey",
+      "name": {
+        "en": "Honey",
+        "fa": "عسلی"
+      },
+      "colors": {
+        "skin": "#e2a33c",
+        "crown": "#c85f3a",
+        "seeds": "#a3203a"
+      }
+    },
+    {
+      "id": "green",
+      "name": {
+        "en": "Unripe",
+        "fa": "کال"
+      },
+      "colors": {
+        "skin": "#7fa650",
+        "crown": "#d98a4a",
+        "seeds": "#d9687c"
+      }
+    }
+  ],
+  "states": {
+    "idle": {
+      "frames": [
+        "idle/1.svg",
+        "idle/2.svg",
+        "idle/1.svg",
+        "idle/4.svg",
+        "idle/5.svg",
+        "idle/1.svg"
+      ],
+      "ms": [
+        500,
+        130,
+        420,
+        700,
+        130,
+        400
+      ],
+      "play": "rest",
+      "still": 0
+    },
+    "thinking": {
+      "frames": [
+        "thinking/1.svg",
+        "thinking/2.svg",
+        "thinking/3.svg",
+        "thinking/4.svg"
+      ],
+      "ms": [
+        700,
+        400,
+        700,
+        400
+      ],
+      "play": "loop",
+      "still": 0
+    },
+    "working": {
+      "frames": [
+        "working/1.svg",
+        "working/2.svg",
+        "working/3.svg",
+        "working/4.svg",
+        "working/5.svg",
+        "working/6.svg",
+        "working/7.svg"
+      ],
+      "ms": 200,
+      "play": "loop",
+      "still": 2
+    },
+    "asks": {
+      "frames": [
+        "asks/1.svg",
+        "asks/2.svg",
+        "asks/3.svg",
+        "asks/4.svg",
+        "asks/3.svg",
+        "asks/4.svg",
+        "asks/7.svg"
+      ],
+      "ms": [
+        140,
+        160,
+        200,
+        240,
+        200,
+        240,
+        400
+      ],
+      "play": "once",
+      "still": 3
+    },
+    "done": {
+      "frames": [
+        "done/1.svg",
+        "done/2.svg",
+        "done/3.svg",
+        "done/4.svg",
+        "done/5.svg",
+        "done/6.svg"
+      ],
+      "ms": [
+        140,
+        140,
+        160,
+        220,
+        140,
+        400
+      ],
+      "play": "once",
+      "still": 3
+    },
+    "failed": {
+      "frames": [
+        "failed/1.svg",
+        "failed/2.svg",
+        "failed/3.svg",
+        "failed/4.svg",
+        "failed/5.svg"
+      ],
+      "ms": [
+        200,
+        200,
+        200,
+        240,
+        500
+      ],
+      "play": "once",
+      "still": 4
+    },
+    "sleeping": {
+      "frames": [
+        "sleeping/1.svg",
+        "sleeping/2.svg",
+        "sleeping/1.svg"
+      ],
+      "ms": [
+        1200,
+        1400,
+        1200
+      ],
+      "play": "rest",
+      "still": 0
+    },
+    "greets": {
+      "frames": [
+        "greets/1.svg",
+        "greets/2.svg",
+        "greets/3.svg",
+        "greets/2.svg",
+        "idle/1.svg"
+      ],
+      "ms": [
+        180,
+        200,
+        180,
+        200,
+        300
+      ],
+      "play": "once",
+      "still": 1
+    },
+    "held": {
+      "frames": [
+        "held/1.svg",
+        "held/2.svg"
+      ],
+      "ms": 300,
+      "play": "loop",
+      "still": 0
+    },
+    "listening": {
+      "frames": [
+        "listening/1.svg",
+        "listening/2.svg"
+      ],
+      "ms": [
+        900,
+        600
+      ],
+      "play": "loop",
+      "still": 0
+    },
+    "speaking": {
+      "frames": [
+        "speaking/1.svg",
+        "speaking/2.svg",
+        "speaking/3.svg",
+        "speaking/4.svg"
+      ],
+      "ms": 200,
+      "play": "loop",
+      "still": 1
+    }
+  }
+}

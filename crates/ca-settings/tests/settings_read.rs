@@ -158,12 +158,6 @@ const NOT_READ_YET: &[&str] = &[
     "codeArena.languageServers.yaml.enabled",
     "codeArena.languageServers.bash.enabled",
     "pet.background",
-    "pet.character",
-    "pet.name",
-    "pet.size",
-    "pet.motion",
-    "pet.colors",
-    "pet.speaks",
     "pet.folder",
 ];
 

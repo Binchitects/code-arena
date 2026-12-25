@@ -25,7 +25,7 @@
 //! remove what came from elsewhere.
 
 pub mod command;
-mod fetch;
+pub(crate) mod fetch;
 mod index;
 mod show;
 #[cfg(test)]

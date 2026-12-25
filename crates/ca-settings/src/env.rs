@@ -32,6 +32,10 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
     ("TERM_PROGRAM", "the terminal's name, for the same"),
     ("TMUX", "set inside tmux, which passes no such notice on: the system's is used"),
     (
+        "XDG_CURRENT_DESKTOP",
+        "the desktop's name on Linux: only GNOME is asked whether motion is reduced, for the PET's character",
+    ),
+    (
         "CODE_ARENA_MANAGED_SETTINGS",
         "a managed settings file, read only where the system's place (/etc/code-arena/managed-settings.json) has none",
     ),

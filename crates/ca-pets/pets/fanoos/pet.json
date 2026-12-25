@@ -1,0 +1,265 @@
+{
+  "format": 1,
+  "id": "fanoos",
+  "publisher": "codearena",
+  "version": "1.0.0",
+  "name": {
+    "en": "Fanoos",
+    "fa": "فانوس"
+  },
+  "description": {
+    "en": "A brass lantern. Its flame is small while it thinks and tall while it works.",
+    "fa": "فانوسی برنجی. شعله‌اش وقتی فکر می‌کند کوچک و وقتی کار می‌کند بلند است."
+  },
+  "author": {
+    "name": "Code Arena",
+    "url": "https://github.com/Binchitects/code-arena"
+  },
+  "license": "MIT",
+  "credits": "Drawn for Code Arena.",
+  "canvas": {
+    "width": 192,
+    "height": 192,
+    "ground": 184
+  },
+  "palette": [
+    {
+      "id": "brass",
+      "name": {
+        "en": "Brass",
+        "fa": "برنج"
+      },
+      "color": "#d79a34"
+    },
+    {
+      "id": "glass",
+      "name": {
+        "en": "Glass",
+        "fa": "شیشه"
+      },
+      "color": "#cfe8ee"
+    },
+    {
+      "id": "flame",
+      "name": {
+        "en": "Flame",
+        "fa": "شعله"
+      },
+      "color": "#ff8b2b"
+    }
+  ],
+  "looks": [
+    {
+      "id": "brass",
+      "name": {
+        "en": "Brass",
+        "fa": "برنجی"
+      },
+      "colors": {}
+    },
+    {
+      "id": "copper",
+      "name": {
+        "en": "Copper",
+        "fa": "مسی"
+      },
+      "colors": {
+        "brass": "#c4703f",
+        "glass": "#f0dcc0"
+      }
+    },
+    {
+      "id": "turquoise",
+      "name": {
+        "en": "Turquoise",
+        "fa": "فیروزه‌ای"
+      },
+      "colors": {
+        "brass": "#2fa3a0",
+        "glass": "#e0f2ea",
+        "flame": "#ffa63c"
+      }
+    },
+    {
+      "id": "silver",
+      "name": {
+        "en": "Silver",
+        "fa": "نقره‌ای"
+      },
+      "colors": {
+        "brass": "#9aa5b1",
+        "glass": "#dbe6f7",
+        "flame": "#5aa9ff"
+      }
+    }
+  ],
+  "states": {
+    "idle": {
+      "frames": [
+        "idle/1.svg",
+        "idle/2.svg",
+        "idle/3.svg",
+        "idle/4.svg",
+        "idle/5.svg",
+        "idle/1.svg"
+      ],
+      "ms": [
+        400,
+        300,
+        130,
+        300,
+        400,
+        400
+      ],
+      "play": "rest",
+      "still": 0
+    },
+    "thinking": {
+      "frames": [
+        "thinking/1.svg",
+        "thinking/2.svg",
+        "thinking/3.svg",
+        "thinking/4.svg"
+      ],
+      "ms": [
+        500,
+        400,
+        500,
+        400
+      ],
+      "play": "loop",
+      "still": 0
+    },
+    "working": {
+      "frames": [
+        "working/1.svg",
+        "working/2.svg",
+        "working/3.svg",
+        "working/4.svg",
+        "working/5.svg",
+        "working/6.svg"
+      ],
+      "ms": 200,
+      "play": "loop",
+      "still": 0
+    },
+    "asks": {
+      "frames": [
+        "asks/1.svg",
+        "asks/2.svg",
+        "asks/3.svg",
+        "asks/4.svg",
+        "asks/3.svg",
+        "asks/6.svg",
+        "asks/7.svg"
+      ],
+      "ms": [
+        180,
+        260,
+        180,
+        260,
+        180,
+        260,
+        400
+      ],
+      "play": "once",
+      "still": 1
+    },
+    "done": {
+      "frames": [
+        "done/1.svg",
+        "done/2.svg",
+        "done/3.svg",
+        "done/4.svg",
+        "done/5.svg"
+      ],
+      "ms": [
+        160,
+        180,
+        260,
+        200,
+        400
+      ],
+      "play": "once",
+      "still": 2
+    },
+    "failed": {
+      "frames": [
+        "failed/1.svg",
+        "failed/2.svg",
+        "failed/3.svg",
+        "failed/4.svg"
+      ],
+      "ms": [
+        200,
+        220,
+        260,
+        500
+      ],
+      "play": "once",
+      "still": 3
+    },
+    "sleeping": {
+      "frames": [
+        "sleeping/1.svg",
+        "sleeping/2.svg",
+        "sleeping/1.svg"
+      ],
+      "ms": [
+        1300,
+        1500,
+        1300
+      ],
+      "play": "rest",
+      "still": 0
+    },
+    "greets": {
+      "frames": [
+        "greets/1.svg",
+        "greets/2.svg",
+        "greets/3.svg",
+        "greets/4.svg"
+      ],
+      "ms": [
+        200,
+        260,
+        260,
+        400
+      ],
+      "play": "once",
+      "still": 1
+    },
+    "held": {
+      "frames": [
+        "held/1.svg",
+        "held/2.svg"
+      ],
+      "ms": 300,
+      "play": "loop",
+      "still": 0
+    },
+    "listening": {
+      "frames": [
+        "listening/1.svg",
+        "listening/2.svg"
+      ],
+      "ms": [
+        900,
+        600
+      ],
+      "play": "loop",
+      "still": 0
+    },
+    "speaking": {
+      "frames": [
+        "speaking/1.svg",
+        "speaking/2.svg",
+        "speaking/3.svg",
+        "speaking/4.svg"
+      ],
+      "ms": 200,
+      "play": "loop",
+      "still": 1
+    }
+  }
+}
