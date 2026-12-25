@@ -495,15 +495,13 @@ fn rows(a: &Asked) -> Vec<quick::Item> {
 /// The picker: the scene lit is shown, Escape puts back the one before.
 fn choose(ui: Ui, send: &Send) {
     let s = ui.state::<Scenes>();
-    let show = settings::now(ui, "codeArena.scenes.show", None);
-    let text = |key: &str| settings::now(ui, key, None).as_str().unwrap_or("").to_string();
     let days = settings::now(ui, "codeArena.scenes.days", None);
     let asked = Asked {
-        show: show.as_str().unwrap_or("").into(),
+        show: settings::text(ui, "codeArena.scenes.show", None),
         choice: Choice {
-            region: text("codeArena.scenes.region"),
+            region: settings::text(ui, "codeArena.scenes.region", None),
             days: days.as_array().into_iter().flatten().filter_map(|d| d.as_str().map(String::from)).collect(),
-            pick: text("codeArena.scenes.pick"),
+            pick: settings::text(ui, "codeArena.scenes.pick", None),
         },
         now: s.now.get_untracked(),
         at: s.system.with_untracked(|y| y.at.clone()),
