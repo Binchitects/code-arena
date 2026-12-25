@@ -13,16 +13,17 @@ ca-pty.workspace = true
 # The icon's pictures as the systems take them.
 image = { version = "0.25", default-features = false, features = ["png"] }
 
-[target.'cfg(unix)'.dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 # The bus asks who we are (`user`), and its socket is waited on together with our own word (`poll`).
 nix = { workspace = true, features = ["poll", "user"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-# What an X11 desktop says of itself (its scale, whether a program is full screen).
-x11rb = { version = "0.13", default-features = false }
-
 [dev-dependencies]
 tempfile.workspace = true
+
+# macOS gives its menu bar to a program's first thread only, and a test runs on another.
+[[test]]
+name = "desktop"
+harness = false
 
 [lints]
 workspace = true
